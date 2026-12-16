@@ -10,7 +10,7 @@ name = "cartridge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-bindgen = "0.71"
+bindgen = "0.72"
 cmake = "0.1"
 tauri-build = { version = "2", features = [] }
 

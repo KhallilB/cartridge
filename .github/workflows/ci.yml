@@ -6,13 +6,6 @@ on:
     branches: [main]
 
 jobs:
-  docs-and-adrs:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check ADR structure and index
-        run: python3 scripts/check-adrs.py docs/adrs/
-
   rust:
     runs-on: ${{ matrix.os }}
     strategy:

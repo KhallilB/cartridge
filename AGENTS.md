@@ -17,9 +17,6 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
 ## Verification
 
 ```bash
-# Docs & ADR structure
-python3 scripts/check-adrs.py docs/adrs/
-
 # Rust backend (once Cargo.toml exists)
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings

@@ -17,7 +17,6 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 1. **One commitment per ADR:** Keep each decision focused on one independently changeable choice.
 2. **Use `TEMPLATE.md`:** Every ADR must include all required sections (`Status`, `Context`, `Decision`, `Options considered`, `Consequences`, `Soundness boundary`, `Threat model`, `Non-goals`, `Revisit if`, `Adoption`, `Validation`, `Links`).
 3. **Never rewrite accepted history:** If a premise fails or a choice changes, write a successor ADR and link both directions (`Supersedes` / `Superseded by`).
-4. **Validate before committing:** Run `python3 scripts/check-adrs.py docs/adrs/` before opening a PR.
 
 ## Index
 

@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rusqlite::Connection;
 
 use crate::persistence::blobs::BlobStore;
+use crate::persistence::schema;
 use crate::persistence::store::{NewProposal, PersistenceError, ProjectStore};
 
 static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -37,6 +38,29 @@ fn assert_send<T: Send>() {}
 #[test]
 fn project_store_is_send() {
     assert_send::<ProjectStore>();
+}
+
+#[test]
+fn migrations_validate_and_reject_future_schema_version() {
+    schema::migrations()
+        .validate()
+        .expect("embedded SQLite migrations must validate cleanly");
+
+    let dir = TempDir::new("future-schema");
+    {
+        let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+        conn.pragma_update(None, "user_version", 999)
+            .expect("set future user_version");
+    }
+
+    let err = match ProjectStore::open(&dir.path) {
+        Ok(_) => panic!("future schema version must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, PersistenceError::Db(_)),
+        "expected Db error for future schema version, got {err:?}"
+    );
 }
 
 #[test]

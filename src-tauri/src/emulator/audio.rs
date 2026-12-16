@@ -1,4 +1,5 @@
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::sync::{mpsc, OnceLock};
 use std::thread;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -8,10 +9,58 @@ use rtrb::{Consumer, Producer, RingBuffer};
 // ~93 ms of stereo 44.1 kHz PCM; absorbs frame jitter without noticeable latency.
 pub const AUDIO_RING_CAPACITY: usize = 8192;
 
+enum AudioCmd {
+    Start {
+        consumer: Consumer<i16>,
+        preferred_rate: u32,
+        reply: mpsc::Sender<Option<(u64, u32)>>,
+    },
+    Stop(u64),
+}
+
+// Single persistent owner thread keeps `!Send` `cpal::Stream` and Windows WASAPI COM
+// alive across start/stop cycles so `AudioOutput` is `Send + Sync`.
+fn audio_worker() -> Option<&'static mpsc::Sender<AudioCmd>> {
+    static WORKER: OnceLock<Option<mpsc::Sender<AudioCmd>>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<AudioCmd>();
+            thread::Builder::new()
+                .name("cartridge-audio".to_string())
+                .spawn(move || {
+                    let mut next_id: u64 = 1;
+                    let mut streams: HashMap<u64, Stream> = HashMap::new();
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            AudioCmd::Start {
+                                consumer,
+                                preferred_rate,
+                                reply,
+                            } => {
+                                let res =
+                                    open_stream(consumer, preferred_rate).map(|(stream, rate)| {
+                                        let id = next_id;
+                                        next_id += 1;
+                                        streams.insert(id, stream);
+                                        (id, rate)
+                                    });
+                                let _ = reply.send(res);
+                            }
+                            AudioCmd::Stop(id) => {
+                                streams.remove(&id);
+                            }
+                        }
+                    }
+                })
+                .ok()?;
+            Some(tx)
+        })
+        .as_ref()
+}
+
 /// Lock-free native audio stream driven by an SPSC ring buffer.
-/// Keeps the `!Send` `cpal::Stream` on a dedicated owner thread so `AudioOutput` is `Send + Sync`.
 pub struct AudioOutput {
-    _stop_tx: mpsc::Sender<()>,
+    id: u64,
     sample_rate: u32,
 }
 
@@ -19,38 +68,38 @@ impl AudioOutput {
     /// Start native playback, or return `None` cleanly on headless/CI hosts without audio devices.
     pub fn try_start(preferred_rate: u32) -> (Producer<i16>, Option<Self>) {
         let (producer, consumer) = RingBuffer::<i16>::new(AUDIO_RING_CAPACITY);
-        let (ready_tx, ready_rx) = mpsc::channel::<Option<u32>>();
-        let (stop_tx, stop_rx) = mpsc::channel::<()>();
-
-        let spawn_ok = thread::Builder::new()
-            .name("cartridge-audio".to_string())
-            .spawn(move || {
-                let opened = open_stream(consumer, preferred_rate);
-                match opened {
-                    Some((_stream, sample_rate)) => {
-                        let _ = ready_tx.send(Some(sample_rate));
-                        let _ = stop_rx.recv();
-                    }
-                    None => {
-                        let _ = ready_tx.send(None);
-                    }
-                }
+        let Some(worker) = audio_worker() else {
+            return (producer, None);
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if worker
+            .send(AudioCmd::Start {
+                consumer,
+                preferred_rate,
+                reply: reply_tx,
             })
-            .is_ok();
-
-        if !spawn_ok {
+            .is_err()
+        {
             return (producer, None);
         }
-
-        let output = ready_rx.recv().ok().flatten().map(|sample_rate| Self {
-            _stop_tx: stop_tx,
-            sample_rate,
-        });
+        let output = reply_rx
+            .recv()
+            .ok()
+            .flatten()
+            .map(|(id, sample_rate)| Self { id, sample_rate });
         (producer, output)
     }
 
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
+    }
+}
+
+impl Drop for AudioOutput {
+    fn drop(&mut self) {
+        if let Some(worker) = audio_worker() {
+            let _ = worker.send(AudioCmd::Stop(self.id));
+        }
     }
 }
 
@@ -123,13 +172,15 @@ mod tests {
 
     #[test]
     fn audio_output_starts_or_falls_back_headless_without_panicking() {
-        let (mut producer, output) = AudioOutput::try_start(44_100);
-        // Non-blocking stereo PCM push succeeds regardless of whether host has audio hardware.
-        for i in 0..64 {
-            assert!(producer.push(i).is_ok());
-        }
-        if let Some(out) = output {
-            assert!(out.sample_rate() > 0);
+        for _ in 0..2 {
+            let (mut producer, output) = AudioOutput::try_start(44_100);
+            // Non-blocking stereo PCM push succeeds regardless of whether host has audio hardware.
+            for i in 0..64 {
+                assert!(producer.push(i).is_ok());
+            }
+            if let Some(out) = output {
+                assert!(out.sample_rate() > 0);
+            }
         }
     }
 }

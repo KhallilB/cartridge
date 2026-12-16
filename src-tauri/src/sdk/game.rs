@@ -1,0 +1,162 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use super::platform::RomHeader;
+use super::schema::{CapabilityDescriptor, EntitySchema, FieldValue};
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct EntityId(pub String);
+
+impl EntityId {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for EntityId {
+    fn from(value: &str) -> Self {
+        Self(value.to_string())
+    }
+}
+
+impl From<String> for EntityId {
+    fn from(value: String) -> Self {
+        Self(value)
+    }
+}
+
+impl fmt::Display for EntityId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Fail-closed profile match result; unverified ROMs downgrade to Layer 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ProfileMatch {
+    Matched {
+        profile_id: String,
+        title: String,
+        capabilities: Vec<CapabilityDescriptor>,
+    },
+    DowngradedToLayer1 {
+        reason: String,
+    },
+}
+
+impl ProfileMatch {
+    pub fn is_matched(&self) -> bool {
+        matches!(self, Self::Matched { .. })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntitySummary {
+    pub id: EntityId,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityRecord {
+    pub schema_id: String,
+    pub id: EntityId,
+    pub fields: BTreeMap<String, FieldValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedEdit {
+    pub schema_id: String,
+    pub id: EntityId,
+    pub changes: BTreeMap<String, FieldValue>,
+}
+
+/// Pure byte-patch intent returned by GameAdapter; only runtime commits bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BytePatch {
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdapterError {
+    DowngradedToLayer1(String),
+    UnknownSchema(String),
+    UnknownEntity {
+        schema_id: String,
+        id: EntityId,
+    },
+    UnknownField {
+        schema_id: String,
+        field: String,
+    },
+    TypeMismatch {
+        field: String,
+        expected: &'static str,
+    },
+    ConstraintViolation {
+        field: String,
+        message: String,
+    },
+    OutOfBounds {
+        offset: usize,
+        len: usize,
+        rom_len: usize,
+    },
+    CodecError(String),
+}
+
+impl fmt::Display for AdapterError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DowngradedToLayer1(reason) => {
+                write!(f, "ROM downgraded to Layer 1 read-only mode: {reason}")
+            }
+            Self::UnknownSchema(id) => write!(f, "unknown entity schema: {id}"),
+            Self::UnknownEntity { schema_id, id } => {
+                write!(f, "unknown entity {id} in schema {schema_id}")
+            }
+            Self::UnknownField { schema_id, field } => {
+                write!(f, "unknown field {field} in schema {schema_id}")
+            }
+            Self::TypeMismatch { field, expected } => {
+                write!(f, "type mismatch for field {field}: expected {expected}")
+            }
+            Self::ConstraintViolation { field, message } => {
+                write!(f, "constraint violation on field {field}: {message}")
+            }
+            Self::OutOfBounds {
+                offset,
+                len,
+                rom_len,
+            } => write!(
+                f,
+                "adapter access out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
+            ),
+            Self::CodecError(msg) => write!(f, "codec error: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for AdapterError {}
+
+/// Layer 2/3 contract: pure ROM schema inspection and byte-patch staging.
+pub trait GameAdapter: Send + Sync {
+    fn match_rom(&self, header: &RomHeader, rom: &[u8]) -> ProfileMatch;
+    fn schemas(&self) -> &[EntitySchema];
+    fn list_entities(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+    ) -> Result<Vec<EntitySummary>, AdapterError>;
+    fn read_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError>;
+    fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError>;
+}

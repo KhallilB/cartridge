@@ -1,0 +1,16 @@
+pub mod game;
+pub mod platform;
+pub mod schema;
+
+pub use game::{
+    AdapterError, BytePatch, EntityId, EntityRecord, EntitySummary, GameAdapter, ProfileMatch,
+    StagedEdit,
+};
+pub use platform::{ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
+pub use schema::{
+    CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints, FieldDescriptor,
+    FieldType, FieldValue,
+};
+
+#[cfg(test)]
+mod tests;

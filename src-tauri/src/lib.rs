@@ -3,6 +3,7 @@ pub mod emulator;
 #[path = "../../fixtures/homebrew/mod.rs"]
 pub mod homebrew_fixture;
 pub mod persistence;
+pub mod sdk;
 
 use std::sync::Mutex;
 
@@ -113,11 +114,104 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{runtime_status, EmulatorRuntime};
-    use crate::emulator::{FRAME_RGBA_BYTES, GBA_KEY_A};
+    use crate::emulator::{EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_KEY_A};
+
+    struct MockEmulatorCore {
+        loaded: bool,
+        keys: u16,
+        frames: u32,
+        rate: u32,
+    }
+
+    impl EmulatorCore for MockEmulatorCore {
+        fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<(), EmulatorError> {
+            if rom_bytes.is_empty() {
+                return Err(EmulatorError::InvalidRom("empty ROM"));
+            }
+            self.loaded = true;
+            Ok(())
+        }
+
+        fn step_frame(&mut self) -> Result<(), EmulatorError> {
+            if !self.loaded {
+                return Err(EmulatorError::RomNotLoaded);
+            }
+            self.frames += 1;
+            Ok(())
+        }
+
+        fn set_keys(&mut self, keys: u16) {
+            self.keys = keys;
+        }
+
+        fn read_frame_rgba(&self, out: &mut [u8]) -> Result<usize, EmulatorError> {
+            if out.len() < FRAME_RGBA_BYTES {
+                return Err(EmulatorError::BufferTooSmall {
+                    expected: FRAME_RGBA_BYTES,
+                    actual: out.len(),
+                });
+            }
+            let fill = if self.keys & GBA_KEY_A != 0 {
+                0xFF
+            } else {
+                0x11
+            };
+            out[..FRAME_RGBA_BYTES].fill(fill);
+            Ok(FRAME_RGBA_BYTES)
+        }
+
+        fn sample_rate(&self) -> u32 {
+            self.rate
+        }
+
+        fn drain_audio(&mut self, out: &mut [i16]) -> usize {
+            let n = out.len().min(4);
+            out[..n].fill(42);
+            n
+        }
+    }
 
     #[test]
     fn runtime_status_reports_ok() {
         assert_eq!(runtime_status(), "ok");
+    }
+
+    #[test]
+    fn emulator_core_trait_object_swaps_without_libmgba() {
+        let mut core: Box<dyn EmulatorCore> = Box::new(MockEmulatorCore {
+            loaded: false,
+            keys: 0,
+            frames: 0,
+            rate: 48_000,
+        });
+
+        assert_eq!(core.step_frame(), Err(EmulatorError::RomNotLoaded));
+        assert_eq!(
+            core.load_rom(&[]),
+            Err(EmulatorError::InvalidRom("empty ROM"))
+        );
+
+        core.load_rom(&[0xEA; 256]).expect("load mock rom");
+        core.set_keys(GBA_KEY_A);
+        core.step_frame().expect("step mock frame");
+
+        let mut short = vec![0u8; 8];
+        assert_eq!(
+            core.read_frame_rgba(&mut short),
+            Err(EmulatorError::BufferTooSmall {
+                expected: FRAME_RGBA_BYTES,
+                actual: 8,
+            })
+        );
+
+        let mut frame = vec![0u8; FRAME_RGBA_BYTES];
+        assert_eq!(core.read_frame_rgba(&mut frame), Ok(FRAME_RGBA_BYTES));
+        assert_eq!(frame[0], 0xFF);
+        assert_eq!(core.sample_rate(), 48_000);
+
+        let mut audio = [0i16; 8];
+        assert_eq!(core.drain_audio(&mut audio), 4);
+        assert_eq!(&audio[..4], &[42; 4]);
     }
 
     #[test]

@@ -1,0 +1,27 @@
+# Declarative Gen 3 profile for Pokemon Emerald (English 1.0, BPEE).
+# Offsets follow pret/pokeemerald (include/data.h, struct Trainer = 40 bytes).
+id = "pokemon-emerald-en-1.0"
+game_code = "BPEE"
+base_sha256 = "f3ae088181bf583e55daf962a92bb46f4f1d07b7ead6739149c1a158c3837b4b"
+
+[signatures]
+rom_size = 16777216
+checks = [
+  { name = "gba_game_code", offset = 0xAC, expected_hex = "42504545" },
+  { name = "gba_fixed_value", offset = 0xB2, expected_hex = "96" },
+  { name = "trainer_table_sentinel", offset = 0x310030, expected_hex = "00000000" },
+]
+
+[tables.trainers]
+offset = 0x310030
+record_size = 40
+count = 855
+fields = [
+  { name = "party_flags", kind = "u8", offset = 0, length = 1 },
+  { name = "trainer_class", kind = "u8", offset = 1, length = 1 },
+  { name = "encounter_music_gender", kind = "u8", offset = 2, length = 1 },
+  { name = "trainer_pic", kind = "u8", offset = 3, length = 1 },
+  { name = "trainer_name", kind = "gen3_text", offset = 4, length = 12 },
+  { name = "party_size", kind = "u8", offset = 32, length = 1 },
+  { name = "party_ptr", kind = "gba_ptr", offset = 36, length = 4 },
+]

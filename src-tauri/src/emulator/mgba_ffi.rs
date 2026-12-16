@@ -1,5 +1,6 @@
-use std::ffi::{c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
+use std::sync::Once;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -25,6 +26,33 @@ const AUDIO_SCRATCH_FRAMES: usize = 2048;
 const AUDIO_SCRATCH_SAMPLES: usize = AUDIO_SCRATCH_FRAMES * 2;
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
 
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+type CLogVaList = *mut sys::__va_list_tag;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+type CLogVaList = sys::va_list;
+
+unsafe extern "C" fn noop_log(
+    _logger: *mut sys::mLogger,
+    _category: c_int,
+    _level: sys::mLogLevel,
+    _format: *const c_char,
+    _args: CLogVaList,
+) {
+}
+
+// Static MSVC builds strip .CRT$XCU log-category constructors, leaving mLogCategoryName(0) == NULL;
+// installing a no-op logger avoids Windows printf("%s", NULL) access violations and silences stdout.
+fn install_silent_logger() {
+    static INIT: Once = Once::new();
+    static mut LOGGER: sys::mLogger = sys::mLogger {
+        log: Some(noop_log),
+        filter: ptr::null_mut(),
+    };
+    INIT.call_once(|| unsafe {
+        sys::mLogSetDefaultLogger(&raw mut LOGGER);
+    });
+}
+
 /// Quarantined `libmgba` C-FFI implementation of [`EmulatorCore`].
 pub struct MgbaCore {
     raw: NonNull<sys::mCore>,
@@ -45,6 +73,7 @@ unsafe impl Send for MgbaCore {}
 
 impl MgbaCore {
     pub fn new(sample_rate: u32) -> Result<Self, EmulatorError> {
+        install_silent_logger();
         let rate = if sample_rate == 0 {
             DEFAULT_SAMPLE_RATE
         } else {
@@ -105,7 +134,7 @@ impl MgbaCore {
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"useBios".as_ptr(), 0);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"skipBios".as_ptr(), 1);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"logLevel".as_ptr(), 0);
-            sys::mCoreLoadConfig(m);
+            sys::mCoreLoadForeignConfig(m, &m.config);
 
             if let Some(set_audio_buf) = m.setAudioBufferSize {
                 set_audio_buf(m, AUDIO_BUFFER_FRAMES);

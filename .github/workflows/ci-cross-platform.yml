@@ -69,4 +69,4 @@ jobs:
         shell: bash
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          cargo test --workspace -- --test-threads=1 --nocapture

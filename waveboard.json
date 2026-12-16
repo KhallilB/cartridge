@@ -1,0 +1,144 @@
+{
+  "schemaVersion": 1,
+  "project": "cartridge",
+  "paths": {
+    "tasks": ".waveboard/tasks",
+    "docs": "docs",
+    "index": "docs/traceability.md",
+    "graph": ".waveboard/graph.json"
+  },
+  "layout": {
+    "areas": "areas",
+    "adrs": "adrs",
+    "slices": "slices",
+    "journeys": "journeys",
+    "verticals": "verticals",
+    "glossary": "glossary.md"
+  },
+  "tickets": {
+    "idPrefix": "CRT",
+    "allowManualIds": false,
+    "statuses": [
+      "Draft",
+      "To Do",
+      "In Progress",
+      "Done"
+    ],
+    "freezeAcAtStatus": "To Do",
+    "reviewSizeCeilingLines": 400,
+    "prHeading": "Tickets",
+    "prHeadingAliases": [
+      "Backlog"
+    ],
+    "postCloseCommands": [],
+    "closeoutDocs": "waveboard",
+    "closeOn": "commit",
+    "sliceKindRequiresSlice": false
+  },
+  "vocabularies": {
+    "areas": [
+      "runtime",
+      "persistence",
+      "adapters",
+      "emulator",
+      "mcp",
+      "ui"
+    ],
+    "verticals": [
+      "core",
+      "gen3",
+      "playtest",
+      "agents"
+    ],
+    "internalVerticals": [
+      "core"
+    ],
+    "kinds": [
+      "slice",
+      "spike",
+      "chore",
+      "parent"
+    ],
+    "slicelessKinds": [
+      "spike",
+      "chore",
+      "parent"
+    ],
+    "horizons": [
+      "now",
+      "next",
+      "later"
+    ],
+    "maturities": [
+      "prototype",
+      "alpha",
+      "beta",
+      "ga"
+    ],
+    "evidenceClasses": [
+      "unit",
+      "integration",
+      "contract",
+      "determinism",
+      "e2e",
+      "manual"
+    ],
+    "release": {
+      "shape": "^v\\d+(\\.\\d+)?$",
+      "beingCut": "",
+      "cutNext": "",
+      "requireCleanReceipt": false
+    }
+  },
+  "board": {
+    "defaultRef": "origin/main",
+    "worktreePrefix": ".waveboard/worktrees",
+    "northStars": [
+      "Single-binary Tauri + pure-Rust app with zero external sidecars",
+      "Immutable base ROMs + atomic SHA-256 revisions + verified BPS round-trip",
+      "Observable AI driving via MCP (agy, Claude Code, Codex CLI) with instant human takeover"
+    ],
+    "lanes": [
+      { "id": "runtime", "label": "Runtime & Persistence", "areas": ["runtime", "persistence"] },
+      { "id": "adapters", "label": "Platform & Gen 3 Adapters", "areas": ["adapters"] },
+      { "id": "emulator", "label": "Embedded libmgba & Scenarios", "areas": ["emulator"] },
+      { "id": "mcp", "label": "MCP Gateway & Shims", "areas": ["mcp"] },
+      { "id": "ui", "label": "React WebView & UX", "areas": ["ui"] }
+    ],
+    "seams": [
+      { "id": "command-registry", "label": "Command Registry & StudioEvent", "paths": ["src-tauri/src/runtime/"] },
+      { "id": "sqlite-schema", "label": "SQLite WAL & Blob Store", "paths": ["src-tauri/src/persistence/"] },
+      { "id": "web-shell", "label": "3-Pane React Shell & IPC", "paths": ["src/"] }
+    ],
+    "checkpoints": [],
+    "presets": []
+  },
+  "tests": {
+    "files": [
+      "**/*.test.{js,mjs,ts,mts,tsx}",
+      "**/*_test.go"
+    ],
+    "unwalked": [
+      "node_modules",
+      ".waveboard/worktrees",
+      ".claude/worktrees",
+      "dist"
+    ],
+    "commands": [],
+    "unenforcedPatterns": []
+  },
+  "docsSources": [],
+  "context": {
+    "budgets": {
+      "briefChars": 10000,
+      "launchChars": 16000,
+      "listChars": 6000
+    }
+  },
+  "readiness": {
+    "requireAnchors": "warn"
+  },
+  "sessions": {
+    "replyRouter": {}
+  }
+}

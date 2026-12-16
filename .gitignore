@@ -1,0 +1,26 @@
+# Build & dependencies
+node_modules/
+dist/
+src-tauri/target/
+*.rs.bk
+
+# Worktrees & local agent state
+.waveboard/worktrees/
+.claude/worktrees/
+.infigraph/
+
+# ROMs, saves, and proprietary binaries (never commit retail ROMs)
+*.gba
+*.gbc
+*.gb
+*.nds
+*.sav
+*.ss[0-9]
+*.bps
+*.ips
+*.ups
+
+# OS & env
+.DS_Store
+.env
+.env.*

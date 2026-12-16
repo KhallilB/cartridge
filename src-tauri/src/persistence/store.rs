@@ -1,0 +1,392 @@
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use std::{fmt, fs, io};
+
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::persistence::{blobs::BlobStore, schema};
+
+pub type StoreResult<T> = Result<T, PersistenceError>;
+use PersistenceError as E;
+
+const SEL_PROP_ID: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND id=?2";
+const SEL_PROP_REQ: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND request_id=?2";
+const INS_PROJ: &str =
+    "INSERT INTO projects (id,title,base_blob_sha256,head_rev,created_at) VALUES (?1,?2,?3,0,?4)";
+const INS_REV: &str = "INSERT INTO revisions (project_id,rev,blob_sha256,parent_rev,summary,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
+const INS_PROP: &str = "INSERT INTO proposals (id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at) VALUES (?1,?2,?3,?4,?5,'pending',NULL,?6,?7)";
+const INS_EVT: &str =
+    "INSERT INTO events (project_id,kind,payload_json,created_at) VALUES (?1,?2,?3,?4)";
+const SEL_PROJ: &str =
+    "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
+const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
+const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PersistenceError {
+    RevisionConflict { expected: i64, observed: i64 },
+    ProposalExpired,
+    ProposalAlreadyConsumed { status: String },
+    NotFound,
+    InvalidInput(String),
+    BlobIntegrityMismatch { expected: String, actual: String },
+    Io(String),
+    Db(String),
+}
+
+impl fmt::Display for PersistenceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RevisionConflict {
+                expected: e,
+                observed: o,
+            } => write!(f, "conflict: {e}!={o}"),
+            Self::ProposalExpired => f.write_str("proposal expired"),
+            Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
+            Self::NotFound => f.write_str("not found"),
+            Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Self::BlobIntegrityMismatch {
+                expected: e,
+                actual: a,
+            } => write!(f, "blob {e}!={a}"),
+            Self::Io(m) => write!(f, "io: {m}"),
+            Self::Db(m) => write!(f, "db: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for PersistenceError {}
+impl From<io::Error> for PersistenceError {
+    fn from(e: io::Error) -> Self {
+        Self::Io(e.to_string())
+    }
+}
+impl From<rusqlite::Error> for PersistenceError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub id: String,
+    pub title: String,
+    pub base_blob_sha256: String,
+    pub head_rev: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub project_id: String,
+    pub rev: i64,
+    pub blob_sha256: String,
+    pub parent_rev: Option<i64>,
+    pub summary: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub expected_revision: i64,
+    pub patch_json: String,
+    pub status: String,
+    pub reject_reason: Option<String>,
+    pub expires_at: i64,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewProposal {
+    pub id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub expected_revision: i64,
+    pub patch_json: String,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredEvent {
+    pub seq: i64,
+    pub project_id: String,
+    pub kind: String,
+    pub payload_json: String,
+    pub created_at: i64,
+}
+
+/// Single-writer synchronous store backed by SQLite WAL and SHA-256 blobs.
+pub struct ProjectStore {
+    conn: Connection,
+    blobs: BlobStore,
+}
+
+impl ProjectStore {
+    pub fn open(root_dir: &Path) -> StoreResult<Self> {
+        fs::create_dir_all(root_dir)?;
+        let blobs = BlobStore::open(root_dir)?;
+        let mut conn = Connection::open(root_dir.join("cartridge.db"))?;
+        schema::initialize(&mut conn)?;
+        Ok(Self { conn, blobs })
+    }
+
+    pub fn blobs(&self) -> &BlobStore {
+        &self.blobs
+    }
+
+    fn tx(&mut self) -> StoreResult<Transaction<'_>> {
+        Ok(self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?)
+    }
+
+    pub fn create_project(&mut self, id: &str, title: &str, rom: &[u8]) -> StoreResult<Project> {
+        if id.trim().is_empty() || title.trim().is_empty() {
+            return Err(E::InvalidInput("project id/title empty".into()));
+        }
+        let now = unix_now();
+        let sha = self.blobs.write_atomic(rom)?.as_str().to_owned();
+        let tx = self.tx()?;
+        tx.execute(INS_PROJ, (id, title, &sha, now))?;
+        tx.execute(INS_REV, (id, 0i64, &sha, None::<i64>, "base", now))?;
+        let ev = json!({"project_id": id, "base_blob_sha256": &sha}).to_string();
+        tx.execute(INS_EVT, (id, "project.created", ev, now))?;
+        tx.commit()?;
+        self.get_project(id)
+    }
+
+    pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
+        let fields = [&p.id, &p.project_id, &p.request_id, &p.patch_json];
+        if fields.iter().any(|s| s.trim().is_empty()) {
+            return Err(E::InvalidInput("empty proposal field".into()));
+        }
+        let tx = self.tx()?;
+        let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
+        if let Some(existing) = prev.optional()? {
+            return Ok(existing);
+        }
+        let _ = head_rev(&tx, &p.project_id)?;
+        let now = unix_now();
+        let row = (
+            &p.id,
+            &p.project_id,
+            &p.request_id,
+            p.expected_revision,
+            &p.patch_json,
+            p.expires_at,
+            now,
+        );
+        tx.execute(INS_PROP, row)?;
+        let out = fetch_prop(&tx, &p.project_id, &p.id)?;
+        tx.commit()?;
+        Ok(out)
+    }
+
+    pub fn commit_proposal(
+        &mut self,
+        pid: &str,
+        prop_id: &str,
+        rom: &[u8],
+        now: i64,
+    ) -> StoreResult<Revision> {
+        let blobs = self.blobs.clone();
+        let tx = self.tx()?;
+        let prop = fetch_prop(&tx, pid, prop_id)?;
+        if prop.status != "pending" {
+            return Err(E::ProposalAlreadyConsumed {
+                status: prop.status,
+            });
+        }
+        if prop.expires_at <= now {
+            return Err(E::ProposalExpired);
+        }
+        let head = head_rev(&tx, pid)?;
+        // Enforce CAS before writing any blob or mutating any DB row.
+        if prop.expected_revision != head {
+            return Err(E::RevisionConflict {
+                expected: prop.expected_revision,
+                observed: head,
+            });
+        }
+        let sha = blobs.write_atomic(rom)?.as_str().to_owned();
+        let summary = format!("proposal:{prop_id}");
+        let rev = push_rev(&tx, pid, head, sha, summary, now)?;
+        tx.execute(
+            "UPDATE proposals SET status='committed' WHERE project_id=?1 AND id=?2",
+            (pid, prop_id),
+        )?;
+        tx.commit()?;
+        Ok(rev)
+    }
+
+    pub fn reject_proposal(
+        &mut self,
+        pid: &str,
+        prop_id: &str,
+        reason: &str,
+    ) -> StoreResult<Proposal> {
+        let tx = self.tx()?;
+        let mut prop = fetch_prop(&tx, pid, prop_id)?;
+        if prop.status != "pending" {
+            return Err(E::ProposalAlreadyConsumed {
+                status: prop.status,
+            });
+        }
+        let sql =
+            "UPDATE proposals SET status='rejected',reject_reason=?1 WHERE project_id=?2 AND id=?3";
+        tx.execute(sql, (reason, pid, prop_id))?;
+        let ev = json!({"proposal_id": prop_id, "reason": reason}).to_string();
+        tx.execute(INS_EVT, (pid, "proposal.rejected", ev, unix_now()))?;
+        tx.commit()?;
+        prop.status = "rejected".into();
+        prop.reject_reason = Some(reason.into());
+        Ok(prop)
+    }
+
+    pub fn undo_to_revision(
+        &mut self,
+        pid: &str,
+        target: i64,
+        expected: i64,
+    ) -> StoreResult<Revision> {
+        let blobs = self.blobs.clone();
+        let tx = self.tx()?;
+        let head = head_rev(&tx, pid)?;
+        if expected != head {
+            return Err(E::RevisionConflict {
+                expected,
+                observed: head,
+            });
+        }
+        let q = "SELECT blob_sha256 FROM revisions WHERE project_id=?1 AND rev=?2";
+        let sha: String = tx
+            .query_row(q, (pid, target), |r| r.get(0))
+            .optional()?
+            .ok_or(E::NotFound)?;
+        if !blobs.exists(&sha) {
+            return Err(E::NotFound);
+        }
+        let rev = push_rev(&tx, pid, head, sha, format!("undo:{target}"), unix_now())?;
+        tx.commit()?;
+        Ok(rev)
+    }
+
+    pub fn get_project(&self, pid: &str) -> StoreResult<Project> {
+        self.conn
+            .query_row(SEL_PROJ, [pid], row_proj)
+            .optional()?
+            .ok_or(E::NotFound)
+    }
+
+    pub fn list_revisions(&self, pid: &str) -> StoreResult<Vec<Revision>> {
+        let mut st = self.conn.prepare(SEL_REVS)?;
+        let rows = st.query_map([pid], row_rev)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn get_proposal(&self, pid: &str, prop_id: &str) -> StoreResult<Proposal> {
+        fetch_prop(&self.conn, pid, prop_id)
+    }
+
+    pub fn list_events_after(&self, pid: &str, after_seq: i64) -> StoreResult<Vec<StoredEvent>> {
+        let mut st = self.conn.prepare(SEL_EVTS)?;
+        let rows = st.query_map((pid, after_seq), row_evt)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+}
+
+fn push_rev(
+    c: &Connection,
+    pid: &str,
+    head: i64,
+    sha: String,
+    summary: String,
+    now: i64,
+) -> StoreResult<Revision> {
+    let rev = head
+        .checked_add(1)
+        .ok_or_else(|| E::InvalidInput("rev overflow".into()))?;
+    c.execute(INS_REV, (pid, rev, &sha, head, &summary, now))?;
+    c.execute("UPDATE projects SET head_rev=?1 WHERE id=?2", (rev, pid))?;
+    let ev = json!({"rev": rev, "blob_sha256": &sha, "summary": &summary}).to_string();
+    c.execute(INS_EVT, (pid, "revision.committed", ev, now))?;
+    Ok(Revision {
+        project_id: pid.into(),
+        rev,
+        blob_sha256: sha,
+        parent_rev: Some(head),
+        summary,
+        created_at: now,
+    })
+}
+
+fn head_rev(c: &Connection, pid: &str) -> StoreResult<i64> {
+    let q = "SELECT head_rev FROM projects WHERE id=?1";
+    c.query_row(q, [pid], |r| r.get(0))
+        .optional()?
+        .ok_or(E::NotFound)
+}
+
+fn fetch_prop(c: &Connection, pid: &str, id: &str) -> StoreResult<Proposal> {
+    c.query_row(SEL_PROP_ID, (pid, id), row_prop)
+        .optional()?
+        .ok_or(E::NotFound)
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn row_proj(r: &Row<'_>) -> rusqlite::Result<Project> {
+    Ok(Project {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        base_blob_sha256: r.get(2)?,
+        head_rev: r.get(3)?,
+        created_at: r.get(4)?,
+    })
+}
+
+fn row_rev(r: &Row<'_>) -> rusqlite::Result<Revision> {
+    Ok(Revision {
+        project_id: r.get(0)?,
+        rev: r.get(1)?,
+        blob_sha256: r.get(2)?,
+        parent_rev: r.get(3)?,
+        summary: r.get(4)?,
+        created_at: r.get(5)?,
+    })
+}
+
+fn row_prop(r: &Row<'_>) -> rusqlite::Result<Proposal> {
+    Ok(Proposal {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        request_id: r.get(2)?,
+        expected_revision: r.get(3)?,
+        patch_json: r.get(4)?,
+        status: r.get(5)?,
+        reject_reason: r.get(6)?,
+        expires_at: r.get(7)?,
+        created_at: r.get(8)?,
+    })
+}
+
+fn row_evt(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
+    Ok(StoredEvent {
+        seq: r.get(0)?,
+        project_id: r.get(1)?,
+        kind: r.get(2)?,
+        payload_json: r.get(3)?,
+        created_at: r.get(4)?,
+    })
+}

@@ -1,0 +1,407 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use rusqlite::Connection;
+
+use crate::persistence::blobs::BlobStore;
+use crate::persistence::schema;
+use crate::persistence::store::{NewProposal, PersistenceError, ProjectStore};
+
+static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        let n = TEST_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cartridge-crt005-{label}-{}-{n}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&path);
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn assert_send<T: Send>() {}
+
+#[test]
+fn project_store_is_send() {
+    assert_send::<ProjectStore>();
+}
+
+#[test]
+fn migrations_validate_and_reject_future_schema_version() {
+    schema::migrations()
+        .validate()
+        .expect("embedded SQLite migrations must validate cleanly");
+
+    let dir = TempDir::new("future-schema");
+    {
+        let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+        conn.pragma_update(None, "user_version", 999)
+            .expect("set future user_version");
+    }
+
+    let err = match ProjectStore::open(&dir.path) {
+        Ok(_) => panic!("future schema version must fail closed"),
+        Err(err) => err,
+    };
+    assert!(
+        matches!(err, PersistenceError::Db(_)),
+        "expected Db error for future schema version, got {err:?}"
+    );
+}
+
+#[test]
+fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
+    let dir = TempDir::new("wal-reopen");
+    {
+        let mut store = ProjectStore::open(&dir.path).expect("open store");
+        let project = store
+            .create_project("proj-1", "Clean Room Demo", b"base-rom-v0")
+            .expect("create project");
+        assert_eq!(project.head_rev, 0);
+        assert_eq!(store.list_revisions("proj-1").expect("revs").len(), 1);
+        let events = store.list_events_after("proj-1", 0).expect("events");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, "project.created");
+    }
+
+    // Verify SQLite pragmas and all 4 tables directly on disk.
+    let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+        .expect("journal_mode");
+    assert_eq!(journal_mode.to_lowercase(), "wal");
+
+    let user_version: i64 = conn
+        .query_row("PRAGMA user_version;", [], |r| r.get(0))
+        .expect("user_version");
+    assert_eq!(user_version, 1);
+
+    for table in ["projects", "revisions", "proposals", "events"] {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [table],
+                |r| r.get(0),
+            )
+            .expect("query table");
+        assert_eq!(exists, 1, "expected table {table}");
+    }
+    drop(conn);
+
+    // Reopen through ProjectStore and confirm data and foreign keys persist.
+    let mut reopened = ProjectStore::open(&dir.path).expect("reopen store");
+    let loaded = reopened
+        .get_project("proj-1")
+        .expect("get reopened project");
+    assert_eq!(loaded.title, "Clean Room Demo");
+    assert_eq!(loaded.head_rev, 0);
+    assert_eq!(
+        reopened
+            .blobs()
+            .read_verified(&loaded.base_blob_sha256)
+            .expect("read base blob"),
+        b"base-rom-v0"
+    );
+
+    // Proposing against a non-existent project fails cleanly.
+    let err = reopened
+        .propose(NewProposal {
+            id: "prop-missing".into(),
+            project_id: "does-not-exist".into(),
+            request_id: "req-1".into(),
+            expected_revision: 0,
+            patch_json: "{}".into(),
+            expires_at: 2_000,
+        })
+        .expect_err("missing project must fail");
+    assert_eq!(err, PersistenceError::NotFound);
+}
+
+#[test]
+fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
+    let dir = TempDir::new("blobs");
+    let blobs = BlobStore::open(&dir.path).expect("open blob store");
+
+    let d1 = blobs.write_atomic(b"clean-room-rom").expect("write first");
+    let d2 = blobs.write_atomic(b"clean-room-rom").expect("write dedup");
+    assert_eq!(d1, d2);
+    assert_eq!(d1.as_str().len(), 64);
+    assert!(blobs.exists(d1.as_str()));
+    assert_eq!(
+        blobs.read_verified(d1.as_str()).expect("read verified"),
+        b"clean-room-rom"
+    );
+
+    // Reject path traversal, short hex, uppercase hex, and non-hex strings.
+    let invalid_digests = [
+        "../etc/passwd",
+        "../../secret",
+        "deadbeef",
+        &d1.as_str().to_uppercase(),
+        &"g".repeat(64),
+        "",
+    ];
+    for bad in invalid_digests {
+        assert!(!blobs.exists(bad), "exists must reject {bad:?}");
+        let err = blobs.read_verified(bad).expect_err("must reject invalid");
+        assert!(
+            matches!(err, PersistenceError::InvalidInput(_)),
+            "expected InvalidInput for {bad:?}, got {err:?}"
+        );
+    }
+
+    // Valid digest that does not exist returns NotFound.
+    let missing = "0".repeat(64);
+    assert!(!blobs.exists(&missing));
+    assert_eq!(
+        blobs.read_verified(&missing),
+        Err(PersistenceError::NotFound)
+    );
+
+    // Corrupting the blob on disk is caught by read_verified.
+    let blob_path = dir.path.join("blobs").join("sha256").join(d1.as_str());
+    fs::write(&blob_path, b"corrupted-data").expect("corrupt blob");
+    let err = blobs
+        .read_verified(d1.as_str())
+        .expect_err("must detect corruption");
+    assert!(matches!(
+        err,
+        PersistenceError::BlobIntegrityMismatch { .. }
+    ));
+}
+
+#[test]
+fn proposal_idempotency_expiry_and_consumed_rejection() {
+    let dir = TempDir::new("proposals");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    store
+        .create_project("p1", "Test", b"rom-v0")
+        .expect("create");
+
+    // Idempotent retry on (project_id, request_id) returns original proposal.
+    let first = store
+        .propose(NewProposal {
+            id: "prop-1".into(),
+            project_id: "p1".into(),
+            request_id: "req-idem".into(),
+            expected_revision: 0,
+            patch_json: r#"{"op":"replace"}"#.into(),
+            expires_at: 100,
+        })
+        .expect("propose 1");
+    let retry = store
+        .propose(NewProposal {
+            id: "prop-1-retry".into(),
+            project_id: "p1".into(),
+            request_id: "req-idem".into(),
+            expected_revision: 0,
+            patch_json: r#"{"op":"different"}"#.into(),
+            expires_at: 999,
+        })
+        .expect("propose retry");
+    assert_eq!(first, retry);
+
+    // Expired proposal is rejected without mutating head_rev.
+    let exp_err = store
+        .commit_proposal("p1", "prop-1", b"rom-v1", 100)
+        .expect_err("expired commit must fail");
+    assert_eq!(exp_err, PersistenceError::ProposalExpired);
+    assert_eq!(store.get_project("p1").expect("proj").head_rev, 0);
+
+    // Valid commit succeeds, then re-committing or rejecting fails as already consumed.
+    let rev1 = store
+        .commit_proposal("p1", "prop-1", b"rom-v1", 50)
+        .expect("commit before expiry");
+    assert_eq!(rev1.rev, 1);
+
+    let recommit = store
+        .commit_proposal("p1", "prop-1", b"rom-v2", 51)
+        .expect_err("recommit must fail");
+    assert_eq!(
+        recommit,
+        PersistenceError::ProposalAlreadyConsumed {
+            status: "committed".into()
+        }
+    );
+
+    // Rejecting a pending proposal succeeds, then committing it fails as consumed.
+    let p2 = store
+        .propose(NewProposal {
+            id: "prop-2".into(),
+            project_id: "p1".into(),
+            request_id: "req-2".into(),
+            expected_revision: 1,
+            patch_json: "{}".into(),
+            expires_at: 500,
+        })
+        .expect("propose 2");
+    let rejected = store
+        .reject_proposal("p1", &p2.id, "user declined")
+        .expect("reject");
+    assert_eq!(rejected.status, "rejected");
+    assert_eq!(rejected.reject_reason.as_deref(), Some("user declined"));
+
+    let commit_rejected = store
+        .commit_proposal("p1", &p2.id, b"rom-v2", 100)
+        .expect_err("committing rejected proposal must fail");
+    assert_eq!(
+        commit_rejected,
+        PersistenceError::ProposalAlreadyConsumed {
+            status: "rejected".into()
+        }
+    );
+    assert_eq!(store.get_project("p1").expect("proj").head_rev, 1);
+}
+
+#[test]
+fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
+    let dir = TempDir::new("cas-conflict");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    store
+        .create_project("p1", "CAS Test", b"rom-v0")
+        .expect("create");
+
+    let prop_a = store
+        .propose(NewProposal {
+            id: "prop-a".into(),
+            project_id: "p1".into(),
+            request_id: "req-a".into(),
+            expected_revision: 0,
+            patch_json: r#"{"edit":"a"}"#.into(),
+            expires_at: 1_000,
+        })
+        .expect("propose a");
+    let prop_b = store
+        .propose(NewProposal {
+            id: "prop-b".into(),
+            project_id: "p1".into(),
+            request_id: "req-b".into(),
+            expected_revision: 0,
+            patch_json: r#"{"edit":"b"}"#.into(),
+            expires_at: 1_000,
+        })
+        .expect("propose b");
+
+    let rev1 = store
+        .commit_proposal("p1", &prop_a.id, b"rom-v1-a", 100)
+        .expect("commit a");
+    assert_eq!(rev1.rev, 1);
+
+    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let blobs_before = fs::read_dir(&blobs_dir).expect("read blobs dir").count();
+    let events_before = store.list_events_after("p1", 0).expect("events").len();
+
+    let err = store
+        .commit_proposal("p1", &prop_b.id, b"rom-v1-b-should-not-write", 101)
+        .expect_err("stale proposal must fail with RevisionConflict");
+    assert_eq!(
+        err,
+        PersistenceError::RevisionConflict {
+            expected: 0,
+            observed: 1,
+        }
+    );
+
+    // Zero partial DB rows and zero new blobs written on conflict.
+    assert_eq!(store.get_project("p1").expect("proj").head_rev, 1);
+    assert_eq!(store.list_revisions("p1").expect("revs").len(), 2);
+    assert_eq!(
+        store.get_proposal("p1", &prop_b.id).expect("prop b").status,
+        "pending"
+    );
+    assert_eq!(
+        store.list_events_after("p1", 0).expect("events").len(),
+        events_before
+    );
+    let blobs_after = fs::read_dir(&blobs_dir).expect("read blobs dir").count();
+    assert_eq!(blobs_after, blobs_before);
+}
+
+#[test]
+fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
+    let dir = TempDir::new("undo");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let project = store
+        .create_project("p1", "Undo Test", b"rom-v0")
+        .expect("create");
+
+    let p1 = store
+        .propose(NewProposal {
+            id: "prop-1".into(),
+            project_id: "p1".into(),
+            request_id: "req-1".into(),
+            expected_revision: 0,
+            patch_json: "{}".into(),
+            expires_at: 1_000,
+        })
+        .expect("propose 1");
+    let rev1 = store
+        .commit_proposal("p1", &p1.id, b"rom-v1", 10)
+        .expect("commit 1");
+
+    let p2 = store
+        .propose(NewProposal {
+            id: "prop-2".into(),
+            project_id: "p1".into(),
+            request_id: "req-2".into(),
+            expected_revision: 1,
+            patch_json: "{}".into(),
+            expires_at: 1_000,
+        })
+        .expect("propose 2");
+    let rev2 = store
+        .commit_proposal("p1", &p2.id, b"rom-v2", 20)
+        .expect("commit 2");
+    assert_eq!(rev2.rev, 2);
+
+    // Stale expected_head_rev fails with RevisionConflict.
+    let stale_err = store
+        .undo_to_revision("p1", 0, 1)
+        .expect_err("stale undo must fail");
+    assert_eq!(
+        stale_err,
+        PersistenceError::RevisionConflict {
+            expected: 1,
+            observed: 2,
+        }
+    );
+
+    // Undo from rev 2 back to rev 0 creates rev 3 pointing to rev 0's immutable blob.
+    let rev3 = store.undo_to_revision("p1", 0, 2).expect("undo to rev 0");
+    assert_eq!(rev3.rev, 3);
+    assert_eq!(rev3.parent_rev, Some(2));
+    assert_eq!(rev3.blob_sha256, project.base_blob_sha256);
+
+    let revs = store.list_revisions("p1").expect("list revisions");
+    assert_eq!(revs.len(), 4);
+    assert_eq!(revs[0].rev, 0);
+    assert_eq!(revs[0].blob_sha256, project.base_blob_sha256);
+    assert_eq!(revs[1].rev, 1);
+    assert_eq!(revs[1].blob_sha256, rev1.blob_sha256);
+    assert_eq!(revs[2].rev, 2);
+    assert_eq!(revs[2].blob_sha256, rev2.blob_sha256);
+    assert_eq!(revs[3].rev, 3);
+    assert_eq!(revs[3].blob_sha256, project.base_blob_sha256);
+
+    assert_eq!(
+        store
+            .blobs()
+            .read_verified(&rev3.blob_sha256)
+            .expect("read rev 3 blob"),
+        b"rom-v0"
+    );
+}

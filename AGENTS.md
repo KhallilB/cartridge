@@ -1,6 +1,6 @@
 # Cartridge — Agent & Contributor Guide
 
-Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React/TypeScript WebView. Read `docs/technical-spec.md` before making structural changes.
+Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React/TypeScript WebView. Read `docs/adrs/README.md` and `docs/contributing.md` before making structural changes.
 
 ## Engineering Boundaries
 

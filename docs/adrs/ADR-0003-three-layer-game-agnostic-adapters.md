@@ -40,5 +40,5 @@ Owned by `src-tauri/src/sdk/` and `src-tauri/src/adapters/` (`CRT-003`, `CRT-004
 - **Executed:** None yet (pre-M0).
 
 ## Links
-- [PRD](../prd.md)
-- [Technical Specification](../technical-spec.md)
+- [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md)
+- [CRT-006](../../.waveboard/tasks/CRT-006.md)

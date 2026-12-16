@@ -40,5 +40,4 @@ Enforced in `src-tauri/src/runtime/` and `src-tauri/src/persistence/` (`CRT-005`
 - **Executed:** None yet (pre-M0).
 
 ## Links
-- [Technical Specification](../technical-spec.md)
 - [CRT-005](../../.waveboard/tasks/CRT-005.md)

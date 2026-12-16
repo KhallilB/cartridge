@@ -38,5 +38,4 @@ Owned by `src-tauri/src/mcp/` and `crates/mcp-stdio-shim/` (`CRT-007`, `CRT-011`
 - **Executed:** None yet (pre-M0).
 
 ## Links
-- [PRD](../prd.md)
 - [Cartridge MCP Skill](../../.agents/skills/cartridge-mcp/SKILL.md)

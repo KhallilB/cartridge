@@ -20,6 +20,14 @@ src-tauri/target/
 *.ips
 *.ups
 
+# Internal planning docs (keep ADRs, README, and contributing public)
+docs/prd.md
+docs/technical-spec.md
+docs/glossary.md
+docs/traceability.md
+docs/areas/
+docs/verticals/
+
 # OS & env
 .DS_Store
 .env

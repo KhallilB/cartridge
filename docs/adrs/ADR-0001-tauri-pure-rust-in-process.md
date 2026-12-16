@@ -40,5 +40,4 @@ Pending M0 (`CRT-001`..`CRT-004`).
 - **Executed:** None yet (pre-M0).
 
 ## Links
-- [Technical Specification](../technical-spec.md)
 - [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md)

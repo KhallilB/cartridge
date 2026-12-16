@@ -17,10 +17,8 @@ You import a ROM you are authorized to use, inspect and edit it in a clean visua
 
 ## Documentation
 
-- [Product Requirements Document](docs/prd.md) — Product thesis, 3-layer compatibility, observable agent UX, and MVP milestones (`M0`–`M3`).
-- [Technical Specification](docs/technical-spec.md) — Tauri + Rust architecture, `PlatformAdapter` / `GameAdapter` traits, SQLite schema, `libmgba` zero-JSON media path, and MCP endpoints.
+- [Architecture Decision Records](docs/adrs/README.md) — Core architectural choices (Tauri + Rust, 3-layer adapters, embedded `libmgba`, MCP).
 - [Contributing & Waveboard Workflow](docs/contributing.md) — How to pick up tickets, run checks, and work in isolated worktrees.
-- [Glossary](docs/glossary.md) — Shared terms across runtime, adapters, and UI.
 
 ## Roadmap
 

@@ -116,7 +116,10 @@
   "tests": {
     "files": [
       "**/*.test.{js,mjs,ts,mts,tsx}",
-      "**/*_test.go"
+      "src-tauri/src/**/*.rs",
+      "src-tauri/tests/**/*.rs",
+      "crates/*/src/**/*.rs",
+      "crates/*/tests/**/*.rs"
     ],
     "unwalked": [
       "node_modules",

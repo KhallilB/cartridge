@@ -11,21 +11,27 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
   - `src/` (React UI) and `src-tauri/src/mcp/` render and validate purely from `EntitySchema` and `CapabilityDescriptor`.
 - **Fail closed:** Never guess binary offsets on unverified or repointed ROMs; downgrade to Layer 1 generic mode.
 - **Zero sidecars:** Keep `libmgba` (behind `EmulatorCore`), `rusqlite`, BPS patching, and ROM adapters in-process in Rust.
+- **ADR precedence:** Any consequential change to process topology, trust boundaries, SQLite/profile schemas, or major dependencies requires an ADR in `docs/adrs/` following `docs/adrs/README.md` and `docs/adrs/TEMPLATE.md`.
 - **No retail ROMs in git:** Never commit `.gba`, `.sav`, `.bps`, or copyrighted game assets. All automated tests use original clean-room homebrew fixtures.
 
 ## Verification
 
 ```bash
-# Rust backend (once src-tauri/Cargo.toml exists)
-cargo test --manifest-path src-tauri/Cargo.toml
-cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+# Docs & ADR structure
+python3 scripts/check-adrs.py docs/adrs/
+
+# Rust backend (once Cargo.toml exists)
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
 
 # WebView frontend (once package.json exists)
 npm run typecheck
+npm run lint
 npm test
 
 # Waveboard graph health
-waveboard task check --all
+waveboard task check --all --allow-blocked-drafts
 ```
 
 ## Commits & Workflow

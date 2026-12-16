@@ -1,0 +1,30 @@
+# Architecture Decision Records (ADRs)
+
+Cartridge records consequential architectural decisions in `docs/adrs/`.
+
+## When to write an ADR
+
+Write or supersede an ADR when a change alters:
+- **Process topology or runtime ownership** (e.g., in-process vs. sidecar, mutation authority)
+- **Trust or security boundaries** (e.g., MCP auth, approval gates, ROM immutability)
+- **Data durability or compatibility** (e.g., SQLite schema, blob storage, `.toml` profile format)
+- **Major dependencies** (e.g., `libmgba`, Tauri v2, pure-Rust BPS)
+
+Routine bug fixes, local refactors, and new `.toml` game profiles under an existing contract do **not** need a new ADR.
+
+## Rules & precedence
+
+1. **One commitment per ADR:** Keep each decision focused on one independently changeable choice.
+2. **Use `TEMPLATE.md`:** Every ADR must include all required sections (`Status`, `Context`, `Decision`, `Options considered`, `Consequences`, `Soundness boundary`, `Threat model`, `Non-goals`, `Revisit if`, `Adoption`, `Validation`, `Links`).
+3. **Never rewrite accepted history:** If a premise fails or a choice changes, write a successor ADR and link both directions (`Supersedes` / `Superseded by`).
+4. **Validate before committing:** Run `python3 scripts/check-adrs.py docs/adrs/` before opening a PR.
+
+## Index
+
+| ID | Title | Status |
+| --- | --- | --- |
+| [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md) | Tauri v2 + pure-Rust in-process backend over Electron + sidecars | Proposed (M0 gate) |
+| [ADR-0002](ADR-0002-single-mutation-authority-and-sqlite-blobs.md) | Single runtime mutation authority with 4-table SQLite WAL and SHA-256 blobs | Accepted |
+| [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md) | Three-layer game-agnostic adapters with declarative Gen 3 TOML profiles | Accepted |
+| [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md) | In-process `libmgba` behind `EmulatorCore` with zero-JSON media | Proposed (M0 gate) |
+| [ADR-0005](ADR-0005-external-mcp-clients-over-embedded-llm.md) | External MCP clients (`agy`, Claude Code, Codex CLI) over embedded LLM host | Accepted |

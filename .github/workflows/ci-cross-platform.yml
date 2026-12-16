@@ -1,6 +1,13 @@
 name: CI — Cross-Platform
 
 on:
+  pull_request:
+    paths:
+      - "third_party/**"
+      - "src-tauri/build.rs"
+      - "src-tauri/wrapper.h"
+      - "src-tauri/src/emulator/**"
+      - ".github/workflows/ci-cross-platform.yml"
   push:
     branches: [main]
   workflow_dispatch:
@@ -19,6 +26,8 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

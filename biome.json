@@ -20,6 +20,7 @@
       "target/**",
       "src-tauri/target/**",
       "src-tauri/gen/**",
+      "third_party/**",
       "waveboard.json",
       "package-lock.json"
     ]

@@ -10,10 +10,14 @@ name = "cartridge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
+bindgen = "0.71"
+cmake = "0.1"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+cpal = "0.15"
 crc32fast = "1"
+rtrb = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

@@ -1,12 +1,25 @@
-name: CI
+name: Native Matrix
 
 on:
-  pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/build.rs"
+      - "third_party/**"
+      - ".github/workflows/native-matrix.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  rust:
+  verify:
+    name: Native Toolchain & Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -16,13 +29,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-      - name: Provision cmake and libclang (macOS)
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Provision cmake & libclang (macOS)
         if: runner.os == 'macOS'
         run: |
           brew install cmake llvm
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
-      - name: Provision cmake and libclang (Windows)
+      - name: Provision cmake & libclang (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -33,30 +47,14 @@ jobs:
             choco install llvm -y
           }
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
-      - name: Verify native build toolchain
+      - name: Verify native toolchain
         shell: bash
         run: |
           cmake --version
           test -n "$LIBCLANG_PATH"
-      - name: Check Rust formatting, clippy, and tests
+      - name: Clippy & tests
         shell: bash
         run: |
           mkdir -p dist
-          cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
-
-  frontend:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Check TypeScript, Biome lint, build, and tests
-        run: |
-          npm ci
-          npm run typecheck
-          npm run lint
-          npm run build
-          npm test

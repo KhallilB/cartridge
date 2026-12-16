@@ -36,3 +36,23 @@ waveboard task check --all --allow-blocked-drafts
 - Use **Conventional Commits** (`feat(scope): ...`, `fix(scope): ...`, `docs(scope): ...`) with **SSH-signed commits** (`git commit -S`). Never add AI attribution trailers.
 - Track tasks in `.waveboard/tasks/` via `waveboard task pickup` / `waveboard task ac` and work in isolated worktrees cut from `origin/main`.
 - Keep PRs small, single-owner, and linked via `Closes: CRT-<id>` in `.github/PULL_REQUEST_TEMPLATE.md`.
+
+## Code Review Rules
+
+Follow the full research-backed standard in `docs/review-guidelines.md` plus directory-scoped rules in `src-tauri/AGENTS.md` and `src/AGENTS.md`. Do not repeat checks already enforced by `rustfmt`, `clippy`, `biome`, or `tsc`.
+
+- **Single mutation authority (P0):**
+  - **Flag:** Any code outside `src-tauri/src/runtime/` that writes ROM bytes, mutates project state, or commits revisions (including Tauri commands, MCP handlers, adapters, or WebView code).
+  - **Safe path:** Route all state mutations through typed requests into `src-tauri/src/runtime/`.
+- **3-layer agnosticism & pure SDK (P1):**
+  - **Flag:** Hardcoded game titles, ROM offsets, or Gen 3 assumptions in `src-tauri/src/runtime/`, `src-tauri/src/mcp/`, or `src/`; or imports of `tauri`, `rusqlite`, `libmgba`, `cpal`, or adapters inside `src-tauri/src/sdk/`.
+  - **Safe path:** Keep `sdk/` dependency-free; express Gen 3 layouts in `profiles/*.toml` and drive UI/MCP purely from `EntitySchema` and `CapabilityDescriptor`.
+- **Fail-closed parsing (P0/P1):**
+  - **Flag:** Guessing binary offsets, silent clamping, or continuing in Layer 2 mode when a ROM header, fingerprint, pointer table, or TOML profile check fails; or passing raw unvalidated offsets/JSON deep into domain logic.
+  - **Safe path:** Parse and validate at the boundary into typed domain structs, and downgrade cleanly to Layer 1 generic mode on any verification mismatch.
+- **Zero sidecars & ADR gate (P0):**
+  - **Flag:** Spawning external processes/sidecars, changing process topology, trust boundaries, SQLite/profile schemas, or adding major dependencies without a corresponding ADR in `docs/adrs/`.
+  - **Safe path:** Keep emulation, patching, and storage in-process in Rust; record structural changes in a new or superseding ADR first.
+- **Clean-room assets & tests (P0/P1):**
+  - **Flag:** Any `.gba`, `.sav`, `.bps`, or copyrighted game asset in the diff, or behavior changes/bug fixes without tests.
+  - **Safe path:** Test against clean-room fixtures in `fixtures/` with targeted unit/integration tests that prove the behavior.

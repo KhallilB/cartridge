@@ -1,4 +1,4 @@
-name: Frontend
+name: CI — Frontend
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ on:
       - "tsconfig.json"
       - "vite.config.ts"
       - "biome.json"
-      - ".github/workflows/frontend.yml"
+      - ".github/workflows/ci-frontend.yml"
   push:
     branches: [main]
     paths:
@@ -21,7 +21,7 @@ on:
       - "tsconfig.json"
       - "vite.config.ts"
       - "biome.json"
-      - ".github/workflows/frontend.yml"
+      - ".github/workflows/ci-frontend.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,7 +29,7 @@ concurrency:
 
 jobs:
   check:
-    name: TypeScript, Biome & Vitest
+    name: Lint, Typecheck & Test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

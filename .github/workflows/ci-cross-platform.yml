@@ -1,4 +1,4 @@
-name: Native Matrix
+name: CI — Cross-Platform
 
 on:
   push:
@@ -11,15 +11,15 @@ on:
       - "src-tauri/Cargo.toml"
       - "src-tauri/build.rs"
       - "third_party/**"
-      - ".github/workflows/native-matrix.yml"
+      - ".github/workflows/ci-cross-platform.yml"
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  verify:
-    name: Native Toolchain & Tests (${{ matrix.os }})
+  test:
+    name: Test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -52,7 +52,7 @@ jobs:
         run: |
           cmake --version
           test -n "$LIBCLANG_PATH"
-      - name: Clippy & tests
+      - name: Clippy & test
         shell: bash
         run: |
           mkdir -p dist

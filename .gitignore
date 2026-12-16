@@ -1,7 +1,9 @@
 # Build & dependencies
 node_modules/
 dist/
+target/
 src-tauri/target/
+src-tauri/gen/
 *.rs.bk
 
 # Worktrees & local agent state

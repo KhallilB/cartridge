@@ -17,17 +17,34 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-      - name: Check Rust formatting, clippy, and tests (when Cargo.toml exists)
+      - name: Provision cmake and libclang (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: Provision cmake and libclang (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
+            choco install cmake --installargs 'ADD_CMAKE_TO_PATH=System' -y
+          }
+          if (-not (Test-Path "C:\Program Files\LLVM\bin\libclang.dll")) {
+            choco install llvm -y
+          }
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - name: Verify native build toolchain
         shell: bash
         run: |
-          if [ -f Cargo.toml ] || [ -f src-tauri/Cargo.toml ]; then
-            MANIFEST=$([ -f Cargo.toml ] && echo "Cargo.toml" || echo "src-tauri/Cargo.toml")
-            cargo fmt --manifest-path "$MANIFEST" -- --check
-            cargo clippy --manifest-path "$MANIFEST" --all-targets -- -D warnings
-            cargo test --manifest-path "$MANIFEST"
-          else
-            echo "No Cargo.toml yet (pre-M0 scaffold); skipping Rust checks."
-          fi
+          cmake --version
+          test -n "$LIBCLANG_PATH"
+      - name: Check Rust formatting, clippy, and tests
+        shell: bash
+        run: |
+          mkdir -p dist
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
 
   frontend:
     runs-on: ubuntu-latest
@@ -36,13 +53,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Check TypeScript, Biome lint, and tests (when package.json exists)
+      - name: Check TypeScript, Biome lint, build, and tests
         run: |
-          if [ -f package.json ]; then
-            npm ci
-            npm run typecheck
-            npm run lint
-            npm test
-          else
-            echo "No package.json yet (pre-M0 scaffold); skipping frontend checks."
-          fi
+          npm ci
+          npm run typecheck
+          npm run lint
+          npm run build
+          npm test

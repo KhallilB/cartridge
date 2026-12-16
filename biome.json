@@ -14,6 +14,14 @@
     "lineWidth": 100
   },
   "files": {
-    "ignore": ["dist/**", "node_modules/**", "src-tauri/target/**"]
+    "ignore": [
+      "dist/**",
+      "node_modules/**",
+      "target/**",
+      "src-tauri/target/**",
+      "src-tauri/gen/**",
+      "waveboard.json",
+      "package-lock.json"
+    ]
   }
 }

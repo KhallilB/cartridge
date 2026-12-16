@@ -1,0 +1,8 @@
+[package]
+name = "mcp-stdio-shim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Stdio JSON-RPC proxy to Cartridge's local authenticated /mcp endpoint"
+
+[dependencies]

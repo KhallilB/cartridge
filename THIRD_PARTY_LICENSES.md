@@ -1,6 +1,6 @@
 # Third-Party Licenses
 
-Cartridge itself is licensed under the MIT License ([LICENSE](LICENSE)). Distributed binaries statically link the following third-party component under its own license:
+Cartridge itself is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0, [LICENSE](LICENSE)). Distributed binaries statically link the following third-party component under its own license:
 
 ## libmgba (`third_party/mgba`)
 
@@ -15,5 +15,5 @@ Cartridge itself is licensed under the MIT License ([LICENSE](LICENSE)). Distrib
 
 `libmgba` is used unmodified as a pinned git submodule (`third_party/mgba`). Under MPL-2.0 Section 3.1 and 3.2:
 - Any modifications made to MPL-2.0 covered files under `third_party/mgba/` must remain licensed under MPL-2.0 and their source made available alongside distributed binaries.
-- Cartridge files outside `third_party/mgba/` form a Larger Work under MPL-2.0 Section 3.3 and remain licensed under MIT.
+- Cartridge files outside `third_party/mgba/` form a Larger Work under MPL-2.0 Section 3.3 (AGPL-3.0 is a Secondary License under MPL-2.0 Section 1.12) and remain licensed under AGPL-3.0.
 - Desktop installers and release archives must include this notice and a copy of `third_party/mgba/LICENSE`.

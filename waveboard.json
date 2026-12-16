@@ -142,6 +142,43 @@
     "requireAnchors": "warn"
   },
   "sessions": {
-    "replyRouter": {}
+    "replyRouter": {},
+    "modelRouting": [
+      {
+        "match": { "label": "ffi-or-binary" },
+        "tier": "frontier",
+        "reason": "libmgba C-FFI and Gen 3 binary/LZ77 decoding"
+      },
+      {
+        "match": { "seam": "command-registry" },
+        "tier": "frontier",
+        "reason": "Core SDK traits and single-writer runtime contracts"
+      },
+      {
+        "match": { "seam": "sqlite-schema" },
+        "tier": "frontier",
+        "reason": "SQLite WAL, atomic blobs, and CAS transactions"
+      },
+      {
+        "match": { "area": "ui" },
+        "tier": "balanced",
+        "reason": "React/TS WebView panes and schema-driven forms"
+      },
+      {
+        "match": { "seam": "none", "kind": "slice" },
+        "tier": "fast",
+        "reason": "Bounded unseamed slices against merged contracts"
+      },
+      {
+        "match": { "seam": "none", "kind": "spike" },
+        "tier": "fast",
+        "reason": "Self-contained spikes with reference test vectors"
+      },
+      {
+        "match": { "kind": "chore" },
+        "tier": "fast",
+        "reason": "Workspace bootstrap and clean-room fixtures"
+      }
+    ]
   }
 }

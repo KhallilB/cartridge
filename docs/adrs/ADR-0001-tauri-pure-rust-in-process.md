@@ -1,7 +1,7 @@
 # ADR-0001: Tauri v2 + Pure-Rust In-Process Backend Over Electron + Sidecars
 
 ## Status
-Proposed (2026-12-15) — gated on M0 spikes (`CRT-001`, `CRT-002`, `CRT-003`).
+Accepted (2026-12-16) — M0 spikes passed (`CRT-016`, `CRT-002`, `CRT-003`, `CRT-001`).
 
 ## Context
 Cartridge needs a cross-platform desktop workbench (macOS arm64, Windows x64) that edits GBA ROMs, runs `libmgba`, persists revision history, and serves MCP clients. Keeping Node.js, `.NET` (`HexManiac.Core`), and an external emulator as separate sidecars adds IPC hops, cross-platform packaging complexity, and macOS WPF/GDI+ risk. The premise that could fail is that a pure-Rust Gen 3 `.toml` engine and `libmgba` Rust FFI can be built faster in M0 than wrapping `.NET` and Node.
@@ -33,11 +33,15 @@ Defends against sidecar version drift, orphaned background daemons, and unauthen
 `CRT-001` (`libmgba` FFI) or `CRT-003` (Gen 3 TOML editing) fails to build cleanly on macOS arm64 or Windows x64 within the 3–4 day M0 spike.
 
 ## Adoption
-Pending M0 (`CRT-001`..`CRT-004`).
+M0 spikes complete (`CRT-016`, `CRT-002`, `CRT-003`, `CRT-001`); M1 SDK traits (`CRT-004`) next.
 
 ## Validation
 - **Planned:** `CRT-001` (`libmgba` FFI boot), `CRT-002` (pure-Rust BPS), `CRT-003` (Emerald `.toml` edit), and `cargo check --workspace`.
-- **Executed:** None yet (pre-M0).
+- **Executed:**
+  - `CRT-016` (PR #4): deterministic 256-byte clean-room GBA homebrew fixture verified with zero copyrighted logo bytes.
+  - `CRT-002` (PR #5): pure-Rust BPS1 encoder/decoder verified byte-for-byte against Flips reference vectors.
+  - `CRT-003` (PR #6): declarative Gen 3 `.toml` engine verified with schema-driven edits and fail-closed Layer 1 downgrade.
+  - `CRT-001` (PR #7): `libmgba` 0.10.5 static CMake + `bindgen` 0.72 FFI passed `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` on macOS arm64 (27.2s local cold build; 1m51s CI), Ubuntu (2m32s CI), and Windows x64 (4m51s CI).
 
 ## Links
 - [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md)

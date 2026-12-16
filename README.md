@@ -19,6 +19,7 @@ You import a ROM you are authorized to use, inspect and edit it in a clean visua
 
 - [Architecture Decision Records](docs/adrs/README.md) — Core architectural choices (Tauri + Rust, 3-layer adapters, embedded `libmgba`, MCP).
 - [Contributing & Waveboard Workflow](docs/contributing.md) — How to pick up tickets, run checks, and work in isolated worktrees.
+- [Third-Party Licenses](THIRD_PARTY_LICENSES.md) — MPL-2.0 notice for embedded `libmgba` (`third_party/mgba`).
 
 ## Roadmap
 

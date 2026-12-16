@@ -1,0 +1,422 @@
+use std::ffi::{c_char, c_int, c_void};
+use std::ptr::{self, NonNull};
+use std::sync::Once;
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::emulator::audio::AUDIO_RING_CAPACITY;
+use crate::emulator::core::{
+    EmulatorCore, EmulatorError, FRAME_PIXELS, FRAME_RGBA_BYTES, GBA_WIDTH,
+};
+
+#[allow(
+    non_camel_case_types,
+    non_snake_case,
+    non_upper_case_globals,
+    dead_code,
+    clippy::all
+)]
+mod sys {
+    include!(concat!(env!("OUT_DIR"), "/mgba_bindings.rs"));
+}
+
+const MIN_GBA_ROM_BYTES: usize = 0xC0;
+const AUDIO_BUFFER_FRAMES: usize = 2048;
+const AUDIO_SCRATCH_FRAMES: usize = 2048;
+const AUDIO_SCRATCH_SAMPLES: usize = AUDIO_SCRATCH_FRAMES * 2;
+const DEFAULT_SAMPLE_RATE: u32 = 44_100;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+type CLogVaList = *mut sys::__va_list_tag;
+#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+type CLogVaList = sys::va_list;
+
+unsafe extern "C" fn noop_log(
+    _logger: *mut sys::mLogger,
+    _category: c_int,
+    _level: sys::mLogLevel,
+    _format: *const c_char,
+    _args: CLogVaList,
+) {
+}
+
+// Static MSVC builds strip .CRT$XCU log-category constructors, leaving mLogCategoryName(0) == NULL;
+// installing a no-op logger avoids Windows printf("%s", NULL) access violations and silences stdout.
+fn install_silent_logger() {
+    static INIT: Once = Once::new();
+    static mut LOGGER: sys::mLogger = sys::mLogger {
+        log: Some(noop_log),
+        filter: ptr::null_mut(),
+    };
+    INIT.call_once(|| unsafe {
+        sys::mLogSetDefaultLogger(&raw mut LOGGER);
+    });
+}
+
+/// Quarantined `libmgba` C-FFI implementation of [`EmulatorCore`].
+pub struct MgbaCore {
+    raw: NonNull<sys::mCore>,
+    config_initialized: bool,
+    rom_loaded: bool,
+    sample_rate: u32,
+    // Heap-pinned so `mCore::setVideoBuffer` pointer stays valid across moves of `MgbaCore`.
+    video_buf: Box<[u32; FRAME_PIXELS]>,
+    rgba_buffers: [Box<[u8; FRAME_RGBA_BYTES]>; 2],
+    front_buffer: usize,
+    audio_scratch: Box<[i16; AUDIO_SCRATCH_SAMPLES]>,
+    audio_producer: Producer<i16>,
+    audio_consumer: Consumer<i16>,
+}
+
+// `MgbaCore` uniquely owns its `mCore` instance and heap buffers; no pointers escape.
+unsafe impl Send for MgbaCore {}
+
+impl MgbaCore {
+    pub fn new(sample_rate: u32) -> Result<Self, EmulatorError> {
+        install_silent_logger();
+        let rate = if sample_rate == 0 {
+            DEFAULT_SAMPLE_RATE
+        } else {
+            sample_rate
+        };
+
+        let raw_ptr = unsafe { sys::mCoreCreate(sys::mPlatform_mPLATFORM_GBA) };
+        let raw =
+            NonNull::new(raw_ptr).ok_or(EmulatorError::InitFailed("mCoreCreate returned null"))?;
+
+        let video_buf = vec![0u32; FRAME_PIXELS]
+            .into_boxed_slice()
+            .try_into()
+            .expect("exact pixel buffer length");
+        let rgba_a: Box<[u8; FRAME_RGBA_BYTES]> = vec![0u8; FRAME_RGBA_BYTES]
+            .into_boxed_slice()
+            .try_into()
+            .expect("exact RGBA buffer length");
+        let rgba_b: Box<[u8; FRAME_RGBA_BYTES]> = vec![0u8; FRAME_RGBA_BYTES]
+            .into_boxed_slice()
+            .try_into()
+            .expect("exact RGBA buffer length");
+        let audio_scratch: Box<[i16; AUDIO_SCRATCH_SAMPLES]> = vec![0i16; AUDIO_SCRATCH_SAMPLES]
+            .into_boxed_slice()
+            .try_into()
+            .expect("exact audio scratch length");
+        let (audio_producer, audio_consumer) = RingBuffer::<i16>::new(AUDIO_RING_CAPACITY);
+
+        let mut core = Self {
+            raw,
+            config_initialized: false,
+            rom_loaded: false,
+            sample_rate: rate,
+            video_buf,
+            rgba_buffers: [rgba_a, rgba_b],
+            front_buffer: 0,
+            audio_scratch,
+            audio_producer,
+            audio_consumer,
+        };
+
+        unsafe {
+            let m = core.raw.as_mut();
+            let init_fn = m
+                .init
+                .ok_or(EmulatorError::InitFailed("mCore::init is null"))?;
+            if !init_fn(m) {
+                return Err(EmulatorError::InitFailed("mCore::init returned false"));
+            }
+
+            let set_video = m
+                .setVideoBuffer
+                .ok_or(EmulatorError::InitFailed("mCore::setVideoBuffer is null"))?;
+            set_video(m, core.video_buf.as_mut_ptr(), GBA_WIDTH);
+
+            sys::mCoreInitConfig(m, ptr::null());
+            core.config_initialized = true;
+            sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"useBios".as_ptr(), 0);
+            sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"skipBios".as_ptr(), 1);
+            sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"logLevel".as_ptr(), 0);
+            sys::mCoreLoadForeignConfig(m, &m.config);
+
+            if let Some(set_audio_buf) = m.setAudioBufferSize {
+                set_audio_buf(m, AUDIO_BUFFER_FRAMES);
+            }
+        }
+
+        Ok(core)
+    }
+
+    fn configure_audio_rates(&mut self) {
+        unsafe {
+            let m = self.raw.as_mut();
+            let (Some(freq_fn), Some(get_ch)) = (m.frequency, m.getAudioChannel) else {
+                return;
+            };
+            let clock_rate = f64::from(freq_fn(m));
+            let sample_rate = f64::from(self.sample_rate);
+            let left = get_ch(m, 0);
+            let right = get_ch(m, 1);
+            if !left.is_null() {
+                sys::blip_set_rates(left, clock_rate, sample_rate);
+            }
+            if !right.is_null() {
+                sys::blip_set_rates(right, clock_rate, sample_rate);
+            }
+        }
+    }
+
+    fn convert_video_to_back_buffer(&mut self) {
+        let back = 1 - self.front_buffer;
+        let dst = &mut *self.rgba_buffers[back];
+        let (chunks, _) = dst.as_chunks_mut::<4>();
+        // On little-endian desktop builds, mGBA color_t is 0x00BBGGRR; force opaque alpha 0xFF.
+        for (pixel, chunk) in self.video_buf.iter().zip(chunks.iter_mut()) {
+            let bytes = pixel.to_le_bytes();
+            chunk[0] = bytes[0];
+            chunk[1] = bytes[1];
+            chunk[2] = bytes[2];
+            chunk[3] = 0xFF;
+        }
+        self.front_buffer = back;
+    }
+
+    fn harvest_audio_samples(&mut self) {
+        unsafe {
+            let m = self.raw.as_mut();
+            let Some(get_ch) = m.getAudioChannel else {
+                return;
+            };
+            let left = get_ch(m, 0);
+            let right = get_ch(m, 1);
+            if left.is_null() || right.is_null() {
+                return;
+            }
+
+            loop {
+                let avail_l = sys::blip_samples_avail(left).max(0) as usize;
+                let avail_r = sys::blip_samples_avail(right).max(0) as usize;
+                let frames = avail_l.min(avail_r).min(AUDIO_SCRATCH_FRAMES);
+                if frames == 0 {
+                    break;
+                }
+
+                let read_l = sys::blip_read_samples(
+                    left,
+                    self.audio_scratch.as_mut_ptr(),
+                    frames as c_int,
+                    1,
+                )
+                .max(0) as usize;
+                let read_r = sys::blip_read_samples(
+                    right,
+                    self.audio_scratch.as_mut_ptr().add(1),
+                    frames as c_int,
+                    1,
+                )
+                .max(0) as usize;
+                let stereo_frames = read_l.min(read_r);
+                let sample_count = stereo_frames * 2;
+                for &sample in &self.audio_scratch[..sample_count] {
+                    if self.audio_producer.push(sample).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Drop for MgbaCore {
+    fn drop(&mut self) {
+        unsafe {
+            let m = self.raw.as_mut();
+            if self.config_initialized {
+                sys::mCoreConfigDeinit(&mut m.config);
+                self.config_initialized = false;
+            }
+            if let Some(deinit_fn) = m.deinit {
+                deinit_fn(m);
+            }
+        }
+    }
+}
+
+impl EmulatorCore for MgbaCore {
+    fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<(), EmulatorError> {
+        if rom_bytes.len() < MIN_GBA_ROM_BYTES {
+            return Err(EmulatorError::InvalidRom("ROM smaller than GBA header"));
+        }
+
+        unsafe {
+            // VFileMemChunk copies the bytes so mGBA owns its backing buffer until unload/deinit.
+            let vf = sys::VFileMemChunk(rom_bytes.as_ptr().cast::<c_void>(), rom_bytes.len());
+            if vf.is_null() {
+                return Err(EmulatorError::InvalidRom("VFileMemChunk allocation failed"));
+            }
+
+            let m = self.raw.as_mut();
+            let valid = m.isROM.is_some_and(|check| check(vf));
+            if !valid {
+                if let Some(close_fn) = (*vf).close {
+                    close_fn(vf);
+                }
+                return Err(EmulatorError::InvalidRom("not a valid GBA ROM header"));
+            }
+
+            let loaded = m.loadROM.is_some_and(|load| load(m, vf));
+            if !loaded {
+                if let Some(close_fn) = (*vf).close {
+                    close_fn(vf);
+                }
+                return Err(EmulatorError::InvalidRom("mCore::loadROM rejected image"));
+            }
+
+            if let Some(reset_fn) = m.reset {
+                reset_fn(m);
+            }
+        }
+
+        self.rom_loaded = true;
+        self.configure_audio_rates();
+        Ok(())
+    }
+
+    fn step_frame(&mut self) -> Result<(), EmulatorError> {
+        if !self.rom_loaded {
+            return Err(EmulatorError::RomNotLoaded);
+        }
+
+        unsafe {
+            let m = self.raw.as_mut();
+            let run_frame = m
+                .runFrame
+                .ok_or(EmulatorError::InitFailed("mCore::runFrame is null"))?;
+            run_frame(m);
+        }
+
+        self.convert_video_to_back_buffer();
+        self.harvest_audio_samples();
+        Ok(())
+    }
+
+    fn set_keys(&mut self, keys: u16) {
+        unsafe {
+            let m = self.raw.as_mut();
+            if let Some(set_keys_fn) = m.setKeys {
+                set_keys_fn(m, u32::from(keys));
+            }
+        }
+    }
+
+    fn read_frame_rgba(&self, out: &mut [u8]) -> Result<usize, EmulatorError> {
+        if out.len() < FRAME_RGBA_BYTES {
+            return Err(EmulatorError::BufferTooSmall {
+                expected: FRAME_RGBA_BYTES,
+                actual: out.len(),
+            });
+        }
+        out[..FRAME_RGBA_BYTES].copy_from_slice(&*self.rgba_buffers[self.front_buffer]);
+        Ok(FRAME_RGBA_BYTES)
+    }
+
+    fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    fn drain_audio(&mut self, out: &mut [i16]) -> usize {
+        let mut count = 0;
+        for slot in out.iter_mut() {
+            match self.audio_consumer.pop() {
+                Ok(sample) => {
+                    *slot = sample;
+                    count += 1;
+                }
+                Err(_) => break,
+            }
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::emulator::core::GBA_KEY_A;
+    use crate::homebrew_fixture::build_homebrew_rom;
+
+    #[test]
+    fn homebrew_rom_boots_steps_60_frames_and_flips_red_to_green_on_key_a() {
+        let mut core = MgbaCore::new(44_100).expect("create MgbaCore");
+        core.load_rom(&build_homebrew_rom())
+            .expect("load homebrew ROM");
+
+        for _ in 0..60 {
+            core.step_frame().expect("step frame with KEY_A released");
+        }
+
+        let mut frame = vec![0u8; FRAME_RGBA_BYTES];
+        let written = core.read_frame_rgba(&mut frame).expect("read RGBA frame");
+        assert_eq!(written, FRAME_RGBA_BYTES);
+
+        // BGR555 0x001F -> opaque RGBA red [255, 0, 0, 255] across the screen.
+        let center = (80 * 240 + 120) * 4;
+        assert_eq!(&frame[center..center + 4], &[255, 0, 0, 255]);
+
+        // Press KEY_A and step enough frames for the ROM's full-screen fill loop to redraw green.
+        core.set_keys(GBA_KEY_A);
+        for _ in 0..15 {
+            core.step_frame().expect("step frame with KEY_A pressed");
+        }
+        core.read_frame_rgba(&mut frame).expect("read green frame");
+        assert_eq!(&frame[center..center + 4], &[0, 255, 0, 255]);
+    }
+
+    #[test]
+    fn invalid_and_truncated_roms_return_typed_error_without_panicking() {
+        let mut core = MgbaCore::new(44_100).expect("create MgbaCore");
+        assert!(matches!(
+            core.load_rom(&[]),
+            Err(EmulatorError::InvalidRom(_))
+        ));
+        assert!(matches!(
+            core.load_rom(&[0u8; 64]),
+            Err(EmulatorError::InvalidRom(_))
+        ));
+        let mut garbage = vec![0xAAu8; 512];
+        garbage[0xB2] = 0x00;
+        assert!(matches!(
+            core.load_rom(&garbage),
+            Err(EmulatorError::InvalidRom(_))
+        ));
+    }
+
+    #[test]
+    fn step_frame_before_load_rom_returns_rom_not_loaded() {
+        let mut core = MgbaCore::new(44_100).expect("create MgbaCore");
+        assert_eq!(core.step_frame(), Err(EmulatorError::RomNotLoaded));
+    }
+
+    #[test]
+    fn audio_ring_buffer_drains_non_blocking_after_stepping() {
+        let mut core = MgbaCore::new(44_100).expect("create MgbaCore");
+        core.load_rom(&build_homebrew_rom())
+            .expect("load homebrew ROM");
+        for _ in 0..4 {
+            core.step_frame().expect("step frame");
+        }
+        let mut samples = [0i16; 4096];
+        let mut total_drained = 0;
+        loop {
+            let n = core.drain_audio(&mut samples);
+            if n == 0 {
+                break;
+            }
+            total_drained += n;
+        }
+        assert!(
+            total_drained > 0,
+            "expected stereo PCM samples from libmgba APU"
+        );
+        assert_eq!(total_drained % 2, 0, "stereo PCM sample count must be even");
+        // Subsequent drain returns 0 immediately without blocking.
+        assert_eq!(core.drain_audio(&mut samples), 0);
+    }
+}

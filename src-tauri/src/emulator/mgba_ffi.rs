@@ -137,8 +137,9 @@ impl MgbaCore {
     fn convert_video_to_back_buffer(&mut self) {
         let back = 1 - self.front_buffer;
         let dst = &mut *self.rgba_buffers[back];
+        let (chunks, _) = dst.as_chunks_mut::<4>();
         // On little-endian desktop builds, mGBA color_t is 0x00BBGGRR; force opaque alpha 0xFF.
-        for (pixel, chunk) in self.video_buf.iter().zip(dst.chunks_exact_mut(4)) {
+        for (pixel, chunk) in self.video_buf.iter().zip(chunks.iter_mut()) {
             let bytes = pixel.to_le_bytes();
             chunk[0] = bytes[0];
             chunk[1] = bytes[1];

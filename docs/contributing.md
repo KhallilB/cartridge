@@ -31,3 +31,10 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 - **Respect seams in `waveboard.json`:** Do not run two parallel branches that edit the same seam (`command-registry`, `sqlite-schema`, or `web-shell`).
 - **Keep PRs small:** Target under 400 production lines per PR and fill out `.github/PULL_REQUEST_TEMPLATE.md` with `Closes: CRT-<id>`.
 - **Sign commits:** Use `git commit -S` with SSH signing enabled and no AI attribution trailers.
+
+## 4. Cross-platform FFI & CI notes
+
+- **Initialize submodules in new worktrees:** `third_party/mgba` is a pinned git submodule; run `git submodule update --init --recursive` after cutting a worktree if `third_party/mgba/CMakeLists.txt` is missing.
+- **Keep `bindgen >= 0.72`:** `bindgen 0.71` emits opaque bindings for self-referential C structs (`mCore`, `VFile`) under Ubuntu's Clang 18+.
+- **Keep LF line endings via `.gitattributes`:** Windows runners default to `core.autocrlf=true`, which fails Biome unless `.gitattributes` enforces `eol=lf`.
+- **Preserve Windows static-lib & WASAPI invariants:** Keep the silent `mLogger` installed before `mCoreCreate` (static MSVC strips `.CRT$XCU` log-category constructors, leaving `mLogCategoryName(0) == NULL`) and keep `cpal` on its single persistent `OnceLock` owner thread so Windows WASAPI COM stays alive across stream lifecycles.

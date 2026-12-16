@@ -22,8 +22,8 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 
 | ID | Title | Status |
 | --- | --- | --- |
-| [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md) | Tauri v2 + pure-Rust in-process backend over Electron + sidecars | Proposed (M0 gate) |
+| [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md) | Tauri v2 + pure-Rust in-process backend over Electron + sidecars | Accepted |
 | [ADR-0002](ADR-0002-single-mutation-authority-and-sqlite-blobs.md) | Single runtime mutation authority with 4-table SQLite WAL and SHA-256 blobs | Accepted |
 | [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md) | Three-layer game-agnostic adapters with declarative Gen 3 TOML profiles | Accepted |
-| [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md) | In-process `libmgba` behind `EmulatorCore` with zero-JSON media | Proposed (M0 gate) |
+| [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md) | In-process `libmgba` behind `EmulatorCore` with zero-JSON media | Accepted |
 | [ADR-0005](ADR-0005-external-mcp-clients-over-embedded-llm.md) | External MCP clients (`agy`, Claude Code, Codex CLI) over embedded LLM host | Accepted |

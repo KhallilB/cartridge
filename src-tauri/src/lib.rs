@@ -1,3 +1,6 @@
+#[path = "../../fixtures/homebrew/mod.rs"]
+pub mod homebrew_fixture;
+
 #[tauri::command]
 fn runtime_status() -> &'static str {
     "ok"

@@ -1,5 +1,6 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::fmt::{self, Write};
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -19,7 +20,7 @@ pub struct Gen3Profile {
     pub game_code: String,
     pub base_sha256: String,
     pub signatures: Signatures,
-    pub tables: Tables,
+    pub tables: BTreeMap<String, TableDescriptor>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,11 +34,6 @@ pub struct SignatureCheck {
     pub name: String,
     pub offset: usize,
     pub expected_hex: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct Tables {
-    pub trainers: TableDescriptor,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,32 +61,27 @@ pub struct FieldDescriptor {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FieldValue {
+    U8(u8),
+    Text(String),
+    GbaPtr(u32),
+}
+
+pub type RecordValues = BTreeMap<String, FieldValue>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdapterMode {
     Gen3 { profile_id: String },
     Layer1Generic { reason: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TrainerRecord {
-    pub index: usize,
-    pub trainer_class: u8,
-    pub trainer_name: String,
-    pub party_size: u8,
-    pub party_ptr: u32,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct TrainerEdit {
-    pub trainer_class: Option<u8>,
-    pub trainer_name: Option<String>,
-    pub party_size: Option<u8>,
-    pub party_ptr: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Gen3Error {
     ProfileParse(String),
     DowngradedToGeneric(String),
+    UnknownTable(String),
+    UnknownField(String),
+    TypeMismatch { field: String, expected: FieldKind },
     OutOfBounds(String),
     InvalidTextChar(char),
     TextTooLong { max_chars: usize, actual: usize },
@@ -200,31 +191,37 @@ pub fn verify_rom_against_profile(rom: &[u8], profile: &Gen3Profile) -> AdapterM
             return fail("signature mismatch");
         }
     }
-    let t = &profile.tables.trainers;
-    let end = t
-        .record_size
-        .checked_mul(t.count)
-        .and_then(|n| t.offset.checked_add(n));
-    if end.is_none_or(|e| e > rom.len()) {
-        return fail("trainer table exceeds ROM bounds");
+    for (name, t) in &profile.tables {
+        let end = t
+            .record_size
+            .checked_mul(t.count)
+            .and_then(|n| t.offset.checked_add(n));
+        let fields_ok = t.fields.iter().all(|f| {
+            f.offset
+                .checked_add(f.length)
+                .is_some_and(|e| e <= t.record_size)
+        });
+        if end.is_none_or(|e| e > rom.len()) || !fields_ok {
+            return AdapterMode::Layer1Generic {
+                reason: format!("table '{name}' exceeds ROM or record bounds"),
+            };
+        }
     }
     AdapterMode::Gen3 {
         profile_id: profile.id.clone(),
     }
 }
 
-fn span(t: &TableDescriptor, name: &str, kind: FieldKind) -> Result<(usize, usize), Gen3Error> {
-    let f = t.fields.iter().find(|f| f.name == name && f.kind == kind);
-    let f = f.ok_or_else(|| Gen3Error::ProfileParse(name.into()))?;
-    let end = f
-        .offset
-        .checked_add(f.length)
-        .filter(|&e| e <= t.record_size);
-    end.map(|e| (f.offset, e))
-        .ok_or_else(|| Gen3Error::OutOfBounds(name.into()))
-}
-
-fn rec_span(rom_len: usize, t: &TableDescriptor, idx: usize) -> Result<(usize, usize), Gen3Error> {
+fn table_and_span<'a>(
+    rom_len: usize,
+    p: &'a Gen3Profile,
+    table_name: &str,
+    idx: usize,
+) -> Result<(&'a TableDescriptor, usize, usize), Gen3Error> {
+    let t = p
+        .tables
+        .get(table_name)
+        .ok_or_else(|| Gen3Error::UnknownTable(table_name.into()))?;
     let s = (idx < t.count)
         .then(|| t.offset.checked_add(idx * t.record_size))
         .flatten();
@@ -232,61 +229,85 @@ fn rec_span(rom_len: usize, t: &TableDescriptor, idx: usize) -> Result<(usize, u
         .and_then(|o| o.checked_add(t.record_size))
         .filter(|&e| e <= rom_len);
     match (s, e) {
-        (Some(s), Some(e)) => Ok((s, e)),
-        _ => Err(Gen3Error::OutOfBounds(format!("trainer {idx}"))),
+        (Some(s), Some(e)) => Ok((t, s, e)),
+        _ => Err(Gen3Error::OutOfBounds(format!("{table_name}[{idx}]"))),
     }
 }
 
-pub fn read_trainer(rom: &[u8], p: &Gen3Profile, idx: usize) -> Result<TrainerRecord, Gen3Error> {
-    let t = &p.tables.trainers;
-    let (s, e) = rec_span(rom.len(), t, idx)?;
-    let rec = &rom[s..e];
-    let (c0, _) = span(t, "trainer_class", FieldKind::U8)?;
-    let (n0, n1) = span(t, "trainer_name", FieldKind::Gen3Text)?;
-    let (s0, _) = span(t, "party_size", FieldKind::U8)?;
-    let (p0, p1) = span(t, "party_ptr", FieldKind::GbaPtr)?;
-    let ptr: [u8; 4] = rec[p0..p1]
-        .try_into()
-        .map_err(|_| Gen3Error::OutOfBounds("ptr".into()))?;
-    Ok(TrainerRecord {
-        index: idx,
-        trainer_class: rec[c0],
-        trainer_name: decode_gen3_text(&rec[n0..n1]),
-        party_size: rec[s0],
-        party_ptr: u32::from_le_bytes(ptr),
-    })
+fn field_bounds(f: &FieldDescriptor, record_size: usize) -> Result<(usize, usize), Gen3Error> {
+    f.offset
+        .checked_add(f.length)
+        .filter(|&e| e <= record_size)
+        .map(|e| (f.offset, e))
+        .ok_or_else(|| Gen3Error::OutOfBounds(f.name.clone()))
 }
 
-pub fn stage_trainer_edit(
+pub fn read_record(
+    rom: &[u8],
+    p: &Gen3Profile,
+    table_name: &str,
+    idx: usize,
+) -> Result<RecordValues, Gen3Error> {
+    let (t, s, e) = table_and_span(rom.len(), p, table_name, idx)?;
+    let rec = &rom[s..e];
+    let mut out = RecordValues::new();
+    for f in &t.fields {
+        let (o0, o1) = field_bounds(f, t.record_size)?;
+        let val = match f.kind {
+            FieldKind::U8 => FieldValue::U8(rec[o0]),
+            FieldKind::Gen3Text => FieldValue::Text(decode_gen3_text(&rec[o0..o1])),
+            FieldKind::GbaPtr => {
+                let bytes: [u8; 4] = rec[o0..o1]
+                    .try_into()
+                    .map_err(|_| Gen3Error::OutOfBounds(f.name.clone()))?;
+                FieldValue::GbaPtr(u32::from_le_bytes(bytes))
+            }
+        };
+        out.insert(f.name.clone(), val);
+    }
+    Ok(out)
+}
+
+pub fn stage_record_edit(
     base: &[u8],
     p: &Gen3Profile,
+    table_name: &str,
     idx: usize,
-    edit: &TrainerEdit,
+    patch: &RecordValues,
 ) -> Result<Vec<u8>, Gen3Error> {
     if let AdapterMode::Layer1Generic { reason } = verify_rom_against_profile(base, p) {
         return Err(Gen3Error::DowngradedToGeneric(reason));
     }
-    let t = &p.tables.trainers;
-    let (s, e) = rec_span(base.len(), t, idx)?;
+    let (t, s, e) = table_and_span(base.len(), p, table_name, idx)?;
     let mut staged = base.to_vec();
     let rec = &mut staged[s..e];
-    if let Some(c) = edit.trainer_class {
-        rec[span(t, "trainer_class", FieldKind::U8)?.0] = c;
-    }
-    if let Some(ref n) = edit.trainer_name {
-        let (o0, o1) = span(t, "trainer_name", FieldKind::Gen3Text)?;
-        rec[o0..o1].copy_from_slice(&encode_gen3_text(n, o1 - o0)?);
-    }
-    if let Some(sz) = edit.party_size {
-        rec[span(t, "party_size", FieldKind::U8)?.0] = sz;
-    }
-    if let Some(ptr) = edit.party_ptr {
-        let max = GBA_ROM_BASE_ADDR + (base.len() as u32).min(GBA_ROM_MAX_SIZE);
-        if !(GBA_ROM_BASE_ADDR..max).contains(&ptr) {
-            return Err(Gen3Error::InvalidGbaPointer(ptr));
+    let max_ptr = GBA_ROM_BASE_ADDR + (base.len() as u32).min(GBA_ROM_MAX_SIZE);
+
+    for (name, value) in patch {
+        let f = t
+            .fields
+            .iter()
+            .find(|f| f.name == *name)
+            .ok_or_else(|| Gen3Error::UnknownField(name.clone()))?;
+        let (o0, o1) = field_bounds(f, t.record_size)?;
+        match (&f.kind, value) {
+            (FieldKind::U8, FieldValue::U8(v)) => rec[o0] = *v,
+            (FieldKind::Gen3Text, FieldValue::Text(s)) => {
+                rec[o0..o1].copy_from_slice(&encode_gen3_text(s, o1 - o0)?);
+            }
+            (FieldKind::GbaPtr, FieldValue::GbaPtr(ptr)) => {
+                if !(GBA_ROM_BASE_ADDR..max_ptr).contains(ptr) {
+                    return Err(Gen3Error::InvalidGbaPointer(*ptr));
+                }
+                rec[o0..o1].copy_from_slice(&ptr.to_le_bytes());
+            }
+            (expected, _) => {
+                return Err(Gen3Error::TypeMismatch {
+                    field: name.clone(),
+                    expected: expected.clone(),
+                });
+            }
         }
-        let (o0, o1) = span(t, "party_ptr", FieldKind::GbaPtr)?;
-        rec[o0..o1].copy_from_slice(&ptr.to_le_bytes());
     }
     staged[0xBD] = compute_gba_header_checksum(&staged)?;
     Ok(staged)
@@ -313,7 +334,8 @@ mod tests {
             offset: 0x0200,
             expected_hex: "DEADBEEF".into(),
         };
-        (p.tables.trainers.offset, p.tables.trainers.count) = (0x0400, 2);
+        let t = p.tables.get_mut("trainers").unwrap();
+        (t.offset, t.count) = (0x0400, 2);
         (rom, p)
     }
 
@@ -324,62 +346,83 @@ mod tests {
             (&p.id[..], &p.game_code[..]),
             ("pokemon-emerald-en-1.0", "BPEE")
         );
-        assert_eq!((p.base_sha256.len(), p.tables.trainers.count), (64, 855));
+        assert_eq!((p.base_sha256.len(), p.tables["trainers"].count), (64, 855));
         let enc = encode_gen3_text("Brendan 1!", 12).unwrap();
         assert_eq!(decode_gen3_text(&enc), "Brendan 1!");
         assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
-        let bad = encode_gen3_text("Bad@Name", 12);
-        assert_eq!(bad, Err(Gen3Error::InvalidTextChar('@')));
+        assert_eq!(
+            encode_gen3_text("Bad@Name", 12),
+            Err(Gen3Error::InvalidTextChar('@'))
+        );
     }
 
     #[test]
-    fn staged_trainer_edit_and_bounds() {
+    fn staged_record_edit_and_bounds() {
         let (base, p) = fixture();
         let snap = base.clone();
-        let mode = verify_rom_against_profile(&base, &p);
-        assert!(matches!(mode, AdapterMode::Gen3 { .. }));
-        assert_eq!(read_trainer(&base, &p, 0).unwrap().trainer_name, "MAY");
-        let edit = TrainerEdit {
-            trainer_class: Some(0x22),
-            trainer_name: Some("STEVEN".into()),
-            party_size: Some(6),
-            party_ptr: Some(GBA_ROM_BASE_ADDR + 0x0900),
-        };
-        let staged = stage_trainer_edit(&base, &p, 0, &edit).unwrap();
+        assert!(matches!(
+            verify_rom_against_profile(&base, &p),
+            AdapterMode::Gen3 { .. }
+        ));
+        let before = read_record(&base, &p, "trainers", 0).unwrap();
+        assert_eq!(before["trainer_name"], FieldValue::Text("MAY".into()));
+
+        let patch = RecordValues::from([
+            ("trainer_class".into(), FieldValue::U8(0x22)),
+            ("trainer_name".into(), FieldValue::Text("STEVEN".into())),
+            ("party_size".into(), FieldValue::U8(6)),
+            (
+                "party_ptr".into(),
+                FieldValue::GbaPtr(GBA_ROM_BASE_ADDR + 0x0900),
+            ),
+        ]);
+        let staged = stage_record_edit(&base, &p, "trainers", 0, &patch).unwrap();
         assert_eq!(base, snap);
         assert!(verify_gba_header_checksum(&staged));
-        let a = read_trainer(&staged, &p, 0).unwrap();
+        let after = read_record(&staged, &p, "trainers", 0).unwrap();
+        for (k, v) in &patch {
+            assert_eq!(&after[k], v);
+        }
+
+        assert!(matches!(
+            read_record(&base, &p, "trainers", 2),
+            Err(Gen3Error::OutOfBounds(_))
+        ));
+        assert!(matches!(
+            read_record(&base, &p, "missing", 0),
+            Err(Gen3Error::UnknownTable(_))
+        ));
+        let bad_ptr = RecordValues::from([("party_ptr".into(), FieldValue::GbaPtr(0x0200_0000))]);
         assert_eq!(
-            (a.trainer_name.as_str(), a.trainer_class, a.party_size),
-            ("STEVEN", 0x22, 6)
-        );
-        assert_eq!(a.party_ptr, GBA_ROM_BASE_ADDR + 0x0900);
-        assert!(read_trainer(&base, &p, 2).is_err());
-        let bad = TrainerEdit {
-            party_ptr: Some(0x0200_0000),
-            ..Default::default()
-        };
-        assert_eq!(
-            stage_trainer_edit(&base, &p, 0, &bad),
+            stage_record_edit(&base, &p, "trainers", 0, &bad_ptr),
             Err(Gen3Error::InvalidGbaPointer(0x0200_0000))
         );
+        let bad_type = RecordValues::from([("party_size".into(), FieldValue::Text("x".into()))]);
+        assert!(matches!(
+            stage_record_edit(&base, &p, "trainers", 0, &bad_type),
+            Err(Gen3Error::TypeMismatch { .. })
+        ));
     }
 
     #[test]
     fn downgrades_to_generic_on_signature_or_sha256_mismatch() {
         let (mut rep, p) = fixture();
         rep[0x0200] ^= 0xFF;
-        let m1 = verify_rom_against_profile(&rep, &p);
-        assert!(matches!(m1, AdapterMode::Layer1Generic { .. }));
-        let edit = TrainerEdit {
-            trainer_name: Some("ROXANNE".into()),
-            ..Default::default()
-        };
-        let res = stage_trainer_edit(&rep, &p, 0, &edit);
-        assert!(matches!(res, Err(Gen3Error::DowngradedToGeneric(_))));
+        assert!(matches!(
+            verify_rom_against_profile(&rep, &p),
+            AdapterMode::Layer1Generic { .. }
+        ));
+        let patch =
+            RecordValues::from([("trainer_name".into(), FieldValue::Text("ROXANNE".into()))]);
+        assert!(matches!(
+            stage_record_edit(&rep, &p, "trainers", 0, &patch),
+            Err(Gen3Error::DowngradedToGeneric(_))
+        ));
         let (mut mod_rom, _) = fixture();
         mod_rom[0x0F00] ^= 0x01;
-        let m2 = verify_rom_against_profile(&mod_rom, &p);
-        assert!(matches!(m2, AdapterMode::Layer1Generic { .. }));
+        assert!(matches!(
+            verify_rom_against_profile(&mod_rom, &p),
+            AdapterMode::Layer1Generic { .. }
+        ));
     }
 }

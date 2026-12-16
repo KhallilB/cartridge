@@ -1,3 +1,4 @@
+pub mod adapters;
 #[path = "../../fixtures/homebrew/mod.rs"]
 pub mod homebrew_fixture;
 pub mod persistence;

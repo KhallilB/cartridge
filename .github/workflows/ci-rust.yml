@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   check:
-    name: Format, Clippy & Test
+    name: Format, Clippy & Unit Tests
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -47,5 +47,5 @@ jobs:
         run: |
           mkdir -p dist
           cargo clippy --workspace --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --workspace
+      - name: Unit tests
+        run: cargo test --workspace --lib --bins

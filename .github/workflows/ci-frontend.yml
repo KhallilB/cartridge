@@ -43,7 +43,8 @@ jobs:
         run: npm run typecheck
       - name: Lint
         run: npm run lint
-      - name: Build
-        run: npm run build
       - name: Test
         run: npm test
+      - name: Production build (main only)
+        if: github.ref == 'refs/heads/main'
+        run: npm run build

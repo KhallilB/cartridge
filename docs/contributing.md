@@ -32,7 +32,21 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 - **Keep PRs small:** Target under 400 production lines per PR and fill out `.github/PULL_REQUEST_TEMPLATE.md` with `Closes: CRT-<id>`.
 - **Sign commits:** Use `git commit -S` with SSH signing enabled and no AI attribution trailers.
 
-## 4. Cross-platform FFI & CI notes
+## 4. CI & release policy
+
+PR CI stays fast by running Ubuntu-only checks by default and gating the heavier macOS/Windows matrix to native FFI changes and `main`:
+
+| Workflow | Runners | Runs on PR when… | Runs on `main` |
+| --- | --- | --- | --- |
+| `ci-frontend.yml` | `ubuntu-latest` | `src/**`, `index.html`, `package*.json`, `tsconfig.json`, `vite.config.ts`, `biome.json` | Yes (+ `npm run build`) |
+| `ci-rust.yml` | `ubuntu-latest` | `Cargo.*`, `src-tauri/**`, `crates/**`, `profiles/**`, `fixtures/**`, `third_party/**` | Yes |
+| `ci-cross-platform.yml` | `macos-latest`, `windows-latest` | Native/FFI paths only: `third_party/**`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**` | Always (+ `workflow_dispatch`) |
+
+- **Keep PRs lightweight:** Never widen `ci-cross-platform.yml` to run on all PRs; macOS runners queue frequently and Windows MSVC builds take ~3–5 minutes.
+- **Cancel stale PR runs:** All workflows set `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` so new pushes cancel superseded PR runs without cancelling `main`.
+- **Releases & bundling:** Full desktop bundles (macOS arm64 `.dmg` and Windows x64 installer, including `THIRD_PARTY_LICENSES.md` and `third_party/mgba/LICENSE`) run on `main` / release tags rather than PRs (tracked in `CRT-015`).
+
+## 5. Cross-platform FFI & CI notes
 
 - **Initialize submodules in new worktrees:** `third_party/mgba` is a pinned git submodule; run `git submodule update --init --recursive` after cutting a worktree if `third_party/mgba/CMakeLists.txt` is missing.
 - **Keep `bindgen >= 0.72`:** `bindgen 0.71` emits opaque bindings for self-referential C structs (`mCore`, `VFile`) under Ubuntu's Clang 18+.

@@ -234,5 +234,12 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     // Tab from last option wraps back to input.
     fireEvent.keyDown(lastOption, { key: "Tab" });
     expect(document.activeElement).toBe(input);
+
+    // ArrowDown scrolls the newly active option into view.
+    const secondOption = screen.getByRole("button", { name: /ROM Title Block/i });
+    const scrollSpy = vi.fn();
+    secondOption.scrollIntoView = scrollSpy;
+    fireEvent.keyDown(input, { key: "ArrowDown" });
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
   });
 });

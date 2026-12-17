@@ -115,11 +115,19 @@ export function CommandPalette({
     };
   }, [open, projectId, schemas, query, client, debounceMs]);
 
-  if (!open) return null;
-
   const hits = searchState.status === "ready" ? searchState.hits : [];
   const activeHit = hits[activeIndex];
   const activeOptionId = activeHit ? `${listboxId}-${activeIndex}` : undefined;
+
+  useEffect(() => {
+    if (!open || !activeOptionId) return;
+    const el = document.getElementById(activeOptionId);
+    if (el && typeof el.scrollIntoView === "function") {
+      el.scrollIntoView({ block: "nearest" });
+    }
+  }, [open, activeOptionId]);
+
+  if (!open) return null;
 
   const chooseHit = (hit: PaletteHit) => {
     onSelect({ schemaId: hit.schemaId, entityId: hit.entityId, label: hit.label });

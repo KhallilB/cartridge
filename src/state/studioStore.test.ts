@@ -1,0 +1,248 @@
+import { describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import type {
+  EntitySchemasResponse,
+  ErrorPayload,
+  ProjectSnapshot,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/contracts";
+import { createStudioStore } from "./studioStore";
+
+function makeSnapshot(headRev = 0): ProjectSnapshot {
+  return {
+    project: {
+      id: "proj-1",
+      title: "TEST_ROM",
+      base_blob_sha256: "sha-base",
+      head_rev: headRev,
+      created_at: 100,
+    },
+    header: {
+      platform_id: "gba",
+      title: "TEST_ROM",
+      game_code: "TST0",
+      maker_code: "00",
+      version: 0,
+      header_checksum_valid: true,
+      rom_size: 256,
+      sha256: "sha-base",
+    },
+    head_blob_sha256: `sha-rev-${headRev}`,
+    capabilities: [
+      { kind: "hex_inspect", available: true, reason: null },
+      { kind: "entity_read", available: true, reason: null },
+    ],
+  };
+}
+
+function makeSchemas(rev = 0): EntitySchemasResponse {
+  return {
+    project_id: "proj-1",
+    rev,
+    profile_id: "test-profile",
+    schemas: [{ id: "records", label: "Records", fields: [] }],
+  };
+}
+
+function createFakeClient(opts?: {
+  layer1Only?: boolean;
+  onInvoke?: (name: string, params: Record<string, unknown>) => Promise<unknown>;
+}) {
+  let listener: ((ev: StudioEvent) => void) | null = null;
+  let errorListener: ((err: ErrorPayload) => void) | null = null;
+  const unsubSpy = vi.fn(() => {
+    listener = null;
+    errorListener = null;
+  });
+  let currentRev = 0;
+
+  const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    if (opts?.onInvoke) return opts.onInvoke(name, params);
+    switch (name) {
+      case "project_get":
+        return makeSnapshot(currentRev);
+      case "entity_schemas":
+        if (opts?.layer1Only) {
+          throw { code: "CAPABILITY_DENIED", message: "no Layer 2 profile" } satisfies ErrorPayload;
+        }
+        return makeSchemas(currentRev);
+      case "proposal_list":
+        return [] satisfies readonly ProposalSummary[];
+      default:
+        throw { code: "UNKNOWN_COMMAND", message: name } satisfies ErrorPayload;
+    }
+  });
+
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: vi.fn(async () => []),
+    invokeCommand,
+    subscribeStudioEvents: vi.fn((onEvent, onErr) => {
+      listener = onEvent;
+      errorListener = onErr ?? null;
+      return unsubSpy;
+    }),
+  };
+
+  return {
+    client,
+    invokeCommand,
+    unsubSpy,
+    setRev(rev: number) {
+      currentRev = rev;
+    },
+    emit(ev: StudioEvent) {
+      listener?.(ev);
+    },
+    emitTransportError(err: ErrorPayload) {
+      errorListener?.(err);
+    },
+  };
+}
+
+describe("StudioStore", () => {
+  it("hydrates initial snapshot, schemas, and proposals on connect", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+
+    expect(store.getSnapshot().connection.status).toBe("idle");
+    await store.connect("proj-1");
+
+    const snap = store.getSnapshot();
+    expect(snap.connection.status).toBe("ready");
+    if (snap.connection.status === "ready") {
+      expect(snap.connection.project.project.title).toBe("TEST_ROM");
+      expect(snap.connection.profileId).toBe("test-profile");
+      expect(snap.connection.schemas).toHaveLength(1);
+    }
+    expect(fake.invokeCommand).toHaveBeenCalledWith("project_get", { project_id: "proj-1" });
+    expect(fake.invokeCommand).toHaveBeenCalledWith("entity_schemas", { project_id: "proj-1" });
+    expect(fake.invokeCommand).toHaveBeenCalledWith("proposal_list", { project_id: "proj-1" });
+  });
+
+  it("stays ready in Layer 1 mode when entity_schemas returns CAPABILITY_DENIED", async () => {
+    const fake = createFakeClient({ layer1Only: true });
+    const store = createStudioStore(fake.client);
+
+    await store.connect("proj-1");
+    const snap = store.getSnapshot();
+    expect(snap.connection.status).toBe("ready");
+    if (snap.connection.status === "ready") {
+      expect(snap.connection.profileId).toBeNull();
+      expect(snap.connection.schemas).toEqual([]);
+    }
+  });
+
+  it("suppresses duplicate/out-of-order seq and triggers coalesced snapshot resync on seq gap", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    fake.invokeCommand.mockClear();
+
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "project.opened",
+      payload: {},
+      timestamp_ms: 100,
+    });
+    fake.emit({
+      seq: 2,
+      project_id: "proj-1",
+      kind: "proposal.created",
+      payload: { id: "p1" },
+      timestamp_ms: 101,
+    });
+    // Duplicate and older events must be ignored.
+    fake.emit({
+      seq: 2,
+      project_id: "proj-1",
+      kind: "proposal.created",
+      payload: { id: "p1" },
+      timestamp_ms: 102,
+    });
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "project.opened",
+      payload: {},
+      timestamp_ms: 103,
+    });
+    // Other project events must be ignored.
+    fake.emit({
+      seq: 3,
+      project_id: "other-project",
+      kind: "revision.committed",
+      payload: {},
+      timestamp_ms: 104,
+    });
+
+    expect(store.getSnapshot().lastSeq).toBe(2);
+    expect(store.getSnapshot().activity.map((e) => e.seq)).toEqual([1, 2]);
+    expect(fake.invokeCommand).not.toHaveBeenCalled();
+
+    // Gap jump from 2 -> 5 triggers a single coalesced resync updating head_rev.
+    fake.setRev(3);
+    fake.emit({
+      seq: 5,
+      project_id: "proj-1",
+      kind: "revision.committed",
+      payload: { rev: 3 },
+      timestamp_ms: 105,
+    });
+    // Allow microtasks to complete.
+    await vi.waitFor(() => {
+      const snap = store.getSnapshot();
+      expect(snap.connection.status).toBe("ready");
+      if (snap.connection.status === "ready") {
+        expect(snap.connection.project.project.head_rev).toBe(3);
+        expect(snap.connection.resyncing).toBe(false);
+      }
+    });
+
+    expect(store.getSnapshot().lastSeq).toBe(5);
+    expect(store.getSnapshot().activity.map((e) => e.seq)).toEqual([1, 2, 5]);
+    const projectGetCalls = fake.invokeCommand.mock.calls.filter(([n]) => n === "project_get");
+    expect(projectGetCalls).toHaveLength(1);
+  });
+
+  it("enforces bounded activity ring buffer capacity", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client, { maxActivity: 3 });
+    await store.connect("proj-1");
+
+    for (let seq = 1; seq <= 5; seq += 1) {
+      fake.emit({
+        seq,
+        project_id: "proj-1",
+        kind: "agent.focus",
+        payload: { entity_type: "records", entity_id: String(seq), summary: `focus ${seq}` },
+        timestamp_ms: 100 + seq,
+      });
+    }
+
+    expect(store.getSnapshot().activity.map((e) => e.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("unsubscribes cleanly on disconnect and updates entity selection", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    const onChange = vi.fn();
+    const unsubStore = store.subscribe(onChange);
+
+    await store.connect("proj-1");
+    store.selectEntity({ schemaId: "records", entityId: "0", label: "Entry Alpha" });
+    expect(store.getSnapshot().selection).toEqual({
+      schemaId: "records",
+      entityId: "0",
+      label: "Entry Alpha",
+    });
+
+    store.disconnect();
+    expect(fake.unsubSpy).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().connection.status).toBe("idle");
+
+    unsubStore();
+  });
+});

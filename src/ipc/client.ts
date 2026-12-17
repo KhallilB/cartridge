@@ -1,0 +1,247 @@
+import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen as tauriListen } from "@tauri-apps/api/event";
+import {
+  type CommandMeta,
+  type EntitySchemasResponse,
+  type EntitySearchResponse,
+  type ErrorPayload,
+  type ProjectSnapshot,
+  type ProposalSummary,
+  STUDIO_EVENT_CHANNEL,
+  type StudioEvent,
+  parseCommandMetaList,
+  parseErrorPayload,
+  parseStudioEvent,
+} from "./contracts";
+
+export type Unsubscribe = () => void;
+
+export interface StudioClient {
+  readonly mode: "tauri" | "preview";
+  listCommands(): Promise<readonly CommandMeta[]>;
+  invokeCommand(name: string, params: Record<string, unknown>): Promise<unknown>;
+  subscribeStudioEvents(
+    onEvent: (event: StudioEvent) => void,
+    onTransportError?: (error: ErrorPayload) => void,
+  ): Unsubscribe;
+  emitPreviewEvent?: (event: StudioEvent) => void;
+}
+
+export interface TauriTransport {
+  invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+  listen: (event: string, handler: (ev: { payload: unknown }) => void) => Promise<() => void>;
+}
+
+const defaultTauriTransport: TauriTransport = {
+  invoke: (cmd, args) => tauriInvoke<unknown>(cmd, args),
+  listen: (event, handler) => tauriListen<unknown>(event, handler),
+};
+
+export function createTauriStudioClient(
+  transport: TauriTransport = defaultTauriTransport,
+): StudioClient {
+  return {
+    mode: "tauri",
+    async listCommands() {
+      try {
+        const raw = await transport.invoke("command_list");
+        const parsed = parseCommandMetaList(raw);
+        if (!parsed.ok) {
+          throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+        }
+        return parsed.value;
+      } catch (err) {
+        throw parseErrorPayload(err);
+      }
+    },
+    async invokeCommand(name, params) {
+      try {
+        return await transport.invoke("command_invoke", { name, params });
+      } catch (err) {
+        throw parseErrorPayload(err);
+      }
+    },
+    subscribeStudioEvents(onEvent, onTransportError) {
+      let active = true;
+      let unlisten: (() => void) | null = null;
+
+      void transport
+        .listen(STUDIO_EVENT_CHANNEL, (ev) => {
+          if (!active) return;
+          const parsed = parseStudioEvent(ev.payload);
+          if (parsed.ok) {
+            onEvent(parsed.value);
+          } else {
+            onTransportError?.({ code: "INVALID_EVENT", message: parsed.error });
+          }
+        })
+        .then((fn) => {
+          if (!active) {
+            fn();
+          } else {
+            unlisten = fn;
+          }
+        })
+        .catch((err) => {
+          if (active) onTransportError?.(parseErrorPayload(err));
+        });
+
+      return () => {
+        active = false;
+        if (unlisten) {
+          const fn = unlisten;
+          unlisten = null;
+          fn();
+        }
+      };
+    },
+  };
+}
+
+export const PREVIEW_PROJECT_ID = "preview-homebrew";
+
+const PREVIEW_SNAPSHOT: ProjectSnapshot = {
+  project: {
+    id: PREVIEW_PROJECT_ID,
+    title: "CARTRIDGE_HB (Preview)",
+    base_blob_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+    head_rev: 0,
+    created_at: 0,
+  },
+  header: {
+    platform_id: "gba",
+    title: "CARTRIDGE_HB",
+    game_code: "CHB0",
+    maker_code: "00",
+    version: 0,
+    header_checksum_valid: true,
+    rom_size: 256,
+    sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+  },
+  head_blob_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+  capabilities: [
+    { kind: "hex_inspect", available: true, reason: null },
+    { kind: "byte_diff", available: true, reason: null },
+    { kind: "entity_read", available: true, reason: null },
+    { kind: "entity_edit", available: false, reason: "preview mode is read-only" },
+    { kind: "map_view", available: false, reason: "no map adapter in preview" },
+    { kind: "patch_export", available: false, reason: "preview mode is read-only" },
+    { kind: "playtest", available: false, reason: "Tauri backend inactive" },
+  ],
+};
+
+const PREVIEW_SCHEMAS: EntitySchemasResponse = {
+  project_id: PREVIEW_PROJECT_ID,
+  rev: 0,
+  profile_id: "clean-room-preview",
+  schemas: [
+    {
+      id: "rom_sections",
+      label: "ROM Sections",
+      fields: [
+        {
+          name: "offset",
+          label: "Offset",
+          field_type: { kind: "u32" },
+          constraints: { min: 0, max: 255, readonly: true },
+        },
+      ],
+    },
+  ],
+};
+
+const PREVIEW_ITEMS = [
+  { id: "hdr-entry", label: "Header Entry Point" },
+  { id: "hdr-title", label: "ROM Title Block" },
+  { id: "hdr-checksum", label: "Header Complement Check" },
+] as const;
+
+const PREVIEW_COMMANDS: readonly CommandMeta[] = [
+  {
+    name: "project_get",
+    description: "Fetch project snapshot",
+    risk: "read_only",
+    required_capabilities: [],
+    input_schema: { type: "object" },
+  },
+  {
+    name: "entity_schemas",
+    description: "List entity schemas",
+    risk: "read_only",
+    required_capabilities: [],
+    input_schema: { type: "object" },
+  },
+  {
+    name: "entity_search",
+    description: "Search entities by schema",
+    risk: "read_only",
+    required_capabilities: [],
+    input_schema: { type: "object" },
+  },
+  {
+    name: "proposal_list",
+    description: "List project proposals",
+    risk: "read_only",
+    required_capabilities: [],
+    input_schema: { type: "object" },
+  },
+];
+
+export function createPreviewStudioClient(): StudioClient {
+  const listeners = new Set<(event: StudioEvent) => void>();
+
+  return {
+    mode: "preview",
+    async listCommands() {
+      return PREVIEW_COMMANDS;
+    },
+    async invokeCommand(name, params) {
+      switch (name) {
+        case "project_get":
+          return PREVIEW_SNAPSHOT;
+        case "entity_schemas":
+          return PREVIEW_SCHEMAS;
+        case "proposal_list":
+          return [] satisfies readonly ProposalSummary[];
+        case "entity_search": {
+          const schemaId = typeof params.schema_id === "string" ? params.schema_id : "rom_sections";
+          const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
+          const filtered = PREVIEW_ITEMS.filter(
+            (item) =>
+              query.length === 0 ||
+              item.label.toLowerCase().includes(query) ||
+              item.id.toLowerCase().includes(query),
+          );
+          const response: EntitySearchResponse = {
+            project_id: PREVIEW_PROJECT_ID,
+            rev: 0,
+            schema_id: schemaId,
+            items: filtered,
+            total: filtered.length,
+            offset: 0,
+            limit: 50,
+            truncated: false,
+            next_offset: null,
+          };
+          return response;
+        }
+        default:
+          throw {
+            code: "UNKNOWN_COMMAND",
+            message: `unknown command: ${name}`,
+          } satisfies ErrorPayload;
+      }
+    },
+    subscribeStudioEvents(onEvent) {
+      listeners.add(onEvent);
+      return () => {
+        listeners.delete(onEvent);
+      };
+    },
+    emitPreviewEvent(event) {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    },
+  };
+}

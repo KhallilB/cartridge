@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   GBA_HEIGHT,
   GBA_KEY_A,
@@ -8,10 +8,21 @@ import {
   paintRgbaFrame,
   stepFrameBinary,
 } from "./emulator";
+import {
+  PREVIEW_PROJECT_ID,
+  type StudioClient,
+  createPreviewStudioClient,
+  createTauriStudioClient,
+} from "./ipc/client";
+import { ActivityStrip } from "./shell/ActivityStrip";
+import { CommandPalette } from "./shell/CommandPalette";
+import { WorkbenchShell } from "./shell/WorkbenchShell";
+import "./shell/workbench.css";
+import { createStudioStore } from "./state/studioStore";
 
 export const APP_TITLE = "Cartridge";
 
-export function App() {
+function EmulatorPreviewSlot() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const keysRef = useRef<number>(0);
   const [status, setStatus] = useState<string>("Idle");
@@ -25,21 +36,6 @@ export function App() {
 
     let cancelled = false;
     let rafId = 0;
-
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "z" || e.key === "Z" || e.key === "Enter") {
-        keysRef.current |= GBA_KEY_A;
-        setHoldingA(true);
-      }
-    };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key === "z" || e.key === "Z" || e.key === "Enter") {
-        keysRef.current &= ~GBA_KEY_A;
-        setHoldingA(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    window.addEventListener("keyup", onKeyUp);
 
     const tick = async () => {
       if (cancelled) return;
@@ -75,8 +71,6 @@ export function App() {
     return () => {
       cancelled = true;
       cancelAnimationFrame(rafId);
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("keyup", onKeyUp);
     };
   }, []);
 
@@ -87,20 +81,119 @@ export function App() {
   };
 
   return (
-    <main>
-      <h1>{APP_TITLE}</h1>
-      <p>{status}</p>
+    <div>
+      <p className="wb-empty" style={{ margin: "0 0 6px" }}>
+        {status}
+      </p>
       <canvas
         ref={canvasRef}
         width={GBA_WIDTH}
         height={GBA_HEIGHT}
-        style={{ width: GBA_WIDTH * 2, height: GBA_HEIGHT * 2, imageRendering: "pixelated" }}
+        style={{
+          width: "100%",
+          height: "auto",
+          display: "block",
+          imageRendering: "pixelated",
+          border: "1px solid var(--border-hairline)",
+        }}
       />
-      <div>
-        <button type="button" onClick={toggleHoldA}>
+      <div style={{ marginTop: 8 }}>
+        <button type="button" className="wb-btn" onClick={toggleHoldA}>
           {holdingA ? "Release A" : "Hold A"}
         </button>
       </div>
-    </main>
+    </div>
+  );
+}
+
+export interface AppProps {
+  readonly client?: StudioClient;
+  readonly initialProjectId?: string;
+}
+
+export function App({ client: injectedClient, initialProjectId = PREVIEW_PROJECT_ID }: AppProps) {
+  const client = useMemo<StudioClient>(
+    () =>
+      injectedClient ??
+      (isTauriRuntime() ? createTauriStudioClient() : createPreviewStudioClient()),
+    [injectedClient],
+  );
+  const store = useMemo(() => createStudioStore(client), [client]);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  useEffect(() => {
+    void store.connect(initialProjectId);
+    return () => {
+      store.disconnect();
+    };
+  }, [store, initialProjectId]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
+
+  const ready = state.connection.status === "ready" ? state.connection : null;
+
+  return (
+    <>
+      <WorkbenchShell
+        state={state}
+        onOpenPalette={() => setPaletteOpen(true)}
+        onReconnect={() => {
+          void store.reconnect();
+        }}
+        explorer={
+          ready && ready.schemas.length > 0 ? (
+            <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+              {ready.schemas.map((schema) => (
+                <li key={schema.id} style={{ padding: "4px 2px" }}>
+                  <strong>{schema.label}</strong>{" "}
+                  <span className="wb-palette-meta">({schema.fields.length} fields)</span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="wb-empty">
+              {state.connection.status === "error"
+                ? `Load error: ${state.connection.error.message}`
+                : "No entity schemas loaded."}
+            </p>
+          )
+        }
+        workspace={
+          state.selection ? (
+            <div>
+              <h2 style={{ margin: "0 0 6px", fontSize: 15 }}>{state.selection.label}</h2>
+              <p className="wb-palette-meta">
+                Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
+              </p>
+            </div>
+          ) : (
+            <p className="wb-empty">
+              Press <kbd className="wb-kbd">⌘K</kbd> to jump to an entity.
+            </p>
+          )
+        }
+        emulator={<EmulatorPreviewSlot />}
+        activity={<ActivityStrip state={state} />}
+      />
+      <CommandPalette
+        open={paletteOpen}
+        client={client}
+        state={state}
+        onSelect={(sel) => store.selectEntity(sel)}
+        onClose={() => setPaletteOpen(false)}
+      />
+    </>
   );
 }

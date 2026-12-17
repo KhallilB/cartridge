@@ -1,0 +1,323 @@
+import type {
+  CapabilityDescriptor,
+  CapabilityKind,
+  CommandMeta,
+  EntitySchema,
+  EntitySchemasResponse,
+  EntitySearchResponse,
+  EntitySummary,
+  ErrorPayload,
+  FieldDescriptor,
+  FieldType,
+  ParseResult,
+  ProjectSnapshot,
+  ProposalSummary,
+  RiskLevel,
+  StudioEvent,
+} from "./types";
+
+export * from "./types";
+
+const CAPABILITY_KINDS: ReadonlySet<string> = new Set<CapabilityKind>([
+  "hex_inspect",
+  "byte_diff",
+  "entity_read",
+  "entity_edit",
+  "map_view",
+  "patch_export",
+  "playtest",
+]);
+
+const RISK_LEVELS: ReadonlySet<string> = new Set<RiskLevel>([
+  "read_only",
+  "stage_proposal",
+  "commit_mutation",
+  "control",
+]);
+
+const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
+const fail = (error: string): ParseResult<never> => ({ ok: false, error });
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isNonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const isNonNegInt = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isSafeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
+const isNullableStr = (v: unknown): v is string | null => v === null || typeof v === "string";
+const isCapKind = (v: unknown): v is CapabilityKind =>
+  typeof v === "string" && CAPABILITY_KINDS.has(v);
+const isRisk = (v: unknown): v is RiskLevel => typeof v === "string" && RISK_LEVELS.has(v);
+
+function parseArray<T>(
+  raw: unknown,
+  label: string,
+  itemParser: (item: unknown) => ParseResult<T>,
+): ParseResult<readonly T[]> {
+  if (!Array.isArray(raw)) return fail(`${label} must be an array`);
+  const out: T[] = [];
+  for (const item of raw) {
+    const parsed = itemParser(item);
+    if (!parsed.ok) return parsed;
+    out.push(parsed.value);
+  }
+  return ok(out);
+}
+
+export function parseErrorPayload(raw: unknown): ErrorPayload {
+  if (isRecord(raw) && isNonEmpty(raw.code) && typeof raw.message === "string") {
+    return { code: raw.code, message: raw.message };
+  }
+  if (raw instanceof Error) {
+    return { code: "IPC_ERROR", message: raw.message || "IPC request failed" };
+  }
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return { code: "IPC_ERROR", message: raw };
+  }
+  return { code: "UNKNOWN_ERROR", message: "Unknown IPC error" };
+}
+
+export function parseStudioEvent(raw: unknown): ParseResult<StudioEvent> {
+  if (!isRecord(raw)) return fail("StudioEvent must be an object");
+  if (!isNonNegInt(raw.seq)) return fail("StudioEvent.seq must be a non-negative integer");
+  if (!isNonEmpty(raw.project_id)) return fail("StudioEvent.project_id must be non-empty");
+  if (!isNonEmpty(raw.kind)) return fail("StudioEvent.kind must be non-empty");
+  if (!isNonNegInt(raw.timestamp_ms)) return fail("StudioEvent.timestamp_ms must be non-negative");
+  return ok({
+    seq: raw.seq,
+    project_id: raw.project_id,
+    kind: raw.kind,
+    payload: raw.payload ?? null,
+    timestamp_ms: raw.timestamp_ms,
+  });
+}
+
+function parseCapability(raw: unknown): ParseResult<CapabilityDescriptor> {
+  if (
+    !isRecord(raw) ||
+    !isCapKind(raw.kind) ||
+    typeof raw.available !== "boolean" ||
+    !isNullableStr(raw.reason)
+  ) {
+    return fail("invalid CapabilityDescriptor");
+  }
+  return ok({ kind: raw.kind, available: raw.available, reason: raw.reason });
+}
+
+export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {
+  if (!isRecord(raw) || !isRecord(raw.project) || !isRecord(raw.header)) {
+    return fail("invalid ProjectSnapshot");
+  }
+  const { project: p, header: h } = raw;
+  if (
+    !isNonEmpty(p.id) ||
+    typeof p.title !== "string" ||
+    typeof p.base_blob_sha256 !== "string" ||
+    !isNonNegInt(p.head_rev) ||
+    !isSafeInt(p.created_at) ||
+    typeof h.platform_id !== "string" ||
+    typeof h.title !== "string" ||
+    typeof h.game_code !== "string" ||
+    typeof h.maker_code !== "string" ||
+    !isNonNegInt(h.version) ||
+    typeof h.header_checksum_valid !== "boolean" ||
+    !isNonNegInt(h.rom_size) ||
+    typeof h.sha256 !== "string" ||
+    typeof raw.head_blob_sha256 !== "string"
+  ) {
+    return fail("invalid ProjectSnapshot fields");
+  }
+  const caps = parseArray(raw.capabilities, "capabilities", parseCapability);
+  if (!caps.ok) return caps;
+  return ok({
+    project: {
+      id: p.id,
+      title: p.title,
+      base_blob_sha256: p.base_blob_sha256,
+      head_rev: p.head_rev,
+      created_at: p.created_at,
+    },
+    header: {
+      platform_id: h.platform_id,
+      title: h.title,
+      game_code: h.game_code,
+      maker_code: h.maker_code,
+      version: h.version,
+      header_checksum_valid: h.header_checksum_valid,
+      rom_size: h.rom_size,
+      sha256: h.sha256,
+    },
+    head_blob_sha256: raw.head_blob_sha256,
+    capabilities: caps.value,
+  });
+}
+
+function parseFieldType(raw: unknown): ParseResult<FieldType> {
+  if (!isRecord(raw) || typeof raw.kind !== "string") return fail("invalid FieldType");
+  switch (raw.kind) {
+    case "u8":
+    case "u16":
+    case "u32":
+    case "bool":
+    case "pointer":
+      return ok({ kind: raw.kind });
+    case "text":
+      return isNonNegInt(raw.max_len)
+        ? ok({ kind: "text", max_len: raw.max_len })
+        : fail("invalid text FieldType");
+    case "bytes":
+      return isNonNegInt(raw.len)
+        ? ok({ kind: "bytes", len: raw.len })
+        : fail("invalid bytes FieldType");
+    case "enum":
+      return Array.isArray(raw.variants) && raw.variants.every((v) => typeof v === "string")
+        ? ok({ kind: "enum", variants: raw.variants })
+        : fail("invalid enum FieldType");
+    default:
+      return fail(`unknown FieldType: ${raw.kind}`);
+  }
+}
+
+function parseField(raw: unknown): ParseResult<FieldDescriptor> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.name) ||
+    typeof raw.label !== "string" ||
+    !isRecord(raw.constraints) ||
+    typeof raw.constraints.readonly !== "boolean"
+  ) {
+    return fail("invalid FieldDescriptor");
+  }
+  const ft = parseFieldType(raw.field_type);
+  if (!ft.ok) return ft;
+  const min = raw.constraints.min === null ? null : raw.constraints.min;
+  const max = raw.constraints.max === null ? null : raw.constraints.max;
+  if ((min !== null && !isNonNegInt(min)) || (max !== null && !isNonNegInt(max))) {
+    return fail("invalid FieldConstraints");
+  }
+  return ok({
+    name: raw.name,
+    label: raw.label,
+    field_type: ft.value,
+    constraints: { min, max, readonly: raw.constraints.readonly },
+  });
+}
+
+function parseSchema(raw: unknown): ParseResult<EntitySchema> {
+  if (!isRecord(raw) || !isNonEmpty(raw.id) || typeof raw.label !== "string") {
+    return fail("invalid EntitySchema");
+  }
+  const fields = parseArray(raw.fields, "EntitySchema.fields", parseField);
+  if (!fields.ok) return fields;
+  return ok({ id: raw.id, label: raw.label, fields: fields.value });
+}
+
+export function parseEntitySchemasResponse(raw: unknown): ParseResult<EntitySchemasResponse> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.rev) ||
+    !isNonEmpty(raw.profile_id)
+  ) {
+    return fail("invalid EntitySchemasResponse");
+  }
+  const schemas = parseArray(raw.schemas, "schemas", parseSchema);
+  if (!schemas.ok) return schemas;
+  return ok({
+    project_id: raw.project_id,
+    rev: raw.rev,
+    profile_id: raw.profile_id,
+    schemas: schemas.value,
+  });
+}
+
+function parseEntitySummary(raw: unknown): ParseResult<EntitySummary> {
+  if (!isRecord(raw) || !isNonEmpty(raw.id) || typeof raw.label !== "string") {
+    return fail("invalid EntitySummary");
+  }
+  return ok({ id: raw.id, label: raw.label });
+}
+
+export function parseEntitySearchResponse(raw: unknown): ParseResult<EntitySearchResponse> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.rev) ||
+    !isNonEmpty(raw.schema_id) ||
+    !isNonNegInt(raw.total) ||
+    !isNonNegInt(raw.offset) ||
+    !isNonNegInt(raw.limit) ||
+    typeof raw.truncated !== "boolean"
+  ) {
+    return fail("invalid EntitySearchResponse");
+  }
+  const nextOffset = raw.next_offset === null ? null : raw.next_offset;
+  if (nextOffset !== null && !isNonNegInt(nextOffset)) {
+    return fail("invalid EntitySearchResponse.next_offset");
+  }
+  const items = parseArray(raw.items, "items", parseEntitySummary);
+  if (!items.ok) return items;
+  return ok({
+    project_id: raw.project_id,
+    rev: raw.rev,
+    schema_id: raw.schema_id,
+    items: items.value,
+    total: raw.total,
+    offset: raw.offset,
+    limit: raw.limit,
+    truncated: raw.truncated,
+    next_offset: nextOffset,
+  });
+}
+
+export function parseProposalList(raw: unknown): ParseResult<readonly ProposalSummary[]> {
+  return parseArray(raw, "proposals", (item) => {
+    if (
+      !isRecord(item) ||
+      !isNonEmpty(item.id) ||
+      !isNonEmpty(item.project_id) ||
+      !isNonEmpty(item.request_id) ||
+      !isNonNegInt(item.expected_revision) ||
+      typeof item.patch_json !== "string" ||
+      !isNonEmpty(item.status) ||
+      !isNullableStr(item.reject_reason) ||
+      !isSafeInt(item.expires_at) ||
+      !isSafeInt(item.created_at)
+    ) {
+      return fail("invalid ProposalSummary");
+    }
+    return ok({
+      id: item.id,
+      project_id: item.project_id,
+      request_id: item.request_id,
+      expected_revision: item.expected_revision,
+      patch_json: item.patch_json,
+      status: item.status,
+      reject_reason: item.reject_reason,
+      expires_at: item.expires_at,
+      created_at: item.created_at,
+    });
+  });
+}
+
+export function parseCommandMetaList(raw: unknown): ParseResult<readonly CommandMeta[]> {
+  return parseArray(raw, "commands", (item) => {
+    if (
+      !isRecord(item) ||
+      !isNonEmpty(item.name) ||
+      typeof item.description !== "string" ||
+      !isRisk(item.risk) ||
+      !Array.isArray(item.required_capabilities) ||
+      !item.required_capabilities.every((c) => typeof c === "string")
+    ) {
+      return fail("invalid CommandMeta");
+    }
+    return ok({
+      name: item.name,
+      description: item.description,
+      risk: item.risk,
+      required_capabilities: item.required_capabilities,
+      input_schema: item.input_schema ?? null,
+    });
+  });
+}

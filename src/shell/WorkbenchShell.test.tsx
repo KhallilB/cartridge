@@ -1,0 +1,165 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
+import { createStudioStore } from "../state/studioStore";
+import { ActivityStrip } from "./ActivityStrip";
+import { CommandPalette } from "./CommandPalette";
+import { WorkbenchShell } from "./WorkbenchShell";
+
+afterEach(() => {
+  cleanup();
+});
+
+describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
+  it("renders fixed 3-pane landmarks, composable slots, and capability status bar", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    render(
+      <WorkbenchShell
+        state={store.getSnapshot()}
+        onOpenPalette={vi.fn()}
+        onReconnect={vi.fn()}
+        explorer={<p>Explorer slot</p>}
+        workspace={<p>Workspace slot</p>}
+        emulator={<p>Emulator slot</p>}
+        activity={<ActivityStrip state={store.getSnapshot()} />}
+      />,
+    );
+
+    expect(screen.getByRole("navigation", { name: "Explorer" })).toBeTruthy();
+    expect(screen.getByRole("main", { name: "Workspace" })).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "Emulator and Activity" })).toBeTruthy();
+    expect(screen.getByText("Explorer slot")).toBeTruthy();
+    expect(screen.getByText("Workspace slot")).toBeTruthy();
+    expect(screen.getByText("Emulator slot")).toBeTruthy();
+    expect(screen.getByText(/clean-room-preview/i)).toBeTruthy();
+  });
+
+  it("opens Cmd+K palette, searches entities via entity_search, selects with keyboard, and restores focus on Escape", async () => {
+    const client = createPreviewStudioClient();
+    const invokeSpy = vi.spyOn(client, "invokeCommand");
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    const onSelect = vi.fn();
+    const onClose = vi.fn();
+
+    const { rerender } = render(
+      <div>
+        <button type="button" data-testid="trigger-btn">
+          Jump
+        </button>
+        <CommandPalette
+          open={false}
+          client={client}
+          state={store.getSnapshot()}
+          onSelect={onSelect}
+          onClose={onClose}
+        />
+      </div>,
+    );
+
+    const trigger = screen.getByTestId("trigger-btn");
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    rerender(
+      <div>
+        <button type="button" data-testid="trigger-btn">
+          Jump
+        </button>
+        <CommandPalette
+          open={true}
+          client={client}
+          state={store.getSnapshot()}
+          onSelect={onSelect}
+          onClose={onClose}
+        />
+      </div>,
+    );
+
+    const dialog = screen.getByRole("dialog", { name: "Command palette" });
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const input = screen.getByRole("combobox", { name: "Search entities" });
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.change(input, { target: { value: "Title" } });
+
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "entity_search",
+        expect.objectContaining({
+          project_id: PREVIEW_PROJECT_ID,
+          schema_id: "rom_sections",
+          query: "Title",
+        }),
+      );
+      expect(screen.getByText("ROM Title Block")).toBeTruthy();
+    });
+
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onSelect).toHaveBeenCalledWith({
+      schemaId: "rom_sections",
+      entityId: "hdr-title",
+      label: "ROM Title Block",
+    });
+
+    // Escape closes and restores focus to trigger button.
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(onClose).toHaveBeenCalled();
+
+    rerender(
+      <div>
+        <button type="button" data-testid="trigger-btn">
+          Jump
+        </button>
+        <CommandPalette
+          open={false}
+          client={client}
+          state={store.getSnapshot()}
+          onSelect={onSelect}
+          onClose={onClose}
+        />
+      </div>,
+    );
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("renders live StudioEvent updates in ActivityStrip with monotonic sequence numbers", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    const { rerender } = render(<ActivityStrip state={store.getSnapshot()} />);
+    expect(screen.getByText(/No studio events yet/i)).toBeTruthy();
+
+    act(() => {
+      client.emitPreviewEvent?.({
+        seq: 1,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "project.opened",
+        payload: { title: "CARTRIDGE_HB" },
+        timestamp_ms: 1_700_000_000_000,
+      });
+      client.emitPreviewEvent?.({
+        seq: 2,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "agent.focus",
+        payload: {
+          entity_type: "rom_sections",
+          entity_id: "hdr-title",
+          summary: "Inspecting header title",
+        },
+        timestamp_ms: 1_700_000_000_500,
+      });
+    });
+
+    rerender(<ActivityStrip state={store.getSnapshot()} />);
+    expect(screen.getByText("#0001")).toBeTruthy();
+    expect(screen.getByText("#0002")).toBeTruthy();
+    expect(screen.getByText("Inspecting header title")).toBeTruthy();
+  });
+});

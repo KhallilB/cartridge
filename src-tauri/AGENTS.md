@@ -9,6 +9,9 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
 - **Checked slicing & arithmetic on untrusted input (P1):**
   - **Flag:** Direct slice indexing (`buf[i]`) or unchecked arithmetic on ROM bytes, files, SQLite rows, TOML profiles, IPC payloads, or MCP requests.
   - **Safe path:** Use `.get(...)`, `checked_add`/`checked_sub`, and typed `Result<T, DomainError>`.
+- **Fail-closed adapter provenance & staging (P0/P1):**
+  - **Flag:** Accepting descendant ROMs by SHA-256 + in-bounds pointer checks alone (allowing in-bounds repointing or structural drift), emitting `BytePatch`es from `stage_edit` without verifying ROM/base provenance, or allowing edits that modify bytes covered by immutable `[signatures]`.
+  - **Safe path:** Verify descendant structural pointers, flags, and slot bounds against the verified rev-0 `BaseProvenance` blob, gate `stage_edit` / `stage_edit_with_base` on full provenance verification (`AdapterError::DowngradedToLayer1`), and reject patches overlapping any profile signature before returning them.
 - **`unsafe` & `libmgba` FFI soundness (P0):**
   - **Flag:** Any `unsafe` block/function without a `// SAFETY:` comment stating invariants, any Rust panic that can unwind across `extern "C"`, raw C pointers without RAII `Drop` ownership, or changes that remove the silent `mLogger` before `mCoreCreate` or break the persistent `OnceLock` `cpal` thread.
   - **Safe path:** Encapsulate `unsafe` in minimal RAII wrappers with explicit `// SAFETY:` proofs and `catch_unwind`/abort guards at C callback boundaries.

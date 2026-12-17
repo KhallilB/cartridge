@@ -407,7 +407,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     )
 }
 
-fn add<F, Fut>(
+pub(crate) fn add<F, Fut>(
     reg: &mut CommandRegistry,
     name: &str,
     desc: &str,
@@ -429,10 +429,10 @@ where
     reg.register(meta, Arc::new(move |p, c| Box::pin(f(p, c))))
 }
 
-fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RuntimeError> {
+pub(crate) fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RuntimeError> {
     serde_json::from_value(params).map_err(|e| RuntimeError::InvalidParams(e.to_string()))
 }
 
-fn to_json<T: Serialize>(val: &T) -> Result<Value, RuntimeError> {
+pub(crate) fn to_json<T: Serialize>(val: &T) -> Result<Value, RuntimeError> {
     serde_json::to_value(val).map_err(|e| RuntimeError::Internal(e.to_string()))
 }

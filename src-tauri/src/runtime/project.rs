@@ -1,0 +1,942 @@
+use std::fs::{self, File};
+use std::io::Read as _;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::persistence::store::Project;
+use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::sdk::{ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader};
+
+/// Maximum bytes returned by a single `rom_read_region` JSON call.
+pub const MAX_READ_REGION_BYTES: usize = 4096;
+
+/// Maximum `.gba` file size accepted by `project_import` (32 MiB hardware ceiling).
+pub const MAX_ROM_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSnapshot {
+    pub project: Project,
+    pub header: RomHeader,
+    pub head_blob_sha256: String,
+    pub capabilities: Vec<CapabilityDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomRegion {
+    pub project_id: String,
+    pub rev: i64,
+    pub offset: usize,
+    pub len: usize,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomDiff {
+    pub project_id: String,
+    pub from_rev: i64,
+    pub to_rev: i64,
+    pub hunks: Vec<ByteDiffHunk>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImportParams {
+    id: String,
+    rom_path: String,
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectIdParams {
+    project_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadRegionParams {
+    project_id: String,
+    offset: usize,
+    len: usize,
+    rev: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiffParams {
+    project_id: String,
+    from_rev: i64,
+    to_rev: i64,
+}
+
+/// Deterministic Layer 1 capability set; Layer 2 profile matching layers on top in CRT-018.
+pub fn layer1_capabilities() -> Vec<CapabilityDescriptor> {
+    const NO_PROFILE: &str = "no Layer 2 game profile matched";
+    vec![
+        cap(CapabilityKind::HexInspect, true, None),
+        cap(CapabilityKind::ByteDiff, true, None),
+        cap(CapabilityKind::EntityRead, false, Some(NO_PROFILE)),
+        cap(CapabilityKind::EntityEdit, false, Some(NO_PROFILE)),
+        cap(CapabilityKind::MapView, false, Some(NO_PROFILE)),
+        cap(
+            CapabilityKind::PatchExport,
+            false,
+            Some("BPS export not yet registered"),
+        ),
+        cap(CapabilityKind::Playtest, true, None),
+    ]
+}
+
+pub fn register_project_commands(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+) -> Result<(), RuntimeError> {
+    let p_import = Arc::clone(&platform);
+    add(
+        reg,
+        "project_import",
+        "Import a .gba ROM read-only into an immutable base blob and create rev 0",
+        RiskLevel::CommitMutation,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "rom_path"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "rom_path": {"type": "string", "minLength": 1},
+                "title": {"type": "string", "minLength": 1}
+            }
+        }),
+        move |p, c| {
+            let platform = Arc::clone(&p_import);
+            async move {
+                let r: ImportParams = parse(p)?;
+                require_non_empty(&r.id, "id")?;
+                require_non_empty(&r.rom_path, "rom_path")?;
+                if let Some(ref title) = r.title {
+                    require_non_empty(title, "title")?;
+                }
+                let path = PathBuf::from(&r.rom_path);
+                let rom = tokio::task::spawn_blocking(move || read_rom_readonly(path))
+                    .await
+                    .map_err(|e| RuntimeError::Internal(format!("rom reader join error: {e}")))??;
+                let header = platform
+                    .probe_header(&rom)
+                    .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
+                let title = match r.title {
+                    Some(t) => t,
+                    None if !header.title.trim().is_empty() => header.title.clone(),
+                    None => "Untitled ROM".into(),
+                };
+                let project = c.writer.import_project(&r.id, &title, rom).await?;
+                let head_sha = project.base_blob_sha256.clone();
+                to_json(&snapshot(project, header, head_sha))
+            }
+        },
+    )?;
+
+    let p_open = Arc::clone(&platform);
+    add(
+        reg,
+        "project_open",
+        "Open an existing project, verify base/head blobs, and emit project.opened",
+        RiskLevel::Control,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_open);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let (project, header, head_sha) =
+                    c.writer.open_project(&r.project_id, platform).await?;
+                to_json(&snapshot(project, header, head_sha))
+            }
+        },
+    )?;
+
+    let p_get = Arc::clone(&platform);
+    add(
+        reg,
+        "project_get",
+        "Fetch project metadata, verified ROM header, and active capabilities",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_get);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let (project, header, head_sha) =
+                    c.writer.get_project_head(&r.project_id, platform).await?;
+                to_json(&snapshot(project, header, head_sha))
+            }
+        },
+    )?;
+
+    let p_caps = Arc::clone(&platform);
+    add(
+        reg,
+        "project_capabilities",
+        "Return deterministic capability descriptors for a project",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_caps);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let _ = c.writer.get_project_head(&r.project_id, platform).await?;
+                to_json(&layer1_capabilities())
+            }
+        },
+    )?;
+
+    let p_read = Arc::clone(&platform);
+    add(
+        reg,
+        "rom_read_region",
+        "Read a bounded byte slice from a verified project revision blob",
+        RiskLevel::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "offset", "len"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "offset": {"type": "integer", "minimum": 0},
+                "len": {"type": "integer", "minimum": 0, "maximum": MAX_READ_REGION_BYTES},
+                "rev": {"type": "integer", "minimum": 0}
+            }
+        }),
+        move |p, c| {
+            let platform = Arc::clone(&p_read);
+            async move {
+                let r: ReadRegionParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                if r.len > MAX_READ_REGION_BYTES {
+                    return Err(RuntimeError::InvalidParams(format!(
+                        "len {} exceeds max {MAX_READ_REGION_BYTES} bytes",
+                        r.len
+                    )));
+                }
+                if r.offset.checked_add(r.len).is_none() {
+                    return Err(RuntimeError::InvalidParams("offset + len overflow".into()));
+                }
+                if let Some(rev) = r.rev {
+                    if rev < 0 {
+                        return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
+                    }
+                }
+                let (rev, rom) = c.writer.read_revision_blob(&r.project_id, r.rev).await?;
+                let bytes = platform
+                    .read_region(&rom, r.offset, r.len)
+                    .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
+                to_json(&RomRegion {
+                    project_id: r.project_id,
+                    rev,
+                    offset: r.offset,
+                    len: bytes.len(),
+                    bytes,
+                })
+            }
+        },
+    )?;
+
+    add(
+        reg,
+        "rom_diff",
+        "Compute byte diff hunks between two verified project revisions",
+        RiskLevel::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "from_rev", "to_rev"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "from_rev": {"type": "integer", "minimum": 0},
+                "to_rev": {"type": "integer", "minimum": 0}
+            }
+        }),
+        move |p, c| {
+            let platform = Arc::clone(&platform);
+            async move {
+                let r: DiffParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                if r.from_rev < 0 || r.to_rev < 0 {
+                    return Err(RuntimeError::InvalidParams(
+                        "from_rev and to_rev must be >= 0".into(),
+                    ));
+                }
+                let (from_rom, to_opt) = c
+                    .writer
+                    .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
+                    .await?;
+                let hunks = match to_opt {
+                    None => Vec::new(),
+                    Some(to_rom) => platform
+                        .diff(&from_rom, &to_rom)
+                        .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?,
+                };
+                to_json(&RomDiff {
+                    project_id: r.project_id,
+                    from_rev: r.from_rev,
+                    to_rev: r.to_rev,
+                    hunks,
+                })
+            }
+        },
+    )?;
+
+    add(
+        reg,
+        "revision_list",
+        "List committed project revisions in ascending revision order",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        |p, c| async move {
+            let r: ProjectIdParams = parse(p)?;
+            require_non_empty(&r.project_id, "project_id")?;
+            let revs = c.writer.list_revisions(&r.project_id).await?;
+            to_json(&revs)
+        },
+    )?;
+
+    add(
+        reg,
+        "proposal_list",
+        "List project proposals ordered deterministically by created_at ASC, id ASC",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        |p, c| async move {
+            let r: ProjectIdParams = parse(p)?;
+            require_non_empty(&r.project_id, "project_id")?;
+            let props = c.writer.list_proposals(&r.project_id).await?;
+            to_json(&props)
+        },
+    )
+}
+
+fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
+    // Reject non-regular files (e.g. FIFOs/directories) before open() can block.
+    check_rom_metadata(
+        &fs::metadata(&path)
+            .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?,
+    )?;
+    let file = File::open(&path)
+        .map_err(|e| RuntimeError::InvalidParams(format!("cannot open ROM: {e}")))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?;
+    check_rom_metadata(&meta)?;
+    let cap = usize::try_from(meta.len()).unwrap_or(0).min(MAX_ROM_BYTES);
+    let mut bytes = Vec::with_capacity(cap);
+    // Bound reads to MAX_ROM_BYTES + 1 so a growing file cannot exhaust memory.
+    let limit = (MAX_ROM_BYTES as u64).saturating_add(1);
+    file.take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|e| RuntimeError::InvalidParams(format!("cannot read ROM: {e}")))?;
+    if bytes.len() > MAX_ROM_BYTES {
+        return Err(RuntimeError::InvalidParams(format!(
+            "ROM size exceeds max {MAX_ROM_BYTES} bytes"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn check_rom_metadata(meta: &fs::Metadata) -> Result<(), RuntimeError> {
+    if !meta.is_file() {
+        return Err(RuntimeError::InvalidParams(
+            "ROM path must reference a regular file".into(),
+        ));
+    }
+    if meta.len() > MAX_ROM_BYTES as u64 {
+        return Err(RuntimeError::InvalidParams(format!(
+            "ROM size {} exceeds max {MAX_ROM_BYTES} bytes",
+            meta.len()
+        )));
+    }
+    Ok(())
+}
+
+fn snapshot(project: Project, header: RomHeader, head_blob_sha256: String) -> ProjectSnapshot {
+    ProjectSnapshot {
+        project,
+        header,
+        head_blob_sha256,
+        capabilities: layer1_capabilities(),
+    }
+}
+
+fn project_id_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project_id"],
+        "properties": {
+            "project_id": {"type": "string", "minLength": 1}
+        }
+    })
+}
+
+fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
+    if val.trim().is_empty() {
+        return Err(RuntimeError::InvalidParams(format!(
+            "{field} must be non-empty"
+        )));
+    }
+    Ok(())
+}
+
+fn cap(kind: CapabilityKind, available: bool, reason: Option<&str>) -> CapabilityDescriptor {
+    CapabilityDescriptor {
+        kind,
+        available,
+        reason: reason.map(ToOwned::to_owned),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::fs::{self, File};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+    use std::sync::Arc;
+
+    use serde_json::{json, Value};
+    use sha2::{Digest, Sha256};
+
+    use super::*;
+    use crate::adapters::gba_platform::GbaPlatformAdapter;
+    use crate::homebrew_fixture::{build_homebrew_rom, EXPECTED_SHA256};
+    use crate::persistence::blobs::BlobStore;
+    use crate::persistence::store::ProjectStore;
+    use crate::runtime::events::{EventBus, StudioEventKind};
+    use crate::runtime::registry::{register_core_commands, CallerKind, CommandContext};
+    use crate::runtime::writer::ProjectWriter;
+    use crate::sdk::CapabilityKind;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "cartridge-project-{label}-{}-{id}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn sha256_file(path: &Path) -> String {
+        let bytes = fs::read(path).expect("read file");
+        let digest = Sha256::digest(&bytes);
+        digest.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    fn build_runtime(dir: &Path, clock: Arc<AtomicI64>) -> (Arc<CommandRegistry>, CommandContext) {
+        let store = ProjectStore::open(dir).expect("open store");
+        let events = EventBus::default();
+        let writer = ProjectWriter::spawn_with_clock(
+            store,
+            events.clone(),
+            Arc::new(move || clock.load(Ordering::SeqCst)),
+        )
+        .expect("spawn writer");
+        let mut reg = CommandRegistry::new();
+        register_core_commands(&mut reg).expect("register core");
+        register_project_commands(&mut reg, Arc::new(GbaPlatformAdapter::new()))
+            .expect("register project");
+        let ctx = CommandContext {
+            caller: CallerKind::Ui,
+            active_capabilities: BTreeSet::new(),
+            writer,
+            events,
+        };
+        (Arc::new(reg), ctx)
+    }
+
+    fn blob_count(dir: &Path) -> usize {
+        let root = dir.join("blobs").join("sha256");
+        if !root.exists() {
+            return 0;
+        }
+        fs::read_dir(root)
+            .expect("read blob dir")
+            .filter_map(Result::ok)
+            .count()
+    }
+
+    #[tokio::test]
+    async fn project_import_reads_source_readonly_and_fails_closed_on_invalid_inputs() {
+        let dir = TempDir::new("import");
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(100)));
+        let mut rx = ctx.events.subscribe();
+
+        // Missing file fails closed with zero partial blobs or events.
+        let missing = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "p-missing",
+                    "rom_path": dir.0.join("does-not-exist.gba").to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("missing file must fail");
+        assert_eq!(missing.code(), "INVALID_PARAMS");
+        assert_eq!(blob_count(&dir.0), 0);
+        assert!(rx.try_recv().is_err());
+
+        // Directory path fails closed.
+        let dir_err = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "p-dir",
+                    "rom_path": dir.0.to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("directory must fail");
+        assert_eq!(dir_err.code(), "INVALID_PARAMS");
+        assert_eq!(blob_count(&dir.0), 0);
+
+        // Non-GBA file (bad checksum) fails closed.
+        let bad_rom_path = dir.0.join("bad.gba");
+        let mut bad_bytes = build_homebrew_rom();
+        bad_bytes[0xBD] ^= 0xFF;
+        fs::write(&bad_rom_path, &bad_bytes).expect("write bad rom");
+        let bad_err = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "p-bad",
+                    "rom_path": bad_rom_path.to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("bad checksum must fail");
+        assert_eq!(bad_err.code(), "INVALID_PARAMS");
+        assert_eq!(blob_count(&dir.0), 0);
+        assert!(ctx.writer.get_project("p-bad").await.is_err());
+        assert!(rx.try_recv().is_err());
+
+        // Oversized (> 32 MiB) sparse file fails closed without allocating a blob.
+        let big_path = dir.0.join("oversized.gba");
+        let f = File::create(&big_path).expect("create sparse file");
+        f.set_len((MAX_ROM_BYTES as u64) + 1).expect("set len");
+        let big_err = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "p-big",
+                    "rom_path": big_path.to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("oversized file must fail");
+        assert_eq!(big_err.code(), "INVALID_PARAMS");
+        assert_eq!(blob_count(&dir.0), 0);
+        assert!(rx.try_recv().is_err());
+
+        // Valid clean-room homebrew ROM imports read-only and emits ProjectOpened.
+        let rom_path = dir.0.join("homebrew.gba");
+        fs::write(&rom_path, build_homebrew_rom()).expect("write homebrew");
+        let before_sha = sha256_file(&rom_path);
+        assert_eq!(before_sha, EXPECTED_SHA256);
+
+        let val = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "proj-hb",
+                    "rom_path": rom_path.to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect("import homebrew");
+        let snap: ProjectSnapshot = serde_json::from_value(val).expect("parse snapshot");
+        assert_eq!(snap.project.id, "proj-hb");
+        assert_eq!(snap.project.title, "CARTRIDGE_HB");
+        assert_eq!(snap.project.base_blob_sha256, EXPECTED_SHA256);
+        assert_eq!(snap.project.head_rev, 0);
+        assert_eq!(snap.head_blob_sha256, EXPECTED_SHA256);
+        assert_eq!(snap.header.game_code, "CHB0");
+
+        // Source file is byte-identical after import.
+        assert_eq!(sha256_file(&rom_path), before_sha);
+
+        // Immutable blob and rev 0 exist.
+        let blobs = BlobStore::open(&dir.0).expect("open blobs");
+        assert_eq!(
+            blobs.read_verified(EXPECTED_SHA256).expect("read base"),
+            build_homebrew_rom()
+        );
+        let revs = ctx.writer.list_revisions("proj-hb").await.expect("revs");
+        assert_eq!(revs.len(), 1);
+        assert_eq!(revs[0].rev, 0);
+
+        // ProjectOpened event emitted after commit.
+        let ev = rx.try_recv().expect("project.opened event");
+        assert_eq!(ev.kind, StudioEventKind::ProjectOpened);
+        assert_eq!(ev.project_id, "proj-hb");
+        assert!(rx.try_recv().is_err());
+
+        // Duplicate project id fails closed with zero extra events.
+        let dup = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "proj-hb",
+                    "rom_path": rom_path.to_string_lossy()
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("duplicate id must fail");
+        assert_eq!(dup.code(), "INVALID_PARAMS");
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn project_import_rejects_mcp_agent_before_touching_filesystem() {
+        let dir = TempDir::new("mcp-reject");
+        let (reg, mut ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(100)));
+        ctx.caller = CallerKind::McpAgent {
+            client_id: "agent-1".into(),
+        };
+
+        let err = reg
+            .dispatch(
+                "project_import",
+                json!({
+                    "id": "proj-mcp",
+                    "rom_path": "/etc/passwd"
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("MCP agent must be blocked from project_import");
+        assert_eq!(err.code(), "LOCAL_APPROVAL_REQUIRED");
+        assert_eq!(blob_count(&dir.0), 0);
+    }
+
+    #[tokio::test]
+    async fn read_commands_and_bounded_rom_region_round_trip() {
+        let dir = TempDir::new("reads");
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(100)));
+
+        let rom_path = dir.0.join("homebrew.gba");
+        fs::write(&rom_path, build_homebrew_rom()).expect("write homebrew");
+        reg.dispatch(
+            "project_import",
+            json!({
+                "id": "proj-1",
+                "title": "Custom Title",
+                "rom_path": rom_path.to_string_lossy()
+            }),
+            &ctx,
+        )
+        .await
+        .expect("import");
+
+        // project_get returns snapshot without emitting events.
+        let mut rx = ctx.events.subscribe();
+        let got: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_get", json!({"project_id": "proj-1"}), &ctx)
+                .await
+                .expect("project_get"),
+        )
+        .expect("snapshot");
+        assert_eq!(got.project.title, "Custom Title");
+        assert!(rx.try_recv().is_err());
+
+        // project_open emits ProjectOpened.
+        let opened: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_open", json!({"project_id": "proj-1"}), &ctx)
+                .await
+                .expect("project_open"),
+        )
+        .expect("snapshot");
+        assert_eq!(opened, got);
+        let ev = rx.try_recv().expect("opened event");
+        assert_eq!(ev.kind, StudioEventKind::ProjectOpened);
+
+        // project_capabilities returns deterministic Layer 1 descriptors.
+        let caps: Vec<CapabilityDescriptor> = serde_json::from_value(
+            reg.dispatch(
+                "project_capabilities",
+                json!({"project_id": "proj-1"}),
+                &ctx,
+            )
+            .await
+            .expect("project_capabilities"),
+        )
+        .expect("caps");
+        assert!(caps
+            .iter()
+            .any(|c| c.kind == CapabilityKind::HexInspect && c.available));
+        assert!(caps
+            .iter()
+            .any(|c| c.kind == CapabilityKind::ByteDiff && c.available));
+        assert!(caps
+            .iter()
+            .any(|c| c.kind == CapabilityKind::EntityEdit && !c.available));
+
+        // rom_read_region returns bounded slice and rejects oversized/oob/overflow.
+        let region: RomRegion = serde_json::from_value(
+            reg.dispatch(
+                "rom_read_region",
+                json!({"project_id": "proj-1", "offset": 0xA0, "len": 12}),
+                &ctx,
+            )
+            .await
+            .expect("read title"),
+        )
+        .expect("region");
+        assert_eq!(region.rev, 0);
+        assert_eq!(region.bytes, b"CARTRIDGE_HB");
+
+        let too_large = reg
+            .dispatch(
+                "rom_read_region",
+                json!({"project_id": "proj-1", "offset": 0, "len": MAX_READ_REGION_BYTES + 1}),
+                &ctx,
+            )
+            .await
+            .expect_err("oversized read must fail");
+        assert_eq!(too_large.code(), "INVALID_PARAMS");
+
+        let oob = reg
+            .dispatch(
+                "rom_read_region",
+                json!({"project_id": "proj-1", "offset": 250, "len": 16}),
+                &ctx,
+            )
+            .await
+            .expect_err("oob read must fail");
+        assert_eq!(oob.code(), "INVALID_PARAMS");
+
+        // Stage two proposals (commit one, keep one pending) and check revision_list, proposal_list, rom_diff.
+        reg.dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-b",
+                "project_id": "proj-1",
+                "request_id": "req-b",
+                "expected_revision": 0,
+                "patches": [{"offset": 0x10, "bytes": [0xAB, 0xCD]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose b");
+        reg.dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-a",
+                "project_id": "proj-1",
+                "request_id": "req-a",
+                "expected_revision": 0,
+                "patches": [{"offset": 0x20, "bytes": [0xEF]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose a");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-b"}),
+            &ctx,
+        )
+        .await
+        .expect("commit b");
+
+        let revs: Vec<Value> = serde_json::from_value(
+            reg.dispatch("revision_list", json!({"project_id": "proj-1"}), &ctx)
+                .await
+                .expect("revision_list"),
+        )
+        .expect("revs");
+        assert_eq!(revs.len(), 2);
+        assert_eq!(revs[0].get("rev").and_then(Value::as_i64), Some(0));
+        assert_eq!(revs[1].get("rev").and_then(Value::as_i64), Some(1));
+
+        let props: Vec<Value> = serde_json::from_value(
+            reg.dispatch("proposal_list", json!({"project_id": "proj-1"}), &ctx)
+                .await
+                .expect("proposal_list"),
+        )
+        .expect("props");
+        assert_eq!(props.len(), 2);
+        fn prop_key(v: &Value) -> (i64, &str) {
+            (
+                v.get("created_at").and_then(Value::as_i64).expect("t"),
+                v.get("id").and_then(Value::as_str).expect("id"),
+            )
+        }
+        assert!(
+            prop_key(&props[0]) < prop_key(&props[1]),
+            "proposals must be ordered by created_at ASC, id ASC"
+        );
+        let ids: BTreeSet<&str> = props.iter().map(|v| prop_key(v).1).collect();
+        assert_eq!(ids, BTreeSet::from(["prop-a", "prop-b"]));
+
+        let diff: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({"project_id": "proj-1", "from_rev": 0, "to_rev": 1}),
+                &ctx,
+            )
+            .await
+            .expect("rom_diff"),
+        )
+        .expect("diff");
+        assert_eq!(diff.hunks.len(), 1);
+        assert_eq!(diff.hunks[0].offset, 0x10);
+        assert_eq!(diff.hunks[0].new_bytes, vec![0xAB, 0xCD]);
+    }
+
+    #[tokio::test]
+    async fn restart_recovery_restores_base_head_revisions_and_latest_blob() {
+        let dir = TempDir::new("restart");
+        let rom_path = dir.0.join("homebrew.gba");
+        fs::write(&rom_path, build_homebrew_rom()).expect("write homebrew");
+
+        let (expected_head_sha, expected_revs) = {
+            let (reg, ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(100)));
+            reg.dispatch(
+                "project_import",
+                json!({"id": "proj-recover", "rom_path": rom_path.to_string_lossy()}),
+                &ctx,
+            )
+            .await
+            .expect("import");
+            reg.dispatch(
+                "changes_propose",
+                json!({
+                    "id": "prop-1",
+                    "project_id": "proj-recover",
+                    "request_id": "req-1",
+                    "expected_revision": 0,
+                    "patches": [{"offset": 0x40, "bytes": [0xDE, 0xAD, 0xBE, 0xEF]}]
+                }),
+                &ctx,
+            )
+            .await
+            .expect("propose");
+            let rev = reg
+                .dispatch(
+                    "changes_commit",
+                    json!({"project_id": "proj-recover", "proposal_id": "prop-1"}),
+                    &ctx,
+                )
+                .await
+                .expect("commit");
+            let head_sha = rev
+                .get("blob_sha256")
+                .and_then(Value::as_str)
+                .expect("head sha")
+                .to_owned();
+            let revs = reg
+                .dispatch("revision_list", json!({"project_id": "proj-recover"}), &ctx)
+                .await
+                .expect("revs");
+            (head_sha, revs)
+        };
+
+        // Reopen fresh SQLite store, writer, and registry from the same directory.
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(200)));
+        let reopened: ProjectSnapshot = serde_json::from_value(
+            reg.dispatch("project_open", json!({"project_id": "proj-recover"}), &ctx)
+                .await
+                .expect("project_open after restart"),
+        )
+        .expect("snapshot");
+        assert_eq!(reopened.project.base_blob_sha256, EXPECTED_SHA256);
+        assert_eq!(reopened.project.head_rev, 1);
+        assert_eq!(reopened.head_blob_sha256, expected_head_sha);
+
+        let restored_revs = reg
+            .dispatch("revision_list", json!({"project_id": "proj-recover"}), &ctx)
+            .await
+            .expect("revs after restart");
+        assert_eq!(restored_revs, expected_revs);
+
+        let region: RomRegion = serde_json::from_value(
+            reg.dispatch(
+                "rom_read_region",
+                json!({"project_id": "proj-recover", "offset": 0x40, "len": 4}),
+                &ctx,
+            )
+            .await
+            .expect("read patched bytes after restart"),
+        )
+        .expect("region");
+        assert_eq!(region.rev, 1);
+        assert_eq!(region.bytes, vec![0xDE, 0xAD, 0xBE, 0xEF]);
+
+        // Overflow, missing project/rev, same-rev diff, and tampered blob all fail closed.
+        let overflow = reg
+            .dispatch(
+                "rom_read_region",
+                json!({"project_id": "proj-recover", "offset": usize::MAX, "len": 1}),
+                &ctx,
+            )
+            .await
+            .expect_err("offset overflow must fail");
+        assert_eq!(overflow.code(), "INVALID_PARAMS");
+
+        let same_diff: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({"project_id": "proj-recover", "from_rev": 1, "to_rev": 1}),
+                &ctx,
+            )
+            .await
+            .expect("same-rev diff"),
+        )
+        .expect("diff");
+        assert!(same_diff.hunks.is_empty());
+
+        let missing_rev = reg
+            .dispatch(
+                "rom_diff",
+                json!({"project_id": "proj-recover", "from_rev": 0, "to_rev": 99}),
+                &ctx,
+            )
+            .await
+            .expect_err("missing rev must fail");
+        assert_eq!(missing_rev.code(), "NOT_FOUND");
+
+        // Tampering with a stored blob causes project_open to fail closed with zero events.
+        let mut rx = ctx.events.subscribe();
+        let blob_path = dir.0.join("blobs").join("sha256").join(&expected_head_sha);
+        fs::write(&blob_path, b"corrupted").expect("corrupt blob");
+        let corrupt = reg
+            .dispatch("project_open", json!({"project_id": "proj-recover"}), &ctx)
+            .await
+            .expect_err("tampered blob must fail closed");
+        assert_eq!(corrupt.code(), "INTERNAL");
+        assert!(rx.try_recv().is_err());
+    }
+}

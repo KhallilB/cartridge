@@ -18,6 +18,12 @@ const CHECKSUM_OFFSET: usize = 0xBD;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GbaPlatformAdapter;
 
+impl GbaPlatformAdapter {
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
 impl PlatformAdapter for GbaPlatformAdapter {
     fn probe_header(&self, rom: &[u8]) -> Result<RomHeader, PlatformError> {
         let truncated = || PlatformError::TruncatedRom {

@@ -2,9 +2,12 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
+use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::events::EventBus;
+use cartridge_lib::runtime::project::register_project_commands;
 use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel,
 };
@@ -36,6 +39,8 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let mut reg = CommandRegistry::new();
     register_core_commands(&mut reg).expect("register core commands");
+    register_project_commands(&mut reg, Arc::new(GbaPlatformAdapter::new()))
+        .expect("register project commands");
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,

@@ -112,11 +112,18 @@ pub fn run() {
             let events = runtime::events::EventBus::default();
             let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
             let mut registry = runtime::registry::CommandRegistry::new();
+            let platform: Arc<dyn sdk::PlatformAdapter> =
+                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new());
+            let catalog = runtime::entities::AdapterCatalog::new(vec![Arc::new(
+                adapters::gen3_engine::Gen3Adapter::builtin_emerald()?,
+            )]);
             runtime::registry::register_core_commands(&mut registry)?;
-            runtime::project::register_project_commands(
+            runtime::project::register_project_commands_with_adapters(
                 &mut registry,
-                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new()),
+                Arc::clone(&platform),
+                catalog.clone(),
             )?;
+            runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             app.manage(runtime::bridge::RuntimeState::new(
                 Arc::new(registry),

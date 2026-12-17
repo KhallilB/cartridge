@@ -7,8 +7,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::Project;
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
-use crate::sdk::{ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader};
+use crate::sdk::{
+    BaseProvenance, ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader,
+};
 
 /// Maximum bytes returned by a single `rom_read_region` JSON call.
 pub const MAX_READ_REGION_BYTES: usize = 4096;
@@ -106,7 +109,16 @@ pub fn register_project_commands(
     reg: &mut CommandRegistry,
     platform: Arc<dyn PlatformAdapter>,
 ) -> Result<(), RuntimeError> {
+    register_project_commands_with_adapters(reg, platform, AdapterCatalog::default())
+}
+
+pub fn register_project_commands_with_adapters(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+) -> Result<(), RuntimeError> {
     let p_import = Arc::clone(&platform);
+    let c_import = catalog.clone();
     add(
         reg,
         "project_import",
@@ -124,6 +136,7 @@ pub fn register_project_commands(
         }),
         move |p, c| {
             let platform = Arc::clone(&p_import);
+            let catalog = c_import.clone();
             async move {
                 let r: ImportParams = parse(p)?;
                 require_non_empty(&r.id, "id")?;
@@ -138,6 +151,14 @@ pub fn register_project_commands(
                 let header = platform
                     .probe_header(&rom)
                     .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
+                let capabilities = catalog.resolve_capabilities(
+                    &header,
+                    &rom,
+                    Some(BaseProvenance {
+                        sha256: &header.sha256,
+                        rom: &rom,
+                    }),
+                );
                 let title = match r.title {
                     Some(t) => t,
                     None if !header.title.trim().is_empty() => header.title.clone(),
@@ -145,12 +166,13 @@ pub fn register_project_commands(
                 };
                 let project = c.writer.import_project(&r.id, &title, rom).await?;
                 let head_sha = project.base_blob_sha256.clone();
-                to_json(&snapshot(project, header, head_sha))
+                to_json(&snapshot(project, header, head_sha, capabilities))
             }
         },
     )?;
 
     let p_open = Arc::clone(&platform);
+    let c_open = catalog.clone();
     add(
         reg,
         "project_open",
@@ -159,17 +181,21 @@ pub fn register_project_commands(
         project_id_schema(),
         move |p, c| {
             let platform = Arc::clone(&p_open);
+            let catalog = c_open.clone();
             async move {
                 let r: ProjectIdParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
-                let (project, header, head_sha) =
-                    c.writer.open_project(&r.project_id, platform).await?;
-                to_json(&snapshot(project, header, head_sha))
+                let (project, header, head_sha, capabilities) = c
+                    .writer
+                    .open_project(&r.project_id, platform, catalog)
+                    .await?;
+                to_json(&snapshot(project, header, head_sha, capabilities))
             }
         },
     )?;
 
     let p_get = Arc::clone(&platform);
+    let c_get = catalog.clone();
     add(
         reg,
         "project_get",
@@ -178,12 +204,15 @@ pub fn register_project_commands(
         project_id_schema(),
         move |p, c| {
             let platform = Arc::clone(&p_get);
+            let catalog = c_get.clone();
             async move {
                 let r: ProjectIdParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
-                let (project, header, head_sha) =
-                    c.writer.get_project_head(&r.project_id, platform).await?;
-                to_json(&snapshot(project, header, head_sha))
+                let (project, header, head_sha, capabilities) = c
+                    .writer
+                    .get_project_head(&r.project_id, platform, catalog)
+                    .await?;
+                to_json(&snapshot(project, header, head_sha, capabilities))
             }
         },
     )?;
@@ -197,11 +226,15 @@ pub fn register_project_commands(
         project_id_schema(),
         move |p, c| {
             let platform = Arc::clone(&p_caps);
+            let catalog = catalog.clone();
             async move {
                 let r: ProjectIdParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
-                let _ = c.writer.get_project_head(&r.project_id, platform).await?;
-                to_json(&layer1_capabilities())
+                let (_, _, _, capabilities) = c
+                    .writer
+                    .get_project_head(&r.project_id, platform, catalog)
+                    .await?;
+                to_json(&capabilities)
             }
         },
     )?;
@@ -402,12 +435,17 @@ fn check_rom_metadata(meta: &fs::Metadata) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-fn snapshot(project: Project, header: RomHeader, head_blob_sha256: String) -> ProjectSnapshot {
+fn snapshot(
+    project: Project,
+    header: RomHeader,
+    head_blob_sha256: String,
+    capabilities: Vec<CapabilityDescriptor>,
+) -> ProjectSnapshot {
     ProjectSnapshot {
         project,
         header,
         head_blob_sha256,
-        capabilities: layer1_capabilities(),
+        capabilities,
     }
 }
 

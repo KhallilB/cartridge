@@ -143,9 +143,28 @@ impl fmt::Display for AdapterError {
 
 impl std::error::Error for AdapterError {}
 
+/// Immutable rev-0 base ROM provenance used to verify descendant layout invariants.
+#[derive(Debug, Clone, Copy)]
+pub struct BaseProvenance<'a> {
+    pub sha256: &'a str,
+    pub rom: &'a [u8],
+}
+
 /// Layer 2/3 contract: pure ROM schema inspection and byte-patch staging.
 pub trait GameAdapter: Send + Sync {
     fn match_rom(&self, header: &RomHeader, rom: &[u8]) -> ProfileMatch;
+
+    /// Match a ROM with optional immutable base-ROM provenance from Cartridge.
+    fn match_rom_with_base(
+        &self,
+        header: &RomHeader,
+        rom: &[u8],
+        base: Option<BaseProvenance<'_>>,
+    ) -> ProfileMatch {
+        let _ = base;
+        self.match_rom(header, rom)
+    }
+
     fn schemas(&self) -> &[EntitySchema];
     fn list_entities(
         &self,
@@ -159,4 +178,15 @@ pub trait GameAdapter: Send + Sync {
         id: &EntityId,
     ) -> Result<EntityRecord, AdapterError>;
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError>;
+
+    /// Stage an edit against a descendant ROM with verified rev-0 base provenance.
+    fn stage_edit_with_base(
+        &self,
+        rom: &[u8],
+        edit: &StagedEdit,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        let _ = base;
+        self.stage_edit(rom, edit)
+    }
 }

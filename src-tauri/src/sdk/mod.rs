@@ -3,8 +3,8 @@ pub mod platform;
 pub mod schema;
 
 pub use game::{
-    AdapterError, BytePatch, EntityId, EntityRecord, EntitySummary, GameAdapter, ProfileMatch,
-    StagedEdit,
+    AdapterError, BaseProvenance, BytePatch, EntityId, EntityRecord, EntitySummary, GameAdapter,
+    ProfileMatch, StagedEdit,
 };
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{

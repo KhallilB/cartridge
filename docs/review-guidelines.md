@@ -54,10 +54,10 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 - *The Rust Performance Book* (https://nnethercote.github.io/perf-book/) — allocation discipline, borrowing, and data-oriented layout.
 
 **Review checks:**
-- **No panics on untrusted or runtime input (P1):** Reject `.unwrap()`, `.expect()`, or unchecked slice indexing (`rom[offset]`) in non-test code where input comes from ROMs, files, SQLite, IPC, or MCP. Use `.get(...)`, `checked_add`/`checked_sub`, and typed `Result<T, DomainError>`.
+- **No panics on untrusted or runtime input (P1):** Reject unchecked slice indexing (`rom[offset]`) or unchecked arithmetic in non-test code where input comes from ROMs, files, SQLite, IPC, or MCP (non-test `.unwrap()`/`.expect()` is already denied by Clippy in CI). Use `.get(...)`, `checked_add`/`checked_sub`, and typed `Result<T, DomainError>`.
 - **Typed domain errors (P2):** Return structured error enums with actionable context rather than `Result<_, String>` or opaque `Box<dyn Error>` across module boundaries.
 - **Make invalid states unrepresentable (P1/P2):** Prefer newtypes (`RomOffset`, `BlobHash`, `RevisionId`) and enums over boolean flags or stringly-typed discriminators.
-- **Deterministic collections for wire & hash outputs (P1):** Use `BTreeMap`/`BTreeSet` (not `HashMap`/`HashSet`) whenever map iteration feeds JSON/TOML serialization, patch generation, or SHA-256 hashing.
+- **Deterministic serialization & hash outputs (P1):** Keep wire JSON/TOML serialization, patch generation, and SHA-256 hashing deterministic (`HashMap`/`HashSet` are already disallowed in CI via `clippy.toml`; still review custom ordering and parallel aggregation).
 - **Serialize sequence allocation & mutation publication with delivery (P1):** Never increment an `AtomicU64` sequence and call `broadcast::Sender::send` outside the same critical section; preemption between the two delivers events out of order (`2, 1`). Guard sequence allocation and non-blocking enqueue under one `Mutex` (`EventBus`), and publish SQLite mutation events inside the single-writer actor right after commit and before replying to callers so concurrent mutations never publish out of commit order.
 - **Allocation & copy discipline on binary buffers (P1):** ROM buffers are 16–32 MB. Borrow slices (`&[u8]`) or `Cow<'_, [u8]>` instead of cloning full ROMs per read; pre-allocate `Vec::with_capacity` when output size is known; avoid quadratic slice rebuilding inside loops. For JSON read/diff commands, enforce hard hunk and byte ceilings *while streaming* (O(1) memory for omitted hunks, never materializing a full 32 MB diff before truncating), and split oversized runs into bounded fragments so pagination cursors (`start_offset` / `next_offset`) always make forward progress.
 - **Narrow visibility & pragmatic naming (P2):** Default to private or `pub(crate)`. Keep trait surfaces minimal and object-safe when dynamic dispatch (`Box<dyn EmulatorCore>`) is required, and prefer short, direct domain names (`Clock`, `apply_patches`, `BusState`) over abstract boilerplate.
@@ -86,7 +86,7 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 - Content-Addressed Storage (SHA-256 immutable blobs + atomic temp-file rename).
 
 **Review checks:**
-- **Connection pragmas & transactions (P1):** Every SQLite connection must enable `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and a non-zero `busy_timeout`. Multi-statement mutations must run inside an explicit transaction.
+- **Connection pragmas, transactions & append-only migrations (P1):** Every SQLite connection must enable `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and a non-zero `busy_timeout`, and run multi-statement mutations inside an explicit transaction. Keep `src-tauri/src/persistence/migrations/*.sql` strictly append-only (never edit or reorder shipped migrations, omit `BEGIN`/`COMMIT` and `PRAGMA user_version` in SQL files, and keep `schema::migrations().validate()` in unit tests per ADR-0002).
 - **Parameterized SQL only (P0):** Reject string-formatted SQL values (`format!("... {val} ...")`). Always bind parameters.
 - **Atomic blob writes (P0):** Write immutable SHA-256 blobs to a temp file in the same directory, flush/sync, then atomically rename into place. Never overwrite an existing blob in place or store multi-MB ROMs inline in SQLite rows.
 - **Strict binary checksums (P1):** Verify CRC32/SHA-256 on BPS patch application and blob reads; fail closed on mismatch.
@@ -105,7 +105,7 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 - **Schema-driven UI (P1):** Components render and validate from `EntitySchema` and `CapabilityDescriptor`. Reject hardcoded Pokémon/Gen 3 entity names, field layouts, or ROM offsets in `src/`.
 - **State modeling & effects (P2):** Model async/editor states with discriminated unions rather than bags of booleans (`isLoading`, `isError`, `hasData`). Derive values during render instead of syncing state in `useEffect`.
 - **Rendering performance (P2):** Keep high-frequency emulator/hex-view surfaces decoupled from React tree re-renders (use canvas/refs/virtualized rows, not per-byte React nodes).
-- **Strict TypeScript (P2):** Reject `any`, unsafe `as` casts at IPC boundaries, and unvalidated external payloads.
+- **Strict TypeScript at IPC boundaries (P2):** Reject unsafe `as` casts at IPC boundaries and unvalidated external payloads (`any` and non-test non-null assertions are already enforced by Biome/TypeScript in CI).
 
 ---
 

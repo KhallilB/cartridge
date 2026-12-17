@@ -5,6 +5,7 @@ pub mod adapters;
 pub mod emulator;
 #[path = "../../fixtures/homebrew/mod.rs"]
 pub mod homebrew_fixture;
+pub mod mcp;
 pub mod persistence;
 pub mod runtime;
 pub mod sdk;
@@ -125,11 +126,20 @@ pub fn run() {
             )?;
             runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
-            app.manage(runtime::bridge::RuntimeState::new(
+            let runtime_state = runtime::bridge::RuntimeState::new(
                 Arc::new(registry),
+                writer.clone(),
+                events.clone(),
+            );
+            let mcp_handle = tauri::async_runtime::block_on(mcp::start_mcp_server(
+                mcp::McpConfig::new(data_dir),
+                Arc::clone(runtime_state.registry()),
                 writer,
                 events,
-            ));
+                runtime_state.capabilities_handle(),
+            ))?;
+            app.manage(runtime_state);
+            app.manage(mcp_handle);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -140,8 +150,16 @@ pub fn run() {
             runtime::bridge::command_list,
             runtime::bridge::command_invoke,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running cartridge application");
+        .build(tauri::generate_context!())
+        .expect("error while building cartridge application")
+        .run(|app_handle, event| {
+            // Tauri exits via std::process::exit without dropping managed state.
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(mcp_handle) = app_handle.try_state::<mcp::McpServerHandle>() {
+                    mcp_handle.shutdown_now();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

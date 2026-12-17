@@ -27,3 +27,6 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
 - **Runtime clocks, mutation event ordering & idempotency (P1):**
   - **Flag:** Accepting `now` or `expires_at` from callers, allocating event sequences outside the lock that sends to `broadcast::Sender`, publishing mutation events after leaving the single-writer actor, or emitting `proposal.created` on idempotent `request_id` retries.
   - **Safe path:** Derive timestamps/deadlines from `ProjectWriter`'s injected `Clock`, publish mutation events inside `ProjectWriter` only for actual state transitions (before replying), serialize sequence + `tx.send` under one `Mutex`, and prove ordering with multi-thread tests.
+- **Tauri exit cleanup & `watch` channel locking (P1/P2):**
+  - **Flag:** Relying solely on `Drop` of Tauri managed state to remove session files or stop servers (`Builder::run` exits via `std::process::exit`), or calling `watch_tx.send(watch_tx.borrow()...)` in one expression (self-deadlocks the internal `RwLock`).
+  - **Safe path:** Clean up OS resources explicitly on `tauri::RunEvent::Exit` via `Builder::build(...).run(...)`, and mutate watch channels atomically with `watch_tx.send_modify(...)`.

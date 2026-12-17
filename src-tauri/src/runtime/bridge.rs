@@ -18,7 +18,7 @@ pub struct RuntimeState {
     registry: Arc<CommandRegistry>,
     writer: ProjectWriter,
     events: EventBus,
-    capabilities: RwLock<BTreeSet<String>>,
+    capabilities: Arc<RwLock<BTreeSet<String>>>,
 }
 
 impl RuntimeState {
@@ -27,8 +27,12 @@ impl RuntimeState {
             registry,
             writer,
             events,
-            capabilities: RwLock::new(BTreeSet::new()),
+            capabilities: Arc::new(RwLock::new(BTreeSet::new())),
         }
+    }
+
+    pub fn capabilities_handle(&self) -> Arc<RwLock<BTreeSet<String>>> {
+        Arc::clone(&self.capabilities)
     }
 
     pub fn capabilities(&self) -> Result<BTreeSet<String>, RuntimeError> {

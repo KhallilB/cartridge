@@ -445,6 +445,27 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
     .await
     .expect("changes_reject");
 
+    // Idempotent retry after rejection returns the existing proposal and emits zero events.
+    let retry = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-2-retry",
+                "project_id": "proj-1",
+                "request_id": "req-2",
+                "expected_revision": 1,
+                "patches": [{"offset": 1, "bytes": [0x02]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("idempotent retry");
+    assert_eq!(retry.get("id").and_then(Value::as_str), Some("prop-2"));
+    assert_eq!(
+        retry.get("status").and_then(Value::as_str),
+        Some("rejected")
+    );
+
     let staged_revert = reg
         .dispatch(
             "changes_revert_propose",

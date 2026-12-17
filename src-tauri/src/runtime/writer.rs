@@ -110,13 +110,15 @@ impl ProjectWriter {
             expires_at,
         };
         self.exec(move |s, events| {
-            let prop = s.propose(p)?;
-            publish_after_commit(
-                events,
-                &prop.project_id,
-                StudioEventKind::ProposalCreated,
-                &prop,
-            );
+            let (prop, created) = s.propose_or_get(p)?;
+            if created {
+                publish_after_commit(
+                    events,
+                    &prop.project_id,
+                    StudioEventKind::ProposalCreated,
+                    &prop,
+                );
+            }
             Ok(prop)
         })
         .await
@@ -144,13 +146,15 @@ impl ProjectWriter {
             if !exists {
                 return Err(Pe::NotFound);
             }
-            let prop = s.propose(p)?;
-            publish_after_commit(
-                events,
-                &prop.project_id,
-                StudioEventKind::ProposalCreated,
-                &prop,
-            );
+            let (prop, created) = s.propose_or_get(p)?;
+            if created {
+                publish_after_commit(
+                    events,
+                    &prop.project_id,
+                    StudioEventKind::ProposalCreated,
+                    &prop,
+                );
+            }
             Ok(prop)
         })
         .await

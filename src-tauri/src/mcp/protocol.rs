@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::runtime::registry::RuntimeError;
+use crate::runtime::registry::{ErrorPayload, RuntimeError};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 pub const ERR_PARSE: i32 = -32700;
@@ -172,6 +172,15 @@ impl CallToolResult {
         Ok(Self {
             content: vec![TextContent { kind: "text", text }],
             is_error: false,
+        })
+    }
+
+    pub fn err(payload: &ErrorPayload) -> Result<Self, JsonRpcError> {
+        let text = serde_json::to_string(payload)
+            .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))?;
+        Ok(Self {
+            content: vec![TextContent { kind: "text", text }],
+            is_error: true,
         })
     }
 }

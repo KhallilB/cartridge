@@ -14,8 +14,12 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::mcp::gateway::McpGateway;
-use crate::mcp::protocol::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, ERR_PARSE};
+use crate::mcp::protocol::{
+    JsonRpcError, JsonRpcRequest, JsonRpcResponse, ERR_INVALID_REQUEST, ERR_PARSE,
+};
 use crate::mcp::McpError;
+
+const MAX_BATCH_SIZE: usize = 64;
 
 struct HttpState {
     port: u16,
@@ -90,7 +94,7 @@ async fn handle_mcp_post(
         )
             .into_response();
     }
-    let Ok(req) = serde_json::from_slice::<JsonRpcRequest>(&body) else {
+    let Ok(payload) = serde_json::from_slice::<Value>(&body) else {
         let err = JsonRpcResponse::err(
             Value::Null,
             JsonRpcError::new(ERR_PARSE, "invalid JSON-RPC payload", None),
@@ -104,6 +108,43 @@ async fn handle_mcp_post(
         .filter(|s| !s.is_empty() && s.len() <= 64 && s.is_ascii())
         .unwrap_or("mcp-http")
         .to_owned();
+
+    if let Value::Array(items) = payload {
+        if items.is_empty() || items.len() > MAX_BATCH_SIZE {
+            let err = JsonRpcResponse::err(
+                Value::Null,
+                JsonRpcError::new(ERR_INVALID_REQUEST, "invalid JSON-RPC batch", None),
+            );
+            return (StatusCode::BAD_REQUEST, Json(err)).into_response();
+        }
+        let mut responses = Vec::with_capacity(items.len());
+        for item in items {
+            match serde_json::from_value::<JsonRpcRequest>(item) {
+                Ok(req) => {
+                    if let Some(resp) = state.gateway.handle_request(req, client_id.clone()).await {
+                        responses.push(resp);
+                    }
+                }
+                Err(_) => responses.push(JsonRpcResponse::err(
+                    Value::Null,
+                    JsonRpcError::new(ERR_INVALID_REQUEST, "invalid JSON-RPC request", None),
+                )),
+            }
+        }
+        return if responses.is_empty() {
+            StatusCode::ACCEPTED.into_response()
+        } else {
+            (StatusCode::OK, Json(responses)).into_response()
+        };
+    }
+
+    let Ok(req) = serde_json::from_value::<JsonRpcRequest>(payload) else {
+        let err = JsonRpcResponse::err(
+            Value::Null,
+            JsonRpcError::new(ERR_INVALID_REQUEST, "invalid JSON-RPC request", None),
+        );
+        return (StatusCode::BAD_REQUEST, Json(err)).into_response();
+    };
     match state.gateway.handle_request(req, client_id).await {
         Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),

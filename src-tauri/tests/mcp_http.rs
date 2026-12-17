@@ -911,3 +911,158 @@ async fn shutdown_now_cleans_up_manifest_synchronously_without_dropping_handle()
     handle.shutdown_now();
     drop(handle);
 }
+
+#[tokio::test]
+async fn mcp_accepts_batched_requests_and_notification_only_batches() {
+    let (rt, registry) = build_test_runtime("batch");
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+    let manifest: SessionManifest =
+        serde_json::from_str(&fs::read_to_string(handle.manifest_path()).expect("read manifest"))
+            .expect("parse manifest");
+
+    // Mixed batch: 2 requests + 1 notification -> 200 with array of 2 responses
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!([
+            { "jsonrpc": "2.0", "id": 1, "method": "ping" },
+            { "jsonrpc": "2.0", "method": "notifications/initialized" },
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "agent_focus",
+                    "arguments": {
+                        "project_id": "proj-b",
+                        "entity_type": "trainer",
+                        "entity_id": "t-1",
+                        "summary": "batch test"
+                    }
+                }
+            }
+        ]),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let items = resp.as_array().expect("batch response array");
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["id"], 1);
+    assert_eq!(items[0]["result"], json!({}));
+    assert_eq!(items[1]["id"], 2);
+    assert_eq!(items[1]["result"]["isError"], false);
+
+    // Notification-only batch -> 202 Accepted with empty body
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!([{ "jsonrpc": "2.0", "method": "notifications/initialized" }]),
+    )
+    .await;
+    assert_eq!(status, 202);
+    assert_eq!(resp, Value::Null);
+
+    // Empty batch -> 400 Invalid Request
+    let (status, resp) = post_mcp(handle.addr(), &manifest.token, &json!([])).await;
+    assert_eq!(status, 400);
+    assert_eq!(resp["error"]["code"], -32600);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn mcp_returns_domain_failures_as_tool_error_results() {
+    let (rt, registry) = build_test_runtime("domain-err");
+    let rom = build_homebrew_rom();
+    rt.writer
+        .create_project("proj-d", "Homebrew", &rom)
+        .await
+        .expect("create project");
+
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+    let manifest: SessionManifest =
+        serde_json::from_str(&fs::read_to_string(handle.manifest_path()).expect("read manifest"))
+            .expect("parse manifest");
+
+    // Missing project -> tool result with isError: true and structured NOT_FOUND payload
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "changes_propose",
+                "arguments": {
+                    "id": "p-missing",
+                    "project_id": "does-not-exist",
+                    "request_id": "req-missing",
+                    "expected_revision": 0,
+                    "patches": [{ "offset": 0, "bytes": [1] }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(resp.get("error").is_none());
+    assert_eq!(resp["result"]["isError"], true);
+    let err_json: Value = serde_json::from_str(
+        resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text"),
+    )
+    .expect("parse structured error payload");
+    assert_eq!(err_json["code"], "NOT_FOUND");
+
+    // Non-existent target_revision on revert -> tool result with isError: true and NOT_FOUND
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "changes_revert_propose",
+                "arguments": {
+                    "id": "p-bad-rev",
+                    "project_id": "proj-d",
+                    "request_id": "req-bad-rev",
+                    "target_revision": 99,
+                    "expected_revision": 0
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(resp.get("error").is_none());
+    assert_eq!(resp["result"]["isError"], true);
+    let err_json: Value = serde_json::from_str(
+        resp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text"),
+    )
+    .expect("parse structured error payload");
+    assert_eq!(err_json["code"], "NOT_FOUND");
+
+    handle.shutdown().await;
+}

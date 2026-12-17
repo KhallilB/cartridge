@@ -11,7 +11,9 @@ use crate::mcp::protocol::{
     ERR_INTERNAL, ERR_INVALID_PARAMS, ERR_INVALID_REQUEST, ERR_METHOD_NOT_FOUND,
 };
 use crate::runtime::events::EventBus;
-use crate::runtime::registry::{CallerKind, CommandContext, CommandRegistry, RiskLevel};
+use crate::runtime::registry::{
+    CallerKind, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::ProjectWriter;
 
 /// Thin adapter exposing `CommandRegistry` over transport-agnostic MCP JSON-RPC.
@@ -145,12 +147,18 @@ impl McpGateway {
         };
         let mut cancel_rx = self.cancel_tx.subscribe();
         cancel_rx.borrow_and_update();
-        let res = tokio::select! {
-            res = self.registry.dispatch(&params.name, args, &ctx) => res.map_err(|e| JsonRpcError::from_runtime(&e))?,
+        let outcome = tokio::select! {
+            res = self.registry.dispatch(&params.name, args, &ctx) => res,
             _ = cancel_rx.changed() => return Err(JsonRpcError::cancelled()),
             _ = tokio::time::sleep(self.call_timeout) => return Err(JsonRpcError::timeout()),
         };
-        serde_json::to_value(CallToolResult::ok(&res)?)
+        let tool_result = match outcome {
+            Ok(val) => CallToolResult::ok(&val)?,
+            // MCP 2025-03-26: return domain/execution failures as recoverable tool results.
+            Err(err @ RuntimeError::Persistence(_)) => CallToolResult::err(&err.to_payload())?,
+            Err(err) => return Err(JsonRpcError::from_runtime(&err)),
+        };
+        serde_json::to_value(tool_result)
             .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
     }
 }

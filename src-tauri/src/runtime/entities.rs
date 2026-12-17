@@ -6,8 +6,8 @@ use serde_json::json;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
 use crate::sdk::{
-    AdapterError, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
+    AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
+    EntitySchema, EntitySummary, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -40,11 +40,11 @@ impl AdapterCatalog {
         &self,
         header: &RomHeader,
         rom: &[u8],
-        base_sha256: Option<&str>,
+        base: Option<BaseProvenance<'_>>,
     ) -> CatalogMatch {
         let mut first_reason: Option<String> = None;
         for adapter in &self.adapters {
-            match adapter.match_rom_with_base(header, rom, base_sha256) {
+            match adapter.match_rom_with_base(header, rom, base) {
                 ProfileMatch::Matched {
                     profile_id,
                     title,
@@ -80,10 +80,10 @@ impl AdapterCatalog {
         &self,
         header: &RomHeader,
         rom: &[u8],
-        base_sha256: Option<&str>,
+        base: Option<BaseProvenance<'_>>,
     ) -> Vec<CapabilityDescriptor> {
         let mut caps = layer1_capabilities();
-        match self.match_rom(header, rom, base_sha256) {
+        match self.match_rom(header, rom, base) {
             CatalogMatch::Matched { capabilities, .. } => {
                 for incoming in capabilities {
                     if let Some(slot) = caps.iter_mut().find(|c| c.kind == incoming.kind) {
@@ -194,13 +194,18 @@ pub fn register_entity_commands(
                 let r: EntitySchemasParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
-                let (proj, rev, rom) = c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let base_slice = base_rom.as_deref().unwrap_or(&rom);
                 let (adapter, profile_id) = match_for_command(
                     "entity_schemas",
                     &*platform,
                     &catalog,
                     &rom,
-                    &proj.base_blob_sha256,
+                    BaseProvenance {
+                        sha256: &proj.base_blob_sha256,
+                        rom: base_slice,
+                    },
                 )?;
                 to_json(&EntitySchemasResponse {
                     project_id: r.project_id,
@@ -247,13 +252,18 @@ pub fn register_entity_commands(
                     )));
                 }
                 let offset = r.offset.unwrap_or(0);
-                let (proj, rev, rom) = c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let base_slice = base_rom.as_deref().unwrap_or(&rom);
                 let (adapter, _) = match_for_command(
                     "entity_search",
                     &*platform,
                     &catalog,
                     &rom,
-                    &proj.base_blob_sha256,
+                    BaseProvenance {
+                        sha256: &proj.base_blob_sha256,
+                        rom: base_slice,
+                    },
                 )?;
                 let all = adapter
                     .list_entities(&rom, &r.schema_id)
@@ -329,13 +339,18 @@ pub fn register_entity_commands(
                 require_non_empty(&r.schema_id, "schema_id")?;
                 require_non_empty(&r.entity_id, "entity_id")?;
                 validate_rev(r.rev)?;
-                let (proj, rev, rom) = c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let base_slice = base_rom.as_deref().unwrap_or(&rom);
                 let (adapter, _) = match_for_command(
                     "entity_get",
                     &*platform,
                     &catalog,
                     &rom,
-                    &proj.base_blob_sha256,
+                    BaseProvenance {
+                        sha256: &proj.base_blob_sha256,
+                        rom: base_slice,
+                    },
                 )?;
                 let record = adapter
                     .read_entity(&rom, &r.schema_id, &EntityId::from(r.entity_id))
@@ -355,12 +370,12 @@ fn match_for_command(
     platform: &dyn PlatformAdapter,
     catalog: &AdapterCatalog,
     rom: &[u8],
-    base_sha256: &str,
+    base: BaseProvenance<'_>,
 ) -> Result<(Arc<dyn GameAdapter>, String), RuntimeError> {
     let header = platform
         .probe_header(rom)
         .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
-    match catalog.match_rom(&header, rom, Some(base_sha256)) {
+    match catalog.match_rom(&header, rom, Some(base)) {
         CatalogMatch::Matched {
             adapter,
             profile_id,

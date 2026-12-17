@@ -9,7 +9,9 @@ use serde_json::{json, Value};
 use crate::persistence::store::Project;
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
-use crate::sdk::{ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader};
+use crate::sdk::{
+    BaseProvenance, ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader,
+};
 
 /// Maximum bytes returned by a single `rom_read_region` JSON call.
 pub const MAX_READ_REGION_BYTES: usize = 4096;
@@ -149,8 +151,14 @@ pub fn register_project_commands_with_adapters(
                 let header = platform
                     .probe_header(&rom)
                     .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
-                let capabilities =
-                    catalog.resolve_capabilities(&header, &rom, Some(&header.sha256));
+                let capabilities = catalog.resolve_capabilities(
+                    &header,
+                    &rom,
+                    Some(BaseProvenance {
+                        sha256: &header.sha256,
+                        rom: &rom,
+                    }),
+                );
                 let title = match r.title {
                     Some(t) => t,
                     None if !header.title.trim().is_empty() => header.title.clone(),

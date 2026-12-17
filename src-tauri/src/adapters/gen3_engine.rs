@@ -5,9 +5,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::sdk::{
-    AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType, FieldValue,
-    GameAdapter, ProfileMatch, RomHeader, StagedEdit,
+    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
+    EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType,
+    FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -161,7 +161,7 @@ impl Gen3Adapter {
         &self,
         header: &RomHeader,
         rom: &[u8],
-        base_sha256: Option<&str>,
+        base: Option<BaseProvenance<'_>>,
     ) -> ProfileMatch {
         let fail = |reason: String| ProfileMatch::DowngradedToLayer1 { reason };
         if !header.header_checksum_valid {
@@ -181,13 +181,23 @@ impl Gen3Adapter {
                 self.profile.game_code
             ));
         }
-        let provenance_sha = match base_sha256 {
-            Some(sha) => sha.to_owned(),
-            None => sha256_hex(rom),
+        let base_rom = match base {
+            Some(prov) => {
+                if !prov.sha256.eq_ignore_ascii_case(&self.profile.base_sha256)
+                    || prov.rom.len() != self.profile.signatures.rom_size
+                    || !sha256_hex(prov.rom).eq_ignore_ascii_case(&self.profile.base_sha256)
+                {
+                    return fail("base ROM SHA-256 mismatch".into());
+                }
+                Some(prov.rom)
+            }
+            None => {
+                if !sha256_hex(rom).eq_ignore_ascii_case(&self.profile.base_sha256) {
+                    return fail("base ROM SHA-256 mismatch".into());
+                }
+                None
+            }
         };
-        if !provenance_sha.eq_ignore_ascii_case(&self.profile.base_sha256) {
-            return fail("base ROM SHA-256 mismatch".into());
-        }
         for check in &self.checks {
             let slice = check
                 .offset
@@ -198,7 +208,7 @@ impl Gen3Adapter {
             }
         }
         for (table_id, table) in &self.profile.tables {
-            if let Err(reason) = verify_table_integrity(rom, table_id, table) {
+            if let Err(reason) = verify_table_integrity(rom, base_rom, table_id, table) {
                 return fail(reason);
             }
         }
@@ -273,9 +283,9 @@ impl GameAdapter for Gen3Adapter {
         &self,
         header: &RomHeader,
         rom: &[u8],
-        base_sha256: Option<&str>,
+        base: Option<BaseProvenance<'_>>,
     ) -> ProfileMatch {
-        self.verify_rom(header, rom, base_sha256)
+        self.verify_rom(header, rom, base)
     }
 
     fn schemas(&self) -> &[EntitySchema] {
@@ -506,6 +516,7 @@ impl GameAdapter for Gen3Adapter {
                         rom_len: rom.len(),
                     });
                 }
+                reject_signature_overlap(&self.checks, field_name, offset, &bytes)?;
                 patches.push(BytePatch { offset, bytes });
                 continue;
             }
@@ -586,6 +597,7 @@ impl GameAdapter for Gen3Adapter {
                             rom_len: rom.len(),
                         });
                     }
+                    reject_signature_overlap(&self.checks, field_name, offset, &bytes)?;
                     patches.push(BytePatch { offset, bytes });
                     continue;
                 }
@@ -602,9 +614,38 @@ impl GameAdapter for Gen3Adapter {
 }
 
 struct ResolvedParty {
+    ptr: u32,
+    flags: u8,
     offset: usize,
     size: u8,
     stride: usize,
+}
+
+fn reject_signature_overlap(
+    checks: &[DecodedCheck],
+    field: &str,
+    offset: usize,
+    bytes: &[u8],
+) -> Result<(), AdapterError> {
+    let patch_end = offset.saturating_add(bytes.len());
+    for check in checks {
+        let check_end = check.offset.saturating_add(check.expected.len());
+        let overlap_start = offset.max(check.offset);
+        let overlap_end = patch_end.min(check_end);
+        if overlap_start < overlap_end {
+            let patch_slice = bytes.get(overlap_start - offset..overlap_end - offset);
+            let check_slice = check
+                .expected
+                .get(overlap_start - check.offset..overlap_end - check.offset);
+            if patch_slice != check_slice {
+                return Err(AdapterError::ConstraintViolation {
+                    field: field.to_owned(),
+                    message: format!("edit would modify immutable signature '{}'", check.name),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone, Copy)]
@@ -840,6 +881,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
 
 fn verify_table_integrity(
     rom: &[u8],
+    base_rom: Option<&[u8]>,
     table_id: &str,
     table: &TableDescriptor,
 ) -> Result<(), String> {
@@ -865,8 +907,20 @@ fn verify_table_integrity(
         let rec = rom
             .get(start..end)
             .ok_or_else(|| format!("table '{table_id}' record {idx} out of bounds"))?;
-        resolve_party(rom, rec, table, party, start)
+        let current = resolve_party(rom, rec, table, party, start)
             .map_err(|err| format!("table '{table_id}' record {idx}: {err}"))?;
+        if let Some(base) = base_rom {
+            let base_rec = base
+                .get(start..end)
+                .ok_or_else(|| format!("table '{table_id}' base record {idx} out of bounds"))?;
+            let orig = resolve_party(base, base_rec, table, party, start)
+                .map_err(|err| format!("table '{table_id}' base record {idx}: {err}"))?;
+            if current.ptr != orig.ptr || current.flags != orig.flags || current.size > orig.size {
+                return Err(format!(
+                    "table '{table_id}' record {idx}: structural party layout diverged from base ROM"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -904,6 +958,8 @@ fn resolve_party(
     };
     if size == 0 && ptr == 0 {
         return Ok(ResolvedParty {
+            ptr,
+            flags,
             offset: 0,
             size: 0,
             stride,
@@ -938,6 +994,8 @@ fn resolve_party(
         });
     }
     Ok(ResolvedParty {
+        ptr,
+        flags,
         offset,
         size,
         stride,
@@ -1272,7 +1330,14 @@ pub(crate) mod tests {
         assert_ne!(rev1_header.sha256, header.sha256);
         assert!(!adapter.match_rom(&rev1_header, &rev1).is_matched());
         assert!(adapter
-            .match_rom_with_base(&rev1_header, &rev1, Some(&header.sha256))
+            .match_rom_with_base(
+                &rev1_header,
+                &rev1,
+                Some(BaseProvenance {
+                    sha256: &header.sha256,
+                    rom: &base,
+                }),
+            )
             .is_matched());
     }
 
@@ -1282,18 +1347,30 @@ pub(crate) mod tests {
         let platform = GbaPlatformAdapter::new();
         let base_sha = platform.probe_header(&base).expect("probe").sha256;
 
+        let base_prov = BaseProvenance {
+            sha256: &base_sha,
+            rom: &base,
+        };
+
         // Corrupt a signature byte -> downgraded even with valid base provenance.
         let mut bad_sig = base.clone();
         bad_sig[0x0400] = 0xFF;
         let h_sig = platform.probe_header(&bad_sig).expect("probe");
         assert!(matches!(
-            adapter.match_rom_with_base(&h_sig, &bad_sig, Some(&base_sha)),
+            adapter.match_rom_with_base(&h_sig, &bad_sig, Some(base_prov)),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
 
         // Wrong base SHA-256 -> downgraded.
         assert!(matches!(
-            adapter.match_rom_with_base(&h_sig, &base, Some(&"0".repeat(64))),
+            adapter.match_rom_with_base(
+                &h_sig,
+                &base,
+                Some(BaseProvenance {
+                    sha256: &"0".repeat(64),
+                    rom: &base,
+                }),
+            ),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
 
@@ -1303,7 +1380,17 @@ pub(crate) mod tests {
         bad_ptr[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x2000).to_le_bytes());
         let h_ptr = platform.probe_header(&bad_ptr).expect("probe");
         assert!(matches!(
-            adapter.match_rom_with_base(&h_ptr, &bad_ptr, Some(&base_sha)),
+            adapter.match_rom_with_base(&h_ptr, &bad_ptr, Some(base_prov)),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+
+        // Repointing trainer 1's party_ptr to another valid in-bounds party (trainer 2 at 0x0900)
+        // on a descendant ROM must fail closed against the verified base layout.
+        let mut repointed = base.clone();
+        repointed[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0900).to_le_bytes());
+        let h_repointed = platform.probe_header(&repointed).expect("probe");
+        assert!(matches!(
+            adapter.match_rom_with_base(&h_repointed, &repointed, Some(base_prov)),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
     }
@@ -1446,6 +1533,19 @@ pub(crate) mod tests {
             .expect_err("growing party_size without repointing must fail");
         assert!(matches!(grow_err, AdapterError::ConstraintViolation { .. }));
 
+        // Editing a field covered by an immutable signature (trainer 0 sentinel) must fail closed.
+        let sig_err = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("0"),
+                    changes: BTreeMap::from([("trainer_class".into(), FieldValue::U8(0x01))]),
+                },
+            )
+            .expect_err("editing signature-covered sentinel field must fail");
+        assert!(matches!(sig_err, AdapterError::ConstraintViolation { .. }));
+
         // Corrupting party_ptr to point into GBA header (0x00..0xC0) fails closed.
         let mut hdr_ptr_rom = base.clone();
         let t1 = 0x0400 + 40;
@@ -1458,7 +1558,14 @@ pub(crate) mod tests {
             .expect("probe")
             .sha256;
         assert!(matches!(
-            adapter.match_rom_with_base(&h, &hdr_ptr_rom, Some(&base_sha)),
+            adapter.match_rom_with_base(
+                &h,
+                &hdr_ptr_rom,
+                Some(BaseProvenance {
+                    sha256: &base_sha,
+                    rom: &base,
+                }),
+            ),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
     }

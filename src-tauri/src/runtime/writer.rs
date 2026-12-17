@@ -12,7 +12,7 @@ use crate::persistence::store::{
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::RuntimeError;
-use crate::sdk::{BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
+use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,16 +131,23 @@ impl ProjectWriter {
             let proj = s.get_project(&pid)?;
             let head = head_revision(s, &proj)?;
             let base_rom = s.blobs().read_verified(&proj.base_blob_sha256)?;
-            let head_rom = if head.blob_sha256 == proj.base_blob_sha256 {
-                base_rom
+            let head_rom_owned = if head.blob_sha256 == proj.base_blob_sha256 {
+                None
             } else {
-                s.blobs().read_verified(&head.blob_sha256)?
+                Some(s.blobs().read_verified(&head.blob_sha256)?)
             };
+            let head_rom = head_rom_owned.as_deref().unwrap_or(&base_rom);
             let header = platform
-                .probe_header(&head_rom)
+                .probe_header(head_rom)
                 .map_err(|e| Pe::InvalidInput(e.to_string()))?;
-            let caps =
-                catalog.resolve_capabilities(&header, &head_rom, Some(&proj.base_blob_sha256));
+            let caps = catalog.resolve_capabilities(
+                &header,
+                head_rom,
+                Some(BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: &base_rom,
+                }),
+            );
             publish_after_commit(events, &proj.id, StudioEventKind::ProjectOpened, &proj);
             Ok((proj, header, head.blob_sha256, caps))
         })
@@ -159,22 +166,34 @@ impl ProjectWriter {
             let proj = s.get_project(&pid)?;
             let head = head_revision(s, &proj)?;
             let head_rom = s.blobs().read_verified(&head.blob_sha256)?;
+            let base_rom_owned = if head.blob_sha256 == proj.base_blob_sha256 {
+                None
+            } else {
+                Some(s.blobs().read_verified(&proj.base_blob_sha256)?)
+            };
+            let base_rom = base_rom_owned.as_deref().unwrap_or(&head_rom);
             let header = platform
                 .probe_header(&head_rom)
                 .map_err(|e| Pe::InvalidInput(e.to_string()))?;
-            let caps =
-                catalog.resolve_capabilities(&header, &head_rom, Some(&proj.base_blob_sha256));
+            let caps = catalog.resolve_capabilities(
+                &header,
+                &head_rom,
+                Some(BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: base_rom,
+                }),
+            );
             Ok((proj, header, head.blob_sha256, caps))
         })
         .await
     }
 
-    /// Reads project metadata and a verified revision blob in one single-writer round-trip.
+    /// Reads project metadata, a verified revision blob, and (when distinct) the verified base blob.
     pub async fn read_project_revision(
         &self,
         pid: &str,
         rev: Option<i64>,
-    ) -> Result<(Project, i64, Vec<u8>), RuntimeError> {
+    ) -> Result<(Project, i64, Vec<u8>, Option<Vec<u8>>), RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| {
             let proj = s.get_project(&pid)?;
@@ -185,7 +204,12 @@ impl ProjectWriter {
                 .find(|r| r.rev == target_rev)
                 .ok_or(Pe::NotFound)?;
             let bytes = s.blobs().read_verified(&row.blob_sha256)?;
-            Ok((proj, target_rev, bytes))
+            let base_bytes = if row.blob_sha256 == proj.base_blob_sha256 {
+                None
+            } else {
+                Some(s.blobs().read_verified(&proj.base_blob_sha256)?)
+            };
+            Ok((proj, target_rev, bytes, base_bytes))
         })
         .await
     }

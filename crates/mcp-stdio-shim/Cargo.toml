@@ -6,3 +6,9 @@ license.workspace = true
 description = "Stdio JSON-RPC proxy to Cartridge's local authenticated /mcp endpoint"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+cartridge = { path = "../../src-tauri" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

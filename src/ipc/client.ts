@@ -23,6 +23,7 @@ export interface StudioClient {
   subscribeStudioEvents(
     onEvent: (event: StudioEvent) => void,
     onTransportError?: (error: ErrorPayload) => void,
+    onSubscribed?: () => void,
   ): Unsubscribe;
   emitPreviewEvent?: (event: StudioEvent) => void;
 }
@@ -61,7 +62,7 @@ export function createTauriStudioClient(
         throw parseErrorPayload(err);
       }
     },
-    subscribeStudioEvents(onEvent, onTransportError) {
+    subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {
       let active = true;
       let unlisten: (() => void) | null = null;
 
@@ -80,6 +81,7 @@ export function createTauriStudioClient(
             fn();
           } else {
             unlisten = fn;
+            onSubscribed?.();
           }
         })
         .catch((err) => {
@@ -232,8 +234,9 @@ export function createPreviewStudioClient(): StudioClient {
           } satisfies ErrorPayload;
       }
     },
-    subscribeStudioEvents(onEvent) {
+    subscribeStudioEvents(onEvent, _onTransportError, onSubscribed) {
       listeners.add(onEvent);
+      onSubscribed?.();
       return () => {
         listeners.delete(onEvent);
       };

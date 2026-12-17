@@ -340,4 +340,37 @@ describe("StudioStore", () => {
     });
     resolvers[2]?.();
   });
+
+  it("refreshes snapshot once async event subscription finishes establishing", async () => {
+    const subscribedCbs: Array<() => void> = [];
+    let rev = 0;
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: vi.fn(async () => []),
+      invokeCommand: vi.fn(async (name) => {
+        if (name === "project_get") return makeSnapshot(rev);
+        if (name === "entity_schemas") return makeSchemas(rev);
+        return [] satisfies readonly ProposalSummary[];
+      }),
+      subscribeStudioEvents: vi.fn((_onEvent, _onErr, onSubscribed) => {
+        if (onSubscribed) subscribedCbs.push(onSubscribed);
+        return vi.fn();
+      }),
+    };
+    const store = createStudioStore(client);
+    await store.connect("proj-1");
+    expect(store.getSnapshot().connection.status).toBe("ready");
+
+    // Backend advances to rev 1 before async Tauri listen() resolves.
+    rev = 1;
+    subscribedCbs[0]?.();
+
+    await vi.waitFor(() => {
+      const snap = store.getSnapshot();
+      expect(snap.connection.status).toBe("ready");
+      if (snap.connection.status === "ready") {
+        expect(snap.connection.project.project.head_rev).toBe(1);
+      }
+    });
+  });
 });

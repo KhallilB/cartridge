@@ -210,6 +210,7 @@ export function createStudioStore(
 
   const attachEvents = (expectedEpoch: number) => {
     detachEvents();
+    let syncAttach = true;
     unsubEvents = client.subscribeStudioEvents(
       (event) => {
         if (epoch !== expectedEpoch || activeProjectId !== event.project_id) return;
@@ -237,7 +238,12 @@ export function createStudioStore(
         setState({ ...state, streamError: error });
         void scheduleResync();
       },
+      () => {
+        if (epoch !== expectedEpoch || syncAttach) return;
+        void scheduleResync();
+      },
     );
+    syncAttach = false;
   };
 
   return {

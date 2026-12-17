@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::persistence::store::{NewProposal, PersistenceError as Pe};
 use crate::runtime::events::{EventBus, StudioEventKind};
-use crate::runtime::writer::ProjectWriter;
+use crate::runtime::writer::{ProjectWriter, ProposalPayload};
 use crate::sdk::BytePatch;
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
@@ -197,9 +197,12 @@ struct RejectParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RevertParams {
+    id: String,
     project_id: String,
+    request_id: String,
     target_revision: i64,
     expected_revision: i64,
+    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -217,14 +220,35 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         "changes_propose",
         "Stage typed byte patches for a project",
         RiskLevel::StageProposal,
-        &[
-            "id",
-            "project_id",
-            "request_id",
-            "expected_revision",
-            "patches",
-            "expires_at",
-        ],
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "project_id", "request_id", "expected_revision", "patches", "expires_at"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "project_id": {"type": "string", "minLength": 1},
+                "request_id": {"type": "string", "minLength": 1},
+                "expected_revision": {"type": "integer", "minimum": 0},
+                "expires_at": {"type": "integer"},
+                "patches": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["offset", "bytes"],
+                        "properties": {
+                            "offset": {"type": "integer", "minimum": 0},
+                            "bytes": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {"type": "integer", "minimum": 0, "maximum": 255}
+                            }
+                        }
+                    }
+                }
+            }
+        }),
         |p, c| async move {
             let r: ProposeParams = parse(p)?;
             if r.patches.is_empty() || r.patches.iter().any(|b| b.bytes.is_empty()) {
@@ -232,8 +256,9 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                     "patches must be non-empty with non-empty bytes".into(),
                 ));
             }
-            let patch_json = serde_json::to_string(&r.patches)
-                .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+            let patch_json =
+                serde_json::to_string(&ProposalPayload::BytePatches { patches: r.patches })
+                    .map_err(|e| RuntimeError::Internal(e.to_string()))?;
             let prop = c
                 .writer
                 .propose(NewProposal {
@@ -253,7 +278,15 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         "changes_commit",
         "Materialize and commit a pending proposal with CAS check",
         RiskLevel::CommitMutation,
-        &["project_id", "proposal_id"],
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "proposal_id"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "proposal_id": {"type": "string", "minLength": 1}
+            }
+        }),
         |p, c| async move {
             let r: CommitParams = parse(p)?;
             let rev = c
@@ -268,7 +301,16 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         "changes_reject",
         "Reject pending proposal",
         RiskLevel::CommitMutation,
-        &["project_id", "proposal_id", "reason"],
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "proposal_id", "reason"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "proposal_id": {"type": "string", "minLength": 1},
+                "reason": {"type": "string"}
+            }
+        }),
         |p, c| async move {
             let r: RejectParams = parse(p)?;
             let prop = c
@@ -281,16 +323,42 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_revert_propose",
-        "Forward-only undo revision",
-        RiskLevel::CommitMutation,
-        &["project_id", "target_revision", "expected_revision"],
+        "Stage a forward-only undo proposal targeting a prior revision",
+        RiskLevel::StageProposal,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "project_id", "request_id", "target_revision", "expected_revision", "expires_at"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "project_id": {"type": "string", "minLength": 1},
+                "request_id": {"type": "string", "minLength": 1},
+                "target_revision": {"type": "integer", "minimum": 0},
+                "expected_revision": {"type": "integer", "minimum": 0},
+                "expires_at": {"type": "integer"}
+            }
+        }),
         |p, c| async move {
             let r: RevertParams = parse(p)?;
-            let rev = c
+            let patch_json = serde_json::to_string(&ProposalPayload::RevertToRevision {
+                target_revision: r.target_revision,
+            })
+            .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+            let prop = c
                 .writer
-                .undo_to_revision(&r.project_id, r.target_revision, r.expected_revision)
+                .propose_revert(
+                    NewProposal {
+                        id: r.id,
+                        project_id: r.project_id,
+                        request_id: r.request_id,
+                        expected_revision: r.expected_revision,
+                        patch_json,
+                        expires_at: r.expires_at,
+                    },
+                    r.target_revision,
+                )
                 .await?;
-            to_json(&rev)
+            to_json(&prop)
         },
     )?;
     add(
@@ -298,7 +366,17 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         "agent_focus",
         "Broadcast inspected entity",
         RiskLevel::ReadOnly,
-        &["project_id", "entity_type", "entity_id", "summary"],
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "entity_type", "entity_id", "summary"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "entity_type": {"type": "string", "minLength": 1},
+                "entity_id": {"type": "string", "minLength": 1},
+                "summary": {"type": "string"}
+            }
+        }),
         |p, c| async move {
             let r: FocusParams = parse(p)?;
             if r.project_id.trim().is_empty()
@@ -327,7 +405,7 @@ fn add<F, Fut>(
     name: &str,
     desc: &str,
     risk: RiskLevel,
-    req: &[&str],
+    input_schema: Value,
     f: F,
 ) -> Result<(), RuntimeError>
 where
@@ -339,7 +417,7 @@ where
         description: desc.into(),
         risk,
         required_capabilities: Vec::new(),
-        input_schema: json!({"type": "object", "required": req}),
+        input_schema,
     };
     reg.register(meta, Arc::new(move |p, c| Box::pin(f(p, c))))
 }

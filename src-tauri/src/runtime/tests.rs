@@ -335,7 +335,7 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
 
 #[tokio::test]
 async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
-    let (_dir, reg, ctx) = setup_runtime("ordered-events").await;
+    let (dir, reg, ctx) = setup_runtime("ordered-events").await;
     let mut rx = ctx.events.subscribe();
 
     reg.dispatch(
@@ -401,17 +401,53 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
     .await
     .expect("changes_reject");
 
-    reg.dispatch(
-        "changes_revert_propose",
-        json!({
-            "project_id": "proj-1",
-            "target_revision": 0,
-            "expected_revision": 1
-        }),
-        &ctx,
-    )
-    .await
-    .expect("changes_revert_propose");
+    let staged_revert = reg
+        .dispatch(
+            "changes_revert_propose",
+            json!({
+                "id": "prop-revert",
+                "project_id": "proj-1",
+                "request_id": "req-revert",
+                "target_revision": 0,
+                "expected_revision": 1,
+                "expires_at": i64::MAX
+            }),
+            &ctx,
+        )
+        .await
+        .expect("changes_revert_propose");
+    assert_eq!(
+        staged_revert.get("status").and_then(Value::as_str),
+        Some("pending")
+    );
+    assert_eq!(
+        ctx.writer
+            .get_project("proj-1")
+            .await
+            .expect("project")
+            .head_rev,
+        1,
+        "staging a revert proposal must not advance head_rev before commit"
+    );
+
+    let revert_rev = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-revert"}),
+            &ctx,
+        )
+        .await
+        .expect("commit revert proposal");
+    assert_eq!(revert_rev.get("rev").and_then(Value::as_i64), Some(2));
+    let reverted_sha = revert_rev
+        .get("blob_sha256")
+        .and_then(Value::as_str)
+        .expect("reverted blob sha");
+    let blobs = BlobStore::open(&dir.0).expect("open blobs");
+    assert_eq!(
+        blobs.read_verified(reverted_sha).expect("read reverted"),
+        b"base-rom-bytes!!"
+    );
 
     let expected_kinds = [
         ("agent.focus", StudioEventKind::AgentFocus),
@@ -419,6 +455,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
         ("revision.committed", StudioEventKind::RevisionCommitted),
         ("proposal.created", StudioEventKind::ProposalCreated),
         ("proposal.rejected", StudioEventKind::ProposalRejected),
+        ("proposal.created", StudioEventKind::ProposalCreated),
         ("revision.committed", StudioEventKind::RevisionCommitted),
     ];
 
@@ -656,4 +693,47 @@ async fn error_codes_writer_reads_and_event_kind_round_trip() {
     );
     let opened = serde_json::from_str::<StudioEventKind>("\"project.opened\"").expect("opened");
     assert_eq!(opened, StudioEventKind::ProjectOpened);
+
+    // Every core command must advertise property definitions and reject unknown fields.
+    let cmds = reg.list_commands(&BTreeSet::new());
+    assert_eq!(cmds.len(), 5);
+    for cmd in &cmds {
+        assert_eq!(
+            cmd.input_schema
+                .get("additionalProperties")
+                .and_then(Value::as_bool),
+            Some(false),
+            "command {} must advertise additionalProperties: false",
+            cmd.name
+        );
+        let props = cmd
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .expect("properties object");
+        let reqs = cmd
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .expect("required array");
+        for req in reqs {
+            let key = req.as_str().expect("required field name");
+            assert!(
+                props.contains_key(key),
+                "command {} missing property schema for '{key}'",
+                cmd.name
+            );
+        }
+    }
+    let propose_schema = &cmds
+        .iter()
+        .find(|c| c.name == "changes_propose")
+        .expect("changes_propose")
+        .input_schema;
+    assert!(propose_schema
+        .pointer("/properties/patches/items/properties/offset")
+        .is_some());
+    assert!(propose_schema
+        .pointer("/properties/patches/items/properties/bytes")
+        .is_some());
 }

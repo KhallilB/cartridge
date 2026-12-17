@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::persistence::store::{
@@ -11,6 +12,14 @@ use crate::persistence::store::{
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::BytePatch;
+
+/// Typed staged payload serialized inside `proposals.patch_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalPayload {
+    BytePatches { patches: Vec<BytePatch> },
+    RevertToRevision { target_revision: i64 },
+}
 
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -75,6 +84,31 @@ impl ProjectWriter {
 
     pub async fn propose(&self, p: NewProposal) -> Result<Proposal, RuntimeError> {
         self.exec(move |s, events| {
+            let prop = s.propose(p)?;
+            publish_after_commit(
+                events,
+                &prop.project_id,
+                StudioEventKind::ProposalCreated,
+                &prop,
+            );
+            Ok(prop)
+        })
+        .await
+    }
+
+    pub async fn propose_revert(
+        &self,
+        p: NewProposal,
+        target_revision: i64,
+    ) -> Result<Proposal, RuntimeError> {
+        self.exec(move |s, events| {
+            let exists = s
+                .list_revisions(&p.project_id)?
+                .iter()
+                .any(|r| r.rev == target_revision);
+            if !exists {
+                return Err(Pe::NotFound);
+            }
             let prop = s.propose(p)?;
             publish_after_commit(
                 events,
@@ -206,15 +240,27 @@ fn commit_staged(
             observed: proj.head_rev,
         });
     }
-    let head_rev = store
-        .list_revisions(pid)?
-        .into_iter()
-        .find(|r| r.rev == proj.head_rev)
-        .ok_or(Pe::NotFound)?;
-    let patches: Vec<BytePatch> = serde_json::from_str(&prop.patch_json)
-        .map_err(|e| Pe::InvalidInput(format!("invalid staged patches: {e}")))?;
-    let mut rom = store.blobs().read_verified(&head_rev.blob_sha256)?;
-    apply_patches(&mut rom, &patches)?;
+    let payload: ProposalPayload = serde_json::from_str(&prop.patch_json)
+        .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
+    let revisions = store.list_revisions(pid)?;
+    let rom = match payload {
+        ProposalPayload::BytePatches { patches } => {
+            let head_rev = revisions
+                .into_iter()
+                .find(|r| r.rev == proj.head_rev)
+                .ok_or(Pe::NotFound)?;
+            let mut rom = store.blobs().read_verified(&head_rev.blob_sha256)?;
+            apply_patches(&mut rom, &patches)?;
+            rom
+        }
+        ProposalPayload::RevertToRevision { target_revision } => {
+            let target = revisions
+                .into_iter()
+                .find(|r| r.rev == target_revision)
+                .ok_or(Pe::NotFound)?;
+            store.blobs().read_verified(&target.blob_sha256)?
+        }
+    };
     store.commit_proposal(pid, prop_id, &rom, now)
 }
 

@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokio::sync::oneshot;
@@ -65,12 +65,13 @@ impl McpConfig {
     }
 }
 
-/// Live handle to the loopback MCP server; cleans up the `0600` manifest on shutdown or drop.
+/// Live handle to the loopback MCP server; cleans up the `0600` manifest on exit or drop.
 pub struct McpServerHandle {
     addr: SocketAddr,
-    manifest: ManifestGuard,
+    manifest_path: PathBuf,
+    manifest: Mutex<ManifestGuard>,
     gateway: McpGateway,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: Mutex<Option<oneshot::Sender<()>>>,
     server_task: Option<JoinHandle<()>>,
 }
 
@@ -82,31 +83,40 @@ impl McpServerHandle {
         self.addr.port()
     }
     pub fn manifest_path(&self) -> &Path {
-        self.manifest.path()
+        &self.manifest_path
     }
     pub fn cancel_in_flight(&self) {
         self.gateway.cancel_in_flight();
     }
 
-    pub async fn shutdown(mut self) {
+    /// Synchronously cancels in-flight calls, signals shutdown, and removes the manifest.
+    pub fn shutdown_now(&self) {
         self.gateway.cancel_in_flight();
-        if let Some(tx) = self.shutdown_tx.take() {
+        if let Some(tx) = self
+            .shutdown_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = tx.send(());
         }
+        self.manifest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove();
+    }
+
+    pub async fn shutdown(mut self) {
+        self.shutdown_now();
         if let Some(task) = self.server_task.take() {
             let _ = task.await;
         }
-        self.manifest.remove();
     }
 }
 
 impl Drop for McpServerHandle {
     fn drop(&mut self) {
-        self.gateway.cancel_in_flight();
-        if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
-        }
-        self.manifest.remove();
+        self.shutdown_now();
     }
 }
 
@@ -127,6 +137,7 @@ pub async fn start_mcp_server(
     };
     let manifest =
         ManifestGuard::write_atomic(&config.manifest_dir, MANIFEST_FILENAME, &manifest_data)?;
+    let manifest_path = manifest.path().to_path_buf();
     let gateway = McpGateway::new(registry, writer, events, capabilities, config.call_timeout);
     let (shutdown_tx, server_task) = http::spawn_server(
         listener,
@@ -137,9 +148,10 @@ pub async fn start_mcp_server(
     );
     Ok(McpServerHandle {
         addr,
-        manifest,
+        manifest_path,
+        manifest: Mutex::new(manifest),
         gateway,
-        shutdown_tx: Some(shutdown_tx),
+        shutdown_tx: Mutex::new(Some(shutdown_tx)),
         server_task: Some(server_task),
     })
 }

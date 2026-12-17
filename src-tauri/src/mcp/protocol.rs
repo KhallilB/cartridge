@@ -112,6 +112,8 @@ pub struct InitializeParams {
     pub capabilities: Option<Value>,
     #[serde(default)]
     pub client_info: Option<ClientInfo>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -127,6 +129,8 @@ pub struct ClientInfo {
 pub struct ToolsListParams {
     #[serde(default)]
     pub cursor: Option<String>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +139,8 @@ pub struct ToolsCallParams {
     pub name: String,
     #[serde(default)]
     pub arguments: Option<Value>,
+    #[serde(default, rename = "_meta")]
+    pub meta: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]

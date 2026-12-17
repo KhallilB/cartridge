@@ -150,8 +150,16 @@ pub fn run() {
             runtime::bridge::command_list,
             runtime::bridge::command_invoke,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running cartridge application");
+        .build(tauri::generate_context!())
+        .expect("error while building cartridge application")
+        .run(|app_handle, event| {
+            // Tauri exits via std::process::exit without dropping managed state.
+            if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(mcp_handle) = app_handle.try_state::<mcp::McpServerHandle>() {
+                    mcp_handle.shutdown_now();
+                }
+            }
+        });
 }
 
 #[cfg(test)]

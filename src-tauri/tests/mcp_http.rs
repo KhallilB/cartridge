@@ -791,3 +791,123 @@ async fn concurrent_tool_calls_complete_with_ordered_events() {
 
     handle.shutdown().await;
 }
+
+#[tokio::test]
+async fn mcp_accepts_standard_meta_field_while_rejecting_unknown_fields() {
+    let (rt, registry) = build_test_runtime("meta");
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+    let manifest: SessionManifest =
+        serde_json::from_str(&fs::read_to_string(handle.manifest_path()).expect("read manifest"))
+            .expect("parse manifest");
+
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": { "name": "agy", "version": "1.0" },
+                "_meta": { "progressToken": "init-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["protocolVersion"], MCP_PROTOCOL_VERSION);
+
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": { "_meta": { "progressToken": "list-1" } }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(resp["result"]["tools"].is_array());
+
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "agent_focus",
+                "arguments": {
+                    "project_id": "proj-meta",
+                    "entity_type": "trainer",
+                    "entity_id": "t-1",
+                    "summary": "checking _meta"
+                },
+                "_meta": { "progressToken": "call-1" }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["isError"], false);
+
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "agent_focus",
+                "arguments": {},
+                "_meta": { "progressToken": "call-2" },
+                "unexpected": true
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["error"]["code"], -32602);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn shutdown_now_cleans_up_manifest_synchronously_without_dropping_handle() {
+    let (rt, registry) = build_test_runtime("shutdown-now");
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+
+    let path = handle.manifest_path().to_path_buf();
+    assert!(path.exists());
+
+    // Simulates Tauri RunEvent::Exit where std::process::exit skips Drop on managed state.
+    handle.shutdown_now();
+    assert!(
+        !path.exists(),
+        "shutdown_now must remove manifest synchronously before process exit"
+    );
+    handle.shutdown_now();
+    drop(handle);
+}

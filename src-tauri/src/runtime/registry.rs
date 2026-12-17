@@ -245,12 +245,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                     expires_at: r.expires_at,
                 })
                 .await?;
-            emit(
-                &c,
-                &prop.project_id,
-                StudioEventKind::ProposalCreated,
-                &prop,
-            )
+            to_json(&prop)
         },
     )?;
     add(
@@ -265,7 +260,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .writer
                 .commit_proposal(&r.project_id, &r.proposal_id)
                 .await?;
-            emit(&c, &r.project_id, StudioEventKind::RevisionCommitted, &rev)
+            to_json(&rev)
         },
     )?;
     add(
@@ -280,7 +275,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .writer
                 .reject_proposal(&r.project_id, &r.proposal_id, &r.reason)
                 .await?;
-            emit(&c, &r.project_id, StudioEventKind::ProposalRejected, &prop)
+            to_json(&prop)
         },
     )?;
     add(
@@ -295,7 +290,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .writer
                 .undo_to_revision(&r.project_id, r.target_revision, r.expected_revision)
                 .await?;
-            emit(&c, &r.project_id, StudioEventKind::RevisionCommitted, &rev)
+            to_json(&rev)
         },
     )?;
     add(
@@ -353,13 +348,6 @@ fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RuntimeError> {
     serde_json::from_value(params).map_err(|e| RuntimeError::InvalidParams(e.to_string()))
 }
 
-fn emit<T: Serialize>(
-    ctx: &CommandContext,
-    pid: &str,
-    kind: StudioEventKind,
-    val: &T,
-) -> Result<Value, RuntimeError> {
-    let payload = serde_json::to_value(val).map_err(|e| RuntimeError::Internal(e.to_string()))?;
-    ctx.events.publish(pid, kind, payload.clone());
-    Ok(payload)
+fn to_json<T: Serialize>(val: &T) -> Result<Value, RuntimeError> {
+    serde_json::to_value(val).map_err(|e| RuntimeError::Internal(e.to_string()))
 }

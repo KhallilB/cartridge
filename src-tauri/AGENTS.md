@@ -24,4 +24,4 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
   - **Safe path:** Stream binary media over binary Tauri channels/protocols.
 - **Runtime-owned commits, clocks & event ordering (P1):**
   - **Flag:** Accepting raw ROM bytes or `now` timestamps over JSON IPC/MCP, omitting `#[serde(deny_unknown_fields)]` on command params, or allocating event sequences with `AtomicU64` outside the lock that sends to the broadcast channel.
-  - **Safe path:** Stage typed `sdk::BytePatch`es, materialize commits inside `ProjectWriter` using an injected `Clock`, serialize event sequence + `tx.send` under one `Mutex`, and prove ordering with multi-thread tests.
+  - **Safe path:** Stage typed `sdk::BytePatch`es, materialize commits inside `ProjectWriter` using an injected `Clock`, publish mutation events inside `ProjectWriter` right after commit (before replying), serialize event sequence + `tx.send` under one `Mutex`, and prove ordering with multi-thread tests.

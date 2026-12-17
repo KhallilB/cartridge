@@ -42,14 +42,17 @@ async fn setup_runtime_with_clock(
 ) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
     let dir = TempDir::new(label);
     let store = ProjectStore::open(&dir.0).expect("open store");
-    let writer =
-        ProjectWriter::spawn_with_clock(store, Arc::new(move || now.load(Ordering::SeqCst)))
-            .expect("spawn writer");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn_with_clock(
+        store,
+        events.clone(),
+        Arc::new(move || now.load(Ordering::SeqCst)),
+    )
+    .expect("spawn writer");
     writer
         .create_project("proj-1", "Test ROM", b"base-rom-bytes!!")
         .await
         .expect("create project");
-    let events = EventBus::default();
     let mut registry = CommandRegistry::new();
     register_core_commands(&mut registry).expect("register core commands");
     let ctx = CommandContext {
@@ -459,6 +462,81 @@ async fn concurrent_event_publishers_deliver_strictly_monotonic_sequences() {
         );
     }
     assert!(rx.try_recv().is_err(), "exact event count expected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_mutations_publish_events_in_exact_commit_order() {
+    let (_dir, reg, ctx) = setup_runtime("concurrent-mutation-order").await;
+    let mut rx = ctx.events.subscribe();
+
+    // Pipeline 20 propose->reject pairs concurrently; every created must precede its rejected.
+    let mut handles = Vec::new();
+    for i in 0..20usize {
+        let reg = Arc::clone(&reg);
+        let ctx = ctx.clone();
+        handles.push(tokio::spawn(async move {
+            let id = format!("prop-{i}");
+            let req = format!("req-{i}");
+            reg.dispatch(
+                "changes_propose",
+                json!({
+                    "id": id,
+                    "project_id": "proj-1",
+                    "request_id": req,
+                    "expected_revision": 0,
+                    "patches": [{"offset": 0, "bytes": [i as u8]}],
+                    "expires_at": i64::MAX
+                }),
+                &ctx,
+            )
+            .await
+            .expect("propose");
+            reg.dispatch(
+                "changes_reject",
+                json!({
+                    "project_id": "proj-1",
+                    "proposal_id": format!("prop-{i}"),
+                    "reason": "order-check"
+                }),
+                &ctx,
+            )
+            .await
+            .expect("reject");
+        }));
+    }
+    for h in handles {
+        h.await.expect("join");
+    }
+
+    let mut created_seq = std::collections::BTreeMap::new();
+    let mut rejected_seq = std::collections::BTreeMap::new();
+    for expected_seq in 1..=40u64 {
+        let ev = rx.try_recv().expect("expected mutation event");
+        assert_eq!(ev.seq, expected_seq);
+        let id = ev
+            .payload
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("proposal id")
+            .to_owned();
+        match ev.kind {
+            StudioEventKind::ProposalCreated => {
+                created_seq.insert(id, ev.seq);
+            }
+            StudioEventKind::ProposalRejected => {
+                let c_seq = created_seq
+                    .get(&id)
+                    .copied()
+                    .expect("proposal.created must precede proposal.rejected");
+                assert!(c_seq < ev.seq);
+                rejected_seq.insert(id, ev.seq);
+            }
+            other => panic!("unexpected event kind: {other:?}"),
+        }
+    }
+    assert_eq!(created_seq.len(), 20);
+    assert_eq!(rejected_seq.len(), 20);
+    assert!(rx.try_recv().is_err());
 }
 
 #[tokio::test]

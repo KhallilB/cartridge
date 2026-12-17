@@ -8,13 +8,14 @@ use crate::persistence::store::{
     NewProposal, PersistenceError as Pe, Project, ProjectStore, Proposal, Revision, StoreResult,
     StoredEvent,
 };
+use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::BytePatch;
 
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-type WriteOp = Box<dyn FnOnce(&mut ProjectStore) + Send>;
+type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
 
 /// Async handle to the dedicated single-writer `ProjectStore` worker thread.
 #[derive(Clone)]
@@ -24,17 +25,21 @@ pub struct ProjectWriter {
 }
 
 impl ProjectWriter {
-    pub fn spawn(store: ProjectStore) -> StoreResult<Self> {
-        Self::spawn_with_clock(store, system_clock())
+    pub fn spawn(store: ProjectStore, events: EventBus) -> StoreResult<Self> {
+        Self::spawn_with_clock(store, events, system_clock())
     }
 
-    pub fn spawn_with_clock(mut store: ProjectStore, clock: Clock) -> StoreResult<Self> {
+    pub fn spawn_with_clock(
+        mut store: ProjectStore,
+        events: EventBus,
+        clock: Clock,
+    ) -> StoreResult<Self> {
         let (tx, mut rx) = mpsc::channel::<WriteOp>(64);
         thread::Builder::new()
             .name("cartridge-writer".into())
             .spawn(move || {
                 while let Some(op) = rx.blocking_recv() {
-                    op(&mut store);
+                    op(&mut store, &events);
                 }
             })?;
         Ok(Self { tx, clock })
@@ -42,11 +47,11 @@ impl ProjectWriter {
 
     async fn exec<T: Send + 'static>(
         &self,
-        op: impl FnOnce(&mut ProjectStore) -> StoreResult<T> + Send + 'static,
+        op: impl FnOnce(&mut ProjectStore, &EventBus) -> StoreResult<T> + Send + 'static,
     ) -> Result<T, RuntimeError> {
         let (tx, rx) = oneshot::channel();
-        let job: WriteOp = Box::new(move |store| {
-            let _ = tx.send(op(store));
+        let job: WriteOp = Box::new(move |store, events| {
+            let _ = tx.send(op(store, events));
         });
         self.tx
             .send(job)
@@ -64,12 +69,22 @@ impl ProjectWriter {
         rom: &[u8],
     ) -> Result<Project, RuntimeError> {
         let (id, title, rom) = (id.to_owned(), title.to_owned(), rom.to_vec());
-        self.exec(move |s| s.create_project(&id, &title, &rom))
+        self.exec(move |s, _| s.create_project(&id, &title, &rom))
             .await
     }
 
     pub async fn propose(&self, p: NewProposal) -> Result<Proposal, RuntimeError> {
-        self.exec(move |s| s.propose(p)).await
+        self.exec(move |s, events| {
+            let prop = s.propose(p)?;
+            publish_after_commit(
+                events,
+                &prop.project_id,
+                StudioEventKind::ProposalCreated,
+                &prop,
+            );
+            Ok(prop)
+        })
+        .await
     }
 
     /// Materializes staged `BytePatch`es onto the verified head ROM and commits atomically.
@@ -79,8 +94,17 @@ impl ProjectWriter {
         prop_id: &str,
     ) -> Result<Revision, RuntimeError> {
         let (pid, prop_id, clock) = (pid.to_owned(), prop_id.to_owned(), Arc::clone(&self.clock));
-        self.exec(move |s| commit_staged(s, &pid, &prop_id, clock()))
-            .await
+        self.exec(move |s, events| {
+            let rev = commit_staged(s, &pid, &prop_id, clock())?;
+            publish_after_commit(
+                events,
+                &rev.project_id,
+                StudioEventKind::RevisionCommitted,
+                &rev,
+            );
+            Ok(rev)
+        })
+        .await
     }
 
     pub async fn reject_proposal(
@@ -90,8 +114,17 @@ impl ProjectWriter {
         reason: &str,
     ) -> Result<Proposal, RuntimeError> {
         let (pid, prop_id, reason) = (pid.to_owned(), prop_id.to_owned(), reason.to_owned());
-        self.exec(move |s| s.reject_proposal(&pid, &prop_id, &reason))
-            .await
+        self.exec(move |s, events| {
+            let prop = s.reject_proposal(&pid, &prop_id, &reason)?;
+            publish_after_commit(
+                events,
+                &prop.project_id,
+                StudioEventKind::ProposalRejected,
+                &prop,
+            );
+            Ok(prop)
+        })
+        .await
     }
 
     pub async fn undo_to_revision(
@@ -101,23 +134,32 @@ impl ProjectWriter {
         expected: i64,
     ) -> Result<Revision, RuntimeError> {
         let pid = pid.to_owned();
-        self.exec(move |s| s.undo_to_revision(&pid, target, expected))
-            .await
+        self.exec(move |s, events| {
+            let rev = s.undo_to_revision(&pid, target, expected)?;
+            publish_after_commit(
+                events,
+                &rev.project_id,
+                StudioEventKind::RevisionCommitted,
+                &rev,
+            );
+            Ok(rev)
+        })
+        .await
     }
 
     pub async fn get_project(&self, pid: &str) -> Result<Project, RuntimeError> {
         let pid = pid.to_owned();
-        self.exec(move |s| s.get_project(&pid)).await
+        self.exec(move |s, _| s.get_project(&pid)).await
     }
 
     pub async fn list_revisions(&self, pid: &str) -> Result<Vec<Revision>, RuntimeError> {
         let pid = pid.to_owned();
-        self.exec(move |s| s.list_revisions(&pid)).await
+        self.exec(move |s, _| s.list_revisions(&pid)).await
     }
 
     pub async fn get_proposal(&self, pid: &str, prop_id: &str) -> Result<Proposal, RuntimeError> {
         let (pid, prop_id) = (pid.to_owned(), prop_id.to_owned());
-        self.exec(move |s| s.get_proposal(&pid, &prop_id)).await
+        self.exec(move |s, _| s.get_proposal(&pid, &prop_id)).await
     }
 
     pub async fn list_events_after(
@@ -126,8 +168,19 @@ impl ProjectWriter {
         after_seq: i64,
     ) -> Result<Vec<StoredEvent>, RuntimeError> {
         let pid = pid.to_owned();
-        self.exec(move |s| s.list_events_after(&pid, after_seq))
+        self.exec(move |s, _| s.list_events_after(&pid, after_seq))
             .await
+    }
+}
+
+fn publish_after_commit<T: serde::Serialize>(
+    events: &EventBus,
+    project_id: &str,
+    kind: StudioEventKind,
+    val: &T,
+) {
+    if let Ok(payload) = serde_json::to_value(val) {
+        events.publish(project_id, kind, payload);
     }
 }
 

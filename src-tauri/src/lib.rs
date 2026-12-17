@@ -105,8 +105,8 @@ pub fn run() {
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = persistence::store::ProjectStore::open(&data_dir)?;
-            let writer = runtime::writer::ProjectWriter::spawn(store)?;
             let events = runtime::events::EventBus::default();
+            let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
             let mut registry = runtime::registry::CommandRegistry::new();
             runtime::registry::register_core_commands(&mut registry)?;
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);

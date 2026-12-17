@@ -15,9 +15,9 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
 - **Wait-free real-time audio (P1):**
   - **Flag:** Locks (`Mutex`/`RwLock`), heap allocations (`Vec`, `String`, `Box`), logging, or I/O inside the `cpal` audio callback.
   - **Safe path:** Transfer samples exclusively via the lock-free `rtrb` SPSC ring buffer.
-- **SQLite WAL & atomic blobs (P0/P1):**
-  - **Flag:** String-interpolated SQL values, missing `PRAGMA foreign_keys = ON` / WAL / `busy_timeout` on new connections, multi-statement writes outside a transaction, storing multi-MB ROMs inline in SQLite rows, or non-atomic in-place blob overwrites.
-  - **Safe path:** Use parameterized queries, explicit transactions, and content-addressed SHA-256 blobs written via temp-file + sync + atomic rename.
+- **SQLite WAL, append-only migrations & atomic blobs (P0/P1):**
+  - **Flag:** String-interpolated SQL values, missing `PRAGMA foreign_keys = ON` / WAL / `busy_timeout` on new connections, multi-statement writes outside a transaction, editing or reordering already-shipped `migrations/*.sql` files, placing `BEGIN`/`COMMIT` or `PRAGMA user_version` inside migration SQL, omitting `schema::migrations().validate()` tests, storing multi-MB ROMs inline in SQLite rows, or non-atomic in-place blob overwrites.
+  - **Safe path:** Use parameterized queries, explicit transactions, append-only numbered migrations validated in unit tests, and content-addressed SHA-256 blobs written via temp-file + sync + atomic rename.
 - **Allocation discipline & zero-JSON binary IPC (P1):**
   - **Flag:** Cloning full 16–32 MB ROM buffers on read paths, quadratic slice rebuilding in loops, transporting emulator frames/audio/raw ROM blobs over JSON IPC/MCP, unbounded JSON diff/list responses, materializing full diffs before applying response budgets, or pagination cursors that stall on runs larger than the byte budget.
   - **Safe path:** Borrow `&[u8]` / `Cow<'_, [u8]>`, stream media over binary Tauri channels, materialize staged `sdk::BytePatch`es inside `ProjectWriter`, and stream bounded/paginated diffs in O(1) omitted memory by splitting oversized runs so cursors always advance.

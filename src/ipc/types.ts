@@ -1,0 +1,141 @@
+export type ParseResult<T> = { ok: true; value: T } | { ok: false; error: string };
+
+export const STUDIO_EVENT_CHANNEL = "studio-event";
+
+export type KnownStudioEventKind =
+  | "agent.focus"
+  | "proposal.created"
+  | "proposal.rejected"
+  | "revision.committed"
+  | "project.opened";
+
+export type StudioEventKind = KnownStudioEventKind | (string & {});
+
+export interface StudioEvent {
+  readonly seq: number;
+  readonly project_id: string;
+  readonly kind: StudioEventKind;
+  readonly payload: unknown;
+  readonly timestamp_ms: number;
+}
+
+export interface ErrorPayload {
+  readonly code: string;
+  readonly message: string;
+}
+
+export type RiskLevel = "read_only" | "stage_proposal" | "commit_mutation" | "control";
+
+export interface CommandMeta {
+  readonly name: string;
+  readonly description: string;
+  readonly risk: RiskLevel;
+  readonly required_capabilities: readonly string[];
+  readonly input_schema: unknown;
+}
+
+export type CapabilityKind =
+  | "hex_inspect"
+  | "byte_diff"
+  | "entity_read"
+  | "entity_edit"
+  | "map_view"
+  | "patch_export"
+  | "playtest";
+
+export interface CapabilityDescriptor {
+  readonly kind: CapabilityKind;
+  readonly available: boolean;
+  readonly reason: string | null;
+}
+
+export interface ProjectSummary {
+  readonly id: string;
+  readonly title: string;
+  readonly base_blob_sha256: string;
+  readonly head_rev: number;
+  readonly created_at: number;
+}
+
+export interface RomHeader {
+  readonly platform_id: string;
+  readonly title: string;
+  readonly game_code: string;
+  readonly maker_code: string;
+  readonly version: number;
+  readonly header_checksum_valid: boolean;
+  readonly rom_size: number;
+  readonly sha256: string;
+}
+
+export interface ProjectSnapshot {
+  readonly project: ProjectSummary;
+  readonly header: RomHeader;
+  readonly head_blob_sha256: string;
+  readonly capabilities: readonly CapabilityDescriptor[];
+}
+
+export type FieldType =
+  | { readonly kind: "u8" }
+  | { readonly kind: "u16" }
+  | { readonly kind: "u32" }
+  | { readonly kind: "bool" }
+  | { readonly kind: "text"; readonly max_len: number }
+  | { readonly kind: "pointer" }
+  | { readonly kind: "enum"; readonly variants: readonly string[] }
+  | { readonly kind: "bytes"; readonly len: number };
+
+export interface FieldConstraints {
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly readonly: boolean;
+}
+
+export interface FieldDescriptor {
+  readonly name: string;
+  readonly label: string;
+  readonly field_type: FieldType;
+  readonly constraints: FieldConstraints;
+}
+
+export interface EntitySchema {
+  readonly id: string;
+  readonly label: string;
+  readonly fields: readonly FieldDescriptor[];
+}
+
+export interface EntitySchemasResponse {
+  readonly project_id: string;
+  readonly rev: number;
+  readonly profile_id: string;
+  readonly schemas: readonly EntitySchema[];
+}
+
+export interface EntitySummary {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface EntitySearchResponse {
+  readonly project_id: string;
+  readonly rev: number;
+  readonly schema_id: string;
+  readonly items: readonly EntitySummary[];
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly truncated: boolean;
+  readonly next_offset: number | null;
+}
+
+export interface ProposalSummary {
+  readonly id: string;
+  readonly project_id: string;
+  readonly request_id: string;
+  readonly expected_revision: number;
+  readonly patch_json: string;
+  readonly status: string;
+  readonly reject_reason: string | null;
+  readonly expires_at: number;
+  readonly created_at: number;
+}

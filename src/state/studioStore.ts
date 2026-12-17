@@ -1,0 +1,301 @@
+import type { StudioClient, Unsubscribe } from "../ipc/client";
+import {
+  type EntitySchema,
+  type ErrorPayload,
+  type ProjectSnapshot,
+  type ProposalSummary,
+  type StudioEvent,
+  parseEntitySchemasResponse,
+  parseErrorPayload,
+  parseProjectSnapshot,
+  parseProposalList,
+} from "../ipc/contracts";
+
+export const DEFAULT_MAX_ACTIVITY = 200;
+
+const STATE_CHANGING_EVENTS: ReadonlySet<string> = new Set([
+  "revision.committed",
+  "proposal.created",
+  "proposal.rejected",
+  "project.opened",
+]);
+
+export interface EntitySelection {
+  readonly schemaId: string;
+  readonly entityId: string;
+  readonly label: string;
+}
+
+export type ConnectionState =
+  | { readonly status: "idle" }
+  | { readonly status: "loading"; readonly projectId: string }
+  | {
+      readonly status: "ready";
+      readonly project: ProjectSnapshot;
+      readonly profileId: string | null;
+      readonly schemas: readonly EntitySchema[];
+      readonly proposals: readonly ProposalSummary[];
+      readonly resyncing: boolean;
+    }
+  | { readonly status: "error"; readonly projectId: string; readonly error: ErrorPayload };
+
+export interface StudioState {
+  readonly mode: "tauri" | "preview";
+  readonly connection: ConnectionState;
+  readonly lastSeq: number;
+  readonly activity: readonly StudioEvent[];
+  readonly selection: EntitySelection | null;
+  readonly streamError: ErrorPayload | null;
+}
+
+export interface StudioStore {
+  getSnapshot(): StudioState;
+  subscribe(listener: () => void): Unsubscribe;
+  connect(projectId: string): Promise<void>;
+  reconnect(): Promise<void>;
+  disconnect(): void;
+  selectEntity(selection: EntitySelection | null): void;
+}
+
+export interface StudioStoreOptions {
+  readonly maxActivity?: number;
+}
+
+interface HydratedData {
+  readonly project: ProjectSnapshot;
+  readonly profileId: string | null;
+  readonly schemas: readonly EntitySchema[];
+  readonly proposals: readonly ProposalSummary[];
+}
+
+export function createStudioStore(
+  client: StudioClient,
+  options: StudioStoreOptions = {},
+): StudioStore {
+  const maxActivity = Math.max(1, options.maxActivity ?? DEFAULT_MAX_ACTIVITY);
+  const listeners = new Set<() => void>();
+
+  let state: StudioState = {
+    mode: client.mode,
+    connection: { status: "idle" },
+    lastSeq: 0,
+    activity: [],
+    selection: null,
+    streamError: null,
+  };
+
+  let activeProjectId: string | null = null;
+  let unsubEvents: Unsubscribe | null = null;
+  let epoch = 0;
+  let resyncInFlight: Promise<void> | null = null;
+  let resyncQueued = false;
+
+  const emit = () => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
+
+  const setState = (next: StudioState) => {
+    state = next;
+    emit();
+  };
+
+  const detachEvents = () => {
+    if (unsubEvents) {
+      const fn = unsubEvents;
+      unsubEvents = null;
+      fn();
+    }
+  };
+
+  const fetchSnapshot = async (projectId: string): Promise<HydratedData> => {
+    const rawProject = await client.invokeCommand("project_get", { project_id: projectId });
+    const parsedProject = parseProjectSnapshot(rawProject);
+    if (!parsedProject.ok) {
+      throw { code: "INVALID_RESPONSE", message: parsedProject.error } satisfies ErrorPayload;
+    }
+
+    let profileId: string | null = null;
+    let schemas: readonly EntitySchema[] = [];
+    try {
+      const rawSchemas = await client.invokeCommand("entity_schemas", { project_id: projectId });
+      const parsedSchemas = parseEntitySchemasResponse(rawSchemas);
+      if (!parsedSchemas.ok) {
+        throw { code: "INVALID_RESPONSE", message: parsedSchemas.error } satisfies ErrorPayload;
+      }
+      profileId = parsedSchemas.value.profile_id;
+      schemas = parsedSchemas.value.schemas;
+    } catch (err) {
+      const normalized = parseErrorPayload(err);
+      if (normalized.code !== "CAPABILITY_DENIED") {
+        throw normalized;
+      }
+    }
+
+    const rawProposals = await client.invokeCommand("proposal_list", { project_id: projectId });
+    const parsedProposals = parseProposalList(rawProposals);
+    if (!parsedProposals.ok) {
+      throw { code: "INVALID_RESPONSE", message: parsedProposals.error } satisfies ErrorPayload;
+    }
+
+    return {
+      project: parsedProject.value,
+      profileId,
+      schemas,
+      proposals: parsedProposals.value,
+    };
+  };
+
+  const scheduleResync = (): Promise<void> => {
+    if (!activeProjectId) return Promise.resolve();
+    if (resyncInFlight) {
+      resyncQueued = true;
+      return resyncInFlight;
+    }
+
+    const projectId = activeProjectId;
+    const expectedEpoch = epoch;
+
+    if (state.connection.status === "ready" && !state.connection.resyncing) {
+      setState({
+        ...state,
+        connection: { ...state.connection, resyncing: true },
+      });
+    }
+
+    resyncInFlight = (async () => {
+      try {
+        const data = await fetchSnapshot(projectId);
+        if (epoch !== expectedEpoch) return;
+        setState({
+          ...state,
+          connection: {
+            status: "ready",
+            project: data.project,
+            profileId: data.profileId,
+            schemas: data.schemas,
+            proposals: data.proposals,
+            resyncing: false,
+          },
+        });
+      } catch (err) {
+        if (epoch !== expectedEpoch) return;
+        const normalized = parseErrorPayload(err);
+        if (state.connection.status === "ready") {
+          setState({
+            ...state,
+            streamError: normalized,
+            connection: { ...state.connection, resyncing: false },
+          });
+        } else {
+          setState({
+            ...state,
+            connection: { status: "error", projectId, error: normalized },
+          });
+        }
+      } finally {
+        if (epoch === expectedEpoch) {
+          resyncInFlight = null;
+          if (resyncQueued && activeProjectId === projectId) {
+            resyncQueued = false;
+            void scheduleResync();
+          }
+        }
+      }
+    })();
+
+    return resyncInFlight;
+  };
+
+  const attachEvents = (expectedEpoch: number) => {
+    detachEvents();
+    let syncAttach = true;
+    unsubEvents = client.subscribeStudioEvents(
+      (event) => {
+        if (epoch !== expectedEpoch || activeProjectId !== event.project_id) return;
+        if (event.seq <= state.lastSeq) return;
+
+        const hasGap = state.lastSeq > 0 && event.seq > state.lastSeq + 1;
+        const nextActivity =
+          state.activity.length >= maxActivity
+            ? [...state.activity.slice(state.activity.length - maxActivity + 1), event]
+            : [...state.activity, event];
+
+        setState({
+          ...state,
+          lastSeq: event.seq,
+          activity: nextActivity,
+          streamError: null,
+        });
+
+        if (hasGap || STATE_CHANGING_EVENTS.has(event.kind)) {
+          void scheduleResync();
+        }
+      },
+      (error) => {
+        if (epoch !== expectedEpoch) return;
+        setState({ ...state, streamError: error });
+        void scheduleResync();
+      },
+      () => {
+        if (epoch !== expectedEpoch || syncAttach) return;
+        void scheduleResync();
+      },
+    );
+    syncAttach = false;
+  };
+
+  return {
+    getSnapshot: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    async connect(projectId) {
+      epoch += 1;
+      const currentEpoch = epoch;
+      resyncQueued = false;
+      resyncInFlight = null;
+      activeProjectId = projectId;
+
+      setState({
+        mode: client.mode,
+        connection: { status: "loading", projectId },
+        lastSeq: 0,
+        activity: [],
+        selection: null,
+        streamError: null,
+      });
+
+      attachEvents(currentEpoch);
+      await scheduleResync();
+    },
+    async reconnect() {
+      if (!activeProjectId) return;
+      setState({ ...state, streamError: null });
+      attachEvents(epoch);
+      await scheduleResync();
+    },
+    disconnect() {
+      epoch += 1;
+      resyncQueued = false;
+      resyncInFlight = null;
+      activeProjectId = null;
+      detachEvents();
+      setState({
+        mode: client.mode,
+        connection: { status: "idle" },
+        lastSeq: 0,
+        activity: [],
+        selection: null,
+        streamError: null,
+      });
+    },
+    selectEntity(selection) {
+      setState({ ...state, selection });
+    },
+  };
+}

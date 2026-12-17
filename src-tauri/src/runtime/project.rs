@@ -301,22 +301,31 @@ pub fn register_project_commands(
                     .writer
                     .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
                     .await?;
-                let all_hunks = match to_opt {
-                    None => Vec::new(),
+                let bounded = match to_opt {
+                    None => crate::sdk::BoundedDiff {
+                        hunks: Vec::new(),
+                        total_hunks: 0,
+                        truncated: false,
+                        next_offset: None,
+                    },
                     Some(to_rom) => platform
-                        .diff(&from_rom, &to_rom)
+                        .diff_bounded(
+                            &from_rom,
+                            &to_rom,
+                            r.start_offset.unwrap_or(0),
+                            max_hunks,
+                            max_bytes,
+                        )
                         .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?,
                 };
-                let (hunks, total_hunks, truncated, next_offset) =
-                    bound_diff_hunks(all_hunks, r.start_offset.unwrap_or(0), max_hunks, max_bytes);
                 to_json(&RomDiff {
                     project_id: r.project_id,
                     from_rev: r.from_rev,
                     to_rev: r.to_rev,
-                    hunks,
-                    total_hunks,
-                    truncated,
-                    next_offset,
+                    hunks: bounded.hunks,
+                    total_hunks: bounded.total_hunks,
+                    truncated: bounded.truncated,
+                    next_offset: bounded.next_offset,
                 })
             }
         },
@@ -349,32 +358,6 @@ pub fn register_project_commands(
             to_json(&props)
         },
     )
-}
-
-fn bound_diff_hunks(
-    all: Vec<ByteDiffHunk>,
-    start_offset: usize,
-    max_hunks: usize,
-    max_bytes: usize,
-) -> (Vec<ByteDiffHunk>, usize, bool, Option<usize>) {
-    let total_hunks = all.len();
-    let mut out = Vec::new();
-    let mut used_bytes = 0usize;
-    for hunk in all.into_iter().filter(|h| h.offset >= start_offset) {
-        let hunk_bytes = hunk.base_bytes.len().saturating_add(hunk.new_bytes.len());
-        if out.len() >= max_hunks || used_bytes.saturating_add(hunk_bytes) > max_bytes {
-            // Omit next_offset when the first hunk exceeds max_bytes so paginators terminate.
-            let next_offset = if out.is_empty() {
-                None
-            } else {
-                Some(hunk.offset)
-            };
-            return (out, total_hunks, true, next_offset);
-        }
-        used_bytes = used_bytes.saturating_add(hunk_bytes);
-        out.push(hunk);
-    }
-    (out, total_hunks, false, None)
 }
 
 fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {

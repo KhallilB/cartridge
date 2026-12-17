@@ -22,6 +22,7 @@ const INS_EVT: &str =
 const SEL_PROJ: &str =
     "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
+const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,6 +297,12 @@ impl ProjectStore {
 
     pub fn get_proposal(&self, pid: &str, prop_id: &str) -> StoreResult<Proposal> {
         fetch_prop(&self.conn, pid, prop_id)
+    }
+
+    pub fn list_proposals(&self, pid: &str) -> StoreResult<Vec<Proposal>> {
+        let mut st = self.conn.prepare(SEL_PROPS)?;
+        let rows = st.query_map([pid], row_prop)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn list_events_after(&self, pid: &str, after_seq: i64) -> StoreResult<Vec<StoredEvent>> {

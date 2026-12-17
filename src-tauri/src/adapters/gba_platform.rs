@@ -3,7 +3,7 @@ use std::ops::{Range, RangeInclusive};
 
 use sha2::{Digest, Sha256};
 
-use crate::sdk::{ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
+use crate::sdk::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 
 const PLATFORM_ID: &str = "gba";
 const GBA_HEADER_LEN: usize = 0xC0;
@@ -17,6 +17,12 @@ const CHECKSUM_OFFSET: usize = 0xBD;
 /// Layer 1 GBA platform adapter for hardware header probing, bounded reads, and byte diffs.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct GbaPlatformAdapter;
+
+impl GbaPlatformAdapter {
+    pub const fn new() -> Self {
+        Self
+    }
+}
 
 impl PlatformAdapter for GbaPlatformAdapter {
     fn probe_header(&self, rom: &[u8]) -> Result<RomHeader, PlatformError> {
@@ -99,6 +105,90 @@ impl PlatformAdapter for GbaPlatformAdapter {
         }
 
         Ok(hunks)
+    }
+
+    fn diff_bounded(
+        &self,
+        base: &[u8],
+        modified: &[u8],
+        start_offset: usize,
+        max_hunks: usize,
+        max_bytes: usize,
+    ) -> Result<BoundedDiff, PlatformError> {
+        let common_len = base.len().min(modified.len());
+        let mut hunks = Vec::new();
+        let mut total_hunks = 0usize;
+        let mut used_bytes = 0usize;
+        let mut truncated = false;
+        let mut next_offset = None;
+        let mut run_start: Option<usize> = None;
+
+        // Allocate bytes only for hunks/fragments within budget; count omitted runs in O(1) memory.
+        let mut record = |start: usize, base_end: usize, mod_end: usize| {
+            total_hunks = total_hunks.saturating_add(1);
+            let run_end = base_end.max(mod_end);
+            if run_end <= start_offset || truncated {
+                return;
+            }
+            let mut cursor = start.max(start_offset);
+            while cursor < run_end {
+                if hunks.len() >= max_hunks {
+                    truncated = true;
+                    next_offset = Some(cursor);
+                    return;
+                }
+                let rem_budget = max_bytes.saturating_sub(used_bytes);
+                let rem_base = base_end.saturating_sub(cursor);
+                let rem_mod = mod_end.saturating_sub(cursor);
+                let (take, cost) = if rem_base > 0 && rem_mod > 0 {
+                    let take = rem_base.min(rem_mod).min(rem_budget / 2);
+                    (take, take.saturating_mul(2))
+                } else {
+                    let take = rem_base.max(rem_mod).min(rem_budget);
+                    (take, take)
+                };
+                if take == 0 {
+                    truncated = true;
+                    if !hunks.is_empty() {
+                        next_offset = Some(cursor);
+                    }
+                    return;
+                }
+                let b_end = cursor.saturating_add(take).min(base_end);
+                let m_end = cursor.saturating_add(take).min(mod_end);
+                used_bytes = used_bytes.saturating_add(cost);
+                hunks.push(ByteDiffHunk {
+                    offset: cursor,
+                    base_bytes: base.get(cursor..b_end).unwrap_or_default().to_vec(),
+                    new_bytes: modified.get(cursor..m_end).unwrap_or_default().to_vec(),
+                });
+                cursor = cursor.saturating_add(take);
+            }
+        };
+
+        for (idx, (&base_byte, &mod_byte)) in base.iter().zip(modified.iter()).enumerate() {
+            if base_byte != mod_byte {
+                if run_start.is_none() {
+                    run_start = Some(idx);
+                }
+            } else if let Some(start) = run_start.take() {
+                record(start, idx, idx);
+            }
+        }
+
+        if base.len() != modified.len() {
+            let start = run_start.take().unwrap_or(common_len);
+            record(start, base.len(), modified.len());
+        } else if let Some(start) = run_start.take() {
+            record(start, common_len, common_len);
+        }
+
+        Ok(BoundedDiff {
+            hunks,
+            total_hunks,
+            truncated,
+            next_offset,
+        })
     }
 }
 
@@ -346,5 +436,34 @@ mod tests {
             }]
         );
         assert_eq!(apply_hunks(&base, &trunc_hunks), truncated);
+    }
+
+    #[test]
+    fn diff_bounded_streams_without_materializing_omitted_hunks() {
+        let adapter = GbaPlatformAdapter::new();
+        let base = vec![0u8; 64 * 1024];
+        let mut modified = base.clone();
+        // Alternating byte flips create 32,768 disjoint 1-byte hunks.
+        for idx in (0..modified.len()).step_by(2) {
+            modified[idx] = 0xFF;
+        }
+
+        let page1 = adapter
+            .diff_bounded(&base, &modified, 0, 4, 4096)
+            .expect("page 1");
+        assert_eq!(page1.total_hunks, 32_768);
+        assert_eq!(page1.hunks.len(), 4);
+        assert!(page1.truncated);
+        assert_eq!(page1.next_offset, Some(8));
+
+        let page2 = adapter
+            .diff_bounded(&base, &modified, 8, 2, 4096)
+            .expect("page 2");
+        assert_eq!(page2.total_hunks, 32_768);
+        assert_eq!(page2.hunks.len(), 2);
+        assert_eq!(page2.hunks[0].offset, 8);
+        assert_eq!(page2.hunks[1].offset, 10);
+        assert!(page2.truncated);
+        assert_eq!(page2.next_offset, Some(12));
     }
 }

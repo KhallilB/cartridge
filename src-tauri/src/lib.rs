@@ -113,6 +113,10 @@ pub fn run() {
             let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
             let mut registry = runtime::registry::CommandRegistry::new();
             runtime::registry::register_core_commands(&mut registry)?;
+            runtime::project::register_project_commands(
+                &mut registry,
+                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new()),
+            )?;
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             app.manage(runtime::bridge::RuntimeState::new(
                 Arc::new(registry),

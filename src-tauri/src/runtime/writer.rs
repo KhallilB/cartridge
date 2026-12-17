@@ -11,7 +11,7 @@ use crate::persistence::store::{
 };
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::RuntimeError;
-use crate::sdk::BytePatch;
+use crate::sdk::{BytePatch, PlatformAdapter, RomHeader};
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,6 +97,115 @@ impl ProjectWriter {
         let (id, title, rom) = (id.to_owned(), title.to_owned(), rom.to_vec());
         self.exec(move |s, _| s.create_project(&id, &title, &rom))
             .await
+    }
+
+    /// Creates a new project atomically and publishes `ProjectOpened` after SQLite commit.
+    pub async fn import_project(
+        &self,
+        id: &str,
+        title: &str,
+        rom: Vec<u8>,
+    ) -> Result<Project, RuntimeError> {
+        let (id, title) = (id.to_owned(), title.to_owned());
+        self.exec(move |s, events| {
+            if s.get_project(&id).is_ok() {
+                return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
+            }
+            let proj = s.create_project(&id, &title, &rom)?;
+            publish_after_commit(events, &proj.id, StudioEventKind::ProjectOpened, &proj);
+            Ok(proj)
+        })
+        .await
+    }
+
+    /// Verifies base/head blobs and ROM header, then publishes `ProjectOpened`.
+    pub async fn open_project(
+        &self,
+        pid: &str,
+        platform: Arc<dyn PlatformAdapter>,
+    ) -> Result<(Project, RomHeader, String), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, events| {
+            let proj = s.get_project(&pid)?;
+            let head = head_revision(s, &proj)?;
+            let base_rom = s.blobs().read_verified(&proj.base_blob_sha256)?;
+            let head_rom = if head.blob_sha256 == proj.base_blob_sha256 {
+                base_rom
+            } else {
+                s.blobs().read_verified(&head.blob_sha256)?
+            };
+            let header = platform
+                .probe_header(&head_rom)
+                .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            publish_after_commit(events, &proj.id, StudioEventKind::ProjectOpened, &proj);
+            Ok((proj, header, head.blob_sha256))
+        })
+        .await
+    }
+
+    /// Pure read-only load of project metadata, verified head blob header, and head SHA-256.
+    pub async fn get_project_head(
+        &self,
+        pid: &str,
+        platform: Arc<dyn PlatformAdapter>,
+    ) -> Result<(Project, RomHeader, String), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let proj = s.get_project(&pid)?;
+            let head = head_revision(s, &proj)?;
+            let head_rom = s.blobs().read_verified(&head.blob_sha256)?;
+            let header = platform
+                .probe_header(&head_rom)
+                .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            Ok((proj, header, head.blob_sha256))
+        })
+        .await
+    }
+
+    pub async fn read_revision_blob(
+        &self,
+        pid: &str,
+        rev: Option<i64>,
+    ) -> Result<(i64, Vec<u8>), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let proj = s.get_project(&pid)?;
+            let target_rev = rev.unwrap_or(proj.head_rev);
+            let row = s
+                .list_revisions(&pid)?
+                .into_iter()
+                .find(|r| r.rev == target_rev)
+                .ok_or(Pe::NotFound)?;
+            let bytes = s.blobs().read_verified(&row.blob_sha256)?;
+            Ok((target_rev, bytes))
+        })
+        .await
+    }
+
+    /// Reads two verified revision blobs; returns `None` for the second if both share one SHA-256.
+    pub async fn read_revision_pair(
+        &self,
+        pid: &str,
+        from_rev: i64,
+        to_rev: i64,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let _ = s.get_project(&pid)?;
+            let revs = s.list_revisions(&pid)?;
+            let from = revs
+                .iter()
+                .find(|r| r.rev == from_rev)
+                .ok_or(Pe::NotFound)?;
+            let to = revs.iter().find(|r| r.rev == to_rev).ok_or(Pe::NotFound)?;
+            let from_bytes = s.blobs().read_verified(&from.blob_sha256)?;
+            if from.blob_sha256 == to.blob_sha256 {
+                return Ok((from_bytes, None));
+            }
+            let to_bytes = s.blobs().read_verified(&to.blob_sha256)?;
+            Ok((from_bytes, Some(to_bytes)))
+        })
+        .await
     }
 
     pub async fn propose(&self, draft: ProposalDraft) -> Result<Proposal, RuntimeError> {
@@ -227,7 +336,20 @@ impl ProjectWriter {
 
     pub async fn list_revisions(&self, pid: &str) -> Result<Vec<Revision>, RuntimeError> {
         let pid = pid.to_owned();
-        self.exec(move |s, _| s.list_revisions(&pid)).await
+        self.exec(move |s, _| {
+            let _ = s.get_project(&pid)?;
+            s.list_revisions(&pid)
+        })
+        .await
+    }
+
+    pub async fn list_proposals(&self, pid: &str) -> Result<Vec<Proposal>, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let _ = s.get_project(&pid)?;
+            s.list_proposals(&pid)
+        })
+        .await
     }
 
     pub async fn get_proposal(&self, pid: &str, prop_id: &str) -> Result<Proposal, RuntimeError> {
@@ -244,6 +366,14 @@ impl ProjectWriter {
         self.exec(move |s, _| s.list_events_after(&pid, after_seq))
             .await
     }
+}
+
+fn head_revision(store: &ProjectStore, proj: &Project) -> StoreResult<Revision> {
+    store
+        .list_revisions(&proj.id)?
+        .into_iter()
+        .find(|r| r.rev == proj.head_rev)
+        .ok_or(Pe::NotFound)
 }
 
 fn publish_after_commit<T: serde::Serialize>(

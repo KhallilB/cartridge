@@ -1,5 +1,6 @@
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
+import { Badge, type BadgeTone, EmptyState, PanelHeader } from "../ui/primitives";
 
 export interface ActivityStripProps {
   readonly state: StudioState;
@@ -32,7 +33,7 @@ function summarizeEvent(event: StudioEvent): string {
   return event.project_id;
 }
 
-function streamStatusLabel(state: StudioState): { text: string; tone: "ok" | "warn" | "err" } {
+function streamStatusLabel(state: StudioState): { text: string; tone: BadgeTone } {
   if (state.streamError) {
     return { text: `ERR: ${state.streamError.code}`, tone: "err" };
   }
@@ -54,16 +55,16 @@ export function ActivityStrip({ state }: ActivityStripProps) {
 
   return (
     <section className="wb-activity-well" aria-label="Activity Strip">
-      <div className="wb-pane-header">
-        <span>Activity</span>
-        <span className={`wb-badge wb-badge--${status.tone}`} aria-live="polite">
-          {status.text} · seq {state.lastSeq}
-        </span>
-      </div>
+      <PanelHeader
+        title="Activity"
+        trailing={
+          <Badge tone={status.tone} aria-live="polite">
+            {status.text} · seq {state.lastSeq}
+          </Badge>
+        }
+      />
       {ordered.length === 0 ? (
-        <p className="wb-empty" style={{ padding: "10px" }}>
-          No studio events yet.
-        </p>
+        <EmptyState message="No studio events yet." />
       ) : (
         <ol className="wb-activity-list" aria-label="Studio events">
           {ordered.map((event) => (

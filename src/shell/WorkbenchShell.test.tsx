@@ -242,4 +242,43 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
   });
+
+  it("toggles Comfortable/Compact density on the shell root and persists via StorageLike", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        data.set(key, value);
+      },
+    };
+
+    const { container } = render(
+      <WorkbenchShell
+        state={store.getSnapshot()}
+        onOpenPalette={vi.fn()}
+        onReconnect={vi.fn()}
+        densityStorage={storage}
+      />,
+    );
+
+    const shellRoot = container.querySelector(".wb-shell");
+    expect(shellRoot?.getAttribute("data-density")).toBe("comfortable");
+
+    const densityBtn = screen.getByRole("button", { name: /Density: Comfortable/i });
+    expect(densityBtn.getAttribute("aria-pressed")).toBe("false");
+
+    fireEvent.click(densityBtn);
+    expect(shellRoot?.getAttribute("data-density")).toBe("compact");
+    expect(densityBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(data.get("cartridge.ui.density")).toBe("compact");
+
+    fireEvent.click(densityBtn);
+    expect(shellRoot?.getAttribute("data-density")).toBe("comfortable");
+    expect(densityBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(data.get("cartridge.ui.density")).toBe("comfortable");
+  });
 });

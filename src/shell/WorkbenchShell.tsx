@@ -1,10 +1,19 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { StudioState } from "../state/studioStore";
+import {
+  type StorageLike,
+  type UiDensity,
+  loadUiDensity,
+  saveUiDensity,
+  toggleUiDensity,
+} from "../ui/density";
+import { Badge, Button, KbdHint, PanelHeader, Toolbar } from "../ui/primitives";
 
 export interface WorkbenchShellProps {
   readonly state: StudioState;
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
+  readonly densityStorage?: StorageLike | null;
   readonly explorer?: ReactNode;
   readonly workspace?: ReactNode;
   readonly emulator?: ReactNode;
@@ -15,16 +24,26 @@ export function WorkbenchShell({
   state,
   onOpenPalette,
   onReconnect,
+  densityStorage,
   explorer,
   workspace,
   emulator,
   activity,
 }: WorkbenchShellProps) {
+  const [density, setDensity] = useState<UiDensity>(() => loadUiDensity(densityStorage));
   const ready = state.connection.status === "ready" ? state.connection : null;
   const profileLabel = ready?.profileId ? `Layer 2 · ${ready.profileId}` : "Layer 1 · Generic";
+  const isCompact = density === "compact";
+  const densityLabel = isCompact ? "Compact" : "Comfortable";
+
+  const handleToggleDensity = () => {
+    const next = toggleUiDensity(density);
+    setDensity(next);
+    saveUiDensity(next, densityStorage);
+  };
 
   return (
-    <div className="wb-shell">
+    <div className="wb-shell" data-density={density}>
       <header className="wb-topbar">
         <div className="wb-brand">
           <span>Cartridge</span>
@@ -34,35 +53,43 @@ export function WorkbenchShell({
               : state.connection.status}
           </span>
         </div>
-        <div className="wb-actions">
-          <button type="button" className="wb-btn" onClick={onOpenPalette}>
+        <Toolbar aria-label="Workbench actions">
+          <Button size="sm" onClick={onOpenPalette}>
             <span>Jump to Entity</span>
-            <kbd className="wb-kbd">⌘K</kbd>
-          </button>
-          <button type="button" className="wb-btn" onClick={onReconnect}>
+            <KbdHint>⌘K</KbdHint>
+          </Button>
+          <Button
+            size="sm"
+            aria-pressed={isCompact}
+            aria-label={`Density: ${densityLabel}`}
+            onClick={handleToggleDensity}
+          >
+            <span>{densityLabel}</span>
+          </Button>
+          <Button size="sm" onClick={onReconnect}>
             Resync
-          </button>
-        </div>
+          </Button>
+        </Toolbar>
       </header>
 
       <div className="wb-panes">
         <nav className="wb-pane" aria-label="Explorer">
-          <div className="wb-pane-header">
-            <span>Explorer</span>
-            <span>{ready ? `${ready.schemas.length} schemas` : "—"}</span>
-          </div>
+          <PanelHeader
+            title="Explorer"
+            trailing={ready ? `${ready.schemas.length} schemas` : "—"}
+          />
           <div className="wb-pane-body">{explorer}</div>
         </nav>
 
         <main className="wb-pane" aria-label="Workspace">
-          <div className="wb-pane-header">
-            <span>Inspector / Map</span>
-            <span>
-              {state.selection
+          <PanelHeader
+            title="Inspector / Map"
+            trailing={
+              state.selection
                 ? `${state.selection.schemaId}#${state.selection.entityId}`
-                : "No selection"}
-            </span>
-          </div>
+                : "No selection"
+            }
+          />
           <div className="wb-pane-body">{workspace}</div>
         </main>
 
@@ -80,13 +107,13 @@ export function WorkbenchShell({
         <span>{profileLabel}</span>
         <div className="wb-cap-list">
           {ready?.project.capabilities.map((cap) => (
-            <span
+            <Badge
               key={cap.kind}
+              tone={cap.available ? "ok" : "warn"}
               title={cap.reason ?? undefined}
-              className={`wb-badge ${cap.available ? "wb-badge--ok" : "wb-badge--warn"}`}
             >
               {cap.available ? "ON" : "OFF"} {cap.kind}
-            </span>
+            </Badge>
           ))}
         </div>
       </footer>

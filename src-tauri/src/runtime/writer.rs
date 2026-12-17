@@ -24,6 +24,18 @@ pub enum ProposalPayload {
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 300;
+
+/// Proposal metadata supplied by callers; `expires_at` is derived from the runtime clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalDraft {
+    pub id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub expected_revision: i64,
+    pub patch_json: String,
+}
+
 type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
 
 /// Async handle to the dedicated single-writer `ProjectStore` worker thread.
@@ -31,6 +43,7 @@ type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
 pub struct ProjectWriter {
     tx: mpsc::Sender<WriteOp>,
     clock: Clock,
+    proposal_ttl_secs: i64,
 }
 
 impl ProjectWriter {
@@ -51,7 +64,11 @@ impl ProjectWriter {
                     op(&mut store, &events);
                 }
             })?;
-        Ok(Self { tx, clock })
+        Ok(Self {
+            tx,
+            clock,
+            proposal_ttl_secs: DEFAULT_PROPOSAL_TTL_SECS,
+        })
     }
 
     async fn exec<T: Send + 'static>(
@@ -82,7 +99,16 @@ impl ProjectWriter {
             .await
     }
 
-    pub async fn propose(&self, p: NewProposal) -> Result<Proposal, RuntimeError> {
+    pub async fn propose(&self, draft: ProposalDraft) -> Result<Proposal, RuntimeError> {
+        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
+        let p = NewProposal {
+            id: draft.id,
+            project_id: draft.project_id,
+            request_id: draft.request_id,
+            expected_revision: draft.expected_revision,
+            patch_json: draft.patch_json,
+            expires_at,
+        };
         self.exec(move |s, events| {
             let prop = s.propose(p)?;
             publish_after_commit(
@@ -98,9 +124,18 @@ impl ProjectWriter {
 
     pub async fn propose_revert(
         &self,
-        p: NewProposal,
+        draft: ProposalDraft,
         target_revision: i64,
     ) -> Result<Proposal, RuntimeError> {
+        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
+        let p = NewProposal {
+            id: draft.id,
+            project_id: draft.project_id,
+            request_id: draft.request_id,
+            expected_revision: draft.expected_revision,
+            patch_json: draft.patch_json,
+            expires_at,
+        };
         self.exec(move |s, events| {
             let exists = s
                 .list_revisions(&p.project_id)?

@@ -8,9 +8,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::persistence::store::{NewProposal, PersistenceError as Pe};
+use crate::persistence::store::PersistenceError as Pe;
 use crate::runtime::events::{EventBus, StudioEventKind};
-use crate::runtime::writer::{ProjectWriter, ProposalPayload};
+use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::BytePatch;
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
@@ -59,6 +59,7 @@ pub struct ErrorPayload {
 pub enum RuntimeError {
     UnknownCommand(String),
     CapabilityDenied { command: String, missing: String },
+    LocalApprovalRequired { command: String },
     InvalidParams(String),
     Persistence(Pe),
     WriterUnavailable,
@@ -70,6 +71,7 @@ impl RuntimeError {
         match self {
             Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
             Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
+            Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
             Self::InvalidParams(_) | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
             Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
             Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
@@ -93,6 +95,9 @@ impl fmt::Display for RuntimeError {
             Self::UnknownCommand(n) => write!(f, "unknown command: {n}"),
             Self::CapabilityDenied { command, missing } => {
                 write!(f, "command '{command}' requires '{missing}'")
+            }
+            Self::LocalApprovalRequired { command } => {
+                write!(f, "command '{command}' requires local UI approval")
             }
             Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
             Self::Persistence(e) => write!(f, "{e}"),
@@ -156,6 +161,14 @@ impl CommandRegistry {
             .commands
             .get(name)
             .ok_or_else(|| RuntimeError::UnknownCommand(name.into()))?;
+        // ADR-0005: external MCP agents may stage proposals but never commit mutations directly.
+        if matches!(ctx.caller, CallerKind::McpAgent { .. })
+            && meta.risk == RiskLevel::CommitMutation
+        {
+            return Err(RuntimeError::LocalApprovalRequired {
+                command: name.into(),
+            });
+        }
         for cap in &meta.required_capabilities {
             if !ctx.active_capabilities.contains(cap) {
                 return Err(RuntimeError::CapabilityDenied {
@@ -176,7 +189,6 @@ struct ProposeParams {
     request_id: String,
     expected_revision: i64,
     patches: Vec<BytePatch>,
-    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -202,7 +214,6 @@ struct RevertParams {
     request_id: String,
     target_revision: i64,
     expected_revision: i64,
-    expires_at: i64,
 }
 
 #[derive(Deserialize)]
@@ -223,13 +234,12 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "project_id", "request_id", "expected_revision", "patches", "expires_at"],
+            "required": ["id", "project_id", "request_id", "expected_revision", "patches"],
             "properties": {
                 "id": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "expires_at": {"type": "integer"},
                 "patches": {
                     "type": "array",
                     "minItems": 1,
@@ -261,13 +271,12 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                     .map_err(|e| RuntimeError::Internal(e.to_string()))?;
             let prop = c
                 .writer
-                .propose(NewProposal {
+                .propose(ProposalDraft {
                     id: r.id,
                     project_id: r.project_id,
                     request_id: r.request_id,
                     expected_revision: r.expected_revision,
                     patch_json,
-                    expires_at: r.expires_at,
                 })
                 .await?;
             to_json(&prop)
@@ -328,14 +337,13 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         json!({
             "type": "object",
             "additionalProperties": false,
-            "required": ["id", "project_id", "request_id", "target_revision", "expected_revision", "expires_at"],
+            "required": ["id", "project_id", "request_id", "target_revision", "expected_revision"],
             "properties": {
                 "id": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "request_id": {"type": "string", "minLength": 1},
                 "target_revision": {"type": "integer", "minimum": 0},
-                "expected_revision": {"type": "integer", "minimum": 0},
-                "expires_at": {"type": "integer"}
+                "expected_revision": {"type": "integer", "minimum": 0}
             }
         }),
         |p, c| async move {
@@ -347,13 +355,12 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
             let prop = c
                 .writer
                 .propose_revert(
-                    NewProposal {
+                    ProposalDraft {
                         id: r.id,
                         project_id: r.project_id,
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
                         patch_json,
-                        expires_at: r.expires_at,
                     },
                     r.target_revision,
                 )

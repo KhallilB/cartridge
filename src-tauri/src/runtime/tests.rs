@@ -146,20 +146,66 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
     let clock = Arc::new(AtomicI64::new(100));
     let (dir, reg, ctx) = setup_runtime_with_clock("materialize", Arc::clone(&clock)).await;
 
-    reg.dispatch(
-        "changes_propose",
-        json!({
-            "id": "prop-patch",
-            "project_id": "proj-1",
-            "request_id": "req-patch",
-            "expected_revision": 0,
-            "patches": [{"offset": 4, "bytes": [0x41, 0x42]}],
-            "expires_at": 200
-        }),
-        &ctx,
-    )
-    .await
-    .expect("propose patch");
+    // External callers cannot supply expires_at on proposal staging.
+    let bad_exp = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-bad-exp",
+                "project_id": "proj-1",
+                "request_id": "req-bad-exp",
+                "expected_revision": 0,
+                "patches": [{"offset": 4, "bytes": [0x41]}],
+                "expires_at": i64::MAX
+            }),
+            &ctx,
+        )
+        .await
+        .expect_err("caller-supplied expires_at must be rejected");
+    assert_eq!(bad_exp.code(), "INVALID_PARAMS");
+
+    let staged = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-patch",
+                "project_id": "proj-1",
+                "request_id": "req-patch",
+                "expected_revision": 0,
+                "patches": [{"offset": 4, "bytes": [0x41, 0x42]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose patch");
+    assert_eq!(
+        staged.get("expires_at").and_then(Value::as_i64),
+        Some(100 + crate::runtime::writer::DEFAULT_PROPOSAL_TTL_SECS)
+    );
+
+    // MCP agents can stage proposals but cannot commit mutations without local UI approval.
+    let mut agent_ctx = ctx.clone();
+    agent_ctx.caller = CallerKind::McpAgent {
+        client_id: "agy-1".into(),
+    };
+    let agent_commit = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch"}),
+            &agent_ctx,
+        )
+        .await
+        .expect_err("MCP agent commit must require local approval");
+    assert_eq!(agent_commit.code(), "LOCAL_APPROVAL_REQUIRED");
+    let agent_reject = reg
+        .dispatch(
+            "changes_reject",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "reason": "nope"}),
+            &agent_ctx,
+        )
+        .await
+        .expect_err("MCP agent reject must require local approval");
+    assert_eq!(agent_reject.code(), "LOCAL_APPROVAL_REQUIRED");
 
     // External callers cannot supply raw ROM bytes or forge the expiry clock.
     let bad_rom = reg
@@ -198,7 +244,7 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
     let committed_rom = blobs.read_verified(sha).expect("read committed blob");
     assert_eq!(committed_rom, b"baseABom-bytes!!");
 
-    // Expired proposal cannot be committed once runtime clock advances past expires_at.
+    // Expired proposal cannot be committed once runtime clock advances past TTL.
     reg.dispatch(
         "changes_propose",
         json!({
@@ -206,14 +252,16 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
             "project_id": "proj-1",
             "request_id": "req-exp",
             "expected_revision": 1,
-            "patches": [{"offset": 0, "bytes": [0x5A]}],
-            "expires_at": 250
+            "patches": [{"offset": 0, "bytes": [0x5A]}]
         }),
         &ctx,
     )
     .await
     .expect("propose expiring");
-    clock.store(300, Ordering::SeqCst);
+    clock.store(
+        100 + crate::runtime::writer::DEFAULT_PROPOSAL_TTL_SECS,
+        Ordering::SeqCst,
+    );
     let mut rx = ctx.events.subscribe();
     let expired = reg
         .dispatch(
@@ -234,8 +282,7 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
             "project_id": "proj-1",
             "request_id": "req-oob",
             "expected_revision": 1,
-            "patches": [{"offset": 9999, "bytes": [0xFF]}],
-            "expires_at": 500
+            "patches": [{"offset": 9999, "bytes": [0xFF]}]
         }),
         &ctx,
     )
@@ -277,8 +324,7 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
                 "project_id": "proj-1",
                 "request_id": req,
                 "expected_revision": 0,
-                "patches": [{"offset": 0, "bytes": [byte]}],
-                "expires_at": i64::MAX
+                "patches": [{"offset": 0, "bytes": [byte]}]
             }),
             &ctx,
         )
@@ -358,8 +404,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-1",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [0x01]}],
-            "expires_at": i64::MAX
+            "patches": [{"offset": 0, "bytes": [0x01]}]
         }),
         &ctx,
     )
@@ -381,8 +426,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-2",
             "expected_revision": 1,
-            "patches": [{"offset": 1, "bytes": [0x02]}],
-            "expires_at": i64::MAX
+            "patches": [{"offset": 1, "bytes": [0x02]}]
         }),
         &ctx,
     )
@@ -409,8 +453,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
                 "project_id": "proj-1",
                 "request_id": "req-revert",
                 "target_revision": 0,
-                "expected_revision": 1,
-                "expires_at": i64::MAX
+                "expected_revision": 1
             }),
             &ctx,
         )
@@ -521,8 +564,7 @@ async fn concurrent_mutations_publish_events_in_exact_commit_order() {
                     "project_id": "proj-1",
                     "request_id": req,
                     "expected_revision": 0,
-                    "patches": [{"offset": 0, "bytes": [i as u8]}],
-                    "expires_at": i64::MAX
+                    "patches": [{"offset": 0, "bytes": [i as u8]}]
                 }),
                 &ctx,
             )

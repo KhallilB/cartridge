@@ -19,8 +19,8 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
   - **Flag:** String-interpolated SQL values, missing `PRAGMA foreign_keys = ON` / WAL / `busy_timeout` on new connections, multi-statement writes outside a transaction, storing multi-MB ROMs inline in SQLite rows, or non-atomic in-place blob overwrites.
   - **Safe path:** Use parameterized queries, explicit transactions, and content-addressed SHA-256 blobs written via temp-file + sync + atomic rename.
 - **Allocation discipline & zero-JSON binary IPC (P1):**
-  - **Flag:** Cloning full 16–32 MB ROM buffers on read paths, quadratic slice rebuilding in loops, or transporting emulator frames, audio buffers, or raw ROM blobs over JSON IPC/MCP.
-  - **Safe path:** Borrow `&[u8]` / `Cow<'_, [u8]>`, stream media over binary Tauri channels, and materialize staged `sdk::BytePatch`es inside `ProjectWriter`.
+  - **Flag:** Cloning full 16–32 MB ROM buffers on read paths, quadratic slice rebuilding in loops, transporting emulator frames/audio/raw ROM blobs over JSON IPC/MCP, unbounded JSON diff/list responses, materializing full diffs before applying response budgets, or pagination cursors that stall on runs larger than the byte budget.
+  - **Safe path:** Borrow `&[u8]` / `Cow<'_, [u8]>`, stream media over binary Tauri channels, materialize staged `sdk::BytePatch`es inside `ProjectWriter`, and stream bounded/paginated diffs in O(1) omitted memory by splitting oversized runs so cursors always advance.
 - **Runtime clocks, mutation event ordering & idempotency (P1):**
   - **Flag:** Accepting `now` or `expires_at` from callers, allocating event sequences outside the lock that sends to `broadcast::Sender`, publishing mutation events after leaving the single-writer actor, or emitting `proposal.created` on idempotent `request_id` retries.
   - **Safe path:** Derive timestamps/deadlines from `ProjectWriter`'s injected `Clock`, publish mutation events inside `ProjectWriter` only for actual state transitions (before replying), serialize sequence + `tx.send` under one `Mutex`, and prove ordering with multi-thread tests.

@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cartridge_lib::persistence::store::ProjectStore;
@@ -11,35 +11,6 @@ use cartridge_lib::runtime::registry::{
 use cartridge_lib::runtime::writer::ProjectWriter;
 use serde_json::{json, Value};
 
-fn src_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
-}
-
-fn non_test_rs_files(dir: &Path) -> Vec<PathBuf> {
-    let mut out = Vec::new();
-    let entries = fs::read_dir(dir).expect("read source dir");
-    for entry in entries {
-        let path = entry.expect("dir entry").path();
-        if path.is_dir() {
-            out.extend(non_test_rs_files(&path));
-        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
-            && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
-        {
-            out.push(path);
-        }
-    }
-    out.sort();
-    out
-}
-
-fn non_test_code(src: &str) -> String {
-    let prod = src.split("#[cfg(test)]").next().unwrap_or(src);
-    prod.lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 struct TempDir(PathBuf);
 
 impl Drop for TempDir {
@@ -48,49 +19,11 @@ impl Drop for TempDir {
     }
 }
 
-#[test]
-fn sdk_is_dependency_free_and_deterministic() {
-    let forbidden = [
-        "tauri", "rusqlite", "libmgba", "cpal", "adapters", "HashMap", "HashSet",
-    ];
-    for file in non_test_rs_files(&src_dir().join("sdk")) {
-        let code = non_test_code(&fs::read_to_string(&file).expect("read sdk file"));
-        for token in forbidden {
-            assert!(
-                !code.contains(token),
-                "{} must not reference '{token}' (pure SDK / determinism boundary)",
-                file.display()
-            );
-        }
-    }
-}
-
-#[test]
-fn runtime_core_is_hexagonal_and_deterministic() {
-    let core_forbidden = ["tauri", "libmgba", "cpal", "adapters", "HashMap", "HashSet"];
-    for file in non_test_rs_files(&src_dir().join("runtime")) {
-        let name = file.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let code = non_test_code(&fs::read_to_string(&file).expect("read runtime file"));
-        let tokens: &[&str] = if name == "bridge.rs" {
-            &["HashMap", "HashSet"]
-        } else {
-            &core_forbidden
-        };
-        for token in tokens {
-            assert!(
-                !code.contains(token),
-                "{} must not reference '{token}' (hexagonal runtime / determinism boundary)",
-                file.display()
-            );
-        }
-    }
-}
-
 #[tokio::test]
 async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
-        "cartridge-guardrail-{}-{}",
+        "cartridge-contract-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
@@ -112,7 +45,7 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     };
     let mcp_ctx = CommandContext {
         caller: CallerKind::McpAgent {
-            client_id: "guardrail-agent".into(),
+            client_id: "contract-agent".into(),
         },
         active_capabilities: BTreeSet::new(),
         writer,

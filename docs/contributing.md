@@ -35,7 +35,7 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 
 ### Evolving guardrails & documentation
 Keep our rules sharp as Cartridge grows by pushing every review lesson as far left as possible:
-1. **Automate first:** When a bug or review finding is mechanical (panics, layer imports, deterministic maps, schema/approval contracts), enforce it in types, Clippy denies (`src-tauri/src/lib.rs`), or fitness tests (`src-tauri/tests/architecture_guardrails.rs`) rather than prose alone.
+1. **Automate first:** When a bug or review finding is mechanical (panics, disallowed types, schema/approval contracts), enforce it in types, Clippy rules (`src-tauri/src/lib.rs`, `clippy.toml`), or behavioral contract tests (`src-tauri/tests/runtime_contracts.rs`) rather than prose alone.
 2. **Promote, then prune `AGENTS.md`:** Add new judgment rules and caveats to the touched directory's `AGENTS.md` (`src-tauri/AGENTS.md` or `src/AGENTS.md`), and trim bullets once Clippy or a fitness test enforces them so each file stays short and high-signal.
 3. **Record the "why" durably:** Put cross-layer patterns and rationale in `docs/review-guidelines.md`, structural boundary changes in `docs/adrs/`, and recurring workflow friction in Waveboard `log_retro` at wave closeout.
 

@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod adapters;
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::disallowed_types)]
 pub mod emulator;
 #[path = "../../fixtures/homebrew/mod.rs"]
 pub mod homebrew_fixture;
@@ -102,7 +102,7 @@ fn emulator_frame(state: State<'_, EmulatorState>) -> Result<Response, String> {
     Ok(Response::new(runtime.frame_rgba.clone()))
 }
 
-#[allow(clippy::expect_used)]
+#[allow(clippy::expect_used, clippy::disallowed_types)]
 pub fn run() {
     tauri::Builder::default()
         .manage(EmulatorState::new())

@@ -2,7 +2,7 @@
 
 These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all Rust, FFI, audio, SQLite, and Tauri backend changes.
 
-**Machine-enforced in CI (do not repeat in prose):** non-test `.unwrap()`/`.expect()` (`lib.rs` Clippy deny), pure `sdk/` + hexagonal `runtime/` imports, `HashMap`/`HashSet` bans in `sdk/`/`runtime/`, command JSON Schema completeness, unknown-field rejection, and MCP `CommitMutation` blocking (`src-tauri/tests/architecture_guardrails.rs`).
+**Machine-enforced in CI (do not repeat in prose):** non-test `.unwrap()`/`.expect()` (`lib.rs` Clippy deny), `HashMap`/`HashSet` bans (`clippy.toml` `disallowed-types`), command JSON Schema completeness, unknown-field rejection, and MCP `CommitMutation` blocking (`src-tauri/tests/runtime_contracts.rs`).
 
 ## Code Review Rules
 

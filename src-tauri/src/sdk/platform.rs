@@ -95,23 +95,57 @@ pub trait PlatformAdapter: Send + Sync {
         let total_hunks = all.len();
         let mut hunks = Vec::new();
         let mut used_bytes = 0usize;
-        for hunk in all.into_iter().filter(|h| h.offset >= start_offset) {
-            let hunk_bytes = hunk.base_bytes.len().saturating_add(hunk.new_bytes.len());
-            if hunks.len() >= max_hunks || used_bytes.saturating_add(hunk_bytes) > max_bytes {
-                let next_offset = if hunks.is_empty() {
-                    None
-                } else {
-                    Some(hunk.offset)
-                };
-                return Ok(BoundedDiff {
-                    hunks,
-                    total_hunks,
-                    truncated: true,
-                    next_offset,
-                });
+        for hunk in all {
+            let run_end = hunk
+                .offset
+                .saturating_add(hunk.base_bytes.len().max(hunk.new_bytes.len()));
+            if run_end <= start_offset {
+                continue;
             }
-            used_bytes = used_bytes.saturating_add(hunk_bytes);
-            hunks.push(hunk);
+            let mut rel = start_offset.saturating_sub(hunk.offset);
+            let max_len = hunk.base_bytes.len().max(hunk.new_bytes.len());
+            while rel < max_len {
+                if hunks.len() >= max_hunks {
+                    return Ok(BoundedDiff {
+                        hunks,
+                        total_hunks,
+                        truncated: true,
+                        next_offset: Some(hunk.offset.saturating_add(rel)),
+                    });
+                }
+                let rem_budget = max_bytes.saturating_sub(used_bytes);
+                let rem_base = hunk.base_bytes.len().saturating_sub(rel);
+                let rem_mod = hunk.new_bytes.len().saturating_sub(rel);
+                let (take, cost) = if rem_base > 0 && rem_mod > 0 {
+                    let take = rem_base.min(rem_mod).min(rem_budget / 2);
+                    (take, take.saturating_mul(2))
+                } else {
+                    let take = rem_base.max(rem_mod).min(rem_budget);
+                    (take, take)
+                };
+                if take == 0 {
+                    let next_offset = if hunks.is_empty() {
+                        None
+                    } else {
+                        Some(hunk.offset.saturating_add(rel))
+                    };
+                    return Ok(BoundedDiff {
+                        hunks,
+                        total_hunks,
+                        truncated: true,
+                        next_offset,
+                    });
+                }
+                let b_end = rel.saturating_add(take).min(hunk.base_bytes.len());
+                let m_end = rel.saturating_add(take).min(hunk.new_bytes.len());
+                used_bytes = used_bytes.saturating_add(cost);
+                hunks.push(ByteDiffHunk {
+                    offset: hunk.offset.saturating_add(rel),
+                    base_bytes: hunk.base_bytes.get(rel..b_end).unwrap_or_default().to_vec(),
+                    new_bytes: hunk.new_bytes.get(rel..m_end).unwrap_or_default().to_vec(),
+                });
+                rel = rel.saturating_add(take);
+            }
         }
         Ok(BoundedDiff {
             hunks,

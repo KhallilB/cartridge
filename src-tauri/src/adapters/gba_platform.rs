@@ -123,28 +123,47 @@ impl PlatformAdapter for GbaPlatformAdapter {
         let mut next_offset = None;
         let mut run_start: Option<usize> = None;
 
-        // Allocate bytes only for hunks within budget; count omitted hunks in O(1) memory.
+        // Allocate bytes only for hunks/fragments within budget; count omitted runs in O(1) memory.
         let mut record = |start: usize, base_end: usize, mod_end: usize| {
             total_hunks = total_hunks.saturating_add(1);
-            if start < start_offset || truncated {
+            let run_end = base_end.max(mod_end);
+            if run_end <= start_offset || truncated {
                 return;
             }
-            let hunk_bytes = base_end
-                .saturating_sub(start)
-                .saturating_add(mod_end.saturating_sub(start));
-            if hunks.len() >= max_hunks || used_bytes.saturating_add(hunk_bytes) > max_bytes {
-                truncated = true;
-                if !hunks.is_empty() {
-                    next_offset = Some(start);
+            let mut cursor = start.max(start_offset);
+            while cursor < run_end {
+                if hunks.len() >= max_hunks {
+                    truncated = true;
+                    next_offset = Some(cursor);
+                    return;
                 }
-                return;
+                let rem_budget = max_bytes.saturating_sub(used_bytes);
+                let rem_base = base_end.saturating_sub(cursor);
+                let rem_mod = mod_end.saturating_sub(cursor);
+                let (take, cost) = if rem_base > 0 && rem_mod > 0 {
+                    let take = rem_base.min(rem_mod).min(rem_budget / 2);
+                    (take, take.saturating_mul(2))
+                } else {
+                    let take = rem_base.max(rem_mod).min(rem_budget);
+                    (take, take)
+                };
+                if take == 0 {
+                    truncated = true;
+                    if !hunks.is_empty() {
+                        next_offset = Some(cursor);
+                    }
+                    return;
+                }
+                let b_end = cursor.saturating_add(take).min(base_end);
+                let m_end = cursor.saturating_add(take).min(mod_end);
+                used_bytes = used_bytes.saturating_add(cost);
+                hunks.push(ByteDiffHunk {
+                    offset: cursor,
+                    base_bytes: base.get(cursor..b_end).unwrap_or_default().to_vec(),
+                    new_bytes: modified.get(cursor..m_end).unwrap_or_default().to_vec(),
+                });
+                cursor = cursor.saturating_add(take);
             }
-            used_bytes = used_bytes.saturating_add(hunk_bytes);
-            hunks.push(ByteDiffHunk {
-                offset: start,
-                base_bytes: base.get(start..base_end).unwrap_or_default().to_vec(),
-                new_bytes: modified.get(start..mod_end).unwrap_or_default().to_vec(),
-            });
         };
 
         for (idx, (&base_byte, &mod_byte)) in base.iter().zip(modified.iter()).enumerate() {

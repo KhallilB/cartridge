@@ -272,7 +272,7 @@ pub fn register_project_commands(
                 "to_rev": {"type": "integer", "minimum": 0},
                 "start_offset": {"type": "integer", "minimum": 0},
                 "max_hunks": {"type": "integer", "minimum": 1, "maximum": MAX_DIFF_HUNKS},
-                "max_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_DIFF_BYTES}
+                "max_bytes": {"type": "integer", "minimum": 2, "maximum": MAX_DIFF_BYTES}
             }
         }),
         move |p, c| {
@@ -292,9 +292,9 @@ pub fn register_project_commands(
                     )));
                 }
                 let max_bytes = r.max_bytes.unwrap_or(MAX_DIFF_BYTES);
-                if max_bytes == 0 || max_bytes > MAX_DIFF_BYTES {
+                if !(2..=MAX_DIFF_BYTES).contains(&max_bytes) {
                     return Err(RuntimeError::InvalidParams(format!(
-                        "max_bytes must be in 1..={MAX_DIFF_BYTES}"
+                        "max_bytes must be in 2..={MAX_DIFF_BYTES}"
                     )));
                 }
                 let (from_rom, to_opt) = c
@@ -1098,8 +1098,8 @@ mod tests {
         assert!(!page2.truncated);
         assert_eq!(page2.next_offset, None);
 
-        // A single contiguous edit exceeding MAX_DIFF_BYTES (3000 base + 3000 new = 6000 > 4096)
-        // must be truncated cleanly rather than serialized unboundedly into JSON.
+        // A 3000-byte contiguous edit (6000 base+new bytes > 4096) followed by a small edit
+        // splits into bounded fragments and advances cleanly to the trailing hunk.
         reg.dispatch(
             "changes_propose",
             json!({
@@ -1107,7 +1107,10 @@ mod tests {
                 "project_id": "proj-diff",
                 "request_id": "r-huge",
                 "expected_revision": 1,
-                "patches": [{"offset": 0x1000, "bytes": vec![0xAAu8; 3000]}]
+                "patches": [
+                    {"offset": 0x1000, "bytes": vec![0xAAu8; 3000]},
+                    {"offset": 0x2000, "bytes": [0xBE, 0xEF]}
+                ]
             }),
             &ctx,
         )
@@ -1121,19 +1124,45 @@ mod tests {
         .await
         .expect("commit huge");
 
-        let bounded: RomDiff = serde_json::from_value(
+        let frag1: RomDiff = serde_json::from_value(
             reg.dispatch(
                 "rom_diff",
                 json!({"project_id": "proj-diff", "from_rev": 1, "to_rev": 2}),
                 &ctx,
             )
             .await
-            .expect("bounded huge diff"),
+            .expect("frag 1"),
         )
-        .expect("parse huge diff");
-        assert_eq!(bounded.total_hunks, 1);
-        assert!(bounded.hunks.is_empty());
-        assert!(bounded.truncated);
-        assert_eq!(bounded.next_offset, None);
+        .expect("parse frag 1");
+        assert_eq!(frag1.total_hunks, 2);
+        assert_eq!(frag1.hunks.len(), 1);
+        assert_eq!(frag1.hunks[0].offset, 0x1000);
+        assert_eq!(frag1.hunks[0].new_bytes.len(), 2048);
+        assert!(frag1.truncated);
+        assert_eq!(frag1.next_offset, Some(0x1800));
+
+        let frag2: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({
+                    "project_id": "proj-diff",
+                    "from_rev": 1,
+                    "to_rev": 2,
+                    "start_offset": 0x1800
+                }),
+                &ctx,
+            )
+            .await
+            .expect("frag 2"),
+        )
+        .expect("parse frag 2");
+        assert_eq!(frag2.total_hunks, 2);
+        assert_eq!(frag2.hunks.len(), 2);
+        assert_eq!(frag2.hunks[0].offset, 0x1800);
+        assert_eq!(frag2.hunks[0].new_bytes.len(), 952);
+        assert_eq!(frag2.hunks[1].offset, 0x2000);
+        assert_eq!(frag2.hunks[1].new_bytes, vec![0xBE, 0xEF]);
+        assert!(!frag2.truncated);
+        assert_eq!(frag2.next_offset, None);
     }
 }

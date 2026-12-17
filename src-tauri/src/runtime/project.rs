@@ -13,6 +13,12 @@ use crate::sdk::{ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAda
 /// Maximum bytes returned by a single `rom_read_region` JSON call.
 pub const MAX_READ_REGION_BYTES: usize = 4096;
 
+/// Maximum diff hunks returned by a single `rom_diff` JSON call.
+pub const MAX_DIFF_HUNKS: usize = 256;
+
+/// Maximum total diff bytes (`base_bytes + new_bytes`) serialized by a single `rom_diff` call.
+pub const MAX_DIFF_BYTES: usize = 4096;
+
 /// Maximum `.gba` file size accepted by `project_import` (32 MiB hardware ceiling).
 pub const MAX_ROM_BYTES: usize = 32 * 1024 * 1024;
 
@@ -39,6 +45,9 @@ pub struct RomDiff {
     pub from_rev: i64,
     pub to_rev: i64,
     pub hunks: Vec<ByteDiffHunk>,
+    pub total_hunks: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +79,9 @@ struct DiffParams {
     project_id: String,
     from_rev: i64,
     to_rev: i64,
+    start_offset: Option<usize>,
+    max_hunks: Option<usize>,
+    max_bytes: Option<usize>,
 }
 
 /// Deterministic Layer 1 capability set; Layer 2 profile matching layers on top in CRT-018.
@@ -248,7 +260,7 @@ pub fn register_project_commands(
     add(
         reg,
         "rom_diff",
-        "Compute byte diff hunks between two verified project revisions",
+        "Compute bounded, paginated byte diff hunks between two verified project revisions",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -257,7 +269,10 @@ pub fn register_project_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1},
                 "from_rev": {"type": "integer", "minimum": 0},
-                "to_rev": {"type": "integer", "minimum": 0}
+                "to_rev": {"type": "integer", "minimum": 0},
+                "start_offset": {"type": "integer", "minimum": 0},
+                "max_hunks": {"type": "integer", "minimum": 1, "maximum": MAX_DIFF_HUNKS},
+                "max_bytes": {"type": "integer", "minimum": 1, "maximum": MAX_DIFF_BYTES}
             }
         }),
         move |p, c| {
@@ -270,21 +285,38 @@ pub fn register_project_commands(
                         "from_rev and to_rev must be >= 0".into(),
                     ));
                 }
+                let max_hunks = r.max_hunks.unwrap_or(MAX_DIFF_HUNKS);
+                if max_hunks == 0 || max_hunks > MAX_DIFF_HUNKS {
+                    return Err(RuntimeError::InvalidParams(format!(
+                        "max_hunks must be in 1..={MAX_DIFF_HUNKS}"
+                    )));
+                }
+                let max_bytes = r.max_bytes.unwrap_or(MAX_DIFF_BYTES);
+                if max_bytes == 0 || max_bytes > MAX_DIFF_BYTES {
+                    return Err(RuntimeError::InvalidParams(format!(
+                        "max_bytes must be in 1..={MAX_DIFF_BYTES}"
+                    )));
+                }
                 let (from_rom, to_opt) = c
                     .writer
                     .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
                     .await?;
-                let hunks = match to_opt {
+                let all_hunks = match to_opt {
                     None => Vec::new(),
                     Some(to_rom) => platform
                         .diff(&from_rom, &to_rom)
                         .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?,
                 };
+                let (hunks, total_hunks, truncated, next_offset) =
+                    bound_diff_hunks(all_hunks, r.start_offset.unwrap_or(0), max_hunks, max_bytes);
                 to_json(&RomDiff {
                     project_id: r.project_id,
                     from_rev: r.from_rev,
                     to_rev: r.to_rev,
                     hunks,
+                    total_hunks,
+                    truncated,
+                    next_offset,
                 })
             }
         },
@@ -317,6 +349,32 @@ pub fn register_project_commands(
             to_json(&props)
         },
     )
+}
+
+fn bound_diff_hunks(
+    all: Vec<ByteDiffHunk>,
+    start_offset: usize,
+    max_hunks: usize,
+    max_bytes: usize,
+) -> (Vec<ByteDiffHunk>, usize, bool, Option<usize>) {
+    let total_hunks = all.len();
+    let mut out = Vec::new();
+    let mut used_bytes = 0usize;
+    for hunk in all.into_iter().filter(|h| h.offset >= start_offset) {
+        let hunk_bytes = hunk.base_bytes.len().saturating_add(hunk.new_bytes.len());
+        if out.len() >= max_hunks || used_bytes.saturating_add(hunk_bytes) > max_bytes {
+            // Omit next_offset when the first hunk exceeds max_bytes so paginators terminate.
+            let next_offset = if out.is_empty() {
+                None
+            } else {
+                Some(hunk.offset)
+            };
+            return (out, total_hunks, true, next_offset);
+        }
+        used_bytes = used_bytes.saturating_add(hunk_bytes);
+        out.push(hunk);
+    }
+    (out, total_hunks, false, None)
 }
 
 fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
@@ -938,5 +996,161 @@ mod tests {
             .expect_err("tampered blob must fail closed");
         assert_eq!(corrupt.code(), "INTERNAL");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rom_diff_enforces_hunk_and_byte_budgets_and_paginates() {
+        let dir = TempDir::new("diff-bounds");
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(AtomicI64::new(100)));
+
+        // Build a 16 KiB valid GBA ROM so we can create multi-hunk and oversized-hunk diffs.
+        let mut rom = build_homebrew_rom();
+        rom.resize(16 * 1024, 0u8);
+        let rom_path = dir.0.join("big_hb.gba");
+        fs::write(&rom_path, &rom).expect("write rom");
+        reg.dispatch(
+            "project_import",
+            json!({"id": "proj-diff", "rom_path": rom_path.to_string_lossy()}),
+            &ctx,
+        )
+        .await
+        .expect("import");
+
+        // Reject caller budgets above the hard ceilings before loading blobs.
+        let over_hunks = reg
+            .dispatch(
+                "rom_diff",
+                json!({
+                    "project_id": "proj-diff",
+                    "from_rev": 0,
+                    "to_rev": 0,
+                    "max_hunks": MAX_DIFF_HUNKS + 1
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("max_hunks > ceiling must fail");
+        assert_eq!(over_hunks.code(), "INVALID_PARAMS");
+
+        let over_bytes = reg
+            .dispatch(
+                "rom_diff",
+                json!({
+                    "project_id": "proj-diff",
+                    "from_rev": 0,
+                    "to_rev": 0,
+                    "max_bytes": MAX_DIFF_BYTES + 1
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("max_bytes > ceiling must fail");
+        assert_eq!(over_bytes.code(), "INVALID_PARAMS");
+
+        // Stage 3 disjoint hunks in rev 1 and paginate with max_hunks = 2.
+        reg.dispatch(
+            "changes_propose",
+            json!({
+                "id": "p-3hunks",
+                "project_id": "proj-diff",
+                "request_id": "r-3hunks",
+                "expected_revision": 0,
+                "patches": [
+                    {"offset": 0x100, "bytes": [0x11, 0x22]},
+                    {"offset": 0x200, "bytes": [0x33, 0x44]},
+                    {"offset": 0x300, "bytes": [0x55, 0x66]}
+                ]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose 3 hunks");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-diff", "proposal_id": "p-3hunks"}),
+            &ctx,
+        )
+        .await
+        .expect("commit 3 hunks");
+
+        let page1: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({
+                    "project_id": "proj-diff",
+                    "from_rev": 0,
+                    "to_rev": 1,
+                    "max_hunks": 2
+                }),
+                &ctx,
+            )
+            .await
+            .expect("page 1"),
+        )
+        .expect("parse page 1");
+        assert_eq!(page1.total_hunks, 3);
+        assert_eq!(page1.hunks.len(), 2);
+        assert!(page1.truncated);
+        assert_eq!(page1.next_offset, Some(0x300));
+
+        let page2: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({
+                    "project_id": "proj-diff",
+                    "from_rev": 0,
+                    "to_rev": 1,
+                    "start_offset": 0x300,
+                    "max_hunks": 2
+                }),
+                &ctx,
+            )
+            .await
+            .expect("page 2"),
+        )
+        .expect("parse page 2");
+        assert_eq!(page2.total_hunks, 3);
+        assert_eq!(page2.hunks.len(), 1);
+        assert_eq!(page2.hunks[0].offset, 0x300);
+        assert!(!page2.truncated);
+        assert_eq!(page2.next_offset, None);
+
+        // A single contiguous edit exceeding MAX_DIFF_BYTES (3000 base + 3000 new = 6000 > 4096)
+        // must be truncated cleanly rather than serialized unboundedly into JSON.
+        reg.dispatch(
+            "changes_propose",
+            json!({
+                "id": "p-huge",
+                "project_id": "proj-diff",
+                "request_id": "r-huge",
+                "expected_revision": 1,
+                "patches": [{"offset": 0x1000, "bytes": vec![0xAAu8; 3000]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose huge");
+        reg.dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-diff", "proposal_id": "p-huge"}),
+            &ctx,
+        )
+        .await
+        .expect("commit huge");
+
+        let bounded: RomDiff = serde_json::from_value(
+            reg.dispatch(
+                "rom_diff",
+                json!({"project_id": "proj-diff", "from_rev": 1, "to_rev": 2}),
+                &ctx,
+            )
+            .await
+            .expect("bounded huge diff"),
+        )
+        .expect("parse huge diff");
+        assert_eq!(bounded.total_hunks, 1);
+        assert!(bounded.hunks.is_empty());
+        assert!(bounded.truncated);
+        assert_eq!(bounded.next_offset, None);
     }
 }

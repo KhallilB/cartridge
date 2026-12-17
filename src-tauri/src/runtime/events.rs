@@ -1,5 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -58,11 +57,15 @@ pub struct StudioEvent {
     pub timestamp_ms: u64,
 }
 
-/// Ordered broadcast bus; callers publish only after durable SQLite commits.
+struct BusState {
+    next_seq: u64,
+    tx: broadcast::Sender<StudioEvent>,
+}
+
+/// Ordered broadcast bus; sequence allocation and delivery share one lock.
 #[derive(Clone)]
 pub struct EventBus {
-    tx: broadcast::Sender<StudioEvent>,
-    seq: Arc<AtomicU64>,
+    state: Arc<Mutex<BusState>>,
 }
 
 impl Default for EventBus {
@@ -75,8 +78,7 @@ impl EventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity.max(1));
         Self {
-            tx,
-            seq: Arc::new(AtomicU64::new(0)),
+            state: Arc::new(Mutex::new(BusState { next_seq: 0, tx })),
         }
     }
 
@@ -86,24 +88,29 @@ impl EventBus {
         kind: StudioEventKind,
         payload: Value,
     ) -> StudioEvent {
-        let seq = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.next_seq = guard.next_seq.saturating_add(1);
         let timestamp_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
             .and_then(|d| u64::try_from(d.as_millis()).ok())
             .unwrap_or(0);
         let ev = StudioEvent {
-            seq,
+            seq: guard.next_seq,
             project_id: project_id.into(),
             kind,
             payload,
             timestamp_ms,
         };
-        let _ = self.tx.send(ev.clone());
+        let _ = guard.tx.send(ev.clone());
         ev
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StudioEvent> {
-        self.tx.subscribe()
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tx
+            .subscribe()
     }
 }

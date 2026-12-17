@@ -1,10 +1,11 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use crate::persistence::blobs::BlobStore;
 use crate::persistence::store::ProjectStore;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
@@ -35,12 +36,17 @@ impl Drop for TempDir {
     }
 }
 
-async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+async fn setup_runtime_with_clock(
+    label: &str,
+    now: Arc<AtomicI64>,
+) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
     let dir = TempDir::new(label);
     let store = ProjectStore::open(&dir.0).expect("open store");
-    let writer = ProjectWriter::spawn(store).expect("spawn writer");
+    let writer =
+        ProjectWriter::spawn_with_clock(store, Arc::new(move || now.load(Ordering::SeqCst)))
+            .expect("spawn writer");
     writer
-        .create_project("proj-1", "Test ROM", b"base-rom-bytes")
+        .create_project("proj-1", "Test ROM", b"base-rom-bytes!!")
         .await
         .expect("create project");
     let events = EventBus::default();
@@ -53,6 +59,10 @@ async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandCo
         events,
     };
     (dir, Arc::new(registry), ctx)
+}
+
+async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+    setup_runtime_with_clock(label, Arc::new(AtomicI64::new(100))).await
 }
 
 #[tokio::test]
@@ -129,10 +139,134 @@ async fn registry_rejects_duplicates_sorts_deterministically_and_gates_capabilit
 }
 
 #[tokio::test]
+async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
+    let clock = Arc::new(AtomicI64::new(100));
+    let (dir, reg, ctx) = setup_runtime_with_clock("materialize", Arc::clone(&clock)).await;
+
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-patch",
+            "project_id": "proj-1",
+            "request_id": "req-patch",
+            "expected_revision": 0,
+            "patches": [{"offset": 4, "bytes": [0x41, 0x42]}],
+            "expires_at": 200
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose patch");
+
+    // External callers cannot supply raw ROM bytes or forge the expiry clock.
+    let bad_rom = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "rom_bytes": []}),
+            &ctx,
+        )
+        .await
+        .expect_err("rom_bytes must be rejected");
+    assert_eq!(bad_rom.code(), "INVALID_PARAMS");
+
+    let bad_clock = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "now": 0}),
+            &ctx,
+        )
+        .await
+        .expect_err("now must be rejected");
+    assert_eq!(bad_clock.code(), "INVALID_PARAMS");
+
+    let rev = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch"}),
+            &ctx,
+        )
+        .await
+        .expect("commit materialized patch");
+    let sha = rev
+        .get("blob_sha256")
+        .and_then(Value::as_str)
+        .expect("blob sha");
+    let blobs = BlobStore::open(&dir.0).expect("open blobs");
+    let committed_rom = blobs.read_verified(sha).expect("read committed blob");
+    assert_eq!(committed_rom, b"baseABom-bytes!!");
+
+    // Expired proposal cannot be committed once runtime clock advances past expires_at.
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-exp",
+            "project_id": "proj-1",
+            "request_id": "req-exp",
+            "expected_revision": 1,
+            "patches": [{"offset": 0, "bytes": [0x5A]}],
+            "expires_at": 250
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose expiring");
+    clock.store(300, Ordering::SeqCst);
+    let mut rx = ctx.events.subscribe();
+    let expired = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-exp"}),
+            &ctx,
+        )
+        .await
+        .expect_err("expired proposal must fail");
+    assert_eq!(expired.code(), "PROPOSAL_EXPIRED");
+    assert!(rx.try_recv().is_err(), "expired commit emits zero events");
+
+    // Out-of-bounds patch fails closed without advancing head_rev or emitting events.
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-oob",
+            "project_id": "proj-1",
+            "request_id": "req-oob",
+            "expected_revision": 1,
+            "patches": [{"offset": 9999, "bytes": [0xFF]}],
+            "expires_at": 500
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose oob");
+    let mut rx = ctx.events.subscribe();
+    let oob = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-oob"}),
+            &ctx,
+        )
+        .await
+        .expect_err("oob patch must fail closed");
+    assert_eq!(oob.code(), "INVALID_PARAMS");
+    assert_eq!(
+        ctx.writer
+            .get_project("proj-1")
+            .await
+            .expect("project")
+            .head_rev,
+        1
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "failed oob commit emits zero events"
+    );
+}
+
+#[tokio::test]
 async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_events() {
     let (_dir, reg, ctx) = setup_runtime("concurrent-cas").await;
 
-    for (id, req) in [("prop-a", "req-a"), ("prop-b", "req-b")] {
+    for (id, req, byte) in [("prop-a", "req-a", 0x31u8), ("prop-b", "req-b", 0x32u8)] {
         reg.dispatch(
             "changes_propose",
             json!({
@@ -140,7 +274,7 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
                 "project_id": "proj-1",
                 "request_id": req,
                 "expected_revision": 0,
-                "patch_json": "{\"op\":\"set\"}",
+                "patches": [{"offset": 0, "bytes": [byte]}],
                 "expires_at": i64::MAX
             }),
             &ctx,
@@ -157,12 +291,7 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
         reg_a
             .dispatch(
                 "changes_commit",
-                json!({
-                    "project_id": "proj-1",
-                    "proposal_id": "prop-a",
-                    "rom_bytes": [1u8, 2, 3, 4],
-                    "now": 100
-                }),
+                json!({"project_id": "proj-1", "proposal_id": "prop-a"}),
                 &ctx_a,
             )
             .await
@@ -174,12 +303,7 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
         reg_b
             .dispatch(
                 "changes_commit",
-                json!({
-                    "project_id": "proj-1",
-                    "proposal_id": "prop-b",
-                    "rom_bytes": [5u8, 6, 7, 8],
-                    "now": 100
-                }),
+                json!({"project_id": "proj-1", "proposal_id": "prop-b"}),
                 &ctx_b,
             )
             .await
@@ -231,7 +355,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-1",
             "expected_revision": 0,
-            "patch_json": "{\"lvl\":10}",
+            "patches": [{"offset": 0, "bytes": [0x01]}],
             "expires_at": i64::MAX
         }),
         &ctx,
@@ -241,12 +365,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
 
     reg.dispatch(
         "changes_commit",
-        json!({
-            "project_id": "proj-1",
-            "proposal_id": "prop-1",
-            "rom_bytes": [9u8, 9, 9],
-            "now": 100
-        }),
+        json!({"project_id": "proj-1", "proposal_id": "prop-1"}),
         &ctx,
     )
     .await
@@ -259,7 +378,7 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-2",
             "expected_revision": 1,
-            "patch_json": "{\"lvl\":99}",
+            "patches": [{"offset": 1, "bytes": [0x02]}],
             "expires_at": i64::MAX
         }),
         &ctx,
@@ -310,6 +429,36 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
         );
     }
     assert!(rx.try_recv().is_err(), "no extra events expected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_event_publishers_deliver_strictly_monotonic_sequences() {
+    let bus = EventBus::new(512);
+    let mut rx = bus.subscribe();
+    let mut handles = Vec::new();
+    for worker in 0..8u64 {
+        let bus = bus.clone();
+        handles.push(tokio::spawn(async move {
+            for idx in 0..50u64 {
+                bus.publish(
+                    "proj-1",
+                    StudioEventKind::AgentFocus,
+                    json!({"worker": worker, "idx": idx}),
+                );
+            }
+        }));
+    }
+    for handle in handles {
+        handle.await.expect("publisher joined");
+    }
+    for expected in 1..=400u64 {
+        let ev = rx.try_recv().expect("expected concurrent event");
+        assert_eq!(
+            ev.seq, expected,
+            "subscriber must observe strictly monotonic sequence order"
+        );
+    }
+    assert!(rx.try_recv().is_err(), "exact event count expected");
 }
 
 #[tokio::test]

@@ -3,7 +3,6 @@ use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -12,6 +11,7 @@ use serde_json::{json, Value};
 use crate::persistence::store::{NewProposal, PersistenceError as Pe};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::writer::ProjectWriter;
+use crate::sdk::BytePatch;
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
 pub type CommandHandler = Arc<dyn Fn(Value, CommandContext) -> CommandFuture + Send + Sync>;
@@ -169,25 +169,41 @@ impl CommandRegistry {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProposeParams {
+    id: String,
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    patches: Vec<BytePatch>,
+    expires_at: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct CommitParams {
     project_id: String,
     proposal_id: String,
-    rom_bytes: Vec<u8>,
-    now: Option<i64>,
 }
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RejectParams {
     project_id: String,
     proposal_id: String,
     reason: String,
 }
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct RevertParams {
     project_id: String,
     target_revision: i64,
     expected_revision: i64,
 }
+
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FocusParams {
     project_id: String,
     entity_type: String,
@@ -199,18 +215,36 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_propose",
-        "Stage edit proposal",
+        "Stage typed byte patches for a project",
         RiskLevel::StageProposal,
         &[
             "id",
             "project_id",
             "request_id",
             "expected_revision",
-            "patch_json",
+            "patches",
             "expires_at",
         ],
         |p, c| async move {
-            let prop = c.writer.propose(parse::<NewProposal>(p)?).await?;
+            let r: ProposeParams = parse(p)?;
+            if r.patches.is_empty() || r.patches.iter().any(|b| b.bytes.is_empty()) {
+                return Err(RuntimeError::InvalidParams(
+                    "patches must be non-empty with non-empty bytes".into(),
+                ));
+            }
+            let patch_json = serde_json::to_string(&r.patches)
+                .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+            let prop = c
+                .writer
+                .propose(NewProposal {
+                    id: r.id,
+                    project_id: r.project_id,
+                    request_id: r.request_id,
+                    expected_revision: r.expected_revision,
+                    patch_json,
+                    expires_at: r.expires_at,
+                })
+                .await?;
             emit(
                 &c,
                 &prop.project_id,
@@ -222,19 +256,14 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_commit",
-        "Commit pending proposal with CAS check",
+        "Materialize and commit a pending proposal with CAS check",
         RiskLevel::CommitMutation,
-        &["project_id", "proposal_id", "rom_bytes"],
+        &["project_id", "proposal_id"],
         |p, c| async move {
             let r: CommitParams = parse(p)?;
             let rev = c
                 .writer
-                .commit_proposal(
-                    &r.project_id,
-                    &r.proposal_id,
-                    &r.rom_bytes,
-                    r.now.unwrap_or_else(unix_secs),
-                )
+                .commit_proposal(&r.project_id, &r.proposal_id)
                 .await?;
             emit(&c, &r.project_id, StudioEventKind::RevisionCommitted, &rev)
         },
@@ -285,7 +314,11 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                     "focus identifiers must be non-empty".into(),
                 ));
             }
-            let body = json!({"entity_type": r.entity_type, "entity_id": r.entity_id, "summary": r.summary});
+            let body = json!({
+                "entity_type": r.entity_type,
+                "entity_id": r.entity_id,
+                "summary": r.summary
+            });
             let ev = c
                 .events
                 .publish(r.project_id, StudioEventKind::AgentFocus, body);
@@ -329,12 +362,4 @@ fn emit<T: Serialize>(
     let payload = serde_json::to_value(val).map_err(|e| RuntimeError::Internal(e.to_string()))?;
     ctx.events.publish(pid, kind, payload.clone());
     Ok(payload)
-}
-
-fn unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0)
 }

@@ -1,0 +1,407 @@
+# Cartridge design language
+
+Status: Canonical design language (2026-12-17), governed by [ADR-0006](adrs/ADR-0006-kbui-and-cartridge-cast-layer.md).
+
+Live samples: one page, "Cartridge design language". It reads its written rules from this file, so the two can't disagree. It uses a made-up game, not a real ROM.
+
+## The idea
+
+kbui makes buttons from solid resin: one light, a thin clear edge, real weight under a finger. Cartridge casts the same resin clear and puts the game inside it. **You can see into it.**
+
+**Colour means decided.** The agent's suggestions arrive as clear cut glass with no colour. Approve one and the project's colour fills it.
+
+| What you see | What it is in Cartridge |
+| --- | --- |
+| Clear glass | A suggestion from the agent. Nothing has changed yet. |
+| Colour filling it | The moment you approve. |
+| A coloured layer | A saved revision. |
+| Layers never come out | Undo adds a revision. History is append-only. |
+| Something cast inside | The game's own art. |
+
+## What we believe
+
+Every rule in this document comes from one of these. When a rule is missing, start here.
+
+1. **You can see into it.** Show what is really there: the game, the change, the bytes. Never a black box, never a made-up progress bar.
+2. **Colour means decided.** Anything still open is clear. Colour arrives only when a person says yes.
+3. **Nothing is lost.** Every change is a layer on top. Going back adds one. The original game is never touched.
+4. **It sits in your hand.** Things you can press have weight and answer at once. Things you can't press stay flat.
+5. **Quiet until it matters.** Your work fills the screen. The rarer the moment, the more it is allowed to do.
+
+When two rules pull apart: readable wins, then honest, then quiet, then beautiful.
+
+## What stays kbui, and what Cartridge adds
+
+| kbui says | Cartridge keeps | Cartridge adds |
+| --- | --- | --- |
+| Matte stone is for reading | Yes. Chalk `#f5f6f8` and graphite `#17191d` | Nothing |
+| Resin is for touch | Yes. Ordinary buttons are kbui's own | See-through resin, only for the game and its values |
+| Glass is for things on top | Yes. Dialogs and the command palette | Cut glass, for what the agent suggests |
+| One light, one edge, one set of springs | Yes. Same 10° light and timings | Clear and filled states |
+
+## The cartridge is the project
+
+It is not a logo. It sits in a dock under the game, 88px wide, and how it looks tells you where your work stands. It only moves when the project does.
+
+| Part | What it is |
+| --- | --- |
+| Window | The game's own art, in a stepped frame |
+| Ridges | The last six revisions, newest at the top. The same on both sides. Fine cuts mean you made it, one line of split light means the agent did |
+| Traces | One runs from the contacts to each ridge, seen through the shell. They are lit while the current build is running |
+| Foot | Gold contacts. If you can see them, a newer build is waiting |
+
+**Every detail says something, or it goes.** No screws, vents, warning text or fake wear. The ridges look like stacked layers, not keys, because you can't press them one by one.
+
+**Detail follows size.** The shell's shape, window, ridges and contacts always draw. The traces, the fine cuts and the parting line fade out below about 200px wide and are gone by 105px. The 88px version never shows them.
+
+Five moments, each tied to something the app already reports:
+
+| Moment | Cause | What you see | Spring |
+| --- | --- | --- | --- |
+| Open | `project.opened` | The parts close up, the project's colour crosses the shell, it drops into the dock | Settle, then Land |
+| Offer | `proposal.created` | A clear sheet slides out of the top. It isn't in yet | Arrive |
+| Take in | `revision.committed` | Colour fills the sheet, it goes inside, a new ridge pushes the others down one notch. The cartridge lifts, because the running game is now out of date | Settle, then Land |
+| Seat | The new build is loaded | It presses into the dock, the latches slide down, the dock's lights come on, and light runs up the traces to every ridge | Land |
+| Look inside | The user presses it | It opens into its parts | Settle |
+
+- `proposal.rejected`: the clear sheet lifts away and fades (Press).
+- `agent.focus`: the cartridge does not react. It can fire too often. Follow Agent handles it in the editor.
+- A failed build: the cartridge stays up. Words say why. No shake, no red glow.
+
+**Look inside is a map of the project.** Each part is a button.
+
+| Part | Goes to |
+| --- | --- |
+| Project (the shell) | Name and colour |
+| Suggested (clear sheet, only when one is waiting) | The suggestions to review |
+| Running now (the art) | The build in the emulator |
+| Revisions (the stack) | Spreads into single layers: the last six, with older ones kept together |
+| Original game (the board and its chip) | The untouched ROM and its bytes |
+
+Pointing at a part raises everything above it, so you can see it.
+
+It opens in the middle of the window and returns to its dock. The running game does not pause. Escape goes back one level, and focus returns to where it was.
+
+### The dock
+
+The dock is stone, because it belongs to the room and not the project. It changes only when the cartridge moves.
+
+| Part | What it does |
+| --- | --- |
+| Posts | Hold the shell. Their tops fall at its 10°, so the two look cut for each other |
+| Springs | One for each gold contact, at the same spacing. Seen only while the cartridge is out |
+| Key | A block in the middle that meets the gap in the contacts, so the cartridge lines itself up |
+| Latches | Halfway: a newer build is waiting. Down: it is running |
+| Lights | One for each contact. They come on from the middle out while the build runs |
+| Rail | Dips a little as the cartridge lands, then comes back |
+
+It is drawn in the cartridge's own units: 246 wide, posts 27 above the line where the foot disappears, base 31 below it. At 88px the fine step around the edge fades out. The posts, latches and lights stay.
+
+## Shape
+
+Every shape is flat, symmetric and round-cornered. The only slant is 10°: the light, the reflection, the filling line and the cartridge's shoulders.
+
+| Shape | Who has it |
+| --- | --- |
+| The cartridge outline: two shoulders falling at 10°, ridged sides and a narrower foot | Only the project: the cartridge, its parts, the mark |
+| The window: a plain 3:2 picture | Only the game's picture, such as a saved moment |
+| The slab: four equal corners | Values, switches, the handoff. Buttons are kbui's slab |
+| The stone: flat and matte | Panels, lists, forms. It never lifts or shines |
+
+The cartridge is drawn in a box 192 wide by 124 high. The top is level for the middle 112, then falls at 10° on both sides. The foot is 144 wide and 20 high. The window is 117 by 78, which is the game's own 3:2. Corners are 8 outside and 4 on the window. Its name is 20px. It scales as one object, and everything inside keeps the outline, inset by 5.
+
+## Material
+
+A casting has a clear jacket (2.6px), a coloured body and something set inside it. Light passes through and colours the stone below. That replaces most of the grey drop shadow.
+
+| State | Looks | Means |
+| --- | --- | --- |
+| Clear | Colourless slab, 6px cut edges, light splitting into colour only at those edges | Suggested, not applied |
+| Filling | One straight line crosses, 10° off vertical, with the project's colour behind it | Approved, being saved |
+| Set | Coloured, thin crisp edge | Saved |
+| Sealed | Deep colour, no shine | Read only |
+| Frosted | The clear slab gone milky | Out of date: the game changed after the suggestion |
+
+Clear and set differ in edge and brightness, not only in hue. Every state also needs a word or an icon.
+
+### How surfaces are lit
+
+The cartridge and the dock should look made, not drawn. Six rules do that.
+
+1. **One light.** A wide soft light, 10° off vertical, from above. Edges that face it catch it. Edges that face away go dark. An outline that glows evenly all round is wrong.
+2. **Edges are rounded, not outlined.** The cartridge's edge is a moulded radius that grows with it, from 2 to 6.5px. Shading shows the edge. A line doesn't.
+3. **Faces have grain.** The cartridge is satin on its face and polished on its edge. The dock is fine matte stone. Grain stays under 1px and never sits over the game's picture or text.
+4. **Parts shade each other.** It is darker where two parts meet. The window's thickness throws a shadow on the picture. The shell's colour lands on the dock beside it.
+5. **Repeated parts share one reflection.** It sweeps across all the contacts, so no two look copied.
+6. **New, not worn.** No scratches, dust, fingerprints or dents. Those would be made up.
+
+Nothing bulges, drips or blends. Every piece is a precise slab that fits flush against its neighbour with a 4px gap. An earlier draft used wet lime resin for suggestions. It was dropped because it looked like slime.
+
+Castings cannot refract what is behind them on the page. A web view gives the shader no access to that. Anything seen inside is drawn in on purpose.
+
+## Colour
+
+Each project has one **scheme**. Everything in it is worked out from one lead hue, so a scheme nobody has drawn yet still belongs.
+
+### The rules
+
+1. **One colour leads.** Buttons, values and focus only use the lead. The other hues stay inside the cartridge, on ridges and contacts. Roughly 90% of a screen is stone, text and the game, 8% is the lead, 2% is ridges and metal.
+2. **Light is warm, shadow is cool.** Film leans 14° towards yellow (90). Deep leans 16° towards blue (275). That makes it look lit instead of only lighter.
+3. **Each scheme has its own depth.** Body lightness sits between 0.38 and 0.49. Depth helps separate hues that look alike to a colour-blind person, and the top end still carries white text.
+4. **Never past what the screen can show.** Strength is capped at 96% of the hue's sRGB limit at that lightness. Going past it bends the hue.
+5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
+6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
+7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them.
+8. **The agent has no colour.** Clear glass fits every scheme.
+9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
+
+| Thickness | OKLCH lightness, chroma | Used for |
+| --- | --- | --- |
+| Film | 0.80, 0.115 | Edges, focus rings, coloured text on graphite |
+| Body | 0.38 to 0.49, 0.155 | Buttons, values, the cartridge. White text sits here |
+| Deep | 0.27, 0.085 | Frames, recesses, sealed values |
+
+Chroma is multiplied by the scheme's strength, then capped by rule 4. The scheme feeds kbui's accent and action tokens, so kbui's buttons change with it.
+
+### The eight schemes
+
+| Scheme | Lead hue | Strength | Depth | Ridge arc | Metal | Built on | Feels like |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Lagoon | 202 | 1 | 0.485 | -34 to 44 | Copper | Neighbours | Shallow water running into deep |
+| Cobalt | 262 | 1.12 | 0.46 | -44 to 28 | Gold | Opposites | Cold blue against gold. The house colour |
+| Aurora | 284 | 1 | 0.385 | -108 to 46 | Gold | Wide arc | A night sky, sea green to pink |
+| Violet | 306 | 1 | 0.49 | -40 to 28 | Gold | Neighbours | Pink light, blue shadow |
+| Plum | 342 | 0.9 | 0.42 | -76 to 6 | Gold | Wide arc | The end of a sunset, cooling to blue |
+| Amber | 62 | 1 | 0.49 | -16 to 30 | Silver | Opposites | Lamplight with cold silver |
+| Pine | 155 | 0.8 | 0.40 | -6 to 60 | Copper | Opposites | Deep green with copper |
+| Smoke | 262 | 0.12 | 0.44 | none | Gold | One tone | Light and dark only. No game loaded |
+
+### Making a scheme from a game
+
+This is the rule. It is not built yet.
+
+1. Find the most common hue in the game's art, weighted by strength. Ignore greys.
+2. If it falls between 350 and 40, move it to the nearest open hue. That range is kbui's danger colour, and Approve must never look like Delete.
+3. Take depth from how dark the art is overall, kept inside 0.38 to 0.49. If unsure, use 0.46.
+4. Point the ridge arc at the art's second hue. Keep the whole arc between 45° and 155° wide. If there is no second hue, use -36 to 36.
+5. The metal follows from rule 6.
+6. If the art has no clear hue, use Smoke.
+
+The user can always pick one of the eight instead.
+
+A new named scheme must be at least 8 apart from every other lead in OKLab (×100), give white text 6:1 on flat body colour, and have a reason to exist that isn't "another blue".
+
+## Measurements
+
+Every value comes from these lists. Nothing is set by eye.
+
+| | Scale |
+| --- | --- |
+| Corners | 4 mark (tags), 8 control (buttons, inputs), 14 value (values, panels, layers), 24 object (dialogs, large panels) |
+| Space | 4, 8, 12, 16, 24, 32, 48, 72 |
+| Text size | 14, 16, 20, 28, 56 (40 on narrow windows) |
+| Weight | 400, 600, 800 |
+| Line height | 1 on castings, 1.1 headings, 1.5 everything else |
+
+- 4, 8 and 14 are kbui's own corners. 24 is Cartridge's one addition.
+- Where one shape sits inside another, the outer corner is the inner corner plus the gap. The handoff track is 14 + 8 = 22.
+- kbui's internal button padding (10 and 14) is left alone.
+
+**Type** is Recursive, one family with three voices:
+
+| Voice | Setting | Used for |
+| --- | --- | --- |
+| Names | Casual | Headings, buttons, labels on castings |
+| Reads | Half casual | Sentences, forms, lists |
+| Counts | Casual and monospaced | Values, revisions, addresses |
+
+It is open source (OFL) and must ship with the app, because the app works offline.
+
+## Movement
+
+Something moves because it was touched, changed or handed over. Then it stops. Nothing idles.
+
+**The rarer it is, the bigger it moves.**
+
+| How often | What happens | How far it moves | Examples |
+| --- | --- | --- | --- |
+| Constantly | Nothing | 0 | Typing, scrolling, the byte grid, the game |
+| Every few seconds | It answers your finger | Up to 4px | Pointing, pressing, selecting |
+| Many times an hour | It changes where it is | Its own width | Approving a value, adding a layer |
+| A few times an hour | It travels | Up to its own size | Loading a build, handing over the controls |
+| Once or twice a session | The whole object performs | The whole panel | Opening a project, looking inside |
+
+Six laws:
+
+1. It says something. If you can't name what changed, it doesn't move.
+2. It never makes you wait. The work is saved before the movement starts, and you can keep typing.
+3. One big movement at a time. The sheet goes in, then the cartridge lifts.
+4. It catches up. Several changes at once move once, to the final state.
+5. You can catch it. Reverse it halfway and it keeps its speed.
+6. Words say it too. With motion off, nothing is lost.
+
+Every movement uses one of kbui's four springs. kbui ships them as fixed curves. Cartridge runs them as real springs, so a movement can be caught halfway or reversed and keeps its speed.
+
+| Spring | kbui token | Frequency, damping | Used for |
+| --- | --- | --- | --- |
+| Press | `spring-press`, 320ms | 40.25, 0.69 | Anything under a finger, rejecting, closing |
+| Arrive | `spring-engage`, 360ms | 29.25, 0.835 | Suggestions, menus, dialogs, light under the pointer |
+| Land | `spring-snap`, 400ms | 26.75, 0.795 | Cartridge, handoff, tabs, selections |
+| Settle | `spring-exhale`, 640ms | 13.25, 0.93 | Filling, layers, colour changes, light fading |
+
+Each matches kbui's published curve to within 0.3%.
+
+| Surface | Under the pointer | Pressed | Changing |
+| --- | --- | --- | --- |
+| Buttons, switches, tabs | kbui's light follows | Sinks, Press | Selection slides, Land |
+| Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
+| Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
+| Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
+| Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
+| The whole window | None | None | Project colour flows across everything, Settle |
+| Forms, text, byte grid, the game | None | None | Never animated |
+
+Four movements belong to Cartridge:
+
+- **Fill.** A suggestion slides out of the value it would change. Approve it, colour fills it, the seam closes and it slides home. The new number travels with it.
+- **Layer.** A revision is laid on top. Older layers thin out and their rows move with them. Inside the cartridge, the stack spreads so each layer can be picked.
+- **Carry.** One slab is whoever is playing. Its colour drains as it crosses to the agent. Press a side or drag it.
+- **Seat.** The cartridge lifts when a newer revision exists, and presses in to load it. Its other moments are listed under "The cartridge is the project".
+
+With reduced motion, everything goes straight to its end state.
+
+## Components
+
+| kbui as it is | kbui, extended | New in Cartridge |
+| --- | --- | --- |
+| Button, Input, Select, Switch | Cast value, on NumberField | Core sample (revisions) |
+| Tabs, Dialog, panel handle | Handoff, on a single-choice ToggleGroup | The cartridge, its dock and its five moments |
+| Glass, for the command palette | Clear and sealed states for any field | Look inside, with the spreading stack |
+| | | Scheme picker |
+
+Worth adding to kbui itself: the cast material, filled and clear, a token for a softer dark shadow, and single choice in ToggleGroup. Keep them in Cartridge until they have proved themselves here.
+
+## Making something new
+
+This document can't cover everything. Answer five questions in order.
+
+1. **What is it?** To read: stone. To press: kbui's resin. A value or the game: cast. On top of everything: kbui's glass.
+2. **Is it decided?** Yes: the project's colour. Not yet: clear. Can't be changed: sealed. Too old: frosted.
+3. **Is it the project itself?** Yes: the cartridge outline. No: four equal corners, picked by size from 4, 8, 14 and 24.
+4. **How often does it happen?** Find its row in the movement table. That sets how far it moves and which spring.
+5. **What does it say?** A name, a sentence or a count. Pick that voice, then say the state in words too.
+
+Worked examples. None of these needed a new rule.
+
+| New thing | Answer |
+| --- | --- |
+| A saved moment in the game | It is the game, so it is cast in the window's shape. Not the whole project, so no ridges or contacts. It appears where it is and stays put. |
+| The agent repaints map tiles | Undecided, so the tiles are clear. One approval is one line that crosses all of them together. |
+| Comparing two revisions | Revisions are layers, so the stack parts where you choose. Settle. |
+| A build fails | Nothing was loaded, so the cartridge stays up. Words say what to fix. |
+
+Everyday states follow the same beliefs:
+
+| State | Treatment |
+| --- | --- |
+| Empty | Stone, one sentence and the next action. No illustration |
+| Loading, under a second | Nothing |
+| Loading, longer | Words, with a real count when there is one. The 10° line shows progress only when the amount is known |
+| Error, warning, success | kbui's colours as an outline, an icon and words. Never a filled block |
+| Disabled | kbui's own. Never clear, because clear means the agent |
+| Focus | kbui's ring in the project's colour |
+
+Before it ships:
+
+- Cover the colour. Can you still tell what state it is in?
+- Cover the words. Can you still tell what it is?
+- Turn motion off. Is anything lost?
+- Put it beside the cartridge. Same light, same edge, same corners?
+- Use it fifty times. Is it still out of your way?
+- Did it need a new rule? Then change this document first, so the next person has it.
+
+## Brand
+
+**The mark** is the cartridge's outline with the window cut out and four ridges a side. Under 32px it drops the ridges. In the app it takes the project's colour: body on chalk, film on graphite. Everywhere else it is Cobalt, or one flat ink.
+
+- Keep a quarter of its width clear on every side.
+- Never smaller than 16px. Never tilted, outlined or mirrored.
+- The name is set beside it in the Names voice, weight 800.
+- No game's logo or art, and no console maker's name, logo or colours, goes with it.
+
+The shape should feel familiar without being any real cartridge. Wide, ridged and gold-footed is the familiar part. The falling shoulders, the window and the live ridges are ours. Have someone check the mark before it is used publicly.
+
+**How it talks.** Like a good workshop partner: says what happened, says what's next, then stops.
+
+| Say | Not |
+| --- | --- |
+| Revision 9 is ready to load | Build completed successfully! |
+| The agent suggests 14 | AI-powered recommendation |
+| Back to r6, saved as r10 | Undo successful |
+| This game isn't supported yet. You can still read and play it. | Error: unknown profile |
+| Nothing is waiting | You're all caught up! |
+
+## Where to hold back
+
+1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
+2. Cast a value only where it can change. Labels, lists and tables stay on stone.
+3. No sentences on resin. A name or a number, then stop.
+4. Clear means the agent. Never disabled, never decoration.
+5. Only the game's own art goes inside. It stays on the user's machine and never enters this repository.
+6. Everything must work flat, as solid colour, when WebGL is missing.
+
+## Approaches considered
+
+| | Trade-off |
+| --- | --- |
+| **kbui plus a small cast layer (recommended)** | Keeps kbui's behaviour and accessibility. Adds two small shaders to maintain, one for castings and one for the dock. |
+| kbui with only a colour change | Least work. Looks like any other kbui app. |
+| A separate Cartridge component set | Most freedom. Rebuilds focus, dialog and select behaviour kbui already has. |
+
+## Tickets
+
+| Ticket | Change |
+| --- | --- |
+| CRT-029 | Now "Adopt kbui 0.15 and the Cartridge theme": tokens, the colour rules and eight schemes, measurements, springs and Recursive. Needs ADR-0006 and a `THIRD_PARTY_LICENSES.md` entry. Moved from M3 to M2, ahead of CRT-009, 010, 011 and 023. |
+| CRT-033, new | The cast material: its shader, five states and the flat fallback. M2, after CRT-029. |
+| CRT-034, new | The cartridge and its dock. M2, after CRT-033. |
+| CRT-035, new | Picking a scheme from the game's art, and the scheme picker. M2, after CRT-034. |
+| CRT-036, new | The moments, driven by `StudioEvent`. M3, after CRT-034 and CRT-025. |
+| CRT-037, new | The opened cartridge as project navigation, and the spreading stack. M3, after CRT-036. |
+| CRT-009, CRT-011 | Use the cast value. Suggestions are clear, approval fills them. |
+| CRT-010, CRT-023 | Depend on CRT-029. Both stay on stone. |
+| CRT-013 | Use the handoff slab for who is playing. |
+| CRT-025 | Use the cartridge and its dock to load the latest revision, in place of the stale badge. Cmd+R still works. |
+| CRT-028 | Use kbui's Dialog and Switch. |
+| CRT-030 | Use kbui's panel handle. It works in percentages, so convert the pixel limits. |
+| CRT-031 | Uses the four springs in place of its 110 to 180ms limit, with the surface table above as its acceptance list. Its limits on shaders and spring libraries now read: two small shaders, about 40 lines of spring code, no new dependency for either. |
+
+CRT-011 covers the revision timeline. It should use the core sample or the spreading stack, not a third design.
+
+## Checked
+
+On one Mac, on the sample page only:
+
+- Text on castings is at least 4.67:1 in all eight schemes, both themes, with the pointer's light on it. Text on clear glass is at least 6.4:1.
+- 60 fps in a native macOS web view. Opening a project, offering, taking in, looking inside and spreading the stack had at most one frame over 25ms in a seven-second run. Switching schemes every 0.7s with the cartridge open ran at 55 to 59 fps, the worst frame 43ms.
+- The two closest leads are 8.4 apart in OKLab (×100), Lagoon and Smoke. Simulated colour blindness brings the closest pair to 3.1 (red-blind), 2.3 (green-blind) and 3.7 (blue-blind), so a scheme is always named too.
+- Neighbouring ridges differ by at least 1.44:1 in brightness in every scheme.
+- 120 random fast clicks across the five moments: no errors, and it still worked correctly afterwards.
+- Reversing a movement midway slows it and turns it round, with no jump.
+- The moments, the parts and the stack work from the keyboard. Escape goes back one level, and focus returns to the cartridge.
+- Reduced motion skips to the end state of all five moments.
+- Corners, text sizes, weights and line heights were read back from the browser. All of Cartridge's are on the lists above.
+- No sideways scrolling at 390, 720 or 1280px wide.
+
+## Not checked
+
+- Windows, a screen reader, and the flat fallback beyond a solid colour.
+- The real emulator running beside castings.
+- Making a scheme from real game art. The rule is written, not built.
+- The eight schemes with colour-blind people. The numbers come from a simulation.
+- Long names and large numbers in a cast value.
+- Motion on the surfaces the page only describes: menus, dialogs, tabs and resizable panels.
+- A 0.3s pause seen once when changing project colour in an earlier version. It did not come back in the last three runs, and its cause is unknown.
+- Projects with very many revisions. The samples only went up to 12.
+
+Cartridge UI is developed in lockstep with `@kb.ui/*` `0.15` (co-released cutting edge); `CRT-029` targets `@kb.ui/*` `0.15` directly rather than pinning `0.14.2`.

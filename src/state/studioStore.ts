@@ -195,10 +195,12 @@ export function createStudioStore(
           });
         }
       } finally {
-        resyncInFlight = null;
-        if (resyncQueued && epoch === expectedEpoch && activeProjectId === projectId) {
-          resyncQueued = false;
-          void scheduleResync();
+        if (epoch === expectedEpoch) {
+          resyncInFlight = null;
+          if (resyncQueued && activeProjectId === projectId) {
+            resyncQueued = false;
+            void scheduleResync();
+          }
         }
       }
     })();

@@ -38,6 +38,7 @@ export function CommandPalette({
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const [searchState, setSearchState] = useState<SearchState>({ status: "idle" });
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const priorFocusRef = useRef<HTMLElement | null>(null);
   const listboxId = useId();
@@ -131,6 +132,27 @@ export function CommandPalette({
       onClose();
       return;
     }
+    if (e.key === "Tab" && dialogRef.current) {
+      const focusables = Array.from(
+        dialogRef.current.querySelectorAll<HTMLElement>(
+          "input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex='-1'])",
+        ),
+      );
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (!first || !last) return;
+      if (
+        e.shiftKey &&
+        (document.activeElement === first || !dialogRef.current.contains(document.activeElement))
+      ) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+      return;
+    }
     if (e.key === "ArrowDown" && hits.length > 0) {
       e.preventDefault();
       setActiveIndex((prev) => (prev + 1) % hits.length);
@@ -158,6 +180,7 @@ export function CommandPalette({
       }}
     >
       <dialog
+        ref={dialogRef}
         open
         className="wb-palette"
         aria-modal="true"

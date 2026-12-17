@@ -294,4 +294,50 @@ describe("StudioStore", () => {
     await store.reconnect();
     expect(store.getSnapshot().streamError).toBeNull();
   });
+
+  it("does not clear a newer connection's resyncInFlight guard when an obsolete epoch settles", async () => {
+    let callCount = 0;
+    const resolvers: Array<() => void> = [];
+    const fake = createFakeClient({
+      onInvoke: async (name) => {
+        if (name === "project_get") {
+          const idx = callCount++;
+          return new Promise((resolve) => {
+            resolvers.push(() => resolve(makeSnapshot(idx)));
+          });
+        }
+        if (name === "entity_schemas") return makeSchemas(0);
+        return [] satisfies readonly ProposalSummary[];
+      },
+    });
+    const store = createStudioStore(fake.client);
+
+    // Epoch 1 starts pending project_get (resolvers[0]).
+    const p1 = store.connect("proj-1");
+    // Disconnect and reconnect starts Epoch 2 pending project_get (resolvers[1]).
+    store.disconnect();
+    const p2 = store.connect("proj-1");
+
+    // Epoch 1 settles while Epoch 2 is still pending — must NOT clear Epoch 2's in-flight guard.
+    resolvers[0]?.();
+    await p1;
+
+    // Emit a mutation event on Epoch 2: it must coalesce instead of starting a concurrent 3rd fetch.
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "revision.committed",
+      payload: { rev: 2 },
+      timestamp_ms: 300,
+    });
+    expect(callCount).toBe(2);
+
+    // Resolving Epoch 2 triggers the single coalesced follow-up refresh (call #3).
+    resolvers[1]?.();
+    await p2;
+    await vi.waitFor(() => {
+      expect(callCount).toBe(3);
+    });
+    resolvers[2]?.();
+  });
 });

@@ -200,4 +200,39 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
     expect(screen.getByText(/No entity schemas available/i)).toBeTruthy();
   });
+
+  it("traps Tab and Shift+Tab focus inside the open CommandPalette", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    render(
+      <div>
+        <button type="button">Background</button>
+        <CommandPalette
+          open={true}
+          client={client}
+          state={store.getSnapshot()}
+          onSelect={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </div>,
+    );
+
+    const input = screen.getByRole("combobox", { name: "Search entities" });
+    await waitFor(() => {
+      expect(screen.getByText("Header Complement Check")).toBeTruthy();
+    });
+
+    const lastOption = screen.getByRole("button", { name: /Header Complement Check/i });
+    expect(document.activeElement).toBe(input);
+
+    // Shift+Tab from input wraps to last option inside dialog.
+    fireEvent.keyDown(input, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(lastOption);
+
+    // Tab from last option wraps back to input.
+    fireEvent.keyDown(lastOption, { key: "Tab" });
+    expect(document.activeElement).toBe(input);
+  });
 });

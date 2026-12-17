@@ -111,15 +111,15 @@ impl<L: ManifestLoader, T: HttpTransport> Proxy<L, T> {
         match resp.status {
             202 => None,
             200 => match serde_json::from_slice::<Value>(&resp.body) {
-                Ok(val) => Some(val),
-                Err(_) => error_reply_for_frame(
+                Ok(val) if matches!(val, Value::Object(_) | Value::Array(_)) => Some(val),
+                _ => error_reply_for_frame(
                     frame,
-                    &ShimError::UpstreamError("upstream returned non-JSON 200 body".into()),
+                    &ShimError::UpstreamError("upstream returned non-JSON-RPC 200 body".into()),
                 ),
             },
             400 => match serde_json::from_slice::<Value>(&resp.body) {
-                Ok(val) => Some(val),
-                Err(_) => error_reply_for_frame(
+                Ok(val) if matches!(val, Value::Object(_) | Value::Array(_)) => Some(val),
+                _ => error_reply_for_frame(
                     frame,
                     &ShimError::UpstreamError("upstream rejected request with HTTP 400".into()),
                 ),
@@ -162,15 +162,17 @@ fn read_bounded_line(reader: &mut impl BufRead, max_bytes: usize) -> io::Result<
         }
         if let Some(nl_pos) = buf.iter().position(|&b| b == b'\n') {
             if !oversized {
-                let chunk = buf.get(..nl_pos).unwrap_or(&[]);
+                let mut chunk = buf.get(..nl_pos).unwrap_or(&[]);
+                if chunk.last() == Some(&b'\r') {
+                    chunk = chunk.get(..chunk.len().saturating_sub(1)).unwrap_or(&[]);
+                } else if chunk.is_empty() && out.last() == Some(&b'\r') {
+                    out.pop();
+                }
                 if out.len().saturating_add(chunk.len()) > max_bytes {
                     oversized = true;
                     out.clear();
                 } else {
                     out.extend_from_slice(chunk);
-                    if out.last() == Some(&b'\r') {
-                        out.pop();
-                    }
                 }
             }
             reader.consume(nl_pos.saturating_add(1));
@@ -214,9 +216,19 @@ fn write_json_line(writer: &mut impl Write, value: &Value) -> io::Result<()> {
     writer.flush()
 }
 
+fn normalize_rpc_id(id: &Value) -> Value {
+    if matches!(id, Value::String(_) | Value::Number(_) | Value::Null) {
+        id.clone()
+    } else {
+        Value::Null
+    }
+}
+
 fn error_reply_for_frame(frame: &[u8], err: &ShimError) -> Option<Value> {
     match serde_json::from_slice::<Value>(frame) {
-        Ok(Value::Object(map)) => map.get("id").map(|id| error_envelope(id.clone(), err)),
+        Ok(Value::Object(map)) => map
+            .get("id")
+            .map(|id| error_envelope(normalize_rpc_id(id), err)),
         Ok(Value::Array(items)) if !items.is_empty() => {
             let mut all_objects = true;
             let mut replies = Vec::new();
@@ -224,7 +236,7 @@ fn error_reply_for_frame(frame: &[u8], err: &ShimError) -> Option<Value> {
                 match item {
                     Value::Object(map) => {
                         if let Some(id) = map.get("id") {
-                            replies.push(error_envelope(id.clone(), err));
+                            replies.push(error_envelope(normalize_rpc_id(id), err));
                         }
                     }
                     _ => {
@@ -483,5 +495,38 @@ mod tests {
         );
         assert_eq!(lines[3]["id"], json!(10));
         assert_eq!(lines[3]["result"]["after_oversized"], json!(true));
+    }
+
+    #[test]
+    fn handles_exact_size_crlf_invalid_id_and_non_object_200_body() {
+        let exact_req = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+        let loader = MockLoader::new(vec![Ok(manifest(4000, "tok"))]);
+        let transport = MockTransport::new(vec![
+            Ok(TransportResponse {
+                status: 200,
+                body: br#"{"jsonrpc":"2.0","id":1,"result":{}}"#.to_vec(),
+            }),
+            Ok(TransportResponse {
+                status: 200,
+                body: b"42".to_vec(),
+            }),
+        ]);
+        let input =
+            format!("{exact_req}\r\n{{\"jsonrpc\":\"2.0\",\"id\":{{}},\"method\":\"x\"}}\n");
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut out = Vec::new();
+
+        let mut proxy = Proxy::new(loader, transport).with_max_frame_bytes(exact_req.len());
+        proxy.run(&mut reader, &mut out).expect("run proxy");
+
+        let lines: Vec<Value> = String::from_utf8(out)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], json!(1));
+        assert_eq!(lines[1]["id"], Value::Null);
+        assert_eq!(lines[1]["error"]["data"]["code"], json!("UPSTREAM_ERROR"));
     }
 }

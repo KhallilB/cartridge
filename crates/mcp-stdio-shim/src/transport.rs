@@ -156,12 +156,9 @@ pub(crate) fn parse_http_response(
             }
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            let has_chunked = value
-                .split(',')
-                .any(|part| part.trim().eq_ignore_ascii_case("chunked"));
-            if !has_chunked {
+            if is_chunked || !value.eq_ignore_ascii_case("chunked") {
                 return Err(ShimError::UpstreamError(
-                    "unsupported Transfer-Encoding".into(),
+                    "unsupported or duplicate Transfer-Encoding".into(),
                 ));
             }
             is_chunked = true;
@@ -327,6 +324,16 @@ mod tests {
         .is_err());
         assert!(parse_http_response(
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\nnothex\r\n0\r\n\r\n",
+            1024
+        )
+        .is_err());
+        assert!(parse_http_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n1\r\na\r\n0\r\n\r\n",
+            1024
+        )
+        .is_err());
+        assert!(parse_http_response(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
             1024
         )
         .is_err());

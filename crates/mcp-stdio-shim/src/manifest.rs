@@ -162,13 +162,9 @@ fn validate_manifest(m: &SessionManifest) -> Result<(), ShimError> {
             "manifest port must be non-zero".into(),
         ));
     }
-    if m.token.trim().is_empty()
-        || m.token
-            .bytes()
-            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
-    {
+    if m.token.is_empty() || !m.token.bytes().all(|b| b.is_ascii_graphic()) {
         return Err(ShimError::ManifestInvalid(
-            "manifest token is empty or contains invalid characters".into(),
+            "manifest token must be non-empty printable ASCII".into(),
         ));
     }
     if m.protocol_version.trim().is_empty() {
@@ -304,6 +300,19 @@ mod tests {
         );
         assert_eq!(
             load_manifest_from_path(&crlf_token)
+                .unwrap_err()
+                .machine_code(),
+            "MANIFEST_INVALID"
+        );
+
+        let non_ascii = dir.0.join("non-ascii.json");
+        write_manifest(
+            &non_ascii,
+            r#"{"port":1234,"token":"tok-é","pid":1,"protocol_version":"2025-03-26"}"#,
+            0o600,
+        );
+        assert_eq!(
+            load_manifest_from_path(&non_ascii)
                 .unwrap_err()
                 .machine_code(),
             "MANIFEST_INVALID"

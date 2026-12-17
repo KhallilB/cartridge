@@ -1,0 +1,128 @@
+/* Hardware-bench design tokens: single source of truth for Cartridge UI. */
+
+:root {
+  /* 4px spacing scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  /* Comfortable density layout rhythm */
+  --pane-pad: var(--space-3);
+  --header-h: 40px;
+  --statusbar-h: 28px;
+  --pane-header-py: 6px;
+  --pane-header-px: var(--space-3);
+  --row-py: var(--space-2);
+  --row-px: 10px;
+  --control-h-sm: 26px;
+  --control-h-md: 32px;
+  --list-gap: 6px;
+  --card-pad: var(--space-3);
+
+  /* Matte-graphite surface elevation tiers */
+  --bg-well: #0d0f13;
+  --bg-chassis: #111317;
+  --bg-pane: #171a21;
+  --bg-elevated: #1e222c;
+  --bg-elevated-hover: #252a36;
+  --bg-scrim: rgba(8, 10, 14, 0.72);
+
+  /* Borders */
+  --border-hairline: #2a303e;
+  --border-strong: #3d4659;
+
+  /* Typography & ink roles (WCAG AA on dark graphite) */
+  --ink-primary: #e8ecf2;
+  --ink-secondary: #bcc4d4;
+  --ink-muted: #96a0b5;
+  --ink-inverse: #0d0f13;
+
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --leading-tight: 1.25;
+  --leading-normal: 1.45;
+
+  /* Accent & semantic status tokens (always paired with text/glyph labels) */
+  --accent-amber: #e5a03b;
+  --accent-amber-hover: #eeae4d;
+  --accent-amber-dim: rgba(229, 160, 59, 0.16);
+  --accent-amber-border: rgba(229, 160, 59, 0.42);
+
+  --status-ok: #3ecf8e;
+  --status-ok-bg: rgba(62, 207, 142, 0.12);
+  --status-ok-border: rgba(62, 207, 142, 0.38);
+
+  --status-warn: #e5a03b;
+  --status-warn-bg: rgba(229, 160, 59, 0.12);
+  --status-warn-border: rgba(229, 160, 59, 0.38);
+
+  --status-err: #f47272;
+  --status-err-bg: rgba(244, 114, 114, 0.12);
+  --status-err-border: rgba(244, 114, 114, 0.38);
+
+  /* Radii */
+  --radius-xs: 3px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+
+  /* Z-index layers */
+  --z-base: 0;
+  --z-sticky: 10;
+  --z-overlay: 100;
+  --z-modal: 200;
+
+  /* Focus ring & elevation shadows */
+  --focus-ring-color: var(--accent-amber);
+  --focus-ring-width: 2px;
+  --focus-ring-offset: 1px;
+  --shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.55);
+
+  /* Motion */
+  --transition-fast: 120ms ease-out;
+}
+
+[data-density="compact"] {
+  --pane-pad: var(--space-2);
+  --header-h: 34px;
+  --statusbar-h: 24px;
+  --pane-header-py: var(--space-1);
+  --pane-header-px: var(--space-2);
+  --row-py: var(--space-1);
+  --row-px: var(--space-2);
+  --control-h-sm: 22px;
+  --control-h-md: 28px;
+  --list-gap: var(--space-1);
+  --card-pad: var(--space-2);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  background: var(--bg-chassis);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  line-height: var(--leading-normal);
+}
+
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}

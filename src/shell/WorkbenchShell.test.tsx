@@ -180,4 +180,24 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(invokeCommand).not.toHaveBeenCalled();
     expect(screen.getByText(/No project open/i)).toBeTruthy();
   });
+
+  it("opens CommandPalette cleanly in idle state without triggering an effect loop", () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    // Store is intentionally idle (no project open).
+    expect(store.getSnapshot().connection.status).toBe("idle");
+
+    render(
+      <CommandPalette
+        open={true}
+        client={client}
+        state={store.getSnapshot()}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+    expect(screen.getByText(/No entity schemas available/i)).toBeTruthy();
+  });
 });

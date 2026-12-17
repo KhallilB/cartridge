@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
-import { parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
+import { type EntitySchema, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import type { EntitySelection, StudioState } from "../state/studioStore";
+
+const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
 
 export interface CommandPaletteProps {
   readonly open: boolean;
@@ -42,7 +44,7 @@ export function CommandPalette({
 
   const ready = state.connection.status === "ready" ? state.connection : null;
   const projectId = ready?.project.project.id ?? null;
-  const schemas = ready?.schemas ?? [];
+  const schemas = ready?.schemas ?? EMPTY_SCHEMAS;
 
   useEffect(() => {
     if (open) {

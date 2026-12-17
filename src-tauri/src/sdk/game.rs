@@ -146,6 +146,18 @@ impl std::error::Error for AdapterError {}
 /// Layer 2/3 contract: pure ROM schema inspection and byte-patch staging.
 pub trait GameAdapter: Send + Sync {
     fn match_rom(&self, header: &RomHeader, rom: &[u8]) -> ProfileMatch;
+
+    /// Match a ROM with optional immutable base-ROM SHA-256 provenance from Cartridge.
+    fn match_rom_with_base(
+        &self,
+        header: &RomHeader,
+        rom: &[u8],
+        base_sha256: Option<&str>,
+    ) -> ProfileMatch {
+        let _ = base_sha256;
+        self.match_rom(header, rom)
+    }
+
     fn schemas(&self) -> &[EntitySchema];
     fn list_entities(
         &self,

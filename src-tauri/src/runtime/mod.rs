@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod entities;
 pub mod events;
 pub mod project;
 pub mod registry;

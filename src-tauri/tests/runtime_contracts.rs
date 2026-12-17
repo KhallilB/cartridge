@@ -5,13 +5,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
+use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
 use cartridge_lib::persistence::store::ProjectStore;
+use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::EventBus;
-use cartridge_lib::runtime::project::register_project_commands;
+use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
+use cartridge_lib::sdk::PlatformAdapter;
 use serde_json::{json, Value};
 
 struct TempDir(PathBuf);
@@ -38,9 +41,14 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let mut reg = CommandRegistry::new();
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let catalog = AdapterCatalog::new(vec![Arc::new(
+        Gen3Adapter::builtin_emerald().expect("load builtin emerald"),
+    )]);
     register_core_commands(&mut reg).expect("register core commands");
-    register_project_commands(&mut reg, Arc::new(GbaPlatformAdapter::new()))
+    register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
         .expect("register project commands");
+    register_entity_commands(&mut reg, platform, catalog).expect("register entity commands");
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,

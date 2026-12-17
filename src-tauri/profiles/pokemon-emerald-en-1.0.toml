@@ -1,6 +1,7 @@
 # Declarative Gen 3 profile for Pokemon Emerald (English 1.0, BPEE).
 # Offsets follow pret/pokeemerald (include/data.h, struct Trainer = 40 bytes).
 id = "pokemon-emerald-en-1.0"
+title = "Pokemon Emerald (EN 1.0)"
 game_code = "BPEE"
 base_sha256 = "f3ae088181bf583e55daf962a92bb46f4f1d07b7ead6739149c1a158c3837b4b"
 
@@ -13,15 +14,30 @@ checks = [
 ]
 
 [tables.trainers]
+label = "Trainers"
 offset = 0x310030
 record_size = 40
 count = 855
+label_field = "trainer_name"
 fields = [
-  { name = "party_flags", kind = "u8", offset = 0, length = 1 },
-  { name = "trainer_class", kind = "u8", offset = 1, length = 1 },
-  { name = "encounter_music_gender", kind = "u8", offset = 2, length = 1 },
-  { name = "trainer_pic", kind = "u8", offset = 3, length = 1 },
-  { name = "trainer_name", kind = "gen3_text", offset = 4, length = 12 },
-  { name = "party_size", kind = "u8", offset = 32, length = 1 },
-  { name = "party_ptr", kind = "gba_ptr", offset = 36, length = 4 },
+  { name = "party_flags", label = "Party Flags", kind = "u8", offset = 0, length = 1, readonly = true },
+  { name = "trainer_class", label = "Trainer Class", kind = "u8", offset = 1, length = 1 },
+  { name = "encounter_music_gender", label = "Encounter Music / Gender", kind = "u8", offset = 2, length = 1 },
+  { name = "trainer_pic", label = "Trainer Sprite", kind = "u8", offset = 3, length = 1 },
+  { name = "trainer_name", label = "Trainer Name", kind = "gen3_text", offset = 4, length = 12 },
+  { name = "party_size", label = "Party Size", kind = "u8", offset = 32, length = 1, min = 1, max = 6 },
+  { name = "party_ptr", label = "Party Pointer", kind = "gba_ptr", offset = 36, length = 4, readonly = true },
 ]
+
+[tables.trainers.party]
+ptr_field = "party_ptr"
+size_field = "party_size"
+flags_field = "party_flags"
+max_party_size = 6
+default_moves_stride = 8
+custom_moves_stride = 16
+custom_moves_flag = 1
+valid_flags_mask = 3
+lvl_offset = 2
+species_offset = 4
+max_species = 411

@@ -9,9 +9,10 @@ use crate::persistence::store::{
     NewProposal, PersistenceError as Pe, Project, ProjectStore, Proposal, Revision, StoreResult,
     StoredEvent,
 };
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::RuntimeError;
-use crate::sdk::{BytePatch, PlatformAdapter, RomHeader};
+use crate::sdk::{BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,12 +119,13 @@ impl ProjectWriter {
         .await
     }
 
-    /// Verifies base/head blobs and ROM header, then publishes `ProjectOpened`.
+    /// Verifies base/head blobs and ROM header, resolves capabilities, and publishes `ProjectOpened`.
     pub async fn open_project(
         &self,
         pid: &str,
         platform: Arc<dyn PlatformAdapter>,
-    ) -> Result<(Project, RomHeader, String), RuntimeError> {
+        catalog: AdapterCatalog,
+    ) -> Result<(Project, RomHeader, String, Vec<CapabilityDescriptor>), RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, events| {
             let proj = s.get_project(&pid)?;
@@ -137,18 +139,21 @@ impl ProjectWriter {
             let header = platform
                 .probe_header(&head_rom)
                 .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            let caps =
+                catalog.resolve_capabilities(&header, &head_rom, Some(&proj.base_blob_sha256));
             publish_after_commit(events, &proj.id, StudioEventKind::ProjectOpened, &proj);
-            Ok((proj, header, head.blob_sha256))
+            Ok((proj, header, head.blob_sha256, caps))
         })
         .await
     }
 
-    /// Pure read-only load of project metadata, verified head blob header, and head SHA-256.
+    /// Pure read-only load of project metadata, verified head header, head SHA-256, and capabilities.
     pub async fn get_project_head(
         &self,
         pid: &str,
         platform: Arc<dyn PlatformAdapter>,
-    ) -> Result<(Project, RomHeader, String), RuntimeError> {
+        catalog: AdapterCatalog,
+    ) -> Result<(Project, RomHeader, String, Vec<CapabilityDescriptor>), RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| {
             let proj = s.get_project(&pid)?;
@@ -157,7 +162,30 @@ impl ProjectWriter {
             let header = platform
                 .probe_header(&head_rom)
                 .map_err(|e| Pe::InvalidInput(e.to_string()))?;
-            Ok((proj, header, head.blob_sha256))
+            let caps =
+                catalog.resolve_capabilities(&header, &head_rom, Some(&proj.base_blob_sha256));
+            Ok((proj, header, head.blob_sha256, caps))
+        })
+        .await
+    }
+
+    /// Reads project metadata and a verified revision blob in one single-writer round-trip.
+    pub async fn read_project_revision(
+        &self,
+        pid: &str,
+        rev: Option<i64>,
+    ) -> Result<(Project, i64, Vec<u8>), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let proj = s.get_project(&pid)?;
+            let target_rev = rev.unwrap_or(proj.head_rev);
+            let row = s
+                .list_revisions(&pid)?
+                .into_iter()
+                .find(|r| r.rev == target_rev)
+                .ok_or(Pe::NotFound)?;
+            let bytes = s.blobs().read_verified(&row.blob_sha256)?;
+            Ok((proj, target_rev, bytes))
         })
         .await
     }

@@ -1,0 +1,1465 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::{self, Write as _};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use crate::sdk::{
+    AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
+    EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType, FieldValue,
+    GameAdapter, ProfileMatch, RomHeader, StagedEdit,
+};
+
+pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
+pub const GBA_ROM_MAX_SIZE: u32 = 0x0200_0000;
+pub const EMERALD_EN_1_0_TOML: &str = include_str!("../../profiles/pokemon-emerald-en-1.0.toml");
+
+const GBA_HEADER_LEN: usize = 0xC0;
+const PUNCT: &[(char, u8)] = &[
+    (' ', 0x00),
+    ('!', 0xAB),
+    ('?', 0xAC),
+    ('.', 0xAD),
+    ('-', 0xAE),
+];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gen3Profile {
+    pub id: String,
+    pub title: String,
+    pub game_code: String,
+    pub base_sha256: String,
+    pub signatures: Signatures,
+    pub tables: BTreeMap<String, TableDescriptor>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Signatures {
+    pub rom_size: usize,
+    pub checks: Vec<SignatureCheck>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SignatureCheck {
+    pub name: String,
+    pub offset: usize,
+    pub expected_hex: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TableDescriptor {
+    pub label: String,
+    pub offset: usize,
+    pub record_size: usize,
+    pub count: usize,
+    pub label_field: Option<String>,
+    pub fields: Vec<ProfileField>,
+    pub party: Option<PartyLayout>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileFieldKind {
+    U8,
+    U16,
+    Gen3Text,
+    GbaPtr,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileField {
+    pub name: String,
+    pub label: String,
+    pub kind: ProfileFieldKind,
+    pub offset: usize,
+    pub length: usize,
+    pub min: Option<u64>,
+    pub max: Option<u64>,
+    #[serde(default)]
+    pub readonly: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartyLayout {
+    pub ptr_field: String,
+    pub size_field: String,
+    pub flags_field: String,
+    pub max_party_size: u8,
+    pub default_moves_stride: usize,
+    pub custom_moves_stride: usize,
+    pub custom_moves_flag: u8,
+    pub valid_flags_mask: u8,
+    pub lvl_offset: usize,
+    pub species_offset: usize,
+    pub max_species: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileLoadError(pub String);
+
+impl fmt::Display for ProfileLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "invalid Gen 3 profile: {}", self.0)
+    }
+}
+
+impl std::error::Error for ProfileLoadError {}
+
+struct DecodedCheck {
+    name: String,
+    offset: usize,
+    expected: Vec<u8>,
+}
+
+/// Layer 2 data-driven Gen 3 adapter backed by a validated declarative TOML profile.
+pub struct Gen3Adapter {
+    profile: Gen3Profile,
+    checks: Vec<DecodedCheck>,
+    schemas: Vec<EntitySchema>,
+}
+
+impl Gen3Adapter {
+    pub fn builtin_emerald() -> Result<Self, ProfileLoadError> {
+        Self::from_toml(EMERALD_EN_1_0_TOML)
+    }
+
+    pub fn from_toml(toml_str: &str) -> Result<Self, ProfileLoadError> {
+        let profile: Gen3Profile =
+            toml::from_str(toml_str).map_err(|e| ProfileLoadError(e.to_string()))?;
+        Self::from_profile(profile)
+    }
+
+    pub fn from_profile(profile: Gen3Profile) -> Result<Self, ProfileLoadError> {
+        let checks = validate_profile(&profile)?;
+        let schemas = build_schemas(&profile);
+        Ok(Self {
+            profile,
+            checks,
+            schemas,
+        })
+    }
+
+    pub fn profile(&self) -> &Gen3Profile {
+        &self.profile
+    }
+
+    pub fn apply_stage(
+        &self,
+        rom: &[u8],
+        edit: &StagedEdit,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        self.stage_edit(rom, edit)
+    }
+
+    fn verify_rom(
+        &self,
+        header: &RomHeader,
+        rom: &[u8],
+        base_sha256: Option<&str>,
+    ) -> ProfileMatch {
+        let fail = |reason: String| ProfileMatch::DowngradedToLayer1 { reason };
+        if !header.header_checksum_valid {
+            return fail("invalid GBA header checksum".into());
+        }
+        if rom.len() != self.profile.signatures.rom_size || rom.len() < GBA_HEADER_LEN {
+            return fail(format!(
+                "ROM size mismatch: expected {}, got {}",
+                self.profile.signatures.rom_size,
+                rom.len()
+            ));
+        }
+        let code_bytes = self.profile.game_code.as_bytes();
+        if rom.get(0xAC..0xB0) != Some(code_bytes) || header.game_code != self.profile.game_code {
+            return fail(format!(
+                "game code mismatch: expected {}",
+                self.profile.game_code
+            ));
+        }
+        let provenance_sha = match base_sha256 {
+            Some(sha) => sha.to_owned(),
+            None => sha256_hex(rom),
+        };
+        if !provenance_sha.eq_ignore_ascii_case(&self.profile.base_sha256) {
+            return fail("base ROM SHA-256 mismatch".into());
+        }
+        for check in &self.checks {
+            let slice = check
+                .offset
+                .checked_add(check.expected.len())
+                .and_then(|end| rom.get(check.offset..end));
+            if slice != Some(check.expected.as_slice()) {
+                return fail(format!("signature '{}' mismatch", check.name));
+            }
+        }
+        for (table_id, table) in &self.profile.tables {
+            if let Err(reason) = verify_table_integrity(rom, table_id, table) {
+                return fail(reason);
+            }
+        }
+        ProfileMatch::Matched {
+            profile_id: self.profile.id.clone(),
+            title: self.profile.title.clone(),
+            capabilities: vec![
+                CapabilityDescriptor {
+                    kind: CapabilityKind::EntityRead,
+                    available: true,
+                    reason: None,
+                },
+                CapabilityDescriptor {
+                    kind: CapabilityKind::EntityEdit,
+                    available: true,
+                    reason: None,
+                },
+            ],
+        }
+    }
+}
+
+pub fn encode_gen3_text(text: &str, field_len: usize) -> Result<Vec<u8>, AdapterError> {
+    let max_chars = field_len.saturating_sub(1);
+    let actual = text.chars().count();
+    if field_len == 0 || actual > max_chars {
+        return Err(AdapterError::ConstraintViolation {
+            field: "text".into(),
+            message: format!("text length {actual} exceeds max {max_chars}"),
+        });
+    }
+    let mut out = vec![0x00u8; field_len];
+    for (i, ch) in text.chars().enumerate() {
+        let encoded = match ch {
+            '0'..='9' => 0xA1 + (ch as u8 - b'0'),
+            'A'..='Z' => 0xBB + (ch as u8 - b'A'),
+            'a'..='z' => 0xD5 + (ch as u8 - b'a'),
+            c => PUNCT
+                .iter()
+                .find_map(|&(pc, b)| (pc == c).then_some(b))
+                .ok_or_else(|| AdapterError::CodecError(format!("unsupported Gen 3 char '{c}'")))?,
+        };
+        if let Some(slot) = out.get_mut(i) {
+            *slot = encoded;
+        }
+    }
+    if let Some(term) = out.get_mut(actual) {
+        *term = 0xFF;
+    }
+    Ok(out)
+}
+
+pub fn decode_gen3_text(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .take_while(|&&b| b != 0xFF)
+        .filter_map(|&b| match b {
+            0xA1..=0xAA => Some((b'0' + (b - 0xA1)) as char),
+            0xBB..=0xD4 => Some((b'A' + (b - 0xBB)) as char),
+            0xD5..=0xEE => Some((b'a' + (b - 0xD5)) as char),
+            _ => PUNCT.iter().find_map(|&(c, pb)| (pb == b).then_some(c)),
+        })
+        .collect()
+}
+
+impl GameAdapter for Gen3Adapter {
+    fn match_rom(&self, header: &RomHeader, rom: &[u8]) -> ProfileMatch {
+        self.verify_rom(header, rom, None)
+    }
+
+    fn match_rom_with_base(
+        &self,
+        header: &RomHeader,
+        rom: &[u8],
+        base_sha256: Option<&str>,
+    ) -> ProfileMatch {
+        self.verify_rom(header, rom, base_sha256)
+    }
+
+    fn schemas(&self) -> &[EntitySchema] {
+        &self.schemas
+    }
+
+    fn list_entities(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+    ) -> Result<Vec<EntitySummary>, AdapterError> {
+        let table = self
+            .profile
+            .tables
+            .get(schema_id)
+            .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
+        let label_field = table
+            .label_field
+            .as_deref()
+            .and_then(|name| table.fields.iter().find(|f| f.name == name));
+        let mut out = Vec::with_capacity(table.count);
+        for idx in 0..table.count {
+            let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+            let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+                offset: start,
+                len: table.record_size,
+                rom_len: rom.len(),
+            })?;
+            let label = match label_field {
+                Some(f) => {
+                    let text = match read_profile_field(rec, f, rom.len(), start)? {
+                        FieldValue::Text(s) if !s.trim().is_empty() => s,
+                        _ => format!("#{idx}"),
+                    };
+                    text
+                }
+                None => format!("#{idx}"),
+            };
+            out.push(EntitySummary {
+                id: EntityId::from(idx.to_string()),
+                label,
+            });
+        }
+        Ok(out)
+    }
+
+    fn read_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError> {
+        let table = self
+            .profile
+            .tables
+            .get(schema_id)
+            .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
+        let idx = parse_entity_index(schema_id, id, table.count)?;
+        let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+        let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+            offset: start,
+            len: table.record_size,
+            rom_len: rom.len(),
+        })?;
+
+        let mut fields = BTreeMap::new();
+        for f in &table.fields {
+            let val = read_profile_field(rec, f, rom.len(), start)?;
+            fields.insert(f.name.clone(), val);
+        }
+
+        if let Some(party) = &table.party {
+            let info = resolve_party(rom, rec, table, party, start)?;
+            for slot in 0..usize::from(info.size) {
+                let entry_off = info
+                    .offset
+                    .checked_add(slot.saturating_mul(info.stride))
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: info.offset,
+                        len: info.stride,
+                        rom_len: rom.len(),
+                    })?;
+                let lvl_off =
+                    entry_off
+                        .checked_add(party.lvl_offset)
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset: entry_off,
+                            len: 1,
+                            rom_len: rom.len(),
+                        })?;
+                let lvl = *rom.get(lvl_off).ok_or(AdapterError::OutOfBounds {
+                    offset: lvl_off,
+                    len: 1,
+                    rom_len: rom.len(),
+                })?;
+                let sp_off = entry_off.checked_add(party.species_offset).ok_or(
+                    AdapterError::OutOfBounds {
+                        offset: entry_off,
+                        len: 2,
+                        rom_len: rom.len(),
+                    },
+                )?;
+                let sp_bytes = sp_off
+                    .checked_add(2)
+                    .and_then(|e| rom.get(sp_off..e))
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: sp_off,
+                        len: 2,
+                        rom_len: rom.len(),
+                    })?;
+                let sp_arr: [u8; 2] = sp_bytes
+                    .try_into()
+                    .map_err(|_| AdapterError::CodecError("species slice length".into()))?;
+                fields.insert(format!("party_{slot}_lvl"), FieldValue::U8(lvl));
+                fields.insert(
+                    format!("party_{slot}_species"),
+                    FieldValue::U16(u16::from_le_bytes(sp_arr)),
+                );
+            }
+        }
+
+        Ok(EntityRecord {
+            schema_id: schema_id.to_owned(),
+            id: id.clone(),
+            fields,
+        })
+    }
+
+    fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        let table = self
+            .profile
+            .tables
+            .get(&edit.schema_id)
+            .ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
+        if edit.changes.is_empty() {
+            return Err(AdapterError::ConstraintViolation {
+                field: "*".into(),
+                message: "at least one field change is required".into(),
+            });
+        }
+        let idx = parse_entity_index(&edit.schema_id, &edit.id, table.count)?;
+        let (start, end) = record_span(rom.len(), table, &edit.schema_id, idx)?;
+        let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+            offset: start,
+            len: table.record_size,
+            rom_len: rom.len(),
+        })?;
+
+        let party_info = match &table.party {
+            Some(party) => Some((party, resolve_party(rom, rec, table, party, start)?)),
+            None => None,
+        };
+        let mut effective_party_size = party_info.as_ref().map_or(0, |(_, info)| info.size);
+        if let Some((party, info)) = &party_info {
+            if let Some(val) = edit.changes.get(&party.size_field) {
+                let FieldValue::U8(new_size) = *val else {
+                    return Err(AdapterError::TypeMismatch {
+                        field: party.size_field.clone(),
+                        expected: "u8",
+                    });
+                };
+                if new_size == 0 || new_size > party.max_party_size {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: party.size_field.clone(),
+                        message: format!(
+                            "{} must be in 1..={}",
+                            party.size_field, party.max_party_size
+                        ),
+                    });
+                }
+                if info.offset == 0 {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: party.size_field.clone(),
+                        message: "cannot set party_size on trainer without party_ptr".into(),
+                    });
+                }
+                if new_size > info.size {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: party.size_field.clone(),
+                        message: format!(
+                            "cannot grow {} from {} to {} without repointing",
+                            party.size_field, info.size, new_size
+                        ),
+                    });
+                }
+                let needed = usize::from(new_size)
+                    .checked_mul(info.stride)
+                    .and_then(|n| info.offset.checked_add(n))
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: info.offset,
+                        len: info.stride,
+                        rom_len: rom.len(),
+                    })?;
+                if needed > rom.len() {
+                    return Err(AdapterError::OutOfBounds {
+                        offset: info.offset,
+                        len: usize::from(new_size).saturating_mul(info.stride),
+                        rom_len: rom.len(),
+                    });
+                }
+                effective_party_size = new_size;
+            }
+        }
+
+        let mut patches = Vec::with_capacity(edit.changes.len());
+        for (field_name, value) in &edit.changes {
+            if let Some(f) = table.fields.iter().find(|f| f.name == *field_name) {
+                let bytes = encode_profile_field(f, value)?;
+                let offset = start
+                    .checked_add(f.offset)
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: start,
+                        len: f.length,
+                        rom_len: rom.len(),
+                    })?;
+                let patch_end =
+                    offset
+                        .checked_add(bytes.len())
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset,
+                            len: bytes.len(),
+                            rom_len: rom.len(),
+                        })?;
+                if patch_end > rom.len() {
+                    return Err(AdapterError::OutOfBounds {
+                        offset,
+                        len: bytes.len(),
+                        rom_len: rom.len(),
+                    });
+                }
+                patches.push(BytePatch { offset, bytes });
+                continue;
+            }
+            if let Some((party, info)) = &party_info {
+                if let Some((slot, kind)) = parse_party_field_name(field_name, party.max_party_size)
+                {
+                    if slot >= effective_party_size {
+                        return Err(AdapterError::ConstraintViolation {
+                            field: field_name.clone(),
+                            message: format!(
+                                "party slot {slot} exceeds active party_size {effective_party_size}"
+                            ),
+                        });
+                    }
+                    let entry_off = info
+                        .offset
+                        .checked_add(usize::from(slot).saturating_mul(info.stride))
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset: info.offset,
+                            len: info.stride,
+                            rom_len: rom.len(),
+                        })?;
+                    let (rel_off, bytes) = match kind {
+                        PartyFieldKind::Lvl => {
+                            let FieldValue::U8(lvl) = *value else {
+                                return Err(AdapterError::TypeMismatch {
+                                    field: field_name.clone(),
+                                    expected: "u8",
+                                });
+                            };
+                            if !(1..=100).contains(&lvl) {
+                                return Err(AdapterError::ConstraintViolation {
+                                    field: field_name.clone(),
+                                    message: "party level must be in 1..=100".into(),
+                                });
+                            }
+                            (party.lvl_offset, vec![lvl])
+                        }
+                        PartyFieldKind::Species => {
+                            let FieldValue::U16(sp) = *value else {
+                                return Err(AdapterError::TypeMismatch {
+                                    field: field_name.clone(),
+                                    expected: "u16",
+                                });
+                            };
+                            if sp == 0 || sp > party.max_species {
+                                return Err(AdapterError::ConstraintViolation {
+                                    field: field_name.clone(),
+                                    message: format!(
+                                        "species must be in 1..={}",
+                                        party.max_species
+                                    ),
+                                });
+                            }
+                            (party.species_offset, sp.to_le_bytes().to_vec())
+                        }
+                    };
+                    let offset =
+                        entry_off
+                            .checked_add(rel_off)
+                            .ok_or(AdapterError::OutOfBounds {
+                                offset: entry_off,
+                                len: bytes.len(),
+                                rom_len: rom.len(),
+                            })?;
+                    let patch_end =
+                        offset
+                            .checked_add(bytes.len())
+                            .ok_or(AdapterError::OutOfBounds {
+                                offset,
+                                len: bytes.len(),
+                                rom_len: rom.len(),
+                            })?;
+                    if patch_end > rom.len() {
+                        return Err(AdapterError::OutOfBounds {
+                            offset,
+                            len: bytes.len(),
+                            rom_len: rom.len(),
+                        });
+                    }
+                    patches.push(BytePatch { offset, bytes });
+                    continue;
+                }
+            }
+            return Err(AdapterError::UnknownField {
+                schema_id: edit.schema_id.clone(),
+                field: field_name.clone(),
+            });
+        }
+
+        patches.sort_by_key(|p| p.offset);
+        Ok(patches)
+    }
+}
+
+struct ResolvedParty {
+    offset: usize,
+    size: u8,
+    stride: usize,
+}
+
+#[derive(Clone, Copy)]
+enum PartyFieldKind {
+    Lvl,
+    Species,
+}
+
+fn parse_party_field_name(name: &str, max_party_size: u8) -> Option<(u8, PartyFieldKind)> {
+    let rest = name.strip_prefix("party_")?;
+    let (slot_str, suffix) = rest.split_once('_')?;
+    let slot: u8 = slot_str.parse().ok()?;
+    if slot >= max_party_size {
+        return None;
+    }
+    match suffix {
+        "lvl" => Some((slot, PartyFieldKind::Lvl)),
+        "species" => Some((slot, PartyFieldKind::Species)),
+        _ => None,
+    }
+}
+
+fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileLoadError> {
+    if profile.id.trim().is_empty() || profile.title.trim().is_empty() {
+        return Err(ProfileLoadError("id and title must be non-empty".into()));
+    }
+    if profile.game_code.len() != 4 || !profile.game_code.is_ascii() {
+        return Err(ProfileLoadError(
+            "game_code must be 4 ASCII characters".into(),
+        ));
+    }
+    if profile.base_sha256.len() != 64
+        || !profile.base_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(ProfileLoadError(
+            "base_sha256 must be 64 hex characters".into(),
+        ));
+    }
+    let rom_size = profile.signatures.rom_size;
+    if !(GBA_HEADER_LEN..=(GBA_ROM_MAX_SIZE as usize)).contains(&rom_size) {
+        return Err(ProfileLoadError(format!(
+            "rom_size {rom_size} outside 0xC0..=32MiB"
+        )));
+    }
+    let mut checks = Vec::with_capacity(profile.signatures.checks.len());
+    for c in &profile.signatures.checks {
+        let expected = decode_hex(&c.expected_hex)?;
+        if expected.is_empty() {
+            return Err(ProfileLoadError(format!(
+                "signature '{}' has empty hex",
+                c.name
+            )));
+        }
+        let end = c
+            .offset
+            .checked_add(expected.len())
+            .ok_or_else(|| ProfileLoadError(format!("signature '{}' offset overflow", c.name)))?;
+        if end > rom_size {
+            return Err(ProfileLoadError(format!(
+                "signature '{}' exceeds rom_size",
+                c.name
+            )));
+        }
+        checks.push(DecodedCheck {
+            name: c.name.clone(),
+            offset: c.offset,
+            expected,
+        });
+    }
+    for (tid, t) in &profile.tables {
+        if t.record_size == 0 || t.offset < GBA_HEADER_LEN {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' has invalid offset or record_size"
+            )));
+        }
+        let table_end = t
+            .record_size
+            .checked_mul(t.count)
+            .and_then(|n| t.offset.checked_add(n))
+            .ok_or_else(|| ProfileLoadError(format!("table '{tid}' bounds overflow")))?;
+        if table_end > rom_size {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' exceeds rom_size {rom_size}"
+            )));
+        }
+        let mut seen = BTreeSet::new();
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(t.fields.len());
+        for f in &t.fields {
+            if f.name.trim().is_empty() || !seen.insert(f.name.as_str()) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' invalid or duplicate field '{}'",
+                    f.name
+                )));
+            }
+            let expected_len_ok = match f.kind {
+                ProfileFieldKind::U8 => f.length == 1,
+                ProfileFieldKind::U16 => f.length == 2,
+                ProfileFieldKind::GbaPtr => f.length == 4,
+                ProfileFieldKind::Gen3Text => f.length >= 2,
+            };
+            let end = f.offset.checked_add(f.length);
+            if !expected_len_ok || end.is_none_or(|e| e > t.record_size) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' field '{}' has invalid length or bounds",
+                    f.name
+                )));
+            }
+            if let Some(e) = end {
+                ranges.push((f.offset, e));
+            }
+        }
+        ranges.sort_unstable();
+        for pair in ranges.windows(2) {
+            if let [a, b] = pair {
+                if a.1 > b.0 {
+                    return Err(ProfileLoadError(format!(
+                        "table '{tid}' has overlapping fields"
+                    )));
+                }
+            }
+        }
+        if let Some(ref lf) = t.label_field {
+            if !seen.contains(lf.as_str()) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' label_field '{lf}' not found"
+                )));
+            }
+        }
+        if let Some(party) = &t.party {
+            let has_kind = |name: &str, kind: ProfileFieldKind| {
+                t.fields.iter().any(|f| f.name == name && f.kind == kind)
+            };
+            if !has_kind(&party.ptr_field, ProfileFieldKind::GbaPtr)
+                || !has_kind(&party.size_field, ProfileFieldKind::U8)
+                || !has_kind(&party.flags_field, ProfileFieldKind::U8)
+            {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' party layout references missing/mismatched fields"
+                )));
+            }
+            if !(1..=6).contains(&party.max_party_size) || party.max_species == 0 {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' invalid party bounds"
+                )));
+            }
+            let min_stride = party.default_moves_stride.min(party.custom_moves_stride);
+            if min_stride == 0
+                || party
+                    .lvl_offset
+                    .checked_add(1)
+                    .is_none_or(|e| e > min_stride)
+                || party
+                    .species_offset
+                    .checked_add(2)
+                    .is_none_or(|e| e > min_stride)
+            {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' party field offsets exceed stride"
+                )));
+            }
+            for slot in 0..party.max_party_size {
+                let lvl = format!("party_{slot}_lvl");
+                let sp = format!("party_{slot}_species");
+                if seen.contains(lvl.as_str()) || seen.contains(sp.as_str()) {
+                    return Err(ProfileLoadError(format!(
+                        "table '{tid}' base field collides with generated party field"
+                    )));
+                }
+            }
+        }
+    }
+    Ok(checks)
+}
+
+fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
+    profile
+        .tables
+        .iter()
+        .map(|(id, table)| {
+            let mut fields: Vec<FieldDescriptor> = table
+                .fields
+                .iter()
+                .map(|f| FieldDescriptor {
+                    name: f.name.clone(),
+                    label: f.label.clone(),
+                    field_type: match f.kind {
+                        ProfileFieldKind::U8 => FieldType::U8,
+                        ProfileFieldKind::U16 => FieldType::U16,
+                        ProfileFieldKind::Gen3Text => FieldType::Text {
+                            max_len: f.length.saturating_sub(1),
+                        },
+                        ProfileFieldKind::GbaPtr => FieldType::Pointer,
+                    },
+                    constraints: FieldConstraints {
+                        min: f.min,
+                        max: f.max,
+                        readonly: f.readonly,
+                    },
+                })
+                .collect();
+            if let Some(party) = &table.party {
+                for slot in 0..party.max_party_size {
+                    fields.push(FieldDescriptor {
+                        name: format!("party_{slot}_lvl"),
+                        label: format!("Party {} Level", slot + 1),
+                        field_type: FieldType::U8,
+                        constraints: FieldConstraints {
+                            min: Some(1),
+                            max: Some(100),
+                            readonly: false,
+                        },
+                    });
+                    fields.push(FieldDescriptor {
+                        name: format!("party_{slot}_species"),
+                        label: format!("Party {} Species", slot + 1),
+                        field_type: FieldType::U16,
+                        constraints: FieldConstraints {
+                            min: Some(1),
+                            max: Some(u64::from(party.max_species)),
+                            readonly: false,
+                        },
+                    });
+                }
+            }
+            EntitySchema {
+                id: id.clone(),
+                label: table.label.clone(),
+                fields,
+            }
+        })
+        .collect()
+}
+
+fn verify_table_integrity(
+    rom: &[u8],
+    table_id: &str,
+    table: &TableDescriptor,
+) -> Result<(), String> {
+    let table_end = table
+        .record_size
+        .checked_mul(table.count)
+        .and_then(|n| table.offset.checked_add(n))
+        .ok_or_else(|| format!("table '{table_id}' bounds overflow"))?;
+    if table_end > rom.len() {
+        return Err(format!("table '{table_id}' exceeds ROM size"));
+    }
+    let Some(party) = table.party.as_ref() else {
+        return Ok(());
+    };
+    for idx in 0..table.count {
+        let start = idx
+            .checked_mul(table.record_size)
+            .and_then(|n| table.offset.checked_add(n))
+            .ok_or_else(|| format!("table '{table_id}' record {idx} offset overflow"))?;
+        let end = start
+            .checked_add(table.record_size)
+            .ok_or_else(|| format!("table '{table_id}' record {idx} end overflow"))?;
+        let rec = rom
+            .get(start..end)
+            .ok_or_else(|| format!("table '{table_id}' record {idx} out of bounds"))?;
+        resolve_party(rom, rec, table, party, start)
+            .map_err(|err| format!("table '{table_id}' record {idx}: {err}"))?;
+    }
+    Ok(())
+}
+
+fn resolve_party(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
+    party: &PartyLayout,
+    rec_start: usize,
+) -> Result<ResolvedParty, AdapterError> {
+    let ptr_f = find_field(table, &party.ptr_field)?;
+    let size_f = find_field(table, &party.size_field)?;
+    let flags_f = find_field(table, &party.flags_field)?;
+
+    let FieldValue::Pointer(ptr) = read_profile_field(rec, ptr_f, rom.len(), rec_start)? else {
+        return Err(AdapterError::CodecError("party_ptr type mismatch".into()));
+    };
+    let FieldValue::U8(size) = read_profile_field(rec, size_f, rom.len(), rec_start)? else {
+        return Err(AdapterError::CodecError("party_size type mismatch".into()));
+    };
+    let FieldValue::U8(flags) = read_profile_field(rec, flags_f, rom.len(), rec_start)? else {
+        return Err(AdapterError::CodecError("party_flags type mismatch".into()));
+    };
+
+    if flags & !party.valid_flags_mask != 0 {
+        return Err(AdapterError::CodecError(format!(
+            "unexpected party_flags 0x{flags:02X}"
+        )));
+    }
+    let stride = if flags & party.custom_moves_flag != 0 {
+        party.custom_moves_stride
+    } else {
+        party.default_moves_stride
+    };
+    if size == 0 && ptr == 0 {
+        return Ok(ResolvedParty {
+            offset: 0,
+            size: 0,
+            stride,
+        });
+    }
+    if size > party.max_party_size {
+        return Err(AdapterError::ConstraintViolation {
+            field: party.size_field.clone(),
+            message: format!("party_size {size} exceeds max {}", party.max_party_size),
+        });
+    }
+    let offset = gba_ptr_to_offset(ptr, rom.len())?;
+    let total_bytes = usize::from(size)
+        .checked_mul(stride)
+        .ok_or(AdapterError::OutOfBounds {
+            offset,
+            len: stride,
+            rom_len: rom.len(),
+        })?;
+    let end = offset
+        .checked_add(total_bytes)
+        .ok_or(AdapterError::OutOfBounds {
+            offset,
+            len: total_bytes,
+            rom_len: rom.len(),
+        })?;
+    if end > rom.len() {
+        return Err(AdapterError::OutOfBounds {
+            offset,
+            len: total_bytes,
+            rom_len: rom.len(),
+        });
+    }
+    Ok(ResolvedParty {
+        offset,
+        size,
+        stride,
+    })
+}
+
+fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, AdapterError> {
+    let max_addr = GBA_ROM_BASE_ADDR.saturating_add(GBA_ROM_MAX_SIZE);
+    if !(GBA_ROM_BASE_ADDR..max_addr).contains(&ptr) {
+        return Err(AdapterError::CodecError(format!(
+            "invalid GBA ROM pointer 0x{ptr:08X}"
+        )));
+    }
+    let offset = (ptr - GBA_ROM_BASE_ADDR) as usize;
+    if offset < GBA_HEADER_LEN || offset >= rom_len {
+        return Err(AdapterError::OutOfBounds {
+            offset,
+            len: 1,
+            rom_len,
+        });
+    }
+    Ok(offset)
+}
+
+fn find_field<'a>(
+    table: &'a TableDescriptor,
+    name: &str,
+) -> Result<&'a ProfileField, AdapterError> {
+    table
+        .fields
+        .iter()
+        .find(|f| f.name == name)
+        .ok_or_else(|| AdapterError::CodecError(format!("missing profile field '{name}'")))
+}
+
+fn parse_entity_index(schema_id: &str, id: &EntityId, count: usize) -> Result<usize, AdapterError> {
+    let idx: usize = id
+        .as_str()
+        .parse()
+        .map_err(|_| AdapterError::UnknownEntity {
+            schema_id: schema_id.to_owned(),
+            id: id.clone(),
+        })?;
+    if idx >= count {
+        return Err(AdapterError::UnknownEntity {
+            schema_id: schema_id.to_owned(),
+            id: id.clone(),
+        });
+    }
+    Ok(idx)
+}
+
+fn record_span(
+    rom_len: usize,
+    table: &TableDescriptor,
+    schema_id: &str,
+    idx: usize,
+) -> Result<(usize, usize), AdapterError> {
+    if idx >= table.count {
+        return Err(AdapterError::UnknownEntity {
+            schema_id: schema_id.to_owned(),
+            id: EntityId::from(idx.to_string()),
+        });
+    }
+    let start = idx
+        .checked_mul(table.record_size)
+        .and_then(|n| table.offset.checked_add(n))
+        .ok_or(AdapterError::OutOfBounds {
+            offset: table.offset,
+            len: table.record_size,
+            rom_len,
+        })?;
+    let end = start
+        .checked_add(table.record_size)
+        .ok_or(AdapterError::OutOfBounds {
+            offset: start,
+            len: table.record_size,
+            rom_len,
+        })?;
+    if end > rom_len {
+        return Err(AdapterError::OutOfBounds {
+            offset: start,
+            len: table.record_size,
+            rom_len,
+        });
+    }
+    Ok((start, end))
+}
+
+fn read_profile_field(
+    rec: &[u8],
+    f: &ProfileField,
+    rom_len: usize,
+    rec_start: usize,
+) -> Result<FieldValue, AdapterError> {
+    let slice = f
+        .offset
+        .checked_add(f.length)
+        .and_then(|end| rec.get(f.offset..end))
+        .ok_or(AdapterError::OutOfBounds {
+            offset: rec_start.saturating_add(f.offset),
+            len: f.length,
+            rom_len,
+        })?;
+    match f.kind {
+        ProfileFieldKind::U8 => Ok(FieldValue::U8(*slice.first().ok_or(
+            AdapterError::OutOfBounds {
+                offset: rec_start.saturating_add(f.offset),
+                len: 1,
+                rom_len,
+            },
+        )?)),
+        ProfileFieldKind::U16 => {
+            let arr: [u8; 2] = slice
+                .try_into()
+                .map_err(|_| AdapterError::CodecError(format!("invalid u16 field '{}'", f.name)))?;
+            Ok(FieldValue::U16(u16::from_le_bytes(arr)))
+        }
+        ProfileFieldKind::Gen3Text => Ok(FieldValue::Text(decode_gen3_text(slice))),
+        ProfileFieldKind::GbaPtr => {
+            let arr: [u8; 4] = slice
+                .try_into()
+                .map_err(|_| AdapterError::CodecError(format!("invalid ptr field '{}'", f.name)))?;
+            Ok(FieldValue::Pointer(u32::from_le_bytes(arr)))
+        }
+    }
+}
+
+fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, AdapterError> {
+    if f.readonly {
+        return Err(AdapterError::ConstraintViolation {
+            field: f.name.clone(),
+            message: format!("field '{}' is read-only", f.name),
+        });
+    }
+    match (f.kind, val) {
+        (ProfileFieldKind::U8, FieldValue::U8(v)) => {
+            check_int_bounds(&f.name, u64::from(*v), f.min, f.max)?;
+            Ok(vec![*v])
+        }
+        (ProfileFieldKind::U16, FieldValue::U16(v)) => {
+            check_int_bounds(&f.name, u64::from(*v), f.min, f.max)?;
+            Ok(v.to_le_bytes().to_vec())
+        }
+        (ProfileFieldKind::Gen3Text, FieldValue::Text(s)) => {
+            encode_gen3_text(s, f.length).map_err(|e| match e {
+                AdapterError::ConstraintViolation { message, .. } => {
+                    AdapterError::ConstraintViolation {
+                        field: f.name.clone(),
+                        message,
+                    }
+                }
+                other => other,
+            })
+        }
+        (ProfileFieldKind::GbaPtr, FieldValue::Pointer(ptr)) => Ok(ptr.to_le_bytes().to_vec()),
+        (kind, _) => Err(AdapterError::TypeMismatch {
+            field: f.name.clone(),
+            expected: match kind {
+                ProfileFieldKind::U8 => "u8",
+                ProfileFieldKind::U16 => "u16",
+                ProfileFieldKind::Gen3Text => "text",
+                ProfileFieldKind::GbaPtr => "pointer",
+            },
+        }),
+    }
+}
+
+fn check_int_bounds(
+    field: &str,
+    val: u64,
+    min: Option<u64>,
+    max: Option<u64>,
+) -> Result<(), AdapterError> {
+    if let Some(lo) = min {
+        if val < lo {
+            return Err(AdapterError::ConstraintViolation {
+                field: field.to_owned(),
+                message: format!("{field} value {val} below min {lo}"),
+            });
+        }
+    }
+    if let Some(hi) = max {
+        if val > hi {
+            return Err(AdapterError::ConstraintViolation {
+                field: field.to_owned(),
+                message: format!("{field} value {val} above max {hi}"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn decode_hex(hex: &str) -> Result<Vec<u8>, ProfileLoadError> {
+    if !hex.len().is_multiple_of(2) {
+        return Err(ProfileLoadError(format!("odd-length hex: {hex}")));
+    }
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .ok_or_else(|| ProfileLoadError(format!("invalid hex slice: {hex}")))
+                .and_then(|pair| {
+                    u8::from_str_radix(pair, 16)
+                        .map_err(|_| ProfileLoadError(format!("invalid hex: {hex}")))
+                })
+        })
+        .collect()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::adapters::gba_platform::GbaPlatformAdapter;
+    use crate::sdk::PlatformAdapter;
+
+    fn compute_gba_checksum(rom: &[u8]) -> u8 {
+        let sum = rom[0xA0..=0xBC]
+            .iter()
+            .fold(0u8, |acc, &b| acc.wrapping_add(b));
+        0u8.wrapping_sub(sum.wrapping_add(0x19))
+    }
+
+    pub(crate) fn synthetic_emerald_fixture() -> (Vec<u8>, Gen3Adapter) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
+        rom[0xBD] = compute_gba_checksum(&rom);
+
+        // Trainer 0: empty sentinel (TRAINER_NONE: party_size=0, party_ptr=0).
+        // Trainer 1: "MAY", default moves (party_flags=0, stride=8), party_size=2 at 0x0800.
+        let t1 = 0x0400 + 40;
+        rom[t1] = 0x00;
+        rom[t1 + 1] = 0x15;
+        rom[t1 + 4..t1 + 8].copy_from_slice(&[0xC7, 0xBB, 0xD3, 0xFF]); // "MAY"
+        rom[t1 + 32] = 2;
+        rom[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0800).to_le_bytes());
+
+        rom[0x0800 + 2] = 15;
+        rom[0x0800 + 4..0x0800 + 6].copy_from_slice(&277u16.to_le_bytes());
+        rom[0x0808 + 2] = 17;
+        rom[0x0808 + 4..0x0808 + 6].copy_from_slice(&280u16.to_le_bytes());
+
+        // Trainer 2: "STEVEN", custom moves + item (party_flags=3, stride=16), party_size=1 at 0x0900.
+        let t2 = 0x0400 + 80;
+        rom[t2] = 0x03;
+        rom[t2 + 1] = 0x33;
+        rom[t2 + 4..t2 + 11].copy_from_slice(&[0xCD, 0xCE, 0xBF, 0xD0, 0xBF, 0xC8, 0xFF]); // "STEVEN"
+        rom[t2 + 32] = 1;
+        rom[t2 + 36..t2 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0900).to_le_bytes());
+        rom[0x0900 + 2] = 77;
+        rom[0x0900 + 4..0x0900 + 6].copy_from_slice(&376u16.to_le_bytes());
+
+        let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+        let mut profile: Gen3Profile =
+            toml::from_str(EMERALD_EN_1_0_TOML).expect("parse emerald toml");
+        profile.id = "synthetic-emerald".into();
+        profile.base_sha256 = header.sha256;
+        profile.signatures.rom_size = rom.len();
+        profile.signatures.checks[2] = SignatureCheck {
+            name: "trainer_table_sentinel".into(),
+            offset: 0x0400,
+            expected_hex: "00000000".into(),
+        };
+        let trainers = profile.tables.get_mut("trainers").expect("trainers table");
+        trainers.offset = 0x0400;
+        trainers.count = 3;
+
+        let adapter = Gen3Adapter::from_profile(profile).expect("build adapter");
+        (rom, adapter)
+    }
+
+    #[test]
+    fn loads_builtin_emerald_profile_and_schemas() {
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        assert_eq!(adapter.profile().id, "pokemon-emerald-en-1.0");
+        assert_eq!(adapter.profile().game_code, "BPEE");
+        assert_eq!(adapter.profile().tables["trainers"].count, 855);
+
+        let schemas = adapter.schemas();
+        assert_eq!(schemas.len(), 1);
+        assert_eq!(schemas[0].id, "trainers");
+        assert!(schemas[0].fields.iter().any(|f| f.name == "trainer_name"));
+        assert!(schemas[0].fields.iter().any(|f| f.name == "party_0_lvl"));
+        assert!(schemas[0]
+            .fields
+            .iter()
+            .any(|f| f.name == "party_5_species"));
+
+        let enc = encode_gen3_text("Brendan 1!", 12).expect("encode text");
+        assert_eq!(decode_gen3_text(&enc), "Brendan 1!");
+        assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
+        assert!(encode_gen3_text("Bad@Name", 12).is_err());
+    }
+
+    #[test]
+    fn matches_rom_and_cartridge_descendant_provenance() {
+        let (base, adapter) = synthetic_emerald_fixture();
+        let platform = GbaPlatformAdapter::new();
+        let header = platform.probe_header(&base).expect("probe base");
+
+        let matched = adapter.match_rom(&header, &base);
+        match matched {
+            ProfileMatch::Matched {
+                profile_id,
+                capabilities,
+                ..
+            } => {
+                assert_eq!(profile_id, "synthetic-emerald");
+                assert!(capabilities
+                    .iter()
+                    .any(|c| c.kind == CapabilityKind::EntityRead && c.available));
+                assert!(capabilities
+                    .iter()
+                    .any(|c| c.kind == CapabilityKind::EntityEdit && c.available));
+            }
+            other => panic!("expected Matched, got {other:?}"),
+        }
+
+        // After a committed rev 1 edit, head SHA-256 changes, but base provenance still matches.
+        let mut rev1 = base.clone();
+        rev1[0x0800 + 2] = 25;
+        let rev1_header = platform.probe_header(&rev1).expect("probe rev1");
+        assert_ne!(rev1_header.sha256, header.sha256);
+        assert!(!adapter.match_rom(&rev1_header, &rev1).is_matched());
+        assert!(adapter
+            .match_rom_with_base(&rev1_header, &rev1, Some(&header.sha256))
+            .is_matched());
+    }
+
+    #[test]
+    fn fails_closed_on_signature_sha_or_party_ptr_corruption() {
+        let (base, adapter) = synthetic_emerald_fixture();
+        let platform = GbaPlatformAdapter::new();
+        let base_sha = platform.probe_header(&base).expect("probe").sha256;
+
+        // Corrupt a signature byte -> downgraded even with valid base provenance.
+        let mut bad_sig = base.clone();
+        bad_sig[0x0400] = 0xFF;
+        let h_sig = platform.probe_header(&bad_sig).expect("probe");
+        assert!(matches!(
+            adapter.match_rom_with_base(&h_sig, &bad_sig, Some(&base_sha)),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+
+        // Wrong base SHA-256 -> downgraded.
+        assert!(matches!(
+            adapter.match_rom_with_base(&h_sig, &base, Some(&"0".repeat(64))),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+
+        // Corrupt party_ptr outside ROM bounds -> downgraded.
+        let mut bad_ptr = base.clone();
+        let t1 = 0x0400 + 40;
+        bad_ptr[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x2000).to_le_bytes());
+        let h_ptr = platform.probe_header(&bad_ptr).expect("probe");
+        assert!(matches!(
+            adapter.match_rom_with_base(&h_ptr, &bad_ptr, Some(&base_sha)),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+    }
+
+    #[test]
+    fn reads_and_stages_trainer_and_party_fields_with_bounds_checks() {
+        let (base, adapter) = synthetic_emerald_fixture();
+
+        let list = adapter.list_entities(&base, "trainers").expect("list");
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[1].id, EntityId::from("1"));
+        assert_eq!(list[1].label, "MAY");
+        assert_eq!(list[2].label, "STEVEN");
+
+        let may = adapter
+            .read_entity(&base, "trainers", &EntityId::from("1"))
+            .expect("read MAY");
+        assert_eq!(
+            may.fields.get("trainer_name"),
+            Some(&FieldValue::Text("MAY".into()))
+        );
+        assert_eq!(may.fields.get("party_0_lvl"), Some(&FieldValue::U8(15)));
+        assert_eq!(
+            may.fields.get("party_0_species"),
+            Some(&FieldValue::U16(277))
+        );
+        assert_eq!(may.fields.get("party_1_lvl"), Some(&FieldValue::U8(17)));
+        assert_eq!(
+            may.fields.get("party_1_species"),
+            Some(&FieldValue::U16(280))
+        );
+        assert!(!may.fields.contains_key("party_2_lvl"));
+
+        let steven = adapter
+            .read_entity(&base, "trainers", &EntityId::from("2"))
+            .expect("read STEVEN");
+        assert_eq!(steven.fields.get("party_0_lvl"), Some(&FieldValue::U8(77)));
+        assert_eq!(
+            steven.fields.get("party_0_species"),
+            Some(&FieldValue::U16(376))
+        );
+
+        // Stage valid trainer + party edit.
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([
+                ("trainer_name".into(), FieldValue::Text("ROXANNE".into())),
+                ("party_0_lvl".into(), FieldValue::U8(24)),
+                ("party_1_species".into(), FieldValue::U16(252)),
+            ]),
+        };
+        let patches = adapter.apply_stage(&base, &edit).expect("stage edit");
+        let mut modified = base.clone();
+        for patch in &patches {
+            modified[patch.offset..patch.offset + patch.bytes.len()].copy_from_slice(&patch.bytes);
+        }
+        let after = adapter
+            .read_entity(&modified, "trainers", &EntityId::from("1"))
+            .expect("read after write");
+        assert_eq!(
+            after.fields.get("trainer_name"),
+            Some(&FieldValue::Text("ROXANNE".into()))
+        );
+        assert_eq!(after.fields.get("party_0_lvl"), Some(&FieldValue::U8(24)));
+        assert_eq!(
+            after.fields.get("party_1_species"),
+            Some(&FieldValue::U16(252))
+        );
+
+        // Reject out-of-range party_size (0 and 7), over-length text, readonly party_ptr, and out-of-range party slot.
+        for bad_size in [0u8, 7u8] {
+            let err = adapter
+                .apply_stage(
+                    &base,
+                    &StagedEdit {
+                        schema_id: "trainers".into(),
+                        id: EntityId::from("1"),
+                        changes: BTreeMap::from([("party_size".into(), FieldValue::U8(bad_size))]),
+                    },
+                )
+                .expect_err("bad party_size must fail");
+            assert!(matches!(err, AdapterError::ConstraintViolation { .. }));
+        }
+        let too_long = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([(
+                        "trainer_name".into(),
+                        FieldValue::Text("ABCDEFGHIJKL".into()),
+                    )]),
+                },
+            )
+            .expect_err("over-length name must fail");
+        assert!(matches!(too_long, AdapterError::ConstraintViolation { .. }));
+
+        let bad_slot = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_2_lvl".into(), FieldValue::U8(50))]),
+                },
+            )
+            .expect_err("slot >= party_size must fail");
+        assert!(matches!(bad_slot, AdapterError::ConstraintViolation { .. }));
+
+        let readonly_ptr = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([(
+                        "party_ptr".into(),
+                        FieldValue::Pointer(GBA_ROM_BASE_ADDR + 0x0900),
+                    )]),
+                },
+            )
+            .expect_err("readonly party_ptr must fail");
+        assert!(matches!(
+            readonly_ptr,
+            AdapterError::ConstraintViolation { .. }
+        ));
+
+        // Growing party_size beyond allocated in-place slots fails closed (no repointing).
+        let grow_err = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_size".into(), FieldValue::U8(3))]),
+                },
+            )
+            .expect_err("growing party_size without repointing must fail");
+        assert!(matches!(grow_err, AdapterError::ConstraintViolation { .. }));
+
+        // Corrupting party_ptr to point into GBA header (0x00..0xC0) fails closed.
+        let mut hdr_ptr_rom = base.clone();
+        let t1 = 0x0400 + 40;
+        hdr_ptr_rom[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0xA0).to_le_bytes());
+        let h = GbaPlatformAdapter::new()
+            .probe_header(&hdr_ptr_rom)
+            .expect("probe");
+        let base_sha = GbaPlatformAdapter::new()
+            .probe_header(&base)
+            .expect("probe")
+            .sha256;
+        assert!(matches!(
+            adapter.match_rom_with_base(&h, &hdr_ptr_rom, Some(&base_sha)),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+    }
+}

@@ -33,7 +33,7 @@ impl fmt::Debug for HttpState {
 }
 
 pub(crate) async fn bind_loopback() -> Result<(TcpListener, SocketAddr), McpError> {
-    // Hardcoded loopback + ephemeral port; never expose 0.0.0.0.
+    // Hardcoded loopback + ephemeral port; never bind wildcard interfaces.
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await?;
     let addr = listener.local_addr()?;
     Ok((listener, addr))
@@ -46,16 +46,14 @@ pub(crate) fn spawn_server(
     max_body_bytes: usize,
     gateway: McpGateway,
 ) -> (oneshot::Sender<()>, JoinHandle<()>) {
-    let state = Arc::new(HttpState {
-        port,
-        token,
-        gateway,
-    });
     let app = Router::new()
         .route("/mcp", post(handle_mcp_post))
         .layer(DefaultBodyLimit::max(max_body_bytes))
-        .with_state(state);
-
+        .with_state(Arc::new(HttpState {
+            port,
+            token,
+            gateway,
+        }));
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let task = tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -72,12 +70,9 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let host_ok =
-        single_header(&headers, header::HOST).is_some_and(|h| is_valid_host(h, state.port));
-    if !host_ok {
+    if !single_header(&headers, header::HOST).is_some_and(|h| is_valid_host(h, state.port)) {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
     }
-
     let origin_count = headers.get_all(header::ORIGIN).iter().count();
     if origin_count > 1
         || (origin_count == 1
@@ -85,10 +80,9 @@ async fn handle_mcp_post(
     {
         return (StatusCode::FORBIDDEN, Json(json!({ "error": "forbidden" }))).into_response();
     }
-
     let auth_ok = single_header(&headers, header::AUTHORIZATION)
         .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|provided| constant_time_eq(state.token.as_bytes(), provided.as_bytes()));
+        .is_some_and(|p| constant_time_eq(state.token.as_bytes(), p.as_bytes()));
     if !auth_ok {
         return (
             StatusCode::UNAUTHORIZED,
@@ -96,18 +90,13 @@ async fn handle_mcp_post(
         )
             .into_response();
     }
-
-    let req: JsonRpcRequest = match serde_json::from_slice(&body) {
-        Ok(r) => r,
-        Err(_) => {
-            let err = JsonRpcResponse::err(
-                Value::Null,
-                JsonRpcError::new(ERR_PARSE, "invalid JSON-RPC payload", None),
-            );
-            return (StatusCode::BAD_REQUEST, Json(err)).into_response();
-        }
+    let Ok(req) = serde_json::from_slice::<JsonRpcRequest>(&body) else {
+        let err = JsonRpcResponse::err(
+            Value::Null,
+            JsonRpcError::new(ERR_PARSE, "invalid JSON-RPC payload", None),
+        );
+        return (StatusCode::BAD_REQUEST, Json(err)).into_response();
     };
-
     let client_id = headers
         .get("x-cartridge-client")
         .and_then(|v| v.to_str().ok())
@@ -115,7 +104,6 @@ async fn handle_mcp_post(
         .filter(|s| !s.is_empty() && s.len() <= 64 && s.is_ascii())
         .unwrap_or("mcp-http")
         .to_owned();
-
     match state.gateway.handle_request(req, client_id).await {
         Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
         None => StatusCode::ACCEPTED.into_response(),
@@ -126,16 +114,10 @@ pub(crate) fn is_valid_host(host: &str, expected_port: u16) -> bool {
     let Some((name, port_str)) = host.split_once(':') else {
         return false;
     };
-    if !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return false;
-    }
-    let Ok(port) = port_str.parse::<u16>() else {
-        return false;
-    };
-    if port != expected_port || port_str.starts_with('0') {
-        return false;
-    }
-    name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
+    !port_str.starts_with('0')
+        && port_str.bytes().all(|b| b.is_ascii_digit())
+        && port_str.parse::<u16>().ok() == Some(expected_port)
+        && (name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost"))
 }
 
 pub(crate) fn is_valid_origin(origin: &str) -> bool {
@@ -152,22 +134,20 @@ pub(crate) fn is_valid_origin(origin: &str) -> bool {
     if let Some(after_v6) = rest.strip_prefix("[::1]") {
         return after_v6.is_empty() || is_valid_port_suffix(after_v6);
     }
-    let (host, port_suffix) = match rest.find(':') {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    let host_ok = host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost");
-    host_ok && (port_suffix.is_empty() || is_valid_port_suffix(port_suffix))
+    let (host, port_suffix) = rest
+        .find(':')
+        .map_or((rest, ""), |i| (&rest[..i], &rest[i..]));
+    (host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost"))
+        && (port_suffix.is_empty() || is_valid_port_suffix(port_suffix))
 }
 
 fn is_valid_port_suffix(suffix: &str) -> bool {
-    let Some(port_str) = suffix.strip_prefix(':') else {
-        return false;
-    };
-    !port_str.is_empty()
-        && !port_str.starts_with('0')
-        && port_str.bytes().all(|b| b.is_ascii_digit())
-        && port_str.parse::<u16>().is_ok()
+    suffix.strip_prefix(':').is_some_and(|p| {
+        !p.is_empty()
+            && !p.starts_with('0')
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && p.parse::<u16>().is_ok()
+    })
 }
 
 fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
@@ -182,8 +162,7 @@ fn single_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> 
 pub(crate) fn constant_time_eq(expected: &[u8], provided: &[u8]) -> bool {
     let mut diff = expected.len() ^ provided.len();
     for (i, &b) in expected.iter().enumerate() {
-        let p = provided.get(i).copied().unwrap_or(0);
-        diff |= usize::from(b ^ p);
+        diff |= usize::from(b ^ provided.get(i).copied().unwrap_or(0));
     }
     std::hint::black_box(diff) == 0
 }

@@ -11,19 +11,21 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{oneshot, Mutex};
 
-use crate::adapters::gba_platform::GbaPlatformAdapter;
-use crate::adapters::gen3_engine::Gen3Adapter;
-use crate::homebrew_fixture::build_homebrew_rom;
-use crate::mcp::manifest::SessionManifest;
-use crate::mcp::protocol::MCP_PROTOCOL_VERSION;
-use crate::mcp::{start_mcp_server, McpConfig};
-use crate::persistence::store::ProjectStore;
-use crate::runtime::entities::{register_entity_commands, AdapterCatalog};
-use crate::runtime::events::{EventBus, StudioEventKind};
-use crate::runtime::project::register_project_commands_with_adapters;
-use crate::runtime::registry::{register_core_commands, CommandMeta, CommandRegistry, RiskLevel};
-use crate::runtime::writer::ProjectWriter;
-use crate::sdk::PlatformAdapter;
+use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
+use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
+use cartridge_lib::homebrew_fixture::build_homebrew_rom;
+use cartridge_lib::mcp::manifest::SessionManifest;
+use cartridge_lib::mcp::protocol::MCP_PROTOCOL_VERSION;
+use cartridge_lib::mcp::{start_mcp_server, McpConfig};
+use cartridge_lib::persistence::store::ProjectStore;
+use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
+use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
+use cartridge_lib::runtime::project::register_project_commands_with_adapters;
+use cartridge_lib::runtime::registry::{
+    register_core_commands, CommandMeta, CommandRegistry, RiskLevel,
+};
+use cartridge_lib::runtime::writer::ProjectWriter;
+use cartridge_lib::sdk::PlatformAdapter;
 
 struct TempDir(PathBuf);
 
@@ -336,7 +338,7 @@ async fn manifest_replaces_preexisting_symlink_without_following() {
     let (rt, registry) = build_test_runtime("symlink");
     let decoy = rt.dir.0.join("decoy.txt");
     fs::write(&decoy, "untouched").expect("write decoy");
-    let manifest_path = rt.dir.0.join(crate::mcp::MANIFEST_FILENAME);
+    let manifest_path = rt.dir.0.join(cartridge_lib::mcp::MANIFEST_FILENAME);
     symlink(&decoy, &manifest_path).expect("create decoy symlink");
 
     let handle = start_mcp_server(

@@ -4,7 +4,6 @@ use serde_json::{json, Value};
 use crate::runtime::registry::RuntimeError;
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
-
 pub const ERR_PARSE: i32 = -32700;
 pub const ERR_INVALID_REQUEST: i32 = -32600;
 pub const ERR_METHOD_NOT_FOUND: i32 = -32601;
@@ -53,7 +52,6 @@ impl JsonRpcResponse {
             error: None,
         }
     }
-
     pub fn err(id: Value, error: JsonRpcError) -> Self {
         Self {
             jsonrpc: "2.0",
@@ -175,13 +173,8 @@ impl CallToolResult {
 pub fn initialize_result() -> Value {
     json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
-        "capabilities": {
-            "tools": { "listChanged": false }
-        },
-        "serverInfo": {
-            "name": "cartridge",
-            "version": env!("CARGO_PKG_VERSION")
-        }
+        "capabilities": { "tools": { "listChanged": false } },
+        "serverInfo": { "name": "cartridge", "version": env!("CARGO_PKG_VERSION") }
     })
 }
 

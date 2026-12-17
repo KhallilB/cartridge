@@ -44,10 +44,8 @@ impl McpGateway {
         }
     }
 
-    /// Cancels all currently in-flight MCP tool calls without wedging future calls.
     pub fn cancel_in_flight(&self) {
-        let next = self.cancel_tx.borrow().wrapping_add(1);
-        let _ = self.cancel_tx.send(next);
+        self.cancel_tx.send_modify(|g| *g = g.wrapping_add(1));
     }
 
     pub async fn handle_request(
@@ -62,8 +60,6 @@ impl McpGateway {
                 JsonRpcError::new(ERR_INVALID_REQUEST, "jsonrpc must be '2.0'", None),
             ));
         }
-
-        // JSON-RPC notifications omit `id` and receive no response body.
         let id = req.id?;
         if !is_valid_request_id(&id) {
             return Some(JsonRpcResponse::err(
@@ -71,51 +67,28 @@ impl McpGateway {
                 JsonRpcError::new(ERR_INVALID_REQUEST, "invalid request id", None),
             ));
         }
-
-        match req.method.as_str() {
-            "initialize" => match parse_optional::<InitializeParams>(req.params) {
-                Ok(_) => Some(JsonRpcResponse::ok(id, initialize_result())),
-                Err(err) => Some(JsonRpcResponse::err(id, err)),
-            },
-            "ping" => Some(JsonRpcResponse::ok(id, json!({}))),
-            "tools/list" => match parse_optional::<ToolsListParams>(req.params) {
-                Ok(_) => match self.list_tools() {
-                    Ok(tools) => Some(JsonRpcResponse::ok(id, json!({ "tools": tools }))),
-                    Err(err) => Some(JsonRpcResponse::err(id, err)),
-                },
-                Err(err) => Some(JsonRpcResponse::err(id, err)),
-            },
-            "tools/call" => {
-                let raw = req.params.unwrap_or(Value::Null);
-                let params: ToolsCallParams = match serde_json::from_value(raw) {
-                    Ok(p) => p,
-                    Err(e) => {
-                        return Some(JsonRpcResponse::err(
-                            id,
-                            JsonRpcError::new(ERR_INVALID_PARAMS, e.to_string(), None),
-                        ));
-                    }
-                };
-                match self.call_tool(client_id, params).await {
-                    Ok(result) => match serde_json::to_value(result) {
-                        Ok(val) => Some(JsonRpcResponse::ok(id, val)),
-                        Err(e) => Some(JsonRpcResponse::err(
-                            id,
-                            JsonRpcError::new(ERR_INTERNAL, e.to_string(), None),
-                        )),
-                    },
-                    Err(err) => Some(JsonRpcResponse::err(id, err)),
-                }
+        let out = match req.method.as_str() {
+            "initialize" => {
+                parse_optional::<InitializeParams>(req.params).map(|_| initialize_result())
             }
-            method => Some(JsonRpcResponse::err(
-                id,
-                JsonRpcError::new(
-                    ERR_METHOD_NOT_FOUND,
-                    format!("unknown method: {method}"),
-                    None,
-                ),
+            "ping" => Ok(json!({})),
+            "tools/list" => parse_optional::<ToolsListParams>(req.params)
+                .and_then(|_| self.list_tools())
+                .map(|tools| json!({ "tools": tools })),
+            "tools/call" => {
+                self.dispatch_tool_call(client_id, req.params.unwrap_or(Value::Null))
+                    .await
+            }
+            method => Err(JsonRpcError::new(
+                ERR_METHOD_NOT_FOUND,
+                format!("unknown method: {method}"),
+                None,
             )),
-        }
+        };
+        Some(match out {
+            Ok(val) => JsonRpcResponse::ok(id, val),
+            Err(err) => JsonRpcResponse::err(id, err),
+        })
     }
 
     pub fn list_tools(&self) -> Result<Vec<McpToolDescriptor>, JsonRpcError> {
@@ -123,30 +96,39 @@ impl McpGateway {
             .capabilities
             .read()
             .map_err(|_| JsonRpcError::new(ERR_INTERNAL, "capability lock poisoned", None))?;
-        let tools = self
+        Ok(self
             .registry
             .list_commands(&caps)
             .into_iter()
             // Defense in depth: never advertise CommitMutation tools to external MCP agents.
-            .filter(|meta| meta.risk != RiskLevel::CommitMutation)
-            .map(|meta| McpToolDescriptor {
-                name: meta.name,
-                description: meta.description,
-                input_schema: meta.input_schema,
+            .filter(|m| m.risk != RiskLevel::CommitMutation)
+            .map(|m| McpToolDescriptor {
+                name: m.name,
+                description: m.description,
+                input_schema: m.input_schema,
             })
-            .collect();
-        Ok(tools)
+            .collect())
     }
 
-    async fn call_tool(
+    async fn dispatch_tool_call(
         &self,
         client_id: String,
-        params: ToolsCallParams,
-    ) -> Result<CallToolResult, JsonRpcError> {
+        raw: Value,
+    ) -> Result<Value, JsonRpcError> {
+        let params: ToolsCallParams = serde_json::from_value(raw)
+            .map_err(|e| JsonRpcError::new(ERR_INVALID_PARAMS, e.to_string(), None))?;
         if params.name.trim().is_empty() {
             return Err(JsonRpcError::new(
                 ERR_INVALID_PARAMS,
                 "tool name must be non-empty",
+                None,
+            ));
+        }
+        let args = params.arguments.unwrap_or_else(|| json!({}));
+        if !args.is_object() {
+            return Err(JsonRpcError::new(
+                ERR_INVALID_PARAMS,
+                "tool arguments must be a JSON object",
                 None,
             ));
         }
@@ -161,37 +143,21 @@ impl McpGateway {
             writer: self.writer.clone(),
             events: self.events.clone(),
         };
-        let args = params.arguments.unwrap_or_else(|| json!({}));
-        if !args.is_object() {
-            return Err(JsonRpcError::new(
-                ERR_INVALID_PARAMS,
-                "tool arguments must be a JSON object",
-                None,
-            ));
-        }
-
         let mut cancel_rx = self.cancel_tx.subscribe();
         cancel_rx.borrow_and_update();
-
-        let dispatch = self.registry.dispatch(&params.name, args, &ctx);
-        let result = tokio::select! {
-            res = dispatch => res.map_err(|e| JsonRpcError::from_runtime(&e))?,
-            changed = cancel_rx.changed() => {
-                let _ = changed;
-                return Err(JsonRpcError::cancelled());
-            }
-            _ = tokio::time::sleep(self.call_timeout) => {
-                return Err(JsonRpcError::timeout());
-            }
+        let res = tokio::select! {
+            res = self.registry.dispatch(&params.name, args, &ctx) => res.map_err(|e| JsonRpcError::from_runtime(&e))?,
+            _ = cancel_rx.changed() => return Err(JsonRpcError::cancelled()),
+            _ = tokio::time::sleep(self.call_timeout) => return Err(JsonRpcError::timeout()),
         };
-        CallToolResult::ok(&result)
+        serde_json::to_value(CallToolResult::ok(&res)?)
+            .map_err(|e| JsonRpcError::new(ERR_INTERNAL, e.to_string(), None))
     }
 }
 
-fn parse_optional<T>(params: Option<Value>) -> Result<Option<T>, JsonRpcError>
-where
-    T: serde::de::DeserializeOwned,
-{
+fn parse_optional<T: serde::de::DeserializeOwned>(
+    params: Option<Value>,
+) -> Result<Option<T>, JsonRpcError> {
     match params {
         None | Some(Value::Null) => Ok(None),
         Some(v) => serde_json::from_value(v)

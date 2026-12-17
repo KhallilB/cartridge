@@ -52,35 +52,30 @@ pub struct ManifestGuard {
 }
 
 impl ManifestGuard {
-    pub fn write_atomic(
-        dir: &Path,
-        filename: &str,
-        manifest: &SessionManifest,
-    ) -> Result<Self, McpError> {
+    pub fn write_atomic(dir: &Path, filename: &str, m: &SessionManifest) -> Result<Self, McpError> {
         fs::create_dir_all(dir)?;
         let payload =
-            serde_json::to_vec_pretty(manifest).map_err(|e| McpError::Serialize(e.to_string()))?;
+            serde_json::to_vec_pretty(m).map_err(|e| McpError::Serialize(e.to_string()))?;
         let payload_sha256: [u8; 32] = Sha256::digest(&payload).into();
-
         let mut nonce = [0u8; 8];
         getrandom::fill(&mut nonce).map_err(|e| McpError::Random(e.to_string()))?;
-        let tmp_path = dir.join(format!(
+        let tmp = dir.join(format!(
             ".{filename}.{}.{}.tmp",
             std::process::id(),
             hex_encode(&nonce)
         ));
-        let dest_path = dir.join(filename);
+        let dest = dir.join(filename);
 
-        let write_result = (|| -> Result<(), McpError> {
+        let res = (|| -> Result<(), McpError> {
             let mut opts = OpenOptions::new();
             opts.write(true).create_new(true);
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt;
-                // Born 0600 with O_EXCL so the token is never readable by other users or symlinked.
+                // Born 0600 with O_EXCL so the token is never world-readable or symlinked.
                 opts.mode(0o600);
             }
-            let mut file = opts.open(&tmp_path)?;
+            let mut file = opts.open(&tmp)?;
             file.write_all(&payload)?;
             file.sync_all()?;
             #[cfg(unix)]
@@ -89,17 +84,15 @@ impl ManifestGuard {
                 file.set_permissions(fs::Permissions::from_mode(0o600))?;
             }
             drop(file);
-            rename_replacing(&tmp_path, &dest_path)?;
+            rename_replacing(&tmp, &dest)?;
             Ok(())
         })();
-
-        if let Err(err) = write_result {
-            let _ = fs::remove_file(&tmp_path);
+        if let Err(err) = res {
+            let _ = fs::remove_file(&tmp);
             return Err(err);
         }
-
         Ok(Self {
-            path: dest_path,
+            path: dest,
             payload_sha256,
             removed: false,
         })
@@ -111,8 +104,7 @@ impl ManifestGuard {
 
     pub fn remove(&mut self) {
         if !self.removed {
-            // Only unlink if the file still matches what this handle wrote, so a stale drop
-            // never clobbers a newer session's manifest.
+            // Only unlink if the file still matches what this handle wrote.
             if let Ok(existing) = fs::read(&self.path) {
                 let digest: [u8; 32] = Sha256::digest(&existing).into();
                 if digest == self.payload_sha256 {

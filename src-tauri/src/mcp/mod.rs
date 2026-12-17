@@ -3,9 +3,6 @@ pub mod http;
 pub mod manifest;
 pub mod protocol;
 
-#[cfg(test)]
-mod tests;
-
 use std::collections::BTreeSet;
 use std::fmt;
 use std::net::SocketAddr;
@@ -45,7 +42,6 @@ impl fmt::Display for McpError {
 }
 
 impl std::error::Error for McpError {}
-
 impl From<std::io::Error> for McpError {
     fn from(err: std::io::Error) -> Self {
         Self::Io(err)
@@ -82,15 +78,12 @@ impl McpServerHandle {
     pub fn addr(&self) -> SocketAddr {
         self.addr
     }
-
     pub fn port(&self) -> u16 {
         self.addr.port()
     }
-
     pub fn manifest_path(&self) -> &Path {
         self.manifest.path()
     }
-
     pub fn cancel_in_flight(&self) {
         self.gateway.cancel_in_flight();
     }
@@ -134,7 +127,6 @@ pub async fn start_mcp_server(
     };
     let manifest =
         ManifestGuard::write_atomic(&config.manifest_dir, MANIFEST_FILENAME, &manifest_data)?;
-
     let gateway = McpGateway::new(registry, writer, events, capabilities, config.call_timeout);
     let (shutdown_tx, server_task) = http::spawn_server(
         listener,
@@ -143,7 +135,6 @@ pub async fn start_mcp_server(
         config.max_body_bytes,
         gateway.clone(),
     );
-
     Ok(McpServerHandle {
         addr,
         manifest,

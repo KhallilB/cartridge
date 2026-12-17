@@ -39,6 +39,14 @@ Keep our rules sharp as Cartridge grows by pushing every review lesson as far le
 2. **Promote, then prune `AGENTS.md`:** Add new judgment rules and caveats to the touched directory's `AGENTS.md` (`src-tauri/AGENTS.md` or `src/AGENTS.md`), and trim bullets once Clippy or a fitness test enforces them so each file stays short and high-signal.
 3. **Record the "why" durably:** Put cross-layer patterns and rationale in `docs/review-guidelines.md`, structural boundary changes in `docs/adrs/`, and recurring workflow friction in Waveboard `log_retro` at wave closeout.
 
+### Skill & agent orchestration by lane
+Pair each lane with its focused standards before writing code:
+- **Every behavior change:** `domain-driven-tdd` (Red -> minimal Green -> Refactor).
+- **Backend (`src-tauri/`):** `src-tauri/AGENTS.md` + `docs/review-guidelines.md` (`sqlite-skill` / `schema-evolution` for persistence changes).
+- **WebView (`src/`):** `src/AGENTS.md` + `staff-engineer-frontend` (`design-direction` before new visual surfaces).
+- **Structural or schema changes:** `architecture-decision-gate` -> `adr-writer` before editing code.
+- **Pre-PR & review rounds:** `review-loop-local review-only` before opening a PR; `receiving-code-review` + `gh-address-comments` when addressing Codex findings.
+
 ## 4. CI & release policy
 
 PR CI stays fast by running Ubuntu-only checks by default and gating the heavier macOS/Windows matrix to native FFI changes and `main`:

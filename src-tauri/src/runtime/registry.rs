@@ -1,0 +1,340 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::persistence::store::{NewProposal, PersistenceError as Pe};
+use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::writer::ProjectWriter;
+
+pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
+pub type CommandHandler = Arc<dyn Fn(Value, CommandContext) -> CommandFuture + Send + Sync>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RiskLevel {
+    ReadOnly,
+    StageProposal,
+    CommitMutation,
+    Control,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CallerKind {
+    Ui,
+    McpAgent { client_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CommandMeta {
+    pub name: String,
+    pub description: String,
+    pub risk: RiskLevel,
+    pub required_capabilities: Vec<String>,
+    pub input_schema: Value,
+}
+
+#[derive(Clone)]
+pub struct CommandContext {
+    pub caller: CallerKind,
+    pub active_capabilities: BTreeSet<String>,
+    pub writer: ProjectWriter,
+    pub events: EventBus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorPayload {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeError {
+    UnknownCommand(String),
+    CapabilityDenied { command: String, missing: String },
+    InvalidParams(String),
+    Persistence(Pe),
+    WriterUnavailable,
+    Internal(String),
+}
+
+impl RuntimeError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
+            Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
+            Self::InvalidParams(_) | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
+            Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
+            Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
+            Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
+            Self::Persistence(Pe::NotFound) => "NOT_FOUND",
+            Self::Persistence(_) | Self::WriterUnavailable | Self::Internal(_) => "INTERNAL",
+        }
+    }
+
+    pub fn to_payload(&self) -> ErrorPayload {
+        ErrorPayload {
+            code: self.code().into(),
+            message: self.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for RuntimeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownCommand(n) => write!(f, "unknown command: {n}"),
+            Self::CapabilityDenied { command, missing } => {
+                write!(f, "command '{command}' requires '{missing}'")
+            }
+            Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
+            Self::Persistence(e) => write!(f, "{e}"),
+            Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
+            Self::Internal(m) => write!(f, "internal error: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeError {}
+impl From<Pe> for RuntimeError {
+    fn from(err: Pe) -> Self {
+        Self::Persistence(err)
+    }
+}
+
+/// Deterministic, open-closed registry driving both Tauri IPC and MCP tools.
+#[derive(Default)]
+pub struct CommandRegistry {
+    commands: BTreeMap<String, (CommandMeta, CommandHandler)>,
+}
+
+impl CommandRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(
+        &mut self,
+        meta: CommandMeta,
+        handler: CommandHandler,
+    ) -> Result<(), RuntimeError> {
+        if meta.name.trim().is_empty() {
+            return Err(RuntimeError::InvalidParams("command name empty".into()));
+        }
+        if self.commands.contains_key(&meta.name) {
+            return Err(RuntimeError::InvalidParams(format!(
+                "duplicate command: {}",
+                meta.name
+            )));
+        }
+        self.commands.insert(meta.name.clone(), (meta, handler));
+        Ok(())
+    }
+
+    pub fn list_commands(&self, caps: &BTreeSet<String>) -> Vec<CommandMeta> {
+        self.commands
+            .values()
+            .filter(|(m, _)| m.required_capabilities.iter().all(|c| caps.contains(c)))
+            .map(|(m, _)| m.clone())
+            .collect()
+    }
+
+    pub async fn dispatch(
+        &self,
+        name: &str,
+        params: Value,
+        ctx: &CommandContext,
+    ) -> Result<Value, RuntimeError> {
+        let (meta, handler) = self
+            .commands
+            .get(name)
+            .ok_or_else(|| RuntimeError::UnknownCommand(name.into()))?;
+        for cap in &meta.required_capabilities {
+            if !ctx.active_capabilities.contains(cap) {
+                return Err(RuntimeError::CapabilityDenied {
+                    command: name.into(),
+                    missing: cap.clone(),
+                });
+            }
+        }
+        handler(params, ctx.clone()).await
+    }
+}
+
+#[derive(Deserialize)]
+struct CommitParams {
+    project_id: String,
+    proposal_id: String,
+    rom_bytes: Vec<u8>,
+    now: Option<i64>,
+}
+#[derive(Deserialize)]
+struct RejectParams {
+    project_id: String,
+    proposal_id: String,
+    reason: String,
+}
+#[derive(Deserialize)]
+struct RevertParams {
+    project_id: String,
+    target_revision: i64,
+    expected_revision: i64,
+}
+#[derive(Deserialize)]
+struct FocusParams {
+    project_id: String,
+    entity_type: String,
+    entity_id: String,
+    summary: String,
+}
+
+pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
+    add(
+        reg,
+        "changes_propose",
+        "Stage edit proposal",
+        RiskLevel::StageProposal,
+        &[
+            "id",
+            "project_id",
+            "request_id",
+            "expected_revision",
+            "patch_json",
+            "expires_at",
+        ],
+        |p, c| async move {
+            let prop = c.writer.propose(parse::<NewProposal>(p)?).await?;
+            emit(
+                &c,
+                &prop.project_id,
+                StudioEventKind::ProposalCreated,
+                &prop,
+            )
+        },
+    )?;
+    add(
+        reg,
+        "changes_commit",
+        "Commit pending proposal with CAS check",
+        RiskLevel::CommitMutation,
+        &["project_id", "proposal_id", "rom_bytes"],
+        |p, c| async move {
+            let r: CommitParams = parse(p)?;
+            let rev = c
+                .writer
+                .commit_proposal(
+                    &r.project_id,
+                    &r.proposal_id,
+                    &r.rom_bytes,
+                    r.now.unwrap_or_else(unix_secs),
+                )
+                .await?;
+            emit(&c, &r.project_id, StudioEventKind::RevisionCommitted, &rev)
+        },
+    )?;
+    add(
+        reg,
+        "changes_reject",
+        "Reject pending proposal",
+        RiskLevel::CommitMutation,
+        &["project_id", "proposal_id", "reason"],
+        |p, c| async move {
+            let r: RejectParams = parse(p)?;
+            let prop = c
+                .writer
+                .reject_proposal(&r.project_id, &r.proposal_id, &r.reason)
+                .await?;
+            emit(&c, &r.project_id, StudioEventKind::ProposalRejected, &prop)
+        },
+    )?;
+    add(
+        reg,
+        "changes_revert_propose",
+        "Forward-only undo revision",
+        RiskLevel::CommitMutation,
+        &["project_id", "target_revision", "expected_revision"],
+        |p, c| async move {
+            let r: RevertParams = parse(p)?;
+            let rev = c
+                .writer
+                .undo_to_revision(&r.project_id, r.target_revision, r.expected_revision)
+                .await?;
+            emit(&c, &r.project_id, StudioEventKind::RevisionCommitted, &rev)
+        },
+    )?;
+    add(
+        reg,
+        "agent_focus",
+        "Broadcast inspected entity",
+        RiskLevel::ReadOnly,
+        &["project_id", "entity_type", "entity_id", "summary"],
+        |p, c| async move {
+            let r: FocusParams = parse(p)?;
+            if r.project_id.trim().is_empty()
+                || r.entity_type.trim().is_empty()
+                || r.entity_id.trim().is_empty()
+            {
+                return Err(RuntimeError::InvalidParams(
+                    "focus identifiers must be non-empty".into(),
+                ));
+            }
+            let body = json!({"entity_type": r.entity_type, "entity_id": r.entity_id, "summary": r.summary});
+            let ev = c
+                .events
+                .publish(r.project_id, StudioEventKind::AgentFocus, body);
+            serde_json::to_value(&ev).map_err(|e| RuntimeError::Internal(e.to_string()))
+        },
+    )
+}
+
+fn add<F, Fut>(
+    reg: &mut CommandRegistry,
+    name: &str,
+    desc: &str,
+    risk: RiskLevel,
+    req: &[&str],
+    f: F,
+) -> Result<(), RuntimeError>
+where
+    F: Fn(Value, CommandContext) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = Result<Value, RuntimeError>> + Send + 'static,
+{
+    let meta = CommandMeta {
+        name: name.into(),
+        description: desc.into(),
+        risk,
+        required_capabilities: Vec::new(),
+        input_schema: json!({"type": "object", "required": req}),
+    };
+    reg.register(meta, Arc::new(move |p, c| Box::pin(f(p, c))))
+}
+
+fn parse<T: DeserializeOwned>(params: Value) -> Result<T, RuntimeError> {
+    serde_json::from_value(params).map_err(|e| RuntimeError::InvalidParams(e.to_string()))
+}
+
+fn emit<T: Serialize>(
+    ctx: &CommandContext,
+    pid: &str,
+    kind: StudioEventKind,
+    val: &T,
+) -> Result<Value, RuntimeError> {
+    let payload = serde_json::to_value(val).map_err(|e| RuntimeError::Internal(e.to_string()))?;
+    ctx.events.publish(pid, kind, payload.clone());
+    Ok(payload)
+}
+
+fn unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
+}

@@ -1,0 +1,109 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StudioEventKind {
+    AgentFocus,
+    ProposalCreated,
+    ProposalRejected,
+    RevisionCommitted,
+    ProjectOpened,
+    Custom(String),
+}
+
+impl StudioEventKind {
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::AgentFocus => "agent.focus",
+            Self::ProposalCreated => "proposal.created",
+            Self::ProposalRejected => "proposal.rejected",
+            Self::RevisionCommitted => "revision.committed",
+            Self::ProjectOpened => "project.opened",
+            Self::Custom(s) => s.as_str(),
+        }
+    }
+}
+
+impl Serialize for StudioEventKind {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for StudioEventKind {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Ok(match s.as_str() {
+            "agent.focus" => Self::AgentFocus,
+            "proposal.created" => Self::ProposalCreated,
+            "proposal.rejected" => Self::ProposalRejected,
+            "revision.committed" => Self::RevisionCommitted,
+            "project.opened" => Self::ProjectOpened,
+            _ => Self::Custom(s),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StudioEvent {
+    pub seq: u64,
+    pub project_id: String,
+    pub kind: StudioEventKind,
+    pub payload: Value,
+    pub timestamp_ms: u64,
+}
+
+/// Ordered broadcast bus; callers publish only after durable SQLite commits.
+#[derive(Clone)]
+pub struct EventBus {
+    tx: broadcast::Sender<StudioEvent>,
+    seq: Arc<AtomicU64>,
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new(256)
+    }
+}
+
+impl EventBus {
+    pub fn new(capacity: usize) -> Self {
+        let (tx, _) = broadcast::channel(capacity.max(1));
+        Self {
+            tx,
+            seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn publish(
+        &self,
+        project_id: impl Into<String>,
+        kind: StudioEventKind,
+        payload: Value,
+    ) -> StudioEvent {
+        let seq = self.seq.fetch_add(1, Ordering::SeqCst).saturating_add(1);
+        let timestamp_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| u64::try_from(d.as_millis()).ok())
+            .unwrap_or(0);
+        let ev = StudioEvent {
+            seq,
+            project_id: project_id.into(),
+            kind,
+            payload,
+            timestamp_ms,
+        };
+        let _ = self.tx.send(ev.clone());
+        ev
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<StudioEvent> {
+        self.tx.subscribe()
+    }
+}

@@ -178,4 +178,15 @@ pub trait GameAdapter: Send + Sync {
         id: &EntityId,
     ) -> Result<EntityRecord, AdapterError>;
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError>;
+
+    /// Stage an edit against a descendant ROM with verified rev-0 base provenance.
+    fn stage_edit_with_base(
+        &self,
+        rom: &[u8],
+        edit: &StagedEdit,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        let _ = base;
+        self.stage_edit(rom, edit)
+    }
 }

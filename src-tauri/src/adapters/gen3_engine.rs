@@ -157,26 +157,36 @@ impl Gen3Adapter {
         self.stage_edit(rom, edit)
     }
 
-    fn verify_rom(
+    pub fn apply_stage_with_base(
         &self,
-        header: &RomHeader,
         rom: &[u8],
+        edit: &StagedEdit,
         base: Option<BaseProvenance<'_>>,
-    ) -> ProfileMatch {
-        let fail = |reason: String| ProfileMatch::DowngradedToLayer1 { reason };
-        if !header.header_checksum_valid {
-            return fail("invalid GBA header checksum".into());
-        }
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        self.stage_edit_with_base(rom, edit, base)
+    }
+
+    fn verify_rom_bytes(&self, rom: &[u8], base: Option<BaseProvenance<'_>>) -> Result<(), String> {
         if rom.len() != self.profile.signatures.rom_size || rom.len() < GBA_HEADER_LEN {
-            return fail(format!(
+            return Err(format!(
                 "ROM size mismatch: expected {}, got {}",
                 self.profile.signatures.rom_size,
                 rom.len()
             ));
         }
+        let header_region = rom
+            .get(0xA0..=0xBC)
+            .ok_or_else(|| "truncated GBA header".to_owned())?;
+        let sum = header_region
+            .iter()
+            .fold(0u8, |acc, &b| acc.wrapping_add(b));
+        let expected_chk = 0u8.wrapping_sub(sum.wrapping_add(0x19));
+        if rom.get(0xBD).copied() != Some(expected_chk) {
+            return Err("invalid GBA header checksum".into());
+        }
         let code_bytes = self.profile.game_code.as_bytes();
-        if rom.get(0xAC..0xB0) != Some(code_bytes) || header.game_code != self.profile.game_code {
-            return fail(format!(
+        if rom.get(0xAC..0xB0) != Some(code_bytes) {
+            return Err(format!(
                 "game code mismatch: expected {}",
                 self.profile.game_code
             ));
@@ -187,13 +197,13 @@ impl Gen3Adapter {
                     || prov.rom.len() != self.profile.signatures.rom_size
                     || !sha256_hex(prov.rom).eq_ignore_ascii_case(&self.profile.base_sha256)
                 {
-                    return fail("base ROM SHA-256 mismatch".into());
+                    return Err("base ROM SHA-256 mismatch".into());
                 }
                 Some(prov.rom)
             }
             None => {
                 if !sha256_hex(rom).eq_ignore_ascii_case(&self.profile.base_sha256) {
-                    return fail("base ROM SHA-256 mismatch".into());
+                    return Err("base ROM SHA-256 mismatch".into());
                 }
                 None
             }
@@ -204,13 +214,33 @@ impl Gen3Adapter {
                 .checked_add(check.expected.len())
                 .and_then(|end| rom.get(check.offset..end));
             if slice != Some(check.expected.as_slice()) {
-                return fail(format!("signature '{}' mismatch", check.name));
+                return Err(format!("signature '{}' mismatch", check.name));
             }
         }
         for (table_id, table) in &self.profile.tables {
-            if let Err(reason) = verify_table_integrity(rom, base_rom, table_id, table) {
-                return fail(reason);
-            }
+            verify_table_integrity(rom, base_rom, table_id, table)?;
+        }
+        Ok(())
+    }
+
+    fn verify_rom(
+        &self,
+        header: &RomHeader,
+        rom: &[u8],
+        base: Option<BaseProvenance<'_>>,
+    ) -> ProfileMatch {
+        if !header.header_checksum_valid {
+            return ProfileMatch::DowngradedToLayer1 {
+                reason: "invalid GBA header checksum".into(),
+            };
+        }
+        if header.game_code != self.profile.game_code {
+            return ProfileMatch::DowngradedToLayer1 {
+                reason: format!("game code mismatch: expected {}", self.profile.game_code),
+            };
+        }
+        if let Err(reason) = self.verify_rom_bytes(rom, base) {
+            return ProfileMatch::DowngradedToLayer1 { reason };
         }
         ProfileMatch::Matched {
             profile_id: self.profile.id.clone(),
@@ -415,6 +445,17 @@ impl GameAdapter for Gen3Adapter {
     }
 
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        self.stage_edit_with_base(rom, edit, None)
+    }
+
+    fn stage_edit_with_base(
+        &self,
+        rom: &[u8],
+        edit: &StagedEdit,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        self.verify_rom_bytes(rom, base)
+            .map_err(AdapterError::DowngradedToLayer1)?;
         let table = self
             .profile
             .tables
@@ -1385,7 +1426,7 @@ pub(crate) mod tests {
         ));
 
         // Repointing trainer 1's party_ptr to another valid in-bounds party (trainer 2 at 0x0900)
-        // on a descendant ROM must fail closed against the verified base layout.
+        // on a descendant ROM must fail closed against the verified base layout, including in stage_edit.
         let mut repointed = base.clone();
         repointed[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0900).to_le_bytes());
         let h_repointed = platform.probe_header(&repointed).expect("probe");
@@ -1393,6 +1434,30 @@ pub(crate) mod tests {
             adapter.match_rom_with_base(&h_repointed, &repointed, Some(base_prov)),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
+        let stage_edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([("party_0_lvl".into(), FieldValue::U8(42))]),
+        };
+        assert!(matches!(
+            adapter.apply_stage(&repointed, &stage_edit),
+            Err(AdapterError::DowngradedToLayer1(_))
+        ));
+        assert!(matches!(
+            adapter.apply_stage_with_base(&repointed, &stage_edit, Some(base_prov)),
+            Err(AdapterError::DowngradedToLayer1(_))
+        ));
+
+        // A valid rev 1 descendant stages cleanly with base provenance, but not without it.
+        let mut rev1 = base.clone();
+        rev1[0x0800 + 2] = 25;
+        assert!(matches!(
+            adapter.apply_stage(&rev1, &stage_edit),
+            Err(AdapterError::DowngradedToLayer1(_))
+        ));
+        assert!(adapter
+            .apply_stage_with_base(&rev1, &stage_edit, Some(base_prov))
+            .is_ok());
     }
 
     #[test]

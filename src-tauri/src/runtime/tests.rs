@@ -1,0 +1,802 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::Arc;
+
+use serde_json::{json, Value};
+
+use crate::persistence::blobs::BlobStore;
+use crate::persistence::store::ProjectStore;
+use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::registry::{
+    register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
+    RuntimeError,
+};
+use crate::runtime::writer::ProjectWriter;
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cartridge-runtime-{label}-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+async fn setup_runtime_with_clock(
+    label: &str,
+    now: Arc<AtomicI64>,
+) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+    let dir = TempDir::new(label);
+    let store = ProjectStore::open(&dir.0).expect("open store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn_with_clock(
+        store,
+        events.clone(),
+        Arc::new(move || now.load(Ordering::SeqCst)),
+    )
+    .expect("spawn writer");
+    writer
+        .create_project("proj-1", "Test ROM", b"base-rom-bytes!!")
+        .await
+        .expect("create project");
+    let mut registry = CommandRegistry::new();
+    register_core_commands(&mut registry).expect("register core commands");
+    let ctx = CommandContext {
+        caller: CallerKind::Ui,
+        active_capabilities: BTreeSet::new(),
+        writer,
+        events,
+    };
+    (dir, Arc::new(registry), ctx)
+}
+
+async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+    setup_runtime_with_clock(label, Arc::new(AtomicI64::new(100))).await
+}
+
+#[tokio::test]
+async fn registry_rejects_duplicates_sorts_deterministically_and_gates_capabilities() {
+    let (_dir, _core, mut ctx) = setup_runtime("registry-gate").await;
+    let mut reg = CommandRegistry::new();
+
+    let meta_b = CommandMeta {
+        name: "zeta_cmd".into(),
+        description: "Zeta command".into(),
+        risk: RiskLevel::ReadOnly,
+        required_capabilities: vec![],
+        input_schema: json!({"type": "object"}),
+    };
+    let meta_a = CommandMeta {
+        name: "alpha_cmd".into(),
+        description: "Alpha command".into(),
+        risk: RiskLevel::Control,
+        required_capabilities: vec!["playtest".into()],
+        input_schema: json!({"type": "object"}),
+    };
+
+    reg.register(
+        meta_b.clone(),
+        Arc::new(|_params, _ctx| Box::pin(async { Ok(json!({"ok": "z"})) })),
+    )
+    .expect("register zeta");
+    reg.register(
+        meta_a.clone(),
+        Arc::new(|_params, _ctx| Box::pin(async { Ok(json!({"ok": "a"})) })),
+    )
+    .expect("register alpha");
+
+    let dup = reg.register(
+        meta_b,
+        Arc::new(|_params, _ctx| Box::pin(async { Ok(json!({})) })),
+    );
+    assert!(dup.is_err(), "duplicate registration must fail");
+
+    let empty_caps = BTreeSet::new();
+    let visible_without_cap: Vec<String> = reg
+        .list_commands(&empty_caps)
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(visible_without_cap, vec!["zeta_cmd"]);
+
+    let denied = reg
+        .dispatch("alpha_cmd", json!({}), &ctx)
+        .await
+        .expect_err("unauthorized dispatch must fail");
+    assert_eq!(
+        denied,
+        RuntimeError::CapabilityDenied {
+            command: "alpha_cmd".into(),
+            missing: "playtest".into(),
+        }
+    );
+    assert_eq!(denied.code(), "CAPABILITY_DENIED");
+
+    ctx.active_capabilities.insert("playtest".into());
+    let visible_with_cap: Vec<String> = reg
+        .list_commands(&ctx.active_capabilities)
+        .into_iter()
+        .map(|m| m.name)
+        .collect();
+    assert_eq!(visible_with_cap, vec!["alpha_cmd", "zeta_cmd"]);
+
+    let out = reg
+        .dispatch("alpha_cmd", json!({}), &ctx)
+        .await
+        .expect("authorized dispatch succeeds");
+    assert_eq!(out, json!({"ok": "a"}));
+}
+
+#[tokio::test]
+async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
+    let clock = Arc::new(AtomicI64::new(100));
+    let (dir, reg, ctx) = setup_runtime_with_clock("materialize", Arc::clone(&clock)).await;
+
+    // External callers cannot supply expires_at on proposal staging.
+    let bad_exp = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-bad-exp",
+                "project_id": "proj-1",
+                "request_id": "req-bad-exp",
+                "expected_revision": 0,
+                "patches": [{"offset": 4, "bytes": [0x41]}],
+                "expires_at": i64::MAX
+            }),
+            &ctx,
+        )
+        .await
+        .expect_err("caller-supplied expires_at must be rejected");
+    assert_eq!(bad_exp.code(), "INVALID_PARAMS");
+
+    let staged = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-patch",
+                "project_id": "proj-1",
+                "request_id": "req-patch",
+                "expected_revision": 0,
+                "patches": [{"offset": 4, "bytes": [0x41, 0x42]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose patch");
+    assert_eq!(
+        staged.get("expires_at").and_then(Value::as_i64),
+        Some(100 + crate::runtime::writer::DEFAULT_PROPOSAL_TTL_SECS)
+    );
+
+    // MCP agents can stage proposals but cannot commit mutations without local UI approval.
+    let mut agent_ctx = ctx.clone();
+    agent_ctx.caller = CallerKind::McpAgent {
+        client_id: "agy-1".into(),
+    };
+    let agent_commit = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch"}),
+            &agent_ctx,
+        )
+        .await
+        .expect_err("MCP agent commit must require local approval");
+    assert_eq!(agent_commit.code(), "LOCAL_APPROVAL_REQUIRED");
+    let agent_reject = reg
+        .dispatch(
+            "changes_reject",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "reason": "nope"}),
+            &agent_ctx,
+        )
+        .await
+        .expect_err("MCP agent reject must require local approval");
+    assert_eq!(agent_reject.code(), "LOCAL_APPROVAL_REQUIRED");
+
+    // External callers cannot supply raw ROM bytes or forge the expiry clock.
+    let bad_rom = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "rom_bytes": []}),
+            &ctx,
+        )
+        .await
+        .expect_err("rom_bytes must be rejected");
+    assert_eq!(bad_rom.code(), "INVALID_PARAMS");
+
+    let bad_clock = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch", "now": 0}),
+            &ctx,
+        )
+        .await
+        .expect_err("now must be rejected");
+    assert_eq!(bad_clock.code(), "INVALID_PARAMS");
+
+    let rev = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-patch"}),
+            &ctx,
+        )
+        .await
+        .expect("commit materialized patch");
+    let sha = rev
+        .get("blob_sha256")
+        .and_then(Value::as_str)
+        .expect("blob sha");
+    let blobs = BlobStore::open(&dir.0).expect("open blobs");
+    let committed_rom = blobs.read_verified(sha).expect("read committed blob");
+    assert_eq!(committed_rom, b"baseABom-bytes!!");
+
+    // Expired proposal cannot be committed once runtime clock advances past TTL.
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-exp",
+            "project_id": "proj-1",
+            "request_id": "req-exp",
+            "expected_revision": 1,
+            "patches": [{"offset": 0, "bytes": [0x5A]}]
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose expiring");
+    clock.store(
+        100 + crate::runtime::writer::DEFAULT_PROPOSAL_TTL_SECS,
+        Ordering::SeqCst,
+    );
+    let mut rx = ctx.events.subscribe();
+    let expired = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-exp"}),
+            &ctx,
+        )
+        .await
+        .expect_err("expired proposal must fail");
+    assert_eq!(expired.code(), "PROPOSAL_EXPIRED");
+    assert!(rx.try_recv().is_err(), "expired commit emits zero events");
+
+    // Out-of-bounds patch fails closed without advancing head_rev or emitting events.
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-oob",
+            "project_id": "proj-1",
+            "request_id": "req-oob",
+            "expected_revision": 1,
+            "patches": [{"offset": 9999, "bytes": [0xFF]}]
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose oob");
+    let mut rx = ctx.events.subscribe();
+    let oob = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-oob"}),
+            &ctx,
+        )
+        .await
+        .expect_err("oob patch must fail closed");
+    assert_eq!(oob.code(), "INVALID_PARAMS");
+    assert_eq!(
+        ctx.writer
+            .get_project("proj-1")
+            .await
+            .expect("project")
+            .head_rev,
+        1
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "failed oob commit emits zero events"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_events() {
+    let (_dir, reg, ctx) = setup_runtime("concurrent-cas").await;
+
+    for (id, req, byte) in [("prop-a", "req-a", 0x31u8), ("prop-b", "req-b", 0x32u8)] {
+        reg.dispatch(
+            "changes_propose",
+            json!({
+                "id": id,
+                "project_id": "proj-1",
+                "request_id": req,
+                "expected_revision": 0,
+                "patches": [{"offset": 0, "bytes": [byte]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("propose succeeds");
+    }
+
+    let mut rx = ctx.events.subscribe();
+
+    let reg_a = Arc::clone(&reg);
+    let ctx_a = ctx.clone();
+    let task_a = tokio::spawn(async move {
+        reg_a
+            .dispatch(
+                "changes_commit",
+                json!({"project_id": "proj-1", "proposal_id": "prop-a"}),
+                &ctx_a,
+            )
+            .await
+    });
+
+    let reg_b = Arc::clone(&reg);
+    let ctx_b = ctx.clone();
+    let task_b = tokio::spawn(async move {
+        reg_b
+            .dispatch(
+                "changes_commit",
+                json!({"project_id": "proj-1", "proposal_id": "prop-b"}),
+                &ctx_b,
+            )
+            .await
+    });
+
+    let (res_a, res_b) = tokio::join!(task_a, task_b);
+    let res_a = res_a.expect("join a");
+    let res_b = res_b.expect("join b");
+
+    let (winner, loser) = match (res_a, res_b) {
+        (Ok(w), Err(l)) | (Err(l), Ok(w)) => (w, l),
+        other => panic!("expected exactly one winner and one conflict, got {other:?}"),
+    };
+
+    assert_eq!(winner.get("rev").and_then(Value::as_i64), Some(1));
+    assert_eq!(loser.code(), "REVISION_CONFLICT");
+
+    let event = rx.try_recv().expect("winner emits one revision.committed");
+    assert_eq!(event.kind, StudioEventKind::RevisionCommitted);
+    assert_eq!(event.project_id, "proj-1");
+    assert!(
+        rx.try_recv().is_err(),
+        "failed CAS commit must emit zero spurious events"
+    );
+}
+
+#[tokio::test]
+async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
+    let (dir, reg, ctx) = setup_runtime("ordered-events").await;
+    let mut rx = ctx.events.subscribe();
+
+    reg.dispatch(
+        "agent_focus",
+        json!({
+            "project_id": "proj-1",
+            "entity_type": "trainer",
+            "entity_id": "0x001",
+            "summary": "Inspecting Rival"
+        }),
+        &ctx,
+    )
+    .await
+    .expect("agent_focus");
+
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-1",
+            "project_id": "proj-1",
+            "request_id": "req-1",
+            "expected_revision": 0,
+            "patches": [{"offset": 0, "bytes": [0x01]}]
+        }),
+        &ctx,
+    )
+    .await
+    .expect("changes_propose 1");
+
+    reg.dispatch(
+        "changes_commit",
+        json!({"project_id": "proj-1", "proposal_id": "prop-1"}),
+        &ctx,
+    )
+    .await
+    .expect("changes_commit");
+
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-2",
+            "project_id": "proj-1",
+            "request_id": "req-2",
+            "expected_revision": 1,
+            "patches": [{"offset": 1, "bytes": [0x02]}]
+        }),
+        &ctx,
+    )
+    .await
+    .expect("changes_propose 2");
+
+    reg.dispatch(
+        "changes_reject",
+        json!({
+            "project_id": "proj-1",
+            "proposal_id": "prop-2",
+            "reason": "too strong"
+        }),
+        &ctx,
+    )
+    .await
+    .expect("changes_reject");
+
+    // Idempotent retry after rejection returns the existing proposal and emits zero events.
+    let retry = reg
+        .dispatch(
+            "changes_propose",
+            json!({
+                "id": "prop-2-retry",
+                "project_id": "proj-1",
+                "request_id": "req-2",
+                "expected_revision": 1,
+                "patches": [{"offset": 1, "bytes": [0x02]}]
+            }),
+            &ctx,
+        )
+        .await
+        .expect("idempotent retry");
+    assert_eq!(retry.get("id").and_then(Value::as_str), Some("prop-2"));
+    assert_eq!(
+        retry.get("status").and_then(Value::as_str),
+        Some("rejected")
+    );
+
+    let staged_revert = reg
+        .dispatch(
+            "changes_revert_propose",
+            json!({
+                "id": "prop-revert",
+                "project_id": "proj-1",
+                "request_id": "req-revert",
+                "target_revision": 0,
+                "expected_revision": 1
+            }),
+            &ctx,
+        )
+        .await
+        .expect("changes_revert_propose");
+    assert_eq!(
+        staged_revert.get("status").and_then(Value::as_str),
+        Some("pending")
+    );
+    assert_eq!(
+        ctx.writer
+            .get_project("proj-1")
+            .await
+            .expect("project")
+            .head_rev,
+        1,
+        "staging a revert proposal must not advance head_rev before commit"
+    );
+
+    let revert_rev = reg
+        .dispatch(
+            "changes_commit",
+            json!({"project_id": "proj-1", "proposal_id": "prop-revert"}),
+            &ctx,
+        )
+        .await
+        .expect("commit revert proposal");
+    assert_eq!(revert_rev.get("rev").and_then(Value::as_i64), Some(2));
+    let reverted_sha = revert_rev
+        .get("blob_sha256")
+        .and_then(Value::as_str)
+        .expect("reverted blob sha");
+    let blobs = BlobStore::open(&dir.0).expect("open blobs");
+    assert_eq!(
+        blobs.read_verified(reverted_sha).expect("read reverted"),
+        b"base-rom-bytes!!"
+    );
+
+    let expected_kinds = [
+        ("agent.focus", StudioEventKind::AgentFocus),
+        ("proposal.created", StudioEventKind::ProposalCreated),
+        ("revision.committed", StudioEventKind::RevisionCommitted),
+        ("proposal.created", StudioEventKind::ProposalCreated),
+        ("proposal.rejected", StudioEventKind::ProposalRejected),
+        ("proposal.created", StudioEventKind::ProposalCreated),
+        ("revision.committed", StudioEventKind::RevisionCommitted),
+    ];
+
+    for (idx, (wire_kind, kind)) in expected_kinds.iter().enumerate() {
+        let ev = rx.try_recv().expect("expected studio event");
+        assert_eq!(ev.seq, (idx as u64) + 1);
+        assert_eq!(ev.kind, *kind);
+        assert_eq!(
+            serde_json::to_value(&ev.kind).expect("serialize kind"),
+            json!(wire_kind)
+        );
+    }
+    assert!(rx.try_recv().is_err(), "no extra events expected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_event_publishers_deliver_strictly_monotonic_sequences() {
+    let bus = EventBus::new(512);
+    let mut rx = bus.subscribe();
+    let mut handles = Vec::new();
+    for worker in 0..8u64 {
+        let bus = bus.clone();
+        handles.push(tokio::spawn(async move {
+            for idx in 0..50u64 {
+                bus.publish(
+                    "proj-1",
+                    StudioEventKind::AgentFocus,
+                    json!({"worker": worker, "idx": idx}),
+                );
+            }
+        }));
+    }
+    for handle in handles {
+        handle.await.expect("publisher joined");
+    }
+    for expected in 1..=400u64 {
+        let ev = rx.try_recv().expect("expected concurrent event");
+        assert_eq!(
+            ev.seq, expected,
+            "subscriber must observe strictly monotonic sequence order"
+        );
+    }
+    assert!(rx.try_recv().is_err(), "exact event count expected");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_mutations_publish_events_in_exact_commit_order() {
+    let (_dir, reg, ctx) = setup_runtime("concurrent-mutation-order").await;
+    let mut rx = ctx.events.subscribe();
+
+    // Pipeline 20 propose->reject pairs concurrently; every created must precede its rejected.
+    let mut handles = Vec::new();
+    for i in 0..20usize {
+        let reg = Arc::clone(&reg);
+        let ctx = ctx.clone();
+        handles.push(tokio::spawn(async move {
+            let id = format!("prop-{i}");
+            let req = format!("req-{i}");
+            reg.dispatch(
+                "changes_propose",
+                json!({
+                    "id": id,
+                    "project_id": "proj-1",
+                    "request_id": req,
+                    "expected_revision": 0,
+                    "patches": [{"offset": 0, "bytes": [i as u8]}]
+                }),
+                &ctx,
+            )
+            .await
+            .expect("propose");
+            reg.dispatch(
+                "changes_reject",
+                json!({
+                    "project_id": "proj-1",
+                    "proposal_id": format!("prop-{i}"),
+                    "reason": "order-check"
+                }),
+                &ctx,
+            )
+            .await
+            .expect("reject");
+        }));
+    }
+    for h in handles {
+        h.await.expect("join");
+    }
+
+    let mut created_seq = std::collections::BTreeMap::new();
+    let mut rejected_seq = std::collections::BTreeMap::new();
+    for expected_seq in 1..=40u64 {
+        let ev = rx.try_recv().expect("expected mutation event");
+        assert_eq!(ev.seq, expected_seq);
+        let id = ev
+            .payload
+            .get("id")
+            .and_then(Value::as_str)
+            .expect("proposal id")
+            .to_owned();
+        match ev.kind {
+            StudioEventKind::ProposalCreated => {
+                created_seq.insert(id, ev.seq);
+            }
+            StudioEventKind::ProposalRejected => {
+                let c_seq = created_seq
+                    .get(&id)
+                    .copied()
+                    .expect("proposal.created must precede proposal.rejected");
+                assert!(c_seq < ev.seq);
+                rejected_seq.insert(id, ev.seq);
+            }
+            other => panic!("unexpected event kind: {other:?}"),
+        }
+    }
+    assert_eq!(created_seq.len(), 20);
+    assert_eq!(rejected_seq.len(), 20);
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn open_closed_downstream_command_registers_and_dispatches_without_core_changes() {
+    let (_dir, _core, mut ctx) = setup_runtime("open-closed").await;
+    let mut reg = CommandRegistry::new();
+    register_core_commands(&mut reg).expect("register core");
+
+    reg.register(
+        CommandMeta {
+            name: "entity_get".into(),
+            description: "Read a typed entity by id".into(),
+            risk: RiskLevel::ReadOnly,
+            required_capabilities: vec!["entity_read".into()],
+            input_schema: json!({
+                "type": "object",
+                "required": ["entity_id"]
+            }),
+        },
+        Arc::new(|params, _ctx| {
+            Box::pin(async move {
+                let id = params
+                    .get("entity_id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| RuntimeError::InvalidParams("missing entity_id".into()))?;
+                Ok(json!({ "entity_id": id, "layer": 2 }))
+            })
+        }),
+    )
+    .expect("register downstream command");
+
+    assert!(
+        !reg.list_commands(&ctx.active_capabilities)
+            .iter()
+            .any(|m| m.name == "entity_get"),
+        "downstream command must stay hidden until capability is enabled"
+    );
+
+    ctx.active_capabilities.insert("entity_read".into());
+    assert!(
+        reg.list_commands(&ctx.active_capabilities)
+            .iter()
+            .any(|m| m.name == "entity_get"),
+        "downstream command becomes visible once capability is enabled"
+    );
+
+    let out = reg
+        .dispatch("entity_get", json!({"entity_id": "trainer:001"}), &ctx)
+        .await
+        .expect("downstream dispatch succeeds");
+    assert_eq!(out, json!({"entity_id": "trainer:001", "layer": 2}));
+}
+
+#[tokio::test]
+async fn error_codes_writer_reads_and_event_kind_round_trip() {
+    use crate::persistence::store::PersistenceError;
+    use crate::runtime::bridge::RuntimeState;
+
+    let (_dir, reg, ctx) = setup_runtime("codes-reads").await;
+
+    let unknown = reg
+        .dispatch("does_not_exist", json!({}), &ctx)
+        .await
+        .expect_err("unknown command");
+    assert_eq!(unknown.code(), "UNKNOWN_COMMAND");
+    assert_eq!(unknown.to_payload().code, "UNKNOWN_COMMAND");
+
+    let bad = reg
+        .dispatch("agent_focus", json!({"project_id": " "}), &ctx)
+        .await
+        .expect_err("invalid params");
+    assert_eq!(bad.code(), "INVALID_PARAMS");
+
+    assert_eq!(
+        RuntimeError::Persistence(PersistenceError::ProposalExpired).code(),
+        "PROPOSAL_EXPIRED"
+    );
+    assert_eq!(
+        RuntimeError::Persistence(PersistenceError::ProposalAlreadyConsumed {
+            status: "committed".into()
+        })
+        .code(),
+        "PROPOSAL_CONSUMED"
+    );
+    assert_eq!(
+        RuntimeError::Persistence(PersistenceError::NotFound).code(),
+        "NOT_FOUND"
+    );
+
+    let proj = ctx.writer.get_project("proj-1").await.expect("get_project");
+    assert_eq!(proj.head_rev, 0);
+    let revs = ctx
+        .writer
+        .list_revisions("proj-1")
+        .await
+        .expect("list_revisions");
+    assert_eq!(revs.len(), 1);
+    let evts = ctx
+        .writer
+        .list_events_after("proj-1", 0)
+        .await
+        .expect("list_events_after");
+    assert_eq!(evts.len(), 1);
+
+    let state = RuntimeState::new(Arc::clone(&reg), ctx.writer.clone(), ctx.events.clone());
+    let mut caps = BTreeSet::new();
+    caps.insert("entity_read".into());
+    state.set_capabilities(caps.clone()).expect("set caps");
+    assert_eq!(state.capabilities().expect("get caps"), caps);
+
+    let custom = StudioEventKind::Custom("emu.paused".into());
+    let raw = serde_json::to_string(&custom).expect("serialize custom");
+    assert_eq!(raw, "\"emu.paused\"");
+    assert_eq!(
+        serde_json::from_str::<StudioEventKind>(&raw).expect("deserialize custom"),
+        custom
+    );
+    let opened = serde_json::from_str::<StudioEventKind>("\"project.opened\"").expect("opened");
+    assert_eq!(opened, StudioEventKind::ProjectOpened);
+
+    // Every core command must advertise property definitions and reject unknown fields.
+    let cmds = reg.list_commands(&BTreeSet::new());
+    assert_eq!(cmds.len(), 5);
+    for cmd in &cmds {
+        assert_eq!(
+            cmd.input_schema
+                .get("additionalProperties")
+                .and_then(Value::as_bool),
+            Some(false),
+            "command {} must advertise additionalProperties: false",
+            cmd.name
+        );
+        let props = cmd
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+            .expect("properties object");
+        let reqs = cmd
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .expect("required array");
+        for req in reqs {
+            let key = req.as_str().expect("required field name");
+            assert!(
+                props.contains_key(key),
+                "command {} missing property schema for '{key}'",
+                cmd.name
+            );
+        }
+    }
+    let propose_schema = &cmds
+        .iter()
+        .find(|c| c.name == "changes_propose")
+        .expect("changes_propose")
+        .input_schema;
+    assert!(propose_schema
+        .pointer("/properties/patches/items/properties/offset")
+        .is_some());
+    assert!(propose_schema
+        .pointer("/properties/patches/items/properties/bytes")
+        .is_some());
+}

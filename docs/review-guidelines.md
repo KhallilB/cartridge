@@ -39,7 +39,9 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 
 **Review checks:**
 - **Fail closed on unknown/repointed ROMs (P0):** If a ROM fingerprint, header, pointer table, or TOML profile check fails, downgrade cleanly to Layer 1 generic mode. Never guess offsets, clamp silently, or write partial edits.
-- **Parse at the boundary (P1):** Validate ROM offsets, bounds, BPS varints/CRCs, TOML profiles, IPC payloads, and MCP tool inputs into typed domain structs before passing them deeper. Reject functions that accept raw `usize`/`u32` offsets or untyped `serde_json::Value` inside core domain logic.
+- **Parse at the boundary (P1):** Validate ROM offsets, bounds, BPS varints/CRCs, TOML profiles, IPC payloads, and MCP tool inputs into typed domain structs before passing them deeper. Use `#[serde(deny_unknown_fields)]` on external command params so unexpected fields fail closed, and reject functions that accept raw `usize`/`u32` offsets or untyped `serde_json::Value` inside core domain logic.
+- **Runtime-derived commits, never caller ROM blobs (P1):** External commands (`changes_commit`) pass typed IDs (`project_id`, `proposal_id`) and staged `sdk::BytePatch` intents, never raw ROM bytes over JSON. Materialize patches against the verified head blob inside the single-writer runtime so callers cannot overwrite the head with unrelated bytes or send multi-MB JSON arrays.
+- **Runtime-owned clocks (P1):** Never accept `now` or expiry timestamps from IPC or MCP callers. Keep time inside the runtime (`ProjectWriter` with an injected `Clock` for deterministic tests) so callers cannot bypass `PROPOSAL_EXPIRED` or forge revision timestamps.
 - **MCP mediation (P0):** External MCP clients may inspect and propose typed edits, never bypass user approval or write raw ROM bytes directly. Keep MCP bindings localhost-only.
 - **No retail ROMs or copyrighted assets (P0):** Reject `.gba`, `.sav`, `.bps`, or extracted game assets in git. All tests must use clean-room fixtures in `fixtures/`.
 
@@ -56,8 +58,9 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 - **Typed domain errors (P2):** Return structured error enums with actionable context rather than `Result<_, String>` or opaque `Box<dyn Error>` across module boundaries.
 - **Make invalid states unrepresentable (P1/P2):** Prefer newtypes (`RomOffset`, `BlobHash`, `RevisionId`) and enums over boolean flags or stringly-typed discriminators.
 - **Deterministic collections for wire & hash outputs (P1):** Use `BTreeMap`/`BTreeSet` (not `HashMap`/`HashSet`) whenever map iteration feeds JSON/TOML serialization, patch generation, or SHA-256 hashing.
+- **Serialize sequence allocation & mutation publication with delivery (P1):** Never increment an `AtomicU64` sequence and call `broadcast::Sender::send` outside the same critical section; preemption between the two delivers events out of order (`2, 1`). Guard sequence allocation and non-blocking enqueue under one `Mutex` (`EventBus`), and publish SQLite mutation events inside the single-writer actor right after commit and before replying to callers so concurrent mutations never publish out of commit order.
 - **Allocation & copy discipline on binary buffers (P1):** ROM buffers are 16–32 MB. Borrow slices (`&[u8]`) or `Cow<'_, [u8]>` instead of cloning full ROMs per read; pre-allocate `Vec::with_capacity` when output size is known; avoid quadratic slice rebuilding inside loops.
-- **Narrow visibility & clean traits (P2):** Default to private or `pub(crate)`. Keep trait surfaces minimal and object-safe when dynamic dispatch (`Box<dyn EmulatorCore>`) is required.
+- **Narrow visibility & pragmatic naming (P2):** Default to private or `pub(crate)`. Keep trait surfaces minimal and object-safe when dynamic dispatch (`Box<dyn EmulatorCore>`) is required, and prefer short, direct domain names (`Clock`, `apply_patches`, `BusState`) over abstract boilerplate.
 
 ---
 
@@ -108,6 +111,6 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 
 ## 7. Testing & Change Discipline
 
-- **Behavior proof (P1):** Every behavior change or bug fix must include a focused test that fails without the fix and passes with it.
+- **Behavior proof (P1):** Every behavior change or bug fix must include a focused test that fails without the fix and passes with it. Prove concurrency invariants (ordered event buses, single-writer CAS races) with multi-threaded concurrent tests (`#[tokio::test(flavor = "multi_thread")]`), not only sequential calls.
 - **Keep CI fast (P2):** Do not widen `ci-cross-platform.yml` triggers unnecessarily; keep pure-Rust SDK/domain code decoupled from `src-tauri/src/emulator/**` so routine PRs stay on Ubuntu CI.
 - **Small, single-owner PRs (P2):** Keep changes scoped to one ticket/seam (`waveboard.json`) and under ~400 production lines where practical.

@@ -3,15 +3,16 @@ pub mod emulator;
 #[path = "../../fixtures/homebrew/mod.rs"]
 pub mod homebrew_fixture;
 pub mod persistence;
+pub mod runtime;
 pub mod sdk;
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use emulator::audio::AudioOutput;
 use emulator::{EmulatorCore, MgbaCore, FRAME_RGBA_BYTES};
 use rtrb::Producer;
 use tauri::ipc::Response;
-use tauri::State;
+use tauri::{Manager, State};
 
 struct EmulatorRuntime {
     core: Box<dyn EmulatorCore + Send>,
@@ -101,11 +102,28 @@ fn emulator_frame(state: State<'_, EmulatorState>) -> Result<Response, String> {
 pub fn run() {
     tauri::Builder::default()
         .manage(EmulatorState::new())
+        .setup(|app| {
+            let data_dir = app.path().app_data_dir()?;
+            let store = persistence::store::ProjectStore::open(&data_dir)?;
+            let events = runtime::events::EventBus::default();
+            let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
+            let mut registry = runtime::registry::CommandRegistry::new();
+            runtime::registry::register_core_commands(&mut registry)?;
+            runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
+            app.manage(runtime::bridge::RuntimeState::new(
+                Arc::new(registry),
+                writer,
+                events,
+            ));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             runtime_status,
             emulator_boot_homebrew,
             emulator_step_frame,
             emulator_frame,
+            runtime::bridge::command_list,
+            runtime::bridge::command_invoke,
         ])
         .run(tauri::generate_context!())
         .expect("error while running cartridge application");

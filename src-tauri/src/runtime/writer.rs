@@ -1,0 +1,338 @@
+use std::sync::Arc;
+use std::thread;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
+
+use crate::persistence::store::{
+    NewProposal, PersistenceError as Pe, Project, ProjectStore, Proposal, Revision, StoreResult,
+    StoredEvent,
+};
+use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::registry::RuntimeError;
+use crate::sdk::BytePatch;
+
+/// Typed staged payload serialized inside `proposals.patch_json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ProposalPayload {
+    BytePatches { patches: Vec<BytePatch> },
+    RevertToRevision { target_revision: i64 },
+}
+
+/// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 300;
+
+/// Proposal metadata supplied by callers; `expires_at` is derived from the runtime clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProposalDraft {
+    pub id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub expected_revision: i64,
+    pub patch_json: String,
+}
+
+type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
+
+/// Async handle to the dedicated single-writer `ProjectStore` worker thread.
+#[derive(Clone)]
+pub struct ProjectWriter {
+    tx: mpsc::Sender<WriteOp>,
+    clock: Clock,
+    proposal_ttl_secs: i64,
+}
+
+impl ProjectWriter {
+    pub fn spawn(store: ProjectStore, events: EventBus) -> StoreResult<Self> {
+        Self::spawn_with_clock(store, events, system_clock())
+    }
+
+    pub fn spawn_with_clock(
+        mut store: ProjectStore,
+        events: EventBus,
+        clock: Clock,
+    ) -> StoreResult<Self> {
+        let (tx, mut rx) = mpsc::channel::<WriteOp>(64);
+        thread::Builder::new()
+            .name("cartridge-writer".into())
+            .spawn(move || {
+                while let Some(op) = rx.blocking_recv() {
+                    op(&mut store, &events);
+                }
+            })?;
+        Ok(Self {
+            tx,
+            clock,
+            proposal_ttl_secs: DEFAULT_PROPOSAL_TTL_SECS,
+        })
+    }
+
+    async fn exec<T: Send + 'static>(
+        &self,
+        op: impl FnOnce(&mut ProjectStore, &EventBus) -> StoreResult<T> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let (tx, rx) = oneshot::channel();
+        let job: WriteOp = Box::new(move |store, events| {
+            let _ = tx.send(op(store, events));
+        });
+        self.tx
+            .send(job)
+            .await
+            .map_err(|_| RuntimeError::WriterUnavailable)?;
+        rx.await
+            .map_err(|_| RuntimeError::WriterUnavailable)?
+            .map_err(RuntimeError::Persistence)
+    }
+
+    pub async fn create_project(
+        &self,
+        id: &str,
+        title: &str,
+        rom: &[u8],
+    ) -> Result<Project, RuntimeError> {
+        let (id, title, rom) = (id.to_owned(), title.to_owned(), rom.to_vec());
+        self.exec(move |s, _| s.create_project(&id, &title, &rom))
+            .await
+    }
+
+    pub async fn propose(&self, draft: ProposalDraft) -> Result<Proposal, RuntimeError> {
+        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
+        let p = NewProposal {
+            id: draft.id,
+            project_id: draft.project_id,
+            request_id: draft.request_id,
+            expected_revision: draft.expected_revision,
+            patch_json: draft.patch_json,
+            expires_at,
+        };
+        self.exec(move |s, events| {
+            let (prop, created) = s.propose_or_get(p)?;
+            if created {
+                publish_after_commit(
+                    events,
+                    &prop.project_id,
+                    StudioEventKind::ProposalCreated,
+                    &prop,
+                );
+            }
+            Ok(prop)
+        })
+        .await
+    }
+
+    pub async fn propose_revert(
+        &self,
+        draft: ProposalDraft,
+        target_revision: i64,
+    ) -> Result<Proposal, RuntimeError> {
+        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
+        let p = NewProposal {
+            id: draft.id,
+            project_id: draft.project_id,
+            request_id: draft.request_id,
+            expected_revision: draft.expected_revision,
+            patch_json: draft.patch_json,
+            expires_at,
+        };
+        self.exec(move |s, events| {
+            let exists = s
+                .list_revisions(&p.project_id)?
+                .iter()
+                .any(|r| r.rev == target_revision);
+            if !exists {
+                return Err(Pe::NotFound);
+            }
+            let (prop, created) = s.propose_or_get(p)?;
+            if created {
+                publish_after_commit(
+                    events,
+                    &prop.project_id,
+                    StudioEventKind::ProposalCreated,
+                    &prop,
+                );
+            }
+            Ok(prop)
+        })
+        .await
+    }
+
+    /// Materializes staged `BytePatch`es onto the verified head ROM and commits atomically.
+    pub async fn commit_proposal(
+        &self,
+        pid: &str,
+        prop_id: &str,
+    ) -> Result<Revision, RuntimeError> {
+        let (pid, prop_id, clock) = (pid.to_owned(), prop_id.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, events| {
+            let rev = commit_staged(s, &pid, &prop_id, clock())?;
+            publish_after_commit(
+                events,
+                &rev.project_id,
+                StudioEventKind::RevisionCommitted,
+                &rev,
+            );
+            Ok(rev)
+        })
+        .await
+    }
+
+    pub async fn reject_proposal(
+        &self,
+        pid: &str,
+        prop_id: &str,
+        reason: &str,
+    ) -> Result<Proposal, RuntimeError> {
+        let (pid, prop_id, reason) = (pid.to_owned(), prop_id.to_owned(), reason.to_owned());
+        self.exec(move |s, events| {
+            let prop = s.reject_proposal(&pid, &prop_id, &reason)?;
+            publish_after_commit(
+                events,
+                &prop.project_id,
+                StudioEventKind::ProposalRejected,
+                &prop,
+            );
+            Ok(prop)
+        })
+        .await
+    }
+
+    pub async fn undo_to_revision(
+        &self,
+        pid: &str,
+        target: i64,
+        expected: i64,
+    ) -> Result<Revision, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, events| {
+            let rev = s.undo_to_revision(&pid, target, expected)?;
+            publish_after_commit(
+                events,
+                &rev.project_id,
+                StudioEventKind::RevisionCommitted,
+                &rev,
+            );
+            Ok(rev)
+        })
+        .await
+    }
+
+    pub async fn get_project(&self, pid: &str) -> Result<Project, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| s.get_project(&pid)).await
+    }
+
+    pub async fn list_revisions(&self, pid: &str) -> Result<Vec<Revision>, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| s.list_revisions(&pid)).await
+    }
+
+    pub async fn get_proposal(&self, pid: &str, prop_id: &str) -> Result<Proposal, RuntimeError> {
+        let (pid, prop_id) = (pid.to_owned(), prop_id.to_owned());
+        self.exec(move |s, _| s.get_proposal(&pid, &prop_id)).await
+    }
+
+    pub async fn list_events_after(
+        &self,
+        pid: &str,
+        after_seq: i64,
+    ) -> Result<Vec<StoredEvent>, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| s.list_events_after(&pid, after_seq))
+            .await
+    }
+}
+
+fn publish_after_commit<T: serde::Serialize>(
+    events: &EventBus,
+    project_id: &str,
+    kind: StudioEventKind,
+    val: &T,
+) {
+    if let Ok(payload) = serde_json::to_value(val) {
+        events.publish(project_id, kind, payload);
+    }
+}
+
+fn commit_staged(
+    store: &mut ProjectStore,
+    pid: &str,
+    prop_id: &str,
+    now: i64,
+) -> StoreResult<Revision> {
+    let prop = store.get_proposal(pid, prop_id)?;
+    if prop.status != "pending" {
+        return Err(Pe::ProposalAlreadyConsumed {
+            status: prop.status,
+        });
+    }
+    if prop.expires_at <= now {
+        return Err(Pe::ProposalExpired);
+    }
+    let proj = store.get_project(pid)?;
+    if prop.expected_revision != proj.head_rev {
+        return Err(Pe::RevisionConflict {
+            expected: prop.expected_revision,
+            observed: proj.head_rev,
+        });
+    }
+    let payload: ProposalPayload = serde_json::from_str(&prop.patch_json)
+        .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
+    let revisions = store.list_revisions(pid)?;
+    let rom = match payload {
+        ProposalPayload::BytePatches { patches } => {
+            let head_rev = revisions
+                .into_iter()
+                .find(|r| r.rev == proj.head_rev)
+                .ok_or(Pe::NotFound)?;
+            let mut rom = store.blobs().read_verified(&head_rev.blob_sha256)?;
+            apply_patches(&mut rom, &patches)?;
+            rom
+        }
+        ProposalPayload::RevertToRevision { target_revision } => {
+            let target = revisions
+                .into_iter()
+                .find(|r| r.rev == target_revision)
+                .ok_or(Pe::NotFound)?;
+            store.blobs().read_verified(&target.blob_sha256)?
+        }
+    };
+    store.commit_proposal(pid, prop_id, &rom, now)
+}
+
+fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
+    if patches.is_empty() {
+        return Err(Pe::InvalidInput("proposal contains no patches".into()));
+    }
+    let rom_len = rom.len();
+    for patch in patches {
+        if patch.bytes.is_empty() {
+            return Err(Pe::InvalidInput("patch bytes must be non-empty".into()));
+        }
+        let end = patch
+            .offset
+            .checked_add(patch.bytes.len())
+            .ok_or_else(|| Pe::InvalidInput("patch offset overflow".into()))?;
+        let target = rom.get_mut(patch.offset..end).ok_or_else(|| {
+            Pe::InvalidInput(format!(
+                "patch 0x{:X}..0x{:X} exceeds ROM size {}",
+                patch.offset, end, rom_len
+            ))
+        })?;
+        target.copy_from_slice(&patch.bytes);
+    }
+    Ok(())
+}
+
+fn system_clock() -> Clock {
+    Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .and_then(|d| i64::try_from(d.as_secs()).ok())
+            .unwrap_or(0)
+    })
+}

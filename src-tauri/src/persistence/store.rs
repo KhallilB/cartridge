@@ -161,6 +161,11 @@ impl ProjectStore {
     }
 
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
+        self.propose_or_get(p).map(|(prop, _)| prop)
+    }
+
+    /// Inserts a proposal idempotently, returning `(proposal, created)`.
+    pub fn propose_or_get(&mut self, p: NewProposal) -> StoreResult<(Proposal, bool)> {
         let fields = [&p.id, &p.project_id, &p.request_id, &p.patch_json];
         if fields.iter().any(|s| s.trim().is_empty()) {
             return Err(E::InvalidInput("empty proposal field".into()));
@@ -168,7 +173,7 @@ impl ProjectStore {
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
         if let Some(existing) = prev.optional()? {
-            return Ok(existing);
+            return Ok((existing, false));
         }
         let _ = head_rev(&tx, &p.project_id)?;
         let now = unix_now();
@@ -184,7 +189,7 @@ impl ProjectStore {
         tx.execute(INS_PROP, row)?;
         let out = fetch_prop(&tx, &p.project_id, &p.id)?;
         tx.commit()?;
-        Ok(out)
+        Ok((out, true))
     }
 
     pub fn commit_proposal(

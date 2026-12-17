@@ -30,6 +30,7 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 - **Never commit retail ROMs, saves, or patches.** `.gitignore` blocks `*.gba`, `*.sav`, and `*.bps`. All automated tests use original clean-room homebrew fixtures in `fixtures/`.
 - **Respect seams in `waveboard.json`:** Do not run two parallel branches that edit the same seam (`command-registry`, `sqlite-schema`, or `web-shell`).
 - **Keep PRs small:** Target under 400 production lines per PR and fill out `.github/PULL_REQUEST_TEMPLATE.md` with `Closes: CRT-<id>`.
+- **Run local review before pushing:** Before opening a PR, run a local review pass (`review-loop-local review-only` against `origin/main..HEAD`) checking your diff against `docs/review-guidelines.md` and the touched directory's `AGENTS.md` (`src-tauri/AGENTS.md` or `src/AGENTS.md`). Focus on adversarial inputs (untrusted IPC/MCP fields, caller trust boundaries, clocks), concurrency ordering, and fail-closed paths so issues are caught locally instead of across remote review rounds.
 - **Sign commits:** Use `git commit -S` with SSH signing enabled and no AI attribution trailers.
 
 ## 4. CI & release policy

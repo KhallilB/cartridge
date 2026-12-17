@@ -186,8 +186,14 @@ pub fn verify_rom_against_profile(rom: &[u8], profile: &Gen3Profile) -> AdapterM
         let Ok(exp) = decode_hex(&c.expected_hex) else {
             return fail("invalid signature hex");
         };
-        let end = c.offset.checked_add(exp.len());
-        if end.is_none_or(|e| e > rom.len()) || &rom[c.offset..end.unwrap()] != exp.as_slice() {
+        let Some(slice) = c
+            .offset
+            .checked_add(exp.len())
+            .and_then(|end| rom.get(c.offset..end))
+        else {
+            return fail("signature mismatch");
+        };
+        if slice != exp.as_slice() {
             return fail("signature mismatch");
         }
     }

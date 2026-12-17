@@ -41,8 +41,14 @@ pub fn apply_bps(source: &[u8], patch: &[u8]) -> Result<Vec<u8>, BpsError> {
         return Err(BpsError::InvalidMagic);
     }
     let footer = patch.len() - 12;
-    let u32_at = |i: usize| u32::from_le_bytes(patch[i..i + 4].try_into().unwrap());
-    if crc32fast::hash(&patch[..patch.len() - 4]) != u32_at(footer + 8) {
+    let u32_at = |i: usize| -> Result<u32, BpsError> {
+        let bytes: [u8; 4] = patch
+            .get(i..i + 4)
+            .and_then(|s| s.try_into().ok())
+            .ok_or(BpsError::TruncatedPatch)?;
+        Ok(u32::from_le_bytes(bytes))
+    };
+    if crc32fast::hash(&patch[..patch.len() - 4]) != u32_at(footer + 8)? {
         return Err(BpsError::PatchCrcMismatch);
     }
 
@@ -50,7 +56,7 @@ pub fn apply_bps(source: &[u8], patch: &[u8]) -> Result<Vec<u8>, BpsError> {
     if decode_varint(stream, &mut pos)? != source.len() as u64 {
         return Err(BpsError::SourceSizeMismatch);
     }
-    if crc32fast::hash(source) != u32_at(footer) {
+    if crc32fast::hash(source) != u32_at(footer)? {
         return Err(BpsError::SourceCrcMismatch);
     }
 
@@ -130,7 +136,7 @@ pub fn apply_bps(source: &[u8], patch: &[u8]) -> Result<Vec<u8>, BpsError> {
     if out.len() != target_size {
         return Err(BpsError::TargetSizeMismatch);
     }
-    if crc32fast::hash(&out) != u32_at(footer + 4) {
+    if crc32fast::hash(&out) != u32_at(footer + 4)? {
         return Err(BpsError::TargetCrcMismatch);
     }
     Ok(out)

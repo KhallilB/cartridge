@@ -111,23 +111,28 @@ export interface AppProps {
   readonly initialProjectId?: string;
 }
 
-export function App({ client: injectedClient, initialProjectId = PREVIEW_PROJECT_ID }: AppProps) {
+export function App({ client: injectedClient, initialProjectId }: AppProps) {
   const client = useMemo<StudioClient>(
     () =>
       injectedClient ??
       (isTauriRuntime() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
+  const targetProjectId =
+    initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
   const store = useMemo(() => createStudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   useEffect(() => {
-    void store.connect(initialProjectId);
+    if (!targetProjectId) {
+      return;
+    }
+    void store.connect(targetProjectId);
     return () => {
       store.disconnect();
     };
-  }, [store, initialProjectId]);
+  }, [store, targetProjectId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -166,7 +171,9 @@ export function App({ client: injectedClient, initialProjectId = PREVIEW_PROJECT
             <p className="wb-empty">
               {state.connection.status === "error"
                 ? `Load error: ${state.connection.error.message}`
-                : "No entity schemas loaded."}
+                : state.connection.status === "idle"
+                  ? "No project open."
+                  : "No entity schemas loaded."}
             </p>
           )
         }

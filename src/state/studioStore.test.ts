@@ -143,29 +143,29 @@ describe("StudioStore", () => {
     fake.emit({
       seq: 1,
       project_id: "proj-1",
-      kind: "project.opened",
-      payload: {},
+      kind: "agent.focus",
+      payload: { entity_type: "records", entity_id: "0", summary: "focus 1" },
       timestamp_ms: 100,
     });
     fake.emit({
       seq: 2,
       project_id: "proj-1",
-      kind: "proposal.created",
-      payload: { id: "p1" },
+      kind: "agent.focus",
+      payload: { entity_type: "records", entity_id: "1", summary: "focus 2" },
       timestamp_ms: 101,
     });
     // Duplicate and older events must be ignored.
     fake.emit({
       seq: 2,
       project_id: "proj-1",
-      kind: "proposal.created",
-      payload: { id: "p1" },
+      kind: "agent.focus",
+      payload: {},
       timestamp_ms: 102,
     });
     fake.emit({
       seq: 1,
       project_id: "proj-1",
-      kind: "project.opened",
+      kind: "agent.focus",
       payload: {},
       timestamp_ms: 103,
     });
@@ -244,5 +244,54 @@ describe("StudioStore", () => {
     expect(store.getSnapshot().connection.status).toBe("idle");
 
     unsubStore();
+  });
+
+  it("refreshes project state on contiguous mutation events without requiring a seq gap", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    fake.invokeCommand.mockClear();
+
+    fake.setRev(1);
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "revision.committed",
+      payload: { rev: 1 },
+      timestamp_ms: 200,
+    });
+
+    await vi.waitFor(() => {
+      const snap = store.getSnapshot();
+      expect(snap.connection.status).toBe("ready");
+      if (snap.connection.status === "ready") {
+        expect(snap.connection.project.project.head_rev).toBe(1);
+      }
+    });
+  });
+
+  it("retains streamError after transport failure even when snapshot resync succeeds until reconnect", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+
+    fake.emitTransportError({ code: "IPC_ERROR", message: "listen failed" });
+
+    await vi.waitFor(() => {
+      const snap = store.getSnapshot();
+      expect(snap.connection.status).toBe("ready");
+      if (snap.connection.status === "ready") {
+        expect(snap.connection.resyncing).toBe(false);
+      }
+    });
+    // Snapshot refresh must not mask a broken event subscription as LIVE.
+    expect(store.getSnapshot().streamError).toEqual({
+      code: "IPC_ERROR",
+      message: "listen failed",
+    });
+
+    // Explicit reconnect re-attaches subscription and clears streamError.
+    await store.reconnect();
+    expect(store.getSnapshot().streamError).toBeNull();
   });
 });

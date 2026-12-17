@@ -13,6 +13,13 @@ import {
 
 export const DEFAULT_MAX_ACTIVITY = 200;
 
+const STATE_CHANGING_EVENTS: ReadonlySet<string> = new Set([
+  "revision.committed",
+  "proposal.created",
+  "proposal.rejected",
+  "project.opened",
+]);
+
 export interface EntitySelection {
   readonly schemaId: string;
   readonly entityId: string;
@@ -163,7 +170,6 @@ export function createStudioStore(
         if (epoch !== expectedEpoch) return;
         setState({
           ...state,
-          streamError: null,
           connection: {
             status: "ready",
             project: data.project,
@@ -220,7 +226,7 @@ export function createStudioStore(
           streamError: null,
         });
 
-        if (hasGap) {
+        if (hasGap || STATE_CHANGING_EVENTS.has(event.kind)) {
           void scheduleResync();
         }
       },
@@ -261,6 +267,7 @@ export function createStudioStore(
     },
     async reconnect() {
       if (!activeProjectId) return;
+      setState({ ...state, streamError: null });
       attachEvents(epoch);
       await scheduleResync();
     },

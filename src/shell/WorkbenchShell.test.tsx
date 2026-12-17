@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
+import { App } from "../App";
+import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import { createStudioStore } from "../state/studioStore";
 import { ActivityStrip } from "./ActivityStrip";
 import { CommandPalette } from "./CommandPalette";
@@ -161,5 +162,22 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText("#0001")).toBeTruthy();
     expect(screen.getByText("#0002")).toBeTruthy();
     expect(screen.getByText("Inspecting header title")).toBeTruthy();
+  });
+
+  it("keeps desktop Tauri App in idle unopened-project state instead of requesting preview-homebrew", () => {
+    const invokeCommand = vi.fn(async () => {
+      throw { code: "NOT_FOUND", message: "not found" };
+    });
+    const tauriClient: StudioClient = {
+      mode: "tauri",
+      listCommands: vi.fn(async () => []),
+      invokeCommand,
+      subscribeStudioEvents: vi.fn(() => vi.fn()),
+    };
+
+    render(<App client={tauriClient} />);
+
+    expect(invokeCommand).not.toHaveBeenCalled();
+    expect(screen.getByText(/No project open/i)).toBeTruthy();
   });
 });

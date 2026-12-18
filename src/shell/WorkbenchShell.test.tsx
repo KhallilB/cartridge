@@ -242,4 +242,43 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     fireEvent.keyDown(input, { key: "ArrowDown" });
     expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
   });
+
+  it("wires kbui Toolbar, density toggle (data-density), scheme attribute (Cobalt vs Smoke), and live Activity Status", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    const idleSnap = store.getSnapshot();
+
+    const { container, rerender } = render(
+      <WorkbenchShell
+        state={idleSnap}
+        onOpenPalette={vi.fn()}
+        onReconnect={vi.fn()}
+        activity={<ActivityStrip state={idleSnap} />}
+      />,
+    );
+
+    const shell = container.querySelector(".wb-shell");
+    expect(shell?.getAttribute("data-density")).toBe("comfortable");
+    expect(shell?.getAttribute("data-scheme")).toBe("smoke");
+    expect(screen.getByRole("toolbar", { name: "Workbench actions" })).toBeTruthy();
+    expect(screen.getByRole("status")).toBeTruthy();
+
+    const densityBtn = screen.getByRole("button", { name: /Density/i });
+    expect(densityBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(densityBtn);
+    expect(shell?.getAttribute("data-density")).toBe("compact");
+    expect(densityBtn.getAttribute("aria-pressed")).toBe("true");
+
+    await store.connect(PREVIEW_PROJECT_ID);
+    const readySnap = store.getSnapshot();
+    rerender(
+      <WorkbenchShell
+        state={readySnap}
+        onOpenPalette={vi.fn()}
+        onReconnect={vi.fn()}
+        activity={<ActivityStrip state={readySnap} />}
+      />,
+    );
+    expect(shell?.getAttribute("data-scheme")).toBe("cobalt");
+  });
 });

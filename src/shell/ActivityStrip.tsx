@@ -1,3 +1,4 @@
+import { Status, type StatusTone } from "@kb.ui/react";
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
 
@@ -32,20 +33,20 @@ function summarizeEvent(event: StudioEvent): string {
   return event.project_id;
 }
 
-function streamStatusLabel(state: StudioState): { text: string; tone: "ok" | "warn" | "err" } {
+function streamStatusLabel(state: StudioState): { text: string; tone: StatusTone } {
   if (state.streamError) {
-    return { text: `ERR: ${state.streamError.code}`, tone: "err" };
+    return { text: `ERR: ${state.streamError.code}`, tone: "blocked" };
   }
   if (state.connection.status === "ready" && state.connection.resyncing) {
-    return { text: "SYNCING", tone: "warn" };
+    return { text: "SYNCING", tone: "running" };
   }
   if (state.connection.status === "ready") {
-    return { text: state.mode === "tauri" ? "LIVE" : "PREVIEW", tone: "ok" };
+    return { text: state.mode === "tauri" ? "LIVE" : "PREVIEW", tone: "success" };
   }
   if (state.connection.status === "error") {
-    return { text: "OFFLINE", tone: "err" };
+    return { text: "OFFLINE", tone: "blocked" };
   }
-  return { text: "IDLE", tone: "warn" };
+  return { text: "IDLE", tone: "warning" };
 }
 
 export function ActivityStrip({ state }: ActivityStripProps) {
@@ -54,22 +55,20 @@ export function ActivityStrip({ state }: ActivityStripProps) {
 
   return (
     <section className="wb-activity-well" aria-label="Activity Strip">
-      <div className="wb-pane-header">
+      <div className="wb-pane-header crt-voice-names">
         <span>Activity</span>
-        <span className={`wb-badge wb-badge--${status.tone}`} aria-live="polite">
+        <Status tone={status.tone} appearance="chip" compact live>
           {status.text} · seq {state.lastSeq}
-        </span>
+        </Status>
       </div>
       {ordered.length === 0 ? (
-        <p className="wb-empty" style={{ padding: "10px" }}>
-          No studio events yet.
-        </p>
+        <p className="wb-empty wb-empty--padded">No studio events yet.</p>
       ) : (
         <ol className="wb-activity-list" aria-label="Studio events">
           {ordered.map((event) => (
             <li key={event.seq} className="wb-activity-item">
-              <span className="wb-seq">{formatSeq(event.seq)}</span>
-              <span className="wb-kind">{event.kind}</span>
+              <span className="wb-seq crt-voice-counts">{formatSeq(event.seq)}</span>
+              <span className="wb-kind crt-voice-counts">{event.kind}</span>
               <span className="wb-summary">{summarizeEvent(event)}</span>
             </li>
           ))}

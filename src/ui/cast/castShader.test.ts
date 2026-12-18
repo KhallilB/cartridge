@@ -177,4 +177,44 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     expect(compositor.hasMaterial("cast")).toBe(true);
     expect(compositor.hasMaterial("dock")).toBe(true);
   });
+
+  it("invalidates and deletes cached GL program when registerMaterial overwrites an existing id", () => {
+    const glCanvas = document.createElement("canvas");
+    const mock = createMockWebGL2Context();
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const renderer = createCastRendererOn(compositor);
+    const { canvas } = createTargetCanvas();
+
+    expect(renderer.mount(canvas)).toBe(true);
+    expect(mock.counts.programsCreated).toBe(1);
+
+    compositor.registerMaterial({
+      id: "cast",
+      vert: "#version 300 es\nvoid main(){gl_Position=vec4(0.0);}",
+      frag: "#version 300 es\nprecision mediump float;out vec4 c;void main(){c=vec4(1.0);}",
+      uniformNames: ["u_state"],
+    });
+    expect(mock.counts.deletedPrograms).toBe(1);
+
+    renderer.render(makeSampleUniforms("filled"));
+    expect(mock.counts.programsCreated).toBe(2);
+    renderer.dispose();
+  });
+
+  it("releases prior compositor ref if mount is called twice on the same renderer", () => {
+    const glCanvas = document.createElement("canvas");
+    const mock = createMockWebGL2Context();
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const renderer = createCastRendererOn(compositor);
+    const first = createTargetCanvas();
+    const second = createTargetCanvas();
+
+    expect(renderer.mount(first.canvas)).toBe(true);
+    expect(renderer.mount(second.canvas)).toBe(true);
+    renderer.dispose();
+    expect(mock.counts.deletedPrograms).toBe(mock.counts.programsCreated);
+    expect(mock.counts.deletedVaos).toBe(2);
+  });
 });

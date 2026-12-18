@@ -134,6 +134,11 @@ export function createWebGL2Compositor(
 
   return {
     registerMaterial(def) {
+      const existing = programs.get(def.id);
+      if (existing) {
+        if (gl) gl.deleteProgram(existing.program);
+        programs.delete(def.id);
+      }
       defs.set(def.id, def);
     },
     hasMaterial(id) {

@@ -47,6 +47,7 @@ export function createCastRendererOn(compositor: SharedWebGL2Compositor): CastRe
 
   return {
     mount(canvas, onContextLost) {
+      if (mounted) this.dispose();
       const ctx2d = canvas.getContext("2d");
       if (!ctx2d || !compositor.acquire(CAST_MATERIAL_ID, onContextLost)) return false;
       targetCanvas = canvas;

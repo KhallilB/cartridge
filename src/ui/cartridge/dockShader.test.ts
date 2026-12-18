@@ -133,4 +133,13 @@ describe("WebGL2 dock shader renderer", () => {
     expect(counts.deletedPrograms).toBeGreaterThanOrEqual(1);
     expect(counts.deletedVaos).toBe(1);
   });
+
+  it("includes unseated latches in the dock silhouette before the transparent early return", () => {
+    const frag = DOCK_MATERIAL.frag;
+    const latchIdx = frag.indexOf("inLatch");
+    const earlyReturnIdx = frag.indexOf("if (shape < 0.5)");
+    expect(latchIdx).toBeGreaterThan(-1);
+    expect(earlyReturnIdx).toBeGreaterThan(latchIdx);
+    expect(frag.slice(latchIdx, earlyReturnIdx)).toContain("inLatch");
+  });
 });

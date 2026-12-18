@@ -25,7 +25,12 @@ void main() {
   float postSlope = 0.74 - abs(uv.x - 0.5) * 0.1763;
   float inPost = inPostX * step(uv.y, postSlope);
   float inBase = step(uv.y, 0.42);
-  float shape = max(inPost, inBase);
+
+  // Latches on inner post walls: halfway when unseated, down when seated.
+  float latchY = mix(0.54, 0.36, clamp(u_seat, 0.0, 1.0));
+  float inLatch = step(abs(abs(uv.x - 0.5) - 0.34), 0.03) * step(abs(uv.y - latchY), 0.05);
+
+  float shape = max(max(inPost, inBase), inLatch);
   if (shape < 0.5) {
     fragColor = vec4(0.0);
     return;
@@ -50,9 +55,6 @@ void main() {
   float inKey = step(abs(uv.x - 0.5), 0.025) * step(0.30, uv.y) * step(uv.y, 0.44);
   col = mix(col, stoneWell * 0.7, inKey);
 
-  // Latches on inner post walls: halfway when unseated, down when seated.
-  float latchY = mix(0.54, 0.36, clamp(u_seat, 0.0, 1.0));
-  float inLatch = step(abs(abs(uv.x - 0.5) - 0.34), 0.03) * step(abs(uv.y - latchY), 0.05);
   col = mix(col, mix(stoneBase * 0.75, u_lead, u_seat * 0.6), inLatch);
 
   // Center-out contact lights along the rail while seated.

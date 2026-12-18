@@ -3,7 +3,6 @@
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::persistence::blobs::sha256_hex;
 use crate::persistence::bps::{apply_bps_bounded, create_bps, BpsError};
@@ -107,18 +106,16 @@ impl PatchFile {
 
     /// Writes a new file; an existing file is kept, and is an error unless its bytes are identical.
     pub fn write_new(&self, bytes: &[u8]) -> StoreResult<()> {
-        if let Some(folder) = self.0.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let (pid, seq) = (std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed));
-        self.write_via(
-            &self.0.with_extension(format!("bps.{pid}-{seq}.tmp")),
-            bytes,
-        )
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(folder)?;
+        // Random, so a file left by a crashed export never blocks a later one.
+        let mut seed = [0u8; 8];
+        getrandom::fill(&mut seed).map_err(|e| E::Io(e.to_string()))?;
+        let tmp = format!(".cartridge-{:016x}.tmp", u64::from_be_bytes(seed));
+        self.write_via(&folder.join(tmp), bytes)
     }
 
-    /// Links last, so an interrupted export never claims the final name.
+    /// Links last, so an interrupted export leaves no file under the final name.
     fn write_via(&self, tmp: &Path, bytes: &[u8]) -> StoreResult<()> {
         // Exclusive create: a planted link must not redirect the write.
         let file = File::create_new(tmp)?;
@@ -130,7 +127,8 @@ impl PatchFile {
                     return Ok(());
                 }
                 Err(E::InvalidInput(
-                    "a different patch already uses this name".into(),
+                    "a different or unfinished patch already uses this name; delete it or pick another name"
+                        .into(),
                 ))
             }
             other => Ok(other?),
@@ -151,7 +149,7 @@ fn publish_new(tmp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
-/// Fallback for filesystems without hard links, such as exFAT.
+/// Fallback for filesystems without hard links, such as exFAT; a crash here leaves a partial file.
 fn create_exclusive(dest: &Path, bytes: &[u8]) -> io::Result<()> {
     let written = write_synced(File::create_new(dest)?, bytes);
     if written.is_err() {

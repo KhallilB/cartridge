@@ -1,4 +1,4 @@
-use std::ffi::{c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr::{self, NonNull};
 use std::sync::Once;
 
@@ -6,7 +6,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::emulator::audio::AUDIO_RING_CAPACITY;
 use crate::emulator::core::{
-    EmulatorCore, EmulatorError, FRAME_PIXELS, FRAME_RGBA_BYTES, GBA_WIDTH,
+    CoreState, EmulatorCore, EmulatorError, FRAME_PIXELS, FRAME_RGBA_BYTES, GBA_WIDTH,
 };
 
 #[allow(
@@ -21,10 +21,18 @@ mod sys {
 }
 
 const MIN_GBA_ROM_BYTES: usize = 0xC0;
-const AUDIO_BUFFER_FRAMES: usize = 2048;
+// One video frame at 192 kHz is ~3,214 stereo pairs; mGBA discards anything past this.
+const AUDIO_BUFFER_FRAMES: usize = 4096;
 const AUDIO_SCRATCH_FRAMES: usize = 2048;
 const AUDIO_SCRATCH_SAMPLES: usize = AUDIO_SCRATCH_FRAMES * 2;
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
+const EWRAM_BLOCK: u32 = 0x02;
+const IWRAM_BLOCK: u32 = 0x03;
+
+extern "C" {
+    // `savedataClone` hands back memory from the C allocator.
+    fn free(ptr: *mut c_void);
+}
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 type CLogVaList = *mut sys::__va_list_tag;
@@ -163,6 +171,50 @@ impl MgbaCore {
         }
     }
 
+    fn reset(&mut self) {
+        // SAFETY: `raw` is a live, initialized core for the life of `self`.
+        unsafe {
+            let m = self.raw.as_mut();
+            if let Some(reset_fn) = m.reset {
+                reset_fn(m);
+            }
+        }
+        self.configure_audio_rates();
+    }
+
+    fn attach_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
+        if !self.rom_loaded {
+            return Err(EmulatorError::RomNotLoaded);
+        }
+        if save.is_empty() {
+            return Err(EmulatorError::SaveRejected);
+        }
+        // SAFETY: VFileMemChunk copies `save`; the core owns and closes the file once `loadSave` runs.
+        unsafe {
+            let m = self.raw.as_mut();
+            let load = m.loadSave.ok_or(EmulatorError::SaveRejected)?;
+            let vf = sys::VFileMemChunk(save.as_ptr().cast::<c_void>(), save.len());
+            if vf.is_null() || !load(m, vf) {
+                return Err(EmulatorError::SaveRejected);
+            }
+        }
+        Ok(())
+    }
+
+    fn state_words(&mut self) -> Result<usize, EmulatorError> {
+        if !self.rom_loaded {
+            return Err(EmulatorError::RomNotLoaded);
+        }
+        // SAFETY: `stateSize` only reads a compile-time struct size.
+        let size = unsafe {
+            let m = self.raw.as_mut();
+            m.stateSize.map_or(0, |size| size(m))
+        };
+        (size > 0)
+            .then(|| size.div_ceil(size_of::<u64>()))
+            .ok_or(EmulatorError::StateRejected)
+    }
+
     fn convert_video_to_back_buffer(&mut self) {
         let back = 1 - self.front_buffer;
         let dst = &mut *self.rgba_buffers[back];
@@ -261,6 +313,8 @@ impl EmulatorCore for MgbaCore {
                 return Err(EmulatorError::InvalidRom("not a valid GBA ROM header"));
             }
 
+            // loadROM frees the previous image first, so a failure leaves nothing to run.
+            self.rom_loaded = false;
             let loaded = m.loadROM.is_some_and(|load| load(m, vf));
             if !loaded {
                 if let Some(close_fn) = (*vf).close {
@@ -268,14 +322,10 @@ impl EmulatorCore for MgbaCore {
                 }
                 return Err(EmulatorError::InvalidRom("mCore::loadROM rejected image"));
             }
-
-            if let Some(reset_fn) = m.reset {
-                reset_fn(m);
-            }
         }
 
         self.rom_loaded = true;
-        self.configure_audio_rates();
+        self.reset();
         Ok(())
     }
 
@@ -334,12 +384,109 @@ impl EmulatorCore for MgbaCore {
         }
         count
     }
+
+    fn core_version(&self) -> String {
+        // SAFETY: `projectVersion` is a static NUL-terminated string literal in libmgba.
+        let version = unsafe { CStr::from_ptr(sys::projectVersion) };
+        format!("libmgba {}", version.to_string_lossy())
+    }
+
+    fn save_state(&mut self) -> Result<CoreState, EmulatorError> {
+        let words = self.state_words()?;
+        let mut state = vec![0u64; words];
+        // SAFETY: a ROM is loaded and `state` is aligned and at least `stateSize` bytes long.
+        let saved = unsafe {
+            let m = self.raw.as_mut();
+            m.saveState
+                .is_some_and(|save| save(m, state.as_mut_ptr().cast()))
+        };
+        saved
+            .then_some(CoreState(state))
+            .ok_or(EmulatorError::StateRejected)
+    }
+
+    fn load_state(&mut self, state: &CoreState) -> Result<(), EmulatorError> {
+        if state.0.len() != self.state_words()? {
+            return Err(EmulatorError::StateRejected);
+        }
+        let save = self.battery_save();
+        // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
+        let loaded = unsafe {
+            let m = self.raw.as_mut();
+            m.loadState
+                .is_some_and(|load| load(m, state.0.as_ptr().cast()))
+        };
+        if !loaded {
+            return Err(EmulatorError::StateRejected);
+        }
+        // A state from before the save chip was detected makes mGBA free the chip's contents.
+        match save {
+            Some(save) if self.battery_save().as_ref() != Some(&save) => self.attach_save(&save),
+            _ => Ok(()),
+        }
+    }
+
+    fn battery_save(&mut self) -> Option<Vec<u8>> {
+        if !self.rom_loaded {
+            return None;
+        }
+        let mut data: *mut c_void = ptr::null_mut();
+        // SAFETY: `savedataClone` returns a malloc'd block of `size` bytes that we own, or null.
+        unsafe {
+            let m = self.raw.as_mut();
+            let size = m.savedataClone.map_or(0, |clone| clone(m, &mut data));
+            if data.is_null() {
+                return None;
+            }
+            let save = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+            free(data);
+            Some(save)
+        }
+    }
+
+    fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
+        self.attach_save(save)?;
+        self.reset();
+        Ok(())
+    }
+
+    fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError> {
+        let invalid = EmulatorError::InvalidAddress {
+            address,
+            len: out.len(),
+        };
+        // mGBA numbers these memory blocks by the top byte of their address.
+        let block = address >> 24;
+        if !matches!(block, EWRAM_BLOCK | IWRAM_BLOCK) {
+            return Err(invalid);
+        }
+        let start = (address & 0x00FF_FFFF) as usize;
+        let mut size = 0;
+        // SAFETY: the core owns both RAM blocks for its whole life and `&mut self` excludes writers.
+        let ram = unsafe {
+            let m = self.raw.as_mut();
+            let data = m
+                .getMemoryBlock
+                .map_or(ptr::null_mut(), |get| get(m, block as usize, &mut size));
+            if data.is_null() {
+                return Err(invalid);
+            }
+            std::slice::from_raw_parts(data.cast::<u8>(), size)
+        };
+        let end = start.checked_add(out.len());
+        let Some(bytes) = end.and_then(|end| ram.get(start..end)) else {
+            return Err(invalid);
+        };
+        out.copy_from_slice(bytes);
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::emulator::core::GBA_KEY_A;
+    use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE};
     use crate::homebrew_fixture::build_homebrew_rom;
 
     #[test]
@@ -418,5 +565,100 @@ mod tests {
         assert_eq!(total_drained % 2, 0, "stereo PCM sample count must be even");
         // Subsequent drain returns 0 immediately without blocking.
         assert_eq!(core.drain_audio(&mut samples), 0);
+    }
+
+    fn booted(rom: &[u8]) -> MgbaCore {
+        let mut core = MgbaCore::new(44_100).expect("create MgbaCore");
+        core.load_rom(rom).expect("load ROM");
+        core
+    }
+
+    fn step(core: &mut MgbaCore, frames: usize) {
+        for _ in 0..frames {
+            core.step_frame().expect("step frame");
+        }
+    }
+
+    fn ram(core: &mut MgbaCore, address: u32) -> [u8; 4] {
+        let mut out = [0u8; 4];
+        core.read_work_ram(address, &mut out)
+            .expect("read work RAM");
+        out
+    }
+
+    #[test]
+    fn battery_save_moves_to_a_fresh_core_for_sram_and_flash_with_rtc() {
+        for game_code in [b"CHB0", b"BPEE"] {
+            let rom = build_battery_rom(game_code);
+            let mut old = booted(&rom);
+            step(&mut old, 2);
+            assert_eq!(ram(&mut old, EWRAM)[0], 0xFF, "blank save chip");
+            old.set_keys(GBA_KEY_A);
+            // Past mGBA's 15-frame write-back delay, which rewrites the save file for RTC games.
+            step(&mut old, 40);
+
+            let save = old.battery_save().expect("battery save");
+            let mut new = booted(&rom);
+            new.load_battery_save(&save).expect("install battery save");
+            step(&mut new, 40);
+            assert_eq!(ram(&mut new, EWRAM)[0], SAVED_BYTE, "{game_code:?}");
+            assert_eq!(new.battery_save(), Some(save), "{game_code:?}");
+        }
+    }
+
+    #[test]
+    fn save_state_restores_work_ram_and_rejects_foreign_layouts() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        step(&mut core, 5);
+        let counter = ram(&mut core, EWRAM + 4);
+        let state = core.save_state().expect("save state");
+        step(&mut core, 5);
+        assert_ne!(ram(&mut core, EWRAM + 4), counter);
+
+        core.load_state(&state).expect("load state");
+        assert_eq!(ram(&mut core, EWRAM + 4), counter);
+
+        let truncated = CoreState(state.0[1..].to_vec());
+        assert_eq!(
+            core.load_state(&truncated),
+            Err(EmulatorError::StateRejected)
+        );
+        assert!(core.core_version().contains("0.10"));
+    }
+
+    #[test]
+    fn loading_a_state_from_before_the_first_save_keeps_the_battery_save() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        let before_chip_detected = core.save_state().expect("save state");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        let save = core.battery_save();
+        assert!(save.is_some());
+        core.load_state(&before_chip_detected).expect("load state");
+        assert!(core.battery_save() == save, "battery save was dropped");
+        step(&mut core, 2);
+        assert_eq!(ram(&mut core, EWRAM)[0], SAVED_BYTE);
+    }
+
+    #[test]
+    fn work_ram_reads_stop_at_region_bounds() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        let mut out = [0u8; 4];
+        for address in [EWRAM, 0x0203_FFFC, 0x0300_0000, 0x0300_7FFC] {
+            assert_eq!(core.read_work_ram(address, &mut out), Ok(()));
+        }
+        for address in [
+            0,
+            0x0203_FFFD,
+            0x0204_0000,
+            0x0300_7FFD,
+            0x0400_0000,
+            u32::MAX,
+        ] {
+            assert_eq!(
+                core.read_work_ram(address, &mut out),
+                Err(EmulatorError::InvalidAddress { address, len: 4 })
+            );
+        }
     }
 }

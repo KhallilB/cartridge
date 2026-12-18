@@ -8,6 +8,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::emulator::service::ServiceError;
 use crate::persistence::store::{
     PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
     MAX_CHECKPOINT_LIST_LIMIT,
@@ -65,6 +66,7 @@ pub enum RuntimeError {
     LocalApprovalRequired { command: String },
     InvalidParams(String),
     Persistence(Pe),
+    Emulator(ServiceError),
     WriterUnavailable,
     Internal(String),
 }
@@ -81,6 +83,7 @@ impl RuntimeError {
             Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
             Self::Persistence(Pe::NotFound) => "NOT_FOUND",
             Self::Persistence(Pe::RomAlreadyImported { .. }) => "ROM_ALREADY_IMPORTED",
+            Self::Emulator(e) => e.code(),
             Self::Persistence(_) | Self::WriterUnavailable | Self::Internal(_) => "INTERNAL",
         }
     }
@@ -105,6 +108,7 @@ impl fmt::Display for RuntimeError {
             }
             Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
             Self::Persistence(e) => write!(f, "{e}"),
+            Self::Emulator(e) => write!(f, "{e}"),
             Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
         }

@@ -155,7 +155,9 @@ impl McpGateway {
         let tool_result = match outcome {
             Ok(val) => CallToolResult::ok(&val)?,
             // MCP 2025-03-26: return domain/execution failures as recoverable tool results.
-            Err(err @ RuntimeError::Persistence(_)) => CallToolResult::err(&err.to_payload())?,
+            Err(err @ (RuntimeError::Persistence(_) | RuntimeError::Emulator(_))) => {
+                CallToolResult::err(&err.to_payload())?
+            }
             Err(err) => return Err(JsonRpcError::from_runtime(&err)),
         };
         serde_json::to_value(tool_result)

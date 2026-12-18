@@ -501,10 +501,55 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
     assert_eq!(c1.summary, "proposal:prop-1");
 
     // Newest-first ordering: rev DESC, created_at DESC, id DESC.
-    let list = store.list_checkpoints("p1").expect("list checkpoints");
-    assert_eq!(list.len(), 2);
-    assert_eq!(list[0].id, c1.id);
-    assert_eq!(list[1].id, c0.id);
+    let page = store
+        .list_checkpoints_page("p1", 0, 50, 64 * 1024)
+        .expect("list checkpoints");
+    assert_eq!(page.total, 2);
+    assert!(!page.truncated);
+    assert_eq!(page.next_offset, None);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, c1.id);
+    assert_eq!(page.items[1].id, c0.id);
+
+    // Pagination and byte-budget truncation advance cursor without stalling.
+    let p_one = store
+        .list_checkpoints_page("p1", 0, 1, 64 * 1024)
+        .expect("page 1");
+    assert_eq!(
+        (p_one.items.len(), p_one.truncated, p_one.next_offset),
+        (1, true, Some(1))
+    );
+    assert_eq!(p_one.items[0].id, c1.id);
+    let p_two = store
+        .list_checkpoints_page("p1", 1, 1, 64 * 1024)
+        .expect("page 2");
+    assert_eq!(
+        (p_two.items.len(), p_two.truncated, p_two.next_offset),
+        (1, false, None)
+    );
+    assert_eq!(p_two.items[0].id, c0.id);
+    // Tiny byte budget still emits at least 1 item so cursor never stalls.
+    let tiny = store
+        .list_checkpoints_page("p1", 0, 50, 1)
+        .expect("tiny budget page");
+    assert_eq!(
+        (tiny.items.len(), tiny.truncated, tiny.next_offset),
+        (1, true, Some(1))
+    );
+    assert!(matches!(
+        store.pin_checkpoint(
+            "p1",
+            0,
+            &"x".repeat(257),
+            crate::persistence::store::CheckpointKind::Manual,
+            41
+        ),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.list_checkpoints_page("p1", 0, 201, 64 * 1024),
+        Err(PersistenceError::InvalidInput(_))
+    ));
 
     // Rewind to c0 creates forward-only rev 2 without duplicating blobs or mutating history.
     let blobs_dir = dir.path.join("blobs").join("sha256");

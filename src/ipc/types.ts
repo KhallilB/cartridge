@@ -158,3 +158,13 @@ export interface CheckpointPinnedEvent extends StudioEvent {
   readonly kind: "checkpoint.pinned";
   readonly payload: CheckpointRecord;
 }
+
+export interface CheckpointListResponse {
+  readonly project_id: string;
+  readonly items: readonly CheckpointRecord[];
+  readonly total: number;
+  readonly offset: number;
+  readonly limit: number;
+  readonly truncated: boolean;
+  readonly next_offset: number | null;
+}

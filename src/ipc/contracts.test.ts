@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
-  parseCheckpointList,
+  parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
   parseCommandMetaList,
@@ -214,11 +214,32 @@ describe("IPC boundary parsers (fail-closed)", () => {
       expect(parsed.value.label).toBe("Initial import");
     }
 
-    const list = parseCheckpointList([
-      validRecord,
-      { ...validRecord, id: "chk-2", kind: "manual" },
-    ]);
+    const list = parseCheckpointListResponse({
+      project_id: "proj-1",
+      items: [validRecord, { ...validRecord, id: "chk-2", kind: "manual" }],
+      total: 3,
+      offset: 0,
+      limit: 2,
+      truncated: true,
+      next_offset: 2,
+    });
     expect(list.ok).toBe(true);
+    if (list.ok) {
+      expect(list.value.items).toHaveLength(2);
+      expect(list.value.next_offset).toBe(2);
+    }
+    expect(parseCheckpointListResponse({ project_id: "proj-1", items: [] }).ok).toBe(false);
+    expect(
+      parseCheckpointListResponse({
+        project_id: "proj-1",
+        items: [validRecord],
+        total: 1,
+        offset: 0,
+        limit: 50,
+        truncated: false,
+        next_offset: -1,
+      }).ok,
+    ).toBe(false);
 
     const pinned = parseCheckpointPinnedEvent({
       seq: 2,

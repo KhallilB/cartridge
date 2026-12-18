@@ -832,7 +832,7 @@ async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
     .await
     .expect("commit rev 1");
 
-    // Empty/whitespace label fails with INVALID_PARAMS.
+    // Empty/whitespace and over-256-char labels fail with INVALID_PARAMS.
     let blank = reg
         .dispatch(
             "checkpoint_pin",
@@ -842,6 +842,15 @@ async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
         .await
         .expect_err("whitespace label must fail");
     assert_eq!(blank.code(), "INVALID_PARAMS");
+    let too_long = reg
+        .dispatch(
+            "checkpoint_pin",
+            json!({"project_id": "proj-1", "rev": 0, "label": "a".repeat(257)}),
+            &ctx,
+        )
+        .await
+        .expect_err("over-length label must fail");
+    assert_eq!(too_long.code(), "INVALID_PARAMS");
 
     // Unknown revision fails with NOT_FOUND.
     let bad_rev = reg
@@ -890,10 +899,30 @@ async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
         client_id: "agent-chk".into(),
     };
     let listed = reg
-        .dispatch("checkpoint_list", json!({"project_id": "proj-1"}), &mcp_ctx)
+        .dispatch(
+            "checkpoint_list",
+            json!({"project_id": "proj-1", "offset": 0, "limit": 10}),
+            &mcp_ctx,
+        )
         .await
         .expect("MCP agent can list checkpoints");
-    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["project_id"], "proj-1");
+    assert_eq!(listed["total"], 1);
+    assert_eq!(listed["offset"], 0);
+    assert_eq!(listed["limit"], 10);
+    assert_eq!(listed["truncated"], false);
+    assert!(listed["next_offset"].is_null());
+    assert_eq!(listed["items"].as_array().map(Vec::len), Some(1));
+
+    let bad_limit = reg
+        .dispatch(
+            "checkpoint_list",
+            json!({"project_id": "proj-1", "limit": 201}),
+            &mcp_ctx,
+        )
+        .await
+        .expect_err("limit > 200 must fail");
+    assert_eq!(bad_limit.code(), "INVALID_PARAMS");
 
     let mcp_pin = reg
         .dispatch(

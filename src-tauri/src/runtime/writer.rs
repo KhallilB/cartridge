@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::persistence::store::{
-    Checkpoint, CheckpointKind, NewProposal, PersistenceError as Pe, Project, ProjectStore,
-    Proposal, Revision, StoreResult, StoredEvent,
+    Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
+    Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
 };
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
@@ -108,13 +108,14 @@ impl ProjectWriter {
         rom: Vec<u8>,
     ) -> Result<Project, RuntimeError> {
         let (id, title, clock) = (id.to_owned(), title.to_owned(), Arc::clone(&self.clock));
-        self.exec(move |s, events| {
+        self.exec(move |s, ev| {
             if s.get_project(&id).is_ok() {
                 return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
             }
-            let (proj, chk) = s.import_project(&id, &title, &rom, clock())?;
-            publish_after_commit(events, &proj.id, StudioEventKind::ProjectOpened, &proj);
-            publish_after_commit(events, &proj.id, StudioEventKind::CheckpointPinned, &chk);
+            let proj = s.create_project(&id, &title, &rom)?;
+            let chk = s.pin_checkpoint(&id, 0, "Initial import", CheckpointKind::Auto, clock())?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
+            publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
             Ok(proj)
         })
         .await
@@ -435,11 +436,16 @@ impl ProjectWriter {
         .await
     }
 
-    pub async fn list_checkpoints(&self, pid: &str) -> Result<Vec<Checkpoint>, RuntimeError> {
+    pub async fn list_checkpoints(
+        &self,
+        pid: &str,
+        off: usize,
+        lim: usize,
+    ) -> Result<CheckpointListResponse, RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| {
             let _ = s.get_project(&pid)?;
-            s.list_checkpoints(&pid)
+            s.list_checkpoints_page(&pid, off, lim, MAX_CHECKPOINT_LIST_BYTES)
         })
         .await
     }
@@ -452,12 +458,8 @@ impl ProjectWriter {
         let (pid, chk_id, clock) = (pid.to_owned(), chk_id.to_owned(), Arc::clone(&self.clock));
         self.exec(move |s, ev| {
             let rev = s.rewind_to_checkpoint(&pid, &chk_id, clock())?;
-            publish_after_commit(
-                ev,
-                &rev.project_id,
-                StudioEventKind::RevisionCommitted,
-                &rev,
-            );
+            let k = StudioEventKind::RevisionCommitted;
+            publish_after_commit(ev, &rev.project_id, k, &rev);
             Ok(rev)
         })
         .await

@@ -8,7 +8,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::persistence::store::PersistenceError as Pe;
+use crate::persistence::store::{
+    PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
+    MAX_CHECKPOINT_LIST_LIMIT,
+};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::BytePatch;
@@ -237,6 +240,8 @@ struct CheckpointPinParams {
 #[serde(deny_unknown_fields)]
 struct CheckpointListParams {
     project_id: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -427,36 +432,40 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         },
     )?;
     let s = json!({"type": "string", "minLength": 1});
+    let pin_p = json!({"project_id": s, "rev": {"type": "integer", "minimum": 0}, "label": {"type": "string", "minLength": 1, "maxLength": MAX_CHECKPOINT_LABEL_LEN}});
+    let list_p = json!({"project_id": s, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": MAX_CHECKPOINT_LIST_LIMIT}});
     add(
         reg,
         "checkpoint_pin",
         "Pin a committed revision as a named manual checkpoint",
         RiskLevel::CommitMutation,
-        obj_schema(
-            &["project_id", "rev", "label"],
-            json!({"project_id": s, "rev": {"type": "integer", "minimum": 0}, "label": s}),
-        ),
+        obj_schema(&["project_id", "rev", "label"], pin_p),
         |p, c| async move {
             let r: CheckpointPinParams = parse(p)?;
             if r.rev < 0 {
                 return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
             }
-            to_json(
-                &c.writer
-                    .pin_checkpoint(&r.project_id, r.rev, &r.label)
-                    .await?,
-            )
+            let v = c
+                .writer
+                .pin_checkpoint(&r.project_id, r.rev, &r.label)
+                .await?;
+            to_json(&v)
         },
     )?;
     add(
         reg,
         "checkpoint_list",
-        "List project checkpoints newest-first with revision summaries",
+        "List project checkpoints newest-first with bounded pagination",
         RiskLevel::ReadOnly,
-        obj_schema(&["project_id"], json!({"project_id": s})),
+        obj_schema(&["project_id"], list_p),
         |p, c| async move {
             let r: CheckpointListParams = parse(p)?;
-            to_json(&c.writer.list_checkpoints(&r.project_id).await?)
+            let n = r.limit.unwrap_or(DEFAULT_CHECKPOINT_LIST_LIMIT);
+            let v = c
+                .writer
+                .list_checkpoints(&r.project_id, r.offset.unwrap_or(0), n)
+                .await?;
+            to_json(&v)
         },
     )?;
     add(
@@ -470,11 +479,11 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
         ),
         |p, c| async move {
             let r: CheckpointRewindParams = parse(p)?;
-            to_json(
-                &c.writer
-                    .rewind_to_checkpoint(&r.project_id, &r.checkpoint_id)
-                    .await?,
-            )
+            let v = c
+                .writer
+                .rewind_to_checkpoint(&r.project_id, &r.checkpoint_id)
+                .await?;
+            to_json(&v)
         },
     )
 }

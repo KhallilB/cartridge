@@ -26,8 +26,12 @@ const SEL_PROJ: &str =
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
-const SEL_CHKS: &str = "SELECT c.id,c.project_id,c.rev,c.label,c.kind,r.summary,r.blob_sha256,c.created_at FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 ORDER BY c.rev DESC, c.created_at DESC, c.id DESC";
+const SEL_CHKS: &str = "SELECT c.id,c.project_id,c.rev,c.label,c.kind,r.summary,r.blob_sha256,c.created_at FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 ORDER BY c.rev DESC, c.created_at DESC, c.id DESC LIMIT ?2 OFFSET ?3";
 const SEL_CHK_ID: &str = "SELECT c.label,r.blob_sha256 FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 AND c.id=?2";
+pub const DEFAULT_CHECKPOINT_LIST_LIMIT: usize = 50;
+pub const MAX_CHECKPOINT_LIST_LIMIT: usize = 200;
+pub const MAX_CHECKPOINT_LIST_BYTES: usize = 64 * 1024;
+pub const MAX_CHECKPOINT_LABEL_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
@@ -144,6 +148,17 @@ pub struct Checkpoint {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointListResponse {
+    pub project_id: String,
+    pub items: Vec<Checkpoint>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
+}
+
 /// Single-writer synchronous store backed by SQLite WAL and SHA-256 blobs.
 pub struct ProjectStore {
     conn: Connection,
@@ -170,53 +185,18 @@ impl ProjectStore {
     }
 
     pub fn create_project(&mut self, id: &str, title: &str, rom: &[u8]) -> StoreResult<Project> {
-        Ok(self.init_project(id, title, rom, unix_now(), false)?.0)
-    }
-
-    pub fn import_project(
-        &mut self,
-        id: &str,
-        title: &str,
-        rom: &[u8],
-        now: i64,
-    ) -> StoreResult<(Project, Checkpoint)> {
-        let (p, chk) = self.init_project(id, title, rom, now, true)?;
-        Ok((p, chk.ok_or(E::NotFound)?))
-    }
-
-    fn init_project(
-        &mut self,
-        id: &str,
-        title: &str,
-        rom: &[u8],
-        now: i64,
-        auto_pin: bool,
-    ) -> StoreResult<(Project, Option<Checkpoint>)> {
         if id.trim().is_empty() || title.trim().is_empty() {
             return Err(E::InvalidInput("project id/title empty".into()));
         }
+        let now = unix_now();
         let sha = self.blobs.write_atomic(rom)?.as_str().to_owned();
         let tx = self.tx()?;
         tx.execute(INS_PROJ, (id, title, &sha, now))?;
         tx.execute(INS_REV, (id, 0i64, &sha, None::<i64>, "base", now))?;
         let ev = json!({"project_id": id, "base_blob_sha256": &sha}).to_string();
         tx.execute(INS_EVT, (id, "project.created", ev, now))?;
-        let chk = if auto_pin {
-            let meta = ("base".into(), sha);
-            Some(insert_chk(
-                &tx,
-                id,
-                0,
-                "Initial import",
-                CheckpointKind::Auto,
-                meta,
-                now,
-            )?)
-        } else {
-            None
-        };
         tx.commit()?;
-        Ok((self.get_project(id)?, chk))
+        self.get_project(id)
     }
 
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
@@ -377,25 +357,77 @@ impl ProjectStore {
         kind: CheckpointKind,
         now: i64,
     ) -> StoreResult<Checkpoint> {
-        let trimmed = label.trim();
-        if pid.trim().is_empty() || trimmed.is_empty() {
-            return Err(E::InvalidInput("checkpoint label must be non-empty".into()));
+        let t = label.trim();
+        if pid.trim().is_empty() || t.is_empty() || t.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
+            return Err(E::InvalidInput(
+                "checkpoint label must be 1..=256 chars".into(),
+            ));
         }
+        let mut buf = [0u8; 8];
+        getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;
+        let id = format!("chk-{:016x}", u64::from_be_bytes(buf));
+        let k = match kind {
+            CheckpointKind::Manual => "manual",
+            CheckpointKind::Auto => "auto",
+        };
         let tx = self.tx()?;
         let q = "SELECT summary, blob_sha256 FROM revisions WHERE project_id=?1 AND rev=?2";
-        let meta: (String, String) = tx
+        let (summary, blob_sha256): (String, String) = tx
             .query_row(q, (pid, rev), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or(E::NotFound)?;
-        let chk = insert_chk(&tx, pid, rev, trimmed, kind, meta, now)?;
+        tx.execute(INS_CHK, (&id, pid, rev, t, k, now))?;
+        let ev = json!({"id": &id, "rev": rev, "label": t, "kind": k}).to_string();
+        tx.execute(INS_EVT, (pid, "checkpoint.pinned", ev, now))?;
         tx.commit()?;
-        Ok(chk)
+        Ok(Checkpoint {
+            id,
+            project_id: pid.into(),
+            rev,
+            label: t.into(),
+            kind,
+            summary,
+            blob_sha256,
+            created_at: now,
+        })
     }
 
-    pub fn list_checkpoints(&self, pid: &str) -> StoreResult<Vec<Checkpoint>> {
+    pub fn list_checkpoints_page(
+        &self,
+        pid: &str,
+        offset: usize,
+        limit: usize,
+        max_bytes: usize,
+    ) -> StoreResult<CheckpointListResponse> {
+        if limit == 0 || limit > MAX_CHECKPOINT_LIST_LIMIT || max_bytes == 0 {
+            return Err(E::InvalidInput("invalid checkpoint list bounds".into()));
+        }
+        let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+        let q = "SELECT COUNT(*) FROM checkpoints WHERE project_id=?1";
+        let total: usize = self.conn.query_row(q, [pid], |r| r.get(0))?;
         let mut st = self.conn.prepare(SEL_CHKS)?;
-        let rows = st.query_map([pid], row_chk)?;
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        let (mut items, mut used) = (Vec::new(), 0usize);
+        for row in st.query_map((pid, limit as i64, off), row_chk)? {
+            let item = row?;
+            let sz = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
+            if !items.is_empty() && used.saturating_add(sz) > max_bytes {
+                break;
+            }
+            used = used.saturating_add(sz);
+            items.push(item);
+        }
+        let next = offset.saturating_add(items.len());
+        let truncated = next < total;
+        let next_offset = truncated.then_some(next);
+        Ok(CheckpointListResponse {
+            project_id: pid.into(),
+            items,
+            total,
+            offset,
+            limit,
+            truncated,
+            next_offset,
+        })
     }
 
     pub fn rewind_to_checkpoint(
@@ -513,37 +545,6 @@ fn row_evt(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         kind: r.get(2)?,
         payload_json: r.get(3)?,
         created_at: r.get(4)?,
-    })
-}
-
-fn insert_chk(
-    c: &Connection,
-    pid: &str,
-    rev: i64,
-    label: &str,
-    kind: CheckpointKind,
-    (summary, blob_sha256): (String, String),
-    now: i64,
-) -> StoreResult<Checkpoint> {
-    let mut buf = [0u8; 8];
-    getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;
-    let id = format!("chk-{:016x}", u64::from_be_bytes(buf));
-    let k = match kind {
-        CheckpointKind::Manual => "manual",
-        CheckpointKind::Auto => "auto",
-    };
-    c.execute(INS_CHK, (&id, pid, rev, label, k, now))?;
-    let ev = json!({"id": &id, "rev": rev, "label": label, "kind": k}).to_string();
-    c.execute(INS_EVT, (pid, "checkpoint.pinned", ev, now))?;
-    Ok(Checkpoint {
-        id,
-        project_id: pid.into(),
-        rev,
-        label: label.into(),
-        kind,
-        summary,
-        blob_sha256,
-        created_at: now,
     })
 }
 

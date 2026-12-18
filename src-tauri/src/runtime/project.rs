@@ -684,9 +684,6 @@ mod tests {
         assert_eq!(chk.payload["kind"], "auto");
         assert!(rx.try_recv().is_err());
         assert_eq!(blob_count(&dir.0), 1);
-        let chks = ctx.writer.list_checkpoints("proj-hb").await.expect("chks");
-        assert_eq!(chks.len(), 1);
-        assert_eq!(chks[0].blob_sha256, EXPECTED_SHA256);
 
         // Duplicate project id fails closed with zero extra events.
         let dup = reg

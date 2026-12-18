@@ -59,6 +59,7 @@ pub fn run() {
                 &mut registry,
                 Arc::clone(&emulator_service),
             )?;
+            scenarios::register_scenario_commands(&mut registry)?;
             app.manage(emulator_service);
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             let runtime_state = runtime::bridge::RuntimeState::new(

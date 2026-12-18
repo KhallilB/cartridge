@@ -110,9 +110,9 @@ export function WorkbenchShell({
         </main>
 
         <aside className="wb-pane" aria-label="Emulator">
-          <section className="wb-emulator-well" data-kb-surface="recessed" aria-label="Emulator">
+          <div className="wb-emulator-well" data-kb-surface="recessed">
             {emulator}
-          </section>
+          </div>
         </aside>
       </div>
 

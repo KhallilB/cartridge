@@ -154,4 +154,11 @@ describe("WebGL2 dock shader renderer", () => {
     expect(frag).not.toContain("v_uv.y - dipOffset");
     expect(frag).toContain("float railY = v_uv.y + dipOffset");
   });
+
+  it("mirrors four contacts per side symmetrically around uv.x = 0.5 with a central key gap", () => {
+    const frag = DOCK_MATERIAL.frag;
+    expect(frag).toContain("float halfX = abs(uv.x - 0.5)");
+    expect(frag).toContain("inContactZone");
+    expect(frag).not.toContain("uv.x - 0.22");
+  });
 });

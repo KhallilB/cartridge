@@ -48,14 +48,17 @@ void main() {
   float edgeStep = smoothstep(0.02, 0.04, edgeDist) * (1.0 - smoothstep(0.04, 0.065, edgeDist));
   col += vec3(0.04) * edgeStep * u_detail;
 
-  // Contact springs visible only while unseated (1.0 - u_seat) across the central well.
-  float inWellX = step(abs(uv.x - 0.5), 0.28);
-  float springBand = inWellX * step(0.32, uv.y) * step(uv.y, 0.46);
-  float springTooth = step(0.45, fract((uv.x - 0.22) * 14.0));
+  // Four mirrored contacts on each side of the central alignment key gap (0.04..0.28).
+  float halfX = abs(uv.x - 0.5);
+  float inWellX = step(halfX, 0.28);
+  float inContactZone = step(0.04, halfX) * inWellX;
+  float contactCell = fract((halfX - 0.04) / 0.06);
+  float springTooth = inContactZone * step(0.22, contactCell) * step(contactCell, 0.78);
+  float springBand = step(0.32, uv.y) * step(uv.y, 0.46);
   col = mix(col, u_metal, springBand * springTooth * (1.0 - clamp(u_seat, 0.0, 1.0)));
 
-  // Alignment key block in the exact middle of the slot.
-  float inKey = step(abs(uv.x - 0.5), 0.025) * step(0.30, uv.y) * step(uv.y, 0.44);
+  // Alignment key block in the exact middle gap between left and right contacts.
+  float inKey = step(halfX, 0.025) * step(0.30, uv.y) * step(uv.y, 0.44);
   col = mix(col, stoneWell * 0.7, inKey);
 
   col = mix(col, mix(stoneBase * 0.75, u_lead, u_seat * 0.6), inLatch);
@@ -63,9 +66,9 @@ void main() {
   // Center-out contact lights along the rail while seated; only the rail dips on landing.
   float inRailBand = inWellX * step(0.11, railY) * step(railY, 0.23);
   col = mix(col, stoneWell * 0.85, inRailBand * 0.5);
-  float distFromCenter = abs(uv.x - 0.5) / 0.28;
+  float distFromCenter = clamp((halfX - 0.04) / 0.24, 0.0, 1.0);
   float lightLit = smoothstep(distFromCenter - 0.08, distFromCenter + 0.08, clamp(u_seat, 0.0, 1.0));
-  float inLightRow = inWellX * step(0.14, railY) * step(railY, 0.20) * springTooth;
+  float inLightRow = step(0.14, railY) * step(railY, 0.20) * springTooth;
   col = mix(col, u_lead * 1.15, inLightRow * lightLit * clamp(u_seat, 0.0, 1.0));
 
   vec3 srgb = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));

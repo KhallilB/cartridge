@@ -167,6 +167,8 @@ pub fn run() {
             runtime::bridge::command_list,
             runtime::bridge::command_invoke,
             runtime::emulator::emu_frame,
+            mcp::connection::mcp_connection,
+            mcp::connection::mcp_session_token,
         ])
         .build(tauri::generate_context!())
         .expect("error while building cartridge application")

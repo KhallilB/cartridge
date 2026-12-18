@@ -18,13 +18,13 @@ import {
   createTauriStudioClient,
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema } from "./ipc/types";
+import type { EntitySchema } from "./ipc/types";
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { createStudioStore } from "./state/studioStore";
+import { type ConnectionState, createStudioStore } from "./state/studioStore";
 
 export const APP_TITLE = "Cartridge";
 
@@ -99,33 +99,30 @@ function EmulatorPreviewSlot() {
   );
 }
 
+type LoadState =
+  | { readonly status: "loading"; readonly key: string }
+  | { readonly status: "error"; readonly key: string; readonly message: string }
+  | { readonly status: "ready"; readonly key: string; readonly record: EntityRecord };
+
 function EntityInspectorSlot({
-  projectId,
-  rev,
+  ready,
   schema,
   entityId,
-  capabilities,
   client,
   onReload,
 }: {
-  readonly projectId: string;
-  readonly rev: number;
+  readonly ready: Extract<ConnectionState, { status: "ready" }>;
   readonly schema: EntitySchema;
   readonly entityId: string;
-  readonly capabilities: readonly CapabilityDescriptor[];
   readonly client: StudioClient;
   readonly onReload: () => void;
 }) {
-  const [record, setRecord] = useState<EntityRecord>({
-    schema_id: schema.id,
-    id: entityId,
-    fields: {},
-  });
-  const [err, setErr] = useState<string | null>(null);
-
+  const { id: projectId, head_rev: rev } = ready.project.project;
+  const key = `${projectId}:${schema.id}:${entityId}:${rev}`;
+  const [load, setLoad] = useState<LoadState>({ status: "loading", key });
   useEffect(() => {
     let active = true;
-    setErr(null);
+    setLoad({ status: "loading", key });
     void client
       .invokeCommand("entity_get", {
         project_id: projectId,
@@ -136,29 +133,30 @@ function EntityInspectorSlot({
       .then((raw) => {
         if (!active) return;
         const parsed = parseEntityGetResponse(raw);
-        if (parsed.ok) setRecord(parsed.value.record);
-        else setErr(parsed.error);
+        setLoad(
+          parsed.ok
+            ? { status: "ready", key, record: parsed.value.record }
+            : { status: "error", key, message: parsed.error },
+        );
       })
-      .catch((e) => {
-        if (!active) return;
-        const { code, message } = parseErrorPayload(e);
-        if (code === "UNKNOWN_COMMAND")
-          setRecord({ schema_id: schema.id, id: entityId, fields: {} });
-        else setErr(message);
-      });
+      .catch(
+        (e) => active && setLoad({ status: "error", key, message: parseErrorPayload(e).message }),
+      );
     return () => {
       active = false;
     };
-  }, [client, entityId, projectId, rev, schema.id]);
-
-  if (err) return <p className="wb-empty">Failed to load entity: {err}</p>;
+  }, [client, entityId, key, projectId, rev, schema.id]);
+  if (load.key !== key || load.status === "loading")
+    return <p className="wb-empty">Loading entity…</p>;
+  if (load.status === "error")
+    return <p className="wb-empty">Failed to load entity: {load.message}</p>;
   return (
     <SchemaInspector
       projectId={projectId}
       rev={rev}
       schema={schema}
-      record={record}
-      capabilities={capabilities}
+      record={load.record}
+      capabilities={ready.project.capabilities}
       client={client}
       onCommitted={onReload}
       onReload={onReload}
@@ -244,15 +242,11 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         workspace={
           ready && state.selection && selectedSchema ? (
             <EntityInspectorSlot
-              projectId={ready.project.project.id}
-              rev={ready.project.project.head_rev}
+              ready={ready}
               schema={selectedSchema}
               entityId={state.selection.entityId}
-              capabilities={ready.project.capabilities}
               client={client}
-              onReload={() => {
-                void store.reconnect();
-              }}
+              onReload={() => void store.reconnect()}
             />
           ) : state.selection ? (
             <div>

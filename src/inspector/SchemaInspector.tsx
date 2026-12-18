@@ -9,10 +9,12 @@ import "./inspector.css";
 import {
   type EntityRecord,
   type FieldValue,
-  buildProposalOps,
+  buildChangedFields,
+  buildEntityProposePayload,
   createDraft,
   defaultFieldValue,
   discardDraft,
+  fieldValuesEqual,
   resolveEditCapability,
   updateDraftField,
   validateDraft,
@@ -36,29 +38,26 @@ type SaveState =
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
 
 let seq = 1;
-const nextId = (prefix: string) => `${prefix}-${Date.now()}-${seq++}`;
 
-export function SchemaInspector(props: SchemaInspectorProps) {
-  const { projectId, rev, schema, record, capabilities, client, scheme, onCommitted, onReload } =
-    props;
-  const idKey = `${projectId}:${schema.id}:${record.id}:${rev}`;
+export function SchemaInspector(p: SchemaInspectorProps) {
+  const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
   const [prevKey, setPrevKey] = useState(idKey);
-  const [draft, setDraft] = useState(() => createDraft(record));
-  const [rawErrors, setRawErrors] = useState<Readonly<Record<string, string>>>({});
+  const [draft, setDraft] = useState(() => createDraft(p.record));
+  const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
   if (prevKey !== idKey) {
     setPrevKey(idKey);
-    setDraft(createDraft(record));
-    setRawErrors({});
+    setDraft(createDraft(p.record));
+    setRawErrs({});
     setSaveState({ kind: "idle" });
   }
 
-  const editCap = resolveEditCapability(capabilities);
-  const modelErrors = validateDraft(schema, draft);
-  const hasErrors = Object.keys(modelErrors).length > 0 || Object.keys(rawErrors).length > 0;
-  const dirtyCount = draft.dirtyFields.size;
+  const editCap = resolveEditCapability(p.capabilities);
+  const modelErrs = validateDraft(p.schema, draft);
+  const hasErrs = Object.keys(modelErrs).length > 0 || Object.keys(rawErrs).length > 0;
+  const dirty = draft.dirtyFields.size;
   const saving = saveState.kind === "saving";
 
   const onFieldChange = (name: string, next: FieldValue) => {
@@ -68,46 +67,50 @@ export function SchemaInspector(props: SchemaInspectorProps) {
   };
 
   const onRawError = (name: string, err: string | null) =>
-    setRawErrors((prev) => {
+    setRawErrs((prev) => {
       if (err === null) {
-        const { [name]: _, ...rest } = prev;
-        return name in prev ? rest : prev;
+        if (!(name in prev)) return prev;
+        const next = { ...prev };
+        delete next[name];
+        return next;
       }
       return prev[name] === err ? prev : { ...prev, [name]: err };
     });
 
   const handleSave = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const ops = buildProposalOps(schema, draft);
-    if (!editCap.editable || !client || saving || hasErrors || ops.length === 0) return;
+    const fields = buildChangedFields(p.schema, draft);
+    const count = Object.keys(fields).length;
+    if (!editCap.editable || !p.client || saving || hasErrs || count === 0) return;
 
     setSaveState({ kind: "saving" });
-    const id = nextId("prop");
+    const reqId = `req-${Date.now()}-${seq++}`;
     try {
-      const res = await client.invokeCommand("changes_propose", {
-        id,
-        project_id: projectId,
-        request_id: nextId("req"),
-        expected_revision: rev,
-        schema_id: schema.id,
-        entity_id: record.id,
-        ops,
-      });
-      const proposalId =
+      const res = await p.client.invokeCommand(
+        "entity_propose",
+        buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
+      );
+      const pid =
         typeof res === "object" &&
         res !== null &&
         "id" in res &&
         typeof res.id === "string" &&
         res.id.trim()
           ? res.id
-          : id;
-      await client.invokeCommand("changes_commit", {
-        project_id: projectId,
-        proposal_id: proposalId,
+          : `prop-${reqId}`;
+      await p.client.invokeCommand("changes_commit", { project_id: p.projectId, proposal_id: pid });
+      // Advance baseline for committed fields while preserving edits typed during save.
+      setDraft((prev) => {
+        const baseline = { ...prev.baseline, ...fields };
+        const dirtyFields = new Set(
+          Object.entries(prev.values)
+            .filter(([k, v]) => !fieldValuesEqual(baseline[k], v))
+            .map(([k]) => k),
+        );
+        return { baseline, values: prev.values, dirtyFields };
       });
-      setDraft({ baseline: draft.values, values: { ...draft.values }, dirtyFields: new Set() });
-      setSaveState({ kind: "saved", count: ops.length });
-      onCommitted?.();
+      setSaveState({ kind: "saved", count });
+      p.onCommitted?.();
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
@@ -118,77 +121,80 @@ export function SchemaInspector(props: SchemaInspectorProps) {
     }
   };
 
+  const notice =
+    saveState.kind === "conflict" || saveState.kind === "error" ? (
+      <Callout
+        tone={saveState.kind === "conflict" ? "warning" : "danger"}
+        role="alert"
+        title={saveState.title}
+        icon={saveState.kind === "conflict" ? "WARN" : "ERR"}
+        actions={
+          saveState.kind === "conflict" && p.onReload ? (
+            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+              Reload
+            </Button>
+          ) : undefined
+        }
+      >
+        {saveState.message}
+      </Callout>
+    ) : saveState.kind === "saved" ? (
+      <Callout tone="success" title="Revision committed" icon="OK" live>
+        Saved {saveState.count} {saveState.count === 1 ? "field" : "fields"}.
+      </Callout>
+    ) : null;
+
   return (
-    <form className="crt-inspector" onSubmit={handleSave} aria-label={`${schema.label} inspector`}>
+    <form
+      className="crt-inspector"
+      onSubmit={handleSave}
+      aria-label={`${p.schema.label} inspector`}
+    >
       <header className="crt-inspector-bar">
         <div>
-          <h2 className="wb-selection-heading crt-voice-names">{schema.label}</h2>
-          <span className="wb-palette-meta crt-voice-counts">{`${schema.id}#${record.id} · r${rev}`}</span>
+          <h2 className="wb-selection-heading crt-voice-names">{p.schema.label}</h2>
+          <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
         </div>
-        {dirtyCount > 0 ? (
+        {dirty > 0 && (
           <Badge tone="info" appearance="chip" mono preserveCase>
-            {dirtyCount} unsaved
+            {dirty} unsaved
           </Badge>
-        ) : null}
+        )}
       </header>
-
-      {!editCap.editable ? (
+      {!editCap.editable && (
         <Callout tone="warning" title="Read-only" icon="LOCK" live>
           {editCap.reason}
         </Callout>
-      ) : null}
-
-      {saveState.kind === "conflict" || saveState.kind === "error" ? (
-        <Callout
-          tone={saveState.kind === "conflict" ? "warning" : "danger"}
-          role="alert"
-          title={saveState.title}
-          icon={saveState.kind === "conflict" ? "WARN" : "ERR"}
-          actions={
-            saveState.kind === "conflict" && onReload ? (
-              <Button type="button" variant="secondary" size="sm" onClick={onReload}>
-                Reload
-              </Button>
-            ) : undefined
-          }
-        >
-          {saveState.message}
-        </Callout>
-      ) : saveState.kind === "saved" ? (
-        <Callout tone="success" title="Revision committed" icon="OK" live>
-          Saved {saveState.count} {saveState.count === 1 ? "field" : "fields"}.
-        </Callout>
-      ) : null}
-
+      )}
+      {notice}
       <div className="crt-inspector-fields">
-        {schema.fields.map((field) => (
+        {p.schema.fields.map((field) => (
           <div key={field.name}>
             {FIELD_RENDERERS[field.field_type.kind]({
               field,
               value: draft.values[field.name] ?? defaultFieldValue(field),
-              error: rawErrors[field.name] ?? modelErrors[field.name],
+              error: rawErrs[field.name] ?? modelErrs[field.name],
               readOnly: !editCap.editable,
               onChange: (next) => onFieldChange(field.name, next),
               onRawError,
-              scheme,
+              scheme: p.scheme,
             })}
           </div>
         ))}
       </div>
-
       <div className="crt-inspector-bar crt-inspector-foot">
         <span className="wb-palette-meta crt-voice-counts">
-          {dirtyCount > 0 ? `${dirtyCount} pending` : "No unsaved edits"}
+          {dirty > 0 ? `${dirty} pending` : "No unsaved edits"}
         </span>
         <div className="crt-inspector-buttons">
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            disabled={!editCap.editable || dirtyCount === 0 || saving}
+            disabled={!editCap.editable || dirty === 0 || saving}
             onClick={() => {
               setDraft((prev) => discardDraft(prev));
-              setRawErrors({});
+              setRawErrs({});
               setSaveState({ kind: "idle" });
             }}
           >
@@ -199,7 +205,7 @@ export function SchemaInspector(props: SchemaInspectorProps) {
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={!editCap.editable || !client || dirtyCount === 0 || hasErrors || saving}
+            disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || saving}
           >
             Save
           </Button>

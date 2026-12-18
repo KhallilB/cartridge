@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SchemaInspector } from "./SchemaInspector";
@@ -148,7 +149,7 @@ describe("SchemaInspector", () => {
 
   it("updates local draft at 0 ms with zero IPC calls while typing, then batches only modified fields on Save", async () => {
     const invoke = vi.fn().mockImplementation(async (name: string) => {
-      if (name === "changes_propose") return { id: "prop-42" };
+      if (name === "entity_propose") return { id: "prop-42" };
       if (name === "changes_commit") return { rev: 3 };
       return null;
     });
@@ -183,16 +184,16 @@ describe("SchemaInspector", () => {
 
     expect(invoke).toHaveBeenNthCalledWith(
       1,
-      "changes_propose",
+      "entity_propose",
       expect.objectContaining({
         project_id: "p1",
         expected_revision: 2,
         schema_id: "trainers",
         entity_id: "trainer-1",
-        ops: [
-          { field: "party_0_lvl", value: { kind: "u8", value: 16 } },
-          { field: "title", value: { kind: "text", value: "CHAMP" } },
-        ],
+        fields: {
+          party_0_lvl: { kind: "u8", value: 16 },
+          title: { kind: "text", value: "CHAMP" },
+        },
       }),
     );
     expect(invoke).toHaveBeenNthCalledWith(2, "changes_commit", {
@@ -299,5 +300,117 @@ describe("SchemaInspector", () => {
     expect(screen.getByText(/at most 10 characters/i)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("preserves edits typed while Save is in flight after commit resolves", async () => {
+    let resolvePropose!: (v: unknown) => void;
+    const invoke = vi.fn().mockImplementation((name: string) => {
+      if (name === "entity_propose") {
+        return new Promise((res) => {
+          resolvePropose = res;
+        });
+      }
+      if (name === "changes_commit") return Promise.resolve({ rev: 3 });
+      return Promise.resolve(null);
+    });
+
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={TRAINER_LIKE_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText("Display Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "FIRST" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    // Edit while Save is still in flight.
+    fireEvent.change(nameInput, { target: { value: "SECOND" } });
+    expect(nameInput.value).toBe("SECOND");
+
+    resolvePropose({ id: "prop-99" });
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledTimes(2);
+    });
+    expect(nameInput.value).toBe("SECOND");
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("waits for entity_get to resolve in App before initializing SchemaInspector draft", async () => {
+    let resolveGet!: (v: unknown) => void;
+    const invoke = vi.fn().mockImplementation((name: string) => {
+      if (name === "project_get") {
+        return Promise.resolve({
+          project: { id: "p1", title: "Demo", base_blob_sha256: "0", head_rev: 2, created_at: 0 },
+          header: {
+            platform_id: "gba",
+            title: "DEMO",
+            game_code: "DEMO",
+            maker_code: "00",
+            version: 0,
+            header_checksum_valid: true,
+            rom_size: 256,
+            sha256: "0",
+          },
+          head_blob_sha256: "0",
+          capabilities: EDITABLE_CAPS,
+        });
+      }
+      if (name === "entity_schemas") {
+        return Promise.resolve({
+          project_id: "p1",
+          rev: 2,
+          profile_id: "demo",
+          schemas: [TRAINER_LIKE_SCHEMA],
+        });
+      }
+      if (name === "proposal_list") return Promise.resolve([]);
+      if (name === "entity_search") {
+        return Promise.resolve({
+          project_id: "p1",
+          rev: 2,
+          schema_id: "trainers",
+          items: [{ id: "trainer-1", label: "Rival" }],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+        });
+      }
+      if (name === "entity_get") {
+        return new Promise((res) => {
+          resolveGet = res;
+        });
+      }
+      return Promise.resolve({});
+    });
+
+    render(<App client={makeClient(invoke)} initialProjectId="p1" />);
+    await waitFor(() => {
+      expect(screen.getByText("Trainers")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Jump to Entity/i }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Rival/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Rival/i }));
+
+    // Before entity_get resolves, inspector form must NOT mount with empty defaults.
+    expect(screen.queryByLabelText("Display Name")).toBeNull();
+
+    resolveGet({ project_id: "p1", rev: 2, record: TRAINER_LIKE_RECORD });
+    await waitFor(() => {
+      expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("RIVAL");
+    });
   });
 });

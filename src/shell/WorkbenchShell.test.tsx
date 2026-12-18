@@ -255,6 +255,29 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     );
   });
 
+  it("moves focus to the Inspector tab when the pick closes the panel that had it", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = {
+      ...preview,
+      invokeCommand: async (name, params) => {
+        if (name === "rom_read_region") return { ...params, bytes: Array(params.len).fill(0) };
+        const raw = await preview.invokeCommand(name, params);
+        if (name !== "project_get" && name !== "project_open") return raw;
+        const capabilities = [{ kind: "hex_inspect", available: true, reason: null }];
+        return { ...(raw as object), capabilities };
+      },
+    };
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Bytes" }));
+    const field = await screen.findByLabelText("Go to offset");
+    field.focus();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Inspector" }));
+  });
+
   it("reconnects when the project that failed to load is opened again", async () => {
     const preview = createPreviewStudioClient();
     let broken = true;

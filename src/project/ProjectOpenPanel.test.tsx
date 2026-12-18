@@ -110,7 +110,9 @@ describe("ProjectOpenPanel", () => {
     );
     fireEvent.click(openRom());
 
-    expect((await screen.findByRole("alert")).textContent).toContain("First Hack");
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("You already have this game");
+    expect(alert.textContent).toContain("First Hack");
     fireEvent.click(await screen.findByRole("button", { name: "Open First Hack" }));
     await waitFor(() => expect(onOpened).toHaveBeenCalledWith("p-1"));
     expect(calls("project_open")[0]?.[1]).toEqual({ project_id: "p-1" });

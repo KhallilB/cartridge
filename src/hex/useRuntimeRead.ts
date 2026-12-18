@@ -8,6 +8,8 @@ export interface RuntimeRead<T> {
   readonly error: string | null;
   /** True while the value still answers an older request. */
   readonly pending: boolean;
+  /** Asks again for the same request, such as after an error. */
+  readonly retry: () => void;
 }
 
 interface Answer<T> {
@@ -24,8 +26,11 @@ export function useRuntimeRead<T>(
   parse: (raw: unknown) => ParseResult<T>,
 ): RuntimeRead<T> {
   const [state, setState] = useState<Answer<T>>({ value: null, error: null, request: null });
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => setAttempt((n) => n + 1);
   const request = JSON.stringify(params);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: attempt re-runs an unchanged request.
   useEffect(() => {
     let active = true;
     client
@@ -45,7 +50,7 @@ export function useRuntimeRead<T>(
     return () => {
       active = false;
     };
-  }, [client, command, request, parse]);
+  }, [client, command, request, parse, attempt]);
 
-  return { value: state.value, error: state.error, pending: state.request !== request };
+  return { value: state.value, error: state.error, pending: state.request !== request, retry };
 }

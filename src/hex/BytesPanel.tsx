@@ -1,6 +1,7 @@
-import { Button, Callout, Input, Table } from "@kb.ui/react";
+import { Button, Input, Table } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
+import { ReadFailure } from "./ReadFailure";
 import {
   HEX_PAGE_BYTES,
   formatOffset,
@@ -31,7 +32,11 @@ export function BytesPanel({
   const [draft, setDraft] = useState("");
   const [draftError, setDraftError] = useState<string | undefined>();
   const len = Math.min(HEX_PAGE_BYTES, romSize - offset);
-  const { value: region, error } = useRuntimeRead(
+  const {
+    value: region,
+    error,
+    retry,
+  } = useRuntimeRead(
     client,
     "rom_read_region",
     { project_id: projectId, rev, offset, len },
@@ -86,11 +91,7 @@ export function BytesPanel({
           </Button>
         </div>
       </div>
-      {error && (
-        <Callout role="alert" tone="danger" icon="!" title="These bytes can't be read">
-          {error}
-        </Callout>
-      )}
+      {error && <ReadFailure title="These bytes can't be read" message={error} onRetry={retry} />}
       {region && (
         <Table density="dense" className="hex-table crt-voice-counts">
           <Table.Caption>

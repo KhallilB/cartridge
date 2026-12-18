@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::Duration;
+
+use serde_json::Value;
 
 use super::*;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
@@ -445,4 +448,44 @@ async fn a_refused_import_leaves_no_rom_behind() {
         assert_eq!(err.expect_err(id).code(), "INVALID_PARAMS");
         assert_eq!(s.files("blobs"), blobs, "{id:?} {request_id:?}");
     }
+}
+
+#[tokio::test]
+async fn an_abandoned_export_still_pins_and_announces_its_checkpoint() {
+    let s = Studio::new().await;
+    let mut rx = s.ui.events.subscribe();
+    let params = export_params(&s.rom, 0, "v1.bps");
+    let started = async {
+        while s.files("patches") == 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    // Leaving the select drops the export, as the MCP gateway does on a timeout.
+    tokio::select! {
+        biased;
+        () = started => {}
+        _ = s.mcp("patch_export", params.clone()) => {}
+    }
+    let event = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
+    let event = event.expect("export finishes unattended").expect("event");
+    assert_eq!(event.kind, StudioEventKind::CheckpointPinned);
+
+    s.mcp("patch_export", params).await.expect("repeat");
+    assert!(rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn patch_jobs_never_overlap() {
+    let slot = JobSlot::new();
+    let running = Arc::new(AtomicUsize::new(0));
+    let job = || {
+        let running = Arc::clone(&running);
+        slot.clone().run(async move {
+            let others = running.fetch_add(1, Ordering::SeqCst);
+            tokio::task::yield_now().await;
+            running.fetch_sub(1, Ordering::SeqCst);
+            Ok(others)
+        })
+    };
+    assert_eq!(tokio::join!(job(), job()), (Ok(0), Ok(0)));
 }

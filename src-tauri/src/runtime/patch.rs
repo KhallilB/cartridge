@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::sync::Semaphore;
 
 use crate::persistence::patch::{encode_verified, HandleTrust, PatchFile};
@@ -54,9 +54,8 @@ pub fn register_patch_commands(
     patch_root: PathBuf,
 ) -> Result<(), RuntimeError> {
     let export_root = patch_root.clone();
-    // One patch job at a time: encoding a 32 MiB ROM needs about 350 MiB of working memory.
-    let export_slot = Arc::new(Semaphore::new(1));
-    let import_slot = Arc::clone(&export_slot);
+    let export_slot = JobSlot::new();
+    let import_slot = export_slot.clone();
     add(
         reg,
         "patch_export",
@@ -74,13 +73,13 @@ pub fn register_patch_commands(
             }
         }),
         move |p, c| {
-            let (root, slot) = (export_root.clone(), Arc::clone(&export_slot));
+            let (root, slot) = (export_root.clone(), export_slot.clone());
             async move {
                 let r: ExportParams = parse(p)?;
                 let file =
                     PatchFile::resolve(&root, &r.project_id, &r.dest_handle, trust(&c.caller))?;
                 let writer = c.writer.clone();
-                run_in_slot(slot, async move {
+                slot.run(async move {
                     let target_sha256 = writer
                         .list_revisions(&r.project_id)
                         .await?
@@ -134,13 +133,13 @@ pub fn register_patch_commands(
         }),
         move |p, c| {
             let (platform, catalog) = (Arc::clone(&platform), catalog.clone());
-            let (root, slot) = (patch_root.clone(), Arc::clone(&import_slot));
+            let (root, slot) = (patch_root.clone(), import_slot.clone());
             async move {
                 let r: ApplyParams = parse(p)?;
                 let file =
                     PatchFile::resolve(&root, &r.project_id, &r.patch_handle, trust(&c.caller))?;
                 let writer = c.writer.clone();
-                run_in_slot(slot, async move {
+                slot.run(async move {
                 let patch = blocking(move || file.read()).await?;
                 let draft = PatchDraft {
                     id: r.id,
@@ -164,21 +163,29 @@ fn trust(caller: &CallerKind) -> HandleTrust {
     }
 }
 
-/// Runs `job` to completion once a slot is free, even if the caller times out and stops waiting.
-async fn run_in_slot(
-    slot: Arc<Semaphore>,
-    job: impl Future<Output = Result<Value, RuntimeError>> + Send + 'static,
-) -> Result<Value, RuntimeError> {
-    let internal = |e: String| RuntimeError::Internal(format!("patch worker: {e}"));
-    let permit = slot
-        .acquire_owned()
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-    let worker = tokio::spawn(async move {
-        let _permit = permit;
-        job.await
-    });
-    worker.await.map_err(|e| internal(e.to_string()))?
+/// One patch job at a time: encoding a 32 MiB ROM needs about 350 MiB of working memory.
+#[derive(Clone)]
+struct JobSlot(Arc<Semaphore>);
+
+impl JobSlot {
+    fn new() -> Self {
+        Self(Arc::new(Semaphore::new(1)))
+    }
+
+    /// Once started, `job` runs to completion even if the caller times out and stops waiting.
+    async fn run<T: Send + 'static>(
+        self,
+        job: impl Future<Output = Result<T, RuntimeError>> + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        let internal = |e: String| RuntimeError::Internal(format!("patch worker: {e}"));
+        let permit = self.0.acquire_owned().await;
+        let permit = permit.map_err(|e| internal(e.to_string()))?;
+        let worker = tokio::spawn(async move {
+            let _permit = permit;
+            job.await
+        });
+        worker.await.map_err(|e| internal(e.to_string()))?
+    }
 }
 
 async fn blocking<T: Send + 'static>(

@@ -34,6 +34,7 @@ pub enum RiskLevel {
 pub enum CallerKind {
     Ui,
     McpAgent { client_id: String },
+    EmbeddedAgent { provider: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,9 +171,11 @@ impl CommandRegistry {
             .commands
             .get(name)
             .ok_or_else(|| RuntimeError::UnknownCommand(name.into()))?;
-        // ADR-0005: external MCP agents may stage proposals but never commit mutations directly.
-        if matches!(ctx.caller, CallerKind::McpAgent { .. })
-            && meta.risk == RiskLevel::CommitMutation
+        // ADR-0005 / ADR-0007: agents may stage proposals but never commit mutations directly.
+        if matches!(
+            ctx.caller,
+            CallerKind::McpAgent { .. } | CallerKind::EmbeddedAgent { .. }
+        ) && meta.risk == RiskLevel::CommitMutation
         {
             return Err(RuntimeError::LocalApprovalRequired {
                 command: name.into(),

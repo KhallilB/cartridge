@@ -1,6 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod adapters;
+pub mod agent;
 #[allow(clippy::expect_used, clippy::disallowed_types)]
 pub mod emulator;
 #[path = "../../fixtures/homebrew/mod.rs"]

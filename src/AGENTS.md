@@ -1,6 +1,6 @@
 # WebView Code Review Rules (`src/`)
 
-These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all React 19 and TypeScript WebView changes.
+These rules extend the root `AGENTS.md`, `docs/review-guidelines.md`, and `docs/design-language.md` (ADR-0006) for all React 19 and TypeScript WebView changes.
 
 **Machine-enforced in CI (do not repeat in prose):** `strict` + `noUncheckedIndexedAccess` + `verbatimModuleSyntax` (`tsconfig.json`), and `noExplicitAny`, `noNonNullAssertion` (non-test), `useExhaustiveDependencies`, `noUnusedImports`, `noDangerouslySetInnerHtml` (`biome.json`).
 
@@ -18,6 +18,9 @@ These rules extend the root `AGENTS.md` and `docs/review-guidelines.md` for all 
 - **High-frequency rendering performance (P1/P2):**
   - **Flag:** Pushing 60 fps emulator frames or large hex dumps through React state or rendering thousands of DOM nodes per byte without virtualization.
   - **Safe path:** Render frames directly to `<canvas>` via refs and binary Tauri `Response`, and virtualize large tabular/hex views.
+- **Design language & `@kb.ui/*` 0.15 boundary (P1/P2):**
+  - **Flag:** Rebuilding standard `kbui` controls (`Button`, `Input`, `Select`, `Switch`, `Tabs`, `Dialog`, `Panel`/`Handle`) in `src/`, using clear glass for disabled/decorative states instead of agent suggestions, putting sentences on resin, casting non-editable labels/lists/tables, tinting matte stone, using red (`350°–40°`) as a project lead, adding external shader/spring libraries, or omitting a flat solid-colour WebGL fallback.
+  - **Safe path:** Follow `docs/design-language.md` verbatim: compose standard UI from `@kb.ui/*` `0.15` on matte stone, reserve clear glass for unapproved agent suggestions and project lead colour for approved/decided state (outlined + icon + word for status/delete), use the eight OKLCH schemes (+ Smoke), four kbui springs, bundled Recursive voices, and run the 5-question and "Before it ships" checks on every new surface.
 - **Keyboard-first accessibility (P1/P2):**
   - **Flag:** Click-only `div`/`span` controls, missing labels on inspector inputs, broken `Cmd+K` focus return, modal dialogs that let `Tab`/`Shift+Tab` escape to background elements, arrow-navigated lists that do not scroll active items into view, or status conveyed by color alone.
   - **Safe path:** Use semantic HTML (`button`, `input`, `label`, `dialog`), trap `Tab`/`Shift+Tab` inside open modals, restore prior focus on close, call `scrollIntoView({ block: "nearest" })` on arrow-selected items, preserve visible focus indicators, and verify keyboard navigation across all 3 workbench panes.

@@ -27,3 +27,4 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md) | Three-layer game-agnostic adapters with declarative Gen 3 TOML profiles | Accepted |
 | [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md) | In-process `libmgba` behind `EmulatorCore` with zero-JSON media | Accepted |
 | [ADR-0005](ADR-0005-external-mcp-clients-over-embedded-llm.md) | External MCP clients (`agy`, Claude Code, Codex CLI) over embedded LLM host | Accepted |
+| [ADR-0006](ADR-0006-kbui-and-cartridge-cast-layer.md) | Adopt `@kb.ui/*` 0.15 with Cartridge cast layer and bundled Recursive | Accepted |

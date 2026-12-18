@@ -1,6 +1,6 @@
 # Cartridge — Agent & Contributor Guide
 
-Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React/TypeScript WebView. Read `docs/adrs/README.md` and `docs/contributing.md` before making structural changes.
+Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React/TypeScript WebView. Read `docs/adrs/README.md`, `docs/contributing.md`, and (for UI work) `docs/design-language.md` before making structural or visual changes.
 
 ## Engineering Boundaries
 
@@ -11,6 +11,7 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
   - `src/` (React UI) and `src-tauri/src/mcp/` render and validate purely from `EntitySchema` and `CapabilityDescriptor`.
 - **Fail closed:** Never guess binary offsets on unverified or repointed ROMs; downgrade to Layer 1 generic mode.
 - **Zero sidecars:** Keep `libmgba` (behind `EmulatorCore`), `rusqlite`, BPS patching, and ROM adapters in-process in Rust.
+- **Canonical design language (ADR-0006):** All WebView UI (`src/`) builds on `@kb.ui/*` `0.15` plus Cartridge's cast layer per `docs/design-language.md` ("you can see into it; colour means decided"). Never rebuild standard `kbui` controls or violate the six "Where to hold back" rules.
 - **ADR precedence:** Any consequential change to process topology, trust boundaries, SQLite/profile schemas, or major dependencies requires an ADR in `docs/adrs/` following `docs/adrs/README.md` and `docs/adrs/TEMPLATE.md`.
 - **No retail ROMs in git:** Never commit `.gba`, `.sav`, `.bps`, or copyrighted game assets. All automated tests use original clean-room homebrew fixtures.
 

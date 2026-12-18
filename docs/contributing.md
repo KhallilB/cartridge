@@ -44,7 +44,7 @@ Keep our rules sharp as Cartridge grows by pushing every review lesson as far le
 Pair each lane with its focused standards before writing code:
 - **Every behavior change:** `domain-driven-tdd` (Red -> minimal Green -> Refactor).
 - **Backend (`src-tauri/`):** `src-tauri/AGENTS.md` + `docs/review-guidelines.md` (`sqlite-skill` / `schema-evolution` for persistence changes).
-- **WebView (`src/`):** `src/AGENTS.md` + `staff-engineer-frontend` (`design-direction` before new visual surfaces).
+- **WebView (`src/`):** `docs/design-language.md` (ADR-0006) + `src/AGENTS.md` + `staff-engineer-frontend` (`kbui-contributing` when coordinating `@kb.ui/*` `0.15` changes).
 - **Structural or schema changes:** `architecture-decision-gate` -> `adr-writer` before editing code.
 - **Pre-PR & review rounds:** `review-loop-local review-only` before opening a PR; `receiving-code-review` + `gh-address-comments` when addressing Codex findings.
 

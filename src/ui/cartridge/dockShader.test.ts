@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { createSharedCompositor } from "../cast/castShader";
-import { DEFAULT_LIGHT_DIR } from "../cast/types";
 import { computeSchemePalette } from "../schemes";
 import {
   DOCK_MATERIAL,
   type DockUniforms,
+  computeDockDip,
   createDockRendererOn,
   resolveDockPaletteRgb,
 } from "./dockShader";
@@ -19,6 +19,7 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
   };
   const compileOk = overrides?.compileOk ?? true;
   const linkOk = overrides?.linkOk ?? true;
+  const uniforms = new Map<string, unknown>();
 
   const mock = {
     VERTEX_SHADER: 0x8b31,
@@ -48,9 +49,15 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     }),
     getUniformLocation: vi.fn((_prog: unknown, name: string) => ({ name })),
     useProgram: vi.fn(),
-    uniform1f: vi.fn(),
-    uniform2f: vi.fn(),
-    uniform3f: vi.fn(),
+    uniform1f: vi.fn((loc: { name: string } | null, v: number) => {
+      if (loc) uniforms.set(loc.name, v);
+    }),
+    uniform2f: vi.fn((loc: { name: string } | null, a: number, b: number) => {
+      if (loc) uniforms.set(loc.name, [a, b]);
+    }),
+    uniform3f: vi.fn((loc: { name: string } | null, r: number, g: number, b: number) => {
+      if (loc) uniforms.set(loc.name, [r, g, b]);
+    }),
     viewport: vi.fn(),
     clearColor: vi.fn(),
     clear: vi.fn(),
@@ -59,7 +66,7 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     }),
   };
 
-  return { gl: mock as unknown as WebGL2RenderingContext, counts };
+  return { gl: mock as unknown as WebGL2RenderingContext, counts, uniforms };
 }
 
 function createTargetCanvas() {
@@ -72,20 +79,24 @@ function createTargetCanvas() {
   return { canvas, drawImage, clearRect };
 }
 
-function makeDockUniforms(seatProgress: number): DockUniforms {
+function makeDockUniforms(seat: number, front: boolean): DockUniforms {
   const palette = resolveDockPaletteRgb(computeSchemePalette("cobalt"));
   return {
-    seatProgress,
-    dipProgress: 0.25,
-    detailVisibility: 1,
+    width: 260,
+    height: 90,
+    scale: 1,
+    dpr: 2,
+    front,
+    seat,
+    dip: computeDockDip(seat, 0),
     darkTheme: true,
-    lightDir: DEFAULT_LIGHT_DIR,
-    leadRgb: palette.lead,
+    filmRgb: palette.film,
+    bodyRgb: palette.body,
     metalRgb: palette.metal,
   };
 }
 
-describe("WebGL2 dock shader renderer", () => {
+describe("WebGL2 canonical two-layer dock shader renderer", () => {
   it("fails closed to false when WebGL2 context is unavailable", () => {
     const glCanvas = document.createElement("canvas");
     vi.spyOn(glCanvas, "getContext").mockReturnValue(null);
@@ -97,9 +108,9 @@ describe("WebGL2 dock shader renderer", () => {
     expect(compositor.hasMaterial(DOCK_MATERIAL.id)).toBe(true);
   });
 
-  it("renders dock uniforms, handles webglcontextlost, and disposes GL resources cleanly", () => {
+  it("renders back and front canonical dock passes, handles webglcontextlost, and disposes cleanly", () => {
     const glCanvas = document.createElement("canvas");
-    const { gl, counts } = createMockWebGL2Context();
+    const { gl, counts, uniforms } = createMockWebGL2Context();
     vi.spyOn(glCanvas, "getContext").mockImplementation((kind: string) =>
       kind === "webgl2" ? gl : null,
     );
@@ -110,55 +121,54 @@ describe("WebGL2 dock shader renderer", () => {
     const onLost = vi.fn();
 
     expect(renderer.mount(canvas, onLost)).toBe(true);
-    renderer.resize(246, 80, 2);
-    expect(canvas.width).toBe(492);
-    expect(canvas.height).toBe(160);
+    renderer.resize(260, 90, 2);
+    expect(canvas.width).toBe(520);
+    expect(canvas.height).toBe(180);
 
-    renderer.render(makeDockUniforms(1));
+    renderer.render(makeDockUniforms(2, false));
     expect(counts.drawCalls).toBe(1);
     expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(uniforms.get("u_front")).toBe(0);
+    expect(uniforms.get("u_on")).toBe(1);
+    expect(uniforms.get("u_seat")).toBe(2);
+    expect(uniforms.get("u_size")).toEqual([260, 90]);
+
+    renderer.render(makeDockUniforms(1.5, true));
+    expect(counts.drawCalls).toBe(2);
+    expect(uniforms.get("u_front")).toBe(1);
+    expect(uniforms.get("u_on")).toBeCloseTo(0.5, 4);
+    expect(uniforms.get("u_dip")).toBeCloseTo(1.6, 4);
 
     // Context loss notifies the caller and pauses draws.
     glCanvas.dispatchEvent(new Event("webglcontextlost"));
     expect(onLost).toHaveBeenCalledTimes(1);
-    renderer.render(makeDockUniforms(0));
-    expect(counts.drawCalls).toBe(1);
-
-    // Context restoration allows drawing again after remount or next frame.
-    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
-    renderer.render(makeDockUniforms(0));
+    renderer.render(makeDockUniforms(0, true));
     expect(counts.drawCalls).toBe(2);
+
+    // Context restoration allows drawing again.
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    renderer.render(makeDockUniforms(0, true));
+    expect(counts.drawCalls).toBe(3);
 
     renderer.dispose();
     expect(counts.deletedPrograms).toBeGreaterThanOrEqual(1);
     expect(counts.deletedVaos).toBe(1);
   });
 
-  it("includes unseated latches in the dock silhouette before the transparent early return", () => {
-    const frag = DOCK_MATERIAL.frag;
-    const latchIdx = frag.indexOf("inLatch");
-    const earlyReturnIdx = frag.indexOf("if (shape < 0.5)");
-    expect(latchIdx).toBeGreaterThan(-1);
-    expect(earlyReturnIdx).toBeGreaterThan(latchIdx);
-    expect(frag.slice(latchIdx, earlyReturnIdx)).toContain("inLatch");
+  it("maps scheme metals to the canonical brushed-metal linear RGB values", () => {
+    expect(resolveDockPaletteRgb(computeSchemePalette("cobalt")).metal).toEqual([0.86, 0.58, 0.22]);
+    expect(resolveDockPaletteRgb(computeSchemePalette("lagoon")).metal).toEqual([0.78, 0.36, 0.19]);
+    expect(resolveDockPaletteRgb(computeSchemePalette("amber")).metal).toEqual([0.6, 0.68, 0.78]);
   });
 
-  it("converts matte stone sRGB constants to linear RGB before lighting and gamma encoding", () => {
+  it("uses the canonical two-layer dock shader with stone, brushed metal, cradle, lamps, and latches", () => {
     const frag = DOCK_MATERIAL.frag;
-    expect(frag).toContain("pow(");
-    expect(frag).toContain("vec3(2.2)");
-  });
-
-  it("applies the landing dip downward only to the rail while keeping posts and base stationary", () => {
-    const frag = DOCK_MATERIAL.frag;
-    expect(frag).not.toContain("v_uv.y - dipOffset");
-    expect(frag).toContain("float railY = v_uv.y + dipOffset");
-  });
-
-  it("mirrors four contacts per side symmetrically around uv.x = 0.5 with a central key gap", () => {
-    const frag = DOCK_MATERIAL.frag;
-    expect(frag).toContain("float halfX = abs(uv.x - 0.5)");
-    expect(frag).toContain("inContactZone");
-    expect(frag).not.toContain("uv.x - 0.22");
+    expect(frag).toContain("float cradle(vec2 q)");
+    expect(frag).toContain("float base(vec2 q)");
+    expect(frag).toContain("vec3 stone(vec3 n");
+    expect(frag).toContain("vec3 metal(vec2 n)");
+    expect(frag).toContain("if(u_front<.5)");
+    expect(frag).toContain("if(u_front>.5)q.y-=u_dip");
+    expect(frag).toContain("vec3 enc(vec3 c)");
   });
 });

@@ -2,18 +2,34 @@ import { getDefaultCompositor } from "../cast/castShader";
 import type { SharedWebGL2Compositor } from "../cast/compositor";
 import castVert from "../cast/shaders/cast.vert?raw";
 import type { CastMaterialDefinition, RgbTuple } from "../cast/types";
-import { type OklchColor, type SchemePalette, oklchToLinearSrgb } from "../schemes";
+import {
+  type MetalKind,
+  type OklchColor,
+  SCHEMES,
+  type SchemePalette,
+  oklchToLinearSrgb,
+} from "../schemes";
 import dockFrag from "./shaders/dock.frag?raw";
 
 const DOCK_MATERIAL_ID = "dock";
 
+export const CANONICAL_METAL_RGB: Readonly<Record<MetalKind, RgbTuple>> = {
+  copper: [0.78, 0.36, 0.19],
+  gold: [0.86, 0.58, 0.22],
+  silver: [0.6, 0.68, 0.78],
+};
+
 export interface DockUniforms {
-  readonly seatProgress: number;
-  readonly dipProgress: number;
-  readonly detailVisibility: number;
+  readonly width: number;
+  readonly height: number;
+  readonly scale: number;
+  readonly dpr: number;
+  readonly front: boolean;
+  readonly seat: number;
+  readonly dip: number;
   readonly darkTheme: boolean;
-  readonly lightDir: readonly [number, number];
-  readonly leadRgb: RgbTuple;
+  readonly filmRgb: RgbTuple;
+  readonly bodyRgb: RgbTuple;
   readonly metalRgb: RgbTuple;
 }
 
@@ -30,19 +46,47 @@ export const DOCK_MATERIAL: CastMaterialDefinition = {
   id: DOCK_MATERIAL_ID,
   vert: castVert,
   frag: dockFrag,
-  uniformNames: ["u_seat", "u_dip", "u_detail", "u_dark", "u_light", "u_lead", "u_metal"],
+  uniformNames: [
+    "u_size",
+    "u_k",
+    "u_px",
+    "u_dark",
+    "u_front",
+    "u_on",
+    "u_near",
+    "u_seat",
+    "u_dip",
+    "u_film",
+    "u_body",
+    "u_metal",
+  ],
 };
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
 
 function clampLinear(c: OklchColor): RgbTuple {
   const [r, g, b] = oklchToLinearSrgb(c.l, c.c, c.h);
-  return [Math.min(1, Math.max(0, r)), Math.min(1, Math.max(0, g)), Math.min(1, Math.max(0, b))];
+  return [clamp01(r), clamp01(g), clamp01(b)];
+}
+
+// Front-rail landing dip: peaks mid-seating (seat 1->2) and adds tactile press depth.
+export function computeDockDip(seat: number, press = 0): number {
+  const e = clamp01(seat - 1);
+  return 4 * e * (1 - e) * 1.6 + press * 0.8;
 }
 
 export function resolveDockPaletteRgb(p: SchemePalette): {
-  readonly lead: RgbTuple;
+  readonly film: RgbTuple;
+  readonly body: RgbTuple;
   readonly metal: RgbTuple;
 } {
-  return { lead: clampLinear(p.body), metal: clampLinear(p.metal) };
+  return {
+    film: clampLinear(p.film),
+    body: clampLinear(p.body),
+    metal: CANONICAL_METAL_RGB[SCHEMES[p.id].metal],
+  };
 }
 
 export function createDockRendererOn(compositor: SharedWebGL2Compositor): DockRendererPort {
@@ -74,13 +118,20 @@ export function createDockRendererOn(compositor: SharedWebGL2Compositor): DockRe
     },
     render(u: DockUniforms) {
       if (!targetCanvas || !targetCtx || !mounted) return;
+      const k = Math.max(0.01, u.scale);
+      const dpr = Math.max(1, u.dpr);
       compositor.draw(DOCK_MATERIAL_ID, targetCanvas, targetCtx, (gl, locs) => {
-        gl.uniform1f(locs.u_seat ?? null, u.seatProgress);
-        gl.uniform1f(locs.u_dip ?? null, u.dipProgress);
-        gl.uniform1f(locs.u_detail ?? null, u.detailVisibility);
+        gl.uniform2f(locs.u_size ?? null, u.width, u.height);
+        gl.uniform1f(locs.u_k ?? null, k);
+        gl.uniform1f(locs.u_px ?? null, 1 / (k * dpr));
         gl.uniform1f(locs.u_dark ?? null, u.darkTheme ? 1 : 0);
-        gl.uniform2f(locs.u_light ?? null, u.lightDir[0], u.lightDir[1]);
-        gl.uniform3f(locs.u_lead ?? null, u.leadRgb[0], u.leadRgb[1], u.leadRgb[2]);
+        gl.uniform1f(locs.u_front ?? null, u.front ? 1 : 0);
+        gl.uniform1f(locs.u_on ?? null, clamp01(u.seat - 1));
+        gl.uniform1f(locs.u_near ?? null, clamp01(u.seat * 0.6));
+        gl.uniform1f(locs.u_seat ?? null, u.seat);
+        gl.uniform1f(locs.u_dip ?? null, u.dip);
+        gl.uniform3f(locs.u_film ?? null, u.filmRgb[0], u.filmRgb[1], u.filmRgb[2]);
+        gl.uniform3f(locs.u_body ?? null, u.bodyRgb[0], u.bodyRgb[1], u.bodyRgb[2]);
         gl.uniform3f(locs.u_metal ?? null, u.metalRgb[0], u.metalRgb[1], u.metalRgb[2]);
       });
     },

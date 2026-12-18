@@ -105,6 +105,56 @@ fn configure_persists_secret_only_in_keychain_and_never_in_disk_status_or_debug(
 }
 
 #[test]
+fn switching_base_url_does_not_reuse_previous_endpoint_secret() {
+    let dir = std::env::temp_dir().join(format!("cartridge-agent-endpoint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+
+    // Cloud provider: switching base_url with api_key: None must fail closed instead of leaking key.
+    store
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::OpenAi,
+            model: "gpt-4.1".into(),
+            base_url: None,
+            api_key: Some("sk-official-openai-key".into()),
+        })
+        .expect("configure official openai");
+    let switched_cloud = store
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::OpenAi,
+            model: "gpt-4.1".into(),
+            base_url: Some("https://proxy.example.com/v1".into()),
+            api_key: None,
+        })
+        .expect_err("switching cloud base_url without api_key must not reuse old endpoint secret");
+    assert_eq!(switched_cloud.code(), "INVALID_PARAMS");
+
+    // OpenAiCompatible: switching base_url with api_key: None must not leak the previous host's key.
+    store
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::OpenAiCompatible,
+            model: "qwen2.5".into(),
+            base_url: Some("http://127.0.0.1:11434/v1".into()),
+            api_key: Some("local-key-a".into()),
+        })
+        .expect("configure host a");
+    let switched_local = store
+        .configure(AgentConfigureInput {
+            provider: ProviderKind::OpenAiCompatible,
+            model: "qwen2.5".into(),
+            base_url: Some("http://127.0.0.1:8080/v1".into()),
+            api_key: None,
+        })
+        .expect("configure host b without key");
+    assert!(!switched_local.has_key);
+    let (_, loaded) = store.load_active().expect("load host b");
+    assert!(loaded.is_none(), "host b must not inherit host a secret");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn configure_rejects_invalid_urls_empty_models_and_missing_cloud_keys() {
     let dir = std::env::temp_dir().join(format!("cartridge-agent-invalid-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

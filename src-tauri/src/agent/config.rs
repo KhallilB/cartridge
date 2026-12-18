@@ -43,8 +43,9 @@ impl ProviderKind {
             Self::OpenAiCompatible => None,
         }
     }
-    pub fn keychain_account(self) -> String {
-        format!("provider:{}", self.as_str())
+    pub fn keychain_account(self, base_url: Option<&str>) -> String {
+        let endpoint = base_url.or_else(|| self.default_base_url()).unwrap_or("");
+        format!("provider:{}:{endpoint}", self.as_str())
     }
 }
 
@@ -226,7 +227,7 @@ impl AgentConfigStore {
             return Err(AgentError::InvalidParams("model must be non-empty".into()));
         }
         let base_url = validate_base_url(input.provider, input.base_url.as_deref())?;
-        let account = input.provider.keychain_account();
+        let account = input.provider.keychain_account(base_url.as_deref());
         let needs_key = input.provider.requires_api_key();
         let has_key = match input.api_key.as_deref().map(str::trim) {
             Some("") if needs_key => {
@@ -265,7 +266,7 @@ impl AgentConfigStore {
         };
         let has_key = self
             .secrets
-            .get_secret(&cfg.provider.keychain_account())?
+            .get_secret(&cfg.provider.keychain_account(cfg.base_url.as_deref()))?
             .is_some();
         Ok(status_from(cfg, has_key))
     }
@@ -274,7 +275,7 @@ impl AgentConfigStore {
         let cfg = self.read_config()?.ok_or(AgentError::NotConfigured)?;
         let secret = self
             .secrets
-            .get_secret(&cfg.provider.keychain_account())?
+            .get_secret(&cfg.provider.keychain_account(cfg.base_url.as_deref()))?
             .map(SecretString::new);
         if cfg.provider.requires_api_key() && secret.is_none() {
             return Err(AgentError::NotConfigured);
@@ -328,7 +329,7 @@ pub fn validate_base_url(
             "base_url must use https (or http only for localhost/127.0.0.1)",
         ));
     }
-    Ok(Some(value.trim_end_matches('/').into()))
+    Ok(Some(parsed.as_str().trim_end_matches('/').into()))
 }
 
 pub fn redact_secrets(text: &str, secret: Option<&str>) -> String {

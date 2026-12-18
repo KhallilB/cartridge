@@ -1,6 +1,7 @@
-import { Toast, createToastManager } from "@kb.ui/react";
+import { Switch, Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { AgentFocus } from "./approvals/model";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -47,6 +48,8 @@ function EntityInspectorSlot({
   onReload,
   onNotify,
   onUnsavedChange,
+  agentFocus,
+  followAgent,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
   readonly schema: EntitySchema;
@@ -55,6 +58,8 @@ function EntityInspectorSlot({
   readonly onReload: () => Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onUnsavedChange: (unsaved: boolean) => void;
+  readonly agentFocus: AgentFocus | null;
+  readonly followAgent: boolean;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
@@ -118,6 +123,9 @@ function EntityInspectorSlot({
       record={load.record}
       capabilities={ready.project.capabilities}
       client={client}
+      proposals={ready.proposals}
+      agentFocus={agentFocus}
+      followAgent={followAgent}
       onCommitted={onReload}
       onReload={() => {
         void onReload();
@@ -205,6 +213,11 @@ export function App({
 
   const ready = state.connection.status === "ready" ? state.connection : null;
   const readyProjectId = ready?.project.project.id;
+  const focusSeq = state.agentFocus?.seq ?? 0;
+
+  useEffect(() => {
+    if (state.followAgent && focusSeq > 0) setWorkspaceTab("inspector");
+  }, [state.followAgent, focusSeq]);
 
   // The welcome screen unmounts with the pressed button, which would drop keyboard focus.
   useEffect(() => {
@@ -229,6 +242,8 @@ export function App({
           toastManager.add(notice);
         }}
         onUnsavedChange={trackUnsaved}
+        agentFocus={state.agentFocus}
+        followAgent={state.followAgent}
       />
     ) : state.selection ? (
       <div>
@@ -292,6 +307,8 @@ export function App({
               onTabChange={setWorkspaceTab}
               inspector={inspector}
               inspectorTabRef={inspectorTabRef}
+              onCommitted={() => store.reconnect()}
+              onNotify={(notice) => toastManager.add(notice)}
             />
           ) : (
             inspector
@@ -306,6 +323,14 @@ export function App({
           />
         }
         connect={client.mcp && <McpConnectionPanel access={client.mcp} />}
+        followAgentControl={
+          <Switch
+            size="sm"
+            label="Follow Agent"
+            checked={state.followAgent}
+            onCheckedChange={(enabled) => store.setFollowAgent(enabled)}
+          />
+        }
         emulator={
           <EmulatorPane
             client={client}

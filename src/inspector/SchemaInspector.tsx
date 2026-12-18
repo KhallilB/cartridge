@@ -1,8 +1,10 @@
 import { Badge, Button, Callout } from "@kb.ui/react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
+import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { SchemeId } from "../ui/schemes";
 import { FIELD_RENDERERS } from "./fieldRenderers";
 import "./inspector.css";
@@ -35,6 +37,10 @@ export interface SchemaInspectorProps {
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
   readonly scheme?: SchemeId;
+  readonly proposals?: readonly ProposalSummary[];
+  readonly agentFocus?: AgentFocus | null;
+  readonly followAgent?: boolean;
+  readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onReload?: () => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
@@ -55,6 +61,16 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
   const [discardEpoch, setDiscardEpoch] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
+  const isAgentFocused =
+    p.agentFocus?.schemaId === p.schema.id && p.agentFocus?.entityId === p.record.id;
+  const focusSeq = p.agentFocus?.seq ?? 0;
+
+  useEffect(() => {
+    if (p.followAgent && isAgentFocused && focusSeq > 0) {
+      formRef.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [p.followAgent, isAgentFocused, focusSeq]);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
   if (prevKey !== idKey) {
@@ -178,21 +194,37 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   return (
     <form
+      ref={formRef}
       className="crt-inspector"
       onSubmit={handleSave}
       aria-label={`${p.schema.label} inspector`}
       aria-busy={p.refreshing || undefined}
+      data-agent-focused={isAgentFocused ? "true" : undefined}
     >
       <header className="crt-inspector-bar">
         <div>
           <h2 className="wb-selection-heading crt-voice-names">{p.schema.label}</h2>
           <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
         </div>
-        {dirty > 0 && (
-          <Badge tone="info" appearance="chip" mono preserveCase>
-            {dirty} unsaved
-          </Badge>
-        )}
+        <div className="crt-inspector-buttons">
+          {isAgentFocused && (
+            <Badge
+              tone="info"
+              appearance="chip"
+              mono
+              preserveCase
+              className="crt-agent-badge"
+              title={p.agentFocus?.summary || undefined}
+            >
+              Agent
+            </Badge>
+          )}
+          {dirty > 0 && (
+            <Badge tone="info" appearance="chip" mono preserveCase>
+              {dirty} unsaved
+            </Badge>
+          )}
+        </div>
       </header>
       {!editCap.editable && (
         <Callout tone="warning" title="Read-only" icon="LOCK" live>
@@ -200,6 +232,20 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         </Callout>
       )}
       {notice}
+      {p.proposals && p.proposals.length > 0 && (
+        <ProposalReviewBar
+          projectId={p.projectId}
+          headRev={p.rev}
+          schema={p.schema}
+          record={p.record}
+          proposals={p.proposals}
+          client={p.client}
+          scheme={p.scheme}
+          nowMs={p.nowMs}
+          onCommitted={p.onCommitted}
+          onRejected={() => p.onReload?.()}
+        />
+      )}
       <div className="crt-inspector-fields">
         {activeFields.map((field) => {
           const hasRawBuffer =

@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
+import type { ProposalSummary, StudioEvent } from "../ipc/types";
+import { createStudioStore } from "../state/studioStore";
+
+afterEach(cleanup);
+
+function makeFocusEvent(seq: number, entityId: string, summary: string): StudioEvent {
+  return {
+    seq,
+    project_id: PREVIEW_PROJECT_ID,
+    kind: "agent.focus",
+    payload: { entity_type: "rom_sections", entity_id: entityId, summary },
+    timestamp_ms: 1_900_000 + seq,
+  };
+}
+
+describe("Follow Agent mode", () => {
+  it("tracks agent.focus without hijacking selection when off, and follows when enabled", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+
+    client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Checking title offset"));
+    expect(store.getSnapshot().agentFocus?.entityId).toBe("hdr-title");
+    expect(store.getSnapshot().selection).toBeNull();
+
+    store.setFollowAgent(true);
+    expect(store.getSnapshot().followAgent).toBe(true);
+    expect(store.getSnapshot().selection?.entityId).toBe("hdr-title");
+
+    client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checking checksum"));
+    expect(store.getSnapshot().selection?.entityId).toBe("hdr-checksum");
+  });
+
+  it("highlights active entity with pulsing Agent badge and completes E2E propose -> approve -> undo flow", async () => {
+    const scrollSpy = vi.fn();
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    const base = createPreviewStudioClient();
+    let rev = 1;
+    let proposals: ProposalSummary[] = [
+      {
+        id: "prop-agent-1",
+        project_id: PREVIEW_PROJECT_ID,
+        request_id: "req-agent-1",
+        expected_revision: 1,
+        patch_json: JSON.stringify({
+          kind: "byte_patches",
+          schema_id: "rom_sections",
+          entity_id: "hdr-title",
+          fields: { offset: { kind: "u32", value: 192 } },
+          patches: [{ offset: 160, bytes: [192, 0, 0, 0] }],
+        }),
+        status: "pending",
+        reject_reason: null,
+        expires_at: Math.floor(Date.now() / 1000) + 300,
+        created_at: Math.floor(Date.now() / 1000),
+      },
+    ];
+    let currentOffset = 160;
+    const invokeSpy = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "project_get") {
+        const snap = (await base.invokeCommand(name, params)) as Record<string, unknown>;
+        const proj = snap.project as Record<string, unknown>;
+        return { ...snap, project: { ...proj, head_rev: rev } };
+      }
+      if (name === "proposal_list") return proposals;
+      if (name === "entity_get") {
+        return {
+          project_id: PREVIEW_PROJECT_ID,
+          rev,
+          record: {
+            schema_id: "rom_sections",
+            id: String(params.entity_id ?? "hdr-title"),
+            fields: { offset: { kind: "u32", value: currentOffset } },
+          },
+        };
+      }
+      if (name === "changes_commit") {
+        rev += 1;
+        if (params.proposal_id === "prop-agent-1") {
+          currentOffset = 192;
+          proposals = [];
+        } else {
+          currentOffset = 160;
+        }
+        return { rev };
+      }
+      if (name === "changes_revert_propose") {
+        return { id: "prop-revert-e2e" };
+      }
+      return base.invokeCommand(name, params);
+    });
+
+    const client = { ...base, invokeCommand: invokeSpy };
+    const { container } = render(<App client={client} />);
+
+    const followToggle = await screen.findByRole("switch", { name: "Follow Agent" });
+    fireEvent.click(followToggle);
+
+    client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Editing title offset"));
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-agent-focused="true"]')).not.toBeNull();
+    });
+    expect(screen.getByText("Agent")).toBeTruthy();
+    expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve & Materialize" }));
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith("changes_commit", {
+        project_id: PREVIEW_PROJECT_ID,
+        proposal_id: "prop-agent-1",
+      });
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
+    const undoBtn = await screen.findByRole("button", { name: "Undo to r1" });
+    fireEvent.click(undoBtn);
+
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith(
+        "changes_revert_propose",
+        expect.objectContaining({
+          project_id: PREVIEW_PROJECT_ID,
+          target_revision: 1,
+          expected_revision: 2,
+        }),
+      );
+      expect(invokeSpy).toHaveBeenCalledWith("changes_commit", {
+        project_id: PREVIEW_PROJECT_ID,
+        proposal_id: "prop-revert-e2e",
+      });
+    });
+  });
+});

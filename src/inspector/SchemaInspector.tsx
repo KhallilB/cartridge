@@ -20,6 +20,12 @@ import {
   validateDraft,
 } from "./model";
 
+export interface InspectorNotice {
+  readonly title: string;
+  readonly description: string;
+  readonly type: "success";
+}
+
 export interface SchemaInspectorProps {
   readonly projectId: string;
   readonly rev: number;
@@ -30,11 +36,11 @@ export interface SchemaInspectorProps {
   readonly scheme?: SchemeId;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onReload?: () => void;
+  readonly onNotify?: (notice: InspectorNotice) => void;
 }
 
 type SaveState =
   | { readonly kind: "idle" | "saving" }
-  | { readonly kind: "saved"; readonly count: number }
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
 
 let seq = 1;
@@ -68,7 +74,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || saving) return;
     setDraft((prev) => updateDraftField(prev, name, next));
-    if (saveState.kind === "saved") setSaveState({ kind: "idle" });
   };
 
   const onRawError = (name: string, err: string | null) =>
@@ -125,7 +130,12 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       });
       // Keep inputs locked through async post-commit refresh so edits are never lost on reload.
       await p.onCommitted?.(nextRev);
-      setSaveState({ kind: "saved", count });
+      setSaveState({ kind: "idle" });
+      p.onNotify?.({
+        title: "Revision committed",
+        description: `Saved ${count} ${count === 1 ? "field" : "fields"}.`,
+        type: "success",
+      });
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
@@ -152,10 +162,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         }
       >
         {saveState.message}
-      </Callout>
-    ) : saveState.kind === "saved" ? (
-      <Callout tone="success" title="Revision committed" icon="OK" live>
-        Saved {saveState.count} {saveState.count === 1 ? "field" : "fields"}.
       </Callout>
     ) : null;
 

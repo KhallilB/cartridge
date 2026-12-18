@@ -96,8 +96,8 @@ pub fn decode_bgr555_palette(raw: &[u8]) -> Result<Vec<u8>, AdapterError> {
     }
     let expand = |c: u16| -> u8 { ((c << 3) | (c >> 2)) as u8 };
     let mut rgba = Vec::with_capacity(raw.len() * 2);
-    for (idx, chunk) in raw.chunks_exact(2).enumerate() {
-        let c = u16::from_le_bytes([chunk[0], chunk[1]]);
+    for (idx, &chunk) in raw.as_chunks::<2>().0.iter().enumerate() {
+        let c = u16::from_le_bytes(chunk);
         let a = if idx % COLORS_PER_PALETTE == 0 {
             0
         } else {

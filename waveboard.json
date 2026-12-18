@@ -177,7 +177,7 @@
       {
         "match": { "kind": "chore" },
         "tier": "fast",
-        "reason": "Workspace bootstrap and clean-room fixtures"
+        "reason": "Workspace bootstrap, ticket closeouts, and clean-room fixtures"
       }
     ]
   }

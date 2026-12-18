@@ -1,5 +1,5 @@
 import { Tabs } from "@kb.ui/react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, type RefObject, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, CapabilityKind } from "../ipc/contracts";
 import { BytesPanel } from "./BytesPanel";
@@ -21,6 +21,7 @@ export interface HexDiffViewProps {
   readonly tab: WorkspaceTab;
   readonly onTabChange: (tab: WorkspaceTab) => void;
   readonly inspector: ReactNode;
+  readonly inspectorTabRef?: RefObject<HTMLButtonElement | null>;
 }
 
 /** Workspace tabs: the schema inspector beside read-only Layer 1 bytes and revision changes. */
@@ -33,6 +34,7 @@ export function HexDiffView({
   tab,
   onTabChange,
   inspector,
+  inspectorTabRef,
 }: HexDiffViewProps) {
   const [offset, setOffset] = useState(0);
   const [comparison, setComparison] = useState(FIRST_COMPARISON);
@@ -50,7 +52,9 @@ export function HexDiffView({
     <Tabs value={tab} onValueChange={(value) => isTab(value) && onTabChange(value)} size="sm">
       {/* Focus returning here when the palette closes must not switch tabs. */}
       <Tabs.List aria-label="Workspace views" activateOnFocus={false}>
-        <Tabs.Tab value="inspector">Inspector</Tabs.Tab>
+        <Tabs.Tab value="inspector" ref={inspectorTabRef}>
+          Inspector
+        </Tabs.Tab>
         <Tabs.Tab value="bytes" ref={bytesTab}>
           Bytes
         </Tabs.Tab>

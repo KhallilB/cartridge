@@ -242,6 +242,39 @@ describe("Changes tab", () => {
   });
 });
 
+describe("a read that fails once", () => {
+  it.each([
+    ["bytes", "rom_read_region", (p: Params) => region(p)],
+    [
+      "changes",
+      "rom_diff",
+      () => ({
+        hunks: [{ offset: 0, base_bytes: [1], new_bytes: [2] }],
+        total_hunks: 1,
+        next_offset: null,
+      }),
+    ],
+  ] as const)("can be tried again from the %s tab, keeping focus", async (tab, command, answer) => {
+    let failed = false;
+    setup({
+      tab,
+      headRev: 1,
+      respond: (name, p) => {
+        expect(name).toBe(command);
+        if (failed) return answer(p);
+        failed = true;
+        throw { code: "INTERNAL", message: "disk busy" };
+      },
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByText("0x00000000")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
+  });
+});
+
 describe("Inspector tab", () => {
   it("keeps unsaved inspector edits while another tab is open", () => {
     const { show } = setup({ tab: "inspector" });

@@ -1,0 +1,100 @@
+.crt-cartridge {
+  position: relative;
+  display: inline-block;
+  user-select: none;
+}
+
+.crt-cartridge-canvas {
+  display: block;
+  pointer-events: none;
+}
+
+.crt-cartridge[data-render-mode="flat"] .crt-cartridge-canvas {
+  display: none;
+}
+
+.crt-cartridge-flat {
+  position: absolute;
+}
+
+.crt-cartridge-silhouette {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.crt-cartridge-shell-fill {
+  fill: var(--crt-lead-body);
+  stroke: var(--crt-lead-film);
+  stroke-width: 1.5;
+}
+
+.crt-cartridge-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: 12% 1fr 12%;
+  align-items: center;
+  gap: 4%;
+  width: 100%;
+  height: 82%;
+  padding: 6% 4% 4%;
+  box-sizing: border-box;
+}
+
+.crt-cartridge-window {
+  aspect-ratio: 3 / 2;
+  border-radius: 4px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--crt-lead-deep);
+}
+
+.crt-cartridge-art {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.crt-cartridge-empty {
+  font-size: 11px;
+  color: var(--kb-color-muted, #96a0b5);
+}
+
+.crt-core-sample {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  height: 78%;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
+
+.crt-ridge {
+  position: relative;
+  flex: 1;
+  max-height: 14px;
+  border-radius: 2px;
+}
+
+.crt-ridge-cuts {
+  position: absolute;
+  inset: 28% 12%;
+  border-top: 1px solid rgb(0 0 0 / 0.35);
+  border-bottom: 1px solid rgb(0 0 0 / 0.35);
+}
+
+.crt-ridge-split {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 50%;
+  height: 1.5px;
+  background: linear-gradient(90deg, #93c5fd, #ffffff, #f9a8d4);
+}

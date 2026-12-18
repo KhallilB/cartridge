@@ -147,43 +147,36 @@
       {
         "match": { "label": "ffi-or-binary" },
         "tier": "frontier",
-        "models": { "antigravity": "gemini-4-neon-high" },
         "reason": "libmgba C-FFI and Gen 3 binary/LZ77 decoding"
       },
       {
         "match": { "seam": "command-registry" },
         "tier": "frontier",
-        "models": { "antigravity": "gemini-4-neon-high" },
         "reason": "Core SDK traits and single-writer runtime contracts"
       },
       {
         "match": { "seam": "sqlite-schema" },
         "tier": "frontier",
-        "models": { "antigravity": "gemini-4-neon-high" },
         "reason": "SQLite WAL, atomic blobs, and CAS transactions"
       },
       {
         "match": { "area": "ui" },
         "tier": "balanced",
-        "models": { "antigravity": "gemini-helium-medium" },
         "reason": "React/TS WebView panes and schema-driven forms"
       },
       {
         "match": { "seam": "none", "kind": "slice" },
         "tier": "fast",
-        "models": { "antigravity": "gemini-helium-medium" },
         "reason": "Bounded unseamed slices against merged contracts"
       },
       {
         "match": { "seam": "none", "kind": "spike" },
         "tier": "fast",
-        "models": { "antigravity": "gemini-helium-medium" },
         "reason": "Self-contained spikes with reference test vectors"
       },
       {
         "match": { "kind": "chore" },
         "tier": "fast",
-        "models": { "antigravity": "gemini-helium-low" },
         "reason": "Workspace bootstrap, ticket closeouts, and clean-room fixtures"
       }
     ]

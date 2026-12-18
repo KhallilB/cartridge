@@ -1,3 +1,4 @@
+import { type AgentFocus, parseAgentFocusPayload } from "../approvals/model";
 import type { StudioClient, Unsubscribe } from "../ipc/client";
 import {
   type EntitySchema,
@@ -45,6 +46,8 @@ export interface StudioState {
   readonly lastSeq: number;
   readonly activity: readonly StudioEvent[];
   readonly selection: EntitySelection | null;
+  readonly followAgent: boolean;
+  readonly agentFocus: AgentFocus | null;
   readonly streamError: ErrorPayload | null;
 }
 
@@ -55,6 +58,7 @@ export interface StudioStore {
   reconnect(): Promise<void>;
   disconnect(): void;
   selectEntity(selection: EntitySelection | null): void;
+  setFollowAgent(enabled: boolean): void;
 }
 
 export interface StudioStoreOptions {
@@ -81,6 +85,8 @@ export function createStudioStore(
     lastSeq: 0,
     activity: [],
     selection: null,
+    followAgent: false,
+    agentFocus: null,
     streamError: null,
   };
 
@@ -222,10 +228,28 @@ export function createStudioStore(
             ? [...state.activity.slice(state.activity.length - maxActivity + 1), event]
             : [...state.activity, event];
 
+        let nextAgentFocus = state.agentFocus;
+        let nextSelection = state.selection;
+        if (event.kind === "agent.focus") {
+          const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
+          if (parsedFocus.ok) {
+            nextAgentFocus = parsedFocus.value;
+            if (state.followAgent) {
+              nextSelection = {
+                schemaId: parsedFocus.value.schemaId,
+                entityId: parsedFocus.value.entityId,
+                label: parsedFocus.value.summary || parsedFocus.value.entityId,
+              };
+            }
+          }
+        }
+
         setState({
           ...state,
           lastSeq: event.seq,
           activity: nextActivity,
+          agentFocus: nextAgentFocus,
+          selection: nextSelection,
           streamError: null,
         });
 
@@ -267,6 +291,8 @@ export function createStudioStore(
         lastSeq: 0,
         activity: [],
         selection: null,
+        followAgent: state.followAgent,
+        agentFocus: null,
         streamError: null,
       });
 
@@ -291,11 +317,24 @@ export function createStudioStore(
         lastSeq: 0,
         activity: [],
         selection: null,
+        followAgent: false,
+        agentFocus: null,
         streamError: null,
       });
     },
     selectEntity(selection) {
       setState({ ...state, selection });
+    },
+    setFollowAgent(enabled) {
+      const nextSelection =
+        enabled && state.agentFocus
+          ? {
+              schemaId: state.agentFocus.schemaId,
+              entityId: state.agentFocus.entityId,
+              label: state.agentFocus.summary || state.agentFocus.entityId,
+            }
+          : state.selection;
+      setState({ ...state, followAgent: enabled, selection: nextSelection });
     },
   };
 }

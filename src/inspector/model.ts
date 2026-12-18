@@ -182,7 +182,7 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
     : { editable: false, reason: cap?.reason ?? "Entity editing is unavailable." };
 };
 
-function parseWireField(raw: unknown): ParseResult<FieldValue> {
+export function parseWireField(raw: unknown): ParseResult<FieldValue> {
   if (!isObj(raw) || typeof raw.kind !== "string")
     return { ok: false, error: "invalid FieldValue" };
   if (raw.kind === "u8" || raw.kind === "u16" || raw.kind === "u32" || raw.kind === "pointer") {

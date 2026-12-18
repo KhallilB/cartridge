@@ -43,7 +43,10 @@ pub fn build_battery_rom(game_code: &[u8; 4]) -> Vec<u8> {
     rom.resize(512, 0);
     rom[0xAC..0xB0].copy_from_slice(game_code);
     rom[0xBD] = compute_header_checksum(&rom);
-    for (word, slot) in PROGRAM.iter().zip(rom[HEADER_SIZE..].chunks_exact_mut(4)) {
+    for (word, slot) in PROGRAM
+        .iter()
+        .zip(rom[HEADER_SIZE..].as_chunks_mut::<4>().0)
+    {
         slot.copy_from_slice(&word.to_le_bytes());
     }
     rom

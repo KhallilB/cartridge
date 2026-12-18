@@ -139,7 +139,7 @@ impl Audio {
                 return;
             }
             let samples = self.scratch.get(..drained).unwrap_or_default();
-            for pair in samples.chunks_exact(2) {
+            for pair in samples.as_chunks::<2>().0 {
                 // Drop whole stereo pairs when full; dropping one sample would swap the channels.
                 if self.tx.slots() < 2 {
                     break;

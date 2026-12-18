@@ -125,7 +125,7 @@ const PREVIEW_SNAPSHOT: ProjectSnapshot = {
     { kind: "hex_inspect", available: true, reason: null },
     { kind: "byte_diff", available: true, reason: null },
     { kind: "entity_read", available: true, reason: null },
-    { kind: "entity_edit", available: false, reason: "preview mode is read-only" },
+    { kind: "entity_edit", available: true, reason: null },
     { kind: "map_view", available: false, reason: "no map adapter in preview" },
     { kind: "patch_export", available: false, reason: "preview mode is read-only" },
     { kind: "playtest", available: false, reason: "Tauri backend inactive" },
@@ -145,7 +145,7 @@ const PREVIEW_SCHEMAS: EntitySchemasResponse = {
           name: "offset",
           label: "Offset",
           field_type: { kind: "u32" },
-          constraints: { min: 0, max: 255, readonly: true },
+          constraints: { min: 0, max: 255, readonly: false },
         },
       ],
     },
@@ -191,6 +191,14 @@ const PREVIEW_COMMANDS: readonly CommandMeta[] = [
 
 export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
+  let rev = 0;
+  let seq = 0;
+  const records: Record<string, Record<string, unknown>> = {
+    "hdr-entry": { offset: { kind: "u32", value: 0 } },
+    "hdr-title": { offset: { kind: "u32", value: 160 } },
+    "hdr-checksum": { offset: { kind: "u32", value: 189 } },
+  };
+  const staged = new Map<string, { entityId: string; fields: Record<string, unknown> }>();
 
   return {
     mode: "preview",
@@ -198,13 +206,39 @@ export function createPreviewStudioClient(): StudioClient {
       return PREVIEW_COMMANDS;
     },
     async invokeCommand(name, params) {
+      const entityId = typeof params.entity_id === "string" ? params.entity_id : "hdr-entry";
       switch (name) {
         case "project_get":
-          return PREVIEW_SNAPSHOT;
+          return { ...PREVIEW_SNAPSHOT, project: { ...PREVIEW_SNAPSHOT.project, head_rev: rev } };
         case "entity_schemas":
-          return PREVIEW_SCHEMAS;
+          return { ...PREVIEW_SCHEMAS, rev };
         case "proposal_list":
           return [] satisfies readonly ProposalSummary[];
+        case "entity_get":
+          return {
+            project_id: PREVIEW_PROJECT_ID,
+            rev,
+            record: { schema_id: "rom_sections", id: entityId, fields: { ...records[entityId] } },
+          };
+        case "entity_propose": {
+          const id = `preview-prop-${++seq}`;
+          const f = params.fields;
+          const fields =
+            typeof f === "object" && f !== null && !Array.isArray(f)
+              ? { ...Object.fromEntries(Object.entries(f)) }
+              : {};
+          staged.set(id, { entityId, fields });
+          return { id };
+        }
+        case "changes_commit": {
+          const prop =
+            typeof params.proposal_id === "string" ? staged.get(params.proposal_id) : null;
+          if (prop) {
+            records[prop.entityId] = { ...records[prop.entityId], ...prop.fields };
+            rev += 1;
+          }
+          return { rev };
+        }
         case "entity_search": {
           const schemaId = typeof params.schema_id === "string" ? params.schema_id : "rom_sections";
           const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";

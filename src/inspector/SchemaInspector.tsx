@@ -1,0 +1,236 @@
+import { Badge, Button, Callout } from "@kb.ui/react";
+import { type FormEvent, useState } from "react";
+import type { StudioClient } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
+import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import type { SchemeId } from "../ui/schemes";
+import { FIELD_RENDERERS } from "./fieldRenderers";
+import "./inspector.css";
+import {
+  type EntityRecord,
+  type FieldValue,
+  buildChangedFields,
+  buildEntityProposePayload,
+  createDraft,
+  defaultFieldValue,
+  discardDraft,
+  fieldValuesEqual,
+  resolveEditCapability,
+  updateDraftField,
+  validateDraft,
+} from "./model";
+
+export interface SchemaInspectorProps {
+  readonly projectId: string;
+  readonly rev: number;
+  readonly schema: EntitySchema;
+  readonly record: EntityRecord;
+  readonly capabilities: readonly CapabilityDescriptor[];
+  readonly client?: StudioClient;
+  readonly scheme?: SchemeId;
+  readonly onCommitted?: (rev: number) => void | Promise<void>;
+  readonly onReload?: () => void;
+}
+
+type SaveState =
+  | { readonly kind: "idle" | "saving" }
+  | { readonly kind: "saved"; readonly count: number }
+  | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
+
+let seq = 1;
+
+export function SchemaInspector(p: SchemaInspectorProps) {
+  const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
+  const [prevKey, setPrevKey] = useState(idKey);
+  const [draft, setDraft] = useState(() => createDraft(p.record));
+  const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+  const [discardEpoch, setDiscardEpoch] = useState(0);
+
+  // Reset local draft synchronously on entity/revision change without useEffect mirroring.
+  if (prevKey !== idKey) {
+    setPrevKey(idKey);
+    setDraft(createDraft(p.record));
+    setRawErrs({});
+    setDiscardEpoch((n) => n + 1);
+    setSaveState({ kind: "idle" });
+  }
+
+  const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
+  const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
+  const editCap = resolveEditCapability(p.capabilities);
+  const modelErrs = validateDraft(activeSchema, draft);
+  const hasRawErrs = Object.keys(rawErrs).length > 0;
+  const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
+  const dirty = draft.dirtyFields.size;
+  const saving = saveState.kind === "saving";
+
+  const onFieldChange = (name: string, next: FieldValue) => {
+    if (!editCap.editable || saving) return;
+    setDraft((prev) => updateDraftField(prev, name, next));
+    if (saveState.kind === "saved") setSaveState({ kind: "idle" });
+  };
+
+  const onRawError = (name: string, err: string | null) =>
+    setRawErrs((prev) => {
+      if (err === null) {
+        if (!(name in prev)) return prev;
+        const next = { ...prev };
+        delete next[name];
+        return next;
+      }
+      return prev[name] === err ? prev : { ...prev, [name]: err };
+    });
+
+  const handleSave = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    const fields = buildChangedFields(activeSchema, draft);
+    const count = Object.keys(fields).length;
+    if (!editCap.editable || !p.client || saving || hasErrs || count === 0) return;
+
+    setSaveState({ kind: "saving" });
+    const reqId = `req-${Date.now()}-${seq++}`;
+    try {
+      const res = await p.client.invokeCommand(
+        "entity_propose",
+        buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
+      );
+      const pid =
+        typeof res === "object" &&
+        res !== null &&
+        "id" in res &&
+        typeof res.id === "string" &&
+        res.id.trim()
+          ? res.id
+          : `prop-${reqId}`;
+      const commitRes = await p.client.invokeCommand("changes_commit", {
+        project_id: p.projectId,
+        proposal_id: pid,
+      });
+      const nextRev =
+        typeof commitRes === "object" &&
+        commitRes !== null &&
+        "rev" in commitRes &&
+        typeof commitRes.rev === "number"
+          ? commitRes.rev
+          : p.rev + 1;
+      setDraft((prev) => {
+        const baseline = { ...prev.baseline, ...fields };
+        const dirtyFields = new Set(
+          Object.entries(prev.values)
+            .filter(([k, v]) => !fieldValuesEqual(baseline[k], v))
+            .map(([k]) => k),
+        );
+        return { baseline, values: prev.values, dirtyFields };
+      });
+      // Keep inputs locked through async post-commit refresh so edits are never lost on reload.
+      await p.onCommitted?.(nextRev);
+      setSaveState({ kind: "saved", count });
+    } catch (err) {
+      const { code, message } = parseErrorPayload(err);
+      setSaveState(
+        code === "REVISION_CONFLICT"
+          ? { kind: "conflict", title: "Revision conflict", message }
+          : { kind: "error", title: `Save failed (${code})`, message },
+      );
+    }
+  };
+
+  const notice =
+    saveState.kind === "conflict" || saveState.kind === "error" ? (
+      <Callout
+        tone={saveState.kind === "conflict" ? "warning" : "danger"}
+        role="alert"
+        title={saveState.title}
+        icon={saveState.kind === "conflict" ? "WARN" : "ERR"}
+        actions={
+          saveState.kind === "conflict" && p.onReload ? (
+            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+              Reload
+            </Button>
+          ) : undefined
+        }
+      >
+        {saveState.message}
+      </Callout>
+    ) : saveState.kind === "saved" ? (
+      <Callout tone="success" title="Revision committed" icon="OK" live>
+        Saved {saveState.count} {saveState.count === 1 ? "field" : "fields"}.
+      </Callout>
+    ) : null;
+
+  return (
+    <form
+      className="crt-inspector"
+      onSubmit={handleSave}
+      aria-label={`${p.schema.label} inspector`}
+    >
+      <header className="crt-inspector-bar">
+        <div>
+          <h2 className="wb-selection-heading crt-voice-names">{p.schema.label}</h2>
+          <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
+        </div>
+        {dirty > 0 && (
+          <Badge tone="info" appearance="chip" mono preserveCase>
+            {dirty} unsaved
+          </Badge>
+        )}
+      </header>
+      {!editCap.editable && (
+        <Callout tone="warning" title="Read-only" icon="LOCK" live>
+          {editCap.reason}
+        </Callout>
+      )}
+      {notice}
+      <div className="crt-inspector-fields">
+        {activeFields.map((field) => {
+          const hasRawBuffer =
+            field.field_type.kind === "pointer" || field.field_type.kind === "bytes";
+          return (
+            <div key={hasRawBuffer ? `${field.name}:${discardEpoch}` : field.name}>
+              {FIELD_RENDERERS[field.field_type.kind]({
+                field,
+                value: draft.values[field.name] ?? defaultFieldValue(field),
+                error: rawErrs[field.name] ?? modelErrs[field.name],
+                readOnly: !editCap.editable || saving,
+                onChange: (next) => onFieldChange(field.name, next),
+                onRawError,
+                scheme: p.scheme,
+              })}
+            </div>
+          );
+        })}
+      </div>
+      <div className="crt-inspector-bar crt-inspector-foot">
+        <span className="wb-palette-meta crt-voice-counts">
+          {dirty > 0 ? `${dirty} pending` : "No unsaved edits"}
+        </span>
+        <div className="crt-inspector-buttons">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || saving}
+            onClick={() => {
+              setDraft((prev) => discardDraft(prev));
+              setRawErrs({});
+              setDiscardEpoch((n) => n + 1);
+              setSaveState({ kind: "idle" });
+            }}
+          >
+            Discard
+          </Button>
+          <Button
+            type="submit"
+            variant="primary"
+            size="sm"
+            loading={saving}
+            disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || saving}
+          >
+            Save
+          </Button>
+        </div>
+      </div>
+    </form>
+  );
+}

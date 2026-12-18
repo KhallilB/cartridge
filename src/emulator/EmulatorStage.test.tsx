@@ -110,6 +110,16 @@ describe("EmulatorStage", () => {
     expect(fireEvent.keyDown(game(), { code: "Tab" })).toBe(true);
   });
 
+  it("releases held buttons when the window loses focus but the game keeps it", () => {
+    const onKeys = accept();
+    render(stage({ onKeys }));
+    game().focus();
+    fireEvent.keyDown(game(), { code: "KeyX" });
+    fireEvent(window, new Event("blur"));
+    expect(document.activeElement).toBe(game());
+    expect(onKeys.mock.calls.flat()).toEqual([1, 0]);
+  });
+
   it("releases held buttons when it unmounts", () => {
     const onKeys = accept();
     render(stage({ onKeys }));

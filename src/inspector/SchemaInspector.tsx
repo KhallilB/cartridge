@@ -52,6 +52,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setPrevKey(idKey);
     setDraft(createDraft(p.record));
     setRawErrs({});
+    setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });
   }
 

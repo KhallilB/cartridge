@@ -387,6 +387,38 @@ describe("SchemaInspector", () => {
     );
   });
 
+  it("resets raw pointer input buffer when revision changes", () => {
+    const client = makeClient(vi.fn());
+    const { rerender } = render(
+      <SchemaInspector
+        projectId="p1"
+        rev={0}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={client}
+      />,
+    );
+
+    const ptrInput = screen.getByLabelText("Entry Pointer") as HTMLInputElement;
+    fireEvent.change(ptrInput, { target: { value: "not-hex" } });
+    expect(ptrInput.value).toBe("not-hex");
+
+    rerender(
+      <SchemaInspector
+        projectId="p1"
+        rev={1}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={client}
+      />,
+    );
+
+    expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
+    expect(screen.queryByText(/Invalid hex/i)).toBeNull();
+  });
+
   it("waits for entity_get to resolve in App before initializing SchemaInspector draft", async () => {
     let resolveGet!: (v: unknown) => void;
     const invoke = vi.fn().mockImplementation((name: string) => {

@@ -22,8 +22,10 @@ import {
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
 import { McpConnectionPanel } from "./mcp/McpConnectionPanel";
+import { ExportPatchButton } from "./project/ExportPatchButton";
 import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
 import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
+import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
@@ -188,9 +190,15 @@ export interface AppProps {
   readonly client?: StudioClient;
   readonly initialProjectId?: string;
   readonly pickRom?: PickRom;
+  readonly pickPatchDestination?: PickPatchDestination;
 }
 
-export function App({ client: injectedClient, initialProjectId, pickRom }: AppProps) {
+export function App({
+  client: injectedClient,
+  initialProjectId,
+  pickRom,
+  pickPatchDestination,
+}: AppProps) {
   const client = useMemo<StudioClient>(
     () =>
       injectedClient ??
@@ -348,6 +356,14 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
           ) : (
             inspector
           )
+        }
+        exportPatch={
+          <ExportPatchButton
+            client={client}
+            project={ready?.project ?? null}
+            toasts={toastManager}
+            pickDestination={pickPatchDestination}
+          />
         }
         connect={client.mcp && <McpConnectionPanel access={client.mcp} />}
         emulator={<EmulatorPreviewSlot />}

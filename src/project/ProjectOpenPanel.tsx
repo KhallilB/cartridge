@@ -4,6 +4,7 @@ import type { StudioClient } from "../ipc/client";
 import { type ProjectSummary, parseErrorPayload } from "../ipc/contracts";
 import {
   type PickRom,
+  failureReason,
   fileName,
   importRom,
   listProjects,
@@ -32,20 +33,16 @@ type Projects =
 
 const IDLE: Action = { status: "idle" };
 
-/** Strips the runtime's error-class prefix, which means nothing to a reader. */
-const reason = (err: unknown) =>
-  parseErrorPayload(err).message.replace(/^invalid (params|input): /, "");
-
 function importFailure(err: unknown, path: string | null): Action {
   if (parseErrorPayload(err).code === "ROM_ALREADY_IMPORTED") {
     return {
       status: "failed",
       title: "You already have this game",
-      message: `Open it from the list instead: ${reason(err)}.`,
+      message: `Open it from the list instead: ${failureReason(err)}.`,
     };
   }
   const title = path ? `${fileName(path)} can't be opened` : "The file picker didn't open";
-  return { status: "failed", title, message: reason(err) };
+  return { status: "failed", title, message: failureReason(err) };
 }
 
 export function ProjectOpenPanel({
@@ -65,7 +62,7 @@ export function ProjectOpenPanel({
     try {
       next = { status: "ready", items: await listProjects(client) };
     } catch (err) {
-      next = { status: "failed", message: reason(err) };
+      next = { status: "failed", message: failureReason(err) };
     }
     if (mountedRef.current) setProjects(next);
   }, [client]);
@@ -124,7 +121,7 @@ export function ProjectOpenPanel({
       (err) => ({
         status: "failed",
         title: `${project.title} can't be opened`,
-        message: reason(err),
+        message: failureReason(err),
       }),
     );
 

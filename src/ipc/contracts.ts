@@ -11,6 +11,7 @@ import type {
   EntitySearchResponse,
   EntitySummary,
   ErrorPayload,
+  ExportedPatch,
   FieldDescriptor,
   FieldType,
   McpConnection,
@@ -181,6 +182,26 @@ export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot>
     },
     head_blob_sha256: raw.head_blob_sha256,
     capabilities: caps.value,
+  });
+}
+
+export function parseExportedPatch(raw: unknown): ParseResult<ExportedPatch> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.target_rev) ||
+    !isNonEmpty(raw.target_sha256) ||
+    !isNonEmpty(raw.path) ||
+    !isNonNegInt(raw.size)
+  ) {
+    return fail("invalid ExportedPatch");
+  }
+  return ok({
+    project_id: raw.project_id,
+    target_rev: raw.target_rev,
+    target_sha256: raw.target_sha256,
+    path: raw.path,
+    size: raw.size,
   });
 }
 

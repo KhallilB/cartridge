@@ -82,6 +82,14 @@ export interface ProjectSnapshot {
   readonly capabilities: readonly CapabilityDescriptor[];
 }
 
+export interface ExportedPatch {
+  readonly project_id: string;
+  readonly target_rev: number;
+  readonly target_sha256: string;
+  readonly path: string;
+  readonly size: number;
+}
+
 export type FieldType =
   | { readonly kind: "u8" }
   | { readonly kind: "u16" }

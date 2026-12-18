@@ -201,6 +201,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const inspectorTabRef = useRef<HTMLButtonElement>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
 
   useEffect(() => {
@@ -311,6 +312,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
+              inspectorTabRef={inspectorTabRef}
             />
           ) : (
             inspector
@@ -335,6 +337,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
           setWorkspaceTab("inspector");
         }}
         onClose={() => setPaletteOpen(false)}
+        fallbackFocusRef={inspectorTabRef}
       />
       <Toast.Viewport
         placement="bottom-end"

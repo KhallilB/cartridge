@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hexRows, parseOffset, parseRomRegion } from "./hexModel";
+import { hexRows, parseOffset, parseRomDiff, parseRomRegion } from "./hexModel";
 
 describe("hexModel", () => {
   it("lays bytes out in 16-byte rows with a printable column", () => {
@@ -33,5 +33,19 @@ describe("hexModel", () => {
     const region = { project_id: "p", rev: 0, offset: 0, len: 1, bytes: [1] };
     expect(parseRomRegion(region).ok).toBe(true);
     expect(parseRomRegion({ ...region, ...change }).ok).toBe(false);
+  });
+
+  it("rejects a diff whose next page would not move forward", () => {
+    const diff = {
+      project_id: "p",
+      from_rev: 0,
+      to_rev: 1,
+      hunks: [{ offset: 8, base_bytes: [1], new_bytes: [2] }],
+      total_hunks: 2,
+      truncated: true,
+      next_offset: 9,
+    };
+    expect(parseRomDiff(diff).ok).toBe(true);
+    expect(parseRomDiff({ ...diff, next_offset: 8 }).ok).toBe(false);
   });
 });

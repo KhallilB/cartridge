@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
@@ -9,6 +9,7 @@ afterEach(cleanup);
 
 const CAPABILITIES: readonly CapabilityDescriptor[] = [
   { kind: "hex_inspect", available: true, reason: null },
+  { kind: "byte_diff", available: true, reason: null },
 ];
 
 type Params = Record<string, unknown>;
@@ -135,6 +136,142 @@ describe("Bytes tab", () => {
     });
     expect(screen.getByText(/not a GBA image/)).toBeTruthy();
     expect(params()).toHaveLength(0);
+  });
+});
+
+describe("Changes tab", () => {
+  const diff = (p: Params, start: number, next: number | null) => ({
+    project_id: "p-1",
+    from_rev: p.from_rev,
+    to_rev: p.to_rev,
+    hunks: [{ offset: start, base_bytes: [0x0a], new_bytes: [0x0e, 0x0f] }],
+    total_hunks: 2,
+    truncated: next !== null,
+    next_offset: next,
+  });
+
+  it("says nothing has changed on an untouched game, without asking for a diff", () => {
+    const { params } = setup({ tab: "changes", headRev: 0 });
+    expect(screen.getByText(/Nothing has changed/)).toBeTruthy();
+    expect(params()).toHaveLength(0);
+  });
+
+  it("compares the original with the latest revision, pages, and follows a new commit", async () => {
+    const { params, show } = setup({
+      tab: "changes",
+      headRev: 2,
+      respond: (_n, p) => (p.start_offset === 0 ? diff(p, 0x10, 0x400) : diff(p, 0x400, null)),
+    });
+    expect(await screen.findByText("0x00000010")).toBeTruthy();
+    expect(screen.getByText("0A")).toBeTruthy();
+    expect(screen.getByText("0E 0F")).toBeTruthy();
+    expect(params()[0]).toMatchObject({ from_rev: 0, to_rev: 2, start_offset: 0 });
+
+    fireEvent.click(button("Next changes"));
+    expect(await screen.findByText("0x00000400")).toBeTruthy();
+    expect(button("Next changes").hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button("Previous changes"));
+    expect(await screen.findByText("0x00000010")).toBeTruthy();
+
+    fireEvent.click(button("Next changes"));
+    await screen.findByText("0x00000400");
+    show("changes", 3);
+    await waitFor(() =>
+      expect(params().at(-1)).toMatchObject({ from_rev: 0, to_rev: 3, start_offset: 0 }),
+    );
+  });
+
+  it("moves one page per answer when Next is pressed twice in a row", async () => {
+    let finish = () => {};
+    const { params } = setup({
+      tab: "changes",
+      headRev: 1,
+      respond: (_n, p) =>
+        p.start_offset === 0
+          ? diff(p, 0x10, 0x400)
+          : new Promise((resolve) => {
+              finish = () => resolve(diff(p, 0x400, 0x800));
+            }),
+    });
+    await screen.findByText("0x00000010");
+    fireEvent.click(button("Next changes"));
+    fireEvent.click(button("Next changes"));
+    finish();
+    await screen.findByText("0x00000400");
+    fireEvent.click(button("Previous changes"));
+    expect(await screen.findByText("0x00000010")).toBeTruthy();
+    expect(params()).toHaveLength(3);
+  });
+
+  it("can step back from a page that fails to load", async () => {
+    setup({
+      tab: "changes",
+      headRev: 1,
+      respond: (_n, p) => {
+        if (p.start_offset !== 0) throw { code: "INTERNAL", message: "blob missing" };
+        return diff(p, 0x10, 0x400);
+      },
+    });
+    await screen.findByText("0x00000010");
+    fireEvent.click(button("Next changes"));
+    expect((await screen.findByRole("alert")).textContent).toContain("blob missing");
+    fireEvent.click(button("Previous changes"));
+    expect(await screen.findByText("0x00000010")).toBeTruthy();
+  });
+
+  it("opens a change in Bytes, moving focus there and keeping the comparison", async () => {
+    const { onTabChange, params, show } = setup({
+      tab: "changes",
+      headRev: 1,
+      respond: (name, p) => {
+        if (name !== "rom_diff") return region(p);
+        return p.start_offset === 0 ? diff(p, 0x10, 0x400) : diff(p, 0x7f8, null);
+      },
+    });
+    await screen.findByText("0x00000010");
+    fireEvent.click(button("Next changes"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Show 0x000007F8 in Bytes/ }));
+    expect(onTabChange).toHaveBeenCalledWith("bytes");
+    show("bytes");
+    expect(await screen.findByText("0x000007F0")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Bytes" }));
+
+    show("changes");
+    expect(await screen.findByText("0x000007F8")).toBeTruthy();
+    expect(params().at(-1)).toMatchObject({ start_offset: 0x400 });
+  });
+});
+
+describe("a read that fails once", () => {
+  it.each([
+    ["bytes", "rom_read_region", (p: Params) => region(p)],
+    [
+      "changes",
+      "rom_diff",
+      () => ({
+        hunks: [{ offset: 0, base_bytes: [1], new_bytes: [2] }],
+        total_hunks: 1,
+        next_offset: null,
+      }),
+    ],
+  ] as const)("can be tried again from the %s tab, keeping focus", async (tab, command, answer) => {
+    let failed = false;
+    setup({
+      tab,
+      headRev: 1,
+      respond: (name, p) => {
+        expect(name).toBe(command);
+        if (failed) return answer(p);
+        failed = true;
+        throw { code: "INTERNAL", message: "disk busy" };
+      },
+    });
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByText("0x00000000")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("tabpanel"));
   });
 });
 

@@ -150,7 +150,7 @@ All 10 tickets are scoped under the 400-line non-test PR ceiling, grouped into *
 
 ## 6. Recommended Execution Order
 1. **Finish current MVP wave first** (`CRT-022`, `CRT-014`/`CRT-043`, `CRT-039`, `CRT-046` → `CRT-026`).
-2. **Start Shared SDK in parallel:** `CRT-049` + `CRT-052` (or `CRT-049` → `CRT-050` + `CRT-052`), then `CRT-051` (`authoring_reconcile`).
+2. **Start with the shared SDK:** Finish `CRT-049`, then start `CRT-050` and `CRT-052` in parallel. Start `CRT-051` (`authoring_reconcile`) after `CRT-050` and `CRT-042` are complete.
 3. **Choose Track 1 or Track 2 based on target goal:**
    - **Drop-in `.gba` ROM hacking:** `CRT-053` → `CRT-054` + `CRT-055` → `CRT-056`.
    - **Total conversions / new mechanics:** Approve `ADR-0011`, then `CRT-057` → `CRT-058`.

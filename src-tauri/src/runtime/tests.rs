@@ -1064,7 +1064,7 @@ async fn writer_lifecycle_fails_closed_on_invalid_rom_and_emits_zero_events_on_f
 
     // Seed a valid homebrew base blob and exercise full lifecycle event order.
     ctx.writer
-        .import_project("hb-1", "Base HB", EXPECTED_SHA256, build_homebrew_rom())
+        .import_project("hb-1", "Base HB", build_homebrew_rom())
         .await
         .expect("import hb-1");
     let _ = rx.try_recv().expect("hb-1 opened");
@@ -1133,7 +1133,7 @@ async fn concurrent_writer_lifecycle_mutations_publish_events_in_exact_order() {
     let catalog = AdapterCatalog::default();
 
     ctx.writer
-        .import_project("seed", "Seed HB", EXPECTED_SHA256, build_homebrew_rom())
+        .import_project("seed", "Seed HB", build_homebrew_rom())
         .await
         .expect("import seed");
     let mut rx = ctx.events.subscribe();

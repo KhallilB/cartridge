@@ -144,9 +144,29 @@ export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
   return ok({ url: raw.url, manifestPath: raw.manifest_path, shimPath: raw.shim_path });
 }
 
+export interface ProjectListPage {
+  readonly items: readonly ProjectSummary[];
+  readonly nextOffset: number | null;
+}
+
+export function parseProjectListPage(raw: unknown): ParseResult<ProjectListPage> {
+  if (Array.isArray(raw)) {
+    const items = parseArray(raw, "projects", parseProjectSummary);
+    return items.ok ? ok({ items: items.value, nextOffset: null }) : items;
+  }
+  if (!isRecord(raw)) return fail("projects must be an array or paginated object");
+  const items = parseArray(raw.items, "projects", parseProjectSummary);
+  if (!items.ok) return items;
+  const next = raw.next_offset;
+  if (next !== undefined && next !== null && !isNonNegInt(next)) {
+    return fail("projects.next_offset must be a non-negative integer or null");
+  }
+  return ok({ items: items.value, nextOffset: next ?? null });
+}
+
 export function parseProjectList(raw: unknown): ParseResult<readonly ProjectSummary[]> {
-  const items = Array.isArray(raw) ? raw : isRecord(raw) ? raw.items : raw;
-  return parseArray(items, "projects", parseProjectSummary);
+  const page = parseProjectListPage(raw);
+  return page.ok ? ok(page.value.items) : page;
 }
 
 export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {

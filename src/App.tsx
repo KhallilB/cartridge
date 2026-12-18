@@ -1,8 +1,9 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
+import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { type InspectorNotice, SchemaInspector } from "./inspector/SchemaInspector";
 import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
@@ -38,6 +39,7 @@ function EntityInspectorSlot({
   client,
   onReload,
   onNotify,
+  onUnsavedChange,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
   readonly schema: EntitySchema;
@@ -45,6 +47,7 @@ function EntityInspectorSlot({
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
+  readonly onUnsavedChange: (unsaved: boolean) => void;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
@@ -98,6 +101,7 @@ function EntityInspectorSlot({
         void onReload();
       }}
       onNotify={onNotify}
+      onUnsavedChange={onUnsavedChange}
     />
   );
 }
@@ -124,6 +128,11 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
   const [paletteOpen, setPaletteOpen] = useState(false);
   const inspectorTabRef = useRef<HTMLButtonElement>(null);
   const leavingWelcome = useRef(false);
+  const unsavedEdits = useRef(false);
+  const trackUnsaved = useCallback((unsaved: boolean) => {
+    unsavedEdits.current = unsaved;
+  }, []);
+  const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
 
   useEffect(() => {
@@ -149,10 +158,16 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
     };
   }, [openDialogShown]);
 
+  /** Runs an action that replaces the open entity, asking first if edits would be lost. */
+  const leaveEntity = (run: () => void) => {
+    if (unsavedEdits.current) setHeldAction({ run });
+    else run();
+  };
+
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (projectId: string) => {
     if (projectId === targetProjectId) void store.reconnect();
-    else setOpenedProjectId(projectId);
+    else leaveEntity(() => setOpenedProjectId(projectId));
   };
 
   const openFromWelcome = (projectId: string) => {
@@ -185,6 +200,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
         onNotify={(notice) => {
           toastManager.add(notice);
         }}
+        onUnsavedChange={trackUnsaved}
       />
     ) : state.selection ? (
       <div>
@@ -270,13 +286,28 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
         pickRom={pickRom}
         onOpened={showProject}
       />
+      <DiscardEditsDialog
+        open={heldAction !== null}
+        onKeep={() => setHeldAction(null)}
+        onDiscard={() => {
+          setHeldAction(null);
+          heldAction?.run();
+        }}
+        discardFocusRef={inspectorTabRef}
+      />
       <CommandPalette
         open={paletteOpen}
         client={client}
         state={state}
         onSelect={(sel) => {
-          store.selectEntity(sel);
-          setWorkspaceTab("inspector");
+          const show = () => {
+            store.selectEntity(sel);
+            setWorkspaceTab("inspector");
+          };
+          const { selection } = state;
+          const same = selection?.schemaId === sel.schemaId && selection.entityId === sel.entityId;
+          if (same) show();
+          else leaveEntity(show);
         }}
         onClose={() => setPaletteOpen(false)}
         fallbackFocusRef={inspectorTabRef}

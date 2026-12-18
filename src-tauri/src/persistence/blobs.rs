@@ -46,24 +46,7 @@ impl BlobStore {
                 actual,
             });
         }
-        let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let tmp = self
-            .root
-            .join(format!(".tmp-{hex}-{}-{seq}", std::process::id()));
-        if let Err(err) = write_tmp(&tmp, bytes).and_then(|()| fs::rename(&tmp, &target)) {
-            let _ = fs::remove_file(&tmp);
-            return Err(err.into());
-        }
-        if let Ok(dir) = File::open(&self.root) {
-            if let Err(e) = dir.sync_all() {
-                if !matches!(
-                    e.kind(),
-                    io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
-                ) {
-                    return Err(e.into());
-                }
-            }
-        }
+        replace_file(&self.root, &hex, bytes)?;
         Ok(BlobDigest(hex))
     }
 
@@ -88,6 +71,27 @@ impl BlobStore {
     pub fn exists(&self, sha256: &str) -> bool {
         is_valid_hex(sha256) && self.root.join(sha256).is_file()
     }
+}
+
+/// Writes `dir/name` via temp file, sync, and atomic rename; readers see the old or new bytes only.
+pub(crate) fn replace_file(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".tmp-{name}-{}-{seq}", std::process::id()));
+    if let Err(err) = write_tmp(&tmp, bytes).and_then(|()| fs::rename(&tmp, dir.join(name))) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    if let Ok(dir) = File::open(dir) {
+        if let Err(e) = dir.sync_all() {
+            if !matches!(
+                e.kind(),
+                io::ErrorKind::InvalidInput | io::ErrorKind::PermissionDenied
+            ) {
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn write_tmp(path: &Path, bytes: &[u8]) -> io::Result<()> {

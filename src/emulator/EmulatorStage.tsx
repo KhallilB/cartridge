@@ -102,7 +102,15 @@ export function EmulatorStage({
     },
     [onKeys],
   );
-  useEffect(() => () => hold(0), [hold]);
+  // Switching apps can leave the game focused, so its own blur is not enough.
+  useEffect(() => {
+    const release = () => hold(0);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("blur", release);
+      release();
+    };
+  }, [hold]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     // macOS sends no keyup for keys released while Cmd is down.

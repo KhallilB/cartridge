@@ -100,11 +100,7 @@ pub fn layer1_capabilities() -> Vec<CapabilityDescriptor> {
         cap(CapabilityKind::EntityRead, false, Some(NO_PROFILE)),
         cap(CapabilityKind::EntityEdit, false, Some(NO_PROFILE)),
         cap(CapabilityKind::MapView, false, Some(NO_PROFILE)),
-        cap(
-            CapabilityKind::PatchExport,
-            false,
-            Some("BPS export not yet registered"),
-        ),
+        cap(CapabilityKind::PatchExport, true, None),
         cap(CapabilityKind::Playtest, true, None),
     ]
 }

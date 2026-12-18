@@ -37,13 +37,25 @@ pub const MAX_CHECKPOINT_LABEL_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
-    RevisionConflict { expected: i64, observed: i64 },
+    RevisionConflict {
+        expected: i64,
+        observed: i64,
+    },
     ProposalExpired,
-    ProposalAlreadyConsumed { status: String },
+    ProposalAlreadyConsumed {
+        status: String,
+    },
     NotFound,
-    RomAlreadyImported { title: String },
+    RomAlreadyImported {
+        title: String,
+    },
     InvalidInput(String),
-    BlobIntegrityMismatch { expected: String, actual: String },
+    BlobIntegrityMismatch {
+        expected: String,
+        actual: String,
+    },
+    /// A patch, base or target is not the ROM the caller named.
+    ArtifactMismatch(String),
     Io(String),
     Db(String),
 }
@@ -66,6 +78,7 @@ impl fmt::Display for PersistenceError {
                 expected: e,
                 actual: a,
             } => write!(f, "blob {e}!={a}"),
+            Self::ArtifactMismatch(m) => write!(f, "artifact mismatch: {m}"),
             Self::Io(m) => write!(f, "io: {m}"),
             Self::Db(m) => write!(f, "db: {m}"),
         }
@@ -386,6 +399,12 @@ impl ProjectStore {
         fetch_prop(&self.conn, pid, prop_id)
     }
 
+    /// Proposal ids are unique across projects, unlike `request_id`.
+    pub fn proposal_id_in_use(&self, id: &str) -> StoreResult<bool> {
+        let q = "SELECT EXISTS(SELECT 1 FROM proposals WHERE id=?1)";
+        Ok(self.conn.query_row(q, [id], |r| r.get(0))?)
+    }
+
     pub fn list_proposals(&self, pid: &str) -> StoreResult<Vec<Proposal>> {
         let mut st = self.conn.prepare(SEL_PROPS)?;
         let rows = st.query_map([pid], row_prop)?;
@@ -415,6 +434,23 @@ impl ProjectStore {
         let chk = write_chk(&tx, pid, rev, label, kind, meta, now)?;
         tx.commit()?;
         Ok(chk)
+    }
+
+    /// Pins an automatic checkpoint unless `rev` already has one with this label.
+    pub fn pin_auto_checkpoint_once(
+        &mut self,
+        pid: &str,
+        rev: i64,
+        label: &str,
+        now: i64,
+    ) -> StoreResult<Option<Checkpoint>> {
+        let q = "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE project_id=?1 AND rev=?2 AND label=?3 AND kind='auto')";
+        let pinned: bool = self.conn.query_row(q, (pid, rev, label), |r| r.get(0))?;
+        if pinned {
+            return Ok(None);
+        }
+        self.pin_checkpoint(pid, rev, label, CheckpointKind::Auto, now)
+            .map(Some)
     }
 
     pub fn list_checkpoints_page(

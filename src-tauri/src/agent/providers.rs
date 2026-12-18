@@ -13,6 +13,7 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    pub thought_signature: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,18 +79,19 @@ pub async fn stream_turn<F: FnMut(&str)>(
                 .trim_end_matches('\r')
                 .to_owned();
             raw.drain(..=pos);
-            handle_sse_line(cfg.provider, &line, &mut acc, &mut on_delta)?;
+            handle_sse_line(cfg.provider, secret, &line, &mut acc, &mut on_delta)?;
         }
     }
     if !raw.is_empty() {
         handle_sse_line(
             cfg.provider,
+            secret,
             String::from_utf8_lossy(&raw).trim(),
             &mut acc,
             &mut on_delta,
         )?;
     }
-    Ok(acc.finish())
+    acc.finish()
 }
 
 async fn check_status(
@@ -196,11 +198,13 @@ fn msg_gemini(m: &ChatMessage) -> Value {
                 .then(|| json!({"text": text}))
                 .into_iter()
                 .collect();
-            p.extend(
-                tool_calls
-                    .iter()
-                    .map(|c| json!({"functionCall": {"name": c.name, "args": c.arguments}})),
-            );
+            p.extend(tool_calls.iter().map(|c| {
+                let mut part = json!({"functionCall": {"name": c.name, "args": c.arguments}});
+                if let Some(sig) = &c.thought_signature {
+                    part["thoughtSignature"] = Value::String(sig.clone());
+                }
+                part
+            }));
             json!({"role": "model", "parts": p})
         }
         ChatMessage::ToolResult { name, content, .. } => {
@@ -235,10 +239,16 @@ struct StreamAcc {
 }
 
 impl StreamAcc {
-    fn finish(mut self) -> (String, Vec<ToolCall>) {
+    fn finish(mut self) -> Result<(String, Vec<ToolCall>), AgentError> {
         for (i, (id, name, args)) in self.pending {
             if !name.is_empty() {
-                let arguments = serde_json::from_str(&args).unwrap_or_else(|_| json!({}));
+                let arguments = if args.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&args).map_err(|e| {
+                        AgentError::Provider(format!("malformed tool arguments for '{name}': {e}"))
+                    })?
+                };
                 let id = if id.is_empty() {
                     format!("call_{i}")
                 } else {
@@ -248,15 +258,17 @@ impl StreamAcc {
                     id,
                     name,
                     arguments,
+                    thought_signature: None,
                 });
             }
         }
-        (self.text, self.calls)
+        Ok((self.text, self.calls))
     }
 }
 
 fn handle_sse_line<F: FnMut(&str)>(
     p: ProviderKind,
+    secret: Option<&SecretString>,
     line: &str,
     acc: &mut StreamAcc,
     on_delta: &mut F,
@@ -269,6 +281,13 @@ fn handle_sse_line<F: FnMut(&str)>(
     }
     let v: Value = serde_json::from_str(data)
         .map_err(|e| AgentError::Provider(format!("malformed SSE JSON: {e}")))?;
+    if v.get("type").and_then(Value::as_str) == Some("error") || v.get("error").is_some() {
+        let detail = v
+            .get("error")
+            .map(Value::to_string)
+            .unwrap_or_else(|| data.to_owned());
+        return Err(provider_err(detail, secret));
+    }
     let s = |ptr: &str| v.pointer(ptr).and_then(Value::as_str);
     let mut emit = |t: &str| {
         acc.text.push_str(t);
@@ -321,10 +340,16 @@ fn handle_sse_line<F: FnMut(&str)>(
                         .pointer("/functionCall/args")
                         .cloned()
                         .unwrap_or_else(|| json!({}));
+                    let thought_signature = part
+                        .get("thoughtSignature")
+                        .or_else(|| part.get("thought_signature"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
                     acc.calls.push(ToolCall {
                         id,
                         name: name.into(),
                         arguments,
+                        thought_signature,
                     });
                 }
             }

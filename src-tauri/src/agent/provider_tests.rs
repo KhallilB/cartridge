@@ -184,3 +184,170 @@ async fn anthropic_openai_gemini_stream_text_tool_calls_and_redact_errors() {
     assert!(matches!(gem_err, AgentError::Provider(_)));
     assert!(!gem_err.to_string().contains("bad-gem-key"));
 }
+
+#[tokio::test]
+async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malformed_tool_args() {
+    use axum::extract::State;
+    use serde_json::Value;
+    use std::sync::{Arc, RwLock};
+
+    let captured_replay = Arc::new(RwLock::new(None::<Value>));
+    let app = Router::new()
+        .route(
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            post(|State(cap): State<Arc<RwLock<Option<Value>>>>, Json(body): Json<Value>| async move {
+                if body["contents"].as_array().is_some_and(|a| a.len() > 1) {
+                    *cap.write().expect("write replay") = Some(body);
+                    let sse = format!(
+                        "data: {}\n\n",
+                        json!({"candidates": [{"content": {"parts": [{"text": "replayed ok"}]}}]})
+                    );
+                    return Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .expect("resp");
+                }
+                let sse = format!(
+                    "data: {}\n\n",
+                    json!({"candidates": [{"content": {"parts": [{
+                        "functionCall": {"name": "agent_focus", "args": {"entity_id": "1"}},
+                        "thoughtSignature": "opaque-sig-abc123"
+                    }]}}]})
+                );
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        )
+        .route(
+            "/v1/messages",
+            post(|| async {
+                let sse = format!(
+                    "event: error\ndata: {}\n\n",
+                    json!({"type": "error", "error": {"type": "overloaded_error", "message": "failed for sk-ant-secret"}})
+                );
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        )
+        .route(
+            "/chat/completions",
+            post(|| async {
+                let sse = format!(
+                    "data: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "changes_propose", "arguments": "{\"truncated\":"}}]}}]})
+                );
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        )
+        .with_state(captured_replay.clone());
+
+    let base = spawn_mock(app).await;
+    let client = Client::new();
+    let cancel = CancellationToken::new();
+
+    // 1. Gemini thoughtSignature captured and replayed unchanged on next turn.
+    let gem_cfg = AgentConfig {
+        provider: ProviderKind::Gemini,
+        model: "gemini-2.5-pro".into(),
+        base_url: Some(base.clone()),
+    };
+    let (_, calls) = stream_turn(
+        &client,
+        &gem_cfg,
+        Some(&SecretString::new("gem-key")),
+        &[ChatMessage::User("inspect".into())],
+        &[],
+        &cancel,
+        |_| {},
+    )
+    .await
+    .expect("gemini turn 1");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].thought_signature.as_deref(),
+        Some("opaque-sig-abc123")
+    );
+
+    let history = vec![
+        ChatMessage::User("inspect".into()),
+        ChatMessage::Assistant {
+            text: String::new(),
+            tool_calls: calls,
+        },
+        ChatMessage::ToolResult {
+            call_id: "gemini_0".into(),
+            name: "agent_focus".into(),
+            content: "{}".into(),
+            is_error: false,
+        },
+    ];
+    let (reply, _) = stream_turn(
+        &client,
+        &gem_cfg,
+        Some(&SecretString::new("gem-key")),
+        &history,
+        &[],
+        &cancel,
+        |_| {},
+    )
+    .await
+    .expect("gemini turn 2");
+    assert_eq!(reply, "replayed ok");
+    let replayed = captured_replay
+        .read()
+        .expect("read replay")
+        .clone()
+        .expect("turn 2 body captured");
+    assert_eq!(
+        replayed
+            .pointer("/contents/1/parts/0/thoughtSignature")
+            .and_then(Value::as_str),
+        Some("opaque-sig-abc123")
+    );
+
+    // 2. Anthropic inline SSE error inside HTTP 200 stream returns redacted Provider error.
+    let ant_cfg = AgentConfig {
+        provider: ProviderKind::Anthropic,
+        model: "claude-sonnet-4-5".into(),
+        base_url: Some(base.clone()),
+    };
+    let sse_err = stream_turn(
+        &client,
+        &ant_cfg,
+        Some(&SecretString::new("sk-ant-secret")),
+        &[ChatMessage::User("hi".into())],
+        &[],
+        &cancel,
+        |_| {},
+    )
+    .await
+    .expect_err("inline SSE error must fail");
+    assert_eq!(sse_err.code(), "PROVIDER_ERROR");
+    assert!(!sse_err.to_string().contains("sk-ant-secret"));
+
+    // 3. Malformed/truncated tool arguments fail closed instead of substituting {}.
+    let oai_cfg = AgentConfig {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local".into(),
+        base_url: Some(base),
+    };
+    let bad_args = stream_turn(
+        &client,
+        &oai_cfg,
+        None,
+        &[ChatMessage::User("hi".into())],
+        &[],
+        &cancel,
+        |_| {},
+    )
+    .await
+    .expect_err("malformed tool args must fail");
+    assert_eq!(bad_args.code(), "PROVIDER_ERROR");
+}

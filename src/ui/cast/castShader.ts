@@ -35,6 +35,10 @@ export function createSharedCompositor(
 
 const defaultCompositor = createSharedCompositor();
 
+export function getDefaultCompositor(): SharedWebGL2Compositor {
+  return defaultCompositor;
+}
+
 export function registerMaterial(def: CastMaterialDefinition): void {
   defaultCompositor.registerMaterial(def);
 }

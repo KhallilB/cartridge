@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
+  parseCheckpointListResponse,
+  parseCheckpointPinnedEvent,
+  parseCheckpointRecord,
   parseCommandMetaList,
   parseEntitySchemasResponse,
   parseEntitySearchResponse,
@@ -191,6 +194,86 @@ describe("IPC boundary parsers (fail-closed)", () => {
     expect(parseEntitySearchResponse({ project_id: "p1" }).ok).toBe(false);
     expect(parseProposalList([{ id: 123 }]).ok).toBe(false);
     expect(parseCommandMetaList([{ name: "x", risk: "invalid_risk" }]).ok).toBe(false);
+  });
+
+  it("parses CheckpointRecord, checkpoint list, and checkpoint.pinned events fail-closed", () => {
+    const validRecord = {
+      id: "chk-0123456789abcdef",
+      project_id: "proj-1",
+      rev: 0,
+      label: "Initial import",
+      kind: "auto",
+      summary: "base",
+      blob_sha256: "a".repeat(64),
+      created_at: 100,
+    };
+    const parsed = parseCheckpointRecord(validRecord);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.kind).toBe("auto");
+      expect(parsed.value.label).toBe("Initial import");
+    }
+
+    const list = parseCheckpointListResponse({
+      project_id: "proj-1",
+      items: [validRecord, { ...validRecord, id: "chk-2", kind: "manual" }],
+      total: 3,
+      offset: 0,
+      limit: 2,
+      truncated: true,
+      next_offset: 2,
+    });
+    expect(list.ok).toBe(true);
+    if (list.ok) {
+      expect(list.value.items).toHaveLength(2);
+      expect(list.value.next_offset).toBe(2);
+    }
+    expect(parseCheckpointListResponse({ project_id: "proj-1", items: [] }).ok).toBe(false);
+    expect(
+      parseCheckpointListResponse({
+        project_id: "proj-1",
+        items: [validRecord],
+        total: 1,
+        offset: 0,
+        limit: 50,
+        truncated: false,
+        next_offset: -1,
+      }).ok,
+    ).toBe(false);
+
+    const pinned = parseCheckpointPinnedEvent({
+      seq: 2,
+      project_id: "proj-1",
+      kind: "checkpoint.pinned",
+      payload: validRecord,
+      timestamp_ms: 1000,
+    });
+    expect(pinned.ok).toBe(true);
+    if (pinned.ok) {
+      expect(pinned.value.payload.id).toBe(validRecord.id);
+    }
+
+    expect(parseCheckpointRecord({ ...validRecord, kind: "bogus" }).ok).toBe(false);
+    expect(parseCheckpointRecord({ ...validRecord, label: "   " }).ok).toBe(false);
+    expect(parseCheckpointRecord({ ...validRecord, rev: -1 }).ok).toBe(false);
+    expect(
+      parseCheckpointPinnedEvent({
+        seq: 3,
+        project_id: "proj-1",
+        kind: "project.opened",
+        payload: validRecord,
+        timestamp_ms: 1000,
+      }).ok,
+    ).toBe(false);
+    expect(
+      parseCheckpointPinnedEvent({
+        seq: 4,
+        project_id: "proj-1",
+        kind: "checkpoint.pinned",
+        payload: { bad: true },
+        timestamp_ms: 1000,
+      }).ok,
+    ).toBe(false);
   });
 });
 

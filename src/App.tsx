@@ -9,6 +9,7 @@ import {
   paintRgbaFrame,
   stepFrameBinary,
 } from "./emulator";
+import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { type InspectorNotice, SchemaInspector } from "./inspector/SchemaInspector";
 import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
@@ -19,6 +20,7 @@ import {
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
+import { McpConnectionPanel } from "./mcp/McpConnectionPanel";
 import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
 import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
 import type { PickRom } from "./project/openProject";
@@ -200,6 +202,9 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const inspectorTabRef = useRef<HTMLButtonElement>(null);
+  const leavingWelcome = useRef(false);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -230,11 +235,56 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
     else setOpenedProjectId(projectId);
   };
 
+  const openFromWelcome = (projectId: string) => {
+    leavingWelcome.current = true;
+    showProject(projectId);
+  };
+
   const ready = state.connection.status === "ready" ? state.connection : null;
+  const readyProjectId = ready?.project.project.id;
+
+  // The welcome screen unmounts with the pressed button, which would drop keyboard focus.
+  useEffect(() => {
+    if (!readyProjectId || !leavingWelcome.current) return;
+    leavingWelcome.current = false;
+    if (document.activeElement === document.body) inspectorTabRef.current?.focus();
+  }, [readyProjectId]);
   const selectedSchema =
     ready && state.selection
       ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
       : null;
+
+  const inspector =
+    ready && state.selection && selectedSchema ? (
+      <EntityInspectorSlot
+        ready={ready}
+        schema={selectedSchema}
+        entityId={state.selection.entityId}
+        client={client}
+        onReload={() => store.reconnect()}
+        onNotify={(notice) => {
+          toastManager.add(notice);
+        }}
+      />
+    ) : state.selection ? (
+      <div>
+        <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
+        <p className="wb-palette-meta">
+          Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
+        </p>
+      </div>
+    ) : canOpen && !ready && state.connection.status !== "loading" ? (
+      <section aria-labelledby="welcome-heading">
+        <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
+          Open a game to start
+        </h2>
+        <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={openFromWelcome} />
+      </section>
+    ) : (
+      <p className="wb-empty">
+        Press <kbd className="wb-kbd crt-voice-counts">⌘K</kbd> to jump to an entity.
+      </p>
+    );
 
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
@@ -266,37 +316,24 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
           )
         }
         workspace={
-          ready && state.selection && selectedSchema ? (
-            <EntityInspectorSlot
-              ready={ready}
-              schema={selectedSchema}
-              entityId={state.selection.entityId}
+          ready ? (
+            <HexDiffView
+              key={ready.project.project.id}
               client={client}
-              onReload={() => store.reconnect()}
-              onNotify={(notice) => {
-                toastManager.add(notice);
-              }}
+              projectId={ready.project.project.id}
+              headRev={ready.project.project.head_rev}
+              romSize={ready.project.header.rom_size}
+              capabilities={ready.project.capabilities}
+              tab={workspaceTab}
+              onTabChange={setWorkspaceTab}
+              inspector={inspector}
+              inspectorTabRef={inspectorTabRef}
             />
-          ) : state.selection ? (
-            <div>
-              <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
-              <p className="wb-palette-meta">
-                Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
-              </p>
-            </div>
-          ) : canOpen && !ready && state.connection.status !== "loading" ? (
-            <section aria-labelledby="welcome-heading">
-              <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
-                Open a game to start
-              </h2>
-              <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={showProject} />
-            </section>
           ) : (
-            <p className="wb-empty">
-              Press <kbd className="wb-kbd crt-voice-counts">⌘K</kbd> to jump to an entity.
-            </p>
+            inspector
           )
         }
+        connect={client.mcp && <McpConnectionPanel access={client.mcp} />}
         emulator={<EmulatorPreviewSlot />}
         activity={<ActivityStrip state={state} />}
       />
@@ -311,8 +348,12 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
         open={paletteOpen}
         client={client}
         state={state}
-        onSelect={(sel) => store.selectEntity(sel)}
+        onSelect={(sel) => {
+          store.selectEntity(sel);
+          setWorkspaceTab("inspector");
+        }}
         onClose={() => setPaletteOpen(false)}
+        fallbackFocusRef={inspectorTabRef}
       />
       <Toast.Viewport
         placement="bottom-end"

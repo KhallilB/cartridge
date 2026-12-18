@@ -1,3 +1,4 @@
+pub mod connection;
 pub mod gateway;
 pub mod http;
 pub mod manifest;
@@ -68,6 +69,7 @@ impl McpConfig {
 /// Live handle to the loopback MCP server; cleans up the `0600` manifest on exit or drop.
 pub struct McpServerHandle {
     addr: SocketAddr,
+    token: String,
     manifest_path: PathBuf,
     manifest: Mutex<ManifestGuard>,
     gateway: McpGateway,
@@ -81,6 +83,9 @@ impl McpServerHandle {
     }
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+    pub fn session_token(&self) -> &str {
+        &self.token
     }
     pub fn manifest_path(&self) -> &Path {
         &self.manifest_path
@@ -142,12 +147,13 @@ pub async fn start_mcp_server(
     let (shutdown_tx, server_task) = http::spawn_server(
         listener,
         addr.port(),
-        token,
+        token.clone(),
         config.max_body_bytes,
         gateway.clone(),
     );
     Ok(McpServerHandle {
         addr,
+        token,
         manifest_path,
         manifest: Mutex::new(manifest),
         gateway,

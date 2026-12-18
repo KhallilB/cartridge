@@ -152,6 +152,26 @@ describe("ProjectOpenPanel", () => {
     expect(await screen.findByText(/dialog\.open not allowed/)).toBeTruthy();
   });
 
+  it("reads the project list again on request after it failed, keeping focus", async () => {
+    let failed = false;
+    setup(
+      {
+        project_list: () => {
+          if (failed) return [EMERALD];
+          failed = true;
+          throw { code: "INTERNAL", message: "db: locked" };
+        },
+      },
+      async () => null,
+    );
+    const retry = await screen.findByRole("button", { name: "Try again" });
+    retry.focus();
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: "Open First Hack" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(openRom());
+  });
+
   it("lists the new project when the panel stays on screen after an import", async () => {
     let listed: unknown[] = [];
     setup(

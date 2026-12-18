@@ -5,16 +5,24 @@ import {
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
+  type McpConnection,
   type ProjectSnapshot,
   type ProposalSummary,
   STUDIO_EVENT_CHANNEL,
   type StudioEvent,
   parseCommandMetaList,
   parseErrorPayload,
+  parseMcpConnection,
   parseStudioEvent,
 } from "./contracts";
 
 export type Unsubscribe = () => void;
+
+/** Desktop only. The token is its own call so reading the endpoint never exposes it. */
+export interface McpAccess {
+  connection(): Promise<McpConnection>;
+  sessionToken(): Promise<string>;
+}
 
 export interface StudioClient {
   readonly mode: "tauri" | "preview";
@@ -25,6 +33,7 @@ export interface StudioClient {
     onTransportError?: (error: ErrorPayload) => void,
     onSubscribed?: () => void,
   ): Unsubscribe;
+  readonly mcp?: McpAccess;
   emitPreviewEvent?: (event: StudioEvent) => void;
 }
 
@@ -61,6 +70,26 @@ export function createTauriStudioClient(
       } catch (err) {
         throw parseErrorPayload(err);
       }
+    },
+    mcp: {
+      async connection() {
+        try {
+          const parsed = parseMcpConnection(await transport.invoke("mcp_connection"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async sessionToken() {
+        try {
+          return String(await transport.invoke("mcp_session_token"));
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
     },
     subscribeStudioEvents(onEvent, onTransportError, onSubscribed) {
       let active = true;
@@ -122,8 +151,8 @@ const PREVIEW_SNAPSHOT: ProjectSnapshot = {
   },
   head_blob_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
   capabilities: [
-    { kind: "hex_inspect", available: true, reason: null },
-    { kind: "byte_diff", available: true, reason: null },
+    { kind: "hex_inspect", available: false, reason: "the browser preview has no ROM" },
+    { kind: "byte_diff", available: false, reason: "the browser preview has no ROM" },
     { kind: "entity_read", available: true, reason: null },
     { kind: "entity_edit", available: true, reason: null },
     { kind: "map_view", available: false, reason: "no map adapter in preview" },

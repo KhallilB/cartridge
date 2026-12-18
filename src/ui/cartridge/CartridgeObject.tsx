@@ -144,7 +144,7 @@ export function CartridgeObject({
       lastTs = ts;
       const next = stepSpring(revSpringRef.current, target, SPRINGS.settle, dt, false);
       revSpringRef.current = next;
-      setRibShift(next.settled ? 0 : Math.max(0, Math.ceil(next.value - 0.001) - next.value));
+      setRibShift(next.settled ? 0 : Math.max(0, target - next.value));
       if (!next.settled) rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);

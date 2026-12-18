@@ -136,6 +136,7 @@ describe("CartridgeObject", () => {
     const nextRevs: readonly RevisionEntry[] = [
       ...SAMPLE_REVS,
       { id: "r4", index: 3, provenance: "agent" },
+      { id: "r5", index: 4, provenance: "user" },
     ];
     rerender(
       <CartridgeObject
@@ -147,12 +148,20 @@ describe("CartridgeObject", () => {
       />,
     );
 
-    // Step one 16ms frame so SPRINGS.settle moves part-way from 3 -> 4, giving ribShift > 0.
+    // Step across frames for a 2-revision batch (3 -> 5): ribShift decreases continuously from ~2 -> 0 without jumping.
     expect(rafCallbacks.length).toBeGreaterThan(0);
-    act(() => {
-      rafCallbacks.shift()?.(16);
-    });
-    expect(renderedShots.some((s) => s.ribShift > 0 && s.ribShift < 1)).toBe(true);
+    const shifts: number[] = [];
+    for (let f = 1; f <= 20 && rafCallbacks.length > 0; f += 1) {
+      act(() => {
+        rafCallbacks.shift()?.(f * 16);
+      });
+      const last = renderedShots[renderedShots.length - 1];
+      if (last) shifts.push(last.ribShift);
+    }
+    expect(shifts.some((s) => s > 1)).toBe(true);
+    for (let i = 1; i < shifts.length; i += 1) {
+      expect(shifts[i]).toBeLessThanOrEqual((shifts[i - 1] ?? 2) + 1e-6);
+    }
 
     rafSpy.mockRestore();
     cafSpy.mockRestore();

@@ -23,6 +23,9 @@ pub enum EmulatorError {
     InvalidRom(&'static str),
     RomNotLoaded,
     BufferTooSmall { expected: usize, actual: usize },
+    InvalidAddress { address: u32, len: usize },
+    StateRejected,
+    SaveRejected,
 }
 
 impl fmt::Display for EmulatorError {
@@ -37,11 +40,20 @@ impl fmt::Display for EmulatorError {
                     "frame buffer too small: need {expected} bytes, got {actual}"
                 )
             }
+            Self::InvalidAddress { address, len } => {
+                write!(f, "0x{address:08X}+{len} is outside GBA work RAM")
+            }
+            Self::StateRejected => f.write_str("core rejected the save state"),
+            Self::SaveRejected => f.write_str("core rejected the battery save"),
         }
     }
 }
 
 impl std::error::Error for EmulatorError {}
+
+/// Opaque core snapshot; `u64` words keep it aligned for the C struct it mirrors.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreState(pub(super) Vec<u64>);
 
 /// Swappable backend interface isolating C FFI (or an out-of-process worker) from the runtime.
 pub trait EmulatorCore: Send {
@@ -51,4 +63,14 @@ pub trait EmulatorCore: Send {
     fn read_frame_rgba(&self, out: &mut [u8]) -> Result<usize, EmulatorError>;
     fn sample_rate(&self) -> u32;
     fn drain_audio(&mut self, out: &mut [i16]) -> usize;
+    /// Identifies the build whose save-state layout [`Self::save_state`] emits.
+    fn core_version(&self) -> String;
+    fn save_state(&mut self) -> Result<CoreState, EmulatorError>;
+    fn load_state(&mut self, state: &CoreState) -> Result<(), EmulatorError>;
+    /// Battery-backed cartridge save, or `None` when the game has not used a save chip.
+    fn battery_save(&mut self) -> Option<Vec<u8>>;
+    /// Installs a battery save and resets, so the game boots with it present.
+    fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError>;
+    /// Copies EWRAM or IWRAM only; other regions have read side effects.
+    fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError>;
 }

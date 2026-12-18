@@ -1,4 +1,4 @@
-import { Button } from "@kb.ui/react";
+import { Button, Toast, createToastManager } from "@kb.ui/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   GBA_HEIGHT,
@@ -9,7 +9,7 @@ import {
   paintRgbaFrame,
   stepFrameBinary,
 } from "./emulator";
-import { SchemaInspector } from "./inspector/SchemaInspector";
+import { type InspectorNotice, SchemaInspector } from "./inspector/SchemaInspector";
 import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
   PREVIEW_PROJECT_ID,
@@ -113,12 +113,14 @@ function EntityInspectorSlot({
   entityId,
   client,
   onReload,
+  onNotify,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
   readonly schema: EntitySchema;
   readonly entityId: string;
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
+  readonly onNotify: (notice: InspectorNotice) => void;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
@@ -171,6 +173,7 @@ function EntityInspectorSlot({
       onReload={() => {
         void onReload();
       }}
+      onNotify={onNotify}
     />
   );
 }
@@ -194,6 +197,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
   const targetProjectId =
     openedProjectId ?? initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
   const store = useMemo(() => createStudioStore(client), [client]);
+  const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -233,7 +237,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
       : null;
 
   return (
-    <>
+    <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
         state={state}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -269,6 +273,9 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
               entityId={state.selection.entityId}
               client={client}
               onReload={() => store.reconnect()}
+              onNotify={(notice) => {
+                toastManager.add(notice);
+              }}
             />
           ) : state.selection ? (
             <div>
@@ -307,6 +314,11 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
         onSelect={(sel) => store.selectEntity(sel)}
         onClose={() => setPaletteOpen(false)}
       />
-    </>
+      <Toast.Viewport
+        placement="bottom-end"
+        className="wb-toast-viewport"
+        aria-label="Notifications"
+      />
+    </Toast.Provider>
   );
 }

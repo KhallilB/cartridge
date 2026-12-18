@@ -108,6 +108,7 @@ fn build_libmgba() {
         .allowlist_var("GBA_VIDEO_.*")
         .allowlist_var("mPLATFORM_.*")
         .allowlist_var("mLOG_.*")
+        .allowlist_var("projectVersion")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("unable to generate libmgba bindings");

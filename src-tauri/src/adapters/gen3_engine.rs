@@ -14,7 +14,7 @@ pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
 pub const GBA_ROM_MAX_SIZE: u32 = 0x0200_0000;
 pub const EMERALD_EN_1_0_TOML: &str = include_str!("../../profiles/pokemon-emerald-en-1.0.toml");
 
-const GBA_HEADER_LEN: usize = 0xC0;
+pub(crate) const GBA_HEADER_LEN: usize = 0xC0;
 const PUNCT: &[(char, u8)] = &[
     (' ', 0x00),
     ('!', 0xAB),
@@ -1043,7 +1043,7 @@ fn resolve_party(
     })
 }
 
-fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, AdapterError> {
+pub(crate) fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, AdapterError> {
     let max_addr = GBA_ROM_BASE_ADDR.saturating_add(GBA_ROM_MAX_SIZE);
     if !(GBA_ROM_BASE_ADDR..max_addr).contains(&ptr) {
         return Err(AdapterError::CodecError(format!(

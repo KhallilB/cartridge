@@ -33,7 +33,7 @@ function summarizeEvent(event: StudioEvent): string {
   return event.project_id;
 }
 
-function streamStatusLabel(state: StudioState): { text: string; tone: StatusTone } {
+export function streamStatusLabel(state: StudioState): { text: string; tone: StatusTone } {
   if (state.streamError) {
     return { text: `ERR: ${state.streamError.code}`, tone: "blocked" };
   }

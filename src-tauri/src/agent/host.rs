@@ -13,7 +13,9 @@ use crate::agent::config::{
 };
 use crate::agent::providers::{self, ChatMessage};
 use crate::runtime::events::{EventBus, StudioEventKind};
-use crate::runtime::registry::{CallerKind, CommandContext, CommandRegistry, RiskLevel};
+use crate::runtime::registry::{
+    CallerKind, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::ProjectWriter;
 
 const MAX_TOOL_ROUNDS: usize = 8;
@@ -152,11 +154,17 @@ impl AgentHost {
             .read()
             .map(|g| g.clone())
             .map_err(|_| AgentError::Internal("capabilities lock poisoned".into()))?;
-        let tools: Vec<_> = self
-            .registry
-            .list_commands(&caps)
-            .into_iter()
+        let all_cmds = self.registry.list_commands(&caps);
+        let tools: Vec<_> = all_cmds
+            .iter()
             .filter(|m| matches!(m.risk, RiskLevel::ReadOnly | RiskLevel::StageProposal))
+            .cloned()
+            .collect();
+        let allowed_tools: BTreeSet<&str> = tools.iter().map(|m| m.name.as_str()).collect();
+        let commit_tools: BTreeSet<&str> = all_cmds
+            .iter()
+            .filter(|m| m.risk == RiskLevel::CommitMutation)
+            .map(|m| m.name.as_str())
             .collect();
         let ctx = CommandContext {
             caller: CallerKind::EmbeddedAgent {
@@ -166,7 +174,9 @@ impl AgentHost {
             writer: self.writer.clone(),
             events: self.events.clone(),
         };
-        let mut messages = vec![ChatMessage::User(prompt)];
+        let mut messages = vec![ChatMessage::User(format!(
+            "Active Cartridge project_id: {project_id}\n\n{prompt}"
+        ))];
         let mut tool_calls = 0usize;
 
         for _ in 0..MAX_TOOL_ROUNDS {
@@ -203,9 +213,22 @@ impl AgentHost {
                 }
                 tool_calls += 1;
                 self.emit(project_id, StudioEventKind::AgentToolCall, json!({ "turn_id": turn_id, "call_id": call.id, "tool": call.name, "status": "started" }));
-                let res = tokio::select! {
-                    _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-                    r = self.registry.dispatch(&call.name, call.arguments, &ctx) => r,
+                let res = if !allowed_tools.contains(call.name.as_str()) {
+                    if commit_tools.contains(call.name.as_str()) {
+                        Err(RuntimeError::LocalApprovalRequired {
+                            command: call.name.clone(),
+                        })
+                    } else {
+                        Err(RuntimeError::CapabilityDenied {
+                            command: call.name.clone(),
+                            missing: "embedded_agent_allowlist".into(),
+                        })
+                    }
+                } else {
+                    tokio::select! {
+                        _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                        r = self.registry.dispatch(&call.name, call.arguments, &ctx) => r,
+                    }
                 };
                 let (ev, content, is_error) = match res {
                     Ok(v) => (

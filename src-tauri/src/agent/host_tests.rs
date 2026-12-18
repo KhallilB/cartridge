@@ -407,4 +407,119 @@ async fn anthropic_gemini_streaming_and_secret_redaction_on_provider_error() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn includes_project_id_in_provider_context_and_blocks_control_tools_before_dispatch() {
+    use crate::runtime::registry::{CommandMeta, RiskLevel};
+    use std::sync::atomic::AtomicBool;
+
+    let dir =
+        std::env::temp_dir().join(format!("cartridge-agent-allowlist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let store = ProjectStore::open(&dir).expect("open store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+    writer
+        .create_project("proj-selected-99", "Test ROM", b"base-rom-bytes!!")
+        .await
+        .expect("create project");
+
+    let control_invoked = Arc::new(AtomicBool::new(false));
+    let control_flag = Arc::clone(&control_invoked);
+    let mut reg = CommandRegistry::new();
+    register_core_commands(&mut reg).expect("register core");
+    reg.register(
+        CommandMeta {
+            name: "emu_input".into(),
+            description: "Press GBA buttons".into(),
+            risk: RiskLevel::Control,
+            required_capabilities: vec![],
+            input_schema: json!({"type": "object", "additionalProperties": false, "required": [], "properties": {}}),
+        },
+        Arc::new(move |_p, _c| {
+            control_flag.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(json!({"pressed": true})) })
+        }),
+    )
+    .expect("register control command");
+
+    let cfg_store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let host = Arc::new(
+        AgentHost::new(
+            cfg_store,
+            Arc::new(reg),
+            writer,
+            events.clone(),
+            Arc::new(RwLock::new(BTreeSet::new())),
+        )
+        .expect("host"),
+    );
+
+    type CaptureState = (Arc<AtomicUsize>, Arc<RwLock<Option<Value>>>);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first_body = Arc::new(RwLock::new(None::<Value>));
+    let app = Router::new()
+        .route(
+            "/chat/completions",
+            post(
+                |State((calls, cap)): State<CaptureState>, Json(body): Json<Value>| async move {
+                    let round = calls.fetch_add(1, Ordering::SeqCst);
+                    let sse = if round == 0 {
+                        *cap.write().expect("write cap") = Some(body);
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": "c_ctrl",
+                                "function": {"name": "emu_input", "arguments": "{}"}
+                            }]}}]})
+                        )
+                    } else {
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"content": "Control blocked."}}]})
+                        )
+                    };
+                    Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .expect("resp")
+                },
+            ),
+        )
+        .with_state((calls, first_body.clone()));
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local".into(),
+        base_url: Some(base_url),
+        api_key: None,
+    })
+    .expect("configure");
+
+    let reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-selected-99".into(),
+            prompt: "List checkpoints".into(),
+        })
+        .await
+        .expect("turn completes");
+    assert_eq!(reply.content, "Control blocked.");
+    assert!(
+        !control_invoked.load(Ordering::SeqCst),
+        "RiskLevel::Control command must be blocked before CommandRegistry::dispatch"
+    );
+    let req_body = first_body
+        .read()
+        .expect("read cap")
+        .clone()
+        .expect("captured first request");
+    assert!(
+        req_body.to_string().contains("proj-selected-99"),
+        "provider context must include selected project_id"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 use futures_util::StreamExt;

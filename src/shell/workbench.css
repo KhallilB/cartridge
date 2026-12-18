@@ -293,3 +293,7 @@ body,
 .wb-empty--padded {
   padding: var(--crt-pane-pad);
 }
+
+.wb-toast-viewport {
+  inset-block-start: 56px;
+}

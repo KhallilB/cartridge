@@ -224,7 +224,7 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
       : null;
 
   return (
-    <Toast.Provider toastManager={toastManager} timeout={4000} limit={3}>
+    <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
         state={state}
         onOpenPalette={() => setPaletteOpen(true)}
@@ -286,7 +286,11 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         onSelect={(sel) => store.selectEntity(sel)}
         onClose={() => setPaletteOpen(false)}
       />
-      <Toast.Viewport placement="bottom-end" aria-label="Notifications" />
+      <Toast.Viewport
+        placement="top-end"
+        className="wb-toast-viewport"
+        aria-label="Notifications"
+      />
     </Toast.Provider>
   );
 }

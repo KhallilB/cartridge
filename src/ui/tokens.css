@@ -1,16 +1,33 @@
+@import "@kb.ui/react/styles.css";
 @import "@fontsource-variable/recursive/full.css";
 
 /* Cartridge design language tokens (docs/design-language.md, ADR-0006). */
-:root {
+:root,
+[data-theme] {
   /* Matte stone — never tinted */
   --crt-stone-chalk: #f5f6f8;
   --crt-stone-graphite: #17191d;
+  --crt-stone-well: #101216;
+  --crt-stone-border: #2a2e37;
 
   /* Default house scheme (Cobalt); updated dynamically by schemeToCssVars() */
   --crt-lead-film: oklch(0.8 0.11127 248);
   --crt-lead-body: oklch(0.46 0.1736 262);
   --crt-lead-deep: oklch(0.27 0.0952 275);
   --crt-metal: oklch(0.76 0.095 80);
+
+  /* Bind Cartridge OKLCH lead & Recursive onto kbui tokens */
+  --kb-color-accent: var(--crt-lead-film);
+  --kb-color-accent-hover: var(--crt-lead-body);
+  --kb-color-action: var(--crt-lead-body);
+  --kb-color-action-hover: var(--crt-lead-deep);
+  --kb-color-action-fg: #ffffff;
+  --kb-color-ring: var(--crt-lead-film);
+  --kb-font-sans: var(--crt-font-family);
+  --kb-font-mono: var(--crt-font-family);
+  --kb-radius-sm: var(--crt-radius-mark);
+  --kb-radius-md: var(--crt-radius-control);
+  --kb-radius-lg: var(--crt-radius-value);
 
   /* Corners: 4 mark, 8 control, 14 value, 24 object */
   --crt-radius-mark: 4px;

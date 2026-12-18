@@ -1,3 +1,4 @@
+import { Button } from "@kb.ui/react";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   GBA_HEIGHT,
@@ -17,6 +18,7 @@ import {
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
+import "./ui/tokens.css";
 import "./shell/workbench.css";
 import { createStudioStore } from "./state/studioStore";
 
@@ -81,26 +83,13 @@ function EmulatorPreviewSlot() {
   };
 
   return (
-    <div>
-      <p className="wb-empty" style={{ margin: "0 0 6px" }}>
-        {status}
-      </p>
-      <canvas
-        ref={canvasRef}
-        width={GBA_WIDTH}
-        height={GBA_HEIGHT}
-        style={{
-          width: "100%",
-          height: "auto",
-          display: "block",
-          imageRendering: "pixelated",
-          border: "1px solid var(--border-hairline)",
-        }}
-      />
-      <div style={{ marginTop: 8 }}>
-        <button type="button" className="wb-btn" onClick={toggleHoldA}>
+    <div className="wb-emu-slot">
+      <p className="wb-empty wb-emu-status">{status}</p>
+      <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="wb-emu-canvas" />
+      <div className="wb-emu-controls">
+        <Button variant="secondary" size="sm" onClick={toggleHoldA}>
           {holdingA ? "Release A" : "Hold A"}
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -159,9 +148,9 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         }}
         explorer={
           ready && ready.schemas.length > 0 ? (
-            <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
+            <ul className="wb-schema-list">
               {ready.schemas.map((schema) => (
-                <li key={schema.id} style={{ padding: "4px 2px" }}>
+                <li key={schema.id} className="wb-schema-item">
                   <strong>{schema.label}</strong>{" "}
                   <span className="wb-palette-meta">({schema.fields.length} fields)</span>
                 </li>
@@ -180,14 +169,14 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         workspace={
           state.selection ? (
             <div>
-              <h2 style={{ margin: "0 0 6px", fontSize: 15 }}>{state.selection.label}</h2>
+              <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
               <p className="wb-palette-meta">
                 Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
               </p>
             </div>
           ) : (
             <p className="wb-empty">
-              Press <kbd className="wb-kbd">⌘K</kbd> to jump to an entity.
+              Press <kbd className="wb-kbd crt-voice-counts">⌘K</kbd> to jump to an entity.
             </p>
           )
         }

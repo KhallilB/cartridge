@@ -7,7 +7,8 @@ export type KnownStudioEventKind =
   | "proposal.created"
   | "proposal.rejected"
   | "revision.committed"
-  | "project.opened";
+  | "project.opened"
+  | "checkpoint.pinned";
 
 export type StudioEventKind = KnownStudioEventKind | (string & {});
 
@@ -138,4 +139,22 @@ export interface ProposalSummary {
   readonly reject_reason: string | null;
   readonly expires_at: number;
   readonly created_at: number;
+}
+
+export type CheckpointKind = "manual" | "auto";
+
+export interface CheckpointRecord {
+  readonly id: string;
+  readonly project_id: string;
+  readonly rev: number;
+  readonly label: string;
+  readonly kind: CheckpointKind;
+  readonly summary: string;
+  readonly blob_sha256: string;
+  readonly created_at: number;
+}
+
+export interface CheckpointPinnedEvent extends StudioEvent {
+  readonly kind: "checkpoint.pinned";
+  readonly payload: CheckpointRecord;
 }

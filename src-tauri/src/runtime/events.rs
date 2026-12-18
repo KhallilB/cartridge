@@ -12,6 +12,7 @@ pub enum StudioEventKind {
     ProposalRejected,
     RevisionCommitted,
     ProjectOpened,
+    CheckpointPinned,
     Custom(String),
 }
 
@@ -23,6 +24,7 @@ impl StudioEventKind {
             Self::ProposalRejected => "proposal.rejected",
             Self::RevisionCommitted => "revision.committed",
             Self::ProjectOpened => "project.opened",
+            Self::CheckpointPinned => "checkpoint.pinned",
             Self::Custom(s) => s.as_str(),
         }
     }
@@ -43,6 +45,7 @@ impl<'de> Deserialize<'de> for StudioEventKind {
             "proposal.rejected" => Self::ProposalRejected,
             "revision.committed" => Self::RevisionCommitted,
             "project.opened" => Self::ProjectOpened,
+            "checkpoint.pinned" => Self::CheckpointPinned,
             _ => Self::Custom(s),
         })
     }

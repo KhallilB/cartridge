@@ -19,11 +19,15 @@ const INS_REV: &str = "INSERT INTO revisions (project_id,rev,blob_sha256,parent_
 const INS_PROP: &str = "INSERT INTO proposals (id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at) VALUES (?1,?2,?3,?4,?5,'pending',NULL,?6,?7)";
 const INS_EVT: &str =
     "INSERT INTO events (project_id,kind,payload_json,created_at) VALUES (?1,?2,?3,?4)";
+const INS_CHK: &str =
+    "INSERT INTO checkpoints (id,project_id,rev,label,kind,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
 const SEL_PROJ: &str =
     "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
+const SEL_CHKS: &str = "SELECT c.id,c.project_id,c.rev,c.label,c.kind,r.summary,r.blob_sha256,c.created_at FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 ORDER BY c.rev DESC, c.created_at DESC, c.id DESC";
+const SEL_CHK_ID: &str = "SELECT c.label,r.blob_sha256 FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 AND c.id=?2";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
@@ -121,6 +125,25 @@ pub struct StoredEvent {
     pub created_at: i64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointKind {
+    Manual,
+    Auto,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Checkpoint {
+    pub id: String,
+    pub project_id: String,
+    pub rev: i64,
+    pub label: String,
+    pub kind: CheckpointKind,
+    pub summary: String,
+    pub blob_sha256: String,
+    pub created_at: i64,
+}
+
 /// Single-writer synchronous store backed by SQLite WAL and SHA-256 blobs.
 pub struct ProjectStore {
     conn: Connection,
@@ -147,18 +170,53 @@ impl ProjectStore {
     }
 
     pub fn create_project(&mut self, id: &str, title: &str, rom: &[u8]) -> StoreResult<Project> {
+        Ok(self.init_project(id, title, rom, unix_now(), false)?.0)
+    }
+
+    pub fn import_project(
+        &mut self,
+        id: &str,
+        title: &str,
+        rom: &[u8],
+        now: i64,
+    ) -> StoreResult<(Project, Checkpoint)> {
+        let (p, chk) = self.init_project(id, title, rom, now, true)?;
+        Ok((p, chk.ok_or(E::NotFound)?))
+    }
+
+    fn init_project(
+        &mut self,
+        id: &str,
+        title: &str,
+        rom: &[u8],
+        now: i64,
+        auto_pin: bool,
+    ) -> StoreResult<(Project, Option<Checkpoint>)> {
         if id.trim().is_empty() || title.trim().is_empty() {
             return Err(E::InvalidInput("project id/title empty".into()));
         }
-        let now = unix_now();
         let sha = self.blobs.write_atomic(rom)?.as_str().to_owned();
         let tx = self.tx()?;
         tx.execute(INS_PROJ, (id, title, &sha, now))?;
         tx.execute(INS_REV, (id, 0i64, &sha, None::<i64>, "base", now))?;
         let ev = json!({"project_id": id, "base_blob_sha256": &sha}).to_string();
         tx.execute(INS_EVT, (id, "project.created", ev, now))?;
+        let chk = if auto_pin {
+            let meta = ("base".into(), sha);
+            Some(insert_chk(
+                &tx,
+                id,
+                0,
+                "Initial import",
+                CheckpointKind::Auto,
+                meta,
+                now,
+            )?)
+        } else {
+            None
+        };
         tx.commit()?;
-        self.get_project(id)
+        Ok((self.get_project(id)?, chk))
     }
 
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
@@ -310,6 +368,61 @@ impl ProjectStore {
         let rows = st.query_map((pid, after_seq), row_evt)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
+
+    pub fn pin_checkpoint(
+        &mut self,
+        pid: &str,
+        rev: i64,
+        label: &str,
+        kind: CheckpointKind,
+        now: i64,
+    ) -> StoreResult<Checkpoint> {
+        let trimmed = label.trim();
+        if pid.trim().is_empty() || trimmed.is_empty() {
+            return Err(E::InvalidInput("checkpoint label must be non-empty".into()));
+        }
+        let tx = self.tx()?;
+        let q = "SELECT summary, blob_sha256 FROM revisions WHERE project_id=?1 AND rev=?2";
+        let meta: (String, String) = tx
+            .query_row(q, (pid, rev), |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .ok_or(E::NotFound)?;
+        let chk = insert_chk(&tx, pid, rev, trimmed, kind, meta, now)?;
+        tx.commit()?;
+        Ok(chk)
+    }
+
+    pub fn list_checkpoints(&self, pid: &str) -> StoreResult<Vec<Checkpoint>> {
+        let mut st = self.conn.prepare(SEL_CHKS)?;
+        let rows = st.query_map([pid], row_chk)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn rewind_to_checkpoint(
+        &mut self,
+        pid: &str,
+        chk_id: &str,
+        now: i64,
+    ) -> StoreResult<Revision> {
+        let blobs = self.blobs.clone();
+        let tx = self.tx()?;
+        let head = head_rev(&tx, pid)?;
+        let (label, sha): (String, String) = tx
+            .query_row(SEL_CHK_ID, (pid, chk_id), |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?
+            .ok_or(E::NotFound)?;
+        let _ = blobs.read_verified(&sha)?;
+        let rev = push_rev(
+            &tx,
+            pid,
+            head,
+            sha,
+            format!("Rewind to checkpoint: {label}"),
+            now,
+        )?;
+        tx.commit()?;
+        Ok(rev)
+    }
 }
 
 fn push_rev(
@@ -400,5 +513,54 @@ fn row_evt(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         kind: r.get(2)?,
         payload_json: r.get(3)?,
         created_at: r.get(4)?,
+    })
+}
+
+fn insert_chk(
+    c: &Connection,
+    pid: &str,
+    rev: i64,
+    label: &str,
+    kind: CheckpointKind,
+    (summary, blob_sha256): (String, String),
+    now: i64,
+) -> StoreResult<Checkpoint> {
+    let mut buf = [0u8; 8];
+    getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;
+    let id = format!("chk-{:016x}", u64::from_be_bytes(buf));
+    let k = match kind {
+        CheckpointKind::Manual => "manual",
+        CheckpointKind::Auto => "auto",
+    };
+    c.execute(INS_CHK, (&id, pid, rev, label, k, now))?;
+    let ev = json!({"id": &id, "rev": rev, "label": label, "kind": k}).to_string();
+    c.execute(INS_EVT, (pid, "checkpoint.pinned", ev, now))?;
+    Ok(Checkpoint {
+        id,
+        project_id: pid.into(),
+        rev,
+        label: label.into(),
+        kind,
+        summary,
+        blob_sha256,
+        created_at: now,
+    })
+}
+
+fn row_chk(r: &Row<'_>) -> rusqlite::Result<Checkpoint> {
+    let kind = match r.get::<_, String>(4)?.as_str() {
+        "manual" => CheckpointKind::Manual,
+        "auto" => CheckpointKind::Auto,
+        other => return Err(rusqlite::Error::InvalidColumnName(other.into())),
+    };
+    Ok(Checkpoint {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        rev: r.get(2)?,
+        label: r.get(3)?,
+        kind,
+        summary: r.get(5)?,
+        blob_sha256: r.get(6)?,
+        created_at: r.get(7)?,
     })
 }

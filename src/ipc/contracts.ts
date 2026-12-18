@@ -1,6 +1,9 @@
 import type {
   CapabilityDescriptor,
   CapabilityKind,
+  CheckpointKind,
+  CheckpointPinnedEvent,
+  CheckpointRecord,
   CommandMeta,
   EntitySchema,
   EntitySchemasResponse,
@@ -35,6 +38,8 @@ const RISK_LEVELS: ReadonlySet<string> = new Set<RiskLevel>([
   "control",
 ]);
 
+const CHECKPOINT_KINDS: ReadonlySet<string> = new Set<CheckpointKind>(["manual", "auto"]);
+
 const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
 const fail = (error: string): ParseResult<never> => ({ ok: false, error });
 
@@ -48,6 +53,8 @@ const isNullableStr = (v: unknown): v is string | null => v === null || typeof v
 const isCapKind = (v: unknown): v is CapabilityKind =>
   typeof v === "string" && CAPABILITY_KINDS.has(v);
 const isRisk = (v: unknown): v is RiskLevel => typeof v === "string" && RISK_LEVELS.has(v);
+const isCheckpointKind = (v: unknown): v is CheckpointKind =>
+  typeof v === "string" && CHECKPOINT_KINDS.has(v);
 
 function parseArray<T>(
   raw: unknown,
@@ -320,4 +327,35 @@ export function parseCommandMetaList(raw: unknown): ParseResult<readonly Command
       input_schema: item.input_schema ?? null,
     });
   });
+}
+
+export function parseCheckpointRecord(raw: unknown): ParseResult<CheckpointRecord> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.id) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.rev) ||
+    !isNonEmpty(raw.label) ||
+    !isCheckpointKind(raw.kind) ||
+    typeof raw.summary !== "string" ||
+    !isNonEmpty(raw.blob_sha256) ||
+    !isSafeInt(raw.created_at)
+  ) {
+    return fail("invalid CheckpointRecord");
+  }
+  const { id, project_id, rev, label, kind, summary, blob_sha256, created_at } = raw;
+  return ok({ id, project_id, rev, label, kind, summary, blob_sha256, created_at });
+}
+
+export function parseCheckpointList(raw: unknown): ParseResult<readonly CheckpointRecord[]> {
+  return parseArray(raw, "checkpoints", parseCheckpointRecord);
+}
+
+export function parseCheckpointPinnedEvent(raw: unknown): ParseResult<CheckpointPinnedEvent> {
+  const ev = parseStudioEvent(raw);
+  if (!ev.ok) return ev;
+  if (ev.value.kind !== "checkpoint.pinned") return fail("expected checkpoint.pinned event");
+  const payload = parseCheckpointRecord(ev.value.payload);
+  if (!payload.ok) return payload;
+  return ok({ ...ev.value, kind: "checkpoint.pinned", payload: payload.value });
 }

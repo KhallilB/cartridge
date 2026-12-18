@@ -225,6 +225,27 @@ struct FocusParams {
     summary: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointPinParams {
+    project_id: String,
+    rev: i64,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointListParams {
+    project_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRewindParams {
+    project_id: String,
+    checkpoint_id: String,
+}
+
 pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
     add(
         reg,
@@ -404,7 +425,62 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .publish(r.project_id, StudioEventKind::AgentFocus, body);
             serde_json::to_value(&ev).map_err(|e| RuntimeError::Internal(e.to_string()))
         },
+    )?;
+    let s = json!({"type": "string", "minLength": 1});
+    add(
+        reg,
+        "checkpoint_pin",
+        "Pin a committed revision as a named manual checkpoint",
+        RiskLevel::CommitMutation,
+        obj_schema(
+            &["project_id", "rev", "label"],
+            json!({"project_id": s, "rev": {"type": "integer", "minimum": 0}, "label": s}),
+        ),
+        |p, c| async move {
+            let r: CheckpointPinParams = parse(p)?;
+            if r.rev < 0 {
+                return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
+            }
+            to_json(
+                &c.writer
+                    .pin_checkpoint(&r.project_id, r.rev, &r.label)
+                    .await?,
+            )
+        },
+    )?;
+    add(
+        reg,
+        "checkpoint_list",
+        "List project checkpoints newest-first with revision summaries",
+        RiskLevel::ReadOnly,
+        obj_schema(&["project_id"], json!({"project_id": s})),
+        |p, c| async move {
+            let r: CheckpointListParams = parse(p)?;
+            to_json(&c.writer.list_checkpoints(&r.project_id).await?)
+        },
+    )?;
+    add(
+        reg,
+        "checkpoint_rewind",
+        "Rewind a project to a checkpoint by committing a new forward revision",
+        RiskLevel::CommitMutation,
+        obj_schema(
+            &["project_id", "checkpoint_id"],
+            json!({"project_id": s, "checkpoint_id": s}),
+        ),
+        |p, c| async move {
+            let r: CheckpointRewindParams = parse(p)?;
+            to_json(
+                &c.writer
+                    .rewind_to_checkpoint(&r.project_id, &r.checkpoint_id)
+                    .await?,
+            )
+        },
     )
+}
+
+fn obj_schema(required: &[&str], properties: Value) -> Value {
+    json!({"type": "object", "additionalProperties": false, "required": required, "properties": properties})
 }
 
 pub(crate) fn add<F, Fut>(

@@ -759,7 +759,7 @@ async fn error_codes_writer_reads_and_event_kind_round_trip() {
 
     // Every core command must advertise property definitions and reject unknown fields.
     let cmds = reg.list_commands(&BTreeSet::new());
-    assert_eq!(cmds.len(), 5);
+    assert_eq!(cmds.len(), 8);
     for cmd in &cmds {
         assert_eq!(
             cmd.input_schema
@@ -799,4 +799,164 @@ async fn error_codes_writer_reads_and_event_kind_round_trip() {
     assert!(propose_schema
         .pointer("/properties/patches/items/properties/bytes")
         .is_some());
+}
+
+#[tokio::test]
+async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
+    let clock = Arc::new(AtomicI64::new(500));
+    let (dir, reg, ctx) = setup_runtime_with_clock("checkpoints", Arc::clone(&clock)).await;
+    ctx.writer
+        .create_project("proj-2", "Other ROM", b"other-rom-bytes!")
+        .await
+        .expect("create second project");
+
+    // Stage and commit rev 1 so we have rev 0 and rev 1.
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-chk-1",
+            "project_id": "proj-1",
+            "request_id": "req-chk-1",
+            "expected_revision": 0,
+            "patches": [{"offset": 0, "bytes": [0x58, 0x59]}]
+        }),
+        &ctx,
+    )
+    .await
+    .expect("propose");
+    reg.dispatch(
+        "changes_commit",
+        json!({"project_id": "proj-1", "proposal_id": "prop-chk-1"}),
+        &ctx,
+    )
+    .await
+    .expect("commit rev 1");
+
+    // Empty/whitespace label fails with INVALID_PARAMS.
+    let blank = reg
+        .dispatch(
+            "checkpoint_pin",
+            json!({"project_id": "proj-1", "rev": 0, "label": "   "}),
+            &ctx,
+        )
+        .await
+        .expect_err("whitespace label must fail");
+    assert_eq!(blank.code(), "INVALID_PARAMS");
+
+    // Unknown revision fails with NOT_FOUND.
+    let bad_rev = reg
+        .dispatch(
+            "checkpoint_pin",
+            json!({"project_id": "proj-1", "rev": 99, "label": "Nope"}),
+            &ctx,
+        )
+        .await
+        .expect_err("unknown rev must fail");
+    assert_eq!(bad_rev.code(), "NOT_FOUND");
+
+    // Pin rev 0 and verify checkpoint.pinned event.
+    let mut rx = ctx.events.subscribe();
+    let pinned = reg
+        .dispatch(
+            "checkpoint_pin",
+            json!({"project_id": "proj-1", "rev": 0, "label": "Before Gym Edits"}),
+            &ctx,
+        )
+        .await
+        .expect("pin rev 0");
+    let chk_id = pinned
+        .get("id")
+        .and_then(Value::as_str)
+        .expect("checkpoint id")
+        .to_owned();
+    assert_eq!(
+        pinned.get("label").and_then(Value::as_str),
+        Some("Before Gym Edits")
+    );
+    assert_eq!(pinned.get("kind").and_then(Value::as_str), Some("manual"));
+    assert_eq!(pinned.get("created_at").and_then(Value::as_i64), Some(500));
+
+    let ev = rx.try_recv().expect("checkpoint.pinned event");
+    assert_eq!(ev.kind, StudioEventKind::CheckpointPinned);
+    assert_eq!(ev.project_id, "proj-1");
+    assert_eq!(
+        ev.payload.get("id").and_then(Value::as_str),
+        Some(chk_id.as_str())
+    );
+
+    // MCP agents may list checkpoints (ReadOnly) but never pin or rewind (CommitMutation).
+    let mut mcp_ctx = ctx.clone();
+    mcp_ctx.caller = CallerKind::McpAgent {
+        client_id: "agent-chk".into(),
+    };
+    let listed = reg
+        .dispatch("checkpoint_list", json!({"project_id": "proj-1"}), &mcp_ctx)
+        .await
+        .expect("MCP agent can list checkpoints");
+    assert_eq!(listed.as_array().map(Vec::len), Some(1));
+
+    let mcp_pin = reg
+        .dispatch(
+            "checkpoint_pin",
+            json!({"project_id": "proj-1", "rev": 1, "label": "Agent Pin"}),
+            &mcp_ctx,
+        )
+        .await
+        .expect_err("MCP pin must fail");
+    assert_eq!(mcp_pin.code(), "LOCAL_APPROVAL_REQUIRED");
+
+    let mcp_rewind = reg
+        .dispatch(
+            "checkpoint_rewind",
+            json!({"project_id": "proj-1", "checkpoint_id": chk_id}),
+            &mcp_ctx,
+        )
+        .await
+        .expect_err("MCP rewind must fail");
+    assert_eq!(mcp_rewind.code(), "LOCAL_APPROVAL_REQUIRED");
+
+    // Cross-project and unknown checkpoint rewind fail closed with NOT_FOUND.
+    let cross = reg
+        .dispatch(
+            "checkpoint_rewind",
+            json!({"project_id": "proj-2", "checkpoint_id": chk_id}),
+            &ctx,
+        )
+        .await
+        .expect_err("cross-project rewind must fail");
+    assert_eq!(cross.code(), "NOT_FOUND");
+    let missing = reg
+        .dispatch(
+            "checkpoint_rewind",
+            json!({"project_id": "proj-1", "checkpoint_id": "chk-missing"}),
+            &ctx,
+        )
+        .await
+        .expect_err("missing checkpoint must fail");
+    assert_eq!(missing.code(), "NOT_FOUND");
+
+    // UI rewind creates rev 2 reusing rev 0's blob (zero blob duplication) and emits revision.committed.
+    let blobs_dir = dir.0.join("blobs").join("sha256");
+    let blobs_before = std::fs::read_dir(&blobs_dir).expect("blobs").count();
+    clock.store(600, Ordering::SeqCst);
+    let rewound = reg
+        .dispatch(
+            "checkpoint_rewind",
+            json!({"project_id": "proj-1", "checkpoint_id": chk_id}),
+            &ctx,
+        )
+        .await
+        .expect("rewind to checkpoint");
+    assert_eq!(rewound.get("rev").and_then(Value::as_i64), Some(2));
+    assert_eq!(
+        rewound.get("summary").and_then(Value::as_str),
+        Some("Rewind to checkpoint: Before Gym Edits")
+    );
+    assert_eq!(
+        std::fs::read_dir(&blobs_dir).expect("blobs").count(),
+        blobs_before
+    );
+    let rev_ev = rx.try_recv().expect("revision.committed event");
+    assert_eq!(rev_ev.kind, StudioEventKind::RevisionCommitted);
+    assert_eq!(rev_ev.payload.get("rev").and_then(Value::as_i64), Some(2));
 }

@@ -1,13 +1,17 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::persistence::store::PersistenceError as Pe;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::writer::{ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
+    EntitySchema, EntitySummary, FieldValue, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
+    StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -166,6 +170,17 @@ struct EntityGetParams {
     rev: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityProposeParams {
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    schema_id: String,
+    entity_id: String,
+    fields: BTreeMap<String, FieldValue>,
+}
+
 pub fn register_entity_commands(
     reg: &mut CommandRegistry,
     platform: Arc<dyn PlatformAdapter>,
@@ -197,7 +212,7 @@ pub fn register_entity_commands(
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, r.rev).await?;
                 let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, profile_id) = match_for_command(
+                let (adapter, profile_id, _) = match_for_command(
                     "entity_schemas",
                     &*platform,
                     &catalog,
@@ -255,7 +270,7 @@ pub fn register_entity_commands(
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, r.rev).await?;
                 let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _) = match_for_command(
+                let (adapter, _, _) = match_for_command(
                     "entity_search",
                     &*platform,
                     &catalog,
@@ -314,6 +329,8 @@ pub fn register_entity_commands(
         },
     )?;
 
+    let p_get = Arc::clone(&platform);
+    let c_get = catalog.clone();
     add(
         reg,
         "entity_get",
@@ -331,8 +348,8 @@ pub fn register_entity_commands(
             }
         }),
         move |p, c| {
-            let platform = Arc::clone(&platform);
-            let catalog = catalog.clone();
+            let platform = Arc::clone(&p_get);
+            let catalog = c_get.clone();
             async move {
                 let r: EntityGetParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -342,7 +359,7 @@ pub fn register_entity_commands(
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, r.rev).await?;
                 let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _) = match_for_command(
+                let (adapter, _, _) = match_for_command(
                     "entity_get",
                     &*platform,
                     &catalog,
@@ -362,8 +379,96 @@ pub fn register_entity_commands(
                 })
             }
         },
+    )?;
+
+    add(
+        reg,
+        "entity_propose",
+        "Stage typed entity field edits into a pending byte-patch proposal",
+        RiskLevel::StageProposal,
+        json!({
+            "type": "object", "additionalProperties": false,
+            "required": ["project_id", "request_id", "expected_revision", "schema_id", "entity_id", "fields"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
+                "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
+                "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}
+            }
+        }),
+        move |p, c| {
+            let (platform, catalog) = (Arc::clone(&platform), catalog.clone());
+            async move {
+                let r: EntityProposeParams = parse(p)?;
+                for (val, name) in [
+                    (&r.project_id, "project_id"),
+                    (&r.request_id, "request_id"),
+                    (&r.schema_id, "schema_id"),
+                    (&r.entity_id, "entity_id"),
+                ] {
+                    require_non_empty(val, name)?;
+                }
+                validate_rev(Some(r.expected_revision))?;
+                if r.fields.is_empty() {
+                    return Err(RuntimeError::InvalidParams(
+                        "fields must be non-empty".into(),
+                    ));
+                }
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, None).await?;
+                if rev != r.expected_revision {
+                    return Err(RuntimeError::Persistence(Pe::RevisionConflict {
+                        expected: r.expected_revision,
+                        observed: rev,
+                    }));
+                }
+                let base = BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: base_rom.as_deref().unwrap_or(&rom),
+                };
+                let (adapter, _, caps) =
+                    match_for_command("entity_propose", &*platform, &catalog, &rom, base)?;
+                let edit_cap = caps.iter().find(|c| c.kind == CapabilityKind::EntityEdit);
+                if !edit_cap.is_some_and(|c| c.available) {
+                    let why = edit_cap
+                        .and_then(|c| c.reason.as_deref())
+                        .unwrap_or("unavailable");
+                    return Err(RuntimeError::CapabilityDenied {
+                        command: "entity_propose".into(),
+                        missing: format!("entity_edit ({why})"),
+                    });
+                }
+                let edit = StagedEdit {
+                    schema_id: r.schema_id,
+                    id: EntityId::from(r.entity_id),
+                    changes: r.fields,
+                };
+                let patches = adapter
+                    .stage_edit_with_base(&rom, &edit, Some(base))
+                    .map_err(|e| map_adapter_error("entity_propose", e))?;
+                if patches.is_empty() {
+                    return Err(RuntimeError::InvalidParams(
+                        "edit produced no changes".into(),
+                    ));
+                }
+                let patch_json = serde_json::to_string(&ProposalPayload::BytePatches { patches })
+                    .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+                let prop = c
+                    .writer
+                    .propose(ProposalDraft {
+                        id: format!("prop-{}", r.request_id),
+                        project_id: r.project_id,
+                        request_id: r.request_id,
+                        expected_revision: r.expected_revision,
+                        patch_json,
+                    })
+                    .await?;
+                to_json(&prop)
+            }
+        },
     )
 }
+
+type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);
 
 fn match_for_command(
     cmd: &str,
@@ -371,7 +476,7 @@ fn match_for_command(
     catalog: &AdapterCatalog,
     rom: &[u8],
     base: BaseProvenance<'_>,
-) -> Result<(Arc<dyn GameAdapter>, String), RuntimeError> {
+) -> Result<MatchedAdapter, RuntimeError> {
     let header = platform
         .probe_header(rom)
         .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?;
@@ -379,8 +484,9 @@ fn match_for_command(
         CatalogMatch::Matched {
             adapter,
             profile_id,
+            capabilities,
             ..
-        } => Ok((adapter, profile_id)),
+        } => Ok((adapter, profile_id, capabilities)),
         CatalogMatch::Downgraded { reason } => Err(RuntimeError::CapabilityDenied {
             command: cmd.to_owned(),
             missing: format!("entity_read ({reason})"),
@@ -697,5 +803,112 @@ mod tests {
             .await
             .expect_err("downgraded ROM must fail closed");
         assert_eq!(err.code(), "CAPABILITY_DENIED");
+
+        let prop_err = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p-bad",
+                    "request_id": "req-bad",
+                    "expected_revision": 0,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": { "party_0_lvl": { "kind": "u8", "value": 20 } }
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("downgraded ROM must block entity_propose");
+        assert_eq!(prop_err.code(), "CAPABILITY_DENIED");
+    }
+
+    #[tokio::test]
+    async fn entity_propose_commits_round_trip_and_rejects_conflict_and_empty_fields() {
+        let dir = TempDir::new("entity-propose");
+        let (rom, adapter) = synthetic_emerald_fixture();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+        let rom_path = dir.0.join("emerald.gba");
+        fs::write(&rom_path, &rom).expect("write rom");
+        reg.dispatch(
+            "project_import",
+            json!({"id": "p1", "rom_path": rom_path.to_string_lossy()}),
+            &ctx,
+        )
+        .await
+        .expect("import");
+
+        let empty_err = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "req-empty",
+                    "expected_revision": 0,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": {}
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("empty fields rejected");
+        assert_eq!(empty_err.code(), "INVALID_PARAMS");
+
+        let conflict_err = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "req-stale",
+                    "expected_revision": 99,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": { "party_0_lvl": { "kind": "u8", "value": 40 } }
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("stale expected_revision rejected");
+        assert_eq!(conflict_err.code(), "REVISION_CONFLICT");
+
+        let prop = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": "req-ok",
+                    "expected_revision": 0,
+                    "schema_id": "trainers",
+                    "entity_id": "1",
+                    "fields": { "party_0_lvl": { "kind": "u8", "value": 40 } }
+                }),
+                &ctx,
+            )
+            .await
+            .expect("entity_propose");
+        let prop_id = prop["id"].as_str().expect("proposal id");
+        reg.dispatch(
+            "changes_commit",
+            json!({ "project_id": "p1", "proposal_id": prop_id }),
+            &ctx,
+        )
+        .await
+        .expect("changes_commit");
+
+        let after: EntityGetResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_get",
+                json!({ "project_id": "p1", "schema_id": "trainers", "entity_id": "1" }),
+                &ctx,
+            )
+            .await
+            .expect("entity_get"),
+        )
+        .expect("parse after");
+        assert_eq!(after.rev, 1);
+        assert_eq!(
+            after.record.fields.get("party_0_lvl"),
+            Some(&FieldValue::U8(40))
+        );
     }
 }

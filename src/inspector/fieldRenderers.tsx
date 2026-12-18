@@ -1,0 +1,161 @@
+import { Input, Select, Switch } from "@kb.ui/react";
+import { type ReactElement, useRef, useState } from "react";
+import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
+import { CastValue } from "../ui/cast/CastValue";
+import type { SchemeId } from "../ui/schemes";
+import {
+  type FieldValue,
+  formatBytes,
+  formatPointer,
+  parseBytesText,
+  parsePointerText,
+  resolveIntBounds,
+} from "./model";
+
+export type FieldRendererProps = {
+  readonly field: FieldDescriptor;
+  readonly value: FieldValue;
+  readonly error?: string;
+  readonly readOnly: boolean;
+  readonly onChange: (next: FieldValue) => void;
+  readonly onRawError?: (name: string, err: string | null) => void;
+  readonly scheme?: SchemeId;
+};
+export type FieldRenderer = (props: FieldRendererProps) => ReactElement;
+
+const MONO = { control: "crt-voice-counts" };
+
+function ParsedInput(args: {
+  readonly p: FieldRendererProps;
+  readonly format: (v: FieldValue) => string;
+  readonly description: string;
+  readonly parse: (t: string) => ParseResult<FieldValue>;
+}) {
+  const { p, format, description, parse } = args;
+  const formatted = format(p.value);
+  const [text, setText] = useState(formatted);
+  const [prev, setPrev] = useState(formatted);
+  const [err, setErr] = useState<string | null>(null);
+  const lastEmittedRef = useRef<string | null>(null);
+  if (prev !== formatted) {
+    setPrev(formatted);
+    if (lastEmittedRef.current === formatted) lastEmittedRef.current = null;
+    else {
+      setText(formatted);
+      setErr(null);
+    }
+  }
+  return (
+    <Input
+      label={p.field.label}
+      value={text}
+      size="sm"
+      classNames={MONO}
+      description={description}
+      readOnly={p.readOnly || p.field.constraints.readonly}
+      error={err ?? p.error}
+      onBlur={() => {
+        if (!err) setText(formatted);
+      }}
+      onChange={(e) => {
+        const next = e.currentTarget.value;
+        setText(next);
+        const res = parse(next);
+        setErr(res.ok ? null : res.error);
+        p.onRawError?.(p.field.name, res.ok ? null : res.error);
+        if (res.ok) {
+          lastEmittedRef.current = format(res.value);
+          p.onChange(res.value);
+        }
+      }}
+    />
+  );
+}
+
+const renderInt: FieldRenderer = ({ field, value, error, readOnly, onChange, scheme }) => {
+  const locked = readOnly || field.constraints.readonly;
+  const b = resolveIntBounds(field);
+  const k =
+    field.field_type.kind === "u8" || field.field_type.kind === "u16"
+      ? field.field_type.kind
+      : "u32";
+  const num =
+    value.kind === "u8" || value.kind === "u16" || value.kind === "u32" ? value.value : null;
+  return (
+    <CastValue
+      label={field.label}
+      value={num}
+      step={1}
+      min={b?.min}
+      max={b?.max}
+      status={locked ? "sealed" : "approved"}
+      readOnly={locked}
+      error={error}
+      scheme={scheme}
+      onValueChange={(n) => n !== null && onChange({ kind: k, value: n })}
+    />
+  );
+};
+
+export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>> = {
+  u8: renderInt,
+  u16: renderInt,
+  u32: renderInt,
+  bool: ({ field, value, error, readOnly, onChange }) => (
+    <Switch
+      label={field.label}
+      size="sm"
+      checked={value.kind === "bool" && value.value}
+      error={error}
+      readOnly={readOnly || field.constraints.readonly}
+      disabled={readOnly || field.constraints.readonly}
+      onCheckedChange={(v) => onChange({ kind: "bool", value: v })}
+    />
+  ),
+  text: ({ field, value, error, readOnly, onChange }) => (
+    <Input
+      label={field.label}
+      size="sm"
+      value={value.kind === "text" ? value.value : ""}
+      error={error}
+      readOnly={readOnly || field.constraints.readonly}
+      description={
+        field.field_type.kind === "text" ? `Max ${field.field_type.max_len} chars` : undefined
+      }
+      onChange={(e) => onChange({ kind: "text", value: e.currentTarget.value })}
+    />
+  ),
+  pointer: (p) => (
+    <ParsedInput
+      p={p}
+      format={(v) => (v.kind === "pointer" ? formatPointer(v.value) : "0x00000000")}
+      description="32-bit hex address"
+      parse={parsePointerText}
+    />
+  ),
+  enum: ({ field, value, error, readOnly, onChange }) => (
+    <Select
+      label={field.label}
+      value={value.kind === "enum" ? value.value : null}
+      error={error}
+      options={(field.field_type.kind === "enum" ? field.field_type.variants : []).map((v) => ({
+        value: v,
+        label: v,
+      }))}
+      readOnly={readOnly || field.constraints.readonly}
+      disabled={readOnly || field.constraints.readonly}
+      onValueChange={(v) => v !== null && onChange({ kind: "enum", value: v })}
+    />
+  ),
+  bytes: (p) => {
+    const len = p.field.field_type.kind === "bytes" ? p.field.field_type.len : 0;
+    return (
+      <ParsedInput
+        p={p}
+        format={(v) => (v.kind === "bytes" ? formatBytes(v.value) : "")}
+        description={`${len} bytes (hex)`}
+        parse={(t) => parseBytesText(t, len)}
+      />
+    );
+  },
+};

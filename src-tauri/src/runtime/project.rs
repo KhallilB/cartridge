@@ -63,6 +63,10 @@ struct ImportParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct NoParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ProjectIdParams {
     project_id: String,
 }
@@ -160,10 +164,30 @@ pub fn register_project_commands_with_adapters(
                     None if !header.title.trim().is_empty() => header.title.clone(),
                     None => "Untitled ROM".into(),
                 };
-                let project = c.writer.import_project(&r.id, &title, rom).await?;
+                let project = c
+                    .writer
+                    .import_project(&r.id, &title, &header.sha256, rom)
+                    .await?;
                 let head_sha = project.base_blob_sha256.clone();
                 to_json(&snapshot(project, header, head_sha, capabilities))
             }
+        },
+    )?;
+
+    add(
+        reg,
+        "project_list",
+        "List existing projects, newest first",
+        RiskLevel::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": [],
+            "properties": {}
+        }),
+        |p, c| async move {
+            let NoParams {} = parse(p)?;
+            to_json(&c.writer.list_projects().await?)
         },
     )?;
 
@@ -695,6 +719,48 @@ mod tests {
             .expect_err("duplicate id must fail");
         assert_eq!(dup.code(), "INVALID_PARAMS");
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn duplicate_rom_is_rejected_and_projects_list_newest_first() {
+        let dir = TempDir::new("duplicate");
+        let clock = Arc::new(AtomicI64::new(100));
+        let (reg, ctx) = build_runtime(&dir.0, Arc::clone(&clock));
+        let list = || reg.dispatch("project_list", json!({}), &ctx);
+        assert_eq!(list().await.expect("empty list"), json!([]));
+
+        let rom_path = dir.0.join("homebrew.gba");
+        fs::write(&rom_path, build_homebrew_rom()).expect("write homebrew");
+        let import = |id: &str, title: &str| {
+            let rom_path = rom_path.to_string_lossy().into_owned();
+            reg.dispatch(
+                "project_import",
+                json!({"id": id, "title": title, "rom_path": rom_path}),
+                &ctx,
+            )
+        };
+        import("a-old", "First Hack").await.expect("first import");
+
+        let mut rx = ctx.events.subscribe();
+        let dup = import("b-new", "Second Hack")
+            .await
+            .expect_err("same ROM bytes must not create a second project");
+        assert_eq!(dup.code(), "ROM_ALREADY_IMPORTED");
+        assert!(dup.to_string().contains("First Hack"), "{dup}");
+        assert!(ctx.writer.get_project("b-new").await.is_err());
+        assert!(rx.try_recv().is_err());
+
+        // A different ROM still imports.
+        clock.store(200, Ordering::SeqCst);
+        let mut other = build_homebrew_rom();
+        let last = other.len() - 1;
+        other[last] ^= 0xFF;
+        fs::write(&rom_path, &other).expect("write other rom");
+        import("b-new", "Second Hack").await.expect("other import");
+        let rows: Vec<Project> =
+            serde_json::from_value(list().await.expect("list")).expect("projects");
+        let ids: Vec<&str> = rows.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["b-new", "a-old"]);
     }
 
     #[tokio::test]

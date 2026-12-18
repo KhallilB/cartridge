@@ -23,6 +23,8 @@ const INS_CHK: &str =
     "INSERT INTO checkpoints (id,project_id,rev,label,kind,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
 const SEL_PROJ: &str =
     "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
+const SEL_PROJS: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects ORDER BY created_at DESC, id ASC";
+const SEL_PROJ_BASE: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE base_blob_sha256=?1 ORDER BY created_at ASC, id ASC LIMIT 1";
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
@@ -44,6 +46,7 @@ pub enum PersistenceError {
         status: String,
     },
     NotFound,
+    RomAlreadyImported { title: String },
     InvalidInput(String),
     BlobIntegrityMismatch {
         expected: String,
@@ -65,6 +68,9 @@ impl fmt::Display for PersistenceError {
             Self::ProposalExpired => f.write_str("proposal expired"),
             Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
             Self::NotFound => f.write_str("not found"),
+            Self::RomAlreadyImported { title } => {
+                write!(f, "this ROM is already in project '{title}'")
+            }
             Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
             Self::BlobIntegrityMismatch {
                 expected: e,
@@ -366,6 +372,19 @@ impl ProjectStore {
             .query_row(SEL_PROJ, [pid], row_proj)
             .optional()?
             .ok_or(E::NotFound)
+    }
+
+    pub fn list_projects(&self) -> StoreResult<Vec<Project>> {
+        let mut st = self.conn.prepare(SEL_PROJS)?;
+        let rows = st.query_map([], row_proj)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn find_project_by_base(&self, base_sha256: &str) -> StoreResult<Option<Project>> {
+        Ok(self
+            .conn
+            .query_row(SEL_PROJ_BASE, [base_sha256], row_proj)
+            .optional()?)
     }
 
     pub fn list_revisions(&self, pid: &str) -> StoreResult<Vec<Revision>> {

@@ -107,23 +107,6 @@ body,
   background: var(--crt-stone-well);
 }
 
-.wb-emu-status {
-  margin: 0 0 var(--crt-space-2);
-}
-
-.wb-emu-canvas {
-  width: 100%;
-  height: auto;
-  display: block;
-  image-rendering: pixelated;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-mark);
-}
-
-.wb-emu-controls {
-  margin-top: var(--crt-space-2);
-}
-
 .wb-schema-list {
   list-style: none;
   margin: 0;

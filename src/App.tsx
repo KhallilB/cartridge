@@ -1,14 +1,7 @@
-import { Button, Toast, createToastManager } from "@kb.ui/react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import {
-  GBA_HEIGHT,
-  GBA_KEY_A,
-  GBA_WIDTH,
-  bootHomebrew,
-  isTauriRuntime,
-  paintRgbaFrame,
-  stepFrameBinary,
-} from "./emulator";
+import { Toast, createToastManager } from "@kb.ui/react";
+import { isTauri } from "@tauri-apps/api/core";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { EmulatorPane } from "./emulator/EmulatorPane";
 import { type InspectorNotice, SchemaInspector } from "./inspector/SchemaInspector";
 import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
@@ -30,77 +23,6 @@ import "./shell/workbench.css";
 import { type ConnectionState, createStudioStore } from "./state/studioStore";
 
 export const APP_TITLE = "Cartridge";
-
-function EmulatorPreviewSlot() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const keysRef = useRef<number>(0);
-  const [status, setStatus] = useState<string>("Idle");
-  const [holdingA, setHoldingA] = useState<boolean>(false);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) {
-      setStatus("WebView preview (Tauri backend inactive)");
-      return;
-    }
-
-    let cancelled = false;
-    let rafId = 0;
-
-    const tick = async () => {
-      if (cancelled) return;
-      const ctx = canvasRef.current?.getContext("2d");
-      if (ctx) {
-        try {
-          const frame = await stepFrameBinary(keysRef.current);
-          paintRgbaFrame(ctx, frame);
-        } catch (err) {
-          setStatus(`Frame error: ${String(err)}`);
-          return;
-        }
-      }
-      if (!cancelled) {
-        rafId = requestAnimationFrame(() => {
-          void tick();
-        });
-      }
-    };
-
-    void bootHomebrew()
-      .then((rate) => {
-        if (cancelled) return;
-        setStatus(`Running homebrew (${rate} Hz)`);
-        rafId = requestAnimationFrame(() => {
-          void tick();
-        });
-      })
-      .catch((err) => {
-        if (!cancelled) setStatus(`Boot failed: ${String(err)}`);
-      });
-
-    return () => {
-      cancelled = true;
-      cancelAnimationFrame(rafId);
-    };
-  }, []);
-
-  const toggleHoldA = () => {
-    const next = !holdingA;
-    keysRef.current = next ? keysRef.current | GBA_KEY_A : keysRef.current & ~GBA_KEY_A;
-    setHoldingA(next);
-  };
-
-  return (
-    <div className="wb-emu-slot">
-      <p className="wb-empty wb-emu-status">{status}</p>
-      <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="wb-emu-canvas" />
-      <div className="wb-emu-controls">
-        <Button variant="secondary" size="sm" onClick={toggleHoldA}>
-          {holdingA ? "Release A" : "Hold A"}
-        </Button>
-      </div>
-    </div>
-  );
-}
 
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
@@ -186,9 +108,7 @@ export interface AppProps {
 
 export function App({ client: injectedClient, initialProjectId, pickRom }: AppProps) {
   const client = useMemo<StudioClient>(
-    () =>
-      injectedClient ??
-      (isTauriRuntime() ? createTauriStudioClient() : createPreviewStudioClient()),
+    () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
   const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
@@ -297,7 +217,13 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
             </p>
           )
         }
-        emulator={<EmulatorPreviewSlot />}
+        emulator={
+          <EmulatorPane
+            client={client}
+            project={ready?.project ?? null}
+            onNotify={(notice) => toastManager.add(notice)}
+          />
+        }
         activity={<ActivityStrip state={state} />}
       />
       <ProjectOpenDialog

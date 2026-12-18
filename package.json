@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "lint": "biome check .",
-    "test": "vitest run"
+    "test": "vitest run",
+    "kbui:sync": "npm install @kb.ui/tokens@next @kb.ui/css@next @kb.ui/react@next"
   },
   "dependencies": {
     "@fontsource-variable/recursive": "^5.3.1",

@@ -50,6 +50,12 @@ export interface CapabilityDescriptor {
   readonly reason: string | null;
 }
 
+export interface McpConnection {
+  readonly url: string;
+  readonly manifestPath: string;
+  readonly shimPath: string | null;
+}
+
 export interface ProjectSummary {
   readonly id: string;
   readonly title: string;

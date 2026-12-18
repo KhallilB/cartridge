@@ -106,6 +106,7 @@ fn emulator_frame(state: State<'_, EmulatorState>) -> Result<Response, String> {
 #[allow(clippy::expect_used, clippy::disallowed_types)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(EmulatorState::new())
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;

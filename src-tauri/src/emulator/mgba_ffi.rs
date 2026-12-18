@@ -21,7 +21,8 @@ mod sys {
 }
 
 const MIN_GBA_ROM_BYTES: usize = 0xC0;
-const AUDIO_BUFFER_FRAMES: usize = 2048;
+// One video frame at 192 kHz is ~3,214 stereo pairs; mGBA discards anything past this.
+const AUDIO_BUFFER_FRAMES: usize = 4096;
 const AUDIO_SCRATCH_FRAMES: usize = 2048;
 const AUDIO_SCRATCH_SAMPLES: usize = AUDIO_SCRATCH_FRAMES * 2;
 const DEFAULT_SAMPLE_RATE: u32 = 44_100;
@@ -179,6 +180,25 @@ impl MgbaCore {
             }
         }
         self.configure_audio_rates();
+    }
+
+    fn attach_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
+        if !self.rom_loaded {
+            return Err(EmulatorError::RomNotLoaded);
+        }
+        if save.is_empty() {
+            return Err(EmulatorError::SaveRejected);
+        }
+        // SAFETY: VFileMemChunk copies `save`; the core owns and closes the file once `loadSave` runs.
+        unsafe {
+            let m = self.raw.as_mut();
+            let load = m.loadSave.ok_or(EmulatorError::SaveRejected)?;
+            let vf = sys::VFileMemChunk(save.as_ptr().cast::<c_void>(), save.len());
+            if vf.is_null() || !load(m, vf) {
+                return Err(EmulatorError::SaveRejected);
+            }
+        }
+        Ok(())
     }
 
     fn state_words(&mut self) -> Result<usize, EmulatorError> {
@@ -389,13 +409,21 @@ impl EmulatorCore for MgbaCore {
         if state.0.len() != self.state_words()? {
             return Err(EmulatorError::StateRejected);
         }
+        let save = self.battery_save();
         // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
         let loaded = unsafe {
             let m = self.raw.as_mut();
             m.loadState
                 .is_some_and(|load| load(m, state.0.as_ptr().cast()))
         };
-        loaded.then_some(()).ok_or(EmulatorError::StateRejected)
+        if !loaded {
+            return Err(EmulatorError::StateRejected);
+        }
+        // A state from before the save chip was detected makes mGBA free the chip's contents.
+        match save {
+            Some(save) if self.battery_save().as_ref() != Some(&save) => self.attach_save(&save),
+            _ => Ok(()),
+        }
     }
 
     fn battery_save(&mut self) -> Option<Vec<u8>> {
@@ -417,21 +445,7 @@ impl EmulatorCore for MgbaCore {
     }
 
     fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
-        if !self.rom_loaded {
-            return Err(EmulatorError::RomNotLoaded);
-        }
-        if save.is_empty() {
-            return Err(EmulatorError::SaveRejected);
-        }
-        // SAFETY: VFileMemChunk copies `save`; the core owns and closes the file once `loadSave` runs.
-        unsafe {
-            let m = self.raw.as_mut();
-            let load = m.loadSave.ok_or(EmulatorError::SaveRejected)?;
-            let vf = sys::VFileMemChunk(save.as_ptr().cast::<c_void>(), save.len());
-            if vf.is_null() || !load(m, vf) {
-                return Err(EmulatorError::SaveRejected);
-            }
-        }
+        self.attach_save(save)?;
         self.reset();
         Ok(())
     }
@@ -610,6 +624,20 @@ mod tests {
             Err(EmulatorError::StateRejected)
         );
         assert!(core.core_version().contains("0.10"));
+    }
+
+    #[test]
+    fn loading_a_state_from_before_the_first_save_keeps_the_battery_save() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        let before_chip_detected = core.save_state().expect("save state");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        let save = core.battery_save();
+        assert!(save.is_some());
+        core.load_state(&before_chip_detected).expect("load state");
+        assert!(core.battery_save() == save, "battery save was dropped");
+        step(&mut core, 2);
+        assert_eq!(ram(&mut core, EWRAM)[0], SAVED_BYTE);
     }
 
     #[test]

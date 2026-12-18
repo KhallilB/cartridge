@@ -132,15 +132,21 @@ impl Audio {
     }
 
     fn play(&mut self, core: &mut dyn EmulatorCore) {
-        let drained = core.drain_audio(&mut self.scratch);
-        let samples = self.scratch.get(..drained).unwrap_or_default();
-        for pair in samples.chunks_exact(2) {
-            // Drop whole stereo pairs when full; dropping one sample would swap the channels.
-            if self.tx.slots() < 2 {
-                break;
+        // High device rates produce more than one scratch buffer per frame.
+        loop {
+            let drained = core.drain_audio(&mut self.scratch);
+            if drained == 0 {
+                return;
             }
-            for &sample in pair {
-                let _ = self.tx.push(sample);
+            let samples = self.scratch.get(..drained).unwrap_or_default();
+            for pair in samples.chunks_exact(2) {
+                // Drop whole stereo pairs when full; dropping one sample would swap the channels.
+                if self.tx.slots() < 2 {
+                    break;
+                }
+                for &sample in pair {
+                    let _ = self.tx.push(sample);
+                }
             }
         }
     }
@@ -229,6 +235,14 @@ impl EmulatorService {
     pub fn load(&self, image: RomImage) -> Result<EmulatorStatus, ServiceError> {
         let mut guard = self.shared.lock();
         let session = &mut *guard;
+        // Concurrent reloads can arrive out of order; revisions only move forward.
+        let newer_loaded = session
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.project_id == image.project_id && l.rev > image.rev);
+        if newer_loaded {
+            return Ok(session.status());
+        }
         let audio = session.audio.get_or_insert_with(Audio::start);
         let mut core = MgbaCore::new(audio.sample_rate)?;
         core.load_rom(&image.bytes)?;
@@ -476,6 +490,9 @@ mod tests {
                 .expect("reload edited ROM");
             assert_eq!((status.loaded_rev, status.frame), (Some(rev), 0));
         }
+        // A slower concurrent reload must not replace the newer revision.
+        let late = service.load(image("p1", 1, rom.clone())).expect("late");
+        assert_eq!(late.loaded_rev, Some(2));
         service.step_frames(2).expect("boot");
         assert_eq!(service.read_wram(EWRAM, 1), Ok(vec![SAVED_BYTE]));
 
@@ -527,6 +544,28 @@ mod tests {
         drop(session);
         let err = service.load_state(3).expect_err("other core");
         assert_eq!(err.code(), "STATE_INCOMPATIBLE");
+    }
+
+    #[test]
+    fn playback_keeps_every_sample_at_high_device_rates() {
+        let (tx, rx) = rtrb::RingBuffer::new(AUDIO_RATE as usize);
+        let mut audio = Audio {
+            tx,
+            sample_rate: 192_000,
+            scratch: vec![0; 4096],
+            _output: None,
+        };
+        let mut core = MgbaCore::new(audio.sample_rate).expect("core");
+        core.load_rom(&build_homebrew_rom()).expect("load ROM");
+        // The first frame after boot is partial, so measure the second.
+        core.step_frame().expect("step");
+        audio.play(&mut core);
+        let before = rx.slots();
+        core.step_frame().expect("step");
+        audio.play(&mut core);
+        // 192,000 Hz / 59.73 fps is about 3,214 stereo pairs per frame.
+        let pairs = (rx.slots() - before) / 2;
+        assert!((3_180..=3_250).contains(&pairs), "{pairs} pairs");
     }
 
     #[test]

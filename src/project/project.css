@@ -1,0 +1,18 @@
+/* Project Open panel: flat matte stone, spacing from the Cartridge scale. */
+
+.prj-open {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-4);
+  max-width: 560px;
+}
+
+.prj-lead {
+  margin: 0;
+}
+
+.prj-heading {
+  margin: 0 0 var(--crt-space-2);
+  font-size: var(--crt-text-base);
+  line-height: var(--crt-leading-heading);
+}

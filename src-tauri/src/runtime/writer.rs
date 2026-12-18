@@ -100,17 +100,24 @@ impl ProjectWriter {
             .await
     }
 
-    /// Creates a project with an `"Initial import"` auto-checkpoint and publishes events after commit.
+    /// Imports a ROM not yet in the store with an `"Initial import"` auto-checkpoint, then publishes.
     pub async fn import_project(
         &self,
         id: &str,
         title: &str,
+        rom_sha256: &str,
         rom: Vec<u8>,
     ) -> Result<Project, RuntimeError> {
         let (id, title, clock) = (id.to_owned(), title.to_owned(), Arc::clone(&self.clock));
+        let sha = rom_sha256.to_owned();
         self.exec(move |s, ev| {
             if s.get_project(&id).is_ok() {
                 return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
+            }
+            if let Some(existing) = s.find_project_by_base(&sha)? {
+                return Err(Pe::RomAlreadyImported {
+                    title: existing.title,
+                });
             }
             let (proj, chk) =
                 s.create_project_with_checkpoint(&id, &title, &rom, "Initial import", clock())?;
@@ -386,6 +393,10 @@ impl ProjectWriter {
     pub async fn get_project(&self, pid: &str) -> Result<Project, RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| s.get_project(&pid)).await
+    }
+
+    pub async fn list_projects(&self) -> Result<Vec<Project>, RuntimeError> {
+        self.exec(|s, _| s.list_projects()).await
     }
 
     pub async fn list_revisions(&self, pid: &str) -> Result<Vec<Revision>, RuntimeError> {

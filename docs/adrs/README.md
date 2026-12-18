@@ -30,3 +30,4 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0006](ADR-0006-kbui-and-cartridge-cast-layer.md) | Adopt `@kb.ui/*` 0.15 with Cartridge cast layer and bundled Recursive | Accepted |
 | [ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md) | In-app interactive agent chat and provider onboarding | Accepted |
 | [ADR-0008](ADR-0008-named-rewindable-checkpoints.md) | Named rewindable checkpoints on append-only revisions | Accepted |
+| [ADR-0009](ADR-0009-battery-save-files.md) | One checksummed battery-save file per project | Accepted |

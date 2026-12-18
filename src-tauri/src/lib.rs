@@ -125,7 +125,9 @@ pub fn run() {
                 catalog.clone(),
             )?;
             runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
-            let emulator_service = Arc::new(emulator::service::EmulatorService::spawn()?);
+            let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
+            let emulator_service =
+                Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
             runtime::emulator::register_emulator_commands(
                 &mut registry,
                 Arc::clone(&emulator_service),
@@ -162,6 +164,12 @@ pub fn run() {
         .run(|app_handle, event| {
             // Tauri exits via std::process::exit without dropping managed state.
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(emu) = app_handle.try_state::<Arc<emulator::service::EmulatorService>>()
+                {
+                    if let Err(e) = emu.flush_battery_save() {
+                        eprintln!("{e}");
+                    }
+                }
                 if let Some(mcp_handle) = app_handle.try_state::<mcp::McpServerHandle>() {
                     mcp_handle.shutdown_now();
                 }

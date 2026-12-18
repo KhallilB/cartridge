@@ -11,6 +11,8 @@ use serde::Serialize;
 use crate::emulator::audio::AudioOutput;
 use crate::emulator::core::{CoreState, EmulatorCore, EmulatorError, FRAME_RGBA_BYTES};
 use crate::emulator::mgba_ffi::MgbaCore;
+use crate::persistence::battery_saves::StoredSave;
+use crate::persistence::store::{PersistenceError, StoreResult};
 
 pub const MAX_STEP_FRAMES: u32 = 600;
 pub const MAX_WRAM_READ_BYTES: usize = 4096;
@@ -21,6 +23,20 @@ const AUDIO_RATE: u32 = 44_100;
 // 280,896 cycles per frame at 16.78 MHz (59.73 fps).
 const FRAME_PERIOD: Duration = Duration::from_nanos(16_742_706);
 const MAX_LAG: Duration = Duration::from_millis(100);
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Battery saves on disk. The runtime implements this, so the emulator does no file I/O itself.
+pub trait SaveStore: Send + Sync {
+    fn read(&self, project_id: &str) -> StoreResult<StoredSave>;
+    fn write(&self, project_id: &str, save: &[u8]) -> StoreResult<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveProblem {
+    DamagedFileSetAside,
+    WriteFailed,
+}
 
 /// The exact ROM bytes and core build a save state is valid for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -36,6 +52,7 @@ pub enum ServiceError {
     SlotEmpty(u8),
     StateIncompatible { saved: StateTag, loaded: StateTag },
     Core(EmulatorError),
+    BatterySave(PersistenceError),
 }
 
 impl ServiceError {
@@ -46,6 +63,7 @@ impl ServiceError {
             Self::SlotEmpty(_) => "NOT_FOUND",
             Self::StateIncompatible { .. } => "STATE_INCOMPATIBLE",
             Self::Core(_) => "EMULATOR_FAILED",
+            Self::BatterySave(_) => "BATTERY_SAVE_FAILED",
         }
     }
 }
@@ -65,6 +83,7 @@ impl fmt::Display for ServiceError {
                 loaded.core_version
             ),
             Self::Core(e) => write!(f, "{e}"),
+            Self::BatterySave(e) => write!(f, "battery save could not be read or written: {e}"),
         }
     }
 }
@@ -95,6 +114,7 @@ pub struct EmulatorStatus {
     pub paused: bool,
     pub speed: u8,
     pub keys: u16,
+    pub save_problem: Option<SaveProblem>,
 }
 
 struct Loaded {
@@ -159,12 +179,22 @@ struct Session {
     paused: bool,
     speed: u8,
     keys: u16,
+    save_problem: Option<SaveProblem>,
     shutdown: bool,
 }
 
 impl Session {
     fn loaded(&mut self) -> Result<&mut Loaded, ServiceError> {
         self.loaded.as_mut().ok_or(ServiceError::NotLoaded)
+    }
+
+    /// `None` until the game uses its save chip, so a stored save is never replaced by nothing.
+    fn battery_save(&mut self) -> Option<ProjectSave> {
+        let loaded = self.loaded.as_mut()?;
+        Some(ProjectSave {
+            bytes: loaded.core.battery_save()?,
+            project_id: loaded.project_id.clone(),
+        })
     }
 
     fn step(&mut self) -> Result<(), ServiceError> {
@@ -190,18 +220,64 @@ impl Session {
             paused: self.paused,
             speed: self.speed,
             keys: self.keys,
+            save_problem: self.save_problem,
         }
     }
+}
+
+#[derive(PartialEq, Eq)]
+struct ProjectSave {
+    project_id: String,
+    bytes: Vec<u8>,
 }
 
 struct Shared {
     session: Mutex<Session>,
     wake: Condvar,
+    stop_saving: Condvar,
+    saves: Arc<dyn SaveStore>,
+    /// What the disk holds for the loaded project. Lock it before `session`, and hold it while
+    /// writing so an older copy never lands last.
+    on_disk: Mutex<Option<ProjectSave>>,
 }
 
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, Session> {
         self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn lock_on_disk(&self) -> MutexGuard<'_, Option<ProjectSave>> {
+        self.on_disk.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn write_if_changed(
+        &self,
+        on_disk: &mut Option<ProjectSave>,
+        save: ProjectSave,
+    ) -> Result<(), ServiceError> {
+        if on_disk.as_ref() != Some(&save) {
+            self.saves
+                .write(&save.project_id, &save.bytes)
+                .map_err(ServiceError::BatterySave)?;
+            *on_disk = Some(save);
+        }
+        Ok(())
+    }
+
+    fn flush_battery_save(&self) -> Result<(), ServiceError> {
+        let mut on_disk = self.lock_on_disk();
+        let Some(save) = self.lock().battery_save() else {
+            return Ok(());
+        };
+        // The session is unlocked here, so a slow disk never stalls frames or audio.
+        let result = self.write_if_changed(&mut on_disk, save);
+        let mut session = self.lock();
+        if result.is_err() {
+            session.save_problem = Some(SaveProblem::WriteFailed);
+        } else if session.save_problem == Some(SaveProblem::WriteFailed) {
+            session.save_problem = None;
+        }
+        result
     }
 }
 
@@ -211,7 +287,11 @@ pub struct EmulatorService {
 }
 
 impl EmulatorService {
-    pub fn spawn() -> io::Result<Self> {
+    pub fn spawn(saves: Arc<dyn SaveStore>) -> io::Result<Self> {
+        Self::spawn_with_interval(saves, SAVE_INTERVAL)
+    }
+
+    fn spawn_with_interval(saves: Arc<dyn SaveStore>, save_interval: Duration) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             session: Mutex::new(Session {
                 loaded: None,
@@ -220,19 +300,31 @@ impl EmulatorService {
                 paused: false,
                 speed: 1,
                 keys: 0,
+                save_problem: None,
                 shutdown: false,
             }),
             wake: Condvar::new(),
+            stop_saving: Condvar::new(),
+            saves,
+            on_disk: Mutex::new(None),
         });
-        let worker = Arc::clone(&shared);
+        // Built first so a failed spawn below still shuts the other thread down on drop.
+        let service = Self { shared };
+        let worker = Arc::clone(&service.shared);
         thread::Builder::new()
             .name("cartridge-emulator".into())
             .spawn(move || run_worker(&worker))?;
-        Ok(Self { shared })
+        let saver = Arc::clone(&service.shared);
+        thread::Builder::new()
+            .name("cartridge-battery-save".into())
+            .spawn(move || run_saver(&saver, save_interval))?;
+        Ok(service)
     }
 
-    /// Boots `image` in a fresh core, so a rejected ROM leaves the running session untouched.
+    /// Boots `image` in a fresh core, so a rejected ROM or failed save I/O leaves the running
+    /// session untouched.
     pub fn load(&self, image: RomImage) -> Result<EmulatorStatus, ServiceError> {
+        let mut on_disk = self.shared.lock_on_disk();
         let mut guard = self.shared.lock();
         let session = &mut *guard;
         // Concurrent reloads can arrive out of order; revisions only move forward.
@@ -247,13 +339,36 @@ impl EmulatorService {
         let mut core = MgbaCore::new(audio.sample_rate)?;
         core.load_rom(&image.bytes)?;
         // Edits invalidate save states, so the in-game save is the way back to the same spot.
-        let save = session
+        let running = session.battery_save();
+        let same_project = session
             .loaded
-            .as_mut()
-            .filter(|old| old.project_id == image.project_id)
-            .and_then(|old| old.core.battery_save());
-        if let Some(save) = save {
-            core.load_battery_save(&save)?;
+            .as_ref()
+            .is_some_and(|l| l.project_id == image.project_id);
+        if same_project {
+            if let Some(save) = running {
+                core.load_battery_save(&save.bytes)?;
+            }
+        } else {
+            if let Some(save) = running {
+                self.shared.write_if_changed(&mut on_disk, save)?;
+            }
+            let stored = self
+                .shared
+                .saves
+                .read(&image.project_id)
+                .map_err(ServiceError::BatterySave)?;
+            if let StoredSave::Found(bytes) = &stored {
+                core.load_battery_save(bytes)?;
+            }
+            session.save_problem =
+                (stored == StoredSave::Damaged).then_some(SaveProblem::DamagedFileSetAside);
+            *on_disk = match stored {
+                StoredSave::Found(bytes) => Some(ProjectSave {
+                    project_id: image.project_id.clone(),
+                    bytes,
+                }),
+                StoredSave::Missing | StoredSave::Damaged => None,
+            };
         }
         session.loaded = Some(Loaded {
             tag: StateTag {
@@ -268,6 +383,11 @@ impl EmulatorService {
         });
         self.shared.wake.notify_one();
         Ok(session.status())
+    }
+
+    /// Writes the running game's battery save to disk if it changed.
+    pub fn flush_battery_save(&self) -> Result<(), ServiceError> {
+        self.shared.flush_battery_save()
     }
 
     pub fn status(&self) -> EmulatorStatus {
@@ -384,6 +504,7 @@ impl Drop for EmulatorService {
     fn drop(&mut self) {
         self.shared.lock().shutdown = true;
         self.shared.wake.notify_one();
+        self.shared.stop_saving.notify_one();
     }
 }
 
@@ -425,8 +546,25 @@ fn run_worker(shared: &Shared) {
     }
 }
 
+fn run_saver(shared: &Shared, interval: Duration) {
+    loop {
+        let (session, _) = shared
+            .stop_saving
+            .wait_timeout_while(shared.lock(), interval, |s| !s.shutdown)
+            .unwrap_or_else(|e| e.into_inner());
+        if session.shutdown {
+            return;
+        }
+        drop(session);
+        // A failure shows up as `save_problem`; the next pass retries.
+        let _ = shared.flush_battery_save();
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
     use super::*;
     use crate::emulator::core::GBA_KEY_A;
     use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE, UNUSED_OFFSET};
@@ -444,6 +582,74 @@ mod tests {
         }
     }
 
+    const HOUR: Duration = Duration::from_secs(3600);
+
+    #[derive(Default)]
+    struct FakeSaves {
+        files: Mutex<BTreeMap<String, Vec<u8>>>,
+        broken: AtomicBool,
+    }
+
+    impl FakeSaves {
+        fn check(&self) -> StoreResult<()> {
+            match self.broken.load(Ordering::SeqCst) {
+                true => Err(PersistenceError::Io("disk unavailable".into())),
+                false => Ok(()),
+            }
+        }
+
+        fn set_broken(&self, broken: bool) {
+            self.broken.store(broken, Ordering::SeqCst);
+        }
+
+        fn first_byte(&self, project_id: &str) -> Option<u8> {
+            let files = self.files.lock().expect("files");
+            files.get(project_id).map(|save| save[0])
+        }
+    }
+
+    impl SaveStore for FakeSaves {
+        fn read(&self, project_id: &str) -> StoreResult<StoredSave> {
+            self.check()?;
+            let files = self.files.lock().expect("files");
+            Ok(files
+                .get(project_id)
+                .map_or(StoredSave::Missing, |s| StoredSave::Found(s.clone())))
+        }
+
+        fn write(&self, project_id: &str, save: &[u8]) -> StoreResult<()> {
+            self.check()?;
+            let mut files = self.files.lock().expect("files");
+            files.insert(project_id.into(), save.to_vec());
+            Ok(())
+        }
+    }
+
+    fn spawn_service() -> EmulatorService {
+        EmulatorService::spawn(Arc::new(FakeSaves::default())).expect("spawn service")
+    }
+
+    /// Paused, with background saving out of the way.
+    fn service_on(saves: &Arc<FakeSaves>, image: RomImage) -> EmulatorService {
+        let service = EmulatorService::spawn_with_interval(Arc::clone(saves) as _, HOUR)
+            .expect("spawn service");
+        service.set_paused(true);
+        service.load(image).expect("load ROM");
+        service
+    }
+
+    fn save_in_game(service: &EmulatorService) {
+        service.set_keys(GBA_KEY_A).expect("hold A");
+        service.step_frames(5).expect("write battery save");
+        service.set_keys(0).expect("release");
+    }
+
+    /// The save byte the game found when it booted.
+    fn booted_save(service: &EmulatorService) -> u8 {
+        service.step_frames(2).expect("boot");
+        service.read_wram(EWRAM, 1).expect("read")[0]
+    }
+
     fn edited(mut rom: Vec<u8>) -> Vec<u8> {
         rom.resize(512, 0);
         rom[UNUSED_OFFSET] ^= 1;
@@ -451,10 +657,7 @@ mod tests {
     }
 
     fn paused_service(image: RomImage) -> EmulatorService {
-        let service = EmulatorService::spawn().expect("spawn service");
-        service.set_paused(true);
-        service.load(image).expect("load ROM");
-        service
+        service_on(&Arc::default(), image)
     }
 
     fn center_pixel(service: &EmulatorService) -> [u8; 4] {
@@ -476,12 +679,10 @@ mod tests {
     }
 
     #[test]
-    fn reload_keeps_the_battery_save_within_a_project_only() {
+    fn battery_save_survives_reloads_and_stays_with_its_project() {
         let rom = build_battery_rom(b"CHB0");
         let service = paused_service(image("p1", 0, rom.clone()));
-        service.set_keys(GBA_KEY_A).expect("hold A");
-        service.step_frames(5).expect("write battery save");
-        service.set_keys(0).expect("release");
+        save_in_game(&service);
 
         // Two reloads: the second must not depend on the game having touched the save again.
         for rev in 1..=2 {
@@ -493,12 +694,62 @@ mod tests {
         // A slower concurrent reload must not replace the newer revision.
         let late = service.load(image("p1", 1, rom.clone())).expect("late");
         assert_eq!(late.loaded_rev, Some(2));
-        service.step_frames(2).expect("boot");
-        assert_eq!(service.read_wram(EWRAM, 1), Ok(vec![SAVED_BYTE]));
+        assert_eq!(booted_save(&service), SAVED_BYTE);
 
-        service.load(image("p2", 0, rom)).expect("other project");
-        service.step_frames(2).expect("boot");
-        assert_eq!(service.read_wram(EWRAM, 1), Ok(vec![0xFF]));
+        service
+            .load(image("p2", 0, rom.clone()))
+            .expect("other project");
+        assert_eq!(booted_save(&service), 0xFF);
+        service.load(image("p1", 2, rom)).expect("back to p1");
+        assert_eq!(booted_save(&service), SAVED_BYTE);
+    }
+
+    #[test]
+    fn background_thread_writes_a_changed_battery_save() {
+        let saves = Arc::new(FakeSaves::default());
+        let service =
+            EmulatorService::spawn_with_interval(Arc::clone(&saves) as _, Duration::from_millis(5))
+                .expect("spawn service");
+        service.set_paused(true);
+        service
+            .load(image("p1", 0, build_battery_rom(b"CHB0")))
+            .expect("load");
+        save_in_game(&service);
+        wait_for(&service, |_| saves.first_byte("p1") == Some(SAVED_BYTE));
+    }
+
+    #[test]
+    fn failed_battery_save_io_keeps_the_session_and_the_stored_save() {
+        let rom = build_battery_rom(b"CHB0");
+        let saves = Arc::new(FakeSaves::default());
+        let service = service_on(&saves, image("p1", 0, rom.clone()));
+        save_in_game(&service);
+        saves.set_broken(true);
+
+        let err = service
+            .load(image("p2", 0, rom.clone()))
+            .expect_err("switch would lose the save");
+        assert_eq!(err.code(), "BATTERY_SAVE_FAILED");
+        assert_eq!(service.status().project_id.as_deref(), Some("p1"));
+        service
+            .flush_battery_save()
+            .expect_err("disk still unavailable");
+        assert_eq!(
+            service.status().save_problem,
+            Some(SaveProblem::WriteFailed)
+        );
+
+        saves.set_broken(false);
+        service.flush_battery_save().expect("disk is back");
+        assert_eq!(service.status().save_problem, None);
+        assert_eq!(saves.first_byte("p1"), Some(SAVED_BYTE));
+
+        // Booting blank on a failed read would overwrite the stored save moments later.
+        saves.set_broken(true);
+        let restarted = EmulatorService::spawn(Arc::clone(&saves) as _).expect("spawn service");
+        let err = restarted.load(image("p1", 0, rom)).expect_err("unreadable");
+        assert_eq!(err.code(), "BATTERY_SAVE_FAILED");
+        assert_eq!(restarted.status().project_id, None);
     }
 
     #[test]
@@ -570,7 +821,7 @@ mod tests {
 
     #[test]
     fn worker_runs_in_real_time_until_paused() {
-        let service = EmulatorService::spawn().expect("spawn service");
+        let service = spawn_service();
         service
             .load(image("p1", 0, build_homebrew_rom()))
             .expect("load");
@@ -589,7 +840,7 @@ mod tests {
 
     #[test]
     fn out_of_range_requests_are_rejected() {
-        let service = EmulatorService::spawn().expect("spawn service");
+        let service = spawn_service();
         assert_eq!(service.step_frames(1), Err(ServiceError::NotLoaded));
         service.set_paused(true);
         service

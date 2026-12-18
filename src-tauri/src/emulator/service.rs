@@ -705,6 +705,20 @@ mod tests {
     }
 
     #[test]
+    fn battery_save_outlives_an_edit_that_disables_the_save_chip() {
+        let rom = build_battery_rom(b"CHB0");
+        let service = paused_service(image("p1", 0, rom.clone()));
+        save_in_game(&service);
+        // mGBA gives this game code no save chip.
+        service
+            .load(image("p1", 1, build_battery_rom(b"AI2E")))
+            .expect("edit");
+        service.step_frames(2).expect("run");
+        service.load(image("p1", 2, rom)).expect("revert");
+        assert_eq!(booted_save(&service), SAVED_BYTE);
+    }
+
+    #[test]
     fn background_thread_writes_a_changed_battery_save() {
         let saves = Arc::new(FakeSaves::default());
         let service =

@@ -74,6 +74,7 @@ pub struct MgbaCore {
     audio_scratch: Box<[i16; AUDIO_SCRATCH_SAMPLES]>,
     audio_producer: Producer<i16>,
     audio_consumer: Consumer<i16>,
+    installed_save: Vec<u8>,
 }
 
 // `MgbaCore` uniquely owns its `mCore` instance and heap buffers; no pointers escape.
@@ -121,6 +122,7 @@ impl MgbaCore {
             audio_scratch,
             audio_producer,
             audio_consumer,
+            installed_save: Vec::new(),
         };
 
         unsafe {
@@ -198,7 +200,27 @@ impl MgbaCore {
                 return Err(EmulatorError::SaveRejected);
             }
         }
+        self.installed_save = save.to_vec();
         Ok(())
+    }
+
+    /// Contents of the save chip as mGBA has detected it so far.
+    fn chip_contents(&mut self) -> Option<Vec<u8>> {
+        if !self.rom_loaded {
+            return None;
+        }
+        let mut data: *mut c_void = ptr::null_mut();
+        // SAFETY: `savedataClone` returns a malloc'd block of `size` bytes that we own, or null.
+        unsafe {
+            let m = self.raw.as_mut();
+            let size = m.savedataClone.map_or(0, |clone| clone(m, &mut data));
+            if data.is_null() {
+                return None;
+            }
+            let save = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+            free(data);
+            Some(save)
+        }
     }
 
     fn state_words(&mut self) -> Result<usize, EmulatorError> {
@@ -315,6 +337,7 @@ impl EmulatorCore for MgbaCore {
 
             // loadROM frees the previous image first, so a failure leaves nothing to run.
             self.rom_loaded = false;
+            self.installed_save.clear();
             let loaded = m.loadROM.is_some_and(|load| load(m, vf));
             if !loaded {
                 if let Some(close_fn) = (*vf).close {
@@ -421,27 +444,18 @@ impl EmulatorCore for MgbaCore {
         }
         // A state from before the save chip was detected makes mGBA free the chip's contents.
         match save {
-            Some(save) if self.battery_save().as_ref() != Some(&save) => self.attach_save(&save),
+            Some(save) if self.chip_contents().as_ref() != Some(&save) => self.attach_save(&save),
             _ => Ok(()),
         }
     }
 
     fn battery_save(&mut self) -> Option<Vec<u8>> {
-        if !self.rom_loaded {
-            return None;
+        let mut save = self.chip_contents().unwrap_or_default();
+        // mGBA assumes a smaller chip, or none, until the game uses all of it.
+        if let Some(undetected) = self.installed_save.get(save.len()..) {
+            save.extend_from_slice(undetected);
         }
-        let mut data: *mut c_void = ptr::null_mut();
-        // SAFETY: `savedataClone` returns a malloc'd block of `size` bytes that we own, or null.
-        unsafe {
-            let m = self.raw.as_mut();
-            let size = m.savedataClone.map_or(0, |clone| clone(m, &mut data));
-            if data.is_null() {
-                return None;
-            }
-            let save = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
-            free(data);
-            Some(save)
-        }
+        (!save.is_empty()).then_some(save)
     }
 
     fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
@@ -604,6 +618,29 @@ mod tests {
             assert_eq!(ram(&mut new, EWRAM)[0], SAVED_BYTE, "{game_code:?}");
             assert_eq!(new.battery_save(), Some(save), "{game_code:?}");
         }
+    }
+
+    #[test]
+    fn battery_save_is_never_shorter_than_the_one_installed() {
+        // mGBA picks a 32 KiB chip for CHB0 on first access, and no chip at all for AI2E.
+        for game_code in [b"CHB0", b"AI2E"] {
+            let mut installed = vec![0x77; 128 * 1024];
+            installed[0] = 0x11;
+            let mut core = booted(&build_battery_rom(game_code));
+            core.load_battery_save(&installed).expect("install");
+            step(&mut core, 2);
+            let save = core.battery_save();
+            assert!(save.as_ref() == Some(&installed), "{game_code:?}");
+        }
+
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        core.load_battery_save(&[0x77; 128 * 1024])
+            .expect("install");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        let save = core.battery_save().expect("save");
+        assert_eq!(save[0], SAVED_BYTE, "new bytes win");
+        assert!(save[32 * 1024..] == [0x77; 96 * 1024], "old tail stays");
     }
 
     #[test]

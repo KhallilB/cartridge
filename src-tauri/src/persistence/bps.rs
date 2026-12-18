@@ -19,6 +19,7 @@ pub enum BpsError {
     SourceCrcMismatch,
     TargetSizeMismatch,
     TargetCrcMismatch,
+    TargetTooLarge,
     OutOfBoundsSourceRead,
     OutOfBoundsTargetRead,
     OutOfBoundsSourceCopy,
@@ -34,6 +35,15 @@ impl fmt::Display for BpsError {
 impl std::error::Error for BpsError {}
 
 pub fn apply_bps(source: &[u8], patch: &[u8]) -> Result<Vec<u8>, BpsError> {
+    apply_bps_bounded(source, patch, usize::MAX)
+}
+
+/// Like [`apply_bps`], but refuses a declared target above `max_target` before decoding it.
+pub fn apply_bps_bounded(
+    source: &[u8],
+    patch: &[u8],
+    max_target: usize,
+) -> Result<Vec<u8>, BpsError> {
     if patch.len() < 16 {
         return Err(BpsError::TruncatedPatch);
     }
@@ -62,6 +72,9 @@ pub fn apply_bps(source: &[u8], patch: &[u8]) -> Result<Vec<u8>, BpsError> {
 
     let target_size = usize::try_from(decode_varint(stream, &mut pos)?)
         .map_err(|_| BpsError::TargetSizeMismatch)?;
+    if target_size > max_target {
+        return Err(BpsError::TargetTooLarge);
+    }
     let meta_size =
         usize::try_from(decode_varint(stream, &mut pos)?).map_err(|_| BpsError::TruncatedPatch)?;
     if stream.len() - pos < meta_size {

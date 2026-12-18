@@ -125,7 +125,17 @@ pub fn run() {
                 Arc::clone(&platform),
                 catalog.clone(),
             )?;
-            runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
+            runtime::entities::register_entity_commands(
+                &mut registry,
+                Arc::clone(&platform),
+                catalog.clone(),
+            )?;
+            runtime::patch::register_patch_commands(
+                &mut registry,
+                platform,
+                catalog,
+                data_dir.join("patches"),
+            )?;
             let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
             let emulator_service =
                 Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);

@@ -13,6 +13,7 @@ import type {
   ErrorPayload,
   FieldDescriptor,
   FieldType,
+  McpConnection,
   ParseResult,
   ProjectSnapshot,
   ProjectSummary,
@@ -128,6 +129,18 @@ function parseProjectSummary(raw: unknown): ParseResult<ProjectSummary> {
     head_rev: raw.head_rev,
     created_at: raw.created_at,
   });
+}
+
+export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.url) ||
+    !isNonEmpty(raw.manifest_path) ||
+    !isNullableStr(raw.shim_path)
+  ) {
+    return fail("invalid McpConnection");
+  }
+  return ok({ url: raw.url, manifestPath: raw.manifest_path, shimPath: raw.shim_path });
 }
 
 export function parseProjectList(raw: unknown): ParseResult<readonly ProjectSummary[]> {

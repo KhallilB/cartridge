@@ -9,6 +9,8 @@ export interface WorkbenchShellProps {
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
   readonly onOpenProject?: () => void;
+  /** Extra toolbar control for connecting outside clients. */
+  readonly connect?: ReactNode;
   readonly schemeId?: SchemeId;
   readonly explorer?: ReactNode;
   readonly workspace?: ReactNode;
@@ -21,6 +23,7 @@ export function WorkbenchShell({
   onOpenPalette,
   onReconnect,
   onOpenProject,
+  connect,
   schemeId,
   explorer,
   workspace,
@@ -66,6 +69,7 @@ export function WorkbenchShell({
             <span>Jump to Entity</span>
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
           </Button>
+          {connect}
           <Tooltip content="Resync workspace">
             <Button
               variant="ghost"

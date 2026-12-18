@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySchema, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import type { EntitySelection, StudioState } from "../state/studioStore";
@@ -11,6 +11,8 @@ export interface CommandPaletteProps {
   readonly state: StudioState;
   readonly onSelect: (selection: EntitySelection) => void;
   readonly onClose: () => void;
+  /** Takes focus when the control that had it is gone after a pick. */
+  readonly fallbackFocusRef?: RefObject<HTMLElement | null>;
   readonly debounceMs?: number;
 }
 
@@ -33,6 +35,7 @@ export function CommandPalette({
   state,
   onSelect,
   onClose,
+  fallbackFocusRef,
   debounceMs = 60,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
@@ -57,9 +60,11 @@ export function CommandPalette({
     } else if (priorFocusRef.current) {
       const target = priorFocusRef.current;
       priorFocusRef.current = null;
-      target.focus();
+      // A pick can close the panel that held focus, and an inert control refuses it.
+      const closing = !target.isConnected || target.closest("[inert]");
+      (closing ? (fallbackFocusRef?.current ?? target) : target).focus();
     }
-  }, [open]);
+  }, [open, fallbackFocusRef]);
 
   useEffect(() => {
     if (!open) return;

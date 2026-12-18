@@ -58,6 +58,7 @@ export function ProjectOpenPanel({
   const [projects, setProjects] = useState<Projects>({ status: "loading" });
   const mountedRef = useRef(false);
   const busyRef = useRef(false);
+  const openRomRef = useRef<HTMLButtonElement>(null);
 
   const refresh = useCallback(async () => {
     let next: Projects;
@@ -127,6 +128,12 @@ export function ProjectOpenPanel({
       }),
     );
 
+  const retryList = () => {
+    // A good answer removes the pressed button, so focus moves to one that stays.
+    openRomRef.current?.focus();
+    void refresh();
+  };
+
   const busy = action.status === "importing" || action.status === "reopening";
 
   return (
@@ -136,6 +143,7 @@ export function ProjectOpenPanel({
       </p>
       <div>
         <Button
+          ref={openRomRef}
           variant="primary"
           loading={action.status === "importing"}
           disabled={busy}
@@ -153,7 +161,17 @@ export function ProjectOpenPanel({
       )}
 
       {projects.status === "failed" && (
-        <Callout role="alert" tone="danger" icon="!" title="Your projects can't be read">
+        <Callout
+          role="alert"
+          tone="danger"
+          icon="!"
+          title="Your projects can't be read"
+          actions={
+            <Button variant="secondary" size="sm" onClick={retryList}>
+              Try again
+            </Button>
+          }
+        >
           {projects.message}
         </Callout>
       )}

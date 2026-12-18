@@ -235,11 +235,77 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
     await act(async () => {});
     fireEvent.keyDown(dialog, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(screen.getByRole("dialog", { name: "Open a project" })).toBeTruthy();
 
     finishImport();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+  });
+
+  it("closes the Open dialog from its Cancel button", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = { ...preview, mode: "tauri", invokeCommand: async () => [] };
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("returns to the Inspector tab when an entity is picked from the palette", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const bytesTab = await screen.findByRole("tab", { name: "Bytes" });
+    bytesTab.focus();
+    fireEvent.click(bytesTab);
+    expect(screen.getByText(/browser preview has no ROM/)).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(document.activeElement).toBe(bytesTab));
+    expect(screen.getByRole("tab", { name: "Inspector" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("moves focus to the Inspector tab when the pick closes the panel that had it", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = {
+      ...preview,
+      invokeCommand: async (name, params) => {
+        if (name === "rom_read_region") return { ...params, bytes: Array(params.len).fill(0) };
+        const raw = await preview.invokeCommand(name, params);
+        if (name !== "project_get" && name !== "project_open") return raw;
+        const capabilities = [{ kind: "hex_inspect", available: true, reason: null }];
+        return { ...(raw as object), capabilities };
+      },
+    };
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Bytes" }));
+    const field = await screen.findByLabelText("Go to offset");
+    field.focus();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Inspector" }));
+  });
+
+  it("moves focus into the workspace after a game is opened from the welcome screen", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async (name, params) => {
+        if (name === "project_list") return [];
+        return preview.invokeCommand(name === "project_import" ? "project_get" : name, params);
+      },
+    };
+    render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
+    const openRom = screen.getByRole("button", { name: "Open a ROM" });
+    openRom.focus();
+    fireEvent.click(openRom);
+    const inspectorTab = await screen.findByRole("tab", { name: "Inspector" });
+    await waitFor(() => expect(document.activeElement).toBe(inspectorTab));
   });
 
   it("reconnects when the project that failed to load is opened again", async () => {

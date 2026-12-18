@@ -203,6 +203,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const inspectorTabRef = useRef<HTMLButtonElement>(null);
+  const leavingWelcome = useRef(false);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
 
   useEffect(() => {
@@ -234,7 +235,20 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
     else setOpenedProjectId(projectId);
   };
 
+  const openFromWelcome = (projectId: string) => {
+    leavingWelcome.current = true;
+    showProject(projectId);
+  };
+
   const ready = state.connection.status === "ready" ? state.connection : null;
+  const readyProjectId = ready?.project.project.id;
+
+  // The welcome screen unmounts with the pressed button, which would drop keyboard focus.
+  useEffect(() => {
+    if (!readyProjectId || !leavingWelcome.current) return;
+    leavingWelcome.current = false;
+    if (document.activeElement === document.body) inspectorTabRef.current?.focus();
+  }, [readyProjectId]);
   const selectedSchema =
     ready && state.selection
       ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
@@ -264,7 +278,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
         <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
           Open a game to start
         </h2>
-        <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={showProject} />
+        <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={openFromWelcome} />
       </section>
     ) : (
       <p className="wb-empty">

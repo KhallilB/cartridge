@@ -283,3 +283,7 @@ fn parse_map_event_id(
         _ => Err(unknown_event(id)),
     }
 }
+
+#[cfg(test)]
+#[path = "events_unit_test.rs"]
+mod unit_tests;

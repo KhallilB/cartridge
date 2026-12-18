@@ -5,6 +5,8 @@ use serde_json::Value;
 use tauri::{AppHandle, Emitter, State};
 use tokio::sync::broadcast::error::RecvError;
 
+use crate::agent::config::{AgentConfigureInput, AgentStatus};
+use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RuntimeError,
@@ -85,6 +87,39 @@ pub async fn command_invoke(
         .dispatch(&name, params, &ctx)
         .await
         .map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub fn agent_configure(
+    input: AgentConfigureInput,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<AgentStatus, ErrorPayload> {
+    agent.configure(input).map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub fn agent_status(agent: State<'_, Arc<AgentHost>>) -> Result<AgentStatus, ErrorPayload> {
+    agent.status().map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_test_connection(
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<Value, ErrorPayload> {
+    agent.test_connection().await.map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_send_message(
+    input: AgentSendInput,
+    agent: State<'_, Arc<AgentHost>>,
+) -> Result<AgentTurnReply, ErrorPayload> {
+    agent.send_message(input).await.map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub fn agent_cancel_turn(agent: State<'_, Arc<AgentHost>>) -> bool {
+    agent.cancel_turn()
 }
 
 pub fn attach_event_bridge(app: AppHandle, bus: &EventBus) {

@@ -70,22 +70,16 @@ export function CartridgeObject({
   rendererFactory = createWebGL2CartridgeRenderer,
   className,
 }: CartridgeObjectProps) {
-  const mountedRef = useRef(false);
-  if (!mountedRef.current) {
+  // Register in commit phase so keyed swaps clean up the prior cartridge before mounting the next.
+  useEffect(() => {
     if (activeCartridgeInstances >= 1) {
       throw new Error(
         "Only one CartridgeObject may be mounted at a time (one-cartridge-on-screen rule).",
       );
     }
     activeCartridgeInstances += 1;
-    mountedRef.current = true;
-  }
-  useEffect(() => {
     return () => {
-      if (mountedRef.current) {
-        activeCartridgeInstances = Math.max(0, activeCartridgeInstances - 1);
-        mountedRef.current = false;
-      }
+      activeCartridgeInstances = Math.max(0, activeCartridgeInstances - 1);
     };
   }, []);
 

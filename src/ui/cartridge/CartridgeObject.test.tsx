@@ -152,11 +152,19 @@ describe("CartridgeObject", () => {
     cafSpy.mockRestore();
   });
 
-  it("enforces the one-cartridge-on-screen rule by throwing when a second instance mounts", () => {
+  it("enforces the one-cartridge-on-screen rule and allows clean keyed replacement", () => {
     const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    render(<CartridgeObject name="First" artSrc={null} scheme="cobalt" revisions={[]} />);
+    const { rerender } = render(
+      <CartridgeObject key="first" name="First" artSrc={null} scheme="cobalt" revisions={[]} />,
+    );
+    // Keyed replacement cleans up the old instance in commit phase before registering the new one.
     expect(() =>
-      render(<CartridgeObject name="Second" artSrc={null} scheme="cobalt" revisions={[]} />),
+      rerender(
+        <CartridgeObject key="second" name="Second" artSrc={null} scheme="cobalt" revisions={[]} />,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      render(<CartridgeObject name="Simultaneous" artSrc={null} scheme="cobalt" revisions={[]} />),
     ).toThrow(/only one cartridge/i);
     errSpy.mockRestore();
   });

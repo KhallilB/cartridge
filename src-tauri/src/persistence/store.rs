@@ -24,6 +24,8 @@ const INS_CHK: &str =
 const SEL_PROJ: &str =
     "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
 const SEL_PROJS: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects ORDER BY created_at DESC, id ASC";
+const SEL_PROJS_PAGE: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects ORDER BY created_at DESC, id ASC LIMIT ?1 OFFSET ?2";
+const SEL_BASE_GROUPS: &str = "SELECT base_blob_sha256,COUNT(*),MAX(created_at) FROM projects GROUP BY base_blob_sha256 ORDER BY MAX(created_at) DESC, base_blob_sha256 ASC LIMIT ?1 OFFSET ?2";
 const SEL_PROJ_BASE: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE base_blob_sha256=?1 ORDER BY created_at ASC, id ASC LIMIT 1";
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
@@ -34,6 +36,10 @@ pub const DEFAULT_CHECKPOINT_LIST_LIMIT: usize = 50;
 pub const MAX_CHECKPOINT_LIST_LIMIT: usize = 200;
 pub const MAX_CHECKPOINT_LIST_BYTES: usize = 64 * 1024;
 pub const MAX_CHECKPOINT_LABEL_LEN: usize = 256;
+pub const DEFAULT_PROJECT_LIST_LIMIT: usize = 50;
+pub const MAX_PROJECT_LIST_LIMIT: usize = 200;
+pub const MAX_PROJECT_LIST_BYTES: usize = 64 * 1024;
+pub const MAX_PROJECT_TITLE_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
@@ -104,6 +110,13 @@ pub struct Project {
     pub base_blob_sha256: String,
     pub head_rev: i64,
     pub created_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaseRomGroup {
+    pub base_blob_sha256: String,
+    pub project_count: usize,
+    pub latest_created_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,26 +239,80 @@ impl ProjectStore {
         label: &str,
         now: i64,
     ) -> StoreResult<(Project, Checkpoint)> {
-        if id.trim().is_empty() || title.trim().is_empty() {
-            return Err(E::InvalidInput("project id/title empty".into()));
-        }
+        let title = validate_project_id_and_title(id, title)?;
         let sha = self.blobs.write_atomic(rom)?.as_str().to_owned();
         let tx = self.tx()?;
-        tx.execute(INS_PROJ, (id, title, &sha, now))?;
-        tx.execute(INS_REV, (id, 0i64, &sha, None::<i64>, "base", now))?;
-        let ev = json!({"project_id": id, "base_blob_sha256": &sha}).to_string();
-        tx.execute(INS_EVT, (id, "project.created", ev, now))?;
-        let chk = write_chk(
-            &tx,
-            id,
-            0,
-            label,
-            CheckpointKind::Auto,
-            ("base".into(), sha),
-            now,
-        )?;
+        let chk = insert_project_with_checkpoint(&tx, id, title, &sha, label, now)?;
         tx.commit()?;
         Ok((self.get_project(id)?, chk))
+    }
+
+    /// Creates a project from an already-stored base blob without writing any new blob bytes.
+    pub fn create_project_from_base(
+        &mut self,
+        id: &str,
+        title: &str,
+        base_blob_sha256: &str,
+        label: &str,
+        now: i64,
+    ) -> StoreResult<(Project, Checkpoint, Vec<u8>)> {
+        let verified_rom = self.blobs.read_verified(base_blob_sha256)?;
+        let (proj, chk) =
+            self.create_project_from_verified_base(id, title, base_blob_sha256, label, now)?;
+        Ok((proj, chk, verified_rom))
+    }
+
+    pub(crate) fn create_project_from_verified_base(
+        &mut self,
+        id: &str,
+        title: &str,
+        base_blob_sha256: &str,
+        label: &str,
+        now: i64,
+    ) -> StoreResult<(Project, Checkpoint)> {
+        let title = validate_project_id_and_title(id, title)?;
+        let tx = self.tx()?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if exists {
+            return Err(E::InvalidInput(format!("project '{id}' already exists")));
+        }
+        let chk = insert_project_with_checkpoint(&tx, id, title, base_blob_sha256, label, now)?;
+        tx.commit()?;
+        Ok((self.get_project(id)?, chk))
+    }
+
+    pub fn rename_project(&mut self, pid: &str, title: &str, now: i64) -> StoreResult<Project> {
+        let title = validate_project_id_and_title(pid, title)?;
+        let tx = self.tx()?;
+        let mut proj = tx
+            .query_row(SEL_PROJ, [pid], row_proj)
+            .optional()?
+            .ok_or(E::NotFound)?;
+        tx.execute("UPDATE projects SET title=?1 WHERE id=?2", (title, pid))?;
+        let ev = json!({"project_id": pid, "title": title}).to_string();
+        tx.execute(INS_EVT, (pid, "project.renamed", ev, now))?;
+        tx.commit()?;
+        proj.title = title.into();
+        Ok(proj)
+    }
+
+    /// Deletes a project and its cascaded DB rows while preserving shared files in `blobs/sha256/`.
+    pub fn delete_project(&mut self, pid: &str) -> StoreResult<Project> {
+        if pid.trim().is_empty() {
+            return Err(E::InvalidInput("project id empty".into()));
+        }
+        let tx = self.tx()?;
+        let proj = tx
+            .query_row(SEL_PROJ, [pid], row_proj)
+            .optional()?
+            .ok_or(E::NotFound)?;
+        tx.execute("DELETE FROM projects WHERE id=?1", [pid])?;
+        tx.commit()?;
+        Ok(proj)
     }
 
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
@@ -382,6 +449,42 @@ impl ProjectStore {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    pub fn list_projects_page(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> StoreResult<(Vec<Project>, usize)> {
+        let (lim, off) = validate_page(offset, limit)?;
+        let total: usize = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?;
+        let mut st = self.conn.prepare(SEL_PROJS_PAGE)?;
+        let rows = st.query_map((lim, off), row_proj)?;
+        Ok((rows.collect::<Result<Vec<_>, _>>()?, total))
+    }
+
+    pub fn list_distinct_base_blobs(
+        &self,
+        offset: usize,
+        limit: usize,
+    ) -> StoreResult<(Vec<BaseRomGroup>, usize)> {
+        let (lim, off) = validate_page(offset, limit)?;
+        let total: usize = self.conn.query_row(
+            "SELECT COUNT(DISTINCT base_blob_sha256) FROM projects",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut st = self.conn.prepare(SEL_BASE_GROUPS)?;
+        let rows = st.query_map((lim, off), |r| {
+            Ok(BaseRomGroup {
+                base_blob_sha256: r.get(0)?,
+                project_count: r.get(1)?,
+                latest_created_at: r.get(2)?,
+            })
+        })?;
+        Ok((rows.collect::<Result<Vec<_>, _>>()?, total))
+    }
+
     pub fn find_project_by_base(&self, base_sha256: &str) -> StoreResult<Option<Project>> {
         Ok(self
             .conn
@@ -516,6 +619,49 @@ impl ProjectStore {
         tx.commit()?;
         Ok(rev)
     }
+}
+
+fn validate_project_id_and_title<'a>(id: &str, title: &'a str) -> StoreResult<&'a str> {
+    let trimmed = title.trim();
+    if id.trim().is_empty() || trimmed.is_empty() || trimmed.chars().count() > MAX_PROJECT_TITLE_LEN
+    {
+        return Err(E::InvalidInput(
+            "project id must be non-empty and title 1..=256 chars".into(),
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn validate_page(offset: usize, limit: usize) -> StoreResult<(i64, i64)> {
+    if limit == 0 || limit > MAX_PROJECT_LIST_LIMIT {
+        return Err(E::InvalidInput("invalid list limit".into()));
+    }
+    let lim = i64::try_from(limit).map_err(|_| E::InvalidInput("limit".into()))?;
+    let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+    Ok((lim, off))
+}
+
+fn insert_project_with_checkpoint(
+    tx: &Transaction<'_>,
+    id: &str,
+    title: &str,
+    sha: &str,
+    label: &str,
+    now: i64,
+) -> StoreResult<Checkpoint> {
+    tx.execute(INS_PROJ, (id, title, sha, now))?;
+    tx.execute(INS_REV, (id, 0i64, sha, None::<i64>, "base", now))?;
+    let ev = json!({"project_id": id, "base_blob_sha256": sha}).to_string();
+    tx.execute(INS_EVT, (id, "project.created", ev, now))?;
+    write_chk(
+        tx,
+        id,
+        0,
+        label,
+        CheckpointKind::Auto,
+        ("base".into(), sha.into()),
+        now,
+    )
 }
 
 fn push_rev(

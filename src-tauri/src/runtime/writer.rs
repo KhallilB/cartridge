@@ -10,11 +10,93 @@ use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
     Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
 };
-use crate::runtime::entities::AdapterCatalog;
+use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerSummary {
+    pub layer: u8,
+    pub profile_id: Option<String>,
+    pub profile_title: Option<String>,
+    pub downgrade_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListItem {
+    #[serde(flatten)]
+    pub project: Project,
+    pub header: Option<RomHeader>,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomLibraryEntry {
+    pub base_blob_sha256: String,
+    pub project_count: usize,
+    pub latest_created_at: i64,
+    pub header: Option<RomHeader>,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomProbeResult {
+    pub header: RomHeader,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+    pub capabilities: Vec<CapabilityDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagedList<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
+}
+
+pub type ProjectListResponse = PagedList<ProjectListItem>;
+pub type RomLibraryResponse = PagedList<RomLibraryEntry>;
+
+pub(crate) fn probe_rom_bytes(
+    rom: &[u8],
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+) -> Result<RomProbeResult, String> {
+    let header = platform.probe_header(rom).map_err(|e| e.to_string())?;
+    let base = Some(BaseProvenance {
+        sha256: &header.sha256,
+        rom,
+    });
+    let capabilities = catalog.resolve_capabilities(&header, rom, base);
+    let summary = match catalog.match_rom(&header, rom, base) {
+        CatalogMatch::Matched {
+            profile_id, title, ..
+        } => LayerSummary {
+            layer: 2,
+            profile_id: Some(profile_id),
+            profile_title: Some(title),
+            downgrade_reason: None,
+        },
+        CatalogMatch::Downgraded { reason } => LayerSummary {
+            layer: 1,
+            profile_id: None,
+            profile_title: None,
+            downgrade_reason: Some(reason),
+        },
+    };
+    Ok(RomProbeResult {
+        header,
+        summary,
+        capabilities,
+    })
+}
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -154,6 +236,54 @@ impl ProjectWriter {
                 s.create_project_with_checkpoint(&id, &title, &rom, "Initial import", clock())?;
             publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
             publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
+            Ok(proj)
+        })
+        .await
+    }
+
+    /// Creates a project from an existing verified base blob with zero duplicate blob writes.
+    pub async fn create_project_from_base(
+        &self,
+        id: &str,
+        title: &str,
+        base_blob_sha256: &str,
+        platform: Arc<dyn PlatformAdapter>,
+        catalog: AdapterCatalog,
+    ) -> Result<(Project, RomHeader, String, Vec<CapabilityDescriptor>), RuntimeError> {
+        let (id, title, sha, clock) = (
+            id.to_owned(),
+            title.to_owned(),
+            base_blob_sha256.to_owned(),
+            Arc::clone(&self.clock),
+        );
+        self.exec(move |s, ev| {
+            let rom = s.blobs().read_verified(&sha)?;
+            let probe =
+                probe_rom_bytes(&rom, platform.as_ref(), &catalog).map_err(Pe::InvalidInput)?;
+            let (proj, chk) =
+                s.create_project_from_verified_base(&id, &title, &sha, "Initial import", clock())?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
+            publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
+            Ok((proj, probe.header, sha, probe.capabilities))
+        })
+        .await
+    }
+
+    pub async fn rename_project(&self, pid: &str, title: &str) -> Result<Project, RuntimeError> {
+        let (pid, title, clock) = (pid.to_owned(), title.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, ev| {
+            let proj = s.rename_project(&pid, &title, clock())?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectRenamed, &proj);
+            Ok(proj)
+        })
+        .await
+    }
+
+    pub async fn delete_project(&self, pid: &str) -> Result<Project, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, ev| {
+            let proj = s.delete_project(&pid)?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectDeleted, &proj);
             Ok(proj)
         })
         .await

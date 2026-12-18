@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import {
   type EntityRecord,
-  buildProposalOps,
+  buildChangedFields,
+  buildEntityProposePayload,
   createDraft,
   parseEntityGetResponse,
   resolveEditCapability,
@@ -181,16 +182,29 @@ describe("inspector model", () => {
     expect(Object.keys(errors)).toEqual(["level"]);
   });
 
-  it("builds proposal ops containing only modified writable fields", () => {
+  it("builds entity_propose payload containing only modified writable fields", () => {
     let draft = createDraft(SAMPLE_RECORD);
     draft = updateDraftField(draft, "level", { kind: "u8", value: 50 });
     draft = updateDraftField(draft, "name", { kind: "text", value: "BETA" });
     draft = updateDraftField(draft, "rom_id", { kind: "u16", value: 99 });
 
-    expect(buildProposalOps(SAMPLE_SCHEMA, draft)).toEqual([
-      { field: "level", value: { kind: "u8", value: 50 } },
-      { field: "name", value: { kind: "text", value: "BETA" } },
-    ]);
+    const fields = buildChangedFields(SAMPLE_SCHEMA, draft);
+    expect(fields).toEqual({
+      level: { kind: "u8", value: 50 },
+      name: { kind: "text", value: "BETA" },
+    });
+
+    expect(buildEntityProposePayload("proj-1", "req-1", 3, "actors", "actor-1", fields)).toEqual({
+      project_id: "proj-1",
+      request_id: "req-1",
+      expected_revision: 3,
+      schema_id: "actors",
+      entity_id: "actor-1",
+      fields: {
+        level: { kind: "u8", value: 50 },
+        name: { kind: "text", value: "BETA" },
+      },
+    });
   });
 
   it("resolves entity_edit capability and fails closed with exact reason", () => {

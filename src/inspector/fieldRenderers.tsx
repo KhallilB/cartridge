@@ -1,5 +1,5 @@
 import { Input, Select, Switch } from "@kb.ui/react";
-import { type ReactElement, useState } from "react";
+import { type ReactElement, useRef, useState } from "react";
 import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
 import { CastValue } from "../ui/cast/CastValue";
 import type { SchemeId } from "../ui/schemes";
@@ -27,18 +27,23 @@ const MONO = { control: "crt-voice-counts" };
 
 function ParsedInput(args: {
   readonly p: FieldRendererProps;
-  readonly formatted: string;
+  readonly format: (v: FieldValue) => string;
   readonly description: string;
   readonly parse: (t: string) => ParseResult<FieldValue>;
 }) {
-  const { p, formatted, description, parse } = args;
+  const { p, format, description, parse } = args;
+  const formatted = format(p.value);
   const [text, setText] = useState(formatted);
   const [prev, setPrev] = useState(formatted);
   const [err, setErr] = useState<string | null>(null);
+  const lastEmittedRef = useRef<string | null>(null);
   if (prev !== formatted) {
     setPrev(formatted);
-    setText(formatted);
-    setErr(null);
+    if (lastEmittedRef.current === formatted) lastEmittedRef.current = null;
+    else {
+      setText(formatted);
+      setErr(null);
+    }
   }
   return (
     <Input
@@ -49,13 +54,19 @@ function ParsedInput(args: {
       description={description}
       readOnly={p.readOnly || p.field.constraints.readonly}
       error={err ?? p.error}
+      onBlur={() => {
+        if (!err) setText(formatted);
+      }}
       onChange={(e) => {
         const next = e.currentTarget.value;
         setText(next);
         const res = parse(next);
         setErr(res.ok ? null : res.error);
         p.onRawError?.(p.field.name, res.ok ? null : res.error);
-        if (res.ok) p.onChange(res.value);
+        if (res.ok) {
+          lastEmittedRef.current = format(res.value);
+          p.onChange(res.value);
+        }
       }}
     />
   );
@@ -117,12 +128,9 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
   pointer: (p) => (
     <ParsedInput
       p={p}
-      formatted={p.value.kind === "pointer" ? formatPointer(p.value.value) : "0x00000000"}
+      format={(v) => (v.kind === "pointer" ? formatPointer(v.value) : "0x00000000")}
       description="32-bit hex address"
-      parse={(t) => {
-        const r = parsePointerText(t);
-        return r.ok ? { ok: true, value: { kind: "pointer", value: r.value } } : r;
-      }}
+      parse={parsePointerText}
     />
   ),
   enum: ({ field, value, error, readOnly, onChange }) => (
@@ -144,12 +152,9 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
     return (
       <ParsedInput
         p={p}
-        formatted={p.value.kind === "bytes" ? formatBytes(p.value.value) : ""}
+        format={(v) => (v.kind === "bytes" ? formatBytes(v.value) : "")}
         description={`${len} bytes (hex)`}
-        parse={(t) => {
-          const r = parseBytesText(t, len);
-          return r.ok ? { ok: true, value: { kind: "bytes", value: r.value } } : r;
-        }}
+        parse={(t) => parseBytesText(t, len)}
       />
     );
   },

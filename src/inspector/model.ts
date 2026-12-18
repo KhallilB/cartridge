@@ -21,7 +21,6 @@ export type InspectorDraft = {
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly dirtyFields: ReadonlySet<string>;
 };
-export type ProposalOp = { readonly field: string; readonly value: FieldValue };
 export type EditCapability = { readonly editable: boolean; readonly reason: string | null };
 
 const INT_MAX = { u8: 255, u16: 65535, u32: 4294967295, pointer: 4294967295 } as const;
@@ -37,21 +36,21 @@ export const formatPointer = (n: number) =>
 export const formatBytes = (b: readonly number[]) =>
   b.map((x) => (x & 0xff).toString(16).toUpperCase().padStart(2, "0")).join(" ");
 
-export const parsePointerText = (raw: string): ParseResult<number> => {
+export const parsePointerText = (raw: string): ParseResult<FieldValue> => {
   const m = PTR_RE.exec(raw.trim());
   return m?.[1]
-    ? { ok: true, value: Number.parseInt(m[1], 16) }
+    ? { ok: true, value: { kind: "pointer", value: Number.parseInt(m[1], 16) } }
     : { ok: false, error: "Invalid hex" };
 };
 
-export const parseBytesText = (raw: string, len: number): ParseResult<readonly number[]> => {
+export const parseBytesText = (raw: string, len: number): ParseResult<FieldValue> => {
   const h = raw.replace(/[\s,]+/g, "");
   if (!HEX_RE.test(h)) return { ok: false, error: "Hex digits only" };
   if (h.length !== len * 2) return { ok: false, error: `Requires ${len} bytes` };
-  return {
-    ok: true,
-    value: Array.from({ length: len }, (_, i) => Number.parseInt(h.slice(i * 2, i * 2 + 2), 16)),
-  };
+  const value = Array.from({ length: len }, (_, i) =>
+    Number.parseInt(h.slice(i * 2, i * 2 + 2), 16),
+  );
+  return { ok: true, value: { kind: "bytes", value } };
 };
 
 export const resolveIntBounds = (f: FieldDescriptor) => {
@@ -141,8 +140,11 @@ export function validateDraft(
   return out;
 }
 
-export function buildProposalOps(s: EntitySchema, d: InspectorDraft): readonly ProposalOp[] {
-  const ops: ProposalOp[] = [];
+export function buildChangedFields(
+  s: EntitySchema,
+  d: InspectorDraft,
+): Readonly<Record<string, FieldValue>> {
+  const fields: Record<string, FieldValue> = {};
   for (const f of s.fields) {
     const v = d.values[f.name];
     if (
@@ -151,11 +153,27 @@ export function buildProposalOps(s: EntitySchema, d: InspectorDraft): readonly P
       v &&
       !fieldValuesEqual(d.baseline[f.name], v)
     ) {
-      ops.push({ field: f.name, value: v });
+      fields[f.name] = v;
     }
   }
-  return ops;
+  return fields;
 }
+
+export const buildEntityProposePayload = (
+  projectId: string,
+  requestId: string,
+  expectedRevision: number,
+  schemaId: string,
+  entityId: string,
+  fields: Readonly<Record<string, FieldValue>>,
+): Record<string, unknown> => ({
+  project_id: projectId,
+  request_id: requestId,
+  expected_revision: expectedRevision,
+  schema_id: schemaId,
+  entity_id: entityId,
+  fields,
+});
 
 export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): EditCapability => {
   const cap = caps.find((c) => c.kind === "entity_edit");

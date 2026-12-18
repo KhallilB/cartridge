@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CartridgeRendererPort, CartridgeShotUniforms } from "../cast/types";
 import { CartridgeObject, resetActiveCartridgeCountForTests } from "./CartridgeObject";
@@ -89,6 +89,67 @@ describe("CartridgeObject", () => {
 
     triggerLost?.();
     expect(mockRenderer.mount).toHaveBeenCalledTimes(1);
+  });
+
+  it("animates ribShift via SPRINGS.settle when a new revision arrives and snaps under reduced motion", () => {
+    const renderedShots: CartridgeShotUniforms[] = [];
+    const rafCallbacks: FrameRequestCallback[] = [];
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn(() => ({
+        matches: false,
+        media: "(prefers-reduced-motion: reduce)",
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    });
+
+    const mockRenderer: CartridgeRendererPort = {
+      mount: vi.fn(() => true),
+      resize: vi.fn(),
+      render: vi.fn((u) => renderedShots.push(u)),
+      dispose: vi.fn(),
+    };
+
+    const { rerender } = render(
+      <CartridgeObject
+        name="Homebrew Demo"
+        artSrc={null}
+        scheme="cobalt"
+        revisions={SAMPLE_REVS}
+        rendererFactory={() => mockRenderer}
+      />,
+    );
+
+    const nextRevs: readonly RevisionEntry[] = [
+      ...SAMPLE_REVS,
+      { id: "r4", index: 3, provenance: "agent" },
+    ];
+    rerender(
+      <CartridgeObject
+        name="Homebrew Demo"
+        artSrc={null}
+        scheme="cobalt"
+        revisions={nextRevs}
+        rendererFactory={() => mockRenderer}
+      />,
+    );
+
+    // Step one 16ms frame so SPRINGS.settle moves part-way from 3 -> 4, giving ribShift > 0.
+    expect(rafCallbacks.length).toBeGreaterThan(0);
+    act(() => {
+      rafCallbacks.shift()?.(16);
+    });
+    expect(renderedShots.some((s) => s.ribShift > 0 && s.ribShift < 1)).toBe(true);
+
+    rafSpy.mockRestore();
+    cafSpy.mockRestore();
   });
 
   it("enforces the one-cartridge-on-screen rule by throwing when a second instance mounts", () => {

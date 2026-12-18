@@ -15,6 +15,7 @@ import {
   oklchToLinearSrgb,
   schemeToCssVars,
 } from "../schemes";
+import { SPRINGS, type SpringState, stepSpring } from "../springs";
 import { CoreSample } from "./CoreSample";
 import { CANONICAL_METAL_RGB } from "./dockShader";
 import {
@@ -49,6 +50,10 @@ export interface CartridgeObjectProps {
 }
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+const prefersReducedMotion = (): boolean =>
+  typeof window !== "undefined" &&
+  typeof window.matchMedia === "function" &&
+  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function CartridgeObject({
   name,
@@ -121,6 +126,37 @@ export function CartridgeObject({
   const [mode, setMode] = useState<CastRenderMode>("flat");
   const [artImage, setArtImage] = useState<HTMLImageElement | null>(null);
   const [pointer, setPointer] = useState<readonly [number, number]>([0.5, 0.5]);
+  const [ribShift, setRibShift] = useState(0);
+  const revSpringRef = useRef<SpringState>({
+    value: revisions.length,
+    velocity: 0,
+    settled: true,
+  });
+
+  useEffect(() => {
+    const target = revisions.length;
+    if (prefersReducedMotion()) {
+      revSpringRef.current = stepSpring(revSpringRef.current, target, SPRINGS.settle, 0, true);
+      setRibShift(0);
+      return;
+    }
+    if (revSpringRef.current.value === target && revSpringRef.current.settled) return;
+    let rafId: number | null = null;
+    let lastTs: number | null = null;
+    const tick = (ts: number) => {
+      rafId = null;
+      const dt = lastTs === null ? 1 / 60 : Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      const next = stepSpring(revSpringRef.current, target, SPRINGS.settle, dt, false);
+      revSpringRef.current = next;
+      setRibShift(next.settled ? 0 : Math.max(0, Math.ceil(next.value - 0.001) - next.value));
+      if (!next.settled) rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+    };
+  }, [revisions.length]);
 
   useEffect(() => {
     if (!artSrc) {
@@ -186,7 +222,7 @@ export function CartridgeObject({
       deepRgb: paletteRgb.deep,
       metalRgb,
       ribs: ribSpecs,
-      ribShift: 0,
+      ribShift,
       art: artImage
         ? {
             source: artImage,
@@ -211,6 +247,7 @@ export function CartridgeObject({
     mode,
     paletteRgb,
     pointer,
+    ribShift,
     ribSpecs,
     scale,
     seated,

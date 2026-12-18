@@ -1,12 +1,7 @@
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
 
 use crate::adapters::gen3_engine::gba_ptr_to_offset;
-use crate::sdk::{
-    AdapterError, EntityId, EntityRecord, EntitySchema, EntitySummary, FieldConstraints,
-    FieldDescriptor, FieldType, FieldValue,
-};
+use crate::sdk::*;
 
 const LZ77_MAGIC: u8 = 0x10;
 const MAX_LZ77_OUTPUT: usize = 256 * 1024;
@@ -98,11 +93,7 @@ pub fn decode_bgr555_palette(raw: &[u8]) -> Result<Vec<u8>, AdapterError> {
     let mut rgba = Vec::with_capacity(raw.len() * 2);
     for (idx, &chunk) in raw.as_chunks::<2>().0.iter().enumerate() {
         let c = u16::from_le_bytes(chunk);
-        let a = if idx % COLORS_PER_PALETTE == 0 {
-            0
-        } else {
-            255
-        };
+        let a = u8::from(idx % COLORS_PER_PALETTE != 0) * 255;
         rgba.extend_from_slice(&[
             expand(c & 0x1F),
             expand((c >> 5) & 0x1F),
@@ -210,18 +201,27 @@ pub fn read_map(
         None
     };
 
-    let (split, total_pal) = (
-        cfg.primary_palette_count * BYTES_PER_PALETTE,
-        cfg.total_palettes * BYTES_PER_PALETTE,
-    );
+    if cfg.total_palettes == 0
+        || cfg.total_palettes > 16
+        || cfg.primary_palette_count > cfg.total_palettes
+    {
+        return Err(codec("invalid map palette counts"));
+    }
+    let (Some(split), Some(total_pal)) = (
+        cfg.primary_palette_count.checked_mul(BYTES_PER_PALETTE),
+        cfg.total_palettes.checked_mul(BYTES_PER_PALETTE),
+    ) else {
+        return Err(codec("palette size overflow"));
+    };
     let mut combined_pal = primary.palettes_raw;
     if let Some(ref sec) = secondary {
-        if let (Some(dst), Some(src)) = (
+        let (Some(dst), Some(src)) = (
             combined_pal.get_mut(split..total_pal),
             sec.palettes_raw.get(split..total_pal),
-        ) {
-            dst.copy_from_slice(src);
-        }
+        ) else {
+            return Err(codec("palette slice out of bounds"));
+        };
+        dst.copy_from_slice(src);
     }
     let palettes_rgba = decode_bgr555_palette(&combined_pal)?;
     let obj_count = if events_ptr != 0 {
@@ -235,26 +235,27 @@ pub fn read_map(
     };
     let (sec_tiles, sec_meta) =
         secondary.map_or((Vec::new(), Vec::new()), |s| (s.tiles, s.metatiles));
-    let fields = BTreeMap::from([
-        ("bank".into(), FieldValue::U8(bank as u8)),
-        ("map_index".into(), FieldValue::U8(map_idx as u8)),
-        ("layout_id".into(), FieldValue::U16(u16_at(hdr, 0x12)?)),
-        ("music".into(), FieldValue::U16(u16_at(hdr, 0x10)?)),
-        ("region_map_section_id".into(), FieldValue::U8(hdr[0x14])),
-        ("width".into(), FieldValue::U32(width)),
-        ("height".into(), FieldValue::U32(height)),
-        ("metatile_grid".into(), FieldValue::Bytes(metatile_grid)),
-        ("primary_tiles".into(), FieldValue::Bytes(primary.tiles)),
-        ("secondary_tiles".into(), FieldValue::Bytes(sec_tiles)),
-        (
-            "primary_metatiles".into(),
-            FieldValue::Bytes(primary.metatiles),
-        ),
-        ("secondary_metatiles".into(), FieldValue::Bytes(sec_meta)),
-        ("palettes_rgba".into(), FieldValue::Bytes(palettes_rgba)),
-        ("object_event_count".into(), FieldValue::U8(obj_count)),
-        ("events_ptr".into(), FieldValue::Pointer(events_ptr)),
-    ]);
+    use FieldValue::{Bytes, Pointer, U16, U32, U8};
+    let fields = [
+        ("bank", U8(bank as u8)),
+        ("map_index", U8(map_idx as u8)),
+        ("layout_id", U16(u16_at(hdr, 0x12)?)),
+        ("music", U16(u16_at(hdr, 0x10)?)),
+        ("region_map_section_id", U8(hdr[0x14])),
+        ("width", U32(width)),
+        ("height", U32(height)),
+        ("metatile_grid", Bytes(metatile_grid)),
+        ("primary_tiles", Bytes(primary.tiles)),
+        ("secondary_tiles", Bytes(sec_tiles)),
+        ("primary_metatiles", Bytes(primary.metatiles)),
+        ("secondary_metatiles", Bytes(sec_meta)),
+        ("palettes_rgba", Bytes(palettes_rgba)),
+        ("object_event_count", U8(obj_count)),
+        ("events_ptr", Pointer(events_ptr)),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect();
     Ok(EntityRecord {
         schema_id: "maps".into(),
         id: id.clone(),
@@ -522,6 +523,12 @@ mod tests {
         assert!(matches!(
             read_map(&rom, &cfg, &EntityId::from("9:0")),
             Err(AdapterError::UnknownEntity { .. })
+        ));
+        let mut bad_pal = cfg.clone();
+        bad_pal.primary_palette_count = bad_pal.total_palettes + 1;
+        assert!(matches!(
+            read_map(&rom, &bad_pal, &EntityId::from("0:0")),
+            Err(AdapterError::CodecError(_))
         ));
         rom[0x0650..0x0654].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x9000).to_le_bytes());
         assert!(matches!(

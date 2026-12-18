@@ -31,12 +31,6 @@
   color: var(--kb-color-fg, #ffffff);
   border: 2px solid var(--crt-stone-border);
 }
-.crt-cast-surface[data-cast-state="filled"],
-.crt-cast-surface[data-cast-state="raised"] {
-  background: var(--crt-lead-body);
-  color: var(--kb-color-action-fg, #ffffff);
-  border: 1px solid var(--crt-lead-film);
-}
 .crt-cast-surface[data-cast-state="sealed"],
 .crt-cast-surface[data-cast-state="stamped"] {
   background: var(--crt-lead-deep);

@@ -1,4 +1,4 @@
-import { NumberField, type NumberFieldSize } from "@kb.ui/react";
+import { NumberField, type NumberFieldProps } from "@kb.ui/react";
 import { useId } from "react";
 import type { SchemeId } from "../schemes";
 import { CastSurface } from "./CastSurface";
@@ -9,53 +9,46 @@ const STATUS_TO_MATERIAL: Readonly<Record<CastValueStatus, CastMaterialState>> =
   approved: "filled",
   sealed: "sealed",
 };
-
 const STATUS_LABEL: Readonly<Record<CastValueStatus, string>> = {
   suggested: "Suggested",
   approved: "Decided",
   sealed: "Sealed",
 };
-
 const NUMBER_FIELD_CLASSES = {
   label: "crt-voice-names crt-cast-value-label",
   input: "crt-voice-counts crt-cast-value-input",
 };
-
-export interface CastValueProps {
-  readonly label: string;
-  readonly value: number | null;
-  readonly onValueChange: (value: number | null) => void;
+type ForwardedNumberProps = Pick<
+  NumberFieldProps,
+  | "label"
+  | "value"
+  | "onValueChange"
+  | "min"
+  | "max"
+  | "step"
+  | "size"
+  | "disabled"
+  | "readOnly"
+  | "error"
+>;
+export interface CastValueProps extends ForwardedNumberProps {
   readonly status: CastValueStatus;
   readonly scheme?: SchemeId;
-  readonly min?: number;
-  readonly max?: number;
-  readonly step?: number;
-  readonly size?: NumberFieldSize;
-  readonly disabled?: boolean;
-  readonly readOnly?: boolean;
-  readonly error?: string;
   readonly rendererFactory?: CastRendererFactory;
   readonly className?: string;
 }
 
 export function CastValue({
-  label,
-  value,
-  onValueChange,
   status,
   scheme,
-  min,
-  max,
-  step,
   size = "sm",
   disabled = false,
   readOnly = false,
-  error,
   rendererFactory,
   className,
+  ...fieldProps
 }: CastValueProps) {
   const statusId = useId();
-  const isReadOnly = readOnly || status === "sealed";
   // Clear glass is strictly for unapproved agent suggestions, never disabled states.
   const materialState: CastMaterialState =
     disabled && status === "suggested" ? "sealed" : STATUS_TO_MATERIAL[status];
@@ -73,16 +66,10 @@ export function CastValue({
         </span>
       </div>
       <NumberField
-        label={label}
-        value={value}
-        onValueChange={onValueChange}
-        min={min}
-        max={max}
-        step={step}
+        {...fieldProps}
         size={size}
         disabled={disabled}
-        readOnly={isReadOnly}
-        error={error}
+        readOnly={readOnly || status === "sealed"}
         aria-describedby={statusId}
         classNames={NUMBER_FIELD_CLASSES}
       />

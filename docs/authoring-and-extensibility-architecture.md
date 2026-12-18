@@ -152,19 +152,19 @@ All 22 tickets are scoped under ~340 non-test lines (single-lane, atomic PRs), g
 | **CRT-057** | Track 2 | Runtime | `SourceWorkspaceAdapter` trait, sandboxed external build runner, and `.gba` hot-reload into `EmulatorService` | `CRT-012`, `CRT-041`, `CRT-049` |
 | **CRT-058** | Track 2 | Adapters | `DecompGen3Adapter` (`pokeemerald` / `pokeemerald-expansion` / `pokefirered` JSON maps, Poryscript, C headers) | `CRT-050`, `CRT-051`, `CRT-057` |
 | **CRT-070** | Track 2 | UI | Source Workspace onboarding, Build Profile Approval modal (`ADR-0011`), and compiler diagnostics UI | `CRT-044`, `CRT-057` |
-| **CRT-059** | Track 3 | Emulator | Zero-reboot state-preserving ROM hot-reload & live WRAM/VRAM/OAM/Palette snapshot bridge | `CRT-012` |
-| **CRT-060** | Track 3 | UI | Live Hardware Inspector Overlay (warps/collision/NPC pointers) & Real-Time GBA Budget HUD (OAM/VRAM/CPU/ROM) | `CRT-025`, `CRT-059` |
+| **CRT-071** | Track 3 | Emulator | Zero-reboot state-preserving ROM hot-reload & live WRAM/VRAM/OAM/Palette snapshot bridge | `CRT-012` |
+| **CRT-060** | Track 3 | UI | Live Hardware Inspector Overlay (warps/collision/NPC pointers) & Real-Time GBA Budget HUD (OAM/VRAM/CPU/ROM) | `CRT-025`, `CRT-071` |
 | **CRT-061** | Track 3 | Adapters | Safe 32 MiB GBA ROM expansion, automated 8×8 tile deduplication (H/V flip), and BGR555 lighting/palette ramps | `CRT-052`, `CRT-066` |
-| **CRT-062** | Track 3 | UI | Visual Scene & Cutscene Director on `MapCanvas` (waypoints, camera, weather, SFX, dialogue → `ScriptIr`) | `CRT-051`, `CRT-059`, `CRT-067` |
-| **CRT-063** | Track 3 | Emulator | 100× Headless Playtest QA & Automated Softlock, Warp, Dialogue-Overflow, and Battle-Balance Sweep Runner | `CRT-014`, `CRT-043`, `CRT-059` |
+| **CRT-062** | Track 3 | UI | Visual Scene & Cutscene Director on `MapCanvas` (waypoints, camera, weather, SFX, dialogue → `ScriptIr`) | `CRT-051`, `CRT-071`, `CRT-067` |
+| **CRT-063** | Track 3 | Emulator | 100× Headless Playtest QA & Automated Softlock, Warp, Dialogue-Overflow, and Battle-Balance Sweep Runner | `CRT-014`, `CRT-043`, `CRT-071` |
 | **CRT-064** | Track 3 | Adapters | GBA Audio & Soundbank (`m4a`/`mp2k`) inspector, MIDI/WAV importer with CPU voice-budget checks, and scene music binding | `CRT-052`, `CRT-066` |
 | **CRT-065** | Track 3 | Adapters | Generic `ManifestWorkspaceAdapter` (`cartridge.workspace.toml`) for any clean-room or custom GBA repo | `CRT-051`, `CRT-057` |
 
 See [GBA Landscape & Limit-Pushing Research](gba-landscape-and-limit-pushing-research.md) for the ecosystem benchmark (HexManiacAdvance, Porymap, Poryscript, `pokeemerald-expansion`) and GBA hardware-limit analysis behind Track 3.
 
 ## 6. Recommended Execution Order
-1. **Finish current MVP wave first** (`CRT-022`, `CRT-014`/`CRT-043`, `CRT-039`, `CRT-046` → `CRT-026`). Note: `CRT-059` (zero-reboot hot-reload + live memory bridge) is already unblocked by `CRT-012` and can start anytime.
+1. **Finish current MVP wave first** (`CRT-022`, `CRT-014`/`CRT-043`, `CRT-039`, `CRT-046` → `CRT-026`). Note: `CRT-071` (zero-reboot hot-reload + live memory bridge) is already unblocked by `CRT-012` and can start anytime.
 2. **Shared SDK fan-out:** Complete `CRT-049`, then run **`CRT-050` + `CRT-066` + `CRT-052`** in parallel, followed by `CRT-051` (`authoring_reconcile`).
 3. **Track 1 (Binary Authoring) + Track 3 Hardware:** Run **`CRT-053` + `CRT-055` + `CRT-068` + `CRT-069` + `CRT-061` + `CRT-064`** in parallel across disjoint adapter modules, then `CRT-054`, `CRT-056` → `CRT-067` → `CRT-062`.
 4. **Track 2 (Decomp / Source Workspaces):** Approve `ADR-0011`, then `CRT-057` → **`CRT-058` + `CRT-065` + `CRT-070`** in parallel.
-5. **Live HUD & Automated QA:** `CRT-060` (after `CRT-025` + `CRT-059`) and `CRT-063` (after `CRT-014` + `CRT-043` + `CRT-059`).
+5. **Live HUD & Automated QA:** `CRT-060` (after `CRT-025` + `CRT-071`) and `CRT-063` (after `CRT-014` + `CRT-043` + `CRT-071`).

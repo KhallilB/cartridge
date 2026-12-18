@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::io::Cursor;
-use std::net::{Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -188,8 +188,9 @@ fn http_parser_handles_content_length_202_chunked_and_rejects_malformed() {
 #[test]
 fn offline_port_returns_app_offline_without_leaking_token() {
     let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).expect("bind");
-    let port = listener.local_addr().expect("addr").port();
-    drop(listener);
+    // A dropped listener can live on in a concurrently spawned child, so use a port that never listens.
+    let held = TcpStream::connect(listener.local_addr().expect("addr")).expect("connect");
+    let port = held.local_addr().expect("addr").port();
     let secret = "super-secret-bearer-token-value";
     let m = SessionManifest {
         port,
@@ -200,7 +201,7 @@ fn offline_port_returns_app_offline_without_leaking_token() {
     let t =
         LoopbackHttpTransport::new(Duration::from_millis(500), Duration::from_millis(500), 1024);
     let err = t.send(&m, b"{}").unwrap_err();
-    assert_eq!(err.machine_code(), "APP_OFFLINE");
+    assert_eq!(err.machine_code(), "APP_OFFLINE", "{err:?}");
     assert!(!err.to_string().contains(secret));
 }
 

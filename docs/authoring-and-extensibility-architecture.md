@@ -133,7 +133,7 @@ After approval commits a revision (or compiles a decomp build), the agent runs `
 
 ## 5. Decomposition & Ticket Map (`horizon: later`)
 
-All 10 tickets are scoped under the 400-line non-test PR ceiling, grouped into **Shared SDK**, **Track 1 (Binary Authoring)**, and **Track 2 (Source/Decomp Workspaces)**:
+All 17 tickets are scoped under the 400-line non-test PR ceiling, grouped into **Shared SDK**, **Track 1 (Binary Authoring)**, **Track 2 (Source/Decomp Workspaces)**, and **Track 3 (Next-Gen GBA Studio & Limit-Pushing)**:
 
 | ID | Track | Lane | Scope | Depends On |
 |---|---|---|---|---|
@@ -145,12 +145,22 @@ All 10 tickets are scoped under the 400-line non-test PR ceiling, grouped into *
 | **CRT-054** | Track 1 | Adapters | Gen 3 map NPC, warp, and trigger create/update/delete mutations with automatic repointing | `CRT-022`, `CRT-052`, `CRT-053` |
 | **CRT-055** | Track 1 | Adapters | Gen 3 4bpp sprite/palette import & non-Emerald / expanded-base TOML profiles (FireRed + expansion) | `CRT-050`, `CRT-052` |
 | **CRT-056** | Track 1 | UI | Schema-driven Entity Creation, Map Event placement, and Sprite/Script authoring drawers | `CRT-010`, `CRT-011`, `CRT-051`, `CRT-054` |
-| **CRT-057** | Track 2 | Runtime | `SourceWorkspaceAdapter` contract, sandboxed external build runner, and `.gba` hot-reload into `EmulatorService` | `CRT-012`, `CRT-041`, `CRT-049` |
+| **CRT-057** | Track 2 | Runtime | `SourceWorkspaceAdapter` trait, sandboxed external build runner, and `.gba` hot-reload into `EmulatorService` | `CRT-012`, `CRT-041`, `CRT-049` |
 | **CRT-058** | Track 2 | Adapters | `DecompGen3Adapter` (`pokeemerald` / `pokeemerald-expansion` / `pokefirered` JSON maps, Poryscript, C headers) | `CRT-050`, `CRT-051`, `CRT-057` |
+| **CRT-059** | Track 3 | Emulator | Zero-reboot state-preserving ROM hot-reload & live WRAM/VRAM/OAM/Palette snapshot bridge | `CRT-012`, `CRT-025` |
+| **CRT-060** | Track 3 | UI | Live Hardware Inspector Overlay (warps/collision/NPC pointers) & Real-Time GBA Budget HUD (OAM/VRAM/CPU/ROM) | `CRT-025`, `CRT-059` |
+| **CRT-061** | Track 3 | Adapters | Safe 32 MiB GBA ROM expansion, automated 8×8 tile deduplication (H/V flip), and BGR555 lighting/palette ramps | `CRT-050`, `CRT-052` |
+| **CRT-062** | Track 3 | UI / MCP | Visual Scene & Cutscene Director on `MapCanvas` (waypoints, camera, weather, SFX, dialogue → `ScriptIr`) | `CRT-051`, `CRT-056`, `CRT-059` |
+| **CRT-063** | Track 3 | Emulator | 100× Headless Playtest QA & Automated Softlock, Warp, Dialogue-Overflow, and Battle-Balance Sweep Runner | `CRT-014`, `CRT-043`, `CRT-059` |
+| **CRT-064** | Track 3 | Adapters | GBA Audio & Soundbank (`m4a`/`mp2k`) inspector, MIDI/WAV importer with CPU voice-budget checks, and scene music binding | `CRT-050`, `CRT-052` |
+| **CRT-065** | Track 3 | Adapters | Generic `ManifestWorkspaceAdapter` (`cartridge.workspace.toml`) & optional clean-room Playable Demo Cartridge | `CRT-044`, `CRT-051`, `CRT-057` |
+
+See [GBA Landscape & Limit-Pushing Research](gba-landscape-and-limit-pushing-research.md) for the ecosystem benchmark (HexManiacAdvance, Porymap, Poryscript, `pokeemerald-expansion`) and GBA hardware-limit analysis behind Track 3.
 
 ## 6. Recommended Execution Order
 1. **Finish current MVP wave first** (`CRT-022`, `CRT-014`/`CRT-043`, `CRT-039`, `CRT-046` → `CRT-026`).
-2. **Start with the shared SDK:** Finish `CRT-049`, then start `CRT-050` and `CRT-052` in parallel. Start `CRT-051` (`authoring_reconcile`) after `CRT-050` and `CRT-042` are complete.
-3. **Choose Track 1 or Track 2 based on target goal:**
-   - **Drop-in `.gba` ROM hacking:** `CRT-053` → `CRT-054` + `CRT-055` → `CRT-056`.
-   - **Total conversions / new mechanics:** Approve `ADR-0011`, then `CRT-057` → `CRT-058`.
+2. **Start Shared SDK + Live Hot-Reload in parallel:** Finish `CRT-049` alongside `CRT-059`, then run `CRT-050`, `CRT-052`, and `CRT-060` in parallel, followed by `CRT-051` (`authoring_reconcile`).
+3. **Build authoring depth & limit-pushing:**
+   - **Drop-in `.gba` ROM hacking:** `CRT-053` → `CRT-054` + `CRT-055` + `CRT-061` + `CRT-064` → `CRT-056` → `CRT-062`.
+   - **Total conversions / custom mechanics:** Approve `ADR-0011`, then `CRT-057` → `CRT-058` + `CRT-065`.
+   - **Automated QA:** `CRT-063` once `CRT-014`, `CRT-043`, and `CRT-059` land.

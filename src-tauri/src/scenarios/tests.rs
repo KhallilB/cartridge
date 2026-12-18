@@ -83,3 +83,19 @@ fn rejects_invalid_specs_fail_closed() {
         assert!(parse_scenario(raw).is_err(), "{label} must be rejected");
     }
 }
+
+#[test]
+fn accepts_full_size_hex_encoded_battery_save() {
+    let save_hex = "5a".repeat(crate::scenarios::spec::MAX_SAVE_HEX_BYTES);
+    let yaml = format!(
+        "name: max-save\nmax_frames: 10\nsetup:\n  battery_save_hex: \"{save_hex}\"\nsteps:\n  - wait_frames: 1\n"
+    );
+    let spec = parse_scenario(&yaml).expect("256 KiB hex-encoded save must fit spec budget");
+    assert_eq!(
+        spec.setup
+            .as_ref()
+            .and_then(|s| s.battery_save_hex.as_ref())
+            .map(String::len),
+        Some(crate::scenarios::spec::MAX_SAVE_HEX_BYTES * 2)
+    );
+}

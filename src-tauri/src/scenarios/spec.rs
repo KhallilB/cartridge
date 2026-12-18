@@ -10,9 +10,9 @@ use crate::emulator::{
 
 pub const DEFAULT_MAX_FRAMES: u32 = 600;
 pub const MAX_ALLOWED_FRAMES: u32 = 36_000;
-pub const MAX_SCENARIO_SPEC_BYTES: usize = 256 * 1024;
-pub const MAX_SCENARIO_STEPS: usize = 512;
 pub const MAX_SAVE_HEX_BYTES: usize = 256 * 1024;
+pub const MAX_SCENARIO_SPEC_BYTES: usize = MAX_SAVE_HEX_BYTES * 2 + 64 * 1024;
+pub const MAX_SCENARIO_STEPS: usize = 512;
 const MAX_NAME_LEN: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

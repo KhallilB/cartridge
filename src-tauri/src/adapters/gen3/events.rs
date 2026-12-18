@@ -130,7 +130,9 @@ pub fn list_map_events(
     for (bank, &count) in maps.bank_sizes.iter().enumerate() {
         for map_idx in 0..count {
             for (ev_idx, rec) in resolve_object_events(rom, maps, bank, map_idx)?
-                .chunks_exact(OBJECT_EVENT_SIZE)
+                .as_chunks::<OBJECT_EVENT_SIZE>()
+                .0
+                .iter()
                 .enumerate()
             {
                 let (_, tid) = resolve_trainer_from_script(
@@ -160,8 +162,9 @@ pub fn read_map_event(
     let (bank, map_idx, ev_idx) = parse_map_event_id(id, maps)?;
     let events = resolve_object_events(rom, maps, bank, map_idx)?;
     let rec = events
-        .chunks_exact(OBJECT_EVENT_SIZE)
-        .nth(ev_idx)
+        .as_chunks::<OBJECT_EVENT_SIZE>()
+        .0
+        .get(ev_idx)
         .ok_or_else(|| unknown_event(id))?;
     let script_ptr = u32_at(rec, 0x10)?;
     let (script_offset, tid) =

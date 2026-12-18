@@ -1,5 +1,6 @@
-import { Button, Callout, Select, Table } from "@kb.ui/react";
+import { Button, Select, Table } from "@kb.ui/react";
 import type { StudioClient } from "../ipc/client";
+import { ReadFailure } from "./ReadFailure";
 import { formatBytes, formatOffset, parseRomDiff } from "./hexModel";
 import { useRuntimeRead } from "./useRuntimeRead";
 
@@ -110,6 +111,7 @@ function ChangeList({
     value: diff,
     error,
     pending,
+    retry,
   } = useRuntimeRead(
     client,
     "rom_diff",
@@ -133,9 +135,7 @@ function ChangeList({
   return (
     <>
       {error && (
-        <Callout role="alert" tone="danger" icon="!" title="These revisions can't be compared">
-          {error}
-        </Callout>
+        <ReadFailure title="These revisions can't be compared" message={error} onRetry={retry} />
       )}
       {diff && (
         <Table density="dense" className="hex-table crt-voice-counts">

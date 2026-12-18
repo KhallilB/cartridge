@@ -22,6 +22,7 @@ Route all project mutations through a single-writer Rust `CommandRegistry` backe
 
 ## Consequences
 - Every edit materializes a 32 MB content-addressed blob on commit (mitigated by SHA-256 deduplication and explicit future GC).
+- Future GC must keep every blob named by a project base, a revision, or a pending `replace_rom` proposal; the last is named only inside `proposals.patch_json` (`CRT-019`).
 - Concurrent human and agent edits serialize via `REVISION_CONFLICT` rather than auto-merging.
 
 ## Soundness boundary

@@ -1,7 +1,7 @@
 # ADR-0005: External MCP Clients Over Embedded LLM Host for MVP
 
 ## Status
-Accepted (2026-12-15).
+Superseded by [ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md) (2026-12-18). Originally Accepted (2026-12-15).
 
 ## Context
 Building an embedded in-app chat host with BYO-key keychain storage, provider adapters, and streaming tool loops duplicates capabilities already provided by `agy`, `Claude Code`, and `Codex CLI`, while adding weeks of non-differentiating work to a solo MVP.

@@ -67,7 +67,7 @@ pub trait EmulatorCore: Send {
     fn core_version(&self) -> String;
     fn save_state(&mut self) -> Result<CoreState, EmulatorError>;
     fn load_state(&mut self, state: &CoreState) -> Result<(), EmulatorError>;
-    /// Battery-backed cartridge save, or `None` when the game has not used a save chip.
+    /// Battery-backed cartridge save, or `None` with neither a detected chip nor an installed save.
     fn battery_save(&mut self) -> Option<Vec<u8>>;
     /// Installs a battery save and resets, so the game boots with it present.
     fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError>;

@@ -136,7 +136,9 @@ pub fn run() {
                 catalog,
                 data_dir.join("patches"),
             )?;
-            let emulator_service = Arc::new(emulator::service::EmulatorService::spawn()?);
+            let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
+            let emulator_service =
+                Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
             runtime::emulator::register_emulator_commands(
                 &mut registry,
                 Arc::clone(&emulator_service),
@@ -172,20 +174,37 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building cartridge application")
-        .run(|app_handle, event| {
-            // Tauri exits via std::process::exit without dropping managed state.
-            if matches!(event, tauri::RunEvent::Exit) {
-                if let Some(mcp_handle) = app_handle.try_state::<mcp::McpServerHandle>() {
-                    mcp_handle.shutdown_now();
-                }
-            }
-        });
+        .run(on_run_event);
+}
+
+/// Tauri exits via std::process::exit without dropping managed state, so clean up here.
+fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunEvent) {
+    if !matches!(event, tauri::RunEvent::Exit) {
+        return;
+    }
+    if let Some(emu) = app.try_state::<Arc<emulator::service::EmulatorService>>() {
+        if let Err(e) = emu.flush_battery_save() {
+            eprintln!("{e}");
+        }
+    }
+    if let Some(mcp_handle) = app.try_state::<mcp::McpServerHandle>() {
+        mcp_handle.shutdown_now();
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{runtime_status, EmulatorRuntime};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use tauri::test::{mock_builder, mock_context, noop_assets};
+    use tauri::{Manager, RunEvent, WebviewWindowBuilder};
+
+    use super::{on_run_event, runtime_status, EmulatorRuntime};
+    use crate::emulator::service::{EmulatorService, RomImage};
+    use crate::emulator::test_rom::{build_battery_rom, SAVED_BYTE};
     use crate::emulator::{CoreState, EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_KEY_A};
+    use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
 
     struct MockEmulatorCore {
         loaded: bool,
@@ -267,6 +286,51 @@ mod tests {
                 len: out.len(),
             })
         }
+    }
+
+    #[test]
+    fn quitting_the_app_writes_the_battery_save() {
+        let dir = std::env::temp_dir().join(format!("cartridge-quit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let saves = BatterySaveStore::open(&dir).expect("open saves");
+        // An hour between background saves leaves only the exit hook to write this one.
+        let service = EmulatorService::spawn_with_interval(
+            Arc::new(saves.clone()),
+            Duration::from_secs(3600),
+        )
+        .expect("spawn service");
+        service.set_paused(true);
+        service
+            .load(RomImage {
+                project_id: "p1".into(),
+                rev: 0,
+                artifact_sha256: String::new(),
+                bytes: build_battery_rom(b"CHB0"),
+            })
+            .expect("load");
+        service.set_keys(GBA_KEY_A).expect("hold A");
+        service.step_frames(5).expect("save in game");
+        assert_eq!(saves.read("p1"), Ok(StoredSave::Missing));
+
+        let app = mock_builder()
+            .manage(Arc::new(service))
+            .build(mock_context(noop_assets()))
+            .expect("build app");
+        WebviewWindowBuilder::new(&app, "main", Default::default())
+            .build()
+            .expect("window");
+        // Closing the last window ends the event loop, as quitting does.
+        app.run(|app, event| {
+            if matches!(event, RunEvent::Ready) {
+                let window = app.get_webview_window("main").expect("main window");
+                window.close().expect("close");
+            }
+            on_run_event(app, event);
+        });
+
+        let stored = saves.read("p1");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(stored, Ok(StoredSave::Found(save)) if save[0] == SAVED_BYTE));
     }
 
     #[test]

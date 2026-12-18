@@ -74,6 +74,7 @@ pub struct MgbaCore {
     audio_scratch: Box<[i16; AUDIO_SCRATCH_SAMPLES]>,
     audio_producer: Producer<i16>,
     audio_consumer: Consumer<i16>,
+    installed_save: Vec<u8>,
 }
 
 // `MgbaCore` uniquely owns its `mCore` instance and heap buffers; no pointers escape.
@@ -121,6 +122,7 @@ impl MgbaCore {
             audio_scratch,
             audio_producer,
             audio_consumer,
+            installed_save: Vec::new(),
         };
 
         unsafe {
@@ -198,7 +200,40 @@ impl MgbaCore {
                 return Err(EmulatorError::SaveRejected);
             }
         }
+        self.installed_save = save.to_vec();
         Ok(())
+    }
+
+    fn restore_state(&mut self, state: &CoreState) -> Result<(), EmulatorError> {
+        if state.0.len() != self.state_words()? {
+            return Err(EmulatorError::StateRejected);
+        }
+        // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
+        let loaded = unsafe {
+            let m = self.raw.as_mut();
+            m.loadState
+                .is_some_and(|load| load(m, state.0.as_ptr().cast()))
+        };
+        loaded.then_some(()).ok_or(EmulatorError::StateRejected)
+    }
+
+    /// Contents of the save chip as mGBA has detected it so far.
+    fn chip_contents(&mut self) -> Option<Vec<u8>> {
+        if !self.rom_loaded {
+            return None;
+        }
+        let mut data: *mut c_void = ptr::null_mut();
+        // SAFETY: `savedataClone` returns a malloc'd block of `size` bytes that we own, or null.
+        unsafe {
+            let m = self.raw.as_mut();
+            let size = m.savedataClone.map_or(0, |clone| clone(m, &mut data));
+            if data.is_null() {
+                return None;
+            }
+            let save = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
+            free(data);
+            Some(save)
+        }
     }
 
     fn state_words(&mut self) -> Result<usize, EmulatorError> {
@@ -315,6 +350,7 @@ impl EmulatorCore for MgbaCore {
 
             // loadROM frees the previous image first, so a failure leaves nothing to run.
             self.rom_loaded = false;
+            self.installed_save.clear();
             let loaded = m.loadROM.is_some_and(|load| load(m, vf));
             if !loaded {
                 if let Some(close_fn) = (*vf).close {
@@ -406,42 +442,28 @@ impl EmulatorCore for MgbaCore {
     }
 
     fn load_state(&mut self, state: &CoreState) -> Result<(), EmulatorError> {
-        if state.0.len() != self.state_words()? {
-            return Err(EmulatorError::StateRejected);
-        }
         let save = self.battery_save();
-        // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
-        let loaded = unsafe {
-            let m = self.raw.as_mut();
-            m.loadState
-                .is_some_and(|load| load(m, state.0.as_ptr().cast()))
-        };
-        if !loaded {
-            return Err(EmulatorError::StateRejected);
-        }
+        self.restore_state(state)?;
         // A state from before the save chip was detected makes mGBA free the chip's contents.
-        match save {
-            Some(save) if self.battery_save().as_ref() != Some(&save) => self.attach_save(&save),
-            _ => Ok(()),
+        if let Some(save) = save {
+            if self.chip_contents().as_ref() != Some(&save) {
+                self.attach_save(&save)?;
+                // Attaching resets the flash bank and any half-sent chip command.
+                self.restore_state(state)?;
+            }
+            // The state can also shrink the detected chip, so later reads need the current tail.
+            self.installed_save = save;
         }
+        Ok(())
     }
 
     fn battery_save(&mut self) -> Option<Vec<u8>> {
-        if !self.rom_loaded {
-            return None;
+        let mut save = self.chip_contents().unwrap_or_default();
+        // mGBA assumes a smaller chip, or none, until the game uses all of it.
+        if let Some(undetected) = self.installed_save.get(save.len()..) {
+            save.extend_from_slice(undetected);
         }
-        let mut data: *mut c_void = ptr::null_mut();
-        // SAFETY: `savedataClone` returns a malloc'd block of `size` bytes that we own, or null.
-        unsafe {
-            let m = self.raw.as_mut();
-            let size = m.savedataClone.map_or(0, |clone| clone(m, &mut data));
-            if data.is_null() {
-                return None;
-            }
-            let save = std::slice::from_raw_parts(data.cast::<u8>(), size).to_vec();
-            free(data);
-            Some(save)
-        }
+        (!save.is_empty()).then_some(save)
     }
 
     fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
@@ -486,7 +508,7 @@ impl EmulatorCore for MgbaCore {
 mod tests {
     use super::*;
     use crate::emulator::core::GBA_KEY_A;
-    use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE};
+    use crate::emulator::test_rom::{build_battery_rom, build_poke_rom, EWRAM, SAVED_BYTE};
     use crate::homebrew_fixture::build_homebrew_rom;
 
     #[test]
@@ -603,6 +625,129 @@ mod tests {
             step(&mut new, 40);
             assert_eq!(ram(&mut new, EWRAM)[0], SAVED_BYTE, "{game_code:?}");
             assert_eq!(new.battery_save(), Some(save), "{game_code:?}");
+        }
+    }
+
+    #[test]
+    fn battery_save_is_never_shorter_than_the_one_installed() {
+        // mGBA picks a 32 KiB chip for CHB0 on first access, and no chip at all for AI2E.
+        for game_code in [b"CHB0", b"AI2E"] {
+            let mut installed = vec![0x77; 128 * 1024];
+            installed[0] = 0x11;
+            let mut core = booted(&build_battery_rom(game_code));
+            core.load_battery_save(&installed).expect("install");
+            step(&mut core, 2);
+            let save = core.battery_save();
+            assert!(save.as_ref() == Some(&installed), "{game_code:?}");
+        }
+
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        core.load_battery_save(&[0x77; 128 * 1024])
+            .expect("install");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        let save = core.battery_save().expect("save");
+        assert_eq!(save[0], SAVED_BYTE, "new bytes win");
+        assert!(save[32 * 1024..] == [0x77; 96 * 1024], "old tail stays");
+    }
+
+    const BANK: usize = 64 * 1024;
+    const UNLOCK: [(u32, u8); 2] = [(0x0E00_5555, 0xAA), (0x0E00_2AAA, 0x55)];
+    const SELECT_BANK_1: [(u32, u8); 2] = [(0x0E00_5555, 0xB0), (0x0E00_0000, 1)];
+    const PROGRAM_BYTE_0: [(u32, u8); 2] = [(0x0E00_5555, 0xA0), (0x0E00_0000, 0x42)];
+
+    #[test]
+    fn battery_save_follows_a_flash_chip_that_grows_after_detection() {
+        let installed = vec![0x77; 2 * BANK];
+
+        // The first flash command makes mGBA assume one 64 KiB bank.
+        let mut core = booted(&build_poke_rom(&UNLOCK));
+        core.load_battery_save(&installed).expect("install");
+        step(&mut core, 2);
+        assert_eq!(core.chip_contents().map(|c| c.len()), Some(BANK));
+        assert!(core.battery_save().as_ref() == Some(&installed));
+
+        // Selecting bank 1 grows the chip; the byte written there must beat the installed one.
+        let pokes = [UNLOCK, SELECT_BANK_1, UNLOCK, PROGRAM_BYTE_0].concat();
+        let mut core = booted(&build_poke_rom(&pokes));
+        core.load_battery_save(&installed).expect("install");
+        step(&mut core, 2);
+        let mut expected = installed;
+        expected[BANK] = 0x42;
+        assert!(core.battery_save() == Some(expected));
+    }
+
+    fn poke(core: &mut MgbaCore, pokes: &[(u32, u8)]) {
+        for &(address, byte) in pokes {
+            // SAFETY: a ROM is loaded, so the core's bus is mapped.
+            unsafe {
+                let m = core.raw.as_mut();
+                m.busWrite8.expect("busWrite8")(m, address, byte);
+            }
+        }
+    }
+
+    #[test]
+    fn loading_a_state_never_brings_back_replaced_save_bytes() {
+        let pokes = [UNLOCK, SELECT_BANK_1, UNLOCK, PROGRAM_BYTE_0].concat();
+        for installed in [BANK, 2 * BANK] {
+            let mut core = booted(&build_poke_rom(&pokes));
+            core.load_battery_save(&vec![0x77; installed])
+                .expect("install");
+            let undetected = core.save_state().expect("state");
+            step(&mut core, 2);
+            let save = core.battery_save().expect("save");
+            assert_eq!((save[BANK], save.len()), (0x42, 2 * BANK));
+            for _ in 0..2 {
+                core.load_state(&undetected).expect("load state");
+                // The first flash command makes mGBA assume one 64 KiB bank again.
+                poke(&mut core, &UNLOCK[..1]);
+                assert_eq!(core.chip_contents().map(|c| c.len()), Some(BANK));
+                assert!(core.battery_save().as_ref() == Some(&save), "{installed}");
+            }
+        }
+    }
+
+    #[test]
+    fn loading_a_state_keeps_its_selected_flash_bank() {
+        let rom = build_poke_rom(&[UNLOCK, SELECT_BANK_1].concat());
+        let mut core = booted(&rom);
+        step(&mut core, 2);
+        let in_bank_1 = core.save_state().expect("state");
+
+        // This core has only seen one bank, so the state's larger chip needs the save put back.
+        let mut core = booted(&rom);
+        poke(&mut core, &UNLOCK);
+        poke(&mut core, &[PROGRAM_BYTE_0[0], (0x0E00_0000, 0x11)]);
+        assert_eq!(
+            core.battery_save().map(|s| (s[0], s.len())),
+            Some((0x11, BANK))
+        );
+        core.load_state(&in_bank_1).expect("load state");
+        poke(&mut core, &[UNLOCK, PROGRAM_BYTE_0].concat());
+        let save = core.battery_save().expect("save");
+        assert_eq!((save[0], save[BANK], save.len()), (0x11, 0x42, 2 * BANK));
+    }
+
+    #[test]
+    fn loading_a_state_keeps_a_save_longer_than_the_detected_chip() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        core.load_battery_save(&[0x77; 128 * 1024])
+            .expect("install");
+        let undetected = core.save_state().expect("state");
+        step(&mut core, 2);
+        let detected = core.save_state().expect("state");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        core.set_keys(0);
+        step(&mut core, 2);
+        let save = core.battery_save().expect("save");
+        assert_eq!((save[0], save.len()), (SAVED_BYTE, 128 * 1024));
+        for state in [&detected, &undetected] {
+            core.load_state(state).expect("load state");
+            assert!(core.battery_save().as_ref() == Some(&save));
+            step(&mut core, 2);
+            assert!(core.battery_save().as_ref() == Some(&save));
         }
     }
 

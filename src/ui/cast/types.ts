@@ -10,6 +10,7 @@ export interface CastUniforms {
   readonly fillProgress: number;
   readonly pressProgress: number;
   readonly lightDir: readonly [number, number];
+  readonly hoverLight?: readonly [number, number, number];
   readonly filmRgb: RgbTuple;
   readonly bodyRgb: RgbTuple;
   readonly deepRgb: RgbTuple;
@@ -32,6 +33,51 @@ export interface CastRendererPort {
 }
 
 export type CastRendererFactory = () => CastRendererPort;
+
+export interface CartridgeRibSpec {
+  readonly filmRgb: RgbTuple;
+  readonly agent: boolean;
+}
+
+export interface CartridgeArtSpec {
+  readonly source: TexImageSource;
+  readonly on: number;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+
+export interface CartridgeShotUniforms {
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly cx: number;
+  readonly cy: number;
+  readonly halfWidth: number;
+  readonly radius: number;
+  readonly darkTheme: boolean;
+  readonly live: number;
+  readonly press: number;
+  readonly point: readonly [number, number];
+  readonly floor?: number;
+  readonly filmRgb: RgbTuple;
+  readonly bodyRgb: RgbTuple;
+  readonly deepRgb: RgbTuple;
+  readonly metalRgb: RgbTuple;
+  readonly ribs: readonly CartridgeRibSpec[];
+  readonly ribShift: number;
+  readonly art: CartridgeArtSpec | null;
+}
+
+export interface CartridgeRendererPort {
+  mount(canvas: HTMLCanvasElement, onContextLost?: () => void): boolean;
+  render(uniforms: CartridgeShotUniforms): void;
+  resize(width: number, height: number, dpr: number): void;
+  dispose(): void;
+}
+
+export type CartridgeRendererFactory = () => CartridgeRendererPort;
 
 const LIGHT_RAD = (10 * Math.PI) / 180;
 export const DEFAULT_LIGHT_DIR: readonly [number, number] = [

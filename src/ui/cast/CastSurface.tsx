@@ -65,6 +65,12 @@ export function CastSurface({
   });
   const pressRef = useRef<SpringState>({ value: 0, velocity: 0, settled: true });
   const pressTargetRef = useRef(0);
+  const hoverRef = useRef<SpringState>({ value: 0, velocity: 0, settled: true });
+  const hoverTargetRef = useRef(0);
+  const hoverXRef = useRef<SpringState>({ value: 0.5, velocity: 0, settled: true });
+  const hoverXTargetRef = useRef(0.5);
+  const hoverYRef = useRef<SpringState>({ value: 0.5, velocity: 0, settled: true });
+  const hoverYTargetRef = useRef(0.5);
   const lightRef = useRef<readonly [number, number]>(DEFAULT_LIGHT_DIR);
   const [mode, setMode] = useState<CastRenderMode>("flat");
   const [reducedMotion, setReducedMotion] = useState(getReducedMotion);
@@ -78,11 +84,24 @@ export function CastSurface({
   const paint = useCallback(() => {
     const renderState: CastMaterialState =
       state === "clear" && fillRef.current.value > 0 ? "filled" : state;
+    const engage = reducedMotion ? 0 : hoverRef.current.value * (1 - pressRef.current.value);
+    const hx = hoverXRef.current.value;
+    const hy = hoverYRef.current.value;
+    const root = rootRef.current;
+    if (root) {
+      const rx = (0.5 - hy) * engage * 4.5;
+      const ry = (hx - 0.5) * engage * 5.5;
+      root.style.transform =
+        Math.abs(rx) > 0.02 || Math.abs(ry) > 0.02
+          ? `perspective(480px) rotateX(${rx.toFixed(2)}deg) rotateY(${ry.toFixed(2)}deg)`
+          : "";
+    }
     rendererRef.current?.render({
       state: renderState,
       fillProgress: fillRef.current.value,
       pressProgress: pressRef.current.value,
       lightDir: lightRef.current,
+      hoverLight: [hx, hy, engage],
       filmRgb: paletteRgb.film,
       bodyRgb: paletteRgb.body,
       deepRgb: paletteRgb.deep,
@@ -95,15 +114,30 @@ export function CastSurface({
     if (mode !== "webgl2" || !rendererRef.current) return;
     const ft = fillTargetRef.current;
     const pt = pressTargetRef.current;
+    const ht = hoverTargetRef.current;
+    const xt = hoverXTargetRef.current;
+    const yt = hoverYTargetRef.current;
     if (reducedMotion) {
       fillRef.current = stepSpring(fillRef.current, ft, SPRINGS.settle, 0, true);
       pressRef.current = stepSpring(pressRef.current, pt, SPRINGS.press, 0, true);
+      hoverRef.current = stepSpring(hoverRef.current, 0, SPRINGS.arrive, 0, true);
+      hoverXRef.current = stepSpring(hoverXRef.current, 0.5, SPRINGS.arrive, 0, true);
+      hoverYRef.current = stepSpring(hoverYRef.current, 0.5, SPRINGS.arrive, 0, true);
       paint();
       return;
     }
-    const needFill = fillRef.current.value !== ft || !fillRef.current.settled;
-    const needPress = pressRef.current.value !== pt || !pressRef.current.settled;
-    if (!needFill && !needPress) {
+    const needsStep =
+      fillRef.current.value !== ft ||
+      !fillRef.current.settled ||
+      pressRef.current.value !== pt ||
+      !pressRef.current.settled ||
+      hoverRef.current.value !== ht ||
+      !hoverRef.current.settled ||
+      hoverXRef.current.value !== xt ||
+      !hoverXRef.current.settled ||
+      hoverYRef.current.value !== yt ||
+      !hoverYRef.current.settled;
+    if (!needsStep) {
       paint();
       return;
     }
@@ -111,7 +145,8 @@ export function CastSurface({
     lastTsRef.current = null;
     const tick = (ts: number): void => {
       rafRef.current = null;
-      const dt = lastTsRef.current === null ? 1 / 60 : (ts - lastTsRef.current) / 1000;
+      const dt =
+        lastTsRef.current === null ? 1 / 60 : Math.min(0.05, (ts - lastTsRef.current) / 1000);
       lastTsRef.current = ts;
       const target = fillTargetRef.current;
       const cfg = target > fillRef.current.value ? SPRINGS.settle : SPRINGS.arrive;
@@ -123,8 +158,35 @@ export function CastSurface({
         dt,
         false,
       );
+      hoverRef.current = stepSpring(
+        hoverRef.current,
+        hoverTargetRef.current,
+        SPRINGS.arrive,
+        dt,
+        false,
+      );
+      hoverXRef.current = stepSpring(
+        hoverXRef.current,
+        hoverXTargetRef.current,
+        SPRINGS.arrive,
+        dt,
+        false,
+      );
+      hoverYRef.current = stepSpring(
+        hoverYRef.current,
+        hoverYTargetRef.current,
+        SPRINGS.arrive,
+        dt,
+        false,
+      );
       paintRef.current();
-      if (!fillRef.current.settled || !pressRef.current.settled) {
+      if (
+        !fillRef.current.settled ||
+        !pressRef.current.settled ||
+        !hoverRef.current.settled ||
+        !hoverXRef.current.settled ||
+        !hoverYRef.current.settled
+      ) {
         rafRef.current = window.requestAnimationFrame(tick);
       }
     };
@@ -198,14 +260,19 @@ export function CastSurface({
     kickLoop();
   };
   const onMove = (e: PointerEvent<HTMLDivElement>): void => {
-    if (!interactive || mode !== "webgl2" || reducedMotion) return;
+    if (mode !== "webgl2" || reducedMotion) return;
     const r = rootRef.current?.getBoundingClientRect();
     if (!r || !r.width || !r.height) return;
+    const nx = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    const ny = Math.min(1, Math.max(0, (e.clientY - r.top) / r.height));
+    hoverTargetRef.current = 1;
+    hoverXTargetRef.current = nx;
+    hoverYTargetRef.current = ny;
     lightRef.current = [
-      DEFAULT_LIGHT_DIR[0] + (((e.clientX - r.left) / r.width) * 2 - 1) * 0.15,
-      DEFAULT_LIGHT_DIR[1] + (((e.clientY - r.top) / r.height) * 2 - 1) * 0.1,
+      DEFAULT_LIGHT_DIR[0] + (nx * 2 - 1) * 0.15,
+      DEFAULT_LIGHT_DIR[1] + (ny * 2 - 1) * 0.1,
     ];
-    paintRef.current();
+    kickLoop();
   };
   return (
     <div
@@ -218,7 +285,11 @@ export function CastSurface({
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => {
         lightRef.current = DEFAULT_LIGHT_DIR;
-        setPressed(false);
+        hoverTargetRef.current = 0;
+        hoverXTargetRef.current = 0.5;
+        hoverYTargetRef.current = 0.5;
+        pressTargetRef.current = 0;
+        kickLoop();
       }}
       onPointerMove={onMove}
     >

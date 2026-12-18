@@ -5,12 +5,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
     Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
 };
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
 
@@ -18,8 +20,37 @@ use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapte
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ProposalPayload {
-    BytePatches { patches: Vec<BytePatch> },
-    RevertToRevision { target_revision: i64 },
+    BytePatches {
+        patches: Vec<BytePatch>,
+    },
+    RevertToRevision {
+        target_revision: i64,
+    },
+    /// Whole-ROM replacement, already stored as an immutable blob.
+    ReplaceRom {
+        blob_sha256: String,
+        /// Revision the patch was applied to; anything committed after it is replaced.
+        source_rev: i64,
+    },
+}
+
+/// A patch made for `source_rev`, staged while the project head is `expected_revision`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchDraft {
+    pub id: String,
+    pub project_id: String,
+    pub request_id: String,
+    pub source_rev: i64,
+    pub expected_revision: i64,
+    pub patch: Vec<u8>,
+}
+
+/// A pending patch import and what the project could do if it were committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StagedPatch {
+    pub proposal: Proposal,
+    pub candidate_sha256: String,
+    pub capabilities: Vec<CapabilityDescriptor>,
 }
 
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
@@ -330,6 +361,107 @@ impl ProjectWriter {
         .await
     }
 
+    /// Rebuilds the patched ROM, re-probes it and stages it; the project head does not move.
+    pub async fn propose_patch(
+        &self,
+        draft: PatchDraft,
+        platform: Arc<dyn PlatformAdapter>,
+        catalog: AdapterCatalog,
+    ) -> Result<StagedPatch, RuntimeError> {
+        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
+        self.exec(move |s, events| {
+            let reused = || Pe::InvalidInput("request_id already names another proposal".into());
+            if draft.id.trim().is_empty() || draft.request_id.trim().is_empty() {
+                return Err(Pe::InvalidInput(
+                    "id and request_id must be non-empty".into(),
+                ));
+            }
+            let proj = s.get_project(&draft.project_id)?;
+            let existing = s
+                .list_proposals(&proj.id)?
+                .into_iter()
+                .find(|p| p.request_id == draft.request_id);
+            // A retry is checked against its own revision: the head may have moved since.
+            match &existing {
+                Some(p) if p.expected_revision != draft.expected_revision => return Err(reused()),
+                None if draft.expected_revision != proj.head_rev => {
+                    return Err(Pe::RevisionConflict {
+                        expected: draft.expected_revision,
+                        observed: proj.head_rev,
+                    });
+                }
+                // Checked here because a failed insert would leave the candidate blob behind.
+                None if s.proposal_id_in_use(&draft.id)? => {
+                    return Err(Pe::InvalidInput("id already names another proposal".into()));
+                }
+                _ => {}
+            }
+            let source_sha256 = s
+                .list_revisions(&proj.id)?
+                .into_iter()
+                .find(|r| r.rev == draft.source_rev)
+                .ok_or(Pe::NotFound)?
+                .blob_sha256;
+            let source = s.blobs().read_verified(&source_sha256)?;
+            let candidate = apply_to_source(&source, &draft.patch, MAX_ROM_BYTES)?;
+            let header = platform
+                .probe_header(&candidate)
+                .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            let candidate_sha256 = header.sha256.clone();
+            let patch_json = serde_json::to_string(&ProposalPayload::ReplaceRom {
+                blob_sha256: candidate_sha256.clone(),
+                source_rev: draft.source_rev,
+            })
+            .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            if existing
+                .as_ref()
+                .is_some_and(|p| p.patch_json != patch_json)
+            {
+                return Err(reused());
+            }
+            let base_owned = if source_sha256 == proj.base_blob_sha256 {
+                None
+            } else {
+                Some(s.blobs().read_verified(&proj.base_blob_sha256)?)
+            };
+            let capabilities = catalog.resolve_capabilities(
+                &header,
+                &candidate,
+                Some(BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: base_owned.as_deref().unwrap_or(&source),
+                }),
+            );
+            let proposal = match existing {
+                Some(proposal) => proposal,
+                None => {
+                    s.blobs().write_atomic(&candidate)?;
+                    let proposal = s.propose(NewProposal {
+                        id: draft.id,
+                        project_id: draft.project_id,
+                        request_id: draft.request_id,
+                        expected_revision: draft.expected_revision,
+                        patch_json,
+                        expires_at,
+                    })?;
+                    publish_after_commit(
+                        events,
+                        &proposal.project_id,
+                        StudioEventKind::ProposalCreated,
+                        &proposal,
+                    );
+                    proposal
+                }
+            };
+            Ok(StagedPatch {
+                proposal,
+                candidate_sha256,
+                capabilities,
+            })
+        })
+        .await
+    }
+
     /// Materializes staged `BytePatch`es onto the verified head ROM and commits atomically.
     pub async fn commit_proposal(
         &self,
@@ -447,6 +579,18 @@ impl ProjectWriter {
         .await
     }
 
+    /// Marks an exported revision as a milestone (ADR-0008); repeat exports keep one checkpoint.
+    pub async fn pin_export_checkpoint(&self, pid: &str, rev: i64) -> Result<(), RuntimeError> {
+        let (pid, clock) = (pid.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, ev| {
+            if let Some(chk) = s.pin_auto_checkpoint_once(&pid, rev, "BPS export", clock())? {
+                publish_after_commit(ev, &pid, StudioEventKind::CheckpointPinned, &chk);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn list_checkpoints(
         &self,
         pid: &str,
@@ -537,6 +681,9 @@ fn commit_staged(
                 .find(|r| r.rev == target_revision)
                 .ok_or(Pe::NotFound)?;
             store.blobs().read_verified(&target.blob_sha256)?
+        }
+        ProposalPayload::ReplaceRom { blob_sha256, .. } => {
+            store.blobs().read_verified(&blob_sha256)?
         }
     };
     store.commit_proposal(pid, prop_id, &rom, now)

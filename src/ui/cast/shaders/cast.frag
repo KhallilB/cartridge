@@ -35,5 +35,6 @@ void main() {
     col = mix(u_deep * (0.82 + 0.12 * (1.0 - facing)), u_body * 0.55, bevel);
   }
 
-  fragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), alpha);
+  vec3 srgb = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));
+  fragColor = vec4(srgb * alpha, alpha);
 }

@@ -9,12 +9,16 @@ import {
   paintRgbaFrame,
   stepFrameBinary,
 } from "./emulator";
+import { SchemaInspector } from "./inspector/SchemaInspector";
+import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
   PREVIEW_PROJECT_ID,
   type StudioClient,
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
+import { parseErrorPayload } from "./ipc/contracts";
+import type { CapabilityDescriptor, EntitySchema } from "./ipc/types";
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
@@ -95,6 +99,73 @@ function EmulatorPreviewSlot() {
   );
 }
 
+function EntityInspectorSlot({
+  projectId,
+  rev,
+  schema,
+  entityId,
+  capabilities,
+  client,
+  onReload,
+}: {
+  readonly projectId: string;
+  readonly rev: number;
+  readonly schema: EntitySchema;
+  readonly entityId: string;
+  readonly capabilities: readonly CapabilityDescriptor[];
+  readonly client: StudioClient;
+  readonly onReload: () => void;
+}) {
+  const [record, setRecord] = useState<EntityRecord>({
+    schema_id: schema.id,
+    id: entityId,
+    fields: {},
+  });
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setErr(null);
+    void client
+      .invokeCommand("entity_get", {
+        project_id: projectId,
+        schema_id: schema.id,
+        entity_id: entityId,
+        rev,
+      })
+      .then((raw) => {
+        if (!active) return;
+        const parsed = parseEntityGetResponse(raw);
+        if (parsed.ok) setRecord(parsed.value.record);
+        else setErr(parsed.error);
+      })
+      .catch((e) => {
+        if (!active) return;
+        const { code, message } = parseErrorPayload(e);
+        if (code === "UNKNOWN_COMMAND")
+          setRecord({ schema_id: schema.id, id: entityId, fields: {} });
+        else setErr(message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [client, entityId, projectId, rev, schema.id]);
+
+  if (err) return <p className="wb-empty">Failed to load entity: {err}</p>;
+  return (
+    <SchemaInspector
+      projectId={projectId}
+      rev={rev}
+      schema={schema}
+      record={record}
+      capabilities={capabilities}
+      client={client}
+      onCommitted={onReload}
+      onReload={onReload}
+    />
+  );
+}
+
 export interface AppProps {
   readonly client?: StudioClient;
   readonly initialProjectId?: string;
@@ -137,6 +208,10 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
   }, []);
 
   const ready = state.connection.status === "ready" ? state.connection : null;
+  const selectedSchema =
+    ready && state.selection
+      ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
+      : null;
 
   return (
     <>
@@ -167,7 +242,19 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
           )
         }
         workspace={
-          state.selection ? (
+          ready && state.selection && selectedSchema ? (
+            <EntityInspectorSlot
+              projectId={ready.project.project.id}
+              rev={ready.project.project.head_rev}
+              schema={selectedSchema}
+              entityId={state.selection.entityId}
+              capabilities={ready.project.capabilities}
+              client={client}
+              onReload={() => {
+                void store.reconnect();
+              }}
+            />
+          ) : state.selection ? (
             <div>
               <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
               <p className="wb-palette-meta">

@@ -1,0 +1,23 @@
+/* SchemaInspector layout on matte stone; castings are reserved for editable numeric values. */
+.crt-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-4);
+}
+.crt-inspector-bar,
+.crt-inspector-buttons {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
+}
+.crt-inspector-foot {
+  padding-top: var(--crt-space-3);
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-inspector-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--crt-space-4);
+  align-items: start;
+}

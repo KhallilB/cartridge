@@ -9,6 +9,8 @@ export interface WorkbenchShellProps {
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
   readonly onOpenProject?: () => void;
+  /** Toolbar control that exports the open project. */
+  readonly exportPatch?: ReactNode;
   /** Extra toolbar control for connecting outside clients. */
   readonly connect?: ReactNode;
   readonly schemeId?: SchemeId;
@@ -23,6 +25,7 @@ export function WorkbenchShell({
   onOpenPalette,
   onReconnect,
   onOpenProject,
+  exportPatch,
   connect,
   schemeId,
   explorer,
@@ -65,6 +68,7 @@ export function WorkbenchShell({
               Open…
             </Button>
           )}
+          {exportPatch}
           <Button variant="secondary" size="sm" onClick={onOpenPalette}>
             <span>Jump to Entity</span>
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>

@@ -33,6 +33,8 @@ struct ExportParams {
     base_sha256: String,
     target_rev: i64,
     dest_handle: String,
+    #[serde(default)]
+    replace_existing: bool,
 }
 
 #[derive(Deserialize)]
@@ -69,13 +71,22 @@ pub fn register_patch_commands(
                 "project_id": {"type": "string", "minLength": 1},
                 "base_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
                 "target_rev": {"type": "integer", "minimum": 0},
-                "dest_handle": {"type": "string", "minLength": 1}
+                "dest_handle": {"type": "string", "minLength": 1},
+                "replace_existing": {
+                    "type": "boolean",
+                    "description": "Local UI only, after the user confirmed replacing the file"
+                }
             }
         }),
         move |p, c| {
             let (root, slot) = (export_root.clone(), export_slot.clone());
             async move {
                 let r: ExportParams = parse(p)?;
+                if r.replace_existing && c.caller != CallerKind::Ui {
+                    return Err(RuntimeError::InvalidParams(
+                        "only the local UI may replace an existing patch".into(),
+                    ));
+                }
                 let file =
                     PatchFile::resolve(&root, &r.project_id, &r.dest_handle, trust(&c.caller))?;
                 let writer = c.writer.clone();
@@ -90,22 +101,32 @@ pub fn register_patch_commands(
                     let (_, _, target, base) = writer
                         .read_project_revision(&r.project_id, Some(r.target_rev))
                         .await?;
-                    let exported = blocking(move || {
+                    let (exported, staged) = blocking(move || {
                         let base = base.as_deref().unwrap_or(&target);
                         let patch = encode_verified(base, &r.base_sha256, &target, &target_sha256)?;
-                        file.write_new(&patch)?;
-                        Ok(ExportedPatch {
+                        let staged = if r.replace_existing {
+                            Some(file.stage(&patch)?)
+                        } else {
+                            file.write_new(&patch)?;
+                            None
+                        };
+                        let exported = ExportedPatch {
                             project_id: r.project_id,
                             target_rev: r.target_rev,
                             target_sha256,
                             path: file.path().to_path_buf(),
                             size: patch.len(),
-                        })
+                        };
+                        Ok((exported, staged))
                     })
                     .await?;
                     writer
                         .pin_export_checkpoint(&exported.project_id, exported.target_rev)
                         .await?;
+                    // Last, so no earlier failure can cost the user the old file.
+                    if let Some(staged) = staged {
+                        blocking(move || staged.replace()).await?;
+                    }
                     to_json(&exported)
                 })
                 .await

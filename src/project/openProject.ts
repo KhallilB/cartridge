@@ -4,6 +4,7 @@ import {
   type ErrorPayload,
   type ParseResult,
   type ProjectSummary,
+  parseErrorPayload,
   parseProjectList,
   parseProjectSnapshot,
 } from "../ipc/contracts";
@@ -19,12 +20,16 @@ export const pickRomFile: PickRom = () =>
     filters: [{ name: "Game Boy Advance ROM", extensions: ["gba"] }],
   });
 
-function unwrap<T>(parsed: ParseResult<T>): T {
+export function unwrap<T>(parsed: ParseResult<T>): T {
   if (!parsed.ok) {
     throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
   }
   return parsed.value;
 }
+
+/** Strips the runtime's error-class prefix, which means nothing to a reader. */
+export const failureReason = (err: unknown) =>
+  parseErrorPayload(err).message.replace(/^(invalid (params|input)|io): /, "");
 
 export async function listProjects(client: StudioClient): Promise<readonly ProjectSummary[]> {
   return unwrap(parseProjectList(await client.invokeCommand("project_list", {})));

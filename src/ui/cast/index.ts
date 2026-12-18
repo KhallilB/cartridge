@@ -5,6 +5,7 @@ export {
   createCastRendererOn,
   createSharedCompositor,
   createWebGL2CastRenderer,
+  getDefaultCompositor,
   registerMaterial,
 } from "./castShader";
 export type { SharedWebGL2Compositor, UniformSetter } from "./compositor";

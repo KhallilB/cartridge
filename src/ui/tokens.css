@@ -17,14 +17,18 @@
   --crt-metal: oklch(0.76 0.095 80);
 
   /* Bind Cartridge OKLCH lead & Recursive onto kbui tokens */
-  --kb-color-accent: var(--crt-lead-film);
+  --kb-color-accent: var(--crt-lead-body);
   --kb-color-accent-hover: var(--crt-lead-body);
+  --kb-color-accent-fg: #ffffff;
   --kb-color-action: var(--crt-lead-body);
-  --kb-color-action-hover: var(--crt-lead-deep);
+  --kb-color-action-hover: var(--crt-lead-body);
   --kb-color-action-fg: #ffffff;
-  --kb-color-ring: var(--crt-lead-film);
+  --kb-color-ring: light-dark(var(--crt-lead-body), var(--crt-lead-film));
+  --kb-color-accent-ink: light-dark(var(--crt-lead-body), var(--crt-lead-film));
   --kb-font-sans: var(--crt-font-family);
   --kb-font-mono: var(--crt-font-family);
+  --kb-control-text-md: 14px;
+  --kb-control-text-lg: 14px;
   --kb-radius-sm: var(--crt-radius-mark);
   --kb-radius-md: var(--crt-radius-control);
   --kb-radius-lg: var(--crt-radius-value);
@@ -92,4 +96,15 @@
   font-family: var(--crt-font-family);
   font-variation-settings: "CASL" 1, "MONO" 1;
   font-variant-numeric: tabular-nums;
+}
+
+/* Match canonical kbui button typography (Names voice at semibold weight). */
+.kb-button {
+  font-family: var(--crt-font-family);
+  font-variation-settings: "CASL" 1, "MONO" 0;
+  font-weight: var(--crt-weight-semibold);
+}
+
+.kb-button-label {
+  font-weight: var(--crt-weight-semibold);
 }

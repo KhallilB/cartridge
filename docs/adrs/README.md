@@ -31,3 +31,5 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md) | In-app interactive agent chat and provider onboarding | Accepted |
 | [ADR-0008](ADR-0008-named-rewindable-checkpoints.md) | Named rewindable checkpoints on append-only revisions | Accepted |
 | [ADR-0009](ADR-0009-battery-save-files.md) | One checksummed battery-save file per project | Accepted |
+| [ADR-0010](ADR-0010-agnostic-authoring-ir-and-agent-reconciliation.md) | Game-agnostic authoring contracts, Script IR, asset pipeline, and declarative agent reconciliation | Proposed |
+| [ADR-0011](ADR-0011-optional-source-backed-gba-workspaces.md) | Optional source-backed GBA workspaces and sandboxed external build boundary | Proposed |

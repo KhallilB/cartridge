@@ -536,4 +536,36 @@ describe("SchemaInspector", () => {
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("RIVAL");
     });
   });
+
+  it("emits a transient Toast on save instead of an inline Callout", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "prop-toast" })
+      .mockResolvedValueOnce({ rev: 3 });
+    const onNotify = vi.fn();
+
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={TRAINER_LIKE_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+        onNotify={onNotify}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "BLUE" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(onNotify).toHaveBeenCalledWith({
+        title: "Revision committed",
+        description: "Saved 1 field.",
+        type: "success",
+      });
+    });
+    expect(screen.queryByText("Revision committed")).toBeNull();
+  });
 });

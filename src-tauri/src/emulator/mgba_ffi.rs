@@ -204,6 +204,19 @@ impl MgbaCore {
         Ok(())
     }
 
+    fn restore_state(&mut self, state: &CoreState) -> Result<(), EmulatorError> {
+        if state.0.len() != self.state_words()? {
+            return Err(EmulatorError::StateRejected);
+        }
+        // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
+        let loaded = unsafe {
+            let m = self.raw.as_mut();
+            m.loadState
+                .is_some_and(|load| load(m, state.0.as_ptr().cast()))
+        };
+        loaded.then_some(()).ok_or(EmulatorError::StateRejected)
+    }
+
     /// Contents of the save chip as mGBA has detected it so far.
     fn chip_contents(&mut self) -> Option<Vec<u8>> {
         if !self.rom_loaded {
@@ -429,23 +442,14 @@ impl EmulatorCore for MgbaCore {
     }
 
     fn load_state(&mut self, state: &CoreState) -> Result<(), EmulatorError> {
-        if state.0.len() != self.state_words()? {
-            return Err(EmulatorError::StateRejected);
-        }
         let save = self.battery_save();
-        // SAFETY: a ROM is loaded and `state` is aligned with the exact length the core reads.
-        let loaded = unsafe {
-            let m = self.raw.as_mut();
-            m.loadState
-                .is_some_and(|load| load(m, state.0.as_ptr().cast()))
-        };
-        if !loaded {
-            return Err(EmulatorError::StateRejected);
-        }
+        self.restore_state(state)?;
         // A state from before the save chip was detected makes mGBA free the chip's contents.
         if let Some(save) = save {
             if self.chip_contents().as_ref() != Some(&save) {
                 self.attach_save(&save)?;
+                // Attaching resets the flash bank and any half-sent chip command.
+                self.restore_state(state)?;
             }
             // The state can also shrink the detected chip, so later reads need the current tail.
             self.installed_save = save;
@@ -673,11 +677,13 @@ mod tests {
         assert!(core.battery_save() == Some(expected));
     }
 
-    fn poke(core: &mut MgbaCore, address: u32, byte: u8) {
-        // SAFETY: a ROM is loaded, so the core's bus is mapped.
-        unsafe {
-            let m = core.raw.as_mut();
-            m.busWrite8.expect("busWrite8")(m, address, byte);
+    fn poke(core: &mut MgbaCore, pokes: &[(u32, u8)]) {
+        for &(address, byte) in pokes {
+            // SAFETY: a ROM is loaded, so the core's bus is mapped.
+            unsafe {
+                let m = core.raw.as_mut();
+                m.busWrite8.expect("busWrite8")(m, address, byte);
+            }
         }
     }
 
@@ -695,11 +701,32 @@ mod tests {
             for _ in 0..2 {
                 core.load_state(&undetected).expect("load state");
                 // The first flash command makes mGBA assume one 64 KiB bank again.
-                poke(&mut core, 0x0E00_5555, 0xAA);
+                poke(&mut core, &UNLOCK[..1]);
                 assert_eq!(core.chip_contents().map(|c| c.len()), Some(BANK));
                 assert!(core.battery_save().as_ref() == Some(&save), "{installed}");
             }
         }
+    }
+
+    #[test]
+    fn loading_a_state_keeps_its_selected_flash_bank() {
+        let rom = build_poke_rom(&[UNLOCK, SELECT_BANK_1].concat());
+        let mut core = booted(&rom);
+        step(&mut core, 2);
+        let in_bank_1 = core.save_state().expect("state");
+
+        // This core has only seen one bank, so the state's larger chip needs the save put back.
+        let mut core = booted(&rom);
+        poke(&mut core, &UNLOCK);
+        poke(&mut core, &[PROGRAM_BYTE_0[0], (0x0E00_0000, 0x11)]);
+        assert_eq!(
+            core.battery_save().map(|s| (s[0], s.len())),
+            Some((0x11, BANK))
+        );
+        core.load_state(&in_bank_1).expect("load state");
+        poke(&mut core, &[UNLOCK, PROGRAM_BYTE_0].concat());
+        let save = core.battery_save().expect("save");
+        assert_eq!((save[0], save[BANK], save.len()), (0x11, 0x42, 2 * BANK));
     }
 
     #[test]

@@ -177,10 +177,9 @@ describe("ProposalReviewBar", () => {
 
     render(
       <ProposalReviewBar
+        scope="project"
         projectId="proj-1"
         headRev={3}
-        schema={SCHEMA}
-        record={RECORD}
         proposals={[replaceProp]}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}

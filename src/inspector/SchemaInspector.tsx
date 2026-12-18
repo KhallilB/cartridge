@@ -67,9 +67,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const focusSeq = p.agentFocus?.seq ?? 0;
 
   useEffect(() => {
-    if (p.followAgent && isAgentFocused && focusSeq > 0) {
+    if (p.followAgent && isAgentFocused && focusSeq > 0)
       formRef.current?.scrollIntoView?.({ block: "nearest" });
-    }
   }, [p.followAgent, isAgentFocused, focusSeq]);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
@@ -206,25 +205,23 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           <h2 className="wb-selection-heading crt-voice-names">{p.schema.label}</h2>
           <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
         </div>
-        <div className="crt-inspector-buttons">
-          {isAgentFocused && (
-            <Badge
-              tone="info"
-              appearance="chip"
-              mono
-              preserveCase
-              className="crt-agent-badge"
-              title={p.agentFocus?.summary || undefined}
-            >
-              Agent
-            </Badge>
-          )}
-          {dirty > 0 && (
-            <Badge tone="info" appearance="chip" mono preserveCase>
-              {dirty} unsaved
-            </Badge>
-          )}
-        </div>
+        {isAgentFocused && (
+          <Badge
+            tone="info"
+            appearance="chip"
+            mono
+            preserveCase
+            className="crt-agent-badge"
+            title={p.agentFocus?.summary || undefined}
+          >
+            Agent
+          </Badge>
+        )}
+        {dirty > 0 && (
+          <Badge tone="info" appearance="chip" mono preserveCase>
+            {dirty} unsaved
+          </Badge>
+        )}
       </header>
       {!editCap.editable && (
         <Callout tone="warning" title="Read-only" icon="LOCK" live>
@@ -232,7 +229,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         </Callout>
       )}
       {notice}
-      {p.proposals && p.proposals.length > 0 && (
+      {p.proposals?.length ? (
         <ProposalReviewBar
           projectId={p.projectId}
           headRev={p.rev}
@@ -245,7 +242,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           onCommitted={p.onCommitted}
           onRejected={() => p.onReload?.()}
         />
-      )}
+      ) : null}
       <div className="crt-inspector-fields">
         {activeFields.map((field) => {
           const hasRawBuffer =

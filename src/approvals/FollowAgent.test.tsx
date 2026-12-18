@@ -137,4 +137,60 @@ describe("Follow Agent mode", () => {
       });
     });
   });
+
+  it("guards unsaved edits against Follow Agent navigation and exposes project-wide replace_rom in Layer 1 mode", async () => {
+    const base = createPreviewStudioClient();
+    const replaceProp: ProposalSummary = {
+      id: "prop-bps-l1",
+      project_id: PREVIEW_PROJECT_ID,
+      request_id: "req-bps-l1",
+      expected_revision: 0,
+      patch_json: JSON.stringify({
+        kind: "replace_rom",
+        blob_sha256: "c".repeat(64),
+        source_rev: 0,
+        changed_bytes: 512,
+        capabilities_lost: ["entity_edit"],
+      }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: Math.floor(Date.now() / 1000) + 300,
+      created_at: Math.floor(Date.now() / 1000),
+    };
+    const invokeSpy = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "proposal_list") return [replaceProp];
+      if (name === "changes_reject") return { id: params.proposal_id, status: "rejected" };
+      return base.invokeCommand(name, params);
+    });
+    const client = { ...base, invokeCommand: invokeSpy };
+    render(<App client={client} />);
+
+    // Project-wide replace_rom proposal is visible with no entity selected.
+    expect(await screen.findByText(/512 bytes changed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => {
+      expect(invokeSpy).toHaveBeenCalledWith("changes_reject", {
+        project_id: PREVIEW_PROJECT_ID,
+        proposal_id: "prop-bps-l1",
+        reason: "Rejected by user",
+      });
+    });
+
+    // Enable Follow Agent, jump to hdr-title, make an unsaved edit, then receive another focus.
+    const followToggle = screen.getByRole("switch", { name: "Follow Agent" });
+    fireEvent.click(followToggle);
+    client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Title"));
+    const offsetInput = await screen.findByLabelText("Offset");
+    fireEvent.change(offsetInput, { target: { value: "170" } });
+
+    // Incoming agent.focus while dirty must not discard the unsaved edit.
+    client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checksum"));
+    expect((screen.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
+    expect(screen.getAllByText(/rom_sections#hdr-title/).length).toBeGreaterThan(0);
+
+    // Toggling Follow Agent off then back on asks before discarding unsaved edits.
+    fireEvent.click(followToggle);
+    fireEvent.click(followToggle);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
 });

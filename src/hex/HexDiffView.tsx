@@ -1,9 +1,10 @@
 import { Tabs } from "@kb.ui/react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
-import type { CapabilityDescriptor, CapabilityKind } from "../ipc/contracts";
+import type { CapabilityDescriptor, CapabilityKind, ProposalSummary } from "../ipc/contracts";
 import { BytesPanel } from "./BytesPanel";
 import { ChangesPanel, FIRST_COMPARISON } from "./ChangesPanel";
 import { rowStart } from "./hexModel";
@@ -20,6 +21,7 @@ export interface HexDiffViewProps {
   readonly headRev: number;
   readonly romSize: number;
   readonly capabilities: readonly CapabilityDescriptor[];
+  readonly proposals?: readonly ProposalSummary[];
   readonly tab: WorkspaceTab;
   readonly onTabChange: (tab: WorkspaceTab) => void;
   readonly inspector: ReactNode;
@@ -35,6 +37,7 @@ export function HexDiffView({
   headRev,
   romSize,
   capabilities,
+  proposals,
   tab,
   onTabChange,
   inspector,
@@ -68,6 +71,17 @@ export function HexDiffView({
       </Tabs.List>
       {/* Mounted while hidden, or switching tabs would drop unsaved edits. */}
       <Tabs.Panel value="inspector" keepMounted>
+        {proposals && proposals.length > 0 && (
+          <ProposalReviewBar
+            scope="project"
+            projectId={projectId}
+            headRev={headRev}
+            proposals={proposals}
+            client={client}
+            onCommitted={onCommitted}
+            onRejected={() => onCommitted?.(headRev)}
+          />
+        )}
         {inspector}
       </Tabs.Panel>
       <Tabs.Panel value="bytes">

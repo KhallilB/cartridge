@@ -158,13 +158,16 @@ export function App({
   const canOpen = client.mode === "tauri";
   const targetProjectId =
     openedProjectId ?? initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
-  const store = useMemo(() => createStudioStore(client), [client]);
+  const unsavedEdits = useRef(false);
+  const store = useMemo(
+    () => createStudioStore(client, { canFollow: () => !unsavedEdits.current }),
+    [client],
+  );
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const inspectorTabRef = useRef<HTMLButtonElement>(null);
   const leavingWelcome = useRef(false);
-  const unsavedEdits = useRef(false);
   const trackUnsaved = useCallback((unsaved: boolean) => {
     unsavedEdits.current = unsaved;
   }, []);
@@ -216,7 +219,7 @@ export function App({
   const focusSeq = state.agentFocus?.seq ?? 0;
 
   useEffect(() => {
-    if (state.followAgent && focusSeq > 0) setWorkspaceTab("inspector");
+    if (state.followAgent && focusSeq > 0 && !unsavedEdits.current) setWorkspaceTab("inspector");
   }, [state.followAgent, focusSeq]);
 
   // The welcome screen unmounts with the pressed button, which would drop keyboard focus.
@@ -303,6 +306,7 @@ export function App({
               headRev={ready.project.project.head_rev}
               romSize={ready.project.header.rom_size}
               capabilities={ready.project.capabilities}
+              proposals={ready.proposals}
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
@@ -328,7 +332,16 @@ export function App({
             size="sm"
             label="Follow Agent"
             checked={state.followAgent}
-            onCheckedChange={(enabled) => store.setFollowAgent(enabled)}
+            onCheckedChange={(enabled) => {
+              const f = state.agentFocus;
+              const diff =
+                enabled &&
+                f &&
+                (state.selection?.schemaId !== f.schemaId ||
+                  state.selection?.entityId !== f.entityId);
+              if (diff) leaveEntity(() => store.setFollowAgent(true));
+              else store.setFollowAgent(enabled);
+            }}
           />
         }
         emulator={

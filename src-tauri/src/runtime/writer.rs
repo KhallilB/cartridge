@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +15,9 @@ use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
-use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
+use crate::sdk::{
+    BaseProvenance, BytePatch, CapabilityDescriptor, FieldValue, PlatformAdapter, RomHeader,
+};
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +25,12 @@ use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapte
 pub enum ProposalPayload {
     BytePatches {
         patches: Vec<BytePatch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schema_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<BTreeMap<String, FieldValue>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -666,7 +675,7 @@ fn commit_staged(
         .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
     let revisions = store.list_revisions(pid)?;
     let rom = match payload {
-        ProposalPayload::BytePatches { patches } => {
+        ProposalPayload::BytePatches { patches, .. } => {
             let head_rev = revisions
                 .into_iter()
                 .find(|r| r.rev == proj.head_rev)

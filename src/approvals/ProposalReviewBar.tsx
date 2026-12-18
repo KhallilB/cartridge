@@ -13,9 +13,10 @@ import "./approvals.css";
 export interface ProposalReviewBarProps {
   readonly projectId: string;
   readonly headRev: number;
-  readonly schema: EntitySchema;
-  readonly record: EntityRecord;
   readonly proposals: readonly ProposalSummary[];
+  readonly scope?: "entity" | "project";
+  readonly schema?: EntitySchema;
+  readonly record?: EntityRecord;
   readonly client?: StudioClient;
   readonly scheme?: SchemeId;
   readonly nowMs?: number;
@@ -23,91 +24,74 @@ export interface ProposalReviewBarProps {
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
 }
 
-type ActionState = "idle" | "approving" | "approved" | "rejecting";
-const parseRev = (res: unknown, fallback: number) =>
+const NOOP = () => {};
+const nextRevOf = (res: unknown, fb: number) =>
   typeof res === "object" && res !== null && "rev" in res && typeof res.rev === "number"
     ? res.rev
-    : fallback;
+    : fb;
 
 function ProposalCard(
   p: Omit<ProposalReviewBarProps, "proposals"> & { readonly proposal: ProposalSummary },
 ) {
   const { proposal, projectId, headRev, schema, record, client, scheme, nowMs } = p;
-  const [action, setAction] = useState<ActionState>("idle");
-  const [ackedRom, setAckedRom] = useState(false);
+  const [act, setAct] = useState<"idle" | "approving" | "approved" | "rejecting">("idle");
+  const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
   const parsed = parseProposalPayload(proposal.patch_json);
-  const eligibility = evaluateProposal(proposal, headRev, nowMs);
-  const isReplaceRom = parsed.ok && parsed.value.kind === "replace_rom";
-  const busy = action === "approving" || action === "rejecting";
-  const canApprove =
-    Boolean(client) &&
-    eligibility.eligible &&
-    action !== "approved" &&
+  const elig = evaluateProposal(proposal, headRev, nowMs);
+  const busy = act === "approving" || act === "rejecting";
+  const payload = parsed.ok ? parsed.value : null;
+  const okApprove =
+    !!client &&
+    elig.eligible &&
+    act !== "approved" &&
     !busy &&
-    (!isReplaceRom || ackedRom);
+    (payload?.kind !== "replace_rom" || acked);
 
-  const handleApprove = async () => {
+  const run = async (approve: boolean) => {
     if (!client || busy) return;
-    const check = evaluateProposal(proposal, headRev, nowMs);
-    if (!check.eligible) {
-      setError(check.label);
-      return;
-    }
+    if (approve && !evaluateProposal(proposal, headRev, nowMs).eligible)
+      return setError(elig.label);
     setError(null);
-    setAction("approving");
+    setAct(approve ? "approving" : "rejecting");
     try {
-      const res = await client.invokeCommand("changes_commit", {
-        project_id: projectId,
-        proposal_id: proposal.id,
-      });
-      setAction("approved");
-      await p.onCommitted?.(parseRev(res, headRev + 1));
+      const cmd = approve ? "changes_commit" : "changes_reject";
+      const base = { project_id: projectId, proposal_id: proposal.id };
+      const res = await client.invokeCommand(
+        cmd,
+        approve ? base : { ...base, reason: "Rejected by user" },
+      );
+      setAct(approve ? "approved" : "idle");
+      await (approve ? p.onCommitted?.(nextRevOf(res, headRev + 1)) : p.onRejected?.(proposal.id));
     } catch (err) {
-      setAction("idle");
+      setAct("idle");
       setError(parseErrorPayload(err).message);
     }
   };
 
-  const handleReject = async () => {
-    if (!client || busy) return;
-    setError(null);
-    setAction("rejecting");
-    try {
-      await client.invokeCommand("changes_reject", {
-        project_id: projectId,
-        proposal_id: proposal.id,
-        reason: "Rejected by user",
-      });
-      await p.onRejected?.(proposal.id);
-    } catch (err) {
-      setError(parseErrorPayload(err).message);
-    } finally {
-      setAction("idle");
-    }
-  };
-
-  const castStatus =
-    action === "approved" || action === "approving"
-      ? "approved"
-      : eligibility.eligible
-        ? "suggested"
-        : "sealed";
-  const castSurfaceState =
-    castStatus === "suggested" ? "clear" : castStatus === "approved" ? "filled" : "sealed";
+  const cast =
+    act === "approved" || act === "approving" ? "approved" : elig.eligible ? "suggested" : "sealed";
+  const surf = cast === "suggested" ? "clear" : cast === "approved" ? "filled" : "sealed";
+  const summary =
+    payload?.kind === "byte_patches"
+      ? `${payload.patchCount} byte ${payload.patchCount === 1 ? "patch" : "patches"} · ${payload.totalBytes.toLocaleString("en-US")} bytes`
+      : payload?.kind === "replace_rom"
+        ? `ROM replacement from r${payload.sourceRev} · ${payload.blobSha256.slice(0, 12)}${payload.changedBytes !== null ? ` · ${payload.changedBytes.toLocaleString("en-US")} bytes changed` : ""}`
+        : payload?.kind === "revert_to_revision"
+          ? `Restore r${payload.targetRevision} as a new forward revision`
+          : null;
 
   return (
     <article className="crt-proposal-card" aria-label={`Proposal ${proposal.id}`}>
-      <div className="crt-proposal-head">
+      <div className="crt-inspector-bar">
         <span className="crt-voice-names">Agent suggestion</span>
-        <Badge tone={eligibility.eligible ? "info" : "warning"} appearance="chip" mono preserveCase>
-          {eligibility.eligible ? "Pending" : eligibility.reason}
+        <Badge tone={elig.eligible ? "info" : "warning"} appearance="chip" mono preserveCase>
+          {elig.eligible ? "Pending" : elig.reason}
         </Badge>
       </div>
-      {!eligibility.eligible && (
+      {!elig.eligible && (
         <Callout tone="warning" title="Cannot approve" icon="WARN">
-          {eligibility.label}
+          {elig.label}
         </Callout>
       )}
       {error && (
@@ -115,29 +99,28 @@ function ProposalCard(
           {error}
         </Callout>
       )}
-      {parsed.ok && parsed.value.kind === "entity_fields" && (
+      {payload?.kind === "entity_fields" && (
         <div className="crt-proposal-diff">
-          {Object.entries(parsed.value.fields).map(([name, nextVal]) => {
-            const label = schema.fields.find((f) => f.name === name)?.label ?? name;
-            const isNum = nextVal.kind === "u8" || nextVal.kind === "u16" || nextVal.kind === "u32";
+          {Object.entries(payload.fields).map(([name, val]) => {
+            const label = schema?.fields.find((f) => f.name === name)?.label ?? name;
             return (
               <div key={name} className="crt-diff-row">
                 <span className="wb-palette-meta crt-voice-counts">
-                  Before: <strong>{formatFieldValue(record.fields[name])}</strong>
+                  Before: <strong>{formatFieldValue(record?.fields[name])}</strong>
                 </span>
-                {isNum ? (
+                {val.kind === "u8" || val.kind === "u16" || val.kind === "u32" ? (
                   <CastValue
                     label={label}
-                    value={nextVal.value}
-                    onValueChange={() => {}}
-                    status={castStatus}
+                    value={val.value}
+                    onValueChange={NOOP}
+                    status={cast}
                     scheme={scheme}
                     readOnly
                   />
                 ) : (
-                  <CastSurface state={castSurfaceState} scheme={scheme}>
+                  <CastSurface state={surf} scheme={scheme}>
                     <span className="crt-voice-names">{label}: </span>
-                    <span className="crt-voice-counts">{formatFieldValue(nextVal)}</span>
+                    <span className="crt-voice-counts">{formatFieldValue(val)}</span>
                   </CastSurface>
                 )}
               </div>
@@ -145,55 +128,35 @@ function ProposalCard(
           })}
         </div>
       )}
-      {parsed.ok && parsed.value.kind === "byte_patches" && (
-        <p className="wb-palette-meta crt-voice-counts">
-          {`${parsed.value.patchCount} byte ${parsed.value.patchCount === 1 ? "patch" : "patches"} · ${parsed.value.totalBytes.toLocaleString("en-US")} bytes`}
-        </p>
-      )}
-      {parsed.ok && parsed.value.kind === "replace_rom" && (
-        <div className="crt-diff-row">
-          <p className="wb-palette-meta crt-voice-counts">
-            {`ROM replacement from r${parsed.value.sourceRev} · ${parsed.value.blobSha256.slice(0, 12)}${parsed.value.changedBytes !== null ? ` · ${parsed.value.changedBytes.toLocaleString("en-US")} bytes changed` : ""}`}
-          </p>
-          {parsed.value.capabilitiesLost.length > 0 && (
+      {summary && <p className="wb-palette-meta crt-voice-counts">{summary}</p>}
+      {payload?.kind === "replace_rom" && (
+        <>
+          {payload.capabilitiesLost.length > 0 && (
             <Callout tone="warning" title="Capabilities lost" icon="WARN">
-              {parsed.value.capabilitiesLost.join(", ")}
+              {payload.capabilitiesLost.join(", ")}
             </Callout>
           )}
           <Switch
             size="sm"
             label="Acknowledge ROM replacement summary"
-            checked={ackedRom}
-            disabled={!eligibility.eligible || busy}
-            onCheckedChange={setAckedRom}
+            checked={acked}
+            disabled={!elig.eligible || busy}
+            onCheckedChange={setAcked}
           />
-        </div>
+        </>
       )}
-      {parsed.ok && parsed.value.kind === "revert_to_revision" && (
-        <p className="wb-palette-meta crt-voice-counts">
-          {`Restore r${parsed.value.targetRevision} as a new forward revision`}
-        </p>
-      )}
-      <div className="crt-proposal-actions">
+      <div className="crt-inspector-bar">
         <Button
           type="button"
           variant="secondary"
           size="sm"
           className="crt-reject-btn"
           disabled={!client || busy}
-          loading={action === "rejecting"}
-          onClick={() => void handleReject()}
+          loading={act === "rejecting"}
+          onClick={() => void run(false)}
         >
-          <svg
-            width="12"
-            height="12"
-            viewBox="0 0 12 12"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            aria-hidden="true"
-          >
-            <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" />
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" stroke="currentColor" strokeWidth="1.5" />
           </svg>
           <span>Reject</span>
         </Button>
@@ -201,9 +164,9 @@ function ProposalCard(
           type="button"
           variant="primary"
           size="sm"
-          disabled={!canApprove}
-          loading={action === "approving"}
-          onClick={() => void handleApprove()}
+          disabled={!okApprove}
+          loading={act === "approving"}
+          onClick={() => void run(true)}
         >
           Approve &amp; Materialize
         </Button>
@@ -213,13 +176,18 @@ function ProposalCard(
 }
 
 export function ProposalReviewBar(props: ProposalReviewBarProps) {
+  const scope = props.scope ?? (props.schema && props.record ? "entity" : "project");
   const visible = props.proposals.filter((p) => {
     if (p.status !== "pending") return false;
     const parsed = parseProposalPayload(p.patch_json);
     if (parsed.ok && parsed.value.kind === "entity_fields") {
-      return parsed.value.schemaId === props.schema.id && parsed.value.entityId === props.record.id;
+      return (
+        scope === "entity" &&
+        parsed.value.schemaId === props.schema?.id &&
+        parsed.value.entityId === props.record?.id
+      );
     }
-    return true;
+    return scope === "project";
   });
   if (visible.length === 0) return null;
   return (

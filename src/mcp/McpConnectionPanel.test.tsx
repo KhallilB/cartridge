@@ -118,20 +118,21 @@ describe("MCP connection panel", () => {
     expect(write).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["C:\\Program Files\\Cartridge", "\\\\server\\share"])(
-    "quotes %s for Windows shells",
-    async (dir) => {
-      await openPanel({
-        mcp_connection: () => ({
-          ...CONNECTION,
-          manifest_path: `${dir}\\mcp-session.json`,
-          shim_path: `${dir}\\mcp-stdio-shim.exe`,
-        }),
-      });
-      const command = `codex mcp add cartridge "--" "${dir}\\mcp-stdio-shim.exe" --manifest "${dir}\\mcp-session.json"`;
-      await waitFor(() => expect(page()).toContain(command));
-    },
-  );
+  it.each([
+    ["C:\\Program Files\\Cartridge", "C:\\Program Files\\Cartridge"],
+    ["\\\\server\\share", "\\\\server\\share"],
+    ["C:\\Users\\$dev`s", "C:\\Users\\`$dev``s"],
+  ])("quotes %s for Windows shells", async (dir, quoted) => {
+    await openPanel({
+      mcp_connection: () => ({
+        ...CONNECTION,
+        manifest_path: `${dir}\\mcp-session.json`,
+        shim_path: `${dir}\\mcp-stdio-shim.exe`,
+      }),
+    });
+    const command = `codex mcp add cartridge "--" "${quoted}\\mcp-stdio-shim.exe" --manifest "${quoted}\\mcp-session.json"`;
+    await waitFor(() => expect(page()).toContain(command));
+  });
 
   it("copies the working agy command while the screen stays masked", async () => {
     await openPanel();

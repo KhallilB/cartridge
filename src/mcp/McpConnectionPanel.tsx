@@ -8,9 +8,9 @@ const TOKEN_MASK = "••••••••";
 
 const isWindows = (path: string) => /^([a-z]:|\\)\\/i.test(path);
 
-/** Paths can hold spaces; Windows shells need double quotes where the others take single. */
+/** Windows shells need double quotes, inside which PowerShell still expands $ and backticks. */
 const quote = (path: string) =>
-  isWindows(path) ? `"${path}"` : `'${path.replaceAll("'", "'\\''")}'`;
+  isWindows(path) ? `"${path.replace(/[$`]/g, "`$&")}"` : `'${path.replaceAll("'", "'\\''")}'`;
 
 /** Claude Code and Codex go through the shim, which reads the token itself. */
 function stdioCommands({ shimPath, manifestPath }: McpConnection) {

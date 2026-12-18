@@ -18,6 +18,29 @@ const SAMPLE_REVS: readonly RevisionEntry[] = [
 ];
 
 describe("CoreSample", () => {
+  it("claims no author for revisions whose author was not recorded", () => {
+    const { container } = render(
+      <CartridgeObject
+        name="Homebrew Demo"
+        artSrc={null}
+        scheme="cobalt"
+        revisions={[
+          { id: "r1", index: 1, provenance: "unknown" },
+          { id: "r2", index: 2, provenance: "unknown" },
+        ]}
+        rendererFactory={() => ({
+          mount: () => false,
+          resize: vi.fn(),
+          render: vi.fn(),
+          dispose: vi.fn(),
+        })}
+      />,
+    );
+    expect(screen.getByText(/2 visible revisions \(2 author not recorded\)/)).toBeTruthy();
+    expect(container.querySelectorAll(".crt-ridge")).toHaveLength(4);
+    expect(container.querySelector(".crt-ridge-cuts, .crt-ridge-split")).toBeNull();
+  });
+
   it("renders symmetric non-pressable ridges with non-color provenance cues and aria summary", () => {
     const ridges = computeCoreSampleRidges(SAMPLE_REVS, "cobalt");
     const { container } = render(<CoreSample side="left" ridges={ridges} showFineDetail />);

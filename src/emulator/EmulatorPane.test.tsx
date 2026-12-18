@@ -1,0 +1,466 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import type { ProjectSnapshot } from "../ipc/types";
+import { resetActiveCartridgeCountForTests } from "../ui/cartridge";
+import { EmulatorPane } from "./EmulatorPane";
+import { FRAME_RGBA_BYTES } from "./model";
+
+const shaOf = (projectId: string, rev: number) => `${projectId}-sha-${rev}`;
+
+function projectAt(rev: number, id = "p1", playtest = true): ProjectSnapshot {
+  return {
+    project: { id, title: "Homebrew", base_blob_sha256: "base", head_rev: rev, created_at: 0 },
+    header: {
+      platform_id: "gba",
+      title: "HB",
+      game_code: "CHB0",
+      maker_code: "00",
+      version: 0,
+      header_checksum_valid: true,
+      rom_size: 256,
+      sha256: "base",
+    },
+    head_blob_sha256: shaOf(id, rev),
+    capabilities: [
+      { kind: "playtest", available: playtest, reason: playtest ? null : "No emulator here" },
+    ],
+  };
+}
+
+/** Stands in for the Rust EmulatorService: same commands, payload shapes and error codes. */
+function fakeBackend(headRev = 1) {
+  const emu = {
+    headRev,
+    loaded: null as { project: string; rev: number } | null,
+    frame: 0,
+    paused: false,
+    speed: 1,
+    keys: 0,
+    slots: new Map<number, string>(),
+  };
+  const calls: [string, Record<string, unknown>][] = [];
+  const fail = (code: string) => {
+    throw { code, message: `raw ${code}` };
+  };
+  const loadedSha = () => (emu.loaded ? shaOf(emu.loaded.project, emu.loaded.rev) : null);
+  const status = () => ({
+    project_id: emu.loaded?.project ?? null,
+    loaded_rev: emu.loaded?.rev ?? null,
+    loaded_artifact_sha256: loadedSha(),
+    core_version: emu.loaded ? "mgba" : null,
+    frame: emu.frame,
+    paused: emu.paused,
+    speed: emu.speed,
+    keys: emu.keys,
+  });
+  const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
+    emu_reload_latest: (p) => {
+      emu.loaded = { project: String(p.project_id), rev: emu.headRev };
+      emu.frame = 0;
+      return status();
+    },
+    emu_pause: (p) => {
+      emu.paused = p.paused === true;
+      return status();
+    },
+    emu_set_speed: (p) => {
+      emu.speed = Number(p.multiplier);
+      return status();
+    },
+    emu_step_frames: (p) => {
+      emu.paused = true;
+      emu.frame += Number(p.frames);
+      return status();
+    },
+    emu_input: (p) => {
+      emu.keys = Number(p.keys);
+      return status();
+    },
+    emu_save_state: (p) => {
+      emu.slots.set(Number(p.slot), loadedSha() ?? "");
+      return { artifact_sha256: loadedSha(), core_version: "mgba" };
+    },
+    emu_load_state: (p) => {
+      const saved = emu.slots.get(Number(p.slot));
+      if (saved === undefined) return fail("NOT_FOUND");
+      return saved === loadedSha() ? status() : fail("STATE_INCOMPATIBLE");
+    },
+    emu_capture_frame: () =>
+      emu.loaded
+        ? { status: status(), frame_sha256: `f${emu.frame}` }
+        : fail("EMULATOR_NOT_LOADED"),
+  };
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand: async (name, params) => {
+      if (name !== "emu_capture_frame") calls.push([name, params]);
+      return handlers[name]?.(params);
+    },
+    subscribeStudioEvents: () => () => {},
+  };
+  return { emu, calls, client };
+}
+
+const putImageData = vi.fn();
+let screenPixels = new Uint8ClampedArray(8);
+const fetchFrame = async () => {
+  const frame = new ArrayBuffer(FRAME_RGBA_BYTES);
+  new Uint8Array(frame)[0] = 1;
+  return frame;
+};
+const FRAME_MS = 16;
+const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+const game = () => screen.getByRole("application", { name: /Game screen/ });
+const dock = () => screen.getByRole("button", { name: /cartridge/ });
+const press = (name: RegExp | string) => {
+  fireEvent.click(screen.getByRole("button", { name }));
+  return advance(FRAME_MS);
+};
+const reloadShortcut = (target: Element | Window = window) =>
+  fireEvent.keyDown(target, { key: "r", code: "KeyR", metaKey: true });
+
+async function playing(backend = fakeBackend()) {
+  const onNotify = vi.fn();
+  const pane = (project: ProjectSnapshot | null) => (
+    <EmulatorPane
+      client={backend.client}
+      project={project}
+      fetchFrame={fetchFrame}
+      onNotify={onNotify}
+    />
+  );
+  const view = render(pane(projectAt(backend.emu.headRev)));
+  await advance(FRAME_MS);
+  await press(/^Play r/);
+  backend.calls.length = 0;
+  return { ...backend, onNotify, show: (p: ProjectSnapshot | null) => view.rerender(pane(p)) };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal(
+    "ImageData",
+    class {
+      constructor(
+        readonly data: Uint8ClampedArray,
+        readonly width: number,
+        readonly height: number,
+      ) {}
+    },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
+    kind === "2d"
+      ? { putImageData, getImageData: () => ({ data: screenPixels }) }
+      : null) as never);
+  screenPixels = new Uint8ClampedArray([1, 0, 0, 0, 2, 0, 0, 0]);
+  vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA==");
+});
+
+afterEach(() => {
+  cleanup();
+  resetActiveCartridgeCountForTests();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  putImageData.mockReset();
+});
+
+describe("EmulatorPane projects", () => {
+  it("never shows another project's game, and silences it when the project changes", async () => {
+    const { emu, calls, show } = await playing();
+    await press("Load state");
+    expect(screen.getByRole("alert")).toBeTruthy();
+    calls.length = 0;
+    show(null);
+    await advance(FRAME_MS);
+    expect(emu.paused).toBe(true);
+    show(projectAt(0, "p2"));
+    await advance(FRAME_MS);
+    expect(screen.queryByRole("application")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(emu.paused).toBe(true);
+
+    emu.headRev = 0;
+    await press(/^Play r0/);
+    expect(game()).toBeTruthy();
+    expect(emu).toMatchObject({ loaded: { project: "p2", rev: 0 }, paused: false });
+    expect(calls.map(([name]) => name)).toEqual(["emu_pause", "emu_reload_latest", "emu_pause"]);
+  });
+});
+
+/** Holds back one command's answer until `release` is called. */
+function slow(backend: ReturnType<typeof fakeBackend>, command: string) {
+  const invoke = backend.client.invokeCommand;
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  Object.assign(backend.client, {
+    invokeCommand: async (name: string, params: Record<string, unknown>) => {
+      if (name === command) await gate;
+      return invoke(name, params);
+    },
+  });
+  return () => release();
+}
+
+describe("EmulatorPane while switching projects", () => {
+  it("stops a game whose first load finishes after the user moved on", async () => {
+    const backend = fakeBackend();
+    const release = slow(backend, "emu_reload_latest");
+    const pane = (p: ProjectSnapshot | null) => (
+      <EmulatorPane client={backend.client} project={p} fetchFrame={fetchFrame} />
+    );
+    const view = render(pane(projectAt(1)));
+    await advance(FRAME_MS);
+    fireEvent.click(screen.getByRole("button", { name: /^Play r1/ }));
+    view.rerender(pane(null));
+    view.rerender(pane(projectAt(0, "p2")));
+    release();
+    await advance(FRAME_MS);
+    expect(backend.emu).toMatchObject({ loaded: { project: "p1" }, paused: true });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says so when the game left behind could not be paused", async () => {
+    const backend = fakeBackend();
+    const { show } = await playing(backend);
+    const invoke = backend.client.invokeCommand;
+    Object.assign(backend.client, {
+      invokeCommand: async (name: string, params: Record<string, unknown>) => {
+        if (name === "emu_pause") throw { code: "INTERNAL", message: "emulator task failed" };
+        return invoke(name, params);
+      },
+    });
+    show(null);
+    await advance(FRAME_MS);
+    expect(screen.getByRole("alert").textContent).toContain("emulator task failed");
+    show(projectAt(0, "p2"));
+    await advance(FRAME_MS);
+    expect(screen.getByRole("alert").textContent).toContain("emulator task failed");
+  });
+});
+
+describe("EmulatorPane focus", () => {
+  it("gives the keyboard to the game after Play", async () => {
+    await playing();
+    expect(document.activeElement).toBe(game());
+  });
+
+  it("leaves focus in a dialog opened while the reload was running", async () => {
+    const backend = fakeBackend();
+    await playing(backend);
+    const release = slow(backend, "emu_reload_latest");
+    reloadShortcut();
+    const dialog = document.createElement("div");
+    dialog.setAttribute("role", "dialog");
+    const search = dialog.appendChild(document.createElement("input"));
+    document.body.append(dialog);
+    search.focus();
+    release();
+    await advance(FRAME_MS);
+    expect(document.activeElement).toBe(search);
+    dialog.remove();
+  });
+});
+
+describe("EmulatorPane reload", () => {
+  it("raises the cartridge for a newer revision and seats it again on Cmd+R", async () => {
+    const { emu, calls, show } = await playing();
+    expect(dock().getAttribute("data-seated")).toBe("true");
+
+    emu.headRev = 2;
+    show(projectAt(2));
+    expect(dock().getAttribute("data-seated")).toBe("false");
+    expect(screen.getByRole("status").textContent).toContain("r2 is ready");
+
+    expect(reloadShortcut()).toBe(false);
+    await advance(FRAME_MS);
+    expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
+    expect(dock().getAttribute("data-seated")).toBe("true");
+    expect(screen.getByRole("status").textContent).toContain("Running r2");
+  });
+
+  it("loads the waiting revision from the raised cartridge, and ignores a seated one", async () => {
+    const { emu, calls, show } = await playing();
+    fireEvent.click(dock());
+    await advance(FRAME_MS);
+    expect(calls).toEqual([]);
+    emu.headRev = 2;
+    show(projectAt(2));
+    fireEvent.click(dock());
+    await advance(FRAME_MS);
+    expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
+  });
+
+  it("keeps Cmd+R from reloading the WebView with no project or no emulator", async () => {
+    const { client, calls } = fakeBackend();
+    const { rerender } = render(<EmulatorPane client={client} project={null} />);
+    expect(reloadShortcut()).toBe(false);
+    rerender(<EmulatorPane client={client} project={projectAt(1, "p1", false)} />);
+    expect(reloadShortcut()).toBe(false);
+    await advance(FRAME_MS);
+    expect(calls).toEqual([]);
+    expect(screen.getByText(/No emulator here/)).toBeTruthy();
+  });
+
+  it("reloads once while Cmd+R is held down", async () => {
+    const { calls } = await playing();
+    reloadShortcut();
+    const held = { key: "r", code: "KeyR", metaKey: true, repeat: true };
+    expect(fireEvent.keyDown(window, held)).toBe(false);
+    await advance(FRAME_MS);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("says when the emulator stops answering, and clears it once it does", async () => {
+    const backend = fakeBackend();
+    await playing(backend);
+    const invoke = backend.client.invokeCommand;
+    Object.assign(backend.client, {
+      invokeCommand: async () => {
+        throw { code: "INTERNAL", message: "emulator task failed" };
+      },
+    });
+    await advance(600);
+    expect(screen.getByRole("alert").textContent).toContain("emulator task failed");
+    Object.assign(backend.client, { invokeCommand: invoke });
+    await advance(600);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("shows why a reload failed and leaves the cartridge raised", async () => {
+    const backend = fakeBackend();
+    const invoke = backend.client.invokeCommand;
+    const client: StudioClient = {
+      ...backend.client,
+      invokeCommand: async (name, params) => {
+        if (name === "emu_reload_latest") throw { code: "EMULATOR_FAILED", message: "bad ROM" };
+        return invoke(name, params);
+      },
+    };
+    render(<EmulatorPane client={client} project={projectAt(1)} fetchFrame={fetchFrame} />);
+    reloadShortcut();
+    await advance(FRAME_MS);
+    expect(screen.getByRole("alert").textContent).toContain("bad ROM");
+    expect(dock().getAttribute("data-seated")).toBe("false");
+  });
+});
+
+describe("EmulatorPane controls", () => {
+  it("drives pause, resume, frame step and speed", async () => {
+    const { calls } = await playing();
+    await press("Pause");
+    await press("Resume");
+    await press("Step frame");
+    await press("2x");
+    await press("4x");
+    expect(calls).toEqual([
+      ["emu_pause", { paused: true }],
+      ["emu_pause", { paused: false }],
+      ["emu_step_frames", { frames: 1 }],
+      ["emu_set_speed", { multiplier: 2 }],
+      ["emu_set_speed", { multiplier: 4 }],
+    ]);
+    expect(screen.getByRole("button", { name: "4x" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("sends held GBA buttons to the emulator", async () => {
+    const { calls } = await playing();
+    fireEvent.keyDown(game(), { code: "KeyX" });
+    fireEvent.keyUp(game(), { code: "KeyX" });
+    await advance(FRAME_MS);
+    expect(calls).toEqual([
+      ["emu_input", { keys: 1 }],
+      ["emu_input", { keys: 0 }],
+    ]);
+  });
+
+  it("shows the game on the cartridge, as it looked at the last save or reload", async () => {
+    const picture = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL");
+    const shown = () => document.querySelector(".crt-cartridge-art")?.getAttribute("src");
+    picture.mockReturnValue("data:first");
+    await playing();
+    await advance(FRAME_MS * 2);
+    picture.mockReturnValue("data:later");
+    await advance(FRAME_MS * 10);
+    expect(shown()).toBe("data:first");
+    await press("Save state");
+    expect(shown()).toBe("data:later");
+    picture.mockReturnValue("data:reloaded");
+    reloadShortcut();
+    await advance(FRAME_MS);
+    expect(shown()).toBe("data:reloaded");
+  });
+
+  it("never replaces the cartridge picture with a blank screen", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:first");
+    await playing();
+    await advance(FRAME_MS * 2);
+    // Reloading while paused leaves the screen empty until the next step.
+    screenPixels = new Uint8ClampedArray(8);
+    vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:blank");
+    await press("Save state");
+    expect(document.querySelector(".crt-cartridge-art")?.getAttribute("src")).toBe("data:first");
+  });
+
+  it("says when the emulator refuses a button press", async () => {
+    const backend = fakeBackend();
+    const invoke = backend.client.invokeCommand;
+    Object.assign(backend.client, {
+      invokeCommand: async (name: string, params: Record<string, unknown>) => {
+        if (name === "emu_input") throw { code: "INTERNAL", message: "emulator task failed" };
+        return invoke(name, params);
+      },
+    });
+    await playing(backend);
+    fireEvent.keyDown(game(), { code: "KeyX" });
+    await advance(FRAME_MS);
+    expect(screen.getByRole("alert").textContent).toContain("emulator task failed");
+    Object.assign(backend.client, { invokeCommand: invoke });
+    fireEvent.keyUp(game(), { code: "KeyX" });
+    await advance(FRAME_MS);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("saves and loads a state, and explains one from another build", async () => {
+    const { emu, show, calls, onNotify } = await playing();
+    await press("Load state");
+    expect(screen.getByRole("alert").textContent).toContain("Slot 0 is empty");
+    await press("Save state");
+    expect(onNotify).toHaveBeenCalledWith(expect.objectContaining({ title: "Saved to slot 0" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await press("Load state");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    emu.headRev = 2;
+    show(projectAt(2));
+    reloadShortcut();
+    await advance(FRAME_MS);
+    await press("Load state");
+    expect(screen.getByRole("alert").textContent).toContain("different build");
+    expect(calls.at(-1)).toEqual(["emu_load_state", { slot: 0 }]);
+    expect(game()).toBeTruthy();
+  });
+
+  it("copies a PNG of the game to the clipboard", async () => {
+    const write = vi.fn(async (_items: unknown[]) => {});
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { write } });
+    vi.stubGlobal(
+      "ClipboardItem",
+      class {
+        constructor(readonly items: Record<string, Promise<Blob>>) {}
+      },
+    );
+    const png = new Blob(["png"], { type: "image/png" });
+    vi.spyOn(HTMLCanvasElement.prototype, "toBlob").mockImplementation((done) => done(png));
+    const { onNotify } = await playing();
+    await press("Copy screenshot");
+    const item = write.mock.calls[0]?.[0]?.[0] as { items: Record<string, Promise<Blob>> };
+    expect(await item.items["image/png"]).toBe(png);
+    expect(onNotify).toHaveBeenCalledWith(expect.objectContaining({ title: "Screenshot copied" }));
+  });
+});

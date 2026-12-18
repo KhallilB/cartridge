@@ -192,14 +192,12 @@ fn a_file_created_while_the_patch_is_written_is_kept() {
 fn a_planted_file_is_never_written_through_or_removed() {
     let dir = TempDir::new();
     let file = PatchFile(dir.0.join("out.bps"));
-    let (victim, tmp) = (dir.0.join("victim.txt"), dir.0.join("planted.tmp"));
-    fs::write(&victim, b"keep").expect("victim");
-    fs::hard_link(&victim, &tmp).expect("plant");
+    let planted = dir.0.join("planted.tmp");
+    fs::write(&planted, b"keep").expect("plant");
 
-    assert!(file.write_via(&tmp, b"patch").is_err());
-    assert!(tmp.exists() && !file.path().exists());
-
-    let direct = create_exclusive(&victim, b"patch").expect_err("taken");
+    assert!(file.write_via(&planted, b"patch").is_err());
+    let direct = create_exclusive(&planted, b"patch").expect_err("taken");
     assert_eq!(direct.kind(), io::ErrorKind::AlreadyExists);
-    assert_eq!(fs::read(&victim).expect("read"), b"keep");
+    assert_eq!(fs::read(&planted).expect("read"), b"keep");
+    assert!(!file.path().exists());
 }

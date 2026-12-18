@@ -66,5 +66,5 @@ jobs:
         run: |
           mkdir -p dist
           cargo clippy --workspace --all-targets -- -D warnings
-      - name: Unit tests
-        run: cargo test --workspace --lib --bins
+      - name: Unit & integration tests
+        run: cargo test --workspace

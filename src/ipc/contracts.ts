@@ -145,7 +145,8 @@ export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
 }
 
 export function parseProjectList(raw: unknown): ParseResult<readonly ProjectSummary[]> {
-  return parseArray(raw, "projects", parseProjectSummary);
+  const items = Array.isArray(raw) ? raw : isRecord(raw) ? raw.items : raw;
+  return parseArray(items, "projects", parseProjectSummary);
 }
 
 export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {

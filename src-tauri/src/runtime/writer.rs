@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,6 +10,7 @@ use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
     Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
+    MAX_PROJECT_LIST_BYTES,
 };
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
@@ -213,24 +215,17 @@ impl ProjectWriter {
             .await
     }
 
-    /// Imports a ROM not yet in the store with an `"Initial import"` auto-checkpoint, then publishes.
+    /// Imports a ROM with an `"Initial import"` auto-checkpoint, then publishes.
     pub async fn import_project(
         &self,
         id: &str,
         title: &str,
-        rom_sha256: &str,
         rom: Vec<u8>,
     ) -> Result<Project, RuntimeError> {
         let (id, title, clock) = (id.to_owned(), title.to_owned(), Arc::clone(&self.clock));
-        let sha = rom_sha256.to_owned();
         self.exec(move |s, ev| {
             if s.get_project(&id).is_ok() {
                 return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
-            }
-            if let Some(existing) = s.find_project_by_base(&sha)? {
-                return Err(Pe::RomAlreadyImported {
-                    title: existing.title,
-                });
             }
             let (proj, chk) =
                 s.create_project_with_checkpoint(&id, &title, &rom, "Initial import", clock())?;
@@ -285,6 +280,71 @@ impl ProjectWriter {
             let proj = s.delete_project(&pid)?;
             publish_after_commit(ev, &proj.id, StudioEventKind::ProjectDeleted, &proj);
             Ok(proj)
+        })
+        .await
+    }
+
+    pub async fn probe_base_blob(
+        &self,
+        sha: &str,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<RomProbeResult, RuntimeError> {
+        let sha = sha.to_owned();
+        self.exec(move |s, _| {
+            let rom = s.blobs().read_verified(&sha)?;
+            probe_rom_bytes(&rom, p.as_ref(), &cat).map_err(Pe::InvalidInput)
+        })
+        .await
+    }
+
+    pub async fn list_projects_page(
+        &self,
+        off: usize,
+        lim: usize,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<ProjectListResponse, RuntimeError> {
+        self.exec(move |s, _| {
+            let (rows, total) = s.list_projects_page(off, lim)?;
+            let mut cache: BTreeMap<String, (Option<RomHeader>, LayerSummary)> = BTreeMap::new();
+            let it = rows.into_iter().map(|project| {
+                let sha = &project.base_blob_sha256;
+                let (header, summary) = cache
+                    .entry(sha.clone())
+                    .or_insert_with(|| summarize_base(s, sha, p.as_ref(), &cat))
+                    .clone();
+                ProjectListItem {
+                    project,
+                    header,
+                    summary,
+                }
+            });
+            Ok(build_page(it, total, off, lim))
+        })
+        .await
+    }
+
+    pub async fn list_rom_library(
+        &self,
+        off: usize,
+        lim: usize,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<RomLibraryResponse, RuntimeError> {
+        self.exec(move |s, _| {
+            let (groups, total) = s.list_distinct_base_blobs(off, lim)?;
+            let it = groups.into_iter().map(|g| {
+                let (header, summary) = summarize_base(s, &g.base_blob_sha256, p.as_ref(), &cat);
+                RomLibraryEntry {
+                    base_blob_sha256: g.base_blob_sha256,
+                    project_count: g.project_count,
+                    latest_created_at: g.latest_created_at,
+                    header,
+                    summary,
+                }
+            });
+            Ok(build_page(it, total, off, lim))
         })
         .await
     }
@@ -748,6 +808,58 @@ impl ProjectWriter {
             Ok(rev)
         })
         .await
+    }
+}
+
+fn summarize_base(
+    s: &ProjectStore,
+    sha: &str,
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+) -> (Option<RomHeader>, LayerSummary) {
+    match s
+        .blobs()
+        .read_verified(sha)
+        .map_err(|e| e.to_string())
+        .and_then(|rom| probe_rom_bytes(&rom, platform, catalog))
+    {
+        Ok(p) => (Some(p.header), p.summary),
+        Err(reason) => (
+            None,
+            LayerSummary {
+                layer: 1,
+                profile_id: None,
+                profile_title: None,
+                downgrade_reason: Some(reason),
+            },
+        ),
+    }
+}
+
+fn build_page<T: Serialize>(
+    iter: impl Iterator<Item = T>,
+    total: usize,
+    offset: usize,
+    limit: usize,
+) -> PagedList<T> {
+    let (mut items, mut used) = (Vec::new(), 0usize);
+    for item in iter {
+        let sz = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
+        if !items.is_empty() && used.saturating_add(sz) > MAX_PROJECT_LIST_BYTES {
+            break;
+        }
+        used = used.saturating_add(sz);
+        items.push(item);
+    }
+    let next = offset.saturating_add(items.len());
+    let truncated = next < total;
+    PagedList {
+        items,
+        total,
+        offset,
+        limit,
+        truncated,
+        next_offset: truncated.then_some(next),
     }
 }
 

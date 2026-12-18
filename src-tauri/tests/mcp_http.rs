@@ -405,7 +405,8 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
             "params": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": { "name": "agy", "version": "1.0" }
+                // The MCP spec lets clients describe themselves further; Claude Code does.
+                "clientInfo": { "name": "claude-code", "version": "2.1", "title": "Claude Code", "description": "CLI", "websiteUrl": "https://example.com" }
             }
         }),
     )

@@ -17,3 +17,11 @@ Cartridge itself is licensed under the GNU Affero General Public License v3.0 (A
 - Any modifications made to MPL-2.0 covered files under `third_party/mgba/` must remain licensed under MPL-2.0 and their source made available alongside distributed binaries.
 - Cartridge files outside `third_party/mgba/` form a Larger Work under MPL-2.0 Section 3.3 (AGPL-3.0 is a Secondary License under MPL-2.0 Section 1.12) and remain licensed under AGPL-3.0.
 - Desktop installers and release archives must include this notice and a copy of `third_party/mgba/LICENSE`.
+
+## Recursive (`@fontsource-variable/recursive`)
+
+- **Project:** Recursive Sans & Mono (variable typeface)
+- **Upstream:** https://github.com/arrowtype/recursive (packaged via `@fontsource-variable/recursive`)
+- **Copyright:** The Recursive Project Authors (Stephen Nixon / Arrow Type)
+- **License:** SIL Open Font License 1.1 (OFL-1.1)
+- **Usage:** Bundled offline in Cartridge's WebView assets per ADR-0006 (`docs/design-language.md`). No network font requests are made at runtime.

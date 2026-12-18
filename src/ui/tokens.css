@@ -1,0 +1,78 @@
+@import "@fontsource-variable/recursive/full.css";
+
+/* Cartridge design language tokens (docs/design-language.md, ADR-0006). */
+:root {
+  /* Matte stone — never tinted */
+  --crt-stone-chalk: #f5f6f8;
+  --crt-stone-graphite: #17191d;
+
+  /* Default house scheme (Cobalt); updated dynamically by schemeToCssVars() */
+  --crt-lead-film: oklch(0.8 0.11127 248);
+  --crt-lead-body: oklch(0.46 0.1736 262);
+  --crt-lead-deep: oklch(0.27 0.0952 275);
+  --crt-metal: oklch(0.76 0.095 80);
+
+  /* Corners: 4 mark, 8 control, 14 value, 24 object */
+  --crt-radius-mark: 4px;
+  --crt-radius-control: 8px;
+  --crt-radius-value: 14px;
+  --crt-radius-object: 24px;
+
+  /* Space scale: 4, 8, 12, 16, 24, 32, 48, 72 */
+  --crt-space-1: 4px;
+  --crt-space-2: 8px;
+  --crt-space-3: 12px;
+  --crt-space-4: 16px;
+  --crt-space-5: 24px;
+  --crt-space-6: 32px;
+  --crt-space-7: 48px;
+  --crt-space-8: 72px;
+
+  /* Typography: Recursive (OFL, bundled offline) */
+  --crt-font-family: "Recursive Variable", ui-sans-serif, system-ui, sans-serif;
+  --crt-text-sm: 14px;
+  --crt-text-base: 16px;
+  --crt-text-md: 20px;
+  --crt-text-lg: 28px;
+  --crt-text-display: 56px;
+
+  --crt-weight-regular: 400;
+  --crt-weight-semibold: 600;
+  --crt-weight-extrabold: 800;
+
+  --crt-leading-cast: 1;
+  --crt-leading-heading: 1.1;
+  --crt-leading-body: 1.5;
+
+  /* Density rhythm (comfortable default) */
+  --crt-pane-pad: var(--crt-space-3);
+  --crt-row-gap: var(--crt-space-2);
+}
+
+[data-density="compact"] {
+  --crt-pane-pad: var(--crt-space-2);
+  --crt-row-gap: var(--crt-space-1);
+}
+
+@media (max-width: 720px) {
+  :root {
+    --crt-text-display: 40px;
+  }
+}
+
+/* Three Recursive voices */
+.crt-voice-names {
+  font-family: var(--crt-font-family);
+  font-variation-settings: "CASL" 1, "MONO" 0;
+}
+
+.crt-voice-reads {
+  font-family: var(--crt-font-family);
+  font-variation-settings: "CASL" 0.5, "MONO" 0;
+}
+
+.crt-voice-counts {
+  font-family: var(--crt-font-family);
+  font-variation-settings: "CASL" 1, "MONO" 1;
+  font-variant-numeric: tabular-nums;
+}

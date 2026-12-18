@@ -1,0 +1,25 @@
+/* Byte view: flat matte stone, Counts voice, never animated. */
+
+.hex-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+  padding-top: var(--crt-space-3);
+}
+
+.hex-controls,
+.hex-goto,
+.hex-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--crt-space-2);
+}
+
+.hex-controls {
+  justify-content: space-between;
+}
+
+.hex-table {
+  white-space: pre;
+}

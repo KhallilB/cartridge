@@ -76,8 +76,10 @@ export function CastSurface({
   );
 
   const paint = useCallback(() => {
+    const renderState: CastMaterialState =
+      state === "clear" && fillRef.current.value > 0 ? "filled" : state;
     rendererRef.current?.render({
-      state,
+      state: renderState,
       fillProgress: fillRef.current.value,
       pressProgress: pressRef.current.value,
       lightDir: lightRef.current,

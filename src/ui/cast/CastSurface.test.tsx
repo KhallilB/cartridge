@@ -177,4 +177,60 @@ describe("CastSurface", () => {
       amberRgb.body,
     );
   });
+
+  it("keeps sweep-capable filled state active while reversing mid-flight back to clear", () => {
+    mockReducedMotion(false);
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const fake = createFakeRenderer();
+    const { rerender } = render(
+      <CastSurface state="clear" rendererFactory={() => fake.port}>
+        <span>10</span>
+      </CastSurface>,
+    );
+    rerender(
+      <CastSurface state="filled" rendererFactory={() => fake.port}>
+        <span>10</span>
+      </CastSurface>,
+    );
+
+    let now = 0;
+    for (let i = 0; i < 4 && rafQueue.length > 0; i += 1) {
+      const next = rafQueue.shift()!;
+      now += 16.667;
+      act(() => next(now));
+    }
+    const midFill = fake.rendered[fake.rendered.length - 1]!.fillProgress;
+    expect(midFill).toBeGreaterThan(0);
+    expect(midFill).toBeLessThan(1);
+
+    // Reverse to clear mid-flight: must stay in sweep-capable "filled" state until fillProgress reaches 0.
+    rerender(
+      <CastSurface state="clear" rendererFactory={() => fake.port}>
+        <span>10</span>
+      </CastSurface>,
+    );
+    const reverseFrame = rafQueue.shift()!;
+    now += 16.667;
+    act(() => reverseFrame(now));
+    const firstReverse = fake.rendered[fake.rendered.length - 1]!;
+    expect(firstReverse.state).toBe("filled");
+    expect(firstReverse.fillProgress).toBeGreaterThan(0);
+
+    let steps = 0;
+    while (rafQueue.length > 0 && steps < 120) {
+      const next = rafQueue.shift()!;
+      now += 16.667;
+      act(() => next(now));
+      steps += 1;
+    }
+    const finalFrame = fake.rendered[fake.rendered.length - 1]!;
+    expect(finalFrame.fillProgress).toBe(0);
+    expect(finalFrame.state).toBe("clear");
+  });
 });

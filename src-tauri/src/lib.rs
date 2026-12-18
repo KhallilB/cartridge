@@ -8,6 +8,7 @@ pub mod homebrew_fixture;
 pub mod mcp;
 pub mod persistence;
 pub mod runtime;
+pub mod scenarios;
 pub mod sdk;
 
 use std::sync::Arc;

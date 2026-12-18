@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod emulator;
 pub mod entities;
 pub mod events;
 pub mod patch;

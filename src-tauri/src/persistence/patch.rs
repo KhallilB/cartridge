@@ -103,29 +103,51 @@ impl PatchFile {
 
     /// Writes a new file; an existing file is kept, and is an error unless its bytes are identical.
     pub fn write_new(&self, bytes: &[u8]) -> StoreResult<()> {
-        if fs::symlink_metadata(&self.0).is_ok() {
-            if self.read()? == bytes {
-                return Ok(());
-            }
-            return Err(E::InvalidInput(
-                "a different patch already uses this name".into(),
-            ));
-        }
         if let Some(folder) = self.0.parent() {
             fs::create_dir_all(folder)?;
         }
-        // Rename last, so an interrupted export never claims the final name.
+        // Link last, so an interrupted export never claims the final name.
         let tmp = self
             .0
             .with_extension(format!("bps.{}.tmp", std::process::id()));
-        let written = File::create(&tmp)
-            .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-            .and_then(|()| fs::rename(&tmp, &self.0));
-        if written.is_err() {
-            let _ = fs::remove_file(&tmp);
+        let published = File::create(&tmp)
+            .and_then(|f| write_synced(f, bytes))
+            .and_then(|()| publish_new(&tmp, &self.0, bytes));
+        let _ = fs::remove_file(&tmp);
+        match published {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if self.read()? == bytes {
+                    return Ok(());
+                }
+                Err(E::InvalidInput(
+                    "a different patch already uses this name".into(),
+                ))
+            }
+            other => Ok(other?),
         }
-        Ok(written?)
     }
+}
+
+fn write_synced(mut file: File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Claims `dest` atomically; unlike `rename`, fails with `AlreadyExists` if the name is taken.
+fn publish_new(tmp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::hard_link(tmp, dest) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => create_exclusive(dest, bytes),
+        linked => linked,
+    }
+}
+
+/// Fallback for filesystems without hard links, such as exFAT.
+fn create_exclusive(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = write_synced(File::create_new(dest)?, bytes);
+    if written.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    written
 }
 
 fn is_bare_name(handle: &str) -> bool {
@@ -305,5 +327,33 @@ mod tests {
             PatchFile::resolve(&dir.0, "p1", "d.bps", HandleTrust::External).expect("file");
         fs::create_dir(folder.path()).expect("create dir");
         assert!(matches!(folder.read(), Err(E::InvalidInput(_))));
+    }
+
+    #[test]
+    fn a_file_created_while_the_patch_is_written_is_kept() {
+        let dir = TempDir::new();
+        let file = PatchFile::resolve(&dir.0, "p1", "v1.bps", HandleTrust::External).expect("file");
+        let folder = file.path().parent().expect("folder").to_path_buf();
+        fs::create_dir(&folder).expect("create dir");
+
+        let writer = {
+            let file = file.clone();
+            std::thread::spawn(move || file.write_new(&vec![0xAA; 32 * 1024 * 1024]))
+        };
+        // The temporary file appearing means the write is under way.
+        while !writer.is_finished() && fs::read_dir(&folder).expect("list").next().is_none() {
+            std::thread::yield_now();
+        }
+        let rival = File::create_new(file.path()).and_then(|mut f| f.write_all(b"rival"));
+        let written = writer.join().expect("writer");
+
+        if rival.is_ok() {
+            assert!(matches!(written, Err(E::InvalidInput(_))), "{written:?}");
+            assert_eq!(file.read(), Ok(b"rival".to_vec()));
+        } else {
+            assert_eq!(written, Ok(()));
+        }
+        let mut entries = fs::read_dir(&folder).expect("list");
+        assert!(!entries.any(|e| e.expect("entry").path().extension() == Some("tmp".as_ref())));
     }
 }

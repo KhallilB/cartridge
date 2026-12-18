@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
 use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
+use cartridge_lib::emulator::service::EmulatorService;
 use cartridge_lib::persistence::store::ProjectStore;
+use cartridge_lib::runtime::emulator::register_emulator_commands;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::patch::register_patch_commands;
@@ -53,6 +55,8 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
         .expect("register entity commands");
     register_patch_commands(&mut reg, platform, catalog, dir.0.join("patches"))
         .expect("register patch commands");
+    let emulator = Arc::new(EmulatorService::spawn().expect("spawn emulator service"));
+    register_emulator_commands(&mut reg, emulator).expect("register emulator commands");
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,

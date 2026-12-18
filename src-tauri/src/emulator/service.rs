@@ -189,7 +189,8 @@ impl Session {
         self.loaded.as_mut().ok_or(ServiceError::NotLoaded)
     }
 
-    /// `None` with no detected chip and no installed save, so nothing never replaces a stored save.
+    /// `None` only with no detected chip and no installed save, so a missing save never replaces
+    /// a stored one.
     fn battery_save(&mut self) -> Option<ProjectSave> {
         let loaded = self.loaded.as_mut()?;
         Some(ProjectSave {

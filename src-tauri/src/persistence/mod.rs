@@ -1,3 +1,4 @@
+pub mod battery_saves;
 pub mod blobs;
 pub mod bps;
 pub mod patch;

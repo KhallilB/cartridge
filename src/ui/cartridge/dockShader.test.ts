@@ -142,4 +142,10 @@ describe("WebGL2 dock shader renderer", () => {
     expect(earlyReturnIdx).toBeGreaterThan(latchIdx);
     expect(frag.slice(latchIdx, earlyReturnIdx)).toContain("inLatch");
   });
+
+  it("converts matte stone sRGB constants to linear RGB before lighting and gamma encoding", () => {
+    const frag = DOCK_MATERIAL.frag;
+    expect(frag).toContain("pow(");
+    expect(frag).toContain("vec3(2.2)");
+  });
 });

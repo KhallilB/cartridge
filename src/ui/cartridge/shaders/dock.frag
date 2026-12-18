@@ -16,9 +16,11 @@ void main() {
   float dipOffset = u_dip * 0.04;
   vec2 uv = vec2(v_uv.x, clamp(v_uv.y - dipOffset, 0.0, 1.0));
 
-  // Matte stone base: graphite (#17191d) or chalk (#f5f6f8), never tinted.
-  vec3 stoneBase = mix(vec3(0.91, 0.92, 0.93), vec3(0.08, 0.09, 0.11), u_dark);
-  vec3 stoneWell = mix(vec3(0.78, 0.79, 0.82), vec3(0.04, 0.05, 0.06), u_dark);
+  // Matte stone base: chalk (#f5f6f8) or graphite (#17191d), converted to linear RGB before shading.
+  vec3 stoneBaseSrgb = mix(vec3(0.961, 0.965, 0.973), vec3(0.090, 0.098, 0.114), u_dark);
+  vec3 stoneWellSrgb = mix(vec3(0.831, 0.843, 0.871), vec3(0.063, 0.071, 0.086), u_dark);
+  vec3 stoneBase = pow(stoneBaseSrgb, vec3(2.2));
+  vec3 stoneWell = pow(stoneWellSrgb, vec3(2.2));
 
   // Posts with 10-degree slanted tops framing the central recessed slot.
   float inPostX = step(0.11, abs(uv.x - 0.5) * 2.0 - 0.66);

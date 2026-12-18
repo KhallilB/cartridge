@@ -295,5 +295,5 @@ body,
 }
 
 .wb-toast-viewport {
-  inset-block-start: 56px;
+  inset-block-end: 42px;
 }

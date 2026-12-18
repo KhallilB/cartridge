@@ -287,7 +287,7 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         onClose={() => setPaletteOpen(false)}
       />
       <Toast.Viewport
-        placement="top-end"
+        placement="bottom-end"
         className="wb-toast-viewport"
         aria-label="Notifications"
       />

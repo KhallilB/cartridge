@@ -125,6 +125,12 @@ pub fn run() {
                 catalog.clone(),
             )?;
             runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
+            let emulator_service = Arc::new(emulator::service::EmulatorService::spawn()?);
+            runtime::emulator::register_emulator_commands(
+                &mut registry,
+                Arc::clone(&emulator_service),
+            )?;
+            app.manage(emulator_service);
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             let runtime_state = runtime::bridge::RuntimeState::new(
                 Arc::new(registry),
@@ -149,6 +155,7 @@ pub fn run() {
             emulator_frame,
             runtime::bridge::command_list,
             runtime::bridge::command_invoke,
+            runtime::emulator::emu_frame,
         ])
         .build(tauri::generate_context!())
         .expect("error while building cartridge application")
@@ -165,7 +172,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{runtime_status, EmulatorRuntime};
-    use crate::emulator::{EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_KEY_A};
+    use crate::emulator::{CoreState, EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_KEY_A};
 
     struct MockEmulatorCore {
         loaded: bool,
@@ -219,6 +226,33 @@ mod tests {
             let n = out.len().min(4);
             out[..n].fill(42);
             n
+        }
+
+        fn core_version(&self) -> String {
+            "mock".into()
+        }
+
+        fn save_state(&mut self) -> Result<CoreState, EmulatorError> {
+            Err(EmulatorError::StateRejected)
+        }
+
+        fn load_state(&mut self, _state: &CoreState) -> Result<(), EmulatorError> {
+            Err(EmulatorError::StateRejected)
+        }
+
+        fn battery_save(&mut self) -> Option<Vec<u8>> {
+            None
+        }
+
+        fn load_battery_save(&mut self, _save: &[u8]) -> Result<(), EmulatorError> {
+            Err(EmulatorError::SaveRejected)
+        }
+
+        fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError> {
+            Err(EmulatorError::InvalidAddress {
+                address,
+                len: out.len(),
+            })
         }
     }
 

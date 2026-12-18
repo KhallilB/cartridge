@@ -33,7 +33,7 @@ Defends against unapproved file path loading in the emulator worker and save-sta
 `libmgba` FFI proves unstable in-process or cross-compiling CMake on Windows x64 consumes >1 week, in which case `EmulatorCore` swaps to an isolated child worker.
 
 ## Adoption
-In-process `libmgba` (`MgbaCore`), `EmulatorCore` trait, zero-JSON binary `tauri::ipc::Response`, and `cpal` audio ring buffer landed in `CRT-001` (PR #7); MPL-2.0 notice added in `THIRD_PARTY_LICENSES.md`. Revision-pinned save-state rejection remains scheduled for `CRT-012`.
+In-process `libmgba` (`MgbaCore`), `EmulatorCore` trait, zero-JSON binary `tauri::ipc::Response`, and `cpal` audio ring buffer landed in `CRT-001` (PR #7); MPL-2.0 notice added in `THIRD_PARTY_LICENSES.md`. The interactive `EmulatorService`, its `emu_*` commands, the binary `emu_frame` command, and revision-pinned save states landed in `CRT-012`.
 
 ## Validation
 - **Planned:** `CRT-001` (60 fps frame + `cpal` audio on homebrew fixture) and `CRT-012` (revision-pinned save-state rejection).
@@ -41,6 +41,7 @@ In-process `libmgba` (`MgbaCore`), `EmulatorCore` trait, zero-JSON binary `tauri
   - `CRT-001` (PR #7): `libmgba` 0.10.5 builds via `cmake` + `bindgen` 0.72 on macOS arm64 (27.2s cold local build), Ubuntu, and Windows x64 CI.
   - `mgba_ffi` unit tests boot `CRT-016` homebrew ROM, step 60 frames to red (`[255, 0, 0, 255]`), inject `GBA_KEY_A` to flip green (`[0, 255, 0, 255]`) in ~80–85 ms (~1.1 ms/frame), drain stereo PCM non-blocking via `rtrb`, and reject invalid/truncated ROMs with `EmulatorError::InvalidRom`.
   - Binary `153,600`-byte RGBA `tauri::ipc::Response` and `<canvas>` `ImageData` path verified (`cargo test --workspace` + `npm test`); persistent `cpal` owner thread verified with headless CI fallback across macOS, Linux, and Windows.
+  - `CRT-012`: save states tagged `(artifact_sha256, core_version)` reload only on the same ROM bytes and core build and otherwise fail with `STATE_INCOMPATIBLE`; `emu_reload_latest` boots the head revision in a fresh core and carries the battery save over within a project (`emulator::service`, `runtime::emulator`, and `mgba_ffi` tests).
 
 ## Links
 - [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md)

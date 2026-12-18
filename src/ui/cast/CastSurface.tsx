@@ -7,7 +7,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { DEFAULT_SCHEME_ID, type SchemeId, computeSchemePalette } from "../schemes";
+import {
+  DEFAULT_SCHEME_ID,
+  type SchemeId,
+  computeSchemePalette,
+  parseSchemeId,
+  schemeToCssVars,
+} from "../schemes";
 import { SPRINGS, type SpringState, stepSpring } from "../springs";
 import { createWebGL2CastRenderer } from "./castShader";
 import {
@@ -37,7 +43,7 @@ const getReducedMotion = (): boolean =>
 
 export function CastSurface({
   state,
-  scheme = DEFAULT_SCHEME_ID,
+  scheme,
   interactive = false,
   rendererFactory = createWebGL2CastRenderer,
   className,
@@ -65,7 +71,12 @@ export function CastSurface({
 
   const [mode, setMode] = useState<CastRenderMode>("flat");
   const [reducedMotion, setReducedMotion] = useState<boolean>(getReducedMotion);
-  const paletteRgb = useMemo(() => resolveCastPaletteRgb(computeSchemePalette(scheme)), [scheme]);
+  const [inheritedScheme, setInheritedScheme] = useState<SchemeId>(DEFAULT_SCHEME_ID);
+  const effectiveScheme = scheme ?? inheritedScheme;
+  const paletteRgb = useMemo(
+    () => resolveCastPaletteRgb(computeSchemePalette(effectiveScheme)),
+    [effectiveScheme],
+  );
 
   const paint = useCallback(() => {
     rendererRef.current?.render({
@@ -171,6 +182,26 @@ export function CastSurface({
   }, []);
 
   useEffect(() => {
+    const root = rootRef.current;
+    if (!root || scheme !== undefined) return;
+    const host = root.closest("[data-scheme]");
+    const sync = (): void => setInheritedScheme(parseSchemeId(host?.getAttribute("data-scheme")));
+    sync();
+    if (!host || typeof MutationObserver === "undefined") return;
+    const obs = new MutationObserver(sync);
+    obs.observe(host, { attributes: true, attributeFilter: ["data-scheme"] });
+    return () => obs.disconnect();
+  }, [scheme]);
+
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    for (const [k, v] of Object.entries(schemeToCssVars(effectiveScheme))) {
+      root.style.setProperty(k, v);
+    }
+  }, [effectiveScheme]);
+
+  useEffect(() => {
     kickLoop();
   }, [kickLoop]);
 
@@ -196,6 +227,7 @@ export function CastSurface({
       className={className ? `crt-cast-surface ${className}` : "crt-cast-surface"}
       data-cast-state={state}
       data-cast-mode={mode}
+      data-cast-scheme={effectiveScheme}
       onPointerDown={() => setPressed(true)}
       onPointerUp={() => setPressed(false)}
       onPointerLeave={() => {

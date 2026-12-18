@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { computeSchemePalette, schemeToCssVars } from "../schemes";
 import { CastSurface } from "./CastSurface";
-import type { CastMaterialState, CastRendererPort, CastUniforms } from "./types";
+import {
+  type CastMaterialState,
+  type CastRendererPort,
+  type CastUniforms,
+  resolveCastPaletteRgb,
+} from "./types";
 
 afterEach(() => {
   cleanup();
@@ -132,5 +138,43 @@ describe("CastSurface", () => {
     const last = fake.rendered[fake.rendered.length - 1];
     expect(last?.fillProgress).toBe(1);
     expect(last?.reducedMotion).toBe(true);
+  });
+
+  it("applies the resolved scheme to both CSS fallback variables and WebGL2 uniforms", () => {
+    mockReducedMotion(true);
+    const fake = createFakeRenderer();
+    const pineVars = schemeToCssVars("pine");
+    const pineRgb = resolveCastPaletteRgb(computeSchemePalette("pine"));
+
+    const { container, unmount } = render(
+      <CastSurface state="filled" scheme="pine" rendererFactory={() => fake.port}>
+        <span>10</span>
+      </CastSurface>,
+    );
+    const el = container.firstElementChild as HTMLElement;
+    expect(el.style.getPropertyValue("--crt-lead-body")).toBe(pineVars["--crt-lead-body"]);
+    expect(el.style.getPropertyValue("--crt-lead-film")).toBe(pineVars["--crt-lead-film"]);
+    expect(el.style.getPropertyValue("--crt-lead-deep")).toBe(pineVars["--crt-lead-deep"]);
+    expect(fake.rendered[fake.rendered.length - 1]?.bodyRgb).toEqual(pineRgb.body);
+    unmount();
+
+    // When scheme prop is omitted, inherits nearest [data-scheme] ancestor for both paths.
+    const fakeInherited = createFakeRenderer();
+    const amberVars = schemeToCssVars("amber");
+    const amberRgb = resolveCastPaletteRgb(computeSchemePalette("amber"));
+    const { container: c2 } = render(
+      <div data-scheme="amber">
+        <CastSurface state="filled" rendererFactory={() => fakeInherited.port}>
+          <span>10</span>
+        </CastSurface>
+      </div>,
+    );
+    const inheritedEl = c2.querySelector(".crt-cast-surface") as HTMLElement;
+    expect(inheritedEl.style.getPropertyValue("--crt-lead-body")).toBe(
+      amberVars["--crt-lead-body"],
+    );
+    expect(fakeInherited.rendered[fakeInherited.rendered.length - 1]?.bodyRgb).toEqual(
+      amberRgb.body,
+    );
   });
 });

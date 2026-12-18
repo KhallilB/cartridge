@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import {
+  type TauriTransport,
+  createPreviewStudioClient,
+  createTauriStudioClient,
+} from "../ipc/client";
+
+const TOKEN = "c0ffee".repeat(10);
+const CONNECTION = {
+  url: "http://127.0.0.1:4242/mcp",
+  manifest_path: "/Users/o'neil/App Support/mcp-session.json",
+  shim_path: "/Applications/Cartridge/mcp-stdio-shim",
+};
+const STDIO_ARGS =
+  "-- '/Applications/Cartridge/mcp-stdio-shim' --manifest '/Users/o'\\''neil/App Support/mcp-session.json'";
+const agyCommand = (token: string) =>
+  `agy mcp add --header "Authorization: Bearer ${token}" cartridge http://127.0.0.1:4242/mcp`;
+
+let copied: string[] = [];
+
+beforeEach(() => {
+  copied = [];
+  vi.stubGlobal(
+    "ClipboardItem",
+    class {
+      constructor(readonly parts: Record<string, Promise<Blob>>) {}
+    },
+  );
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      write: async ([item]: { parts: Record<string, Promise<Blob>> }[]) => {
+        const blob = await item?.parts["text/plain"];
+        const reader = new FileReader();
+        await new Promise((resolve) => {
+          reader.onload = resolve;
+          reader.readAsText(blob as Blob);
+        });
+        copied.push(String(reader.result));
+      },
+    },
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+async function openPanel(overrides: Record<string, () => unknown> = {}) {
+  const replies: Record<string, () => unknown> = {
+    mcp_connection: () => CONNECTION,
+    mcp_session_token: () => TOKEN,
+    command_invoke: () => [],
+    ...overrides,
+  };
+  const invoke = vi.fn<TauriTransport["invoke"]>(async (cmd) => replies[cmd]?.());
+  const client = createTauriStudioClient({ invoke, listen: async () => () => {} });
+  render(<App client={client} pickRom={async () => null} />);
+  fireEvent.click(screen.getByRole("button", { name: "Connect MCP…" }));
+  await screen.findByRole("dialog");
+  const tokenReads = () => invoke.mock.calls.filter(([cmd]) => cmd === "mcp_session_token").length;
+  return { tokenReads };
+}
+
+const page = () => document.body.textContent ?? "";
+const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+
+describe("MCP connection panel", () => {
+  it("shows the endpoint and a command per client without reading the token", async () => {
+    const { tokenReads } = await openPanel();
+    await waitFor(() => expect(page()).toContain(CONNECTION.url));
+    expect(page()).toContain(`claude mcp add --scope user cartridge ${STDIO_ARGS}`);
+    expect(page()).toContain(`codex mcp add cartridge ${STDIO_ARGS}`);
+    expect(page()).toContain(agyCommand("••••••••"));
+    // A built-in copy button on the masked text would hand out a command that can't work.
+    expect(screen.queryByRole("button", { name: "Copy code" })).toBeNull();
+    expect(tokenReads()).toBe(0);
+  });
+
+  it("shows the token on request, hides it again, and forgets it on close", async () => {
+    await openPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Show token" }));
+    await waitFor(() => expect(page()).toContain(agyCommand(TOKEN)));
+    press("Hide token");
+    expect(page()).not.toContain(TOKEN);
+
+    press("Show token");
+    await waitFor(() => expect(page()).toContain(TOKEN));
+    press("Close");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    press("Connect MCP…");
+    expect(await screen.findByRole("button", { name: "Show token" })).toBeTruthy();
+    expect(page()).not.toContain(TOKEN);
+  });
+
+  it("keeps the token hidden when an earlier read finishes after Hide", async () => {
+    const finish: (() => void)[] = [];
+    await openPanel({
+      mcp_session_token: () => new Promise((resolve) => finish.push(() => resolve(TOKEN))),
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Show token" }));
+    press("Show token");
+    finish[0]?.();
+    fireEvent.click(await screen.findByRole("button", { name: "Hide token" }));
+    finish[1]?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(page()).not.toContain(TOKEN);
+  });
+
+  it("starts the copy inside the click, before the token arrives", async () => {
+    await openPanel({ mcp_session_token: () => new Promise(() => {}) });
+    const write = vi.spyOn(navigator.clipboard, "write");
+    fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["C:\\Program Files\\Cartridge", "\\\\server\\share"])(
+    "quotes %s for Windows shells",
+    async (dir) => {
+      await openPanel({
+        mcp_connection: () => ({
+          ...CONNECTION,
+          manifest_path: `${dir}\\mcp-session.json`,
+          shim_path: `${dir}\\mcp-stdio-shim.exe`,
+        }),
+      });
+      const command = `codex mcp add cartridge "--" "${dir}\\mcp-stdio-shim.exe" --manifest "${dir}\\mcp-session.json"`;
+      await waitFor(() => expect(page()).toContain(command));
+    },
+  );
+
+  it("copies the working agy command while the screen stays masked", async () => {
+    await openPanel();
+    fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
+    await waitFor(() => expect(copied).toEqual([agyCommand(TOKEN)]));
+    expect(await screen.findByText("Copied, token included.")).toBeTruthy();
+    expect(page()).not.toContain(TOKEN);
+  });
+
+  it("says so when the token can't be read or the endpoint is unknown", async () => {
+    const broken = () => {
+      throw { code: "INTERNAL", message: "no session" };
+    };
+    await openPanel({ mcp_session_token: broken });
+    fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("no session");
+    expect(copied).toEqual([]);
+    cleanup();
+
+    await openPanel({ mcp_connection: broken });
+    expect((await screen.findByRole("alert")).textContent).toContain("no session");
+  });
+
+  it("falls back to the PATH and says how to get the helper when it is missing", async () => {
+    await openPanel({ mcp_connection: () => ({ ...CONNECTION, shim_path: null }) });
+    await waitFor(() => expect(page()).toContain("cargo build -p mcp-stdio-shim"));
+    expect(page()).toContain("codex mcp add cartridge -- mcp-stdio-shim --manifest");
+  });
+
+  it("is absent in the browser preview, which has no server", () => {
+    render(<App client={createPreviewStudioClient()} />);
+    expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
+  });
+});

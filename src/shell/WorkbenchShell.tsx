@@ -15,6 +15,8 @@ export interface WorkbenchShellProps {
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
   readonly onOpenProject?: () => void;
+  /** Extra toolbar control for connecting outside clients. */
+  readonly connect?: ReactNode;
   readonly schemeId?: SchemeId;
   readonly densityStorage?: StorageLike | null;
   readonly explorer?: ReactNode;
@@ -28,6 +30,7 @@ export function WorkbenchShell({
   onOpenPalette,
   onReconnect,
   onOpenProject,
+  connect,
   schemeId,
   densityStorage,
   explorer,
@@ -87,6 +90,7 @@ export function WorkbenchShell({
           >
             {density === "compact" ? "Compact" : "Comfortable"}
           </Button>
+          {connect}
           <Button variant="ghost" size="sm" onClick={onReconnect}>
             Resync
           </Button>

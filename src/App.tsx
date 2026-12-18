@@ -20,6 +20,7 @@ import {
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
+import { McpConnectionPanel } from "./mcp/McpConnectionPanel";
 import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
 import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
 import type { PickRom } from "./project/openProject";
@@ -316,6 +317,7 @@ export function App({ client: injectedClient, initialProjectId, pickRom }: AppPr
             inspector
           )
         }
+        connect={client.mcp && <McpConnectionPanel access={client.mcp} />}
         emulator={<EmulatorPreviewSlot />}
         activity={<ActivityStrip state={state} />}
       />

@@ -1,21 +1,14 @@
-import { Badge, Button, Toolbar } from "@kb.ui/react";
-import { type CSSProperties, type ReactNode, useState } from "react";
+import { Badge, Button, Status, Toolbar, Tooltip } from "@kb.ui/react";
+import { type CSSProperties, type ReactNode, useId, useState } from "react";
 import type { StudioState } from "../state/studioStore";
-import {
-  type StorageLike,
-  type UiDensity,
-  readUiDensity,
-  toggleUiDensity,
-  writeUiDensity,
-} from "../ui/density";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
+import { streamStatusLabel } from "./ActivityStrip";
 
 export interface WorkbenchShellProps {
   readonly state: StudioState;
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
   readonly schemeId?: SchemeId;
-  readonly densityStorage?: StorageLike | null;
   readonly explorer?: ReactNode;
   readonly workspace?: ReactNode;
   readonly emulator?: ReactNode;
@@ -27,24 +20,20 @@ export function WorkbenchShell({
   onOpenPalette,
   onReconnect,
   schemeId,
-  densityStorage,
   explorer,
   workspace,
   emulator,
   activity,
 }: WorkbenchShellProps) {
-  const [density, setDensity] = useState<UiDensity>(() => readUiDensity(densityStorage));
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activityTrayId = useId();
   const ready = state.connection.status === "ready" ? state.connection : null;
   const activeScheme: SchemeId = schemeId ?? (ready ? DEFAULT_SCHEME_ID : EMPTY_SCHEME_ID);
   const profileLabel = ready?.profileId ? `Layer 2 · ${ready.profileId}` : "Layer 1 · Generic";
-
-  const handleToggleDensity = () => {
-    setDensity((prev) => {
-      const next = toggleUiDensity(prev);
-      writeUiDensity(next, densityStorage);
-      return next;
-    });
-  };
+  const isResyncing =
+    state.connection.status === "loading" ||
+    (state.connection.status === "ready" && state.connection.resyncing);
+  const activityStatus = streamStatusLabel(state);
 
   const schemeVars: CSSProperties = schemeToCssVars(activeScheme);
 
@@ -53,7 +42,6 @@ export function WorkbenchShell({
       className="wb-shell crt-voice-reads"
       data-theme="dark"
       data-kb-surface="flat"
-      data-density={density}
       data-scheme={activeScheme}
       style={schemeVars}
     >
@@ -71,18 +59,30 @@ export function WorkbenchShell({
             <span>Jump to Entity</span>
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-pressed={density === "compact"}
-            aria-label={`Density: ${density}`}
-            onClick={handleToggleDensity}
-          >
-            {density === "compact" ? "Compact" : "Comfortable"}
-          </Button>
-          <Button variant="ghost" size="sm" onClick={onReconnect}>
-            Resync
-          </Button>
+          <Tooltip content="Resync workspace">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Resync workspace"
+              loading={isResyncing}
+              onClick={onReconnect}
+            >
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
+                <path d="M13.5 2.5v2.75h-2.75" />
+              </svg>
+            </Button>
+          </Tooltip>
         </Toolbar>
       </header>
 
@@ -109,15 +109,49 @@ export function WorkbenchShell({
           <div className="wb-pane-body">{workspace}</div>
         </main>
 
-        <aside className="wb-pane" aria-label="Emulator and Activity">
-          <div className="wb-right-split">
-            <section className="wb-emulator-well" data-kb-surface="recessed" aria-label="Emulator">
-              {emulator}
-            </section>
-            {activity}
-          </div>
+        <aside className="wb-pane" aria-label="Emulator">
+          <section className="wb-emulator-well" data-kb-surface="recessed" aria-label="Emulator">
+            {emulator}
+          </section>
         </aside>
       </div>
+
+      <section className="wb-activity-tray" aria-label="Activity tray">
+        <div className="wb-activity-tray-bar">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="wb-tray-toggle crt-voice-names"
+            aria-expanded={activityOpen}
+            aria-controls={activityTrayId}
+            onClick={() => setActivityOpen((open) => !open)}
+          >
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 12 12"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="wb-tray-chevron"
+              data-open={activityOpen ? "true" : "false"}
+              aria-hidden="true"
+            >
+              <path d="M3 7.5 6 4.5l3 3" />
+            </svg>
+            <span>Activity</span>
+            <span className="wb-tray-count crt-voice-counts">({state.activity.length})</span>
+          </Button>
+          <Status tone={activityStatus.tone} appearance="chip" compact live>
+            {activityStatus.text} · seq {state.lastSeq}
+          </Status>
+        </div>
+        <div id={activityTrayId} className="wb-activity-tray-body" hidden={!activityOpen}>
+          {activityOpen ? activity : null}
+        </div>
+      </section>
 
       <footer
         className="wb-statusbar crt-voice-counts"

@@ -41,6 +41,7 @@ describe("CartridgeObject", () => {
     );
     expect(container.querySelector('[data-scheme="smoke"]')).toBeTruthy();
     expect(screen.getByText(/no art loaded/i)).toBeTruthy();
+    expect(container.querySelectorAll(".crt-cartridge-contact")).toHaveLength(26);
 
     rerender(
       <CartridgeObject
@@ -82,6 +83,11 @@ describe("CartridgeObject", () => {
     );
 
     expect(container.querySelector('[data-render-mode="webgl2"]')).toBeTruthy();
+    expect(
+      screen.getByText(
+        /Homebrew Demo cartridge — Smoke empty state, seated, 3 visible revisions \(2 user, 1 agent\)/i,
+      ),
+    ).toBeTruthy();
     expect(renderedShots.length).toBeGreaterThanOrEqual(1);
     expect(renderedShots[0]?.ribs).toHaveLength(3);
     expect(renderedShots[0]?.floor).toBe(148);

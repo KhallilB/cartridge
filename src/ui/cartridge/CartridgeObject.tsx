@@ -50,6 +50,7 @@ export interface CartridgeObjectProps {
 }
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
+const CONTACT_OFFSETS_X: readonly number[] = Array.from({ length: 13 }, (_, i) => 6.75 + i * 4.5);
 const prefersReducedMotion = (): boolean =>
   typeof window !== "undefined" &&
   typeof window.matchMedia === "function" &&
@@ -247,6 +248,10 @@ export function CartridgeObject({
     seated,
   ]);
 
+  const userCount = ridges.filter((r) => r.provenance === "user").length;
+  const agentCount = ridges.length - userCount;
+  const a11ySummary = `${name} cartridge — ${artSrc ? "art loaded" : "Smoke empty state"}, ${seated ? "seated" : "unseated"}, ${ridges.length} visible revisions (${userCount} user, ${agentCount} agent)`;
+
   const vars: CSSProperties = {
     ...schemeToCssVars(effectiveScheme),
     width: `${canvasW}px`,
@@ -268,6 +273,7 @@ export function CartridgeObject({
       }}
       onPointerLeave={() => setPointer([0.5, 0.5])}
     >
+      <span className="crt-sr-only">{a11ySummary}</span>
       <canvas
         ref={canvasRef}
         className="crt-cartridge-canvas"
@@ -289,6 +295,28 @@ export function CartridgeObject({
             aria-hidden="true"
           >
             <path d={buildCartridgeOutlinePath()} className="crt-cartridge-shell-fill" />
+            <g className="crt-cartridge-contacts" data-visible={!seated ? "true" : "false"}>
+              {CONTACT_OFFSETS_X.map((dx) => (
+                <g key={dx}>
+                  <rect
+                    x={96 - dx - 1.35}
+                    y={109}
+                    width={2.7}
+                    height={10}
+                    rx={0.9}
+                    className="crt-cartridge-contact"
+                  />
+                  <rect
+                    x={96 + dx - 1.35}
+                    y={109}
+                    width={2.7}
+                    height={10}
+                    rx={0.9}
+                    className="crt-cartridge-contact"
+                  />
+                </g>
+              ))}
+            </g>
           </svg>
           <div className="crt-cartridge-stage">
             <CoreSample side="left" ridges={ridges} showFineDetail={detail.fineCuts > 0} />

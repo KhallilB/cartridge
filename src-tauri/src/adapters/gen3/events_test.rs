@@ -1,0 +1,289 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use serde_json::json;
+
+use super::*;
+use crate::adapters::gba_platform::GbaPlatformAdapter;
+use crate::adapters::gen3_engine::{
+    Gen3Adapter, Gen3Profile, SignatureCheck, EMERALD_EN_1_0_TOML, GBA_ROM_BASE_ADDR,
+};
+use crate::persistence::store::ProjectStore;
+use crate::runtime::entities::{
+    register_entity_commands, AdapterCatalog, EntityGetResponse, EntitySchemasResponse,
+    EntitySearchResponse,
+};
+use crate::runtime::events::EventBus;
+use crate::runtime::project::register_project_commands_with_adapters;
+use crate::runtime::registry::{CallerKind, CommandContext, CommandRegistry};
+use crate::runtime::writer::ProjectWriter;
+use crate::sdk::{CapabilityKind, GameAdapter, PlatformAdapter, ProfileMatch, StagedEdit};
+
+fn compute_gba_checksum(rom: &[u8]) -> u8 {
+    let sum = rom[0xA0..=0xBC]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b));
+    0u8.wrapping_sub(sum.wrapping_add(0x19))
+}
+
+fn write_ptr(rom: &mut [u8], off: usize, target_off: usize) {
+    let ptr = GBA_ROM_BASE_ADDR + target_off as u32;
+    rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
+}
+
+fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
+    let mut rom = vec![0u8; 0x2000];
+    rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
+    rom[0xBD] = compute_gba_checksum(&rom);
+
+    let t1 = 0x0400 + 40;
+    rom[t1 + 4..t1 + 8].copy_from_slice(&[0xC7, 0xBB, 0xD3, 0xFF]);
+    rom[t1 + 32] = 1;
+    write_ptr(&mut rom, t1 + 36, 0x0500);
+    rom[0x0500 + 2] = 15;
+    rom[0x0500 + 4..0x0500 + 6].copy_from_slice(&277u16.to_le_bytes());
+
+    write_ptr(&mut rom, 0x0600, 0x0610);
+    write_ptr(&mut rom, 0x0610, 0x0620);
+    write_ptr(&mut rom, 0x0620, 0x0640);
+    write_ptr(&mut rom, 0x0624, 0x0660);
+    rom[0x0630..0x0632].copy_from_slice(&0x015Eu16.to_le_bytes());
+    rom[0x0632..0x0634].copy_from_slice(&1u16.to_le_bytes());
+    rom[0x0634] = 3;
+
+    rom[0x0640..0x0644].copy_from_slice(&2u32.to_le_bytes());
+    rom[0x0644..0x0648].copy_from_slice(&2u32.to_le_bytes());
+    write_ptr(&mut rom, 0x0648, 0x0680);
+    write_ptr(&mut rom, 0x064C, 0x0690);
+    write_ptr(&mut rom, 0x0650, 0x06A0);
+    write_ptr(&mut rom, 0x0654, 0x06C0);
+    for (i, val) in [0x0001u16, 0x0402, 0x0803, 0x0C04].iter().enumerate() {
+        rom[0x0690 + i * 2..0x0692 + i * 2].copy_from_slice(&val.to_le_bytes());
+    }
+
+    rom[0x06A0] = 1;
+    write_ptr(&mut rom, 0x06A4, 0x0700);
+    write_ptr(&mut rom, 0x06A8, 0x0800);
+    write_ptr(&mut rom, 0x06AC, 0x0900);
+    let lz_tile = [0x10u8, 32, 0, 0, 0x60, 0x5A, 0xF0, 0x00, 0xA0, 0x00];
+    rom[0x0700..0x0700 + lz_tile.len()].copy_from_slice(&lz_tile);
+    rom[0x0802..0x0804].copy_from_slice(&0x03E0u16.to_le_bytes());
+    rom[0x0900..0x0902].copy_from_slice(&0x1234u16.to_le_bytes());
+
+    rom[0x06C0] = 0;
+    rom[0x06C1] = 1;
+    write_ptr(&mut rom, 0x06C4, 0x0A00);
+    write_ptr(&mut rom, 0x06C8, 0x0B00);
+    write_ptr(&mut rom, 0x06CC, 0x0C00);
+    rom[0x0A00..0x0A20].fill(0xA5);
+    rom[0x0B22..0x0B24].copy_from_slice(&0x7C00u16.to_le_bytes());
+    rom[0x0C00..0x0C02].copy_from_slice(&0x5678u16.to_le_bytes());
+
+    rom[0x0660] = 2;
+    write_ptr(&mut rom, 0x0664, 0x0D00);
+    rom[0x0D00] = 1;
+    rom[0x0D01] = 7;
+    rom[0x0D04..0x0D06].copy_from_slice(&10u16.to_le_bytes());
+    rom[0x0D06..0x0D08].copy_from_slice(&12u16.to_le_bytes());
+    rom[0x0D0C..0x0D0E].copy_from_slice(&1u16.to_le_bytes());
+    write_ptr(&mut rom, 0x0D10, 0x0E00);
+    rom[0x0E00..0x0E06].copy_from_slice(&[0x6A, 0x5A, 0x5C, 0x00, 0x01, 0x00]);
+
+    rom[0x0D18] = 2;
+    rom[0x0D19] = 3;
+    rom[0x0D1C..0x0D1E].copy_from_slice(&4u16.to_le_bytes());
+    rom[0x0D1E..0x0D20].copy_from_slice(&5u16.to_le_bytes());
+    write_ptr(&mut rom, 0x0D28, 0x0E20);
+    rom[0x0E20..0x0E23].copy_from_slice(&[0x6A, 0x5A, 0x02]);
+
+    let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+    let mut profile: Gen3Profile = toml::from_str(EMERALD_EN_1_0_TOML).expect("parse emerald toml");
+    profile.id = "synthetic-emerald-maps".into();
+    profile.base_sha256 = header.sha256;
+    profile.signatures.rom_size = rom.len();
+    profile.signatures.checks[2] = SignatureCheck {
+        name: "trainer_table_sentinel".into(),
+        offset: 0x0400,
+        expected_hex: "00000000".into(),
+    };
+    let trainers = profile
+        .tables
+        .records
+        .get_mut("trainers")
+        .expect("trainers");
+    trainers.offset = 0x0400;
+    trainers.count = 3;
+    profile.tables.maps = Some(MapTableConfig {
+        label: "Maps".into(),
+        groups_offset: 0x0600,
+        bank_sizes: vec![1],
+        primary_metatile_count: 1,
+        secondary_metatile_count: 1,
+        primary_palette_count: 1,
+        total_palettes: 2,
+        tiles_per_primary: 1,
+        tiles_per_secondary: 1,
+    });
+
+    let adapter = Gen3Adapter::from_profile(profile).expect("build map adapter");
+    (rom, adapter)
+}
+
+#[test]
+fn resolves_npc_events_to_linked_trainer_ids_and_script_offsets() {
+    let (mut rom, adapter) = synthetic_map_adapter_fixture();
+    let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+    assert!(matches!(
+        adapter.match_rom(&header, &rom),
+        ProfileMatch::Matched { capabilities, .. }
+            if capabilities.iter().any(|c| c.kind == CapabilityKind::MapView && c.available)
+    ));
+
+    let events = adapter
+        .list_entities(&rom, "map_events")
+        .expect("list map_events");
+    assert_eq!(events.len(), 2);
+    assert!(events[0].label.contains("trainer 1"));
+    assert!(!events[1].label.contains("trainer"));
+
+    let npc = adapter
+        .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))
+        .expect("read trainer NPC");
+    assert_eq!(npc.fields.get("x"), Some(&FieldValue::U16(10)));
+    assert_eq!(npc.fields.get("y"), Some(&FieldValue::U16(12)));
+    assert_eq!(
+        npc.fields.get("script_offset"),
+        Some(&FieldValue::U32(0x0E00))
+    );
+    assert_eq!(
+        npc.fields.get("linked_trainer_id"),
+        Some(&FieldValue::Text("1".into()))
+    );
+    assert_eq!(
+        npc.fields.get("linked_trainer_schema"),
+        Some(&FieldValue::Text("trainers".into()))
+    );
+
+    let regular = adapter
+        .read_entity(&rom, "map_events", &EntityId::from("0:0:1"))
+        .expect("read regular NPC");
+    assert_eq!(
+        regular.fields.get("linked_trainer_id"),
+        Some(&FieldValue::Text(String::new()))
+    );
+
+    let ro_edit = StagedEdit {
+        schema_id: "maps".into(),
+        id: EntityId::from("0:0"),
+        changes: BTreeMap::from([("music".into(), FieldValue::U16(1))]),
+    };
+    assert!(matches!(
+        adapter.apply_stage(&rom, &ro_edit),
+        Err(AdapterError::ConstraintViolation { .. })
+    ));
+
+    rom[0x0D10..0x0D14].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+    assert!(matches!(
+        adapter.read_entity(&rom, "map_events", &EntityId::from("0:0:0")),
+        Err(AdapterError::CodecError(_))
+    ));
+}
+
+#[tokio::test]
+async fn entity_queries_expose_decoded_maps_and_npc_links_via_schema_agnostic_dtos() {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir: PathBuf = std::env::temp_dir().join(format!(
+        "cartridge-gen3-maps-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("mkdir");
+
+    let (rom, adapter) = synthetic_map_adapter_fixture();
+    let store = ProjectStore::open(&dir).expect("store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let catalog = AdapterCatalog::new(vec![Arc::new(adapter)]);
+
+    let mut reg = CommandRegistry::new();
+    register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
+        .expect("register project commands");
+    register_entity_commands(&mut reg, platform, catalog).expect("register entity commands");
+    let ctx = CommandContext {
+        caller: CallerKind::Ui,
+        active_capabilities: BTreeSet::new(),
+        writer,
+        events,
+    };
+    let rom_path = dir.join("synthetic-map.gba");
+    fs::write(&rom_path, &rom).expect("write synthetic rom");
+    reg.dispatch(
+        "project_import",
+        json!({"id": "p-map", "rom_path": rom_path.to_string_lossy()}),
+        &ctx,
+    )
+    .await
+    .expect("import project");
+
+    let schemas: EntitySchemasResponse = serde_json::from_value(
+        reg.dispatch("entity_schemas", json!({"project_id": "p-map"}), &ctx)
+            .await
+            .expect("entity_schemas"),
+    )
+    .expect("parse schemas");
+    assert!(schemas.schemas.iter().any(|s| s.id == "maps"));
+    assert!(schemas.schemas.iter().any(|s| s.id == "map_events"));
+
+    let search: EntitySearchResponse = serde_json::from_value(
+        reg.dispatch(
+            "entity_search",
+            json!({"project_id": "p-map", "schema_id": "maps"}),
+            &ctx,
+        )
+        .await
+        .expect("entity_search maps"),
+    )
+    .expect("parse search");
+    assert_eq!(search.total, 1);
+
+    let map_get: EntityGetResponse = serde_json::from_value(
+        reg.dispatch(
+            "entity_get",
+            json!({"project_id": "p-map", "schema_id": "maps", "entity_id": "0:0"}),
+            &ctx,
+        )
+        .await
+        .expect("entity_get map"),
+    )
+    .expect("parse map");
+    assert_eq!(
+        map_get.record.fields.get("width"),
+        Some(&FieldValue::U32(2))
+    );
+    assert_eq!(
+        map_get.record.fields.get("primary_tiles"),
+        Some(&FieldValue::Bytes(vec![0x5Au8; 32]))
+    );
+
+    let ev_get: EntityGetResponse = serde_json::from_value(
+        reg.dispatch(
+            "entity_get",
+            json!({"project_id": "p-map", "schema_id": "map_events", "entity_id": "0:0:0"}),
+            &ctx,
+        )
+        .await
+        .expect("entity_get map_events"),
+    )
+    .expect("parse event");
+    assert_eq!(
+        ev_get.record.fields.get("linked_trainer_id"),
+        Some(&FieldValue::Text("1".into()))
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

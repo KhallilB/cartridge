@@ -287,3 +287,7 @@ fn parse_map_event_id(
 #[cfg(test)]
 #[path = "events_unit_test.rs"]
 mod unit_tests;
+
+#[cfg(test)]
+#[path = "events_test.rs"]
+mod tests;

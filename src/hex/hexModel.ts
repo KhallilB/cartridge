@@ -9,6 +9,18 @@ export interface RomRegion {
   readonly bytes: readonly number[];
 }
 
+export interface RomHunk {
+  readonly offset: number;
+  readonly before: readonly number[];
+  readonly after: readonly number[];
+}
+
+export interface RomDiff {
+  readonly hunks: readonly RomHunk[];
+  readonly total: number;
+  readonly nextOffset: number | null;
+}
+
 export interface HexRow {
   readonly offset: string;
   readonly hex: string;
@@ -59,4 +71,20 @@ export function parseRomRegion(raw: unknown): ParseResult<RomRegion> {
     return { ok: false, error: "invalid RomRegion" };
   }
   return { ok: true, value: { rev: raw.rev, offset: raw.offset, bytes: raw.bytes } };
+}
+
+export function parseRomDiff(raw: unknown): ParseResult<RomDiff> {
+  const invalid = { ok: false, error: "invalid RomDiff" } as const;
+  if (!isRecord(raw) || !isCount(raw.total_hunks) || !Array.isArray(raw.hunks)) return invalid;
+  const hunks: RomHunk[] = [];
+  for (const hunk of raw.hunks) {
+    if (!isRecord(hunk) || !isCount(hunk.offset)) return invalid;
+    if (!isBytes(hunk.base_bytes) || !isBytes(hunk.new_bytes)) return invalid;
+    hunks.push({ offset: hunk.offset, before: hunk.base_bytes, after: hunk.new_bytes });
+  }
+  const next = raw.next_offset;
+  if (next !== null && !isCount(next)) return invalid;
+  // A cursor at or behind the last hunk would page over the same changes forever.
+  if (next !== null && next <= (hunks.at(-1)?.offset ?? -1)) return invalid;
+  return { ok: true, value: { hunks, total: raw.total_hunks, nextOffset: next } };
 }

@@ -1,13 +1,16 @@
 import { Tabs } from "@kb.ui/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, CapabilityKind } from "../ipc/contracts";
 import { BytesPanel } from "./BytesPanel";
+import { ChangesPanel, FIRST_COMPARISON } from "./ChangesPanel";
+import { rowStart } from "./hexModel";
 import "./hex.css";
 
-export type WorkspaceTab = "inspector" | "bytes";
+export type WorkspaceTab = "inspector" | "bytes" | "changes";
 
-const isTab = (value: unknown): value is WorkspaceTab => value === "inspector" || value === "bytes";
+const isTab = (value: unknown): value is WorkspaceTab =>
+  value === "inspector" || value === "bytes" || value === "changes";
 
 export interface HexDiffViewProps {
   readonly client: StudioClient;
@@ -20,7 +23,7 @@ export interface HexDiffViewProps {
   readonly inspector: ReactNode;
 }
 
-/** Workspace tabs: the schema inspector beside read-only Layer 1 bytes. */
+/** Workspace tabs: the schema inspector beside read-only Layer 1 bytes and revision changes. */
 export function HexDiffView({
   client,
   projectId,
@@ -32,6 +35,8 @@ export function HexDiffView({
   inspector,
 }: HexDiffViewProps) {
   const [offset, setOffset] = useState(0);
+  const [comparison, setComparison] = useState(FIRST_COMPARISON);
+  const bytesTab = useRef<HTMLButtonElement>(null);
 
   const gated = (kind: CapabilityKind, panel: ReactNode) => {
     const cap = capabilities.find((c) => c.kind === kind);
@@ -46,7 +51,10 @@ export function HexDiffView({
       {/* Focus returning here when the palette closes must not switch tabs. */}
       <Tabs.List aria-label="Workspace views" activateOnFocus={false}>
         <Tabs.Tab value="inspector">Inspector</Tabs.Tab>
-        <Tabs.Tab value="bytes">Bytes</Tabs.Tab>
+        <Tabs.Tab value="bytes" ref={bytesTab}>
+          Bytes
+        </Tabs.Tab>
+        <Tabs.Tab value="changes">Changes</Tabs.Tab>
       </Tabs.List>
       {/* Mounted while hidden, or switching tabs would drop unsaved edits. */}
       <Tabs.Panel value="inspector" keepMounted>
@@ -62,6 +70,24 @@ export function HexDiffView({
             romSize={romSize}
             offset={offset}
             onOffsetChange={setOffset}
+          />,
+        )}
+      </Tabs.Panel>
+      <Tabs.Panel value="changes">
+        {gated(
+          "byte_diff",
+          <ChangesPanel
+            client={client}
+            projectId={projectId}
+            headRev={headRev}
+            comparison={comparison}
+            onCompare={setComparison}
+            onShowBytes={(target) => {
+              setOffset(rowStart(target));
+              onTabChange("bytes");
+              // The pressed button unmounts with its panel, which would drop keyboard focus.
+              bytesTab.current?.focus();
+            }}
           />,
         )}
       </Tabs.Panel>

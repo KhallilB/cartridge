@@ -1,5 +1,5 @@
 import type { CSSProperties } from "react";
-import type { CoreSampleRidge } from "./geometry";
+import { type CoreSampleRidge, describeProvenance } from "./geometry";
 
 export interface CoreSampleProps {
   readonly side: "left" | "right";
@@ -8,12 +8,10 @@ export interface CoreSampleProps {
 }
 
 export function CoreSample({ side, ridges, showFineDetail }: CoreSampleProps) {
-  const userCount = ridges.filter((r) => r.provenance === "user").length;
-  const agentCount = ridges.length - userCount;
   const label =
     ridges.length === 0
       ? "Core sample: no revisions yet"
-      : `Core sample (${side}): ${ridges.length} revisions (${userCount} user, ${agentCount} agent)`;
+      : `Core sample (${side}): ${ridges.length} revisions (${describeProvenance(ridges)})`;
 
   return (
     <fieldset

@@ -10,6 +10,11 @@ export type UniformSetter = (
   locs: Readonly<Record<string, WebGLUniformLocation | null>>,
 ) => void;
 
+export interface DrawOptions {
+  readonly clipBottomPx?: number;
+  readonly textureSource?: TexImageSource | null;
+}
+
 export interface SharedWebGL2Compositor {
   registerMaterial(def: CastMaterialDefinition): void;
   hasMaterial(id: string): boolean;
@@ -19,6 +24,7 @@ export interface SharedWebGL2Compositor {
     target: HTMLCanvasElement,
     targetCtx: CanvasRenderingContext2D,
     setUniforms: UniformSetter,
+    options?: DrawOptions,
   ): void;
   release(onContextLost?: () => void): void;
 }
@@ -71,6 +77,7 @@ export function createWebGL2Compositor(
   let glCanvas: HTMLCanvasElement | null = null;
   let gl: WebGL2RenderingContext | null = null;
   let vao: WebGLVertexArrayObject | null = null;
+  let tex: WebGLTexture | null = null;
   let refCount = 0;
   let lost = false;
 
@@ -81,10 +88,11 @@ export function createWebGL2Compositor(
     }
     if (gl) {
       for (const compiled of programs.values()) gl.deleteProgram(compiled.program);
+      if (tex) gl.deleteTexture(tex);
       if (vao) gl.deleteVertexArray(vao);
     }
     programs.clear();
-    glCanvas = gl = vao = null;
+    glCanvas = gl = vao = tex = null;
     lost = false;
   };
 
@@ -97,6 +105,7 @@ export function createWebGL2Compositor(
   const onRestored = (): void => {
     if (!gl) return;
     programs.clear();
+    tex = null;
     vao = gl.createVertexArray();
     lost = !vao;
   };
@@ -154,7 +163,7 @@ export function createWebGL2Compositor(
       if (onContextLost) lostListeners.add(onContextLost);
       return true;
     },
-    draw(materialId, target, targetCtx, setUniforms) {
+    draw(materialId, target, targetCtx, setUniforms, options) {
       if (!glCanvas || !gl || !vao || lost) return;
       const compiled = ensureProgram(materialId);
       if (!compiled) return;
@@ -163,12 +172,43 @@ export function createWebGL2Compositor(
       if (glCanvas.width < w) glCanvas.width = w;
       if (glCanvas.height < h) glCanvas.height = h;
       gl.viewport(0, 0, w, h);
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      const clipBottom = Math.max(0, Math.min(h, Math.round(options?.clipBottomPx ?? 0)));
+      if (clipBottom > 0) {
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(0, clipBottom, w, Math.max(0, h - clipBottom));
+      }
+      if (options?.textureSource) {
+        if (!tex) {
+          tex = gl.createTexture();
+          if (tex) {
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          }
+        }
+        if (tex) {
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, tex);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, 0);
+          gl.texImage2D(
+            gl.TEXTURE_2D,
+            0,
+            gl.RGBA,
+            gl.RGBA,
+            gl.UNSIGNED_BYTE,
+            options.textureSource,
+          );
+        }
+      }
       gl.useProgram(compiled.program);
       gl.bindVertexArray(vao);
       setUniforms(gl, compiled.locs);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
+      if (clipBottom > 0) gl.disable(gl.SCISSOR_TEST);
       targetCtx.clearRect(0, 0, w, h);
       targetCtx.drawImage(glCanvas, 0, glCanvas.height - h, w, h, 0, 0, w, h);
     },

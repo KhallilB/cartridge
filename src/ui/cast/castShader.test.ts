@@ -1,7 +1,12 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { computeSchemePalette } from "../schemes";
-import { createCastRendererOn, createSharedCompositor } from "./castShader";
+import {
+  CAST_MATERIAL,
+  createCartridgeRendererOn,
+  createCastRendererOn,
+  createSharedCompositor,
+} from "./castShader";
 import { DEFAULT_LIGHT_DIR, resolveCastPaletteRgb } from "./types";
 
 function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boolean }) {
@@ -11,10 +16,14 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     programsCreated: 0,
     deletedPrograms: 0,
     deletedVaos: 0,
+    deletedTextures: 0,
     drawCalls: 0,
+    scissorCalls: 0,
+    texUploads: 0,
   };
   const compileOk = overrides?.compileOk ?? true;
   const linkOk = overrides?.linkOk ?? true;
+  const uniforms = new Map<string, unknown>();
 
   const mock = {
     VERTEX_SHADER: 0x8b31,
@@ -23,6 +32,18 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     LINK_STATUS: 0x8b82,
     TRIANGLES: 0x0004,
     COLOR_BUFFER_BIT: 0x4000,
+    SCISSOR_TEST: 0x0c11,
+    TEXTURE0: 0x84c0,
+    TEXTURE_2D: 0x0de1,
+    TEXTURE_MIN_FILTER: 0x2801,
+    TEXTURE_MAG_FILTER: 0x2800,
+    TEXTURE_WRAP_S: 0x2802,
+    TEXTURE_WRAP_T: 0x2803,
+    LINEAR: 0x2601,
+    CLAMP_TO_EDGE: 0x812f,
+    UNPACK_FLIP_Y_WEBGL: 0x9240,
+    RGBA: 0x1908,
+    UNSIGNED_BYTE: 0x1401,
     createShader: vi.fn(() => {
       counts.shadersCreated += 1;
       return {};
@@ -50,10 +71,41 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     }),
     getUniformLocation: vi.fn((_prog: unknown, name: string) => ({ name })),
     useProgram: vi.fn(),
-    uniform1i: vi.fn(),
-    uniform1f: vi.fn(),
-    uniform2f: vi.fn(),
-    uniform3f: vi.fn(),
+    uniform1i: vi.fn((loc: { name: string } | null, v: number) => {
+      if (loc) uniforms.set(loc.name, v);
+    }),
+    uniform1f: vi.fn((loc: { name: string } | null, v: number) => {
+      if (loc) uniforms.set(loc.name, v);
+    }),
+    uniform2f: vi.fn((loc: { name: string } | null, a: number, b: number) => {
+      if (loc) uniforms.set(loc.name, [a, b]);
+    }),
+    uniform3f: vi.fn((loc: { name: string } | null, r: number, g: number, b: number) => {
+      if (loc) uniforms.set(loc.name, [r, g, b]);
+    }),
+    uniform3fv: vi.fn((loc: { name: string } | null, v: Float32Array | readonly number[]) => {
+      if (loc) uniforms.set(loc.name, Array.from(v));
+    }),
+    uniform4f: vi.fn((loc: { name: string } | null, a: number, b: number, c: number, d: number) => {
+      if (loc) uniforms.set(loc.name, [a, b, c, d]);
+    }),
+    uniformMatrix2fv: vi.fn(),
+    enable: vi.fn(),
+    disable: vi.fn(),
+    scissor: vi.fn(() => {
+      counts.scissorCalls += 1;
+    }),
+    createTexture: vi.fn(() => ({})),
+    activeTexture: vi.fn(),
+    bindTexture: vi.fn(),
+    texParameteri: vi.fn(),
+    pixelStorei: vi.fn(),
+    texImage2D: vi.fn(() => {
+      counts.texUploads += 1;
+    }),
+    deleteTexture: vi.fn(() => {
+      counts.deletedTextures += 1;
+    }),
     viewport: vi.fn(),
     clearColor: vi.fn(),
     clear: vi.fn(),
@@ -62,7 +114,7 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     }),
   };
 
-  return { gl: mock as unknown as WebGL2RenderingContext, counts };
+  return { gl: mock as unknown as WebGL2RenderingContext, counts, uniforms };
 }
 
 function createTargetCanvas() {
@@ -216,5 +268,65 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     renderer.dispose();
     expect(mock.counts.deletedPrograms).toBe(mock.counts.programsCreated);
     expect(mock.counts.deletedVaos).toBe(2);
+  });
+
+  it("uses the canonical JC cast/cartridge shader with clear glass, traces, ridges, and art texture", () => {
+    const frag = CAST_MATERIAL.frag;
+    expect(frag).toContain("float body(vec2 c");
+    expect(frag).toContain("float slab(vec2 c");
+    expect(frag).toContain("float window(vec2 c");
+    expect(frag).toContain("float traces(vec2 q)");
+    expect(frag).toContain("vec3 glass(vec2 p");
+    expect(frag).toContain("u_ribs");
+    expect(frag).toContain("u_tex");
+  });
+
+  it("renders a cartridge shot with ribs, art texture upload, floor scissoring, and texture cleanup", () => {
+    const glCanvas = document.createElement("canvas");
+    const mock = createMockWebGL2Context();
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const renderer = createCartridgeRendererOn(compositor);
+    const { canvas } = createTargetCanvas();
+    const rgb = resolveCastPaletteRgb(computeSchemePalette("cobalt"));
+    const artCanvas = document.createElement("canvas");
+
+    expect(renderer.mount(canvas)).toBe(true);
+    renderer.resize(260, 196, 2);
+    renderer.render({
+      width: 260,
+      height: 196,
+      dpr: 2,
+      cx: 130,
+      cy: 105,
+      halfWidth: 96,
+      radius: 8,
+      darkTheme: true,
+      live: 1,
+      press: 0,
+      point: [0.5, 0.5],
+      floor: 148,
+      filmRgb: rgb.film,
+      bodyRgb: rgb.body,
+      deepRgb: rgb.deep,
+      metalRgb: [0.86, 0.58, 0.22],
+      ribs: [
+        { filmRgb: rgb.film, agent: false },
+        { filmRgb: rgb.body, agent: true },
+      ],
+      ribShift: 0,
+      art: { source: artCanvas, on: 1, x: 70, y: 49, w: 120, h: 80 },
+    });
+
+    expect(mock.counts.drawCalls).toBe(1);
+    expect(mock.counts.texUploads).toBe(1);
+    expect(mock.counts.scissorCalls).toBe(1);
+    expect(mock.uniforms.get("u_shape")).toBe(1);
+    expect(mock.uniforms.get("u_ribs")).toEqual([2, 0]);
+    expect(mock.uniforms.get("u_live")).toBe(1);
+
+    renderer.dispose();
+    expect(mock.counts.deletedTextures).toBe(1);
+    expect(mock.counts.deletedVaos).toBe(1);
   });
 });

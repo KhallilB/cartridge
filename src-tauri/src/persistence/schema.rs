@@ -9,9 +9,10 @@ const PRAGMAS: &str = "PRAGMA journal_mode=WAL;PRAGMA foreign_keys=ON;PRAGMA syn
 
 // Append-only migration list: never edit or reorder shipped SQL files.
 static MIGRATIONS: LazyLock<Migrations<'static>> = LazyLock::new(|| {
-    Migrations::new(vec![M::up(include_str!(
-        "migrations/0001_initial_schema.sql"
-    ))])
+    Migrations::new(vec![
+        M::up(include_str!("migrations/0001_initial_schema.sql")),
+        M::up(include_str!("migrations/0002_checkpoints.sql")),
+    ])
 });
 
 /// Embedded schema migration registry tracked via SQLite `PRAGMA user_version`.

@@ -9,7 +9,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::emulator::service::ServiceError;
-use crate::persistence::store::PersistenceError as Pe;
+use crate::persistence::store::{
+    PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
+    MAX_CHECKPOINT_LIST_LIMIT,
+};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::BytePatch;
@@ -229,6 +232,29 @@ struct FocusParams {
     summary: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointPinParams {
+    project_id: String,
+    rev: i64,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointListParams {
+    project_id: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRewindParams {
+    project_id: String,
+    checkpoint_id: String,
+}
+
 pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
     add(
         reg,
@@ -408,7 +434,66 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .publish(r.project_id, StudioEventKind::AgentFocus, body);
             serde_json::to_value(&ev).map_err(|e| RuntimeError::Internal(e.to_string()))
         },
+    )?;
+    let s = json!({"type": "string", "minLength": 1});
+    let pin_p = json!({"project_id": s, "rev": {"type": "integer", "minimum": 0}, "label": {"type": "string", "minLength": 1, "maxLength": MAX_CHECKPOINT_LABEL_LEN}});
+    let list_p = json!({"project_id": s, "offset": {"type": "integer", "minimum": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": MAX_CHECKPOINT_LIST_LIMIT}});
+    add(
+        reg,
+        "checkpoint_pin",
+        "Pin a committed revision as a named manual checkpoint",
+        RiskLevel::CommitMutation,
+        obj_schema(&["project_id", "rev", "label"], pin_p),
+        |p, c| async move {
+            let r: CheckpointPinParams = parse(p)?;
+            if r.rev < 0 {
+                return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
+            }
+            let v = c
+                .writer
+                .pin_checkpoint(&r.project_id, r.rev, &r.label)
+                .await?;
+            to_json(&v)
+        },
+    )?;
+    add(
+        reg,
+        "checkpoint_list",
+        "List project checkpoints newest-first with bounded pagination",
+        RiskLevel::ReadOnly,
+        obj_schema(&["project_id"], list_p),
+        |p, c| async move {
+            let r: CheckpointListParams = parse(p)?;
+            let n = r.limit.unwrap_or(DEFAULT_CHECKPOINT_LIST_LIMIT);
+            let v = c
+                .writer
+                .list_checkpoints(&r.project_id, r.offset.unwrap_or(0), n)
+                .await?;
+            to_json(&v)
+        },
+    )?;
+    add(
+        reg,
+        "checkpoint_rewind",
+        "Rewind a project to a checkpoint by committing a new forward revision",
+        RiskLevel::CommitMutation,
+        obj_schema(
+            &["project_id", "checkpoint_id"],
+            json!({"project_id": s, "checkpoint_id": s}),
+        ),
+        |p, c| async move {
+            let r: CheckpointRewindParams = parse(p)?;
+            let v = c
+                .writer
+                .rewind_to_checkpoint(&r.project_id, &r.checkpoint_id)
+                .await?;
+            to_json(&v)
+        },
     )
+}
+
+fn obj_schema(required: &[&str], properties: Value) -> Value {
+    json!({"type": "object", "additionalProperties": false, "required": required, "properties": properties})
 }
 
 pub(crate) fn add<F, Fut>(

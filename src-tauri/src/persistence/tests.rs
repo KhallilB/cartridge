@@ -88,9 +88,15 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
     let user_version: i64 = conn
         .query_row("PRAGMA user_version;", [], |r| r.get(0))
         .expect("user_version");
-    assert_eq!(user_version, 1);
+    assert_eq!(user_version, 2);
 
-    for table in ["projects", "revisions", "proposals", "events"] {
+    for table in [
+        "projects",
+        "revisions",
+        "proposals",
+        "events",
+        "checkpoints",
+    ] {
         let exists: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
@@ -404,4 +410,213 @@ fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
             .expect("read rev 3 blob"),
         b"rom-v0"
     );
+}
+
+#[test]
+fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
+    schema::migrations()
+        .validate()
+        .expect("embedded SQLite migrations must validate cleanly");
+
+    let dir = TempDir::new("checkpoints");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let proj = store
+        .create_project("p1", "Checkpoint Test", b"rom-v0")
+        .expect("create p1");
+    let _other = store
+        .create_project("p2", "Other Project", b"rom-other")
+        .expect("create p2");
+
+    // Foreign-key enforcement rejects checkpoints pointing to a non-existent (project_id, rev).
+    {
+        let conn = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+        conn.execute_batch("PRAGMA foreign_keys=ON;")
+            .expect("enable foreign keys");
+        let fk_err = conn.execute(
+            "INSERT INTO checkpoints (id, project_id, rev, label, kind, created_at) VALUES ('chk-bad', 'p1', 99, 'Invalid', 'manual', 10)",
+            [],
+        );
+        assert!(fk_err.is_err(), "foreign key must reject unknown revision");
+    }
+
+    // Empty/whitespace labels and unknown revisions fail closed.
+    let blank_err = store
+        .pin_checkpoint(
+            "p1",
+            0,
+            "   ",
+            crate::persistence::store::CheckpointKind::Manual,
+            10,
+        )
+        .expect_err("whitespace label must fail");
+    assert!(matches!(blank_err, PersistenceError::InvalidInput(_)));
+    assert_eq!(
+        store.pin_checkpoint(
+            "p1",
+            42,
+            "Missing Rev",
+            crate::persistence::store::CheckpointKind::Manual,
+            10,
+        ),
+        Err(PersistenceError::NotFound)
+    );
+
+    // Commit rev 1 and pin checkpoints on rev 0 and rev 1.
+    let prop = store
+        .propose(NewProposal {
+            id: "prop-1".into(),
+            project_id: "p1".into(),
+            request_id: "req-1".into(),
+            expected_revision: 0,
+            patch_json: "{}".into(),
+            expires_at: 1_000,
+        })
+        .expect("propose");
+    let rev1 = store
+        .commit_proposal("p1", &prop.id, b"rom-v1", 20)
+        .expect("commit rev 1");
+
+    let c0 = store
+        .pin_checkpoint(
+            "p1",
+            0,
+            "  Base Snapshot  ",
+            crate::persistence::store::CheckpointKind::Manual,
+            30,
+        )
+        .expect("pin rev 0");
+    assert_eq!(c0.label, "Base Snapshot");
+    assert_eq!(c0.summary, "base");
+    assert_eq!(c0.blob_sha256, proj.base_blob_sha256);
+
+    let c1 = store
+        .pin_checkpoint(
+            "p1",
+            rev1.rev,
+            "After Edit",
+            crate::persistence::store::CheckpointKind::Auto,
+            40,
+        )
+        .expect("pin rev 1");
+    assert_eq!(c1.summary, "proposal:prop-1");
+
+    // Newest-first ordering: rev DESC, created_at DESC, id DESC.
+    let page = store
+        .list_checkpoints_page("p1", 0, 50, 64 * 1024)
+        .expect("list checkpoints");
+    assert_eq!(page.total, 2);
+    assert!(!page.truncated);
+    assert_eq!(page.next_offset, None);
+    assert_eq!(page.items.len(), 2);
+    assert_eq!(page.items[0].id, c1.id);
+    assert_eq!(page.items[1].id, c0.id);
+
+    // Pagination and byte-budget truncation advance cursor without stalling.
+    let p_one = store
+        .list_checkpoints_page("p1", 0, 1, 64 * 1024)
+        .expect("page 1");
+    assert_eq!(
+        (p_one.items.len(), p_one.truncated, p_one.next_offset),
+        (1, true, Some(1))
+    );
+    assert_eq!(p_one.items[0].id, c1.id);
+    let p_two = store
+        .list_checkpoints_page("p1", 1, 1, 64 * 1024)
+        .expect("page 2");
+    assert_eq!(
+        (p_two.items.len(), p_two.truncated, p_two.next_offset),
+        (1, false, None)
+    );
+    assert_eq!(p_two.items[0].id, c0.id);
+    // Tiny byte budget still emits at least 1 item so cursor never stalls.
+    let tiny = store
+        .list_checkpoints_page("p1", 0, 50, 1)
+        .expect("tiny budget page");
+    assert_eq!(
+        (tiny.items.len(), tiny.truncated, tiny.next_offset),
+        (1, true, Some(1))
+    );
+    assert!(matches!(
+        store.pin_checkpoint(
+            "p1",
+            0,
+            &"x".repeat(257),
+            crate::persistence::store::CheckpointKind::Manual,
+            41
+        ),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.list_checkpoints_page("p1", 0, 201, 64 * 1024),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+
+    // Rewind to c0 creates forward-only rev 2 without duplicating blobs or mutating history.
+    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let blobs_before = fs::read_dir(&blobs_dir).expect("blobs dir").count();
+    let rev2 = store
+        .rewind_to_checkpoint("p1", &c0.id, 50)
+        .expect("rewind to c0");
+    assert_eq!(rev2.rev, 2);
+    assert_eq!(rev2.parent_rev, Some(1));
+    assert_eq!(rev2.blob_sha256, proj.base_blob_sha256);
+    assert_eq!(rev2.summary, "Rewind to checkpoint: Base Snapshot");
+    assert_eq!(
+        fs::read_dir(&blobs_dir).expect("blobs dir").count(),
+        blobs_before
+    );
+    assert_eq!(store.list_revisions("p1").expect("revs").len(), 3);
+
+    // Cross-project and unknown checkpoints fail closed with NotFound.
+    assert_eq!(
+        store.rewind_to_checkpoint("p2", &c0.id, 51),
+        Err(PersistenceError::NotFound)
+    );
+    assert_eq!(
+        store.rewind_to_checkpoint("p1", "chk-does-not-exist", 52),
+        Err(PersistenceError::NotFound)
+    );
+
+    // Corrupting the target blob fails closed without advancing head_rev.
+    let blob_path = blobs_dir.join(&proj.base_blob_sha256);
+    fs::write(&blob_path, b"corrupted").expect("corrupt blob");
+    let corrupt_err = store
+        .rewind_to_checkpoint("p1", &c0.id, 53)
+        .expect_err("corrupt blob must fail closed");
+    assert!(matches!(
+        corrupt_err,
+        PersistenceError::BlobIntegrityMismatch { .. }
+    ));
+    assert_eq!(store.get_project("p1").expect("proj").head_rev, 2);
+}
+
+#[test]
+fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
+    let dir = TempDir::new("atomic-import");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+
+    // Failing checkpoint validation inside the combined transaction rolls back the project row.
+    let err = store
+        .create_project_with_checkpoint("p-atomic", "Atomic ROM", b"rom-atomic", "   ", 100)
+        .expect_err("blank initial checkpoint label must fail");
+    assert!(matches!(err, PersistenceError::InvalidInput(_)));
+    assert_eq!(
+        store.get_project("p-atomic"),
+        Err(PersistenceError::NotFound)
+    );
+    assert!(store.list_revisions("p-atomic").expect("revs").is_empty());
+
+    // Retrying with the same project_id succeeds because nothing was committed on failure.
+    let (proj, chk) = store
+        .create_project_with_checkpoint(
+            "p-atomic",
+            "Atomic ROM",
+            b"rom-atomic",
+            "Initial import",
+            101,
+        )
+        .expect("retry succeeds atomically");
+    assert_eq!(proj.id, "p-atomic");
+    assert_eq!(chk.label, "Initial import");
+    assert_eq!(chk.rev, 0);
 }

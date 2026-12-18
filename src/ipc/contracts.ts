@@ -1,6 +1,10 @@
 import type {
   CapabilityDescriptor,
   CapabilityKind,
+  CheckpointKind,
+  CheckpointListResponse,
+  CheckpointPinnedEvent,
+  CheckpointRecord,
   CommandMeta,
   EntitySchema,
   EntitySchemasResponse,
@@ -48,6 +52,7 @@ const isNullableStr = (v: unknown): v is string | null => v === null || typeof v
 const isCapKind = (v: unknown): v is CapabilityKind =>
   typeof v === "string" && CAPABILITY_KINDS.has(v);
 const isRisk = (v: unknown): v is RiskLevel => typeof v === "string" && RISK_LEVELS.has(v);
+const isCheckpointKind = (v: unknown): v is CheckpointKind => v === "manual" || v === "auto";
 
 function parseArray<T>(
   raw: unknown,
@@ -320,4 +325,43 @@ export function parseCommandMetaList(raw: unknown): ParseResult<readonly Command
       input_schema: item.input_schema ?? null,
     });
   });
+}
+
+export function parseCheckpointRecord(raw: unknown): ParseResult<CheckpointRecord> {
+  if (!isRecord(raw)) return fail("invalid CheckpointRecord");
+  const { id, project_id, rev, label, kind, summary, blob_sha256, created_at } = raw;
+  if (!isNonEmpty(id) || !isNonEmpty(project_id) || !isNonNegInt(rev) || !isNonEmpty(label)) {
+    return fail("invalid CheckpointRecord");
+  }
+  if (
+    !isCheckpointKind(kind) ||
+    typeof summary !== "string" ||
+    !isNonEmpty(blob_sha256) ||
+    !isSafeInt(created_at)
+  ) {
+    return fail("invalid CheckpointRecord");
+  }
+  return ok({ id, project_id, rev, label, kind, summary, blob_sha256, created_at });
+}
+
+export function parseCheckpointListResponse(raw: unknown): ParseResult<CheckpointListResponse> {
+  if (!isRecord(raw)) return fail("invalid CheckpointListResponse");
+  const { project_id, total, offset, limit, truncated, next_offset } = raw;
+  if (!isNonEmpty(project_id) || !isNonNegInt(total) || !isNonNegInt(offset) || !isNonNegInt(limit))
+    return fail("invalid CheckpointListResponse");
+  if (typeof truncated !== "boolean" || (next_offset !== null && !isNonNegInt(next_offset)))
+    return fail("invalid CheckpointListResponse");
+  const items = parseArray(raw.items, "items", parseCheckpointRecord);
+  return items.ok
+    ? ok({ project_id, items: items.value, total, offset, limit, truncated, next_offset })
+    : items;
+}
+
+export function parseCheckpointPinnedEvent(raw: unknown): ParseResult<CheckpointPinnedEvent> {
+  const ev = parseStudioEvent(raw);
+  if (!ev.ok) return ev;
+  if (ev.value.kind !== "checkpoint.pinned") return fail("expected checkpoint.pinned event");
+  const payload = parseCheckpointRecord(ev.value.payload);
+  if (!payload.ok) return payload;
+  return ok({ ...ev.value, kind: "checkpoint.pinned", payload: payload.value });
 }

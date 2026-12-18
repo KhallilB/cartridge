@@ -9,18 +9,22 @@ import {
   paintRgbaFrame,
   stepFrameBinary,
 } from "./emulator";
+import { SchemaInspector } from "./inspector/SchemaInspector";
+import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
 import {
   PREVIEW_PROJECT_ID,
   type StudioClient,
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
+import { parseErrorPayload } from "./ipc/contracts";
+import type { EntitySchema } from "./ipc/types";
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { createStudioStore } from "./state/studioStore";
+import { type ConnectionState, createStudioStore } from "./state/studioStore";
 
 export const APP_TITLE = "Cartridge";
 
@@ -95,6 +99,79 @@ function EmulatorPreviewSlot() {
   );
 }
 
+type LoadState =
+  | { readonly status: "loading"; readonly entityKey: string }
+  | { readonly status: "error"; readonly entityKey: string; readonly message: string }
+  | { readonly status: "ready"; readonly entityKey: string; readonly record: EntityRecord };
+
+function EntityInspectorSlot({
+  ready,
+  schema,
+  entityId,
+  client,
+  onReload,
+}: {
+  readonly ready: Extract<ConnectionState, { status: "ready" }>;
+  readonly schema: EntitySchema;
+  readonly entityId: string;
+  readonly client: StudioClient;
+  readonly onReload: () => Promise<void>;
+}) {
+  const { id: projectId, head_rev: rev } = ready.project.project;
+  const entityKey = `${projectId}:${schema.id}:${entityId}`;
+  const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
+  useEffect(() => {
+    let active = true;
+    // Keep the loaded inspector mounted while refreshing a new revision of the same entity.
+    setLoad((prev) =>
+      prev.status === "ready" && prev.entityKey === entityKey
+        ? prev
+        : { status: "loading", entityKey },
+    );
+    void client
+      .invokeCommand("entity_get", {
+        project_id: projectId,
+        schema_id: schema.id,
+        entity_id: entityId,
+        rev,
+      })
+      .then((raw) => {
+        if (!active) return;
+        const parsed = parseEntityGetResponse(raw);
+        setLoad(
+          parsed.ok
+            ? { status: "ready", entityKey, record: parsed.value.record }
+            : { status: "error", entityKey, message: parsed.error },
+        );
+      })
+      .catch(
+        (e) =>
+          active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
+      );
+    return () => {
+      active = false;
+    };
+  }, [client, entityId, entityKey, projectId, rev, schema.id]);
+  if (load.entityKey !== entityKey || load.status === "loading")
+    return <p className="wb-empty">Loading entity…</p>;
+  if (load.status === "error")
+    return <p className="wb-empty">Failed to load entity: {load.message}</p>;
+  return (
+    <SchemaInspector
+      projectId={projectId}
+      rev={rev}
+      schema={schema}
+      record={load.record}
+      capabilities={ready.project.capabilities}
+      client={client}
+      onCommitted={onReload}
+      onReload={() => {
+        void onReload();
+      }}
+    />
+  );
+}
+
 export interface AppProps {
   readonly client?: StudioClient;
   readonly initialProjectId?: string;
@@ -137,6 +214,10 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
   }, []);
 
   const ready = state.connection.status === "ready" ? state.connection : null;
+  const selectedSchema =
+    ready && state.selection
+      ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
+      : null;
 
   return (
     <>
@@ -167,7 +248,15 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
           )
         }
         workspace={
-          state.selection ? (
+          ready && state.selection && selectedSchema ? (
+            <EntityInspectorSlot
+              ready={ready}
+              schema={selectedSchema}
+              entityId={state.selection.entityId}
+              client={client}
+              onReload={() => store.reconnect()}
+            />
+          ) : state.selection ? (
             <div>
               <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
               <p className="wb-palette-meta">

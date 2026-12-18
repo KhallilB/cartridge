@@ -674,11 +674,16 @@ mod tests {
         assert_eq!(revs.len(), 1);
         assert_eq!(revs[0].rev, 0);
 
-        // ProjectOpened event emitted after commit.
+        // ProjectOpened and auto-pinned CheckpointPinned events emitted after commit.
         let ev = rx.try_recv().expect("project.opened event");
         assert_eq!(ev.kind, StudioEventKind::ProjectOpened);
         assert_eq!(ev.project_id, "proj-hb");
+        let chk = rx.try_recv().expect("checkpoint.pinned event");
+        assert_eq!(chk.kind, StudioEventKind::CheckpointPinned);
+        assert_eq!(chk.payload["label"], "Initial import");
+        assert_eq!(chk.payload["kind"], "auto");
         assert!(rx.try_recv().is_err());
+        assert_eq!(blob_count(&dir.0), 1);
 
         // Duplicate project id fails closed with zero extra events.
         let dup = reg

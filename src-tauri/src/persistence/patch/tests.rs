@@ -1,4 +1,5 @@
 use std::fs::{self, File};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
 use crate::homebrew_fixture::{build_homebrew_rom, rom_sha256_hex};
@@ -138,6 +139,10 @@ fn patch_files_never_overwrite_and_reject_unreadable_sources() {
     let dir = TempDir::new();
     let file = PatchFile::resolve(&dir.0, "p1", "v1.bps", HandleTrust::External).expect("file");
     assert!(matches!(file.read(), Err(E::InvalidInput(_))));
+
+    // Legal file names leave little room for a longer temporary one.
+    let long = PatchFile(dir.0.join(format!("{}.bps", "a".repeat(245))));
+    long.write_new(b"long").expect("long name");
 
     file.write_new(b"first").expect("write");
     file.write_new(b"first").expect("identical retry");

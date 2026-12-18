@@ -11,10 +11,13 @@ import type {
   EntitySearchResponse,
   EntitySummary,
   ErrorPayload,
+  ExportedPatch,
   FieldDescriptor,
   FieldType,
+  McpConnection,
   ParseResult,
   ProjectSnapshot,
+  ProjectSummary,
   ProposalSummary,
   RiskLevel,
   StudioEvent,
@@ -109,17 +112,48 @@ function parseCapability(raw: unknown): ParseResult<CapabilityDescriptor> {
   return ok({ kind: raw.kind, available: raw.available, reason: raw.reason });
 }
 
-export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {
-  if (!isRecord(raw) || !isRecord(raw.project) || !isRecord(raw.header)) {
-    return fail("invalid ProjectSnapshot");
-  }
-  const { project: p, header: h } = raw;
+function parseProjectSummary(raw: unknown): ParseResult<ProjectSummary> {
   if (
-    !isNonEmpty(p.id) ||
-    typeof p.title !== "string" ||
-    typeof p.base_blob_sha256 !== "string" ||
-    !isNonNegInt(p.head_rev) ||
-    !isSafeInt(p.created_at) ||
+    !isRecord(raw) ||
+    !isNonEmpty(raw.id) ||
+    typeof raw.title !== "string" ||
+    typeof raw.base_blob_sha256 !== "string" ||
+    !isNonNegInt(raw.head_rev) ||
+    !isSafeInt(raw.created_at)
+  ) {
+    return fail("invalid ProjectSummary");
+  }
+  return ok({
+    id: raw.id,
+    title: raw.title,
+    base_blob_sha256: raw.base_blob_sha256,
+    head_rev: raw.head_rev,
+    created_at: raw.created_at,
+  });
+}
+
+export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.url) ||
+    !isNonEmpty(raw.manifest_path) ||
+    !isNullableStr(raw.shim_path)
+  ) {
+    return fail("invalid McpConnection");
+  }
+  return ok({ url: raw.url, manifestPath: raw.manifest_path, shimPath: raw.shim_path });
+}
+
+export function parseProjectList(raw: unknown): ParseResult<readonly ProjectSummary[]> {
+  return parseArray(raw, "projects", parseProjectSummary);
+}
+
+export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {
+  if (!isRecord(raw) || !isRecord(raw.header)) return fail("invalid ProjectSnapshot");
+  const project = parseProjectSummary(raw.project);
+  if (!project.ok) return project;
+  const h = raw.header;
+  if (
     typeof h.platform_id !== "string" ||
     typeof h.title !== "string" ||
     typeof h.game_code !== "string" ||
@@ -135,13 +169,7 @@ export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot>
   const caps = parseArray(raw.capabilities, "capabilities", parseCapability);
   if (!caps.ok) return caps;
   return ok({
-    project: {
-      id: p.id,
-      title: p.title,
-      base_blob_sha256: p.base_blob_sha256,
-      head_rev: p.head_rev,
-      created_at: p.created_at,
-    },
+    project: project.value,
     header: {
       platform_id: h.platform_id,
       title: h.title,
@@ -154,6 +182,26 @@ export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot>
     },
     head_blob_sha256: raw.head_blob_sha256,
     capabilities: caps.value,
+  });
+}
+
+export function parseExportedPatch(raw: unknown): ParseResult<ExportedPatch> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.project_id) ||
+    !isNonNegInt(raw.target_rev) ||
+    !isNonEmpty(raw.target_sha256) ||
+    !isNonEmpty(raw.path) ||
+    !isNonNegInt(raw.size)
+  ) {
+    return fail("invalid ExportedPatch");
+  }
+  return ok({
+    project_id: raw.project_id,
+    target_rev: raw.target_rev,
+    target_sha256: raw.target_sha256,
+    path: raw.path,
+    size: raw.size,
   });
 }
 

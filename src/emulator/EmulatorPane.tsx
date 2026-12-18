@@ -1,0 +1,358 @@
+import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar } from "@kb.ui/react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { StudioClient } from "../ipc/client";
+import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
+import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
+import { DEFAULT_SCHEME_ID } from "../ui/schemes";
+import { EmulatorStage } from "./EmulatorStage";
+import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
+import {
+  GBA_HEIGHT,
+  GBA_WIDTH,
+  describeStateError,
+  isRunningHead,
+  parseFrameCapture,
+} from "./model";
+import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
+import "./emulator.css";
+
+const DOCK_WIDTH_PX = 88;
+const SPEEDS = ["1", "2", "4"] as const;
+// Numbered from 0 so the pane and MCP clients name the same slot.
+const SLOTS = Array.from({ length: 10 }, (_, i) => ({ value: `${i}`, label: `Slot ${i}` }));
+
+export interface EmulatorNotice {
+  readonly title: string;
+  readonly description: string;
+  readonly type: "success";
+}
+
+export interface EmulatorPaneProps {
+  readonly client: StudioClient;
+  readonly project: ProjectSnapshot | null;
+  readonly onNotify?: (notice: EmulatorNotice) => void;
+  readonly fetchFrame?: FetchFrame;
+}
+
+interface Problem {
+  readonly title: string;
+  readonly message: string;
+  readonly tone: "warning" | "danger";
+}
+
+const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
+  title,
+  message,
+  tone: code === "STATE_INCOMPATIBLE" || code === "NOT_FOUND" ? "warning" : "danger",
+});
+
+const KEY_PROBLEM = "Button press not sent";
+
+const inDialog = () => document.activeElement?.closest("dialog, [role='dialog']") != null;
+
+export function EmulatorPane({
+  client,
+  project,
+  onNotify,
+  fetchFrame = fetchTauriFrame,
+}: EmulatorPaneProps) {
+  const projectId = project?.project.id ?? null;
+  const headRev = project?.project.head_rev ?? 0;
+  const playtest = project?.capabilities.find((c) => c.kind === "playtest");
+  const canPlay = playtest?.available === true;
+
+  const { view, pollError, run, control } = useEmulatorSession(client, canPlay);
+  const [issue, setIssue] = useState<Problem | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [slot, setSlot] = useState("0");
+  const [art, setArt] = useState<{ projectId: string; src: string } | null>(null);
+  const gameRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const focusGameRef = useRef(false);
+  const shownProjectRef = useRef(projectId);
+
+  const status = view?.status.projectId === projectId ? (view?.status ?? null) : null;
+  const seated =
+    status !== null &&
+    project !== null &&
+    isRunningHead(status, {
+      projectId: project.project.id,
+      rev: headRev,
+      sha256: project.head_blob_sha256,
+    });
+
+  const report = useCallback((title: string, result: CommandResult) => {
+    setIssue(result.ok ? null : problem(title, result.error));
+    return result.ok;
+  }, []);
+
+  const onPicture = useCallback(
+    (src: string) => projectId !== null && setArt({ projectId, src }),
+    [projectId],
+  );
+  // The first picture can be a fade-in, so saving or reloading replaces it.
+  const takePicture = useCallback(() => {
+    const canvas = canvasRef.current;
+    const screen = canvas?.getContext("2d")?.getImageData(0, 0, GBA_WIDTH, GBA_HEIGHT);
+    if (canvas && screen && !isBlankFrame(screen.data.buffer)) onPicture(canvas.toDataURL());
+  }, [onPicture]);
+
+  // The last poll can miss a game that just started, so ask. The queue puts this after any load.
+  const pauseLeftGame = useCallback(
+    async (left: string) => {
+      const asked = await run("emu_capture_frame", {});
+      const capture = asked.ok ? parseFrameCapture(asked.raw) : null;
+      const game = capture?.ok ? capture.value?.status : null;
+      if (game?.projectId !== left || game.paused || shownProjectRef.current === left) return;
+      const paused = await control("emu_pause", { paused: true });
+      if (!paused.ok) setIssue(problem("The last game is still running", paused.error));
+    },
+    [control, run],
+  );
+
+  const firstPlay = status === null;
+  const reload = useCallback(async () => {
+    if (!canPlay || projectId === null) return;
+    focusGameRef.current = !inDialog();
+    takePicture();
+    setLoading(true);
+    const loaded = await control("emu_reload_latest", { project_id: projectId });
+    setLoading(false);
+    const left = () => shownProjectRef.current !== projectId;
+    if (left()) return;
+    if (!report("The game could not be loaded", loaded)) {
+      focusGameRef.current = false;
+      return;
+    }
+    if (!firstPlay) return;
+    // A reload keeps the pause, but that pause belonged to the previous project.
+    const started = await control("emu_pause", { paused: false });
+    if (!left()) report("The game could not be started", started);
+  }, [canPlay, control, firstPlay, projectId, report, takePicture]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "r") return;
+      e.preventDefault();
+      if (!e.repeat) void reload();
+    };
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [reload]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new view can mount the game.
+  useEffect(() => {
+    if (!focusGameRef.current || !gameRef.current) return;
+    focusGameRef.current = false;
+    // A dialog can open while the game is still loading.
+    if (!inDialog()) gameRef.current.focus();
+  }, [view]);
+
+  useEffect(() => {
+    const left = shownProjectRef.current;
+    if (projectId === left) return;
+    shownProjectRef.current = projectId;
+    focusGameRef.current = false;
+    if (left === null) return;
+    setIssue(null);
+    // The backend has one session, so a game left behind would keep playing with no controls.
+    void pauseLeftGame(left);
+  }, [pauseLeftGame, projectId]);
+
+  const onKeys = useCallback(
+    async (keys: number) => {
+      const sent = await run("emu_input", { keys });
+      if (!sent.ok) setIssue(problem(KEY_PROBLEM, sent.error));
+      else setIssue((prev) => (prev?.title === KEY_PROBLEM ? null : prev));
+      return sent.ok;
+    },
+    [run],
+  );
+
+  const revisions = useMemo<readonly RevisionEntry[]>(
+    () =>
+      Array.from({ length: headRev }, (_, i) => ({
+        id: `r${i + 1}`,
+        index: i + 1,
+        provenance: "unknown",
+      })),
+    [headRev],
+  );
+
+  const shown =
+    issue ??
+    (pollError ? problem("Emulator not answering", { code: "", message: pollError }) : null);
+  const alert = shown && (
+    <Callout role="alert" tone={shown.tone} title={shown.title}>
+      {shown.message}
+    </Callout>
+  );
+
+  if (project === null || !canPlay) {
+    return (
+      <div className="emu-pane">
+        <p className="wb-empty">
+          {project === null
+            ? "Open a project to play it here."
+            : `Can't play here: ${playtest?.reason ?? "no emulator"}.`}
+        </p>
+        {alert}
+      </div>
+    );
+  }
+
+  const saveState = async () => {
+    const result = await run("emu_save_state", { slot: Number(slot) });
+    if (report("State not saved", result)) {
+      takePicture();
+      onNotify?.({
+        title: `Saved to slot ${slot}`,
+        description: `Works with r${status?.rev} until Cartridge closes.`,
+        type: "success",
+      });
+    }
+  };
+
+  const loadState = async () => {
+    const result = await control("emu_load_state", { slot: Number(slot) });
+    if (result.ok) return setIssue(null);
+    const message = describeStateError(result.error, Number(slot));
+    setIssue(problem("State not loaded", { ...result.error, message }));
+  };
+
+  const copyScreenshot = async () => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    try {
+      // WebKit only allows the copy if the item is created inside the click.
+      const png = new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("no image"))));
+      });
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      setIssue(null);
+      onNotify?.({
+        title: "Screenshot copied",
+        description: "240 × 160 PNG, ready to paste.",
+        type: "success",
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      setIssue(problem("Screenshot not copied", { code: "CLIPBOARD", message }));
+    }
+  };
+
+  const running = status !== null && !status.paused;
+  const now =
+    status === null
+      ? null
+      : status.paused
+        ? `Paused r${status.rev} at frame ${status.frame}.`
+        : `Running r${status.rev}.`;
+  const waiting = seated ? null : `r${headRev} is ready.`;
+  return (
+    <div className="emu-pane">
+      {status === null ? (
+        <div className="emu-stage emu-stage--empty">
+          <Button variant="primary" size="sm" loading={loading} onClick={() => void reload()}>
+            Play r{headRev}
+          </Button>
+        </div>
+      ) : (
+        <EmulatorStage
+          key={projectId}
+          gameRef={gameRef}
+          canvasRef={canvasRef}
+          running={running}
+          pausedFrame={view}
+          fetchFrame={fetchFrame}
+          onKeys={onKeys}
+          onPicture={onPicture}
+        />
+      )}
+
+      <Toolbar appearance="flat" aria-label="Emulator controls" className="emu-controls">
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={status === null}
+          onClick={async () =>
+            report("Pause failed", await control("emu_pause", { paused: running }))
+          }
+        >
+          {running || status === null ? "Pause" : "Resume"}
+        </Button>
+        <Button
+          variant="ghost"
+          size="sm"
+          disabled={status === null}
+          onClick={async () =>
+            report("Step failed", await control("emu_step_frames", { frames: 1 }))
+          }
+        >
+          Step frame
+        </Button>
+        <Button variant="ghost" size="sm" disabled={status === null} onClick={copyScreenshot}>
+          Copy screenshot
+        </Button>
+        <ToggleGroup
+          aria-label="Speed"
+          disabled={status === null}
+          value={[`${status?.speed ?? 1}`]}
+          onValueChange={async (next) => {
+            const picked = next.find((v) => v !== `${status?.speed}`);
+            if (!picked) return;
+            report(
+              "Speed not changed",
+              await control("emu_set_speed", { multiplier: Number(picked) }),
+            );
+          }}
+        >
+          {SPEEDS.map((speed) => (
+            <ToggleButton key={speed} value={speed} size="sm">
+              {speed}x
+            </ToggleButton>
+          ))}
+        </ToggleGroup>
+      </Toolbar>
+
+      <div className="emu-states">
+        <Select
+          label="Save slot"
+          value={slot}
+          options={SLOTS}
+          disabled={status === null}
+          onValueChange={(next) => next !== null && setSlot(next)}
+        />
+        <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
+          Save state
+        </Button>
+        <Button variant="ghost" size="sm" disabled={status === null} onClick={loadState}>
+          Load state
+        </Button>
+      </div>
+
+      {alert}
+
+      <div className="emu-dock">
+        <CartridgeDock
+          name={project.project.title}
+          artSrc={art?.projectId === projectId ? art.src : null}
+          scheme={DEFAULT_SCHEME_ID}
+          revisions={revisions}
+          seated={seated}
+          widthPx={DOCK_WIDTH_PX}
+          onActivate={() => {
+            if (!seated) void reload();
+          }}
+        />
+        <div>
+          <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
+          <p className="emu-hint">
+            <kbd className="wb-kbd crt-voice-counts">⌘R</kbd>{" "}
+            {seated ? "restarts the game" : `loads r${headRev}`}
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

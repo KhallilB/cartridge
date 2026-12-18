@@ -14,7 +14,7 @@ Creating *new* game content breaks four assumptions of fixed-size binary editing
 | **Event & cutscene logic** | Raw hex script opcodes are brittle and game-specific for both humans and agents. | Game-agnostic **Script IR (`ScriptProgram`)** + adapter verb registry (`script_verbs`). |
 | **Visual assets** | Agents think in PNGs and palettes, not 4bpp tiled BGR555 + LZ77 streams. | Generic **Asset Pipeline (`AssetSpec`)** with deterministic quantization, tiling, and fit diagnostics. |
 | **Multi-entity creation** | "Add a rival NPC" touches a sprite, a palette, an event script, a trainer, and a map object list at once. | Declarative **`authoring_reconcile` bundles** with logical refs (`$ref`), atomic staging, and structured remediation diagnostics. |
-| **Custom engine mechanics** | New battle systems, custom UI, or brand-new GBA games require C/Rust compilation, not binary patching. | Optional **Source-Backed Workspaces (`SourceWorkspaceAdapter`)** over existing decomp/homebrew trees (`ADR-0010`). |
+| **Custom engine mechanics** | New battle systems, custom UI, or brand-new GBA games require C/Rust compilation, not binary patching. | Optional **Source-Backed Workspaces (`SourceWorkspaceAdapter`)** over existing decomp/homebrew trees (`ADR-0011`). |
 
 ## 2. Architecture: Two Backends, One Agnostic Surface
 
@@ -33,7 +33,7 @@ flowchart TD
     Track1 --> GbaAsset["GBA 4bpp / BGR555 / LZ77 Codec"]
     Track1 --> Profiles["Declarative TOML Profiles (Emerald, FireRed, Expanded Bases)"]
 
-    SDK --> Track2["Track 2: SourceWorkspaceAdapter (Optional ADR-0010)"]
+    SDK --> Track2["Track 2: SourceWorkspaceAdapter (Optional ADR-0011)"]
     Track2 --> Decomp["DecompGen3Adapter (pokeemerald / expansion / pokefirered)"]
     Track2 --> Homebrew["Future Clean-Room Adapter (butano / agb)"]
     Track2 --> Build["Sandboxed Build Runner -> Verified .gba Artifact"]
@@ -153,4 +153,4 @@ All 10 tickets are scoped under the 400-line non-test PR ceiling, grouped into *
 2. **Start Shared SDK in parallel:** `CRT-049` + `CRT-052` (or `CRT-049` → `CRT-050` + `CRT-052`), then `CRT-051` (`authoring_reconcile`).
 3. **Choose Track 1 or Track 2 based on target goal:**
    - **Drop-in `.gba` ROM hacking:** `CRT-053` → `CRT-054` + `CRT-055` → `CRT-056`.
-   - **Total conversions / new mechanics:** Approve `ADR-0010`, then `CRT-057` → `CRT-058`.
+   - **Total conversions / new mechanics:** Approve `ADR-0011`, then `CRT-057` → `CRT-058`.

@@ -23,6 +23,8 @@ const INS_CHK: &str =
     "INSERT INTO checkpoints (id,project_id,rev,label,kind,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
 const SEL_PROJ: &str =
     "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE id=?1";
+const SEL_PROJS: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects ORDER BY created_at DESC, id ASC";
+const SEL_PROJ_BASE: &str = "SELECT id,title,base_blob_sha256,head_rev,created_at FROM projects WHERE base_blob_sha256=?1 ORDER BY created_at ASC, id ASC LIMIT 1";
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
@@ -35,12 +37,25 @@ pub const MAX_CHECKPOINT_LABEL_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
-    RevisionConflict { expected: i64, observed: i64 },
+    RevisionConflict {
+        expected: i64,
+        observed: i64,
+    },
     ProposalExpired,
-    ProposalAlreadyConsumed { status: String },
+    ProposalAlreadyConsumed {
+        status: String,
+    },
     NotFound,
+    RomAlreadyImported {
+        title: String,
+    },
     InvalidInput(String),
-    BlobIntegrityMismatch { expected: String, actual: String },
+    BlobIntegrityMismatch {
+        expected: String,
+        actual: String,
+    },
+    /// A patch, base or target is not the ROM the caller named.
+    ArtifactMismatch(String),
     Io(String),
     Db(String),
 }
@@ -55,11 +70,15 @@ impl fmt::Display for PersistenceError {
             Self::ProposalExpired => f.write_str("proposal expired"),
             Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
             Self::NotFound => f.write_str("not found"),
+            Self::RomAlreadyImported { title } => {
+                write!(f, "this ROM is already in project '{title}'")
+            }
             Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
             Self::BlobIntegrityMismatch {
                 expected: e,
                 actual: a,
             } => write!(f, "blob {e}!={a}"),
+            Self::ArtifactMismatch(m) => write!(f, "artifact mismatch: {m}"),
             Self::Io(m) => write!(f, "io: {m}"),
             Self::Db(m) => write!(f, "db: {m}"),
         }
@@ -357,6 +376,19 @@ impl ProjectStore {
             .ok_or(E::NotFound)
     }
 
+    pub fn list_projects(&self) -> StoreResult<Vec<Project>> {
+        let mut st = self.conn.prepare(SEL_PROJS)?;
+        let rows = st.query_map([], row_proj)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn find_project_by_base(&self, base_sha256: &str) -> StoreResult<Option<Project>> {
+        Ok(self
+            .conn
+            .query_row(SEL_PROJ_BASE, [base_sha256], row_proj)
+            .optional()?)
+    }
+
     pub fn list_revisions(&self, pid: &str) -> StoreResult<Vec<Revision>> {
         let mut st = self.conn.prepare(SEL_REVS)?;
         let rows = st.query_map([pid], row_rev)?;
@@ -365,6 +397,12 @@ impl ProjectStore {
 
     pub fn get_proposal(&self, pid: &str, prop_id: &str) -> StoreResult<Proposal> {
         fetch_prop(&self.conn, pid, prop_id)
+    }
+
+    /// Proposal ids are unique across projects, unlike `request_id`.
+    pub fn proposal_id_in_use(&self, id: &str) -> StoreResult<bool> {
+        let q = "SELECT EXISTS(SELECT 1 FROM proposals WHERE id=?1)";
+        Ok(self.conn.query_row(q, [id], |r| r.get(0))?)
     }
 
     pub fn list_proposals(&self, pid: &str) -> StoreResult<Vec<Proposal>> {
@@ -396,6 +434,23 @@ impl ProjectStore {
         let chk = write_chk(&tx, pid, rev, label, kind, meta, now)?;
         tx.commit()?;
         Ok(chk)
+    }
+
+    /// Pins an automatic checkpoint unless `rev` already has one with this label.
+    pub fn pin_auto_checkpoint_once(
+        &mut self,
+        pid: &str,
+        rev: i64,
+        label: &str,
+        now: i64,
+    ) -> StoreResult<Option<Checkpoint>> {
+        let q = "SELECT EXISTS(SELECT 1 FROM checkpoints WHERE project_id=?1 AND rev=?2 AND label=?3 AND kind='auto')";
+        let pinned: bool = self.conn.query_row(q, (pid, rev, label), |r| r.get(0))?;
+        if pinned {
+            return Ok(None);
+        }
+        self.pin_checkpoint(pid, rev, label, CheckpointKind::Auto, now)
+            .map(Some)
     }
 
     pub fn list_checkpoints_page(

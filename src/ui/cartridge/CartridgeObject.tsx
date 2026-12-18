@@ -24,6 +24,7 @@ import {
   buildCartridgeOutlinePath,
   computeCoreSampleRidges,
   computeDetailVisibility,
+  describeProvenance,
 } from "./geometry";
 import "./cartridge.css";
 
@@ -248,9 +249,7 @@ export function CartridgeObject({
     seated,
   ]);
 
-  const userCount = ridges.filter((r) => r.provenance === "user").length;
-  const agentCount = ridges.length - userCount;
-  const a11ySummary = `${name} cartridge — ${artSrc ? "art loaded" : "Smoke empty state"}, ${seated ? "seated" : "unseated"}, ${ridges.length} visible revisions (${userCount} user, ${agentCount} agent)`;
+  const a11ySummary = `${name} cartridge — ${artSrc ? "art loaded" : "Smoke empty state"}, ${seated ? "seated" : "unseated"}, ${ridges.length} visible revisions (${describeProvenance(ridges)})`;
 
   const vars: CSSProperties = {
     ...schemeToCssVars(effectiveScheme),

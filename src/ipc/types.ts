@@ -50,6 +50,12 @@ export interface CapabilityDescriptor {
   readonly reason: string | null;
 }
 
+export interface McpConnection {
+  readonly url: string;
+  readonly manifestPath: string;
+  readonly shimPath: string | null;
+}
+
 export interface ProjectSummary {
   readonly id: string;
   readonly title: string;
@@ -74,6 +80,14 @@ export interface ProjectSnapshot {
   readonly header: RomHeader;
   readonly head_blob_sha256: string;
   readonly capabilities: readonly CapabilityDescriptor[];
+}
+
+export interface ExportedPatch {
+  readonly project_id: string;
+  readonly target_rev: number;
+  readonly target_sha256: string;
+  readonly path: string;
+  readonly size: number;
 }
 
 export type FieldType =

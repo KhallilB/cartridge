@@ -1,5 +1,5 @@
 import { Badge, Button, Callout } from "@kb.ui/react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
@@ -37,6 +37,8 @@ export interface SchemaInspectorProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onReload?: () => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
+  /** Reports whether leaving this entity would lose edits. */
+  readonly onUnsavedChange?: (unsaved: boolean) => void;
 }
 
 type SaveState =
@@ -70,6 +72,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
   const dirty = draft.dirtyFields.size;
   const saving = saveState.kind === "saving";
+  const { onUnsavedChange } = p;
+  const unsaved = dirty > 0 || hasRawErrs;
+
+  useEffect(() => {
+    onUnsavedChange?.(unsaved);
+    return () => onUnsavedChange?.(false);
+  }, [onUnsavedChange, unsaved]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || saving) return;

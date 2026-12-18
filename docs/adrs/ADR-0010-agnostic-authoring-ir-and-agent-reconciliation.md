@@ -1,4 +1,4 @@
-# ADR-0009: Game-Agnostic Authoring Contracts, Script IR, Asset Pipeline, and Declarative Agent Reconciliation
+# ADR-0010: Game-Agnostic Authoring Contracts, Script IR, Asset Pipeline, and Declarative Agent Reconciliation
 
 ## Status
 Proposed (2026-12-18)
@@ -10,7 +10,7 @@ Cartridge's MVP `GameAdapter` (`src-tauri/src/sdk/game.rs`, `ADR-0003`) supports
 Extend `src-tauri/src/sdk/` with game-agnostic authoring contracts — schema-advertised CRUD (`Create`/`Update`/`Delete`), typed `EntityRef` fields, a structured `ScriptIr` AST with adapter-advertised verb tables, hardware-level `AssetSpec` codecs (PNG to GBA 4bpp/BGR555/LZ77 in `gba_platform.rs`), and a single declarative `authoring_reconcile` bundle pipeline that resolves `$ref` graphs, validates dry-runs, emits machine-actionable `AuthoringDiagnostic` objects, and stages one atomic `ProposalDraft` through `src-tauri/src/runtime/`.
 
 ## Options considered
-- **Declarative SDK authoring IR + `authoring_reconcile` (Chosen):** Works identically across binary ROM adapters (`Gen3Adapter`, FireRed, expanded bases) and future source-backed adapters (`ADR-0010`); lets agents submit desired state with `$ref`s and self-correct from structured diagnostics in one turn; preserves single mutation authority and UI approval gates.
+- **Declarative SDK authoring IR + `authoring_reconcile` (Chosen):** Works identically across binary ROM adapters (`Gen3Adapter`, FireRed, expanded bases) and future source-backed adapters (`ADR-0011`); lets agents submit desired state with `$ref`s and self-correct from structured diagnostics in one turn; preserves single mutation authority and UI approval gates.
 - **Imperative per-feature Gen 3 commands (`add_emerald_npc`, `write_xse_hex`) (Rejected):** Hardcodes Gen 3 assumptions into runtime/MCP/UI, violates `ADR-0003`, and forces agents to manually coordinate offsets, pointers, and partial failures across multiple calls.
 - **Raw hex/patch-only authoring for advanced edits (Rejected):** Unsafe on repointed data, unreadable in Before/After approval UI, and high failure rate for AI agents.
 
@@ -45,4 +45,4 @@ Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters
 - [Authoring & Extensibility Architecture](../authoring-and-extensibility-architecture.md)
 - [ADR-0002: Single runtime mutation authority](ADR-0002-single-mutation-authority-and-sqlite-blobs.md)
 - [ADR-0003: Three-layer game-agnostic adapters](ADR-0003-three-layer-game-agnostic-adapters.md)
-- [ADR-0010: Optional source-backed GBA workspaces](ADR-0010-optional-source-backed-gba-workspaces.md)
+- [ADR-0011: Optional source-backed GBA workspaces](ADR-0011-optional-source-backed-gba-workspaces.md)

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
@@ -167,7 +167,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
   });
 
   it("keeps desktop Tauri App in idle unopened-project state instead of requesting preview-homebrew", () => {
-    const invokeCommand = vi.fn(async () => {
+    const invokeCommand = vi.fn(async (_name: string) => {
       throw { code: "NOT_FOUND", message: "not found" };
     });
     const tauriClient: StudioClient = {
@@ -179,8 +179,155 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     render(<App client={tauriClient} />);
 
-    expect(invokeCommand).not.toHaveBeenCalled();
+    // The welcome panel may list projects, but nothing may be opened on the user's behalf.
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["project_list"]);
     expect(screen.getByText(/No project open/i)).toBeTruthy();
+  });
+
+  it("connects the desktop App to an imported ROM and keeps it when a later import fails", async () => {
+    const preview = createPreviewStudioClient();
+    let rejectImport = false;
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async (name, params) => {
+        if (name === "project_list") return [];
+        if (name !== "project_import") return preview.invokeCommand(name, params);
+        if (rejectImport) throw { code: "INVALID_PARAMS", message: "ROM too small" };
+        return preview.invokeCommand("project_get", {});
+      },
+    };
+    render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Open a ROM" }));
+    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+
+    rejectImport = true;
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Open a project" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
+    expect((await within(dialog).findByRole("alert")).textContent).toContain("ROM too small");
+    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+  });
+
+  it("keeps the Open dialog up until a running import finishes, with no palette behind it", async () => {
+    const preview = createPreviewStudioClient();
+    let finishImport: () => void = () => {};
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async (name, params) => {
+        if (name === "project_list") return [];
+        if (name !== "project_import") return preview.invokeCommand(name, params);
+        await new Promise<void>((resolve) => {
+          finishImport = resolve;
+        });
+        return preview.invokeCommand("project_get", {});
+      },
+    };
+    render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Open a project" });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
+    await act(async () => {});
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("dialog", { name: "Open a project" })).toBeTruthy();
+
+    finishImport();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+  });
+
+  it("closes the Open dialog from its Cancel button", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = { ...preview, mode: "tauri", invokeCommand: async () => [] };
+    render(<App client={client} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("returns to the Inspector tab when an entity is picked from the palette", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const bytesTab = await screen.findByRole("tab", { name: "Bytes" });
+    bytesTab.focus();
+    fireEvent.click(bytesTab);
+    expect(screen.getByText(/browser preview has no ROM/)).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(document.activeElement).toBe(bytesTab));
+    expect(screen.getByRole("tab", { name: "Inspector" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
+  it("moves focus to the Inspector tab when the pick closes the panel that had it", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = {
+      ...preview,
+      invokeCommand: async (name, params) => {
+        if (name === "rom_read_region") return { ...params, bytes: Array(params.len).fill(0) };
+        const raw = await preview.invokeCommand(name, params);
+        if (name !== "project_get" && name !== "project_open") return raw;
+        const capabilities = [{ kind: "hex_inspect", available: true, reason: null }];
+        return { ...(raw as object), capabilities };
+      },
+    };
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Bytes" }));
+    const field = await screen.findByLabelText("Go to offset");
+    field.focus();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(field.isConnected).toBe(false));
+    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Inspector" }));
+  });
+
+  it("moves focus into the workspace after a game is opened from the welcome screen", async () => {
+    const preview = createPreviewStudioClient();
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async (name, params) => {
+        if (name === "project_list") return [];
+        return preview.invokeCommand(name === "project_import" ? "project_get" : name, params);
+      },
+    };
+    render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
+    const openRom = screen.getByRole("button", { name: "Open a ROM" });
+    openRom.focus();
+    fireEvent.click(openRom);
+    const inspectorTab = await screen.findByRole("tab", { name: "Inspector" });
+    await waitFor(() => expect(document.activeElement).toBe(inspectorTab));
+  });
+
+  it("reconnects when the project that failed to load is opened again", async () => {
+    const preview = createPreviewStudioClient();
+    let broken = true;
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async (name, params) => {
+        if (name === "project_list") return [];
+        if (name === "project_import") return preview.invokeCommand("project_get", {});
+        if (name === "project_get" && broken) throw { code: "INTERNAL", message: "db: locked" };
+        return preview.invokeCommand(name, params);
+      },
+    };
+    render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
+    fireEvent.click(screen.getByRole("button", { name: "Open a ROM" }));
+    expect(await screen.findByText(/Load error: db: locked/)).toBeTruthy();
+
+    broken = false;
+    fireEvent.click(await screen.findByRole("button", { name: "Open a ROM" }));
+    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
   });
 
   it("opens CommandPalette cleanly in idle state without triggering an effect loop", () => {

@@ -1,7 +1,14 @@
 import { type OklchColor, type SchemeId, formatOklch, ridgeColor } from "../schemes";
 
-export type RevisionProvenance = "user" | "agent";
-export type RidgePattern = "fine-cuts" | "split-light";
+// "unknown" draws a plain ridge: the runtime does not record who made a revision yet.
+export type RevisionProvenance = "user" | "agent" | "unknown";
+export type RidgePattern = "fine-cuts" | "split-light" | "plain";
+
+const RIDGE_PATTERNS: Readonly<Record<RevisionProvenance, RidgePattern>> = {
+  user: "fine-cuts",
+  agent: "split-light",
+  unknown: "plain",
+};
 
 export interface RevisionEntry {
   readonly id: string;
@@ -133,17 +140,27 @@ export function computeCoreSampleRidges(
     const safeIndex = Number.isFinite(rev.index) ? Math.max(0, Math.floor(rev.index)) : 0;
     const color = ridgeColor(scheme, safeIndex);
     const lightness: 0.83 | 0.72 = safeIndex % 2 === 0 ? 0.83 : 0.72;
-    const pattern: RidgePattern = rev.provenance === "user" ? "fine-cuts" : "split-light";
     return {
       id: rev.id,
       index: safeIndex,
       slot,
       provenance: rev.provenance,
-      pattern,
+      pattern: RIDGE_PATTERNS[rev.provenance],
       color,
       cssColor: formatOklch(color),
       lightness,
       label: rev.label,
     };
   });
+}
+
+export function describeProvenance(
+  ridges: readonly { readonly provenance: RevisionProvenance }[],
+): string {
+  const count = (p: RevisionProvenance) => ridges.filter((r) => r.provenance === p).length;
+  const unknown = count("unknown");
+  const known = `${count("user")} user, ${count("agent")} agent`;
+  if (unknown === 0) return known;
+  const unrecorded = `${unknown} author not recorded`;
+  return unknown === ridges.length ? unrecorded : `${known}, ${unrecorded}`;
 }

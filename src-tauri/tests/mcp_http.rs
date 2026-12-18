@@ -20,6 +20,7 @@ use cartridge_lib::mcp::{start_mcp_server, McpConfig};
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
+use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
     register_core_commands, CommandMeta, CommandRegistry, RiskLevel,
@@ -69,7 +70,10 @@ fn build_test_runtime(tag: &str) -> (TestRuntime, CommandRegistry) {
     register_core_commands(&mut registry).expect("register core");
     register_project_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
         .expect("register project");
-    register_entity_commands(&mut registry, platform, catalog).expect("register entities");
+    register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
+        .expect("register entities");
+    register_patch_commands(&mut registry, platform, catalog, dir.0.join("patches"))
+        .expect("register patches");
     let caps = Arc::new(RwLock::new(BTreeSet::new()));
     (
         TestRuntime {
@@ -405,7 +409,8 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
             "params": {
                 "protocolVersion": MCP_PROTOCOL_VERSION,
                 "capabilities": {},
-                "clientInfo": { "name": "agy", "version": "1.0" }
+                // The MCP spec lets clients describe themselves further; Claude Code does.
+                "clientInfo": { "name": "claude-code", "version": "2.1", "title": "Claude Code", "description": "CLI", "websiteUrl": "https://example.com" }
             }
         }),
     )
@@ -445,6 +450,8 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
     assert!(names.contains(&"entity_search"));
     assert!(names.contains(&"entity_get"));
     assert!(names.contains(&"changes_propose"));
+    assert!(names.contains(&"patch_export"));
+    assert!(names.contains(&"patch_apply_propose"));
     assert!(names.contains(&"agent_focus"));
     assert!(!names.contains(&"changes_commit"));
     assert!(!names.contains(&"changes_reject"));
@@ -1065,4 +1072,40 @@ async fn mcp_returns_domain_failures_as_tool_error_results() {
     assert_eq!(err_json["code"], "NOT_FOUND");
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn connection_details_reach_the_live_endpoint_without_carrying_the_token() {
+    let (rt, registry) = build_test_runtime("connection");
+    let bin_dir = rt.dir.0.join("bin");
+    fs::create_dir_all(&bin_dir).expect("create bin dir");
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+
+    let info = serde_json::to_value(handle.connection(&bin_dir)).expect("serialize connection");
+    assert_eq!(
+        info,
+        json!({
+            "url": format!("http://127.0.0.1:{}/mcp", handle.port()),
+            "manifest_path": handle.manifest_path().to_str(),
+            "shim_path": null,
+        })
+    );
+    let ping = json!({"jsonrpc": "2.0", "id": 1, "method": "ping"});
+    let (status, _) = post_mcp(handle.addr(), handle.session_token(), &ping).await;
+    assert_eq!(status, 200);
+
+    let shim = bin_dir.join(format!("mcp-stdio-shim{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&shim, b"").expect("write shim");
+    assert_eq!(
+        handle.connection(&bin_dir).shim_path.as_deref(),
+        shim.to_str()
+    );
 }

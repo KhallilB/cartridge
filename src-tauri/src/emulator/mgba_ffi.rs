@@ -443,10 +443,14 @@ impl EmulatorCore for MgbaCore {
             return Err(EmulatorError::StateRejected);
         }
         // A state from before the save chip was detected makes mGBA free the chip's contents.
-        match save {
-            Some(save) if self.chip_contents().as_ref() != Some(&save) => self.attach_save(&save),
-            _ => Ok(()),
+        if let Some(save) = save {
+            if self.chip_contents().as_ref() != Some(&save) {
+                self.attach_save(&save)?;
+            }
+            // The state can also shrink the detected chip, so later reads need the current tail.
+            self.installed_save = save;
         }
+        Ok(())
     }
 
     fn battery_save(&mut self) -> Option<Vec<u8>> {
@@ -643,10 +647,13 @@ mod tests {
         assert!(save[32 * 1024..] == [0x77; 96 * 1024], "old tail stays");
     }
 
+    const BANK: usize = 64 * 1024;
+    const UNLOCK: [(u32, u8); 2] = [(0x0E00_5555, 0xAA), (0x0E00_2AAA, 0x55)];
+    const SELECT_BANK_1: [(u32, u8); 2] = [(0x0E00_5555, 0xB0), (0x0E00_0000, 1)];
+    const PROGRAM_BYTE_0: [(u32, u8); 2] = [(0x0E00_5555, 0xA0), (0x0E00_0000, 0x42)];
+
     #[test]
     fn battery_save_follows_a_flash_chip_that_grows_after_detection() {
-        const BANK: usize = 64 * 1024;
-        const UNLOCK: [(u32, u8); 2] = [(0x0E00_5555, 0xAA), (0x0E00_2AAA, 0x55)];
         let installed = vec![0x77; 2 * BANK];
 
         // The first flash command makes mGBA assume one 64 KiB bank.
@@ -657,15 +664,42 @@ mod tests {
         assert!(core.battery_save().as_ref() == Some(&installed));
 
         // Selecting bank 1 grows the chip; the byte written there must beat the installed one.
-        let select_bank_1 = [(0x0E00_5555, 0xB0), (0x0E00_0000, 1)];
-        let program_byte = [(0x0E00_5555, 0xA0), (0x0E00_0000, 0x42)];
-        let pokes = [UNLOCK, select_bank_1, UNLOCK, program_byte].concat();
+        let pokes = [UNLOCK, SELECT_BANK_1, UNLOCK, PROGRAM_BYTE_0].concat();
         let mut core = booted(&build_poke_rom(&pokes));
         core.load_battery_save(&installed).expect("install");
         step(&mut core, 2);
         let mut expected = installed;
         expected[BANK] = 0x42;
         assert!(core.battery_save() == Some(expected));
+    }
+
+    fn poke(core: &mut MgbaCore, address: u32, byte: u8) {
+        // SAFETY: a ROM is loaded, so the core's bus is mapped.
+        unsafe {
+            let m = core.raw.as_mut();
+            m.busWrite8.expect("busWrite8")(m, address, byte);
+        }
+    }
+
+    #[test]
+    fn loading_a_state_never_brings_back_replaced_save_bytes() {
+        let pokes = [UNLOCK, SELECT_BANK_1, UNLOCK, PROGRAM_BYTE_0].concat();
+        for installed in [BANK, 2 * BANK] {
+            let mut core = booted(&build_poke_rom(&pokes));
+            core.load_battery_save(&vec![0x77; installed])
+                .expect("install");
+            let undetected = core.save_state().expect("state");
+            step(&mut core, 2);
+            let save = core.battery_save().expect("save");
+            assert_eq!((save[BANK], save.len()), (0x42, 2 * BANK));
+            for _ in 0..2 {
+                core.load_state(&undetected).expect("load state");
+                // The first flash command makes mGBA assume one 64 KiB bank again.
+                poke(&mut core, 0x0E00_5555, 0xAA);
+                assert_eq!(core.chip_contents().map(|c| c.len()), Some(BANK));
+                assert!(core.battery_save().as_ref() == Some(&save), "{installed}");
+            }
+        }
     }
 
     #[test]

@@ -189,7 +189,7 @@ impl Session {
         self.loaded.as_mut().ok_or(ServiceError::NotLoaded)
     }
 
-    /// `None` until the game uses its save chip, so a stored save is never replaced by nothing.
+    /// `None` with no detected chip and no installed save, so nothing never replaces a stored save.
     fn battery_save(&mut self) -> Option<ProjectSave> {
         let loaded = self.loaded.as_mut()?;
         Some(ProjectSave {

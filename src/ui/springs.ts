@@ -42,8 +42,8 @@ export const SPRINGS: Readonly<Record<SpringName, SpringConfig>> = {
 };
 
 const SETTLE_EPSILON = 1e-4;
-const MAX_STEP_DT = 1 / 120;
 
+// Closed-form damped harmonic oscillator so frame-rate stepping stays exact.
 export function stepSpring(
   state: SpringState,
   target: number,
@@ -54,24 +54,45 @@ export function stepSpring(
   if (reducedMotion) {
     return { value: target, velocity: 0, settled: true };
   }
-  const clampedDt = Math.max(0, Math.min(dtSeconds, 0.1));
-  if (clampedDt === 0) {
+  const t = Math.max(0, Math.min(dtSeconds, 0.1));
+  if (t === 0) {
     return state;
   }
-  const substeps = Math.max(1, Math.ceil(clampedDt / MAX_STEP_DT));
-  const h = clampedDt / substeps;
+
+  const y0 = state.value - target;
+  const v0 = state.velocity;
   const w = config.frequency;
-  const c = 2 * config.damping * w;
-  const k = w * w;
-  let x = state.value;
-  let v = state.velocity;
-  for (let i = 0; i < substeps; i += 1) {
-    const accel = -k * (x - target) - c * v;
-    v += accel * h;
-    x += v * h;
+  const z = config.damping;
+  let y: number;
+  let v: number;
+
+  if (z < 1) {
+    const wd = w * Math.sqrt(1 - z * z);
+    const decay = Math.exp(-z * w * t);
+    const cos = Math.cos(wd * t);
+    const sin = Math.sin(wd * t);
+    const b = (v0 + z * w * y0) / wd;
+    y = decay * (y0 * cos + b * sin);
+    v = decay * ((b * wd - z * w * y0) * cos - (y0 * wd + z * w * b) * sin);
+  } else if (z === 1) {
+    const decay = Math.exp(-w * t);
+    const b = v0 + w * y0;
+    y = decay * (y0 + b * t);
+    v = decay * (b - w * (y0 + b * t));
+  } else {
+    const r = w * Math.sqrt(z * z - 1);
+    const r1 = -z * w + r;
+    const r2 = -z * w - r;
+    const c1 = (v0 - r2 * y0) / (r1 - r2);
+    const c2 = y0 - c1;
+    const e1 = Math.exp(r1 * t);
+    const e2 = Math.exp(r2 * t);
+    y = c1 * e1 + c2 * e2;
+    v = c1 * r1 * e1 + c2 * r2 * e2;
   }
-  const settled = Math.abs(x - target) <= SETTLE_EPSILON && Math.abs(v) <= SETTLE_EPSILON;
+
+  const settled = Math.abs(y) <= SETTLE_EPSILON && Math.abs(v) <= SETTLE_EPSILON;
   return settled
     ? { value: target, velocity: 0, settled: true }
-    : { value: x, velocity: v, settled: false };
+    : { value: target + y, velocity: v, settled: false };
 }

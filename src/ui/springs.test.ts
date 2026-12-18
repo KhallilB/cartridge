@@ -62,4 +62,21 @@ describe("Cartridge real spring physics", () => {
     );
     expect(next).toEqual({ value: 1, velocity: 0, settled: true });
   });
+
+  it("matches analytical spring trajectories within 0.3% across 60 Hz frame steps for all four presets", () => {
+    const analytical = (t: number, w: number, z: number): number => {
+      const wd = w * Math.sqrt(1 - z * z);
+      const decay = Math.exp(-z * w * t);
+      return 1 - decay * (Math.cos(wd * t) + ((z * w) / wd) * Math.sin(wd * t));
+    };
+
+    for (const cfg of Object.values(SPRINGS)) {
+      let state = { value: 0, velocity: 0, settled: false };
+      for (let frame = 1; frame <= 12; frame += 1) {
+        state = stepSpring(state, 1, cfg, 1 / 60, false);
+        const expected = analytical(frame / 60, cfg.frequency, cfg.damping);
+        expect(Math.abs(state.value - expected)).toBeLessThan(0.003);
+      }
+    }
+  });
 });

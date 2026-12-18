@@ -35,12 +35,22 @@ pub const MAX_CHECKPOINT_LABEL_LEN: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
-    RevisionConflict { expected: i64, observed: i64 },
+    RevisionConflict {
+        expected: i64,
+        observed: i64,
+    },
     ProposalExpired,
-    ProposalAlreadyConsumed { status: String },
+    ProposalAlreadyConsumed {
+        status: String,
+    },
     NotFound,
     InvalidInput(String),
-    BlobIntegrityMismatch { expected: String, actual: String },
+    BlobIntegrityMismatch {
+        expected: String,
+        actual: String,
+    },
+    /// A patch, base or target is not the ROM the caller named.
+    ArtifactMismatch(String),
     Io(String),
     Db(String),
 }
@@ -60,6 +70,7 @@ impl fmt::Display for PersistenceError {
                 expected: e,
                 actual: a,
             } => write!(f, "blob {e}!={a}"),
+            Self::ArtifactMismatch(m) => write!(f, "artifact mismatch: {m}"),
             Self::Io(m) => write!(f, "io: {m}"),
             Self::Db(m) => write!(f, "db: {m}"),
         }

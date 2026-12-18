@@ -44,12 +44,17 @@
   border-color: transparent;
   overflow: visible;
 }
+.crt-cast-value .crt-cast-content {
+  position: relative;
+}
 .crt-cast-value-head {
+  position: absolute;
+  top: 16px;
+  right: 20px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
   gap: var(--crt-space-2);
-  margin-block-end: 6px;
+  pointer-events: none;
 }
 .crt-cast-value-status {
   display: inline-flex;
@@ -59,15 +64,17 @@
   font-size: 11px;
   font-weight: var(--crt-weight-semibold);
   letter-spacing: 0.02em;
-  background: rgb(255 255 255 / 0.1);
-  border: 1px solid rgb(255 255 255 / 0.16);
+  background: rgb(255 255 255 / 0.12);
+  border: 1px solid rgb(255 255 255 / 0.18);
   color: var(--kb-color-fg, #f2f4f8);
 }
 .crt-cast-value-label {
+  display: block;
   color: var(--kb-color-fg, #f2f4f8);
   font-size: 13px;
   font-weight: var(--crt-weight-semibold);
-  margin-block-end: 6px;
+  padding-inline-end: 84px;
+  margin-block-end: 8px;
 }
 .crt-cast-value-input {
   color: inherit;

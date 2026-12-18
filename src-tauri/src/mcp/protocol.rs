@@ -116,8 +116,8 @@ pub struct InitializeParams {
     pub meta: Option<Value>,
 }
 
+/// Open-ended by spec: clients may add a title, description or icons.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ClientInfo {
     pub name: String,
     #[serde(default)]

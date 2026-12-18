@@ -9,6 +9,7 @@ use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::EventBus;
+use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel,
@@ -48,7 +49,10 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     register_core_commands(&mut reg).expect("register core commands");
     register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
         .expect("register project commands");
-    register_entity_commands(&mut reg, platform, catalog).expect("register entity commands");
+    register_entity_commands(&mut reg, Arc::clone(&platform), catalog.clone())
+        .expect("register entity commands");
+    register_patch_commands(&mut reg, platform, catalog, dir.0.join("patches"))
+        .expect("register patch commands");
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,

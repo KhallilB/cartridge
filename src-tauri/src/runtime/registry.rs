@@ -80,6 +80,7 @@ impl RuntimeError {
             Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
             Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
             Self::Persistence(Pe::NotFound) => "NOT_FOUND",
+            Self::Persistence(Pe::ArtifactMismatch(_)) => "ARTIFACT_MISMATCH",
             Self::Persistence(_) | Self::WriterUnavailable | Self::Internal(_) => "INTERNAL",
         }
     }

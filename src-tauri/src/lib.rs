@@ -124,7 +124,17 @@ pub fn run() {
                 Arc::clone(&platform),
                 catalog.clone(),
             )?;
-            runtime::entities::register_entity_commands(&mut registry, platform, catalog)?;
+            runtime::entities::register_entity_commands(
+                &mut registry,
+                Arc::clone(&platform),
+                catalog.clone(),
+            )?;
+            runtime::patch::register_patch_commands(
+                &mut registry,
+                platform,
+                catalog,
+                data_dir.join("patches"),
+            )?;
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             let runtime_state = runtime::bridge::RuntimeState::new(
                 Arc::new(registry),

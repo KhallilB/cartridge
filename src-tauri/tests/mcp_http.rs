@@ -20,6 +20,7 @@ use cartridge_lib::mcp::{start_mcp_server, McpConfig};
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
+use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
     register_core_commands, CommandMeta, CommandRegistry, RiskLevel,
@@ -69,7 +70,10 @@ fn build_test_runtime(tag: &str) -> (TestRuntime, CommandRegistry) {
     register_core_commands(&mut registry).expect("register core");
     register_project_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
         .expect("register project");
-    register_entity_commands(&mut registry, platform, catalog).expect("register entities");
+    register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
+        .expect("register entities");
+    register_patch_commands(&mut registry, platform, catalog, dir.0.join("patches"))
+        .expect("register patches");
     let caps = Arc::new(RwLock::new(BTreeSet::new()));
     (
         TestRuntime {
@@ -445,6 +449,8 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
     assert!(names.contains(&"entity_search"));
     assert!(names.contains(&"entity_get"));
     assert!(names.contains(&"changes_propose"));
+    assert!(names.contains(&"patch_export"));
+    assert!(names.contains(&"patch_apply_propose"));
     assert!(names.contains(&"agent_focus"));
     assert!(!names.contains(&"changes_commit"));
     assert!(!names.contains(&"changes_reject"));

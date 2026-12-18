@@ -302,8 +302,9 @@ describe("SchemaInspector", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
-  it("preserves edits typed while Save is in flight after commit resolves", async () => {
+  it("locks inputs through commit and async onCommitted refresh so edits cannot be lost across reload", async () => {
     let resolvePropose!: (v: unknown) => void;
+    let resolveCommitted!: () => void;
     const invoke = vi.fn().mockImplementation((name: string) => {
       if (name === "entity_propose") {
         return new Promise((res) => {
@@ -313,6 +314,12 @@ describe("SchemaInspector", () => {
       if (name === "changes_commit") return Promise.resolve({ rev: 3 });
       return Promise.resolve(null);
     });
+    const onCommitted = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveCommitted = res;
+        }),
+    );
 
     render(
       <SchemaInspector
@@ -322,6 +329,7 @@ describe("SchemaInspector", () => {
         record={TRAINER_LIKE_RECORD}
         capabilities={EDITABLE_CAPS}
         client={makeClient(invoke)}
+        onCommitted={onCommitted}
       />,
     );
 
@@ -329,18 +337,53 @@ describe("SchemaInspector", () => {
     fireEvent.change(nameInput, { target: { value: "FIRST" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    // Edit while Save is still in flight.
+    // Inputs are locked while Save is in flight.
+    expect(nameInput.readOnly).toBe(true);
     fireEvent.change(nameInput, { target: { value: "SECOND" } });
-    expect(nameInput.value).toBe("SECOND");
+    expect(nameInput.value).toBe("FIRST");
 
     resolvePropose({ id: "prop-99" });
 
+    // Inputs stay locked while async onCommitted (store.reconnect) is still pending.
     await waitFor(() => {
-      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(onCommitted).toHaveBeenCalledWith(3);
     });
-    expect(nameInput.value).toBe("SECOND");
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(
-      false,
+    expect(nameInput.readOnly).toBe(true);
+
+    resolveCommitted();
+    await waitFor(() => {
+      expect(nameInput.readOnly).toBe(false);
+    });
+    expect(nameInput.value).toBe("FIRST");
+  });
+
+  it("enables Discard on invalid raw pointer text and resets raw input buffer on Discard", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={0}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn())}
+      />,
+    );
+
+    const ptrInput = screen.getByLabelText("Entry Pointer") as HTMLInputElement;
+    const discardBtn = screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement;
+    expect(ptrInput.value).toBe("0x080000C0");
+    expect(discardBtn.disabled).toBe(true);
+
+    fireEvent.change(ptrInput, { target: { value: "not-hex" } });
+    expect(ptrInput.value).toBe("not-hex");
+    expect(screen.getByText(/Invalid hex/i)).toBeTruthy();
+    expect(discardBtn.disabled).toBe(false);
+
+    fireEvent.click(discardBtn);
+    expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
+    expect(screen.queryByText(/Invalid hex/i)).toBeNull();
+    expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(
+      true,
     );
   });
 

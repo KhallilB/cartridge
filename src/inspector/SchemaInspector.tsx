@@ -28,7 +28,7 @@ export interface SchemaInspectorProps {
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
   readonly scheme?: SchemeId;
-  readonly onCommitted?: () => void;
+  readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onReload?: () => void;
 }
 
@@ -45,6 +45,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [draft, setDraft] = useState(() => createDraft(p.record));
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+  const [discardEpoch, setDiscardEpoch] = useState(0);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
   if (prevKey !== idKey) {
@@ -56,12 +57,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const editCap = resolveEditCapability(p.capabilities);
   const modelErrs = validateDraft(p.schema, draft);
-  const hasErrs = Object.keys(modelErrs).length > 0 || Object.keys(rawErrs).length > 0;
+  const hasRawErrs = Object.keys(rawErrs).length > 0;
+  const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
   const dirty = draft.dirtyFields.size;
   const saving = saveState.kind === "saving";
 
   const onFieldChange = (name: string, next: FieldValue) => {
-    if (!editCap.editable) return;
+    if (!editCap.editable || saving) return;
     setDraft((prev) => updateDraftField(prev, name, next));
     if (saveState.kind === "saved") setSaveState({ kind: "idle" });
   };
@@ -98,8 +100,17 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         res.id.trim()
           ? res.id
           : `prop-${reqId}`;
-      await p.client.invokeCommand("changes_commit", { project_id: p.projectId, proposal_id: pid });
-      // Advance baseline for committed fields while preserving edits typed during save.
+      const commitRes = await p.client.invokeCommand("changes_commit", {
+        project_id: p.projectId,
+        proposal_id: pid,
+      });
+      const nextRev =
+        typeof commitRes === "object" &&
+        commitRes !== null &&
+        "rev" in commitRes &&
+        typeof commitRes.rev === "number"
+          ? commitRes.rev
+          : p.rev + 1;
       setDraft((prev) => {
         const baseline = { ...prev.baseline, ...fields };
         const dirtyFields = new Set(
@@ -109,8 +120,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         );
         return { baseline, values: prev.values, dirtyFields };
       });
+      // Keep inputs locked through async post-commit refresh so edits are never lost on reload.
+      await p.onCommitted?.(nextRev);
       setSaveState({ kind: "saved", count });
-      p.onCommitted?.();
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
@@ -168,19 +180,23 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       )}
       {notice}
       <div className="crt-inspector-fields">
-        {p.schema.fields.map((field) => (
-          <div key={field.name}>
-            {FIELD_RENDERERS[field.field_type.kind]({
-              field,
-              value: draft.values[field.name] ?? defaultFieldValue(field),
-              error: rawErrs[field.name] ?? modelErrs[field.name],
-              readOnly: !editCap.editable,
-              onChange: (next) => onFieldChange(field.name, next),
-              onRawError,
-              scheme: p.scheme,
-            })}
-          </div>
-        ))}
+        {p.schema.fields.map((field) => {
+          const hasRawBuffer =
+            field.field_type.kind === "pointer" || field.field_type.kind === "bytes";
+          return (
+            <div key={hasRawBuffer ? `${field.name}:${discardEpoch}` : field.name}>
+              {FIELD_RENDERERS[field.field_type.kind]({
+                field,
+                value: draft.values[field.name] ?? defaultFieldValue(field),
+                error: rawErrs[field.name] ?? modelErrs[field.name],
+                readOnly: !editCap.editable || saving,
+                onChange: (next) => onFieldChange(field.name, next),
+                onRawError,
+                scheme: p.scheme,
+              })}
+            </div>
+          );
+        })}
       </div>
       <div className="crt-inspector-bar crt-inspector-foot">
         <span className="wb-palette-meta crt-voice-counts">
@@ -191,10 +207,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             type="button"
             variant="secondary"
             size="sm"
-            disabled={!editCap.editable || dirty === 0 || saving}
+            disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || saving}
             onClick={() => {
               setDraft((prev) => discardDraft(prev));
               setRawErrs({});
+              setDiscardEpoch((n) => n + 1);
               setSaveState({ kind: "idle" });
             }}
           >

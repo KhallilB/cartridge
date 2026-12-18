@@ -100,9 +100,9 @@ function EmulatorPreviewSlot() {
 }
 
 type LoadState =
-  | { readonly status: "loading"; readonly key: string }
-  | { readonly status: "error"; readonly key: string; readonly message: string }
-  | { readonly status: "ready"; readonly key: string; readonly record: EntityRecord };
+  | { readonly status: "loading"; readonly entityKey: string }
+  | { readonly status: "error"; readonly entityKey: string; readonly message: string }
+  | { readonly status: "ready"; readonly entityKey: string; readonly record: EntityRecord };
 
 function EntityInspectorSlot({
   ready,
@@ -115,14 +115,19 @@ function EntityInspectorSlot({
   readonly schema: EntitySchema;
   readonly entityId: string;
   readonly client: StudioClient;
-  readonly onReload: () => void;
+  readonly onReload: () => Promise<void>;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
-  const key = `${projectId}:${schema.id}:${entityId}:${rev}`;
-  const [load, setLoad] = useState<LoadState>({ status: "loading", key });
+  const entityKey = `${projectId}:${schema.id}:${entityId}`;
+  const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
-    setLoad({ status: "loading", key });
+    // Keep the loaded inspector mounted while refreshing a new revision of the same entity.
+    setLoad((prev) =>
+      prev.status === "ready" && prev.entityKey === entityKey
+        ? prev
+        : { status: "loading", entityKey },
+    );
     void client
       .invokeCommand("entity_get", {
         project_id: projectId,
@@ -135,18 +140,19 @@ function EntityInspectorSlot({
         const parsed = parseEntityGetResponse(raw);
         setLoad(
           parsed.ok
-            ? { status: "ready", key, record: parsed.value.record }
-            : { status: "error", key, message: parsed.error },
+            ? { status: "ready", entityKey, record: parsed.value.record }
+            : { status: "error", entityKey, message: parsed.error },
         );
       })
       .catch(
-        (e) => active && setLoad({ status: "error", key, message: parseErrorPayload(e).message }),
+        (e) =>
+          active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
       );
     return () => {
       active = false;
     };
-  }, [client, entityId, key, projectId, rev, schema.id]);
-  if (load.key !== key || load.status === "loading")
+  }, [client, entityId, entityKey, projectId, rev, schema.id]);
+  if (load.entityKey !== entityKey || load.status === "loading")
     return <p className="wb-empty">Loading entity…</p>;
   if (load.status === "error")
     return <p className="wb-empty">Failed to load entity: {load.message}</p>;
@@ -159,7 +165,9 @@ function EntityInspectorSlot({
       capabilities={ready.project.capabilities}
       client={client}
       onCommitted={onReload}
-      onReload={onReload}
+      onReload={() => {
+        void onReload();
+      }}
     />
   );
 }
@@ -246,7 +254,7 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
               schema={selectedSchema}
               entityId={state.selection.entityId}
               client={client}
-              onReload={() => void store.reconnect()}
+              onReload={() => store.reconnect()}
             />
           ) : state.selection ? (
             <div>

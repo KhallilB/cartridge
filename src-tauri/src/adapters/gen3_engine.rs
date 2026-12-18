@@ -1340,6 +1340,30 @@ pub(crate) mod tests {
         assert!(encode_gen3_text("Bad@Name", 12).is_err());
     }
 
+    // Synthetic fixtures replace base_sha256, so only a real ROM can prove the shipped hash.
+    #[test]
+    #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+    fn builtin_emerald_profile_matches_retail_rom() {
+        let path = std::env::var("CARTRIDGE_EMERALD_ROM").expect("CARTRIDGE_EMERALD_ROM");
+        let rom = std::fs::read(path).expect("read ROM");
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let header = GbaPlatformAdapter::new()
+            .probe_header(&rom)
+            .expect("probe ROM");
+
+        let matched = adapter.match_rom(&header, &rom);
+        assert!(matched.is_matched(), "{matched:?}");
+
+        let calvin = adapter
+            .read_entity(&rom, "trainers", &EntityId::from("318"))
+            .expect("read trainer 318");
+        assert_eq!(
+            calvin.fields.get("trainer_name"),
+            Some(&FieldValue::Text("CALVIN".into()))
+        );
+        assert_eq!(calvin.fields.get("party_0_lvl"), Some(&FieldValue::U8(5)));
+    }
+
     #[test]
     fn matches_rom_and_cartridge_descendant_provenance() {
         let (base, adapter) = synthetic_emerald_fixture();

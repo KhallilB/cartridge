@@ -78,7 +78,7 @@ impl JsonRpcError {
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
             RuntimeError::CapabilityDenied { .. } => ERR_CAPABILITY_DENIED,
             RuntimeError::WriterUnavailable | RuntimeError::Internal(_) => ERR_INTERNAL,
-            RuntimeError::Persistence(_) => ERR_DOMAIN,
+            RuntimeError::Persistence(_) | RuntimeError::Emulator(_) => ERR_DOMAIN,
         };
         Self::new(
             code,

@@ -1,0 +1,183 @@
+//! Verified BPS artifacts and the patch files Cartridge may touch.
+
+use std::fs::{self, File};
+use std::io::{self, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+
+use crate::persistence::blobs::sha256_hex;
+use crate::persistence::bps::{apply_bps_bounded, create_bps, BpsError};
+use crate::persistence::store::{PersistenceError as E, StoreResult};
+
+/// Twice the GBA ROM ceiling: copy-heavy patches can outgrow their target.
+pub const MAX_PATCH_BYTES: usize = 64 * 1024 * 1024;
+
+/// Encodes `base -> target` and returns it only if re-applying it reproduces `target_sha256`.
+pub fn encode_verified(
+    base: &[u8],
+    base_sha256: &str,
+    target: &[u8],
+    target_sha256: &str,
+) -> StoreResult<Vec<u8>> {
+    let actual_base = sha256_hex(base);
+    if actual_base != base_sha256 {
+        return Err(E::ArtifactMismatch(format!(
+            "base is {actual_base}, expected {base_sha256}"
+        )));
+    }
+    let patch = create_bps(base, target);
+    let rebuilt = sha256_hex(&apply_to_source(base, &patch, target.len())?);
+    if rebuilt != target_sha256 {
+        return Err(E::ArtifactMismatch(format!(
+            "patch rebuilds {rebuilt}, expected {target_sha256}"
+        )));
+    }
+    Ok(patch)
+}
+
+/// Applies an untrusted patch to `source`, refusing targets larger than `max_target` bytes.
+pub fn apply_to_source(source: &[u8], patch: &[u8], max_target: usize) -> StoreResult<Vec<u8>> {
+    apply_bps_bounded(source, patch, max_target).map_err(|e| match e {
+        BpsError::SourceSizeMismatch | BpsError::SourceCrcMismatch => {
+            E::ArtifactMismatch("patch was made for a different source ROM".into())
+        }
+        other => E::InvalidInput(other.to_string()),
+    })
+}
+
+/// Who supplied a patch handle; only the local UI may name a path outside the project folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandleTrust {
+    LocalUi,
+    External,
+}
+
+/// A `.bps` location that passed the trust check for its caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatchFile(PathBuf);
+
+impl PatchFile {
+    pub fn resolve(
+        root: &Path,
+        project_id: &str,
+        handle: &str,
+        trust: HandleTrust,
+    ) -> StoreResult<Self> {
+        if is_bare_name(handle) {
+            // Project ids are free text; hashing keeps them from steering the folder.
+            let folder = root.join(sha256_hex(project_id.as_bytes()));
+            return Ok(Self(folder.join(handle)));
+        }
+        let path = Path::new(handle);
+        let is_bps = path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("bps"));
+        if trust == HandleTrust::LocalUi && path.is_absolute() && is_bps {
+            return Ok(Self(path.to_path_buf()));
+        }
+        Err(E::InvalidInput(
+            "patch handle must be a plain name like 'my-hack.bps'".into(),
+        ))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn read(&self) -> StoreResult<Vec<u8>> {
+        let unreadable =
+            |e: io::Error| E::InvalidInput(format!("cannot read {}: {e}", self.0.display()));
+        // Check before open(): opening a FIFO would block.
+        if !fs::metadata(&self.0).map_err(unreadable)?.is_file() {
+            return Err(E::InvalidInput("patch is not a regular file".into()));
+        }
+        let mut bytes = Vec::new();
+        File::open(&self.0)
+            .map_err(unreadable)?
+            .take(MAX_PATCH_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(unreadable)?;
+        if bytes.len() > MAX_PATCH_BYTES {
+            return Err(E::InvalidInput(format!(
+                "patch exceeds {MAX_PATCH_BYTES} bytes"
+            )));
+        }
+        Ok(bytes)
+    }
+
+    /// Writes a new file; an existing file is kept, and is an error unless its bytes are identical.
+    pub fn write_new(&self, bytes: &[u8]) -> StoreResult<()> {
+        let folder = self.0.parent().unwrap_or(Path::new("."));
+        fs::create_dir_all(folder)?;
+        // Random, so a file left by a crashed export never blocks a later one.
+        let mut seed = [0u8; 8];
+        getrandom::fill(&mut seed).map_err(|e| E::Io(e.to_string()))?;
+        let tmp = format!(".cartridge-{:016x}.tmp", u64::from_be_bytes(seed));
+        self.write_via(&folder.join(tmp), bytes)
+    }
+
+    /// Links last, so an interrupted export leaves no file under the final name.
+    fn write_via(&self, tmp: &Path, bytes: &[u8]) -> StoreResult<()> {
+        // Exclusive create: a planted link must not redirect the write.
+        let file = File::create_new(tmp)?;
+        let published = write_synced(file, bytes).and_then(|()| publish_new(tmp, &self.0, bytes));
+        let _ = fs::remove_file(tmp);
+        match published {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if self.read()? == bytes {
+                    return Ok(());
+                }
+                Err(E::InvalidInput(
+                    "a different or unfinished patch already uses this name; delete it or pick another name"
+                        .into(),
+                ))
+            }
+            other => Ok(other?),
+        }
+    }
+}
+
+fn write_synced(mut file: File, bytes: &[u8]) -> io::Result<()> {
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// Claims `dest` atomically; unlike `rename`, fails with `AlreadyExists` if the name is taken.
+fn publish_new(tmp: &Path, dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    match fs::hard_link(tmp, dest) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists => create_exclusive(dest, bytes),
+        linked => linked,
+    }
+}
+
+/// Fallback for filesystems without hard links, such as exFAT; a crash here leaves a partial file.
+fn create_exclusive(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    let written = write_synced(File::create_new(dest)?, bytes);
+    if written.is_err() {
+        let _ = fs::remove_file(dest);
+    }
+    written
+}
+
+fn is_bare_name(handle: &str) -> bool {
+    handle.len() <= 128
+        && !handle.starts_with('.')
+        && handle.ends_with(".bps")
+        && !is_windows_device(handle)
+        && handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b' '))
+}
+
+/// Windows opens names like `NUL.bps` as devices; refused everywhere so handles stay portable.
+fn is_windows_device(handle: &str) -> bool {
+    let stem = handle.split('.').next().unwrap_or_default().trim_end();
+    let stem = stem.to_ascii_uppercase();
+    let numbered = |prefix: &str| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n| n.len() == 1 && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT")
+}
+
+#[cfg(test)]
+mod tests;

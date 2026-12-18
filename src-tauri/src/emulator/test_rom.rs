@@ -39,11 +39,35 @@ const PROGRAM: [u32; 24] = [
 
 /// `game_code` selects the save chip through mGBA's override table (`BPEE` = 1 Mbit flash + RTC).
 pub fn build_battery_rom(game_code: &[u8; 4]) -> Vec<u8> {
+    assemble(game_code, &PROGRAM)
+}
+
+/// Stores each `(address, byte)` once at boot, then idles. mGBA must detect the save chip itself.
+pub fn build_poke_rom(pokes: &[(u32, u8)]) -> Vec<u8> {
+    let code_words = pokes.len() * 3 + 1;
+    let mut words = Vec::new();
+    for poke in 0..pokes.len() {
+        for register in 0..2 {
+            // PC reads two words ahead of the running instruction.
+            let offset = (code_words + poke * 2 + register - words.len() - 2) * 4;
+            // ldr r<register>, [pc, #offset]
+            words.push(0xE59F_0000 | (register << 12 | offset) as u32);
+        }
+        words.push(0xE5C0_1000); // strb r1, [r0]
+    }
+    words.push(0xEAFF_FFFE); // b .
+    for &(address, byte) in pokes {
+        words.extend([address, u32::from(byte)]);
+    }
+    assemble(b"CHB0", &words)
+}
+
+fn assemble(game_code: &[u8; 4], program: &[u32]) -> Vec<u8> {
     let mut rom = build_homebrew_rom();
     rom.resize(512, 0);
     rom[0xAC..0xB0].copy_from_slice(game_code);
     rom[0xBD] = compute_header_checksum(&rom);
-    for (word, slot) in PROGRAM
+    for (word, slot) in program
         .iter()
         .zip(rom[HEADER_SIZE..].as_chunks_mut::<4>().0)
     {

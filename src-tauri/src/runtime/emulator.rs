@@ -7,10 +7,12 @@ use tauri::ipc::Response;
 use tauri::State;
 
 use crate::emulator::service::{
-    EmulatorService, RomImage, ServiceError, KEY_MASK, MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES,
-    SAVE_STATE_SLOTS,
+    EmulatorService, RomImage, SaveStore, ServiceError, KEY_MASK, MAX_STEP_FRAMES,
+    MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
+use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
+use crate::persistence::store::StoreResult;
 use crate::runtime::registry::{
     add, parse, to_json, CommandContext, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
 };
@@ -70,7 +72,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_reload_latest",
-        "Boot the project's head revision; keeps the in-game battery save, pause, and speed",
+        "Boot the project's head revision with its last in-game battery save; keeps pause and speed",
         RiskLevel::Control,
         schema(json!({"project_id": {"type": "string", "minLength": 1}})),
         move |p, c| {
@@ -252,6 +254,16 @@ fn schema(properties: Value) -> Value {
     })
 }
 
+impl SaveStore for BatterySaveStore {
+    fn read(&self, project_id: &str) -> StoreResult<StoredSave> {
+        BatterySaveStore::read(self, project_id)
+    }
+
+    fn write(&self, project_id: &str, save: &[u8]) -> StoreResult<()> {
+        BatterySaveStore::write(self, project_id, save)
+    }
+}
+
 impl From<ServiceError> for RuntimeError {
     fn from(err: ServiceError) -> Self {
         Self::Emulator(err)
@@ -261,14 +273,14 @@ impl From<ServiceError> for RuntimeError {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::RwLock;
     use std::time::Duration;
 
     use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
     use super::*;
-    use crate::emulator::test_rom::{build_battery_rom, EWRAM, UNUSED_OFFSET};
+    use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE, UNUSED_OFFSET};
     use crate::emulator::{FRAME_RGBA_BYTES, GBA_KEY_A};
     use crate::homebrew_fixture::rom_sha256_hex;
     use crate::mcp::gateway::McpGateway;
@@ -300,7 +312,7 @@ mod tests {
                 .expect("create project");
             let mut reg = CommandRegistry::new();
             register_core_commands(&mut reg).expect("core commands");
-            let service = Arc::new(EmulatorService::spawn().expect("spawn service"));
+            let service = open_service(&dir);
             register_emulator_commands(&mut reg, Arc::clone(&service)).expect("emulator commands");
             Self {
                 dir,
@@ -321,6 +333,27 @@ mod tests {
                 .dispatch(name, params, &self.ctx)
                 .await
                 .unwrap_or_else(|e| panic!("{name}: {e}"))
+        }
+
+        /// Replaces the emulator service, as an app restart on the same data folder does.
+        fn restart(&mut self) {
+            let mut reg = CommandRegistry::new();
+            self.service = open_service(&self.dir);
+            register_emulator_commands(&mut reg, Arc::clone(&self.service)).expect("commands");
+            self.reg = Arc::new(reg);
+        }
+
+        /// Boots the project's head and returns its status and the save byte the game found.
+        async fn boot(&self) -> (Value, Value) {
+            self.call("emu_pause", json!({"paused": true})).await;
+            let status = self
+                .call("emu_reload_latest", json!({"project_id": "p1"}))
+                .await;
+            self.call("emu_step_frames", json!({"frames": 2})).await;
+            let ram = self
+                .call("emu_read_wram", json!({"address": EWRAM, "len": 1}))
+                .await;
+            (status, ram["bytes"][0].clone())
         }
 
         async fn error_code(&self, name: &str, params: Value) -> &'static str {
@@ -350,6 +383,11 @@ mod tests {
             .await;
             rom_sha256_hex(&self.rom)
         }
+    }
+
+    fn open_service(dir: &Path) -> Arc<EmulatorService> {
+        let saves = BatterySaveStore::open(dir).expect("open battery saves");
+        Arc::new(EmulatorService::spawn(Arc::new(saves)).expect("spawn service"))
     }
 
     impl Drop for Harness {
@@ -393,7 +431,7 @@ mod tests {
             json!({
                 "project_id": "p1", "loaded_rev": 1, "loaded_artifact_sha256": head,
                 "core_version": status["core_version"], "frame": 3,
-                "paused": true, "speed": 4, "keys": GBA_KEY_A
+                "paused": true, "speed": 4, "keys": GBA_KEY_A, "save_problem": null
             })
         );
 
@@ -421,6 +459,39 @@ mod tests {
         assert_eq!(ram["address"], EWRAM);
         assert_eq!(ram["bytes"].as_array().map(Vec::len), Some(8));
         assert_eq!(ram["bytes"][0], 0xFF);
+    }
+
+    #[tokio::test]
+    async fn battery_save_survives_a_restart_and_a_damaged_file_boots_blank() {
+        let mut h = Harness::new("battery").await;
+        assert_eq!(h.boot().await.1, 0xFF);
+        h.call("emu_input", json!({"keys": GBA_KEY_A})).await;
+        h.call("emu_step_frames", json!({"frames": 5})).await;
+        h.service.flush_battery_save().expect("app exit");
+
+        h.commit_edit().await;
+        h.restart();
+        let (status, save) = h.boot().await;
+        assert_eq!(
+            (&status["loaded_rev"], save),
+            (&json!(1), json!(SAVED_BYTE))
+        );
+        assert_eq!(status["save_problem"], Value::Null);
+
+        let saves = h.dir.join("battery-saves");
+        let file = std::fs::read_dir(&saves)
+            .expect("saves")
+            .next()
+            .expect("one save")
+            .expect("entry")
+            .path();
+        let mut bytes = std::fs::read(&file).expect("read save");
+        bytes.truncate(1000);
+        std::fs::write(&file, bytes).expect("damage save");
+        h.restart();
+        let (status, save) = h.boot().await;
+        assert_eq!(status["save_problem"], "damaged_file_set_aside");
+        assert_eq!(save, 0xFF);
     }
 
     #[tokio::test]

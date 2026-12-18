@@ -357,7 +357,8 @@ describe("SchemaInspector", () => {
     expect(nameInput.value).toBe("FIRST");
   });
 
-  it("enables Discard on invalid raw pointer text and resets raw input buffer on Discard", () => {
+  it("treats invalid raw pointer text as unsaved and resets raw input buffer on Discard", () => {
+    const onUnsavedChange = vi.fn();
     render(
       <SchemaInspector
         projectId="p1"
@@ -366,6 +367,7 @@ describe("SchemaInspector", () => {
         record={HOMEBREW_RECORD}
         capabilities={EDITABLE_CAPS}
         client={makeClient(vi.fn())}
+        onUnsavedChange={onUnsavedChange}
       />,
     );
 
@@ -378,10 +380,12 @@ describe("SchemaInspector", () => {
     expect(ptrInput.value).toBe("not-hex");
     expect(screen.getByText(/Invalid hex/i)).toBeTruthy();
     expect(discardBtn.disabled).toBe(false);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 
     fireEvent.click(discardBtn);
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
     expect(screen.queryByText(/Invalid hex/i)).toBeNull();
+    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
     expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(
       true,
     );

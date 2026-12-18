@@ -1,0 +1,54 @@
+.crt-dock-btn {
+  position: relative;
+  display: inline-block;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  border-radius: var(--crt-radius-value);
+}
+
+.crt-dock-btn:focus-visible {
+  outline: 2px solid var(--kb-color-ring, var(--crt-lead-film));
+  outline-offset: 4px;
+}
+
+.crt-dock-layer {
+  position: absolute;
+  pointer-events: none;
+}
+
+.crt-dock-layer--back {
+  z-index: 0;
+}
+
+.crt-dock-cartridge {
+  position: relative;
+  z-index: 1;
+}
+
+.crt-dock-layer--front {
+  z-index: 2;
+}
+
+.crt-dock-btn[data-render-mode="flat"] .crt-dock-layer {
+  display: none;
+}
+
+.crt-dock-flat-rail {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  z-index: 2;
+  border-radius: 6px;
+  background: var(--crt-stone-border);
+  border-top: 2px solid var(--crt-lead-body);
+  pointer-events: none;
+}
+
+@media (forced-colors: active) {
+  .crt-dock-btn:focus-visible {
+    outline: 2px solid Highlight;
+  }
+}

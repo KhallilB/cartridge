@@ -43,7 +43,8 @@ export const CARTRIDGE_BOX = {
   outerRadius: 8,
   windowRadius: 4,
   inset: 5,
-  contactCount: 8,
+  // 13 contacts per side at 4.5-unit pitch across ax in [4.5, 63], matching cast.frag and dock.frag.
+  contactCount: 26,
 } as const;
 
 export const DOCK_BOX = {

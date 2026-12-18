@@ -3,14 +3,12 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use serde_json::Value;
-
 use super::*;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
 use crate::homebrew_fixture::{build_homebrew_rom, rom_sha256_hex};
 use crate::persistence::bps::{apply_bps, create_bps};
-use crate::persistence::store::ProjectStore;
+use crate::persistence::store::{CheckpointKind, ProjectStore};
 use crate::runtime::entities::register_entity_commands;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::project::{register_project_commands_with_adapters, MAX_ROM_BYTES};
@@ -140,6 +138,7 @@ fn import_params(req: &str, rev: i64, handle: &str) -> Value {
         "project_id": "p1",
         "request_id": req,
         "source_rev": rev,
+        "expected_revision": rev,
         "patch_handle": handle
     })
 }
@@ -181,6 +180,16 @@ async fn exported_patch_rebuilds_the_committed_revision_and_imports_back() {
     let rebuilt = apply_bps(&s.rom, &patch).expect("apply to base");
     assert_eq!(rom_sha256_hex(&rebuilt), rev1["blob_sha256"]);
     assert_eq!(out["target_sha256"], rev1["blob_sha256"]);
+
+    // Repeating the export keeps one automatic checkpoint on the exported revision.
+    s.mcp("patch_export", export_params(&s.rom, 1, "copy.bps"))
+        .await
+        .expect("export again");
+    let pins = s.ui.writer.list_checkpoints("p1", 0, 10).await;
+    let pins = pins.expect("checkpoints").items;
+    let on_export: Vec<_> = pins.iter().filter(|c| c.rev == 1).collect();
+    assert_eq!(on_export.len(), 1, "{pins:?}");
+    assert_eq!(on_export[0].kind, CheckpointKind::Auto);
 
     // An edited head still proves its profile through the original base ROM.
     let mut edited_again = rebuilt.clone();
@@ -370,4 +379,67 @@ async fn mcp_clients_cannot_name_filesystem_paths() {
     .await
     .expect("ui path");
     assert!(absent.exists());
+}
+
+#[tokio::test]
+async fn a_patch_for_the_original_rom_imports_after_edits() {
+    let s = Studio::new().await;
+    s.ui(
+        "changes_propose",
+        json!({
+            "id": "edit", "project_id": "p1", "request_id": "edit", "expected_revision": 0,
+            "patches": [{"offset": 0x0802, "bytes": [42]}]
+        }),
+    )
+    .await
+    .expect("propose");
+    s.commit("edit").await.expect("commit");
+    let mut hack = s.rom.clone();
+    hack[0x0803] = 7;
+    let patch = s.dir.0.join("hack.bps");
+    fs::write(&patch, create_bps(&s.rom, &hack)).expect("write patch");
+
+    let mut params = import_params("hack", 0, &patch.to_string_lossy());
+    let stale = s.ui("patch_apply_propose", params.clone()).await;
+    assert_eq!(stale.expect_err("stale head").code(), "REVISION_CONFLICT");
+
+    params["expected_revision"] = json!(1);
+    let staged = s.ui("patch_apply_propose", params.clone()).await;
+    let staged = staged.expect("stage");
+    // The approver must be able to see that the import does not build on the head.
+    let payload = staged["proposal"]["patch_json"].as_str().expect("payload");
+    let payload: Value = serde_json::from_str(payload).expect("json");
+    assert_eq!(payload["source_rev"], 0);
+
+    params["source_rev"] = json!(9);
+    params["request_id"] = json!("absent");
+    params["id"] = json!("absent");
+    let absent = s.ui("patch_apply_propose", params).await;
+    assert_eq!(absent.expect_err("no such revision").code(), "NOT_FOUND");
+
+    let rev = s.commit("prop-hack").await.expect("commit");
+    assert_eq!(rev["rev"], 2);
+    assert_eq!(rev["blob_sha256"], rom_sha256_hex(&hack));
+}
+
+#[tokio::test]
+async fn a_refused_import_leaves_no_rom_behind() {
+    let s = Studio::new().await;
+    s.import("first", 0, &create_bps(&s.rom, &s.rom))
+        .await
+        .expect("stage");
+    let blobs = s.files("blobs");
+    let mut edited = s.rom.clone();
+    edited[0x0802] = 42;
+    let patch = s.dir.0.join("edit.bps");
+    fs::write(&patch, create_bps(&s.rom, &edited)).expect("write patch");
+
+    for (id, request_id) in [(" ", "r2"), ("p2", " "), ("prop-first", "r2")] {
+        let mut params = import_params("x", 0, &patch.to_string_lossy());
+        params["id"] = json!(id);
+        params["request_id"] = json!(request_id);
+        let err = s.ui("patch_apply_propose", params).await;
+        assert_eq!(err.expect_err(id).code(), "INVALID_PARAMS");
+        assert_eq!(s.files("blobs"), blobs, "{id:?} {request_id:?}");
+    }
 }

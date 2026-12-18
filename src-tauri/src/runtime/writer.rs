@@ -29,16 +29,19 @@ pub enum ProposalPayload {
     /// Whole-ROM replacement, already stored as an immutable blob.
     ReplaceRom {
         blob_sha256: String,
+        /// Revision the patch was applied to; anything committed after it is replaced.
+        source_rev: i64,
     },
 }
 
-/// A patch to stage against `source_rev`, which must still be the project head.
+/// A patch made for `source_rev`, staged while the project head is `expected_revision`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchDraft {
     pub id: String,
     pub project_id: String,
     pub request_id: String,
     pub source_rev: i64,
+    pub expected_revision: i64,
     pub patch: Vec<u8>,
 }
 
@@ -361,6 +364,11 @@ impl ProjectWriter {
         let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
         self.exec(move |s, events| {
             let reused = || Pe::InvalidInput("request_id already names another proposal".into());
+            if draft.id.trim().is_empty() || draft.request_id.trim().is_empty() {
+                return Err(Pe::InvalidInput(
+                    "id and request_id must be non-empty".into(),
+                ));
+            }
             let proj = s.get_project(&draft.project_id)?;
             let existing = s
                 .list_proposals(&proj.id)?
@@ -368,12 +376,16 @@ impl ProjectWriter {
                 .find(|p| p.request_id == draft.request_id);
             // A retry is checked against its own revision: the head may have moved since.
             match &existing {
-                Some(p) if p.expected_revision != draft.source_rev => return Err(reused()),
-                None if draft.source_rev != proj.head_rev => {
+                Some(p) if p.expected_revision != draft.expected_revision => return Err(reused()),
+                None if draft.expected_revision != proj.head_rev => {
                     return Err(Pe::RevisionConflict {
-                        expected: draft.source_rev,
+                        expected: draft.expected_revision,
                         observed: proj.head_rev,
                     });
+                }
+                // Checked here because a failed insert would leave the candidate blob behind.
+                None if s.proposal_id_in_use(&draft.id)? => {
+                    return Err(Pe::InvalidInput("id already names another proposal".into()));
                 }
                 _ => {}
             }
@@ -391,6 +403,7 @@ impl ProjectWriter {
             let candidate_sha256 = header.sha256.clone();
             let patch_json = serde_json::to_string(&ProposalPayload::ReplaceRom {
                 blob_sha256: candidate_sha256.clone(),
+                source_rev: draft.source_rev,
             })
             .map_err(|e| Pe::InvalidInput(e.to_string()))?;
             if existing
@@ -420,7 +433,7 @@ impl ProjectWriter {
                         id: draft.id,
                         project_id: draft.project_id,
                         request_id: draft.request_id,
-                        expected_revision: draft.source_rev,
+                        expected_revision: draft.expected_revision,
                         patch_json,
                         expires_at,
                     })?;
@@ -555,6 +568,18 @@ impl ProjectWriter {
         .await
     }
 
+    /// Marks an exported revision as a milestone (ADR-0008); repeat exports keep one checkpoint.
+    pub async fn pin_export_checkpoint(&self, pid: &str, rev: i64) -> Result<(), RuntimeError> {
+        let (pid, clock) = (pid.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, ev| {
+            if let Some(chk) = s.pin_auto_checkpoint_once(&pid, rev, "BPS export", clock())? {
+                publish_after_commit(ev, &pid, StudioEventKind::CheckpointPinned, &chk);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     pub async fn list_checkpoints(
         &self,
         pid: &str,
@@ -646,7 +671,9 @@ fn commit_staged(
                 .ok_or(Pe::NotFound)?;
             store.blobs().read_verified(&target.blob_sha256)?
         }
-        ProposalPayload::ReplaceRom { blob_sha256 } => store.blobs().read_verified(&blob_sha256)?,
+        ProposalPayload::ReplaceRom { blob_sha256, .. } => {
+            store.blobs().read_verified(&blob_sha256)?
+        }
     };
     store.commit_proposal(pid, prop_id, &rom, now)
 }

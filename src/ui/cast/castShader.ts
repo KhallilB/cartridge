@@ -186,14 +186,20 @@ export function createCastRendererOn(compositor: SharedWebGL2Compositor): CastRe
     const isClear = u.state === "clear" || u.fillProgress < 1;
     const cure = u.state === "clear" ? 0 : u.fillProgress < 1 ? u.fillProgress : 0;
     const matte = u.state === "sealed" ? 1 : 0;
-    const pad = Math.min(8, Math.min(cssW, cssH) * 0.14);
+    const pad = Math.min(10, Math.min(cssW, cssH) * 0.14);
     const hw = Math.max(4, cssW * 0.5 - pad);
     const hh = Math.max(4, cssH * 0.5 - pad);
+    const [hx, hy, hoverEngage] = u.hoverLight ?? [
+      0.5 + u.lightDir[0] * 0.4,
+      0.5 + u.lightDir[1] * 0.4,
+      0.35,
+    ];
     const setRgb: readonly [RgbTuple, RgbTuple, RgbTuple] = [u.filmRgb, u.bodyRgb, u.deepRgb];
     compositor.draw(CAST_MATERIAL_ID, canvas, ctx2d, (gl, locs) => {
       setBaseJcUniforms(gl, locs, cssW, cssH, dark);
-      gl.uniform2f(locs.u_point ?? null, 0.5, 0.5);
-      gl.uniform3f(locs.u_light ?? null, 0.5 + u.lightDir[0] * 0.4, 0.5 + u.lightDir[1] * 0.4, 0.4);
+      gl.uniform2f(locs.u_point ?? null, hx, hy);
+      gl.uniform3f(locs.u_light ?? null, hx, hy, hoverEngage);
+      gl.uniform1f(locs.u_sheen ?? null, (hx - 0.5) * hoverEngage * 0.42);
       gl.uniform1f(locs.u_press ?? null, u.pressProgress);
       gl.uniform1f(locs.u_matte ?? null, matte);
       gl.uniform1f(locs.u_dens ?? null, matte > 0.5 ? 1.75 : 1.05);

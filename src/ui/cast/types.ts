@@ -10,6 +10,7 @@ export interface CastUniforms {
   readonly fillProgress: number;
   readonly pressProgress: number;
   readonly lightDir: readonly [number, number];
+  readonly hoverLight?: readonly [number, number, number];
   readonly filmRgb: RgbTuple;
   readonly bodyRgb: RgbTuple;
   readonly deepRgb: RgbTuple;

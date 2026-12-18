@@ -287,3 +287,48 @@ async fn entity_queries_expose_decoded_maps_and_npc_links_via_schema_agnostic_dt
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn downgrades_descendant_rom_when_nested_map_pointers_diverge() {
+    let (base, adapter) = synthetic_map_adapter_fixture();
+    let platform = GbaPlatformAdapter::new();
+    let base_sha = platform.probe_header(&base).expect("probe base").sha256;
+    let base_prov = BaseProvenance {
+        sha256: &base_sha,
+        rom: &base,
+    };
+
+    // Valid trainer edit on a descendant ROM still matches and stages cleanly.
+    let mut rev1 = base.clone();
+    rev1[0x0500 + 2] = 22;
+    let rev1_hdr = platform.probe_header(&rev1).expect("probe rev1");
+    assert!(adapter
+        .match_rom_with_base(&rev1_hdr, &rev1, Some(base_prov))
+        .is_matched());
+
+    // Repointing map header (0x0610), layout (0x0620), events (0x0624), or tileset (0x0650)
+    // to another valid in-bounds address must downgrade to Layer 1 and reject edits.
+    let edit = StagedEdit {
+        schema_id: "trainers".into(),
+        id: EntityId::from("1"),
+        changes: BTreeMap::from([("party_0_lvl".into(), FieldValue::U8(30))]),
+    };
+    for (ptr_off, alt_target) in [
+        (0x0610usize, 0x0640usize),
+        (0x0620, 0x0660),
+        (0x0624, 0x0640),
+        (0x0650, 0x06C0),
+    ] {
+        let mut repointed = base.clone();
+        write_ptr(&mut repointed, ptr_off, alt_target);
+        let hdr = platform.probe_header(&repointed).expect("probe repointed");
+        assert!(matches!(
+            adapter.match_rom_with_base(&hdr, &repointed, Some(base_prov)),
+            ProfileMatch::DowngradedToLayer1 { .. }
+        ));
+        assert!(matches!(
+            adapter.apply_stage_with_base(&repointed, &edit, Some(base_prov)),
+            Err(AdapterError::DowngradedToLayer1(_))
+        ));
+    }
+}

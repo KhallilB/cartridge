@@ -12,7 +12,17 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
     write_ptr(&mut rom, 0x0600, 0x0610);
     write_ptr(&mut rom, 0x0610, 0x0620);
     write_ptr(&mut rom, 0x0614, 0x0640);
+    write_ptr(&mut rom, 0x0620, 0x0680); // shared valid layout at 0x0680
+    write_ptr(&mut rom, 0x0640, 0x0680);
     write_ptr(&mut rom, 0x0624, 0x0660); // map 0:0 events_ptr = 0x0660; map 0:1 events_ptr = 0.
+                                         // Layout at 0x0680: 1x1 grid at 0x06A0, primary tileset at 0x06B0.
+    rom[0x0680..0x0684].copy_from_slice(&1u32.to_le_bytes());
+    rom[0x0684..0x0688].copy_from_slice(&1u32.to_le_bytes());
+    write_ptr(&mut rom, 0x068C, 0x06A0);
+    write_ptr(&mut rom, 0x0690, 0x06B0);
+    write_ptr(&mut rom, 0x06B4, 0x06D0);
+    write_ptr(&mut rom, 0x06B8, 0x06D0);
+    write_ptr(&mut rom, 0x06BC, 0x06D0);
 
     // MapEvents at 0x0660: 4 object events at 0x0700.
     rom[0x0660] = 4;

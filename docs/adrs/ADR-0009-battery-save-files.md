@@ -12,7 +12,7 @@ Keep the latest battery save of each project in its own file, `<app data>/batter
 The emulator writes before it switches projects, on `RunEvent::Exit`, and from a background thread every two seconds if the bytes changed.
 
 ## Options considered
-- **One file per project (Chosen):** Replacing a save leaves nothing behind, needs no schema migration, and a damaged save cannot affect the project database.
+- **One file per project (Chosen):** Keeps only the latest bytes, needs no schema migration, and a damaged save cannot affect the project database.
 - **Content-addressed blob referenced from SQLite (Rejected):** Blobs are immutable and have no garbage collection, so every in-game save would leave one behind, and it needs a migration for data that has no history.
 - **Let mGBA write its own `.sav` file (Rejected):** Moves file I/O onto the frame thread inside C code, with no checksum or atomic replace.
 
@@ -20,6 +20,9 @@ The emulator writes before it switches projects, on `RunEvent::Exit`, and from a
 - A crash can lose up to about two seconds of saving.
 - The background copy can catch a game halfway through saving. The next copy corrects it; a crash in between leaves the half-written save, as pulling the power would on hardware.
 - Undoing or rewinding a ROM revision does not rewind the battery save.
+- A crash during a write can leave a temp file of up to 128 KiB in the folder.
+- Switching projects writes and reads save files while the emulator is locked, so a slow disk delays the switch.
+- mGBA reports a short save until it has detected the chip size. `MgbaCore` completes it from the installed save, so a stored save never shrinks.
 - If the old project's save cannot be written, switching projects fails and the old session keeps running.
 
 ## Soundness boundary

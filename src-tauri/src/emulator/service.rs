@@ -179,7 +179,8 @@ struct Session {
     paused: bool,
     speed: u8,
     keys: u16,
-    save_problem: Option<SaveProblem>,
+    save_damaged: bool,
+    save_write_failed: bool,
     shutdown: bool,
 }
 
@@ -220,7 +221,12 @@ impl Session {
             paused: self.paused,
             speed: self.speed,
             keys: self.keys,
-            save_problem: self.save_problem,
+            save_problem: if self.save_write_failed {
+                Some(SaveProblem::WriteFailed)
+            } else {
+                self.save_damaged
+                    .then_some(SaveProblem::DamagedFileSetAside)
+            },
         }
     }
 }
@@ -271,12 +277,7 @@ impl Shared {
         };
         // The session is unlocked here, so a slow disk never stalls frames or audio.
         let result = self.write_if_changed(&mut on_disk, save);
-        let mut session = self.lock();
-        if result.is_err() {
-            session.save_problem = Some(SaveProblem::WriteFailed);
-        } else if session.save_problem == Some(SaveProblem::WriteFailed) {
-            session.save_problem = None;
-        }
+        self.lock().save_write_failed = result.is_err();
         result
     }
 }
@@ -300,7 +301,8 @@ impl EmulatorService {
                 paused: false,
                 speed: 1,
                 keys: 0,
-                save_problem: None,
+                save_damaged: false,
+                save_write_failed: false,
                 shutdown: false,
             }),
             wake: Condvar::new(),
@@ -360,8 +362,8 @@ impl EmulatorService {
             if let StoredSave::Found(bytes) = &stored {
                 core.load_battery_save(bytes)?;
             }
-            session.save_problem =
-                (stored == StoredSave::Damaged).then_some(SaveProblem::DamagedFileSetAside);
+            session.save_damaged = stored == StoredSave::Damaged;
+            session.save_write_failed = false;
             *on_disk = match stored {
                 StoredSave::Found(bytes) => Some(ProjectSave {
                     project_id: image.project_id.clone(),
@@ -588,6 +590,7 @@ mod tests {
     struct FakeSaves {
         files: Mutex<BTreeMap<String, Vec<u8>>>,
         broken: AtomicBool,
+        damaged: AtomicBool,
     }
 
     impl FakeSaves {
@@ -611,6 +614,9 @@ mod tests {
     impl SaveStore for FakeSaves {
         fn read(&self, project_id: &str) -> StoreResult<StoredSave> {
             self.check()?;
+            if self.damaged.swap(false, Ordering::SeqCst) {
+                return Ok(StoredSave::Damaged);
+            }
             let files = self.files.lock().expect("files");
             Ok(files
                 .get(project_id)
@@ -705,6 +711,22 @@ mod tests {
     }
 
     #[test]
+    fn damaged_battery_save_stays_reported_after_a_write_failure_clears() {
+        let saves = Arc::new(FakeSaves::default());
+        saves.damaged.store(true, Ordering::SeqCst);
+        let service = service_on(&saves, image("p1", 0, build_battery_rom(b"CHB0")));
+        save_in_game(&service);
+        saves.set_broken(true);
+        service.flush_battery_save().expect_err("disk unavailable");
+        saves.set_broken(false);
+        service.flush_battery_save().expect("disk is back");
+        assert_eq!(
+            service.status().save_problem,
+            Some(SaveProblem::DamagedFileSetAside)
+        );
+    }
+
+    #[test]
     fn battery_save_outlives_an_edit_that_disables_the_save_chip() {
         let rom = build_battery_rom(b"CHB0");
         let service = paused_service(image("p1", 0, rom.clone()));
@@ -758,8 +780,11 @@ mod tests {
         assert_eq!(service.status().save_problem, None);
         assert_eq!(saves.first_byte("p1"), Some(SAVED_BYTE));
 
-        // Booting blank on a failed read would overwrite the stored save moments later.
+        // An unchanged save is not written again, so a broken disk goes unnoticed here.
         saves.set_broken(true);
+        service.flush_battery_save().expect("nothing to write");
+
+        // Booting blank on a failed read would overwrite the stored save moments later.
         let restarted = EmulatorService::spawn(Arc::clone(&saves) as _).expect("spawn service");
         let err = restarted.load(image("p1", 0, rom)).expect_err("unreadable");
         assert_eq!(err.code(), "BATTERY_SAVE_FAILED");

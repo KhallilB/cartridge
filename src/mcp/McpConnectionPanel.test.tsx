@@ -122,6 +122,7 @@ describe("MCP connection panel", () => {
     ["C:\\Program Files\\Cartridge", "C:\\Program Files\\Cartridge"],
     ["\\\\server\\share", "\\\\server\\share"],
     ["C:\\Users\\$dev`s", "C:\\Users\\`$dev``s"],
+    ["C:\\Users\\“dev”", "C:\\Users\\`“dev`”"],
   ])("quotes %s for Windows shells", async (dir, quoted) => {
     await openPanel({
       mcp_connection: () => ({

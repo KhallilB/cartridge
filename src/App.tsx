@@ -32,7 +32,12 @@ export const APP_TITLE = "Cartridge";
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
-  | { readonly status: "ready"; readonly entityKey: string; readonly record: EntityRecord };
+  | {
+      readonly status: "ready";
+      readonly entityKey: string;
+      readonly rev: number;
+      readonly record: EntityRecord;
+    };
 
 function EntityInspectorSlot({
   ready,
@@ -72,11 +77,25 @@ function EntityInspectorSlot({
       .then((raw) => {
         if (!active) return;
         const parsed = parseEntityGetResponse(raw);
-        setLoad(
-          parsed.ok
-            ? { status: "ready", entityKey, record: parsed.value.record }
-            : { status: "error", entityKey, message: parsed.error },
-        );
+        if (!parsed.ok) {
+          setLoad({ status: "error", entityKey, message: parsed.error });
+          return;
+        }
+        const { project_id, rev: loadedRev, record } = parsed.value;
+        if (
+          project_id !== projectId ||
+          loadedRev !== rev ||
+          record.schema_id !== schema.id ||
+          record.id !== entityId
+        ) {
+          setLoad({
+            status: "error",
+            entityKey,
+            message: "Entity response does not match request",
+          });
+          return;
+        }
+        setLoad({ status: "ready", entityKey, rev: loadedRev, record });
       })
       .catch(
         (e) =>
@@ -93,7 +112,8 @@ function EntityInspectorSlot({
   return (
     <SchemaInspector
       projectId={projectId}
-      rev={rev}
+      rev={load.rev}
+      refreshing={load.rev !== rev}
       schema={schema}
       record={load.record}
       capabilities={ready.project.capabilities}

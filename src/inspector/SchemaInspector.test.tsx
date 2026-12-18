@@ -471,12 +471,19 @@ describe("SchemaInspector", () => {
     });
   });
 
-  it("waits for entity_get to resolve in App before initializing SchemaInspector draft", async () => {
+  it("initializes and refreshes the Inspector only with records from the matching revision", async () => {
+    let headRev = 2;
     let resolveGet!: (v: unknown) => void;
     const invoke = vi.fn().mockImplementation((name: string) => {
       if (name === "project_get") {
         return Promise.resolve({
-          project: { id: "p1", title: "Demo", base_blob_sha256: "0", head_rev: 2, created_at: 0 },
+          project: {
+            id: "p1",
+            title: "Demo",
+            base_blob_sha256: "0",
+            head_rev: headRev,
+            created_at: 0,
+          },
           header: {
             platform_id: "gba",
             title: "DEMO",
@@ -494,7 +501,7 @@ describe("SchemaInspector", () => {
       if (name === "entity_schemas") {
         return Promise.resolve({
           project_id: "p1",
-          rev: 2,
+          rev: headRev,
           profile_id: "demo",
           schemas: [TRAINER_LIKE_SCHEMA],
         });
@@ -512,6 +519,11 @@ describe("SchemaInspector", () => {
           truncated: false,
           next_offset: null,
         });
+      }
+      if (name === "entity_propose") return Promise.resolve({ id: "prop-refresh" });
+      if (name === "changes_commit") {
+        headRev = 3;
+        return Promise.resolve({ rev: headRev });
       }
       if (name === "entity_get") {
         return new Promise((res) => {
@@ -539,6 +551,36 @@ describe("SchemaInspector", () => {
     await waitFor(() => {
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("RIVAL");
     });
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "CHAMP" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith("entity_get", expect.objectContaining({ rev: 3 }));
+    });
+
+    const refreshingInput = screen.getByLabelText("Display Name") as HTMLInputElement;
+    expect(refreshingInput.value).toBe("CHAMP");
+    expect(refreshingInput.readOnly).toBe(true);
+    expect(screen.getByText("trainers#trainer-1 · r2")).toBeTruthy();
+
+    resolveGet({
+      project_id: "p1",
+      rev: 3,
+      record: {
+        ...TRAINER_LIKE_RECORD,
+        fields: {
+          ...TRAINER_LIKE_RECORD.fields,
+          title: { kind: "text", value: "CHAMP" },
+          party_0_lvl: { kind: "u8", value: 17 },
+        },
+      },
+    });
+    await waitFor(() => {
+      expect((screen.getByLabelText("Lead Level") as HTMLInputElement).value).toBe("17");
+      expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("CHAMP");
+      expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(false);
+      expect(screen.getByText("trainers#trainer-1 · r3")).toBeTruthy();
+    });
+    expect(screen.getByText("No unsaved edits")).toBeTruthy();
   });
 
   it("emits a transient Toast on save instead of an inline Callout", async () => {

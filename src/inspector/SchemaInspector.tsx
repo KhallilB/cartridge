@@ -29,6 +29,7 @@ export interface InspectorNotice {
 export interface SchemaInspectorProps {
   readonly projectId: string;
   readonly rev: number;
+  readonly refreshing?: boolean;
   readonly schema: EntitySchema;
   readonly record: EntityRecord;
   readonly capabilities: readonly CapabilityDescriptor[];
@@ -72,6 +73,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
   const dirty = draft.dirtyFields.size;
   const saving = saveState.kind === "saving";
+  const locked = saving || p.refreshing === true;
   const { onUnsavedChange } = p;
   const unsaved = dirty > 0 || hasRawErrs;
 
@@ -81,7 +83,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   }, [onUnsavedChange, unsaved]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
-    if (!editCap.editable || saving) return;
+    if (!editCap.editable || locked) return;
     setDraft((prev) => updateDraftField(prev, name, next));
   };
 
@@ -100,7 +102,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     e.preventDefault();
     const fields = buildChangedFields(activeSchema, draft);
     const count = Object.keys(fields).length;
-    if (!editCap.editable || !p.client || saving || hasErrs || count === 0) return;
+    if (!editCap.editable || !p.client || locked || hasErrs || count === 0) return;
 
     setSaveState({ kind: "saving" });
     const reqId = `req-${Date.now()}-${seq++}`;
@@ -179,6 +181,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       className="crt-inspector"
       onSubmit={handleSave}
       aria-label={`${p.schema.label} inspector`}
+      aria-busy={p.refreshing || undefined}
     >
       <header className="crt-inspector-bar">
         <div>
@@ -207,7 +210,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
                 field,
                 value: draft.values[field.name] ?? defaultFieldValue(field),
                 error: rawErrs[field.name] ?? modelErrs[field.name],
-                readOnly: !editCap.editable || saving,
+                readOnly: !editCap.editable || locked,
                 onChange: (next) => onFieldChange(field.name, next),
                 onRawError,
                 scheme: p.scheme,
@@ -218,14 +221,18 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       </div>
       <div className="crt-inspector-bar crt-inspector-foot">
         <span className="wb-palette-meta crt-voice-counts">
-          {dirty > 0 ? `${dirty} pending` : "No unsaved edits"}
+          {p.refreshing
+            ? "Refreshing entity…"
+            : dirty > 0
+              ? `${dirty} pending`
+              : "No unsaved edits"}
         </span>
         <div className="crt-inspector-buttons">
           <Button
             type="button"
             variant="secondary"
             size="sm"
-            disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || saving}
+            disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || locked}
             onClick={() => {
               setDraft((prev) => discardDraft(prev));
               setRawErrs({});
@@ -240,7 +247,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             variant="primary"
             size="sm"
             loading={saving}
-            disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || saving}
+            disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || locked}
           >
             Save
           </Button>

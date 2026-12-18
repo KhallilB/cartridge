@@ -106,22 +106,38 @@ impl PatchFile {
 
     /// Writes a new file; an existing file is kept, and is an error unless its bytes are identical.
     pub fn write_new(&self, bytes: &[u8]) -> StoreResult<()> {
+        self.write_via(self.temp_path()?, bytes)
+    }
+
+    /// Writes `bytes` beside the destination, leaving any file there alone until `replace`.
+    pub fn stage(&self, bytes: &[u8]) -> StoreResult<StagedPatch> {
+        Ok(self.stage_at(self.temp_path()?, bytes)?)
+    }
+
+    fn temp_path(&self) -> StoreResult<PathBuf> {
         let folder = self.0.parent().unwrap_or(Path::new("."));
         fs::create_dir_all(folder)?;
         // Random, so a file left by a crashed export never blocks a later one.
         let mut seed = [0u8; 8];
         getrandom::fill(&mut seed).map_err(|e| E::Io(e.to_string()))?;
-        let tmp = format!(".cartridge-{:016x}.tmp", u64::from_be_bytes(seed));
-        self.write_via(&folder.join(tmp), bytes)
+        Ok(folder.join(format!(".cartridge-{:016x}.tmp", u64::from_be_bytes(seed))))
+    }
+
+    fn stage_at(&self, tmp: PathBuf, bytes: &[u8]) -> io::Result<StagedPatch> {
+        // Exclusive create: a planted link must not redirect the write.
+        let file = File::create_new(&tmp)?;
+        let staged = StagedPatch {
+            tmp,
+            dest: self.0.clone(),
+        };
+        write_synced(file, bytes)?;
+        Ok(staged)
     }
 
     /// Links last, so an interrupted export leaves no file under the final name.
-    fn write_via(&self, tmp: &Path, bytes: &[u8]) -> StoreResult<()> {
-        // Exclusive create: a planted link must not redirect the write.
-        let file = File::create_new(tmp)?;
-        let published = write_synced(file, bytes).and_then(|()| publish_new(tmp, &self.0, bytes));
-        let _ = fs::remove_file(tmp);
-        match published {
+    fn write_via(&self, tmp: PathBuf, bytes: &[u8]) -> StoreResult<()> {
+        let staged = self.stage_at(tmp, bytes)?;
+        match publish_new(&staged.tmp, &self.0, bytes) {
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 if self.read()? == bytes {
                     return Ok(());
@@ -133,6 +149,26 @@ impl PatchFile {
             }
             other => Ok(other?),
         }
+    }
+}
+
+/// A fully written patch waiting beside its destination; dropping it removes the temporary file.
+#[derive(Debug)]
+pub struct StagedPatch {
+    tmp: PathBuf,
+    dest: PathBuf,
+}
+
+impl StagedPatch {
+    /// Swaps the patch in atomically: a failure leaves the old file as it was.
+    pub fn replace(self) -> StoreResult<()> {
+        Ok(fs::rename(&self.tmp, &self.dest)?)
+    }
+}
+
+impl Drop for StagedPatch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.tmp);
     }
 }
 

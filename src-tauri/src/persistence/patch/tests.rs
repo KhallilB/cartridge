@@ -195,7 +195,7 @@ fn a_planted_file_is_never_written_through_or_removed() {
     let planted = dir.0.join("planted.tmp");
     fs::write(&planted, b"keep").expect("plant");
 
-    assert!(file.write_via(&planted, b"patch").is_err());
+    assert!(file.write_via(planted.clone(), b"patch").is_err());
     let direct = create_exclusive(&planted, b"patch").expect_err("taken");
     assert_eq!(direct.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(&planted).expect("read"), b"keep");

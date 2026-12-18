@@ -388,6 +388,59 @@ async fn mcp_clients_cannot_name_filesystem_paths() {
 }
 
 #[tokio::test]
+async fn only_a_finished_ui_export_replaces_an_existing_file() {
+    let s = Studio::new().await;
+    let picked = s.dir.0.join("picked.bps");
+    fs::write(&picked, b"old patch").expect("write old");
+    let export = |base: &[u8], replace: bool| {
+        let mut params = export_params(base, 0, &picked.to_string_lossy());
+        params["replace_existing"] = json!(replace);
+        s.ui("patch_export", params)
+    };
+    let assert_kept = |case: &str| {
+        assert_eq!(fs::read(&picked).expect("read"), b"old patch", "{case}");
+        let mut entries = fs::read_dir(&s.dir.0).expect("list");
+        let tmp = entries.any(|e| e.expect("entry").path().extension() == Some("tmp".as_ref()));
+        assert!(!tmp, "{case} left a temporary file");
+    };
+
+    let refused = export(&s.rom, false).await.expect_err("not confirmed");
+    assert_eq!(refused.code(), "INVALID_PARAMS");
+    assert_kept("unconfirmed");
+
+    let wrong_base = export(&build_homebrew_rom(), true).await;
+    assert_eq!(wrong_base.expect_err("base").code(), "ARTIFACT_MISMATCH");
+    assert_kept("wrong base");
+
+    let db = rusqlite::Connection::open(s.dir.0.join("cartridge.db")).expect("open db");
+    db.execute_batch("ALTER TABLE checkpoints RENAME TO hidden")
+        .expect("break checkpoints");
+    export(&s.rom, true).await.expect_err("checkpoint fails");
+    assert_kept("failed checkpoint");
+    db.execute_batch("ALTER TABLE hidden RENAME TO checkpoints")
+        .expect("restore checkpoints");
+
+    export(&s.rom, true).await.expect("replace");
+    let patch = fs::read(&picked).expect("read new");
+    assert_eq!(apply_bps(&s.rom, &patch), Ok(s.rom.clone()));
+}
+
+#[tokio::test]
+async fn mcp_clients_cannot_replace_a_patch() {
+    let s = Studio::new().await;
+    let mut params = export_params(&s.rom, 0, "v1.bps");
+    let out = s.mcp("patch_export", params.clone()).await.expect("export");
+    let path = out["path"].as_str().expect("path");
+    fs::write(path, b"old patch").expect("write old");
+
+    params["replace_existing"] = json!(true);
+    let err = s.mcp("patch_export", params).await.expect_err("agent");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    assert!(err.to_string().contains("only the local UI"), "{err}");
+    assert_eq!(fs::read(path).expect("read"), b"old patch");
+}
+
+#[tokio::test]
 async fn a_patch_for_the_original_rom_imports_after_edits() {
     let s = Studio::new().await;
     s.ui(

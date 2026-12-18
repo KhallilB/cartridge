@@ -45,7 +45,7 @@ Owned by `src-tauri/src/persistence/battery_saves.rs` and `src-tauri/src/emulato
 ## Validation
 - **Planned:** Tests for service restart, A to B to A switching, missing and damaged files, failed reads and writes, and background writes.
 - **Executed:**
-  - `cargo test` covers all of the planned cases with the clean-room battery ROM.
+  - `cargo test` covers all of the planned cases, app exit, and a save chip that grows after detection, with clean-room ROMs.
   - Running the desktop app on macOS: a save made right after a background write reached disk when the app quit, and did not when the process was killed.
 
 ## Links

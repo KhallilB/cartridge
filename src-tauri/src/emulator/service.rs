@@ -292,7 +292,10 @@ impl EmulatorService {
         Self::spawn_with_interval(saves, SAVE_INTERVAL)
     }
 
-    fn spawn_with_interval(saves: Arc<dyn SaveStore>, save_interval: Duration) -> io::Result<Self> {
+    pub(crate) fn spawn_with_interval(
+        saves: Arc<dyn SaveStore>,
+        save_interval: Duration,
+    ) -> io::Result<Self> {
         let shared = Arc::new(Shared {
             session: Mutex::new(Session {
                 loaded: None,

@@ -500,7 +500,7 @@ impl EmulatorCore for MgbaCore {
 mod tests {
     use super::*;
     use crate::emulator::core::GBA_KEY_A;
-    use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE};
+    use crate::emulator::test_rom::{build_battery_rom, build_poke_rom, EWRAM, SAVED_BYTE};
     use crate::homebrew_fixture::build_homebrew_rom;
 
     #[test]
@@ -641,6 +641,53 @@ mod tests {
         let save = core.battery_save().expect("save");
         assert_eq!(save[0], SAVED_BYTE, "new bytes win");
         assert!(save[32 * 1024..] == [0x77; 96 * 1024], "old tail stays");
+    }
+
+    #[test]
+    fn battery_save_follows_a_flash_chip_that_grows_after_detection() {
+        const BANK: usize = 64 * 1024;
+        const UNLOCK: [(u32, u8); 2] = [(0x0E00_5555, 0xAA), (0x0E00_2AAA, 0x55)];
+        let installed = vec![0x77; 2 * BANK];
+
+        // The first flash command makes mGBA assume one 64 KiB bank.
+        let mut core = booted(&build_poke_rom(&UNLOCK));
+        core.load_battery_save(&installed).expect("install");
+        step(&mut core, 2);
+        assert_eq!(core.chip_contents().map(|c| c.len()), Some(BANK));
+        assert!(core.battery_save().as_ref() == Some(&installed));
+
+        // Selecting bank 1 grows the chip; the byte written there must beat the installed one.
+        let select_bank_1 = [(0x0E00_5555, 0xB0), (0x0E00_0000, 1)];
+        let program_byte = [(0x0E00_5555, 0xA0), (0x0E00_0000, 0x42)];
+        let pokes = [UNLOCK, select_bank_1, UNLOCK, program_byte].concat();
+        let mut core = booted(&build_poke_rom(&pokes));
+        core.load_battery_save(&installed).expect("install");
+        step(&mut core, 2);
+        let mut expected = installed;
+        expected[BANK] = 0x42;
+        assert!(core.battery_save() == Some(expected));
+    }
+
+    #[test]
+    fn loading_a_state_keeps_a_save_longer_than_the_detected_chip() {
+        let mut core = booted(&build_battery_rom(b"CHB0"));
+        core.load_battery_save(&[0x77; 128 * 1024])
+            .expect("install");
+        let undetected = core.save_state().expect("state");
+        step(&mut core, 2);
+        let detected = core.save_state().expect("state");
+        core.set_keys(GBA_KEY_A);
+        step(&mut core, 5);
+        core.set_keys(0);
+        step(&mut core, 2);
+        let save = core.battery_save().expect("save");
+        assert_eq!((save[0], save.len()), (SAVED_BYTE, 128 * 1024));
+        for state in [&detected, &undetected] {
+            core.load_state(state).expect("load state");
+            assert!(core.battery_save().as_ref() == Some(&save));
+            step(&mut core, 2);
+            assert!(core.battery_save().as_ref() == Some(&save));
+        }
     }
 
     #[test]

@@ -19,6 +19,9 @@ import {
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
+import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
+import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
+import type { PickRom } from "./project/openProject";
 import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
@@ -175,17 +178,21 @@ function EntityInspectorSlot({
 export interface AppProps {
   readonly client?: StudioClient;
   readonly initialProjectId?: string;
+  readonly pickRom?: PickRom;
 }
 
-export function App({ client: injectedClient, initialProjectId }: AppProps) {
+export function App({ client: injectedClient, initialProjectId, pickRom }: AppProps) {
   const client = useMemo<StudioClient>(
     () =>
       injectedClient ??
       (isTauriRuntime() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
+  const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
+  const [openDialogShown, setOpenDialogShown] = useState(false);
+  const canOpen = client.mode === "tauri";
   const targetProjectId =
-    initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
+    openedProjectId ?? initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
   const store = useMemo(() => createStudioStore(client), [client]);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -204,14 +211,20 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setPaletteOpen((prev) => !prev);
+        if (!openDialogShown) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, []);
+  }, [openDialogShown]);
+
+  // Reopening the same project leaves the connect effect idle, so resync it explicitly.
+  const showProject = (projectId: string) => {
+    if (projectId === targetProjectId) void store.reconnect();
+    else setOpenedProjectId(projectId);
+  };
 
   const ready = state.connection.status === "ready" ? state.connection : null;
   const selectedSchema =
@@ -224,6 +237,7 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
       <WorkbenchShell
         state={state}
         onOpenPalette={() => setPaletteOpen(true)}
+        onOpenProject={canOpen ? () => setOpenDialogShown(true) : undefined}
         onReconnect={() => {
           void store.reconnect();
         }}
@@ -263,6 +277,13 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
                 Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
               </p>
             </div>
+          ) : canOpen && !ready && state.connection.status !== "loading" ? (
+            <section aria-labelledby="welcome-heading">
+              <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
+                Open a game to start
+              </h2>
+              <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={showProject} />
+            </section>
           ) : (
             <p className="wb-empty">
               Press <kbd className="wb-kbd crt-voice-counts">⌘K</kbd> to jump to an entity.
@@ -271,6 +292,13 @@ export function App({ client: injectedClient, initialProjectId }: AppProps) {
         }
         emulator={<EmulatorPreviewSlot />}
         activity={<ActivityStrip state={state} />}
+      />
+      <ProjectOpenDialog
+        open={openDialogShown}
+        onClose={() => setOpenDialogShown(false)}
+        client={client}
+        pickRom={pickRom}
+        onOpened={showProject}
       />
       <CommandPalette
         open={paletteOpen}

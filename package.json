@@ -17,6 +17,7 @@
     "@kb.ui/react": "^0.15.0-next.0",
     "@kb.ui/tokens": "^0.15.0-next.0",
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0"
   },

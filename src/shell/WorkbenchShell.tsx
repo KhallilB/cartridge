@@ -14,6 +14,7 @@ export interface WorkbenchShellProps {
   readonly state: StudioState;
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
+  readonly onOpenProject?: () => void;
   readonly schemeId?: SchemeId;
   readonly densityStorage?: StorageLike | null;
   readonly explorer?: ReactNode;
@@ -26,6 +27,7 @@ export function WorkbenchShell({
   state,
   onOpenPalette,
   onReconnect,
+  onOpenProject,
   schemeId,
   densityStorage,
   explorer,
@@ -67,6 +69,11 @@ export function WorkbenchShell({
           </Badge>
         </div>
         <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
+          {onOpenProject && (
+            <Button variant="secondary" size="sm" onClick={onOpenProject}>
+              Open…
+            </Button>
+          )}
           <Button variant="secondary" size="sm" onClick={onOpenPalette}>
             <span>Jump to Entity</span>
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>

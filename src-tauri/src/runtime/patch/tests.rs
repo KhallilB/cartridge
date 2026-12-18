@@ -335,7 +335,7 @@ async fn a_request_id_keeps_naming_its_first_import() {
     let retried = s.import("same", 0, &patch).await.expect("retry");
     assert_eq!(retried["proposal"]["status"], "committed");
 
-    // The same bytes at a later revision are a new import, not this one.
+    // The same patch against a later head is a new import, not this one.
     s.ui(
         "changes_revert_propose",
         json!({
@@ -346,7 +346,10 @@ async fn a_request_id_keeps_naming_its_first_import() {
     .await
     .expect("undo");
     s.commit("undo").await.expect("commit undo");
-    let moved = s.import("same", 2, &patch).await;
+    let file = s.dir.0.join(format!("{}.bps", rom_sha256_hex(&patch)));
+    let mut params = import_params("same", 0, &file.to_string_lossy());
+    params["expected_revision"] = json!(2);
+    let moved = s.ui("patch_apply_propose", params).await;
     assert_eq!(moved.expect_err("other revision").code(), "INVALID_PARAMS");
 }
 

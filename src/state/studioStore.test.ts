@@ -373,4 +373,57 @@ describe("StudioStore", () => {
       }
     });
   });
+
+  it("caches agent.focus without replacing manual selection until follow is enabled, and clears on project switch", async () => {
+    const fake = createFakeClient();
+    let allowFollow = true;
+    const store = createStudioStore(fake.client, { canFollow: () => allowFollow });
+    await store.connect("proj-1");
+
+    const manual = { schemaId: "records", entityId: "rec-manual", label: "Manual" };
+    store.selectEntity(manual);
+
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "agent.focus",
+      payload: { entity_type: "records", entity_id: "rec-a", summary: "Record A" },
+      timestamp_ms: 1000,
+    });
+    expect(store.getSnapshot().selection).toEqual(manual);
+    expect(store.getSnapshot().agentFocus?.entityId).toBe("rec-a");
+
+    store.setFollowAgent(true);
+    expect(store.getSnapshot().selection).toEqual({
+      schemaId: "records",
+      entityId: "rec-a",
+      label: "Record A",
+    });
+
+    fake.emit({
+      seq: 2,
+      project_id: "proj-1",
+      kind: "agent.focus",
+      payload: { entity_type: "records", entity_id: "rec-b", summary: "Record B" },
+      timestamp_ms: 2000,
+    });
+    expect(store.getSnapshot().selection?.entityId).toBe("rec-b");
+
+    // Suspended while canFollow returns false (e.g., unsaved inspector edits).
+    allowFollow = false;
+    fake.emit({
+      seq: 3,
+      project_id: "proj-1",
+      kind: "agent.focus",
+      payload: { entity_type: "records", entity_id: "rec-c", summary: "Record C" },
+      timestamp_ms: 3000,
+    });
+    expect(store.getSnapshot().agentFocus?.entityId).toBe("rec-c");
+    expect(store.getSnapshot().selection?.entityId).toBe("rec-b");
+
+    // Switching projects clears cached focus and selection.
+    await store.connect("proj-2");
+    expect(store.getSnapshot().agentFocus).toBeNull();
+    expect(store.getSnapshot().selection).toBeNull();
+  });
 });

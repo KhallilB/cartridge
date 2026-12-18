@@ -63,6 +63,7 @@ export interface StudioStore {
 
 export interface StudioStoreOptions {
   readonly maxActivity?: number;
+  readonly canFollow?: () => boolean;
 }
 
 interface HydratedData {
@@ -234,7 +235,7 @@ export function createStudioStore(
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
           if (parsedFocus.ok) {
             nextAgentFocus = parsedFocus.value;
-            if (state.followAgent) {
+            if (state.followAgent && (options.canFollow?.() ?? true)) {
               nextSelection = {
                 schemaId: parsedFocus.value.schemaId,
                 entityId: parsedFocus.value.entityId,

@@ -189,6 +189,23 @@ fn a_file_created_while_the_patch_is_written_is_kept() {
 }
 
 #[test]
+fn a_failed_swap_keeps_the_old_file_and_its_folder_clean() {
+    let dir = TempDir::new();
+    let file = PatchFile(dir.0.join("old.bps"));
+    fs::write(file.path(), b"old").expect("write old");
+    let staged = file.stage(b"new").expect("stage");
+    fs::remove_file(&staged.tmp).expect("lose the staged copy");
+    assert!(matches!(staged.replace(), Err(E::Io(_))));
+    assert_eq!(file.read(), Ok(b"old".to_vec()));
+
+    let folder = PatchFile(dir.0.join("folder.bps"));
+    fs::create_dir(folder.path()).expect("create dir");
+    let staged = folder.stage(b"new").expect("stage");
+    assert!(matches!(staged.replace(), Err(E::Io(_))));
+    assert_eq!(fs::read_dir(&dir.0).expect("list").count(), 2);
+}
+
+#[test]
 fn a_planted_file_is_never_written_through_or_removed() {
     let dir = TempDir::new();
     let file = PatchFile(dir.0.join("out.bps"));

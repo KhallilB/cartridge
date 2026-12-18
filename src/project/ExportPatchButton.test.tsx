@@ -170,7 +170,9 @@ describe("ExportPatchButton", () => {
       <App client={{ ...preview, mode: "tauri", invokeCommand: async () => [] }} />,
     );
     expect(isDisabled(exportButton())).toBe(true);
-    expect(screen.getByRole("button", { description: "Open a game first" })).toBe(exportButton());
+    expect(screen.getByRole("button", { description: "Available once a game is loaded" })).toBe(
+      exportButton(),
+    );
     unmount();
 
     render(<App client={preview} />);

@@ -23,7 +23,7 @@ export interface ExportPatchButtonProps {
 }
 
 function blockedReason(project: ProjectSnapshot | null): string | null {
-  if (!project) return "Open a game first";
+  if (!project) return "Available once a game is loaded";
   const capability = project.capabilities.find((cap) => cap.kind === "patch_export");
   if (capability?.available) return null;
   return capability?.reason ?? "This project can't be exported";

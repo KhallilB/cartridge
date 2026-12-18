@@ -103,7 +103,7 @@ fn accepts_full_size_hex_encoded_battery_save() {
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -146,7 +146,7 @@ steps:
     )
     .expect("probe spec");
     let mut core = MgbaCore::new(0).expect("mgba core");
-    let probe_report = run_scenario(&mut core, &rom, sha.clone(), &probe).expect("probe run");
+    let probe_report = run_scenario(&mut core, &rom, sha.clone(), &probe, None).expect("probe run");
     assert_eq!(probe_report.status, ScenarioStatus::Pass);
     assert_eq!(probe_report.captures.len(), 2);
     assert_eq!(probe_report.captures[0].pixel_0_0_rgba, [255, 0, 0, 255]);
@@ -181,7 +181,7 @@ steps:
     );
     let spec = parse_scenario(&yaml).expect("assert spec");
     let mut core2 = MgbaCore::new(0).expect("mgba core 2");
-    let report = run_scenario(&mut core2, &rom, sha, &spec).expect("assert run");
+    let report = run_scenario(&mut core2, &rom, sha, &spec, None).expect("assert run");
     assert_eq!(report.status, ScenarioStatus::Pass);
     assert_eq!(report.artifact_sha256, EXPECTED_SHA256);
     assert_eq!(report.frames_executed, 25);
@@ -213,7 +213,7 @@ steps:
     )
     .expect("spec");
     let mut core = MgbaCore::new(0).expect("mgba core");
-    let report = run_scenario(&mut core, &rom, sha, &spec).expect("run");
+    let report = run_scenario(&mut core, &rom, sha, &spec, None).expect("run");
     assert_eq!(report.status, ScenarioStatus::Fail);
     assert!(!report.timed_out);
     assert_eq!(report.assertions[0].status, ScenarioStatus::Fail);
@@ -236,7 +236,7 @@ steps:
     )
     .expect("spec");
     let mut core = MgbaCore::new(0).expect("mgba core");
-    let report = run_scenario(&mut core, &rom, sha, &spec).expect("run");
+    let report = run_scenario(&mut core, &rom, sha, &spec, None).expect("run");
     assert_eq!(report.status, ScenarioStatus::Unsupported);
     assert_eq!(report.assertions[0].status, ScenarioStatus::Unsupported);
 }
@@ -258,7 +258,7 @@ steps:
     )
     .expect("spec");
     let mut core = MgbaCore::new(0).expect("mgba core");
-    let report = run_scenario(&mut core, &rom, sha, &spec).expect("run");
+    let report = run_scenario(&mut core, &rom, sha, &spec, None).expect("run");
     assert_eq!(report.status, ScenarioStatus::Fail);
     assert!(report.timed_out);
     assert_eq!(report.frames_executed, 6);
@@ -296,7 +296,7 @@ steps:
     )
     .expect("spec");
     let mut core = MgbaCore::new(0).expect("mgba core");
-    let report = run_scenario(&mut core, &rom, sha, &spec).expect("run");
+    let report = run_scenario(&mut core, &rom, sha, &spec, None).expect("run");
     assert_eq!(report.status, ScenarioStatus::Pass);
     assert_eq!(SAVED_BYTE, 0x5A);
     assert_eq!(saves.read("p1"), Ok(StoredSave::Missing));
@@ -399,4 +399,87 @@ steps:
     assert_eq!(missing.code(), "NOT_FOUND");
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cooperative_cancellation_stops_runner_promptly() {
+    struct CancellingCore {
+        inner: MgbaCore,
+        steps: u32,
+        cancel_at: u32,
+        cancel: Arc<AtomicBool>,
+    }
+
+    impl crate::emulator::EmulatorCore for CancellingCore {
+        fn load_rom(&mut self, rom: &[u8]) -> Result<(), crate::emulator::EmulatorError> {
+            self.inner.load_rom(rom)
+        }
+        fn step_frame(&mut self) -> Result<(), crate::emulator::EmulatorError> {
+            self.inner.step_frame()?;
+            self.steps += 1;
+            if self.steps >= self.cancel_at {
+                self.cancel.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        }
+        fn set_keys(&mut self, keys: u16) {
+            self.inner.set_keys(keys);
+        }
+        fn read_frame_rgba(&self, out: &mut [u8]) -> Result<usize, crate::emulator::EmulatorError> {
+            self.inner.read_frame_rgba(out)
+        }
+        fn sample_rate(&self) -> u32 {
+            self.inner.sample_rate()
+        }
+        fn drain_audio(&mut self, out: &mut [i16]) -> usize {
+            self.inner.drain_audio(out)
+        }
+        fn core_version(&self) -> String {
+            self.inner.core_version()
+        }
+        fn save_state(
+            &mut self,
+        ) -> Result<crate::emulator::CoreState, crate::emulator::EmulatorError> {
+            self.inner.save_state()
+        }
+        fn load_state(
+            &mut self,
+            s: &crate::emulator::CoreState,
+        ) -> Result<(), crate::emulator::EmulatorError> {
+            self.inner.load_state(s)
+        }
+        fn battery_save(&mut self) -> Option<Vec<u8>> {
+            self.inner.battery_save()
+        }
+        fn load_battery_save(&mut self, save: &[u8]) -> Result<(), crate::emulator::EmulatorError> {
+            self.inner.load_battery_save(save)
+        }
+        fn read_work_ram(
+            &mut self,
+            addr: u32,
+            out: &mut [u8],
+        ) -> Result<(), crate::emulator::EmulatorError> {
+            self.inner.read_work_ram(addr, out)
+        }
+    }
+
+    let rom = build_homebrew_rom();
+    let sha = rom_sha256_hex(&rom);
+    let spec = parse_scenario("name: cancel-test\nmax_frames: 600\nsteps:\n  - wait_frames: 500\n")
+        .expect("spec");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut core = CancellingCore {
+        inner: MgbaCore::new(0).expect("mgba core"),
+        steps: 0,
+        cancel_at: 3,
+        cancel: Arc::clone(&cancel),
+    };
+    let report = run_scenario(&mut core, &rom, sha, &spec, Some(&cancel)).expect("run");
+    assert_eq!(report.status, ScenarioStatus::Fail);
+    assert!(!report.timed_out);
+    assert_eq!(report.frames_executed, 3);
+    assert!(report
+        .diagnostic
+        .as_deref()
+        .is_some_and(|d| d.contains("cancelled")));
 }

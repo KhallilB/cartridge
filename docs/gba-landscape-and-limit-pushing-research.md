@@ -42,11 +42,11 @@ All limit-pushing features below produce **100% real-hardware-compatible `.gba` 
 3. **Visual Scene & Cutscene Director (`CRT-062`):** Author cutscenes by placing NPC movement waypoints, camera pans, weather changes, music cues, and dialogue directly on `MapCanvas` — or ask the agent in plain English — compiling to `ScriptIr` (`CRT-050`) and playing back immediately in `libmgba`.
 4. **100× Headless Playtest QA Sweeps (`CRT-063`):** Run fast headless `libmgba` batches that deterministically visit warps, interact with new NPCs, detect text-box overflow, assert flag/WRAM transitions, verify OAM/VRAM ceilings, and simulate battle balance — returning structured `AuthoringDiagnostic` reports to both humans and agents.
 
-## 4. Ticket Coverage Matrix (`CRT-049`–`CRT-065`)
+## 4. Ticket Coverage Matrix (`CRT-049`–`CRT-070`)
 
 | Track | Tickets | Outcome |
 |---|---|---|
-| **Shared SDK & Agent Reconciliation** | `CRT-049`, `CRT-050`, `CRT-051` | Game-agnostic CRUD, `EntityRef`, `ScriptIr`, GBA 4bpp/BGR555/LZ77 codecs, and declarative `$ref` `authoring_reconcile` with self-correcting diagnostics |
-| **Track 1 — Binary ROM Authoring** | `CRT-052`, `CRT-053`, `CRT-054`, `CRT-055`, `CRT-056` | Free-space allocator + repointing, Gen 3 script compiler, map NPC/warp/trigger CRUD, 4bpp sprite import, FireRed & expanded-base profiles, and schema-driven UI drawers |
-| **Track 2 — Source/Decomp Workspaces** | `CRT-057`, `CRT-058` | Sandboxed `SourceWorkspaceAdapter` (`ADR-0011`) + `DecompGen3Adapter` for `pokeemerald`, `pokeemerald-expansion`, and `pokefirered` |
-| **Track 3 — Next-Gen GBA Studio & Limit-Pushing** | `CRT-059`, `CRT-060`, `CRT-061`, `CRT-062`, `CRT-063`, `CRT-064`, `CRT-065` | Zero-reboot hot-reload + live memory bridge, hardware inspector & budget HUD, 32 MiB expansion + tile dedup + lighting ramps, visual cutscene director, 100× headless QA sweeps, `m4a`/`mp2k` audio authoring, and generic `cartridge.workspace.toml` clean-room demo |
+| **Shared SDK & Agent Reconciliation** | `CRT-049`, `CRT-050`, `CRT-066`, `CRT-051` | Game-agnostic CRUD, `EntityRef`, `ScriptIr`, GBA 4bpp/BGR555/LZ77 `AssetSpec` codecs, and declarative `$ref` `authoring_reconcile` with self-correcting diagnostics |
+| **Track 1 — Binary ROM Authoring** | `CRT-052`, `CRT-053`, `CRT-054`, `CRT-069`, `CRT-055`, `CRT-068`, `CRT-056`, `CRT-067` | Free-space allocator + repointing, Gen 3 script compiler, map NPC/warp/trigger CRUD, map tile/collision layout authoring, 4bpp sprite import, FireRed & expanded-base profiles, `SchemaInspector` CRUD/`EntityRef`, and `MapCanvas` placement + Sprite/Script drawers |
+| **Track 2 — Source/Decomp Workspaces** | `CRT-057`, `CRT-058`, `CRT-070` | Sandboxed `SourceWorkspaceAdapter` (`ADR-0011`), `DecompGen3Adapter` (`pokeemerald`, `pokeemerald-expansion`, `pokefirered`), and Source Workspace onboarding + Build Approval UI |
+| **Track 3 — Next-Gen GBA Studio & Limit-Pushing** | `CRT-059`, `CRT-060`, `CRT-061`, `CRT-062`, `CRT-063`, `CRT-064`, `CRT-065` | Zero-reboot hot-reload + live memory bridge, hardware inspector & budget HUD, 32 MiB expansion + tile dedup + lighting ramps, visual cutscene director, 100× headless QA sweeps, `m4a`/`mp2k` audio authoring, and generic `cartridge.workspace.toml` adapter |

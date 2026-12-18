@@ -1,20 +1,18 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { computeSchemePalette } from "../schemes";
-import { createWebGL2CastRenderer } from "./castShader";
+import { createCastRendererOn, createSharedCompositor } from "./castShader";
 import { DEFAULT_LIGHT_DIR, resolveCastPaletteRgb } from "./types";
 
-function createMockWebGL2Context(overrides?: {
-  compileOk?: boolean;
-  linkOk?: boolean;
-}): {
-  gl: WebGL2RenderingContext;
-  deletedShaders: number;
-  deletedPrograms: number;
-  deletedVaos: number;
-  drawCalls: number;
-} {
-  const state = { deletedShaders: 0, deletedPrograms: 0, deletedVaos: 0, drawCalls: 0 };
+function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boolean }) {
+  const counts = {
+    shadersCreated: 0,
+    deletedShaders: 0,
+    programsCreated: 0,
+    deletedPrograms: 0,
+    deletedVaos: 0,
+    drawCalls: 0,
+  };
   const compileOk = overrides?.compileOk ?? true;
   const linkOk = overrides?.linkOk ?? true;
 
@@ -25,24 +23,30 @@ function createMockWebGL2Context(overrides?: {
     LINK_STATUS: 0x8b82,
     TRIANGLES: 0x0004,
     COLOR_BUFFER_BIT: 0x4000,
-    createShader: vi.fn(() => ({})),
+    createShader: vi.fn(() => {
+      counts.shadersCreated += 1;
+      return {};
+    }),
     shaderSource: vi.fn(),
     compileShader: vi.fn(),
     getShaderParameter: vi.fn(() => compileOk),
     deleteShader: vi.fn(() => {
-      state.deletedShaders += 1;
+      counts.deletedShaders += 1;
     }),
-    createProgram: vi.fn(() => ({})),
+    createProgram: vi.fn(() => {
+      counts.programsCreated += 1;
+      return {};
+    }),
     attachShader: vi.fn(),
     linkProgram: vi.fn(),
     getProgramParameter: vi.fn(() => linkOk),
     deleteProgram: vi.fn(() => {
-      state.deletedPrograms += 1;
+      counts.deletedPrograms += 1;
     }),
     createVertexArray: vi.fn(() => ({})),
     bindVertexArray: vi.fn(),
     deleteVertexArray: vi.fn(() => {
-      state.deletedVaos += 1;
+      counts.deletedVaos += 1;
     }),
     getUniformLocation: vi.fn((_prog: unknown, name: string) => ({ name })),
     useProgram: vi.fn(),
@@ -54,96 +58,123 @@ function createMockWebGL2Context(overrides?: {
     clearColor: vi.fn(),
     clear: vi.fn(),
     drawArrays: vi.fn(() => {
-      state.drawCalls += 1;
+      counts.drawCalls += 1;
     }),
   };
 
+  return { gl: mock as unknown as WebGL2RenderingContext, counts };
+}
+
+function createTargetCanvas() {
+  const canvas = document.createElement("canvas");
+  const drawImage = vi.fn();
+  const clearRect = vi.fn();
+  vi.spyOn(canvas, "getContext").mockImplementation((kind: string) =>
+    kind === "2d" ? ({ drawImage, clearRect } as unknown as CanvasRenderingContext2D) : null,
+  );
+  return { canvas, drawImage, clearRect };
+}
+
+function makeSampleUniforms(state: "clear" | "filled" | "sealed" | "raised" | "stamped") {
+  const rgb = resolveCastPaletteRgb(computeSchemePalette("cobalt"));
   return {
-    gl: mock as unknown as WebGL2RenderingContext,
-    get deletedShaders() {
-      return state.deletedShaders;
-    },
-    get deletedPrograms() {
-      return state.deletedPrograms;
-    },
-    get deletedVaos() {
-      return state.deletedVaos;
-    },
-    get drawCalls() {
-      return state.drawCalls;
-    },
+    state,
+    fillProgress: state === "clear" ? 0 : 1,
+    pressProgress: 0,
+    lightDir: DEFAULT_LIGHT_DIR,
+    filmRgb: rgb.film,
+    bodyRgb: rgb.body,
+    deepRgb: rgb.deep,
+    reducedMotion: false,
   };
 }
 
-describe("WebGL2 cast material renderer", () => {
+describe("Shared WebGL2 cast compositor and material registry", () => {
   it("fails closed to false when WebGL2 context is unavailable", () => {
-    const canvas = document.createElement("canvas");
-    vi.spyOn(canvas, "getContext").mockReturnValue(null);
+    const glCanvas = document.createElement("canvas");
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(null);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const renderer = createCastRendererOn(compositor);
+    const { canvas } = createTargetCanvas();
 
-    const renderer = createWebGL2CastRenderer();
     expect(renderer.mount(canvas)).toBe(false);
     renderer.dispose();
   });
 
   it("fails closed and cleans up shaders when shader compilation fails", () => {
-    const canvas = document.createElement("canvas");
+    const glCanvas = document.createElement("canvas");
     const mock = createMockWebGL2Context({ compileOk: false });
-    vi.spyOn(canvas, "getContext").mockReturnValue(mock.gl);
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const renderer = createCastRendererOn(compositor);
+    const { canvas } = createTargetCanvas();
 
-    const renderer = createWebGL2CastRenderer();
     expect(renderer.mount(canvas)).toBe(false);
-    expect(mock.deletedShaders).toBeGreaterThanOrEqual(1);
-    expect(mock.deletedPrograms).toBe(0);
+    expect(mock.counts.deletedShaders).toBeGreaterThanOrEqual(1);
+    expect(mock.counts.programsCreated).toBe(0);
   });
 
-  it("renders all five states, downgrades on webglcontextlost, and disposes GL resources", () => {
-    const canvas = document.createElement("canvas");
+  it("shares one WebGL2 context and compiled program across 12 mounted surfaces", () => {
+    let glCanvasCreations = 0;
+    const glCanvas = document.createElement("canvas");
     const mock = createMockWebGL2Context();
-    vi.spyOn(canvas, "getContext").mockReturnValue(mock.gl);
+    const getCtxSpy = vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
 
-    const onContextLost = vi.fn();
-    const renderer = createWebGL2CastRenderer();
-    expect(renderer.mount(canvas, onContextLost)).toBe(true);
-
-    renderer.resize(160, 48, 2);
-    expect(canvas.width).toBe(320);
-    expect(canvas.height).toBe(96);
-
-    const rgb = resolveCastPaletteRgb(computeSchemePalette("cobalt"));
-    for (const state of ["clear", "filled", "sealed", "raised", "stamped"] as const) {
-      renderer.render({
-        state,
-        fillProgress: state === "clear" ? 0 : 1,
-        pressProgress: 0,
-        lightDir: DEFAULT_LIGHT_DIR,
-        filmRgb: rgb.film,
-        bodyRgb: rgb.body,
-        deepRgb: rgb.deep,
-        reducedMotion: false,
-      });
-    }
-    expect(mock.drawCalls).toBe(5);
-
-    const lostEvent = new Event("webglcontextlost", { cancelable: true });
-    canvas.dispatchEvent(lostEvent);
-    expect(lostEvent.defaultPrevented).toBe(true);
-    expect(onContextLost).toHaveBeenCalledTimes(1);
-
-    // Renders after context loss must be a safe no-op.
-    renderer.render({
-      state: "filled",
-      fillProgress: 1,
-      pressProgress: 0,
-      lightDir: DEFAULT_LIGHT_DIR,
-      filmRgb: rgb.film,
-      bodyRgb: rgb.body,
-      deepRgb: rgb.deep,
-      reducedMotion: false,
+    const compositor = createSharedCompositor(() => {
+      glCanvasCreations += 1;
+      return glCanvas;
     });
-    expect(mock.drawCalls).toBe(5);
 
-    renderer.dispose();
-    expect(mock.deletedPrograms).toBe(1);
-    expect(mock.deletedVaos).toBe(1);
+    const targets = Array.from({ length: 12 }, () => createTargetCanvas());
+    const renderers = targets.map(() => createCastRendererOn(compositor));
+    const lostHandlers = targets.map(() => vi.fn());
+
+    renderers.forEach((r, i) => {
+      expect(r.mount(targets[i]!.canvas, lostHandlers[i])).toBe(true);
+      r.resize(120, 44, 2);
+      r.render(makeSampleUniforms("filled"));
+    });
+
+    expect(glCanvasCreations).toBe(1);
+    expect(getCtxSpy).toHaveBeenCalledTimes(1);
+    expect(mock.counts.programsCreated).toBe(1);
+    expect(mock.counts.drawCalls).toBe(12);
+    expect(targets[0]!.drawImage).toHaveBeenCalledTimes(1);
+
+    // Context loss on the shared GL canvas notifies all 12 surfaces and halts draws.
+    const lostEvent = new Event("webglcontextlost", { cancelable: true });
+    glCanvas.dispatchEvent(lostEvent);
+    expect(lostEvent.defaultPrevented).toBe(true);
+    for (const cb of lostHandlers) {
+      expect(cb).toHaveBeenCalledTimes(1);
+    }
+    renderers[0]!.render(makeSampleUniforms("sealed"));
+    expect(mock.counts.drawCalls).toBe(12);
+
+    // GL resources are freed only when the final mounted surface disposes.
+    for (let i = 0; i < 11; i += 1) {
+      renderers[i]!.dispose();
+    }
+    expect(mock.counts.deletedPrograms).toBe(0);
+    renderers[11]!.dispose();
+    expect(mock.counts.deletedPrograms).toBe(1);
+    expect(mock.counts.deletedVaos).toBe(1);
+  });
+
+  it("supports registering additional materials on the shared compositor", () => {
+    const glCanvas = document.createElement("canvas");
+    const mock = createMockWebGL2Context();
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+
+    compositor.registerMaterial({
+      id: "dock",
+      vert: "#version 300 es\nvoid main(){gl_Position=vec4(0.0);}",
+      frag: "#version 300 es\nprecision mediump float;out vec4 c;void main(){c=vec4(1.0);}",
+      uniformNames: ["u_light"],
+    });
+
+    expect(compositor.hasMaterial("cast")).toBe(true);
+    expect(compositor.hasMaterial("dock")).toBe(true);
   });
 });

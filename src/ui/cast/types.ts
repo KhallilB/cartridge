@@ -16,6 +16,13 @@ export interface CastUniforms {
   readonly reducedMotion: boolean;
 }
 
+export interface CastMaterialDefinition {
+  readonly id: string;
+  readonly vert: string;
+  readonly frag: string;
+  readonly uniformNames: readonly string[];
+}
+
 // Decouples React surfaces from WebGL2 so kbui's shared compositor can swap in cleanly.
 export interface CastRendererPort {
   mount(canvas: HTMLCanvasElement, onContextLost?: () => void): boolean;

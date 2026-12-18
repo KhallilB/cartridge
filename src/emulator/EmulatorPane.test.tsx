@@ -225,6 +225,23 @@ describe("EmulatorPane while switching projects", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it.each([
+    ["closes it", "p1", null, true],
+    ["opens another one", "p1", projectAt(0, "p2"), true],
+    ["opens another one, unless an agent runs a third", "p3", projectAt(0, "p2"), false],
+  ])("pauses a project's unseen game when the user %s", async (_case, running, next, paused) => {
+    const backend = fakeBackend();
+    backend.emu.loaded = { project: running, rev: 1 };
+    const pane = (p: ProjectSnapshot | null) => (
+      <EmulatorPane client={backend.client} project={p} fetchFrame={fetchFrame} />
+    );
+    const view = render(pane(projectAt(1)));
+    // No time passes, so the first status answer has not arrived yet.
+    view.rerender(pane(next));
+    await advance(1000);
+    expect(backend.emu.paused).toBe(paused);
+  });
+
   it("says so when the game left behind could not be paused", async () => {
     const backend = fakeBackend();
     const { show } = await playing(backend);

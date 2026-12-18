@@ -6,7 +6,13 @@ import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
 import { EmulatorStage } from "./EmulatorStage";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
-import { GBA_HEIGHT, GBA_WIDTH, describeStateError, isRunningHead } from "./model";
+import {
+  GBA_HEIGHT,
+  GBA_WIDTH,
+  describeStateError,
+  isRunningHead,
+  parseFrameCapture,
+} from "./model";
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
 import "./emulator.css";
 
@@ -91,11 +97,18 @@ export function EmulatorPane({
     if (canvas && screen && !isBlankFrame(screen.data.buffer)) onPicture(canvas.toDataURL());
   }, [onPicture]);
 
-  // The backend has one session, so a game left behind would keep playing with no controls.
-  const pauseLeftGame = useCallback(async () => {
-    const paused = await control("emu_pause", { paused: true });
-    if (!paused.ok) setIssue(problem("The last game is still running", paused.error));
-  }, [control]);
+  // The last poll can miss a game that just started, so ask. The queue puts this after any load.
+  const pauseLeftGame = useCallback(
+    async (left: string) => {
+      const asked = await run("emu_capture_frame", {});
+      const capture = asked.ok ? parseFrameCapture(asked.raw) : null;
+      const game = capture?.ok ? capture.value?.status : null;
+      if (game?.projectId !== left || game.paused || shownProjectRef.current === left) return;
+      const paused = await control("emu_pause", { paused: true });
+      if (!paused.ok) setIssue(problem("The last game is still running", paused.error));
+    },
+    [control, run],
+  );
 
   const firstPlay = status === null;
   const reload = useCallback(async () => {
@@ -106,10 +119,7 @@ export function EmulatorPane({
     const loaded = await control("emu_reload_latest", { project_id: projectId });
     setLoading(false);
     const left = () => shownProjectRef.current !== projectId;
-    if (left()) {
-      if (loaded.ok) await pauseLeftGame();
-      return;
-    }
+    if (left()) return;
     if (!report("The game could not be loaded", loaded)) {
       focusGameRef.current = false;
       return;
@@ -117,9 +127,8 @@ export function EmulatorPane({
     if (!firstPlay) return;
     // A reload keeps the pause, but that pause belonged to the previous project.
     const started = await control("emu_pause", { paused: false });
-    if (left()) await pauseLeftGame();
-    else report("The game could not be started", started);
-  }, [canPlay, control, firstPlay, pauseLeftGame, projectId, report, takePicture]);
+    if (!left()) report("The game could not be started", started);
+  }, [canPlay, control, firstPlay, projectId, report, takePicture]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -139,7 +148,6 @@ export function EmulatorPane({
     if (!inDialog()) gameRef.current.focus();
   }, [view]);
 
-  const runningProjectId = view && !view.status.paused ? view.status.projectId : null;
   useEffect(() => {
     const left = shownProjectRef.current;
     if (projectId === left) return;
@@ -147,8 +155,9 @@ export function EmulatorPane({
     focusGameRef.current = false;
     if (left === null) return;
     setIssue(null);
-    if (left === runningProjectId) void pauseLeftGame();
-  }, [pauseLeftGame, projectId, runningProjectId]);
+    // The backend has one session, so a game left behind would keep playing with no controls.
+    void pauseLeftGame(left);
+  }, [pauseLeftGame, projectId]);
 
   const onKeys = useCallback(
     async (keys: number) => {

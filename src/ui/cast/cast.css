@@ -37,6 +37,10 @@
   color: var(--kb-color-action-fg, #ffffff);
   border: 1px solid var(--crt-stone-border);
 }
+/* Keep neutral backing in WebGL2 mode so the shader's 10-degree fill sweep owns where colour appears. */
+.crt-cast-surface[data-cast-mode="webgl2"] {
+  background: var(--kb-color-surface, var(--crt-stone-graphite));
+}
 .crt-cast-value-head {
   display: flex;
   align-items: baseline;

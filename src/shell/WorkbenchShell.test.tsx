@@ -240,6 +240,21 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
   });
 
+  it("returns to the Inspector tab when an entity is picked from the palette", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const bytesTab = await screen.findByRole("tab", { name: "Bytes" });
+    bytesTab.focus();
+    fireEvent.click(bytesTab);
+    expect(screen.getByText(/browser preview has no ROM/)).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    await waitFor(() => expect(document.activeElement).toBe(bytesTab));
+    expect(screen.getByRole("tab", { name: "Inspector" }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+  });
+
   it("reconnects when the project that failed to load is opened again", async () => {
     const preview = createPreviewStudioClient();
     let broken = true;

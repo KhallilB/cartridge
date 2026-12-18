@@ -46,7 +46,9 @@ pub enum PersistenceError {
         status: String,
     },
     NotFound,
-    RomAlreadyImported { title: String },
+    RomAlreadyImported {
+        title: String,
+    },
     InvalidInput(String),
     BlobIntegrityMismatch {
         expected: String,

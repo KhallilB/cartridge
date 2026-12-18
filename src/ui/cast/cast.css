@@ -59,6 +59,10 @@
   color: inherit;
 }
 @media (forced-colors: active) {
+  .crt-cast-canvas {
+    display: none;
+  }
+
   .crt-cast-surface,
   .crt-cast-surface[data-cast-state] {
     background: Canvas;

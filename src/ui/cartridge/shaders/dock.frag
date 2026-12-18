@@ -13,8 +13,9 @@ uniform vec3 u_lead;
 uniform vec3 u_metal;
 
 void main() {
-  float dipOffset = u_dip * 0.04;
-  vec2 uv = vec2(v_uv.x, clamp(v_uv.y - dipOffset, 0.0, 1.0));
+  vec2 uv = v_uv;
+  float dipOffset = clamp(u_dip, 0.0, 1.0) * 0.04;
+  float railY = v_uv.y + dipOffset;
 
   // Matte stone base: chalk (#f5f6f8) or graphite (#17191d), converted to linear RGB before shading.
   vec3 stoneBaseSrgb = mix(vec3(0.961, 0.965, 0.973), vec3(0.090, 0.098, 0.114), u_dark);
@@ -59,10 +60,12 @@ void main() {
 
   col = mix(col, mix(stoneBase * 0.75, u_lead, u_seat * 0.6), inLatch);
 
-  // Center-out contact lights along the rail while seated.
+  // Center-out contact lights along the rail while seated; only the rail dips on landing.
+  float inRailBand = inWellX * step(0.11, railY) * step(railY, 0.23);
+  col = mix(col, stoneWell * 0.85, inRailBand * 0.5);
   float distFromCenter = abs(uv.x - 0.5) / 0.28;
   float lightLit = smoothstep(distFromCenter - 0.08, distFromCenter + 0.08, clamp(u_seat, 0.0, 1.0));
-  float inLightRow = inWellX * step(0.14, uv.y) * step(uv.y, 0.20) * springTooth;
+  float inLightRow = inWellX * step(0.14, railY) * step(railY, 0.20) * springTooth;
   col = mix(col, u_lead * 1.15, inLightRow * lightLit * clamp(u_seat, 0.0, 1.0));
 
   vec3 srgb = pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2));

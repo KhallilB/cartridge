@@ -55,11 +55,12 @@ describe("Cartridge geometry and detail-follows-size rules", () => {
     expect(large.edgeRadiusPx).toBe(6.5);
   });
 
-  it("builds a symmetric cartridge outline path anchored at 192x124 with 10-degree shoulders", () => {
+  it("builds a symmetric cartridge outline path anchored at 192x124 with 10-degree shoulders and rounded outer corners", () => {
     const path = buildCartridgeOutlinePath();
     expect(path.startsWith("M ")).toBe(true);
     expect(path.endsWith(" Z")).toBe(true);
-    // Shoulder drop over 40px horizontal run at 10 deg is ~7.05px
+    // Rounded transitions using CARTRIDGE_BOX.outerRadius (8) via quadratic Q segments
+    expect(path).toContain(" Q ");
     expect(path).toContain("40,0");
     expect(path).toContain("152,0");
   });

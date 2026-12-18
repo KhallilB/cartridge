@@ -148,4 +148,10 @@ describe("WebGL2 dock shader renderer", () => {
     expect(frag).toContain("pow(");
     expect(frag).toContain("vec3(2.2)");
   });
+
+  it("applies the landing dip downward only to the rail while keeping posts and base stationary", () => {
+    const frag = DOCK_MATERIAL.frag;
+    expect(frag).not.toContain("v_uv.y - dipOffset");
+    expect(frag).toContain("float railY = v_uv.y + dipOffset");
+  });
 });

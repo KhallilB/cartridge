@@ -85,25 +85,39 @@ export function computeDetailVisibility(widthPx: number): DetailVisibility {
 }
 
 export function buildCartridgeOutlinePath(): string {
-  const { width, height, topLevelWidth, shoulderDeg, footWidth, footHeight } = CARTRIDGE_BOX;
+  const { width, height, topLevelWidth, shoulderDeg, footWidth, footHeight, outerRadius } =
+    CARTRIDGE_BOX;
+  const r = outerRadius;
+  const rad = (shoulderDeg * Math.PI) / 180;
   const shoulderRun = (width - topLevelWidth) / 2;
-  const shoulderDrop = Number((shoulderRun * Math.tan((shoulderDeg * Math.PI) / 180)).toFixed(2));
+  const shoulderDrop = Number((shoulderRun * Math.tan(rad)).toFixed(2));
+  const dx = Number((r * Math.cos(rad)).toFixed(2));
+  const dy = Number((r * Math.sin(rad)).toFixed(2));
   const bodyBottom = height - footHeight;
   const footLeft = (width - footWidth) / 2;
   const footRight = width - footLeft;
   const topLeftX = shoulderRun;
   const topRightX = width - shoulderRun;
   return [
-    `M ${topLeftX},0`,
-    `L ${topRightX},0`,
-    `L ${width},${shoulderDrop}`,
-    `L ${width},${bodyBottom}`,
+    `M ${topLeftX + r},0`,
+    `L ${topRightX - r},0`,
+    `Q ${topRightX},0 ${Number((topRightX + dx).toFixed(2))},${dy}`,
+    `L ${Number((width - dx).toFixed(2))},${Number((shoulderDrop - dy).toFixed(2))}`,
+    `Q ${width},${shoulderDrop} ${width},${Number((shoulderDrop + r).toFixed(2))}`,
+    `L ${width},${bodyBottom - r}`,
+    `Q ${width},${bodyBottom} ${width - r},${bodyBottom}`,
     `L ${footRight},${bodyBottom}`,
-    `L ${footRight},${height}`,
-    `L ${footLeft},${height}`,
+    `L ${footRight},${height - r}`,
+    `Q ${footRight},${height} ${footRight - r},${height}`,
+    `L ${footLeft + r},${height}`,
+    `Q ${footLeft},${height} ${footLeft},${height - r}`,
     `L ${footLeft},${bodyBottom}`,
-    `L 0,${bodyBottom}`,
-    `L 0,${shoulderDrop}`,
+    `L ${r},${bodyBottom}`,
+    `Q 0,${bodyBottom} 0,${bodyBottom - r}`,
+    `L 0,${Number((shoulderDrop + r).toFixed(2))}`,
+    `Q 0,${shoulderDrop} ${dx},${Number((shoulderDrop - dy).toFixed(2))}`,
+    `L ${Number((topLeftX - dx).toFixed(2))},${dy}`,
+    `Q ${topLeftX},0 ${topLeftX + r},0`,
     "Z",
   ].join(" ");
 }

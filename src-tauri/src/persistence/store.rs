@@ -199,6 +199,36 @@ impl ProjectStore {
         self.get_project(id)
     }
 
+    pub fn create_project_with_checkpoint(
+        &mut self,
+        id: &str,
+        title: &str,
+        rom: &[u8],
+        label: &str,
+        now: i64,
+    ) -> StoreResult<(Project, Checkpoint)> {
+        if id.trim().is_empty() || title.trim().is_empty() {
+            return Err(E::InvalidInput("project id/title empty".into()));
+        }
+        let sha = self.blobs.write_atomic(rom)?.as_str().to_owned();
+        let tx = self.tx()?;
+        tx.execute(INS_PROJ, (id, title, &sha, now))?;
+        tx.execute(INS_REV, (id, 0i64, &sha, None::<i64>, "base", now))?;
+        let ev = json!({"project_id": id, "base_blob_sha256": &sha}).to_string();
+        tx.execute(INS_EVT, (id, "project.created", ev, now))?;
+        let chk = write_chk(
+            &tx,
+            id,
+            0,
+            label,
+            CheckpointKind::Auto,
+            ("base".into(), sha),
+            now,
+        )?;
+        tx.commit()?;
+        Ok((self.get_project(id)?, chk))
+    }
+
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
         self.propose_or_get(p).map(|(prop, _)| prop)
     }
@@ -357,39 +387,15 @@ impl ProjectStore {
         kind: CheckpointKind,
         now: i64,
     ) -> StoreResult<Checkpoint> {
-        let t = label.trim();
-        if pid.trim().is_empty() || t.is_empty() || t.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
-            return Err(E::InvalidInput(
-                "checkpoint label must be 1..=256 chars".into(),
-            ));
-        }
-        let mut buf = [0u8; 8];
-        getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;
-        let id = format!("chk-{:016x}", u64::from_be_bytes(buf));
-        let k = match kind {
-            CheckpointKind::Manual => "manual",
-            CheckpointKind::Auto => "auto",
-        };
         let tx = self.tx()?;
         let q = "SELECT summary, blob_sha256 FROM revisions WHERE project_id=?1 AND rev=?2";
-        let (summary, blob_sha256): (String, String) = tx
+        let meta: (String, String) = tx
             .query_row(q, (pid, rev), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or(E::NotFound)?;
-        tx.execute(INS_CHK, (&id, pid, rev, t, k, now))?;
-        let ev = json!({"id": &id, "rev": rev, "label": t, "kind": k}).to_string();
-        tx.execute(INS_EVT, (pid, "checkpoint.pinned", ev, now))?;
+        let chk = write_chk(&tx, pid, rev, label, kind, meta, now)?;
         tx.commit()?;
-        Ok(Checkpoint {
-            id,
-            project_id: pid.into(),
-            rev,
-            label: t.into(),
-            kind,
-            summary,
-            blob_sha256,
-            created_at: now,
-        })
+        Ok(chk)
     }
 
     pub fn list_checkpoints_page(
@@ -545,6 +551,43 @@ fn row_evt(r: &Row<'_>) -> rusqlite::Result<StoredEvent> {
         kind: r.get(2)?,
         payload_json: r.get(3)?,
         created_at: r.get(4)?,
+    })
+}
+
+fn write_chk(
+    c: &Connection,
+    pid: &str,
+    rev: i64,
+    label: &str,
+    kind: CheckpointKind,
+    (summary, blob_sha256): (String, String),
+    now: i64,
+) -> StoreResult<Checkpoint> {
+    let t = label.trim();
+    if pid.trim().is_empty() || t.is_empty() || t.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
+        return Err(E::InvalidInput(
+            "checkpoint label must be 1..=256 chars".into(),
+        ));
+    }
+    let mut buf = [0u8; 8];
+    getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;
+    let id = format!("chk-{:016x}", u64::from_be_bytes(buf));
+    let k = match kind {
+        CheckpointKind::Manual => "manual",
+        CheckpointKind::Auto => "auto",
+    };
+    c.execute(INS_CHK, (&id, pid, rev, t, k, now))?;
+    let ev = json!({"id": &id, "rev": rev, "label": t, "kind": k}).to_string();
+    c.execute(INS_EVT, (pid, "checkpoint.pinned", ev, now))?;
+    Ok(Checkpoint {
+        id,
+        project_id: pid.into(),
+        rev,
+        label: t.into(),
+        kind,
+        summary,
+        blob_sha256,
+        created_at: now,
     })
 }
 

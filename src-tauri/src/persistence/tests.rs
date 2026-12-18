@@ -589,3 +589,34 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
     ));
     assert_eq!(store.get_project("p1").expect("proj").head_rev, 2);
 }
+
+#[test]
+fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
+    let dir = TempDir::new("atomic-import");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+
+    // Failing checkpoint validation inside the combined transaction rolls back the project row.
+    let err = store
+        .create_project_with_checkpoint("p-atomic", "Atomic ROM", b"rom-atomic", "   ", 100)
+        .expect_err("blank initial checkpoint label must fail");
+    assert!(matches!(err, PersistenceError::InvalidInput(_)));
+    assert_eq!(
+        store.get_project("p-atomic"),
+        Err(PersistenceError::NotFound)
+    );
+    assert!(store.list_revisions("p-atomic").expect("revs").is_empty());
+
+    // Retrying with the same project_id succeeds because nothing was committed on failure.
+    let (proj, chk) = store
+        .create_project_with_checkpoint(
+            "p-atomic",
+            "Atomic ROM",
+            b"rom-atomic",
+            "Initial import",
+            101,
+        )
+        .expect("retry succeeds atomically");
+    assert_eq!(proj.id, "p-atomic");
+    assert_eq!(chk.label, "Initial import");
+    assert_eq!(chk.rev, 0);
+}

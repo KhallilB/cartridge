@@ -112,8 +112,8 @@ impl ProjectWriter {
             if s.get_project(&id).is_ok() {
                 return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
             }
-            let proj = s.create_project(&id, &title, &rom)?;
-            let chk = s.pin_checkpoint(&id, 0, "Initial import", CheckpointKind::Auto, clock())?;
+            let (proj, chk) =
+                s.create_project_with_checkpoint(&id, &title, &rom, "Initial import", clock())?;
             publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
             publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
             Ok(proj)

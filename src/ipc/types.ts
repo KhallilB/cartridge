@@ -154,10 +154,10 @@ export interface CheckpointRecord {
   readonly created_at: number;
 }
 
-export interface CheckpointPinnedEvent extends StudioEvent {
+export type CheckpointPinnedEvent = StudioEvent & {
   readonly kind: "checkpoint.pinned";
   readonly payload: CheckpointRecord;
-}
+};
 
 export interface CheckpointListResponse {
   readonly project_id: string;

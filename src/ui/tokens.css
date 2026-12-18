@@ -65,14 +65,9 @@
   --crt-leading-heading: 1.1;
   --crt-leading-body: 1.5;
 
-  /* Density rhythm (comfortable default) */
+  /* Calibrated default density rhythm */
   --crt-pane-pad: var(--crt-space-3);
   --crt-row-gap: var(--crt-space-2);
-}
-
-[data-density="compact"] {
-  --crt-pane-pad: var(--crt-space-2);
-  --crt-row-gap: var(--crt-space-1);
 }
 
 @media (max-width: 720px) {

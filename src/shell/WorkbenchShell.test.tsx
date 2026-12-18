@@ -32,7 +32,9 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     expect(screen.getByRole("navigation", { name: "Explorer" })).toBeTruthy();
     expect(screen.getByRole("main", { name: "Workspace" })).toBeTruthy();
-    expect(screen.getByRole("complementary", { name: "Emulator and Activity" })).toBeTruthy();
+    const emulatorAside = screen.getByRole("complementary", { name: "Emulator" });
+    expect(emulatorAside).toBeTruthy();
+    expect(emulatorAside.querySelector(".wb-activity-well")).toBeNull();
     expect(screen.getByText("Explorer slot")).toBeTruthy();
     expect(screen.getByText("Workspace slot")).toBeTruthy();
     expect(screen.getByText("Emulator slot")).toBeTruthy();
@@ -324,7 +326,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
   });
 
-  it("wires kbui Toolbar, density toggle (data-density), scheme attribute (Cobalt vs Smoke), and live Activity Status", async () => {
+  it("wires kbui Toolbar without density toggle, preserves scheme attribute (Cobalt vs Smoke), and renders live Activity Status", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);
     const idleSnap = store.getSnapshot();
@@ -339,16 +341,11 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     );
 
     const shell = container.querySelector(".wb-shell");
-    expect(shell?.getAttribute("data-density")).toBe("comfortable");
+    expect(shell?.hasAttribute("data-density")).toBe(false);
     expect(shell?.getAttribute("data-scheme")).toBe("smoke");
     expect(screen.getByRole("toolbar", { name: "Workbench actions" })).toBeTruthy();
     expect(screen.getByRole("status")).toBeTruthy();
-
-    const densityBtn = screen.getByRole("button", { name: /Density/i });
-    expect(densityBtn.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.click(densityBtn);
-    expect(shell?.getAttribute("data-density")).toBe("compact");
-    expect(densityBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.queryByRole("button", { name: /Density|Compact|Comfortable/i })).toBeNull();
 
     await store.connect(PREVIEW_PROJECT_ID);
     const readySnap = store.getSnapshot();
@@ -361,5 +358,109 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       />,
     );
     expect(shell?.getAttribute("data-scheme")).toBe("cobalt");
+  });
+
+  it("renders Resync as an icon-only button with tooltip and reflects live resyncing state", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const readySnap = store.getSnapshot();
+    const onReconnect = vi.fn();
+
+    const { rerender } = render(
+      <WorkbenchShell state={readySnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
+    );
+
+    const resyncBtn = screen.getByRole("button", { name: "Resync workspace" });
+    expect(resyncBtn.textContent?.trim()).toBe("");
+    const icon = resyncBtn.querySelector("svg");
+    expect(icon?.getAttribute("aria-hidden")).toBe("true");
+    expect(resyncBtn.getAttribute("aria-busy")).toBeNull();
+
+    fireEvent.click(resyncBtn);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    fireEvent.focus(resyncBtn);
+    await waitFor(() => {
+      expect(screen.getByText("Resync workspace")).toBeTruthy();
+    });
+
+    if (readySnap.connection.status !== "ready") {
+      throw new Error("Expected ready connection snapshot");
+    }
+    const resyncingSnap = {
+      ...readySnap,
+      connection: { ...readySnap.connection, resyncing: true },
+    };
+    rerender(
+      <WorkbenchShell state={resyncingSnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
+    );
+    expect(screen.getByRole("button", { name: "Resync workspace" }).getAttribute("aria-busy")).toBe(
+      "true",
+    );
+
+    const loadingSnap = {
+      ...readySnap,
+      connection: { status: "loading" as const, projectId: PREVIEW_PROJECT_ID },
+    };
+    rerender(
+      <WorkbenchShell state={loadingSnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
+    );
+    expect(screen.getByRole("button", { name: "Resync workspace" }).getAttribute("aria-busy")).toBe(
+      "true",
+    );
+  });
+
+  it("collapses Activity tray by default, toggles accessibly, and preserves live StudioEvent updates arriving while collapsed", async () => {
+    const client = createPreviewStudioClient();
+
+    render(<App client={client} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/clean-room-preview/i)).toBeTruthy();
+    });
+
+    const toggleBtn = screen.getByRole("button", { name: /Activity/i });
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    const controlsId = toggleBtn.getAttribute("aria-controls");
+    expect(controlsId).toBeTruthy();
+    const trayRegion = controlsId ? document.getElementById(controlsId) : null;
+    expect(trayRegion).toBeTruthy();
+    expect(trayRegion?.hidden).toBe(true);
+    expect(screen.getByRole("status").textContent).toContain("seq 0");
+
+    // Emit live events while the tray is collapsed; studioStore subscription must stay active.
+    act(() => {
+      client.emitPreviewEvent?.({
+        seq: 1,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "project.opened",
+        payload: { title: "CARTRIDGE_HB" },
+        timestamp_ms: 1_700_000_000_000,
+      });
+      client.emitPreviewEvent?.({
+        seq: 2,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "revision.committed",
+        payload: { summary: "Updated starter stats" },
+        timestamp_ms: 1_700_000_000_500,
+      });
+    });
+
+    expect(screen.getByRole("status").textContent).toContain("seq 2");
+    expect(screen.queryByText("Updated starter stats")).toBeNull();
+
+    // Expand tray: all events that arrived while collapsed appear immediately.
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(trayRegion?.hidden).toBe(false);
+    expect(screen.getByText("#0001")).toBeTruthy();
+    expect(screen.getByText("#0002")).toBeTruthy();
+    expect(screen.getByText("Updated starter stats")).toBeTruthy();
+
+    // Collapse again.
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    expect(trayRegion?.hidden).toBe(true);
   });
 });

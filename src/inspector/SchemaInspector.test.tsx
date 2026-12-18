@@ -419,6 +419,54 @@ describe("SchemaInspector", () => {
     expect(screen.queryByText(/Invalid hex/i)).toBeNull();
   });
 
+  it("renders and validates only fields present on sparse entity records so Save stays enabled", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "prop-sparse" })
+      .mockResolvedValueOnce({ rev: 3 });
+    const sparseRecord: EntityRecord = {
+      schema_id: "trainers",
+      id: "trainer-sparse",
+      fields: {
+        title: { kind: "text", value: "MIRA" },
+        party_0_lvl: { kind: "u8", value: 12 },
+      },
+    };
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={sparseRecord}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+
+    // Absent schema fields (Lead Species, AI Style, Double Battle) are not rendered or required.
+    expect(screen.queryByLabelText("Lead Species")).toBeNull();
+    expect(screen.queryByLabelText("AI Style")).toBeNull();
+    expect(screen.queryByLabelText("Double Battle")).toBeNull();
+
+    const nameInput = screen.getByLabelText("Display Name") as HTMLInputElement;
+    fireEvent.change(nameInput, { target: { value: "RIVAL" } });
+
+    const saveBtn = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(false);
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(invoke).toHaveBeenCalledWith(
+        "entity_propose",
+        expect.objectContaining({
+          schema_id: "trainers",
+          entity_id: "trainer-sparse",
+          fields: { title: { kind: "text", value: "RIVAL" } },
+        }),
+      );
+    });
+  });
+
   it("waits for entity_get to resolve in App before initializing SchemaInspector draft", async () => {
     let resolveGet!: (v: unknown) => void;
     const invoke = vi.fn().mockImplementation((name: string) => {

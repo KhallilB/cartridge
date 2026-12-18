@@ -56,8 +56,10 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setSaveState({ kind: "idle" });
   }
 
+  const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
+  const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const modelErrs = validateDraft(p.schema, draft);
+  const modelErrs = validateDraft(activeSchema, draft);
   const hasRawErrs = Object.keys(rawErrs).length > 0;
   const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
   const dirty = draft.dirtyFields.size;
@@ -82,7 +84,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const handleSave = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const fields = buildChangedFields(p.schema, draft);
+    const fields = buildChangedFields(activeSchema, draft);
     const count = Object.keys(fields).length;
     if (!editCap.editable || !p.client || saving || hasErrs || count === 0) return;
 
@@ -181,7 +183,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       )}
       {notice}
       <div className="crt-inspector-fields">
-        {p.schema.fields.map((field) => {
+        {activeFields.map((field) => {
           const hasRawBuffer =
             field.field_type.kind === "pointer" || field.field_type.kind === "bytes";
           return (

@@ -43,19 +43,12 @@ export interface MapEventMarker {
 
 const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
 const fail = (error: string): ParseResult<never> => ({ ok: false, error });
-
-function readNum(fields: Readonly<Record<string, FieldValue>>, key: string): number | null {
-  const f = fields[key];
-  return f && typeof f.value === "number" ? f.value : null;
-}
-function readBytes(fields: Readonly<Record<string, FieldValue>>, key: string) {
-  const f = fields[key];
-  return f?.kind === "bytes" ? f.value : null;
-}
-function readText(fields: Readonly<Record<string, FieldValue>>, key: string) {
-  const f = fields[key];
-  return f?.kind === "text" ? f.value : null;
-}
+const readNum = (f: Readonly<Record<string, FieldValue>>, k: string) =>
+  typeof f[k]?.value === "number" ? f[k].value : null;
+const readBytes = (f: Readonly<Record<string, FieldValue>>, k: string) =>
+  f[k]?.kind === "bytes" ? f[k].value : null;
+const readText = (f: Readonly<Record<string, FieldValue>>, k: string) =>
+  f[k]?.kind === "text" ? f[k].value : null;
 
 export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
   if (record.schema_id !== "maps") return fail("expected maps schema record");

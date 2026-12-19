@@ -7,6 +7,19 @@ import { resetActiveCartridgeCountForTests } from "../ui/cartridge";
 import { EmulatorPane } from "./EmulatorPane";
 import { FRAME_RGBA_BYTES } from "./model";
 
+const tauriMocks = vi.hoisted(() => ({
+  isTauri: vi.fn(() => false),
+  listen: vi.fn(async (_event: string, _cb: () => void) => () => {}),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  isTauri: () => tauriMocks.isTauri(),
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: (event: string, cb: () => void) => tauriMocks.listen(event, cb),
+}));
+
 const shaOf = (projectId: string, rev: number) => `${projectId}-sha-${rev}`;
 
 function projectAt(rev: number, id = "p1", playtest = true): ProjectSnapshot {
@@ -509,5 +522,61 @@ describe("EmulatorPane controls", () => {
     // Clicking the Restart icon button reloads the emulator cleanly.
     await press("Restart game");
     expect(calls.filter(([n]) => n === "emu_reload_latest").length).toBe(before + 1);
+  });
+
+  it("subscribes to Tauri emulator:reload, reloads on event, and cleans up on normal or pre-resolve unmount", async () => {
+    tauriMocks.isTauri.mockReturnValue(true);
+    let deliver: (() => void) | null = null;
+    let latestUnlisten = vi.fn();
+    tauriMocks.listen.mockImplementation(async (event, cb) => {
+      expect(event).toBe("emulator:reload");
+      deliver = cb;
+      latestUnlisten = vi.fn();
+      return latestUnlisten;
+    });
+
+    try {
+      const { calls } = await playing();
+      const before = calls.filter(([n]) => n === "emu_reload_latest").length;
+      expect(deliver).not.toBeNull();
+
+      act(() => deliver?.());
+      await advance(FRAME_MS);
+      expect(calls.filter(([n]) => n === "emu_reload_latest").length).toBe(before + 1);
+
+      cleanup();
+      expect(latestUnlisten).toHaveBeenCalledTimes(1);
+
+      // Registration resolving after unmount must unlisten immediately and ignore late events.
+      let resolveLate: ((fn: () => void) => void) | null = null;
+      let lateDeliver: (() => void) | null = null;
+      const lateUnlisten = vi.fn();
+      tauriMocks.listen.mockImplementationOnce((event, cb) => {
+        expect(event).toBe("emulator:reload");
+        lateDeliver = cb;
+        return new Promise<() => void>((resolve) => {
+          resolveLate = resolve;
+        });
+      });
+
+      const second = fakeBackend();
+      const view = render(
+        <EmulatorPane client={second.client} project={projectAt(1)} fetchFrame={fetchFrame} />,
+      );
+      view.unmount();
+      await act(async () => {
+        resolveLate?.(lateUnlisten);
+        await Promise.resolve();
+      });
+      expect(lateUnlisten).toHaveBeenCalledTimes(1);
+
+      act(() => lateDeliver?.());
+      await advance(FRAME_MS);
+      expect(second.calls.filter(([n]) => n === "emu_reload_latest").length).toBe(0);
+    } finally {
+      tauriMocks.isTauri.mockReturnValue(false);
+      tauriMocks.listen.mockReset();
+      tauriMocks.listen.mockImplementation(async () => () => {});
+    }
   });
 });

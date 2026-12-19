@@ -3,6 +3,7 @@ import { type CSSProperties, type ReactNode, useId, useState } from "react";
 import type { ExportPatchAction } from "../project/ExportPatchButton";
 import type { StudioState } from "../state/studioStore";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { streamStatusLabel } from "./ActivityStrip";
 
 export interface WorkbenchShellProps {
@@ -49,7 +50,7 @@ export function WorkbenchShell({
   const activityStatus = streamStatusLabel(state);
 
   const projectLabel = ready
-    ? `${ready.project.project.title} · r${ready.project.project.head_rev}`
+    ? `${ready.project.project.title} · ${formatVersionLabel(ready.project.project.head_rev)}`
     : state.connection.status;
   const schemeVars: CSSProperties = schemeToCssVars(activeScheme);
 

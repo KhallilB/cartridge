@@ -75,21 +75,23 @@ describe("App", () => {
   it("plays the open project, and Cmd+R loads a committed edit into the running game", async () => {
     const { client, commit, running } = playableApp();
     render(<App client={client} />);
-    fireEvent.click(await emulator().findByRole("button", { name: "Play r0" }));
-    await waitFor(() => expect(emulator().getByText("Running r0.")).toBeTruthy());
+    fireEvent.click(await emulator().findByRole("button", { name: "Play" }));
+    await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
 
     commit();
-    await waitFor(() => expect(emulator().getByText("r1 is ready. Running r0.")).toBeTruthy());
+    await waitFor(() =>
+      expect(emulator().getByText("New changes ready. Playing · Original")).toBeTruthy(),
+    );
     expect(pressReload()).toBe(false);
-    await waitFor(() => expect(emulator().getByText("Running r1.")).toBeTruthy());
+    await waitFor(() => expect(emulator().getByText("Playing · v1")).toBeTruthy());
     expect(running()).toBe(1);
   });
 
   it("shows emulator notices as toasts", async () => {
     const { client } = playableApp();
     render(<App client={client} />);
-    fireEvent.click(await emulator().findByRole("button", { name: "Play r0" }));
-    await waitFor(() => expect(emulator().getByText("Running r0.")).toBeTruthy());
+    fireEvent.click(await emulator().findByRole("button", { name: "Play" }));
+    await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
     fireEvent.click(emulator().getByRole("button", { name: "Save state" }));
     expect(await screen.findByText("Saved to slot 0")).toBeTruthy();
   });

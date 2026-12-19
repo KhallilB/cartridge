@@ -14,7 +14,48 @@ pub mod sdk;
 
 use std::sync::Arc;
 
-use tauri::Manager;
+use tauri::menu::{Menu, MenuItem, Submenu};
+use tauri::{Emitter, Manager};
+
+pub const MENU_EMULATOR_RELOAD: &str = "emulator_reload";
+pub const MENU_WINDOW_RELOAD: &str = "window_reload";
+pub const EVENT_EMULATOR_RELOAD: &str = "emulator:reload";
+
+/// Preserves standard macOS/Windows menus while claiming Cmd+R for game reload and Cmd+Shift+R for window reload.
+fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
+    let menu = Menu::default(app)?;
+    let reload_game = MenuItem::with_id(
+        app,
+        MENU_EMULATOR_RELOAD,
+        "Restart Game",
+        true,
+        Some("CmdOrCtrl+R"),
+    )?;
+    let reload_window = MenuItem::with_id(
+        app,
+        MENU_WINDOW_RELOAD,
+        "Reload Project Window",
+        true,
+        Some("CmdOrCtrl+Shift+R"),
+    )?;
+    let game_menu = Submenu::with_items(app, "Game", true, &[&reload_game, &reload_window])?;
+    menu.append(&game_menu)?;
+    Ok(menu)
+}
+
+fn handle_menu_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu_id: &str) {
+    match menu_id {
+        MENU_EMULATOR_RELOAD => {
+            let _ = app.emit(EVENT_EMULATOR_RELOAD, ());
+        }
+        MENU_WINDOW_RELOAD => {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.eval("window.location.reload()");
+            }
+        }
+        _ => {}
+    }
+}
 
 #[tauri::command]
 fn runtime_status() -> &'static str {
@@ -25,6 +66,8 @@ fn runtime_status() -> &'static str {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .menu(build_app_menu)
+        .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
             let store = persistence::store::ProjectStore::open(&data_dir)?;
@@ -308,5 +351,28 @@ mod tests {
         let mut audio = [0i16; 8];
         assert_eq!(core.drain_audio(&mut audio), 4);
         assert_eq!(&audio[..4], &[42; 4]);
+    }
+
+    #[test]
+    fn menu_emulator_reload_emits_event_without_panicking() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tauri::Listener;
+
+        let app = mock_builder()
+            .build(mock_context(noop_assets()))
+            .expect("build mock app");
+        let saw_reload = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&saw_reload);
+        app.listen(super::EVENT_EMULATOR_RELOAD, move |_| {
+            flag.store(true, Ordering::SeqCst);
+        });
+
+        super::handle_menu_event(app.handle(), super::MENU_EMULATOR_RELOAD);
+        assert!(saw_reload.load(Ordering::SeqCst));
+
+        // Window reload with no main window fails closed cleanly without emitting emulator reload.
+        saw_reload.store(false, Ordering::SeqCst);
+        super::handle_menu_event(app.handle(), super::MENU_WINDOW_RELOAD);
+        assert!(!saw_reload.load(Ordering::SeqCst));
     }
 }

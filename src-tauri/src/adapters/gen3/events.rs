@@ -67,7 +67,7 @@ pub fn verify_map_groups(
     let str_err = |e: AdapterError| e.to_string();
     for (bank, &count) in cfg.bank_sizes.iter().enumerate() {
         let ptr_off = add_off(cfg.groups_offset, bank.saturating_mul(4)).map_err(str_err)?;
-        let ptr = read_u32(rom, ptr_off).map_err(str_err)?;
+        let ptr = check_u32_eq(rom, base_rom, ptr_off, &format!("map bank {bank}"))?;
         let bank_off = gba_ptr_to_offset(ptr, rom.len()).map_err(str_err)?;
         if count
             .checked_mul(4)
@@ -76,11 +76,99 @@ pub fn verify_map_groups(
         {
             return Err(format!("map bank {bank} exceeds ROM size"));
         }
-        if let Some(base) = base_rom {
-            if ptr != read_u32(base, ptr_off).map_err(str_err)? {
-                return Err(format!("map bank {bank} pointer diverged from base ROM"));
+        for map_idx in 0..count {
+            let hdr_ptr_off = add_off(bank_off, map_idx.saturating_mul(4)).map_err(str_err)?;
+            let hdr_ptr = check_u32_eq(
+                rom,
+                base_rom,
+                hdr_ptr_off,
+                &format!("map {bank}:{map_idx} header"),
+            )?;
+            let hdr_off = gba_ptr_to_offset(hdr_ptr, rom.len()).map_err(str_err)?;
+            rom_slice(rom, hdr_off, MAP_HEADER_SIZE).map_err(str_err)?;
+
+            let layout_ptr = check_u32_eq(rom, base_rom, hdr_off, "map layout")?;
+            let layout_off = gba_ptr_to_offset(layout_ptr, rom.len()).map_err(str_err)?;
+            rom_slice(rom, layout_off, 24).map_err(str_err)?;
+            let w = check_u32_eq(rom, base_rom, layout_off, "map width")?;
+            let h = check_u32_eq(rom, base_rom, layout_off + 4, "map height")?;
+            let grid_ptr = check_u32_eq(rom, base_rom, layout_off + 0x0C, "map grid")?;
+            let grid_off = gba_ptr_to_offset(grid_ptr, rom.len()).map_err(str_err)?;
+            let grid_len = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|n| n.checked_mul(2))
+                .ok_or_else(|| "map grid bounds overflow".to_owned())?;
+            rom_slice(rom, grid_off, grid_len).map_err(str_err)?;
+
+            let pri_ptr = check_u32_eq(rom, base_rom, layout_off + 0x10, "primary tileset")?;
+            verify_tileset_provenance(rom, base_rom, pri_ptr)?;
+            let sec_ptr = check_u32_eq(rom, base_rom, layout_off + 0x14, "secondary tileset")?;
+            if sec_ptr != 0 {
+                verify_tileset_provenance(rom, base_rom, sec_ptr)?;
+            }
+
+            let ev_ptr = check_u32_eq(rom, base_rom, hdr_off + 4, "map events")?;
+            if ev_ptr != 0 {
+                let ev_off = gba_ptr_to_offset(ev_ptr, rom.len()).map_err(str_err)?;
+                let ev = rom_slice(rom, ev_off, MAP_EVENTS_SIZE).map_err(str_err)?;
+                let count_ev = ev[0];
+                if let Some(base) = base_rom {
+                    let base_ev = rom_slice(base, ev_off, MAP_EVENTS_SIZE).map_err(str_err)?;
+                    if count_ev != base_ev[0] {
+                        return Err("map object event count diverged from base ROM".into());
+                    }
+                }
+                let obj_ptr = check_u32_eq(rom, base_rom, ev_off + 4, "object events")?;
+                if count_ev > 0 || obj_ptr != 0 {
+                    let obj_off = gba_ptr_to_offset(obj_ptr, rom.len()).map_err(str_err)?;
+                    rom_slice(
+                        rom,
+                        obj_off,
+                        usize::from(count_ev).saturating_mul(OBJECT_EVENT_SIZE),
+                    )
+                    .map_err(str_err)?;
+                }
             }
         }
+    }
+    Ok(())
+}
+
+fn check_u32_eq(
+    rom: &[u8],
+    base_rom: Option<&[u8]>,
+    off: usize,
+    label: &str,
+) -> Result<u32, String> {
+    let val = read_u32(rom, off).map_err(|e| e.to_string())?;
+    if let Some(base) = base_rom {
+        if val != read_u32(base, off).map_err(|e| e.to_string())? {
+            return Err(format!("{label} pointer/value diverged from base ROM"));
+        }
+    }
+    Ok(val)
+}
+
+fn verify_tileset_provenance(rom: &[u8], base_rom: Option<&[u8]>, ptr: u32) -> Result<(), String> {
+    let str_err = |e: AdapterError| e.to_string();
+    let off = gba_ptr_to_offset(ptr, rom.len()).map_err(str_err)?;
+    let ts = rom_slice(rom, off, 20).map_err(str_err)?;
+    if ts[0] > 1 {
+        return Err(format!("invalid tileset compression flag {}", ts[0]));
+    }
+    if let Some(base) = base_rom {
+        let base_ts = rom_slice(base, off, 20).map_err(str_err)?;
+        if ts[0] != base_ts[0] {
+            return Err("tileset compression flag diverged from base ROM".into());
+        }
+    }
+    for (rel, name) in [
+        (4, "tileset tiles"),
+        (8, "tileset palettes"),
+        (0x0C, "tileset metatiles"),
+    ] {
+        let sub_ptr = check_u32_eq(rom, base_rom, off + rel, name)?;
+        gba_ptr_to_offset(sub_ptr, rom.len()).map_err(str_err)?;
     }
     Ok(())
 }
@@ -287,3 +375,7 @@ fn parse_map_event_id(
 #[cfg(test)]
 #[path = "events_unit_test.rs"]
 mod unit_tests;
+
+#[cfg(test)]
+#[path = "events_test.rs"]
+mod tests;

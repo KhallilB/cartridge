@@ -88,6 +88,22 @@ describe("parseProposalPayload", () => {
     expect(res.value).toEqual({ kind: "revert_to_revision", targetRevision: 1 });
   });
 
+  it.each([
+    ["no summary", {}],
+    ["no lost capabilities", { changed_bytes: 1024 }],
+    ["no changed byte count", { capabilities_lost: [] }],
+    ["malformed capabilities", { changed_bytes: 1024, capabilities_lost: [7] }],
+  ])("refuses a replace_rom whose impact is unknown: %s", (_, summary) => {
+    const patch_json = JSON.stringify({
+      kind: "replace_rom",
+      blob_sha256: "a".repeat(64),
+      source_rev: 2,
+      ...summary,
+    });
+    const res = evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000);
+    expect(res.reason).toBe("invalid");
+  });
+
   it("fails closed on malformed JSON or unknown kind", () => {
     expect(parseProposalPayload("not-json").ok).toBe(false);
     expect(parseProposalPayload(JSON.stringify({ kind: "unknown_op" })).ok).toBe(false);

@@ -22,7 +22,7 @@ export type ParsedProposalPayload =
       readonly kind: "replace_rom";
       readonly blobSha256: string;
       readonly sourceRev: number;
-      readonly changedBytes: number | null;
+      readonly changedBytes: number;
       readonly capabilitiesLost: readonly string[];
     }
   | { readonly kind: "revert_to_revision"; readonly targetRevision: number };
@@ -87,20 +87,22 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   if (raw.kind === "replace_rom") {
     if (!isNonEmpty(raw.blob_sha256) || !isNonNegInt(raw.source_rev))
       return { ok: false, error: "invalid replace_rom payload" };
-    const changedBytes = isNonNegInt(raw.changed_bytes) ? raw.changed_bytes : null;
-    const capabilitiesLost =
-      Array.isArray(raw.capabilities_lost) &&
-      raw.capabilities_lost.every((c) => typeof c === "string")
-        ? raw.capabilities_lost
-        : [];
+    // Unknown impact is not "nothing lost": without both, the import cannot be approved.
+    const lost = raw.capabilities_lost;
+    if (
+      !isNonNegInt(raw.changed_bytes) ||
+      !Array.isArray(lost) ||
+      !lost.every((c) => typeof c === "string")
+    )
+      return { ok: false, error: "replace_rom payload does not say what it changes" };
     return {
       ok: true,
       value: {
         kind: "replace_rom",
         blobSha256: raw.blob_sha256,
         sourceRev: raw.source_rev,
-        changedBytes,
-        capabilitiesLost,
+        changedBytes: raw.changed_bytes,
+        capabilitiesLost: lost,
       },
     };
   }

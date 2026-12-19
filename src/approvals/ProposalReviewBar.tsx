@@ -76,7 +76,7 @@ function ProposalCard(
     payload?.kind === "byte_patches"
       ? `${payload.patchCount} byte ${payload.patchCount === 1 ? "patch" : "patches"} · ${payload.totalBytes.toLocaleString("en-US")} bytes`
       : payload?.kind === "replace_rom"
-        ? `ROM replacement from r${payload.sourceRev} · ${payload.blobSha256.slice(0, 12)}${payload.changedBytes !== null ? ` · ${payload.changedBytes.toLocaleString("en-US")} bytes changed` : ""}`
+        ? `ROM replacement from r${payload.sourceRev} · ${payload.blobSha256.slice(0, 12)} · ${payload.changedBytes.toLocaleString("en-US")} bytes changed`
         : payload?.kind === "revert_to_revision"
           ? `Restore r${payload.targetRevision} as a new forward revision`
           : null;

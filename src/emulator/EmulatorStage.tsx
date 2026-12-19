@@ -43,6 +43,7 @@ export function EmulatorStage({
   const heldRef = useRef(0);
   const refusedRef = useRef(false);
   const picturedRef = useRef(false);
+  const focusedRef = useRef(true);
 
   const hold = useCallback(
     (mask: number) => {
@@ -58,7 +59,7 @@ export function EmulatorStage({
   );
 
   const syncInput = useCallback(() => {
-    if (input) hold(input.poll(projectId));
+    if (input && focusedRef.current) hold(input.poll(projectId));
   }, [hold, input, projectId]);
 
   const paint = useCallback(
@@ -134,10 +135,19 @@ export function EmulatorStage({
       input?.keyboard.clear();
       hold(0);
     };
+    const onBlur = () => {
+      focusedRef.current = false;
+      release();
+    };
+    const onFocus = () => {
+      focusedRef.current = true;
+    };
     if (input) input.gamepad.onDisconnect = syncInput;
-    window.addEventListener("blur", release);
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
     return () => {
-      window.removeEventListener("blur", release);
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
       if (input?.gamepad.onDisconnect === syncInput) input.gamepad.onDisconnect = undefined;
       release();
     };

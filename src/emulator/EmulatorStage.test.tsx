@@ -254,4 +254,45 @@ describe("EmulatorStage", () => {
     expect(onKeys).toHaveBeenLastCalledWith(0);
     input.dispose();
   });
+
+  it("suspends controller polling while the window is unfocused and resumes on focus", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenLastCalledWith(1);
+
+    fireEvent(window, new Event("blur"));
+    expect(onKeys).toHaveBeenLastCalledWith(0);
+    onKeys.mockClear();
+    await advance(FRAME_MS * 3);
+    expect(onKeys).not.toHaveBeenCalled();
+
+    fireEvent(window, new Event("focus"));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenLastCalledWith(1);
+    input.dispose();
+  });
 });

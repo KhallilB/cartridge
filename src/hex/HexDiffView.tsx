@@ -10,10 +10,14 @@ import { ChangesPanel, FIRST_COMPARISON } from "./ChangesPanel";
 import { rowStart } from "./hexModel";
 import "./hex.css";
 
-export type WorkspaceTab = "inspector" | "bytes" | "changes" | "agent";
+export type WorkspaceTab = "inspector" | "bytes" | "changes" | "map" | "agent";
 
 const isTab = (value: unknown): value is WorkspaceTab =>
-  value === "inspector" || value === "bytes" || value === "changes" || value === "agent";
+  value === "inspector" ||
+  value === "bytes" ||
+  value === "changes" ||
+  value === "map" ||
+  value === "agent";
 
 export interface HexDiffViewProps {
   readonly client: StudioClient;
@@ -25,6 +29,7 @@ export interface HexDiffViewProps {
   readonly tab: WorkspaceTab;
   readonly onTabChange: (tab: WorkspaceTab) => void;
   readonly inspector: ReactNode;
+  readonly map?: ReactNode;
   readonly agent?: ReactNode;
   readonly inspectorTabRef?: RefObject<HTMLButtonElement | null>;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -42,6 +47,7 @@ export function HexDiffView({
   tab,
   onTabChange,
   inspector,
+  map,
   agent,
   inspectorTabRef,
   onCommitted,
@@ -70,6 +76,7 @@ export function HexDiffView({
           Bytes
         </Tabs.Tab>
         <Tabs.Tab value="changes">Changes</Tabs.Tab>
+        {map !== undefined && <Tabs.Tab value="map">Map</Tabs.Tab>}
         {agent && <Tabs.Tab value="agent">Agent Chat</Tabs.Tab>}
       </Tabs.List>
       {/* Mounted while hidden, or switching tabs would drop unsaved edits. */}
@@ -130,6 +137,7 @@ export function HexDiffView({
           />,
         )}
       </Tabs.Panel>
+      {map !== undefined && <Tabs.Panel value="map">{gated("map_view", map)}</Tabs.Panel>}
       {agent && (
         <Tabs.Panel value="agent" keepMounted>
           {agent}

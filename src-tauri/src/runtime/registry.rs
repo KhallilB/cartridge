@@ -498,7 +498,8 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 .await?;
             to_json(&v)
         },
-    )
+    )?;
+    crate::runtime::workspace::register_workspace_commands(reg)
 }
 
 fn obj_schema(required: &[&str], properties: Value) -> Value {

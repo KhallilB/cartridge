@@ -1,5 +1,12 @@
 import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar } from "@kb.ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  GamepadInputSource,
+  InputManager,
+  KeyboardInputSource,
+  type WorkbenchAction,
+  loadProfileStore,
+} from "../input";
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
@@ -72,6 +79,19 @@ export function EmulatorPane({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const focusGameRef = useRef(false);
   const shownProjectRef = useRef(projectId);
+  const input = useMemo(
+    () =>
+      new InputManager({
+        keyboard: new KeyboardInputSource(),
+        gamepad: new GamepadInputSource(),
+        store: loadProfileStore(),
+      }),
+    [],
+  );
+  useEffect(() => {
+    input.gamepad.attach();
+    return () => input.dispose();
+  }, [input]);
 
   const status = view?.status.projectId === projectId ? (view?.status ?? null) : null;
   const loadedRev = status?.rev ?? null;
@@ -185,6 +205,39 @@ export function EmulatorPane({
     [headRev],
   );
 
+  const saveState = useCallback(async () => {
+    const result = await run("emu_save_state", { slot: Number(slot) });
+    if (report("State not saved", result)) {
+      takePicture();
+      onNotify?.({
+        title: `Saved to slot ${slot}`,
+        description: `Works with r${status?.rev} until Cartridge closes.`,
+        type: "success",
+      });
+    }
+  }, [onNotify, report, run, slot, status?.rev, takePicture]);
+
+  const loadState = useCallback(async () => {
+    const result = await control("emu_load_state", { slot: Number(slot) });
+    if (result.ok) return setIssue(null);
+    const message = describeStateError(result.error, Number(slot));
+    setIssue(problem("State not loaded", { ...result.error, message }));
+  }, [control, slot]);
+
+  const running = status !== null && !status.paused;
+  useEffect(() => {
+    input.onHotkeyDown = (action: WorkbenchAction) => {
+      if (action === "FastForward") void control("emu_set_speed", { multiplier: 4 });
+      else if (action === "Pause") void control("emu_pause", { paused: running });
+      else if (action === "ReloadLatest") void reload();
+      else if (action === "QuickSave") void saveState();
+      else if (action === "QuickLoad") void loadState();
+    };
+    input.onHotkeyUp = (action: WorkbenchAction) => {
+      if (action === "FastForward") void control("emu_set_speed", { multiplier: 1 });
+    };
+  }, [control, input, loadState, reload, running, saveState]);
+
   const shown =
     issue ??
     (pollError ? problem("Emulator not answering", { code: "", message: pollError }) : null);
@@ -207,25 +260,6 @@ export function EmulatorPane({
     );
   }
 
-  const saveState = async () => {
-    const result = await run("emu_save_state", { slot: Number(slot) });
-    if (report("State not saved", result)) {
-      takePicture();
-      onNotify?.({
-        title: `Saved to slot ${slot}`,
-        description: `Works with r${status?.rev} until Cartridge closes.`,
-        type: "success",
-      });
-    }
-  };
-
-  const loadState = async () => {
-    const result = await control("emu_load_state", { slot: Number(slot) });
-    if (result.ok) return setIssue(null);
-    const message = describeStateError(result.error, Number(slot));
-    setIssue(problem("State not loaded", { ...result.error, message }));
-  };
-
   const copyScreenshot = async () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -247,7 +281,6 @@ export function EmulatorPane({
     }
   };
 
-  const running = status !== null && !status.paused;
   const now =
     status === null
       ? null
@@ -273,6 +306,8 @@ export function EmulatorPane({
           fetchFrame={fetchFrame}
           onKeys={onKeys}
           onPicture={onPicture}
+          input={input}
+          projectId={projectId}
         />
       )}
 

@@ -68,11 +68,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   }, [client, projectId]);
   const items = useMemo(() => {
     const live = buildChatTimeline(activity, proposals);
-    const seen = new Set(live.flatMap((i) => (i.kind === "checkpoint" ? [i.checkpoint.id] : [])));
-    const extra: ChatItem[] = savedPins
-      .filter((c) => !seen.has(c.id))
+    const seenPins = new Set(
+      live.flatMap((i) => (i.kind === "checkpoint" ? [i.checkpoint.id] : [])),
+    );
+    const seenProps = new Set(live.flatMap((i) => (i.kind === "proposal" ? [i.proposalId] : [])));
+    const pins: ChatItem[] = savedPins
+      .filter((c) => !seenPins.has(c.id))
       .map((checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }));
-    return [...extra, ...live];
+    const pending: ChatItem[] = proposals
+      .filter((p) => p.status === "pending" && !seenProps.has(p.id))
+      .map((proposal) => ({
+        kind: "proposal",
+        id: `prop-${proposal.id}`,
+        proposalId: proposal.id,
+        proposal,
+      }));
+    return [...pins, ...pending, ...live];
   }, [activity, proposals, savedPins]);
   const agent = client.agent;
   const behind = loadedRev !== null && headRev > loadedRev;
@@ -298,7 +309,12 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             variant="ghost"
             size="sm"
             className="crt-agent-actions-end"
-            onClick={() => setSetupOpen(true)}
+            onClick={() =>
+              void run("config", async () => {
+                if (agent) setStatus(await agent.status());
+                setSetupOpen(true);
+              })
+            }
           >
             Configure agent
           </Button>

@@ -317,6 +317,35 @@ describe("AgentChatPane", () => {
     );
   });
 
+  it("loads persisted agent.status before opening Configure agent and retains pending proposals", async () => {
+    const agent = makeAgent({
+      status: vi.fn(async () => ({
+        configured: true,
+        provider: "open_ai_compatible" as const,
+        model: "qwen2.5-coder",
+        base_url: "http://127.0.0.1:11434/v1",
+        has_key: false,
+      })),
+    });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[makeProp("prop-evicted", "e1", 77)]}
+      />,
+    );
+
+    expect(screen.getByRole("article", { name: "Proposal prop-evicted" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
+    await waitFor(() => expect(agent.status).toHaveBeenCalledTimes(1));
+    expect(((await screen.findByLabelText("Model")) as HTMLInputElement).value).toBe(
+      "qwen2.5-coder",
+    );
+  });
+
   it("cancels a streaming agent turn when pressing Escape", async () => {
     const pending: { resolve?: () => void } = {};
     const agent = makeAgent({

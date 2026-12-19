@@ -1,0 +1,384 @@
+use std::collections::BTreeMap;
+
+use futures_util::StreamExt;
+use reqwest::{Client, RequestBuilder, Response};
+use serde_json::{json, Value};
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::config::{redact_secrets, AgentConfig, AgentError, ProviderKind, SecretString};
+use crate::runtime::registry::CommandMeta;
+
+#[derive(Debug, Clone)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: Value,
+    pub thought_signature: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ChatMessage {
+    User(String),
+    Assistant {
+        text: String,
+        tool_calls: Vec<ToolCall>,
+    },
+    ToolResult {
+        call_id: String,
+        name: String,
+        content: String,
+        is_error: bool,
+    },
+}
+
+pub async fn test_connection(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+) -> Result<(), AgentError> {
+    let path = match cfg.provider {
+        ProviderKind::Anthropic => "/v1/models",
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => "/models",
+        ProviderKind::Gemini => "/v1beta/models",
+    };
+    let url = format!("{}{path}", cfg.effective_base_url()?);
+    let resp = auth(client.get(&url), cfg.provider, secret)
+        .send()
+        .await
+        .map_err(|e| provider_err(e.to_string(), secret))?;
+    check_status(resp, secret).await.map(|_| ())
+}
+
+pub async fn stream_turn<F: FnMut(&str)>(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+    messages: &[ChatMessage],
+    tools: &[CommandMeta],
+    cancel: &CancellationToken,
+    mut on_delta: F,
+) -> Result<(String, Vec<ToolCall>), AgentError> {
+    let (url, body) = build_request(cfg.effective_base_url()?, cfg, messages, tools);
+    let req = auth(client.post(&url), cfg.provider, secret).json(&body);
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+        r = req.send() => r.map_err(|e| provider_err(e.to_string(), secret))?,
+    };
+    let mut stream = check_status(resp, secret).await?.bytes_stream();
+    let mut acc = StreamAcc::default();
+    let mut raw = Vec::new();
+    loop {
+        let next = tokio::select! {
+            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+            item = stream.next() => item,
+        };
+        let Some(chunk) = next else { break };
+        raw.extend_from_slice(&chunk.map_err(|e| provider_err(e.to_string(), secret))?);
+        while let Some(pos) = raw.iter().position(|&b| b == b'\n') {
+            let line = String::from_utf8_lossy(&raw[..pos])
+                .trim_end_matches('\r')
+                .to_owned();
+            raw.drain(..=pos);
+            handle_sse_line(cfg.provider, secret, &line, &mut acc, &mut on_delta)?;
+        }
+    }
+    if !raw.is_empty() {
+        handle_sse_line(
+            cfg.provider,
+            secret,
+            String::from_utf8_lossy(&raw).trim(),
+            &mut acc,
+            &mut on_delta,
+        )?;
+    }
+    acc.finish()
+}
+
+async fn check_status(
+    resp: Response,
+    secret: Option<&SecretString>,
+) -> Result<Response, AgentError> {
+    if resp.status().is_success() {
+        return Ok(resp);
+    }
+    let code = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    Err(provider_err(format!("HTTP {code}: {body}"), secret))
+}
+
+fn auth(req: RequestBuilder, p: ProviderKind, s: Option<&SecretString>) -> RequestBuilder {
+    match (p, s) {
+        (ProviderKind::Anthropic, Some(k)) => req
+            .header("x-api-key", k.expose())
+            .header("anthropic-version", "2023-06-01"),
+        (ProviderKind::Anthropic, None) => req.header("anthropic-version", "2023-06-01"),
+        (ProviderKind::Gemini, Some(k)) => req.header("x-goog-api-key", k.expose()),
+        (ProviderKind::OpenAi | ProviderKind::OpenAiCompatible, Some(k)) => {
+            req.bearer_auth(k.expose())
+        }
+        (_, None) => req,
+    }
+}
+
+fn provider_err(raw: String, secret: Option<&SecretString>) -> AgentError {
+    let clean = redact_secrets(&raw, secret.map(SecretString::expose));
+    AgentError::Provider(clean.chars().take(400).collect())
+}
+
+fn build_request(
+    base: &str,
+    cfg: &AgentConfig,
+    msgs: &[ChatMessage],
+    tools: &[CommandMeta],
+) -> (String, Value) {
+    match cfg.provider {
+        ProviderKind::Anthropic => {
+            let m: Vec<Value> = msgs.iter().map(msg_anthropic).collect();
+            let t: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "input_schema": s.input_schema})).collect();
+            (
+                format!("{base}/v1/messages"),
+                json!({"model": cfg.model, "max_tokens": 4096, "stream": true, "messages": m, "tools": t}),
+            )
+        }
+        ProviderKind::Gemini => {
+            let c: Vec<Value> = msgs.iter().map(msg_gemini).collect();
+            let d: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "parameters": s.input_schema})).collect();
+            let mut body = json!({"contents": c});
+            if !d.is_empty() {
+                body["tools"] = json!([{"functionDeclarations": d}]);
+            }
+            (
+                format!(
+                    "{base}/v1beta/models/{}:streamGenerateContent?alt=sse",
+                    cfg.model
+                ),
+                body,
+            )
+        }
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            let m: Vec<Value> = msgs.iter().map(msg_openai).collect();
+            let t: Vec<Value> = tools.iter().map(|s| json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.input_schema}})).collect();
+            (
+                format!("{base}/chat/completions"),
+                json!({"model": cfg.model, "stream": true, "messages": m, "tools": t}),
+            )
+        }
+    }
+}
+
+fn msg_anthropic(m: &ChatMessage) -> Value {
+    match m {
+        ChatMessage::User(t) => json!({"role": "user", "content": t}),
+        ChatMessage::Assistant { text, tool_calls } => {
+            let mut b: Vec<Value> = (!text.is_empty())
+                .then(|| json!({"type": "text", "text": text}))
+                .into_iter()
+                .collect();
+            b.extend(tool_calls.iter().map(
+                |c| json!({"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}),
+            ));
+            json!({"role": "assistant", "content": b})
+        }
+        ChatMessage::ToolResult {
+            call_id,
+            content,
+            is_error,
+            ..
+        } => {
+            json!({"role": "user", "content": [{"type": "tool_result", "tool_use_id": call_id, "content": content, "is_error": is_error}]})
+        }
+    }
+}
+
+fn msg_gemini(m: &ChatMessage) -> Value {
+    match m {
+        ChatMessage::User(t) => json!({"role": "user", "parts": [{"text": t}]}),
+        ChatMessage::Assistant { text, tool_calls } => {
+            let mut p: Vec<Value> = (!text.is_empty())
+                .then(|| json!({"text": text}))
+                .into_iter()
+                .collect();
+            p.extend(tool_calls.iter().map(|c| {
+                let mut part = json!({"functionCall": {"name": c.name, "args": c.arguments}});
+                if let Some(sig) = &c.thought_signature {
+                    part["thoughtSignature"] = Value::String(sig.clone());
+                }
+                part
+            }));
+            json!({"role": "model", "parts": p})
+        }
+        ChatMessage::ToolResult { name, content, .. } => {
+            json!({"role": "user", "parts": [{"functionResponse": {"name": name, "response": {"output": content}}}]})
+        }
+    }
+}
+
+fn msg_openai(m: &ChatMessage) -> Value {
+    match m {
+        ChatMessage::User(t) => json!({"role": "user", "content": t}),
+        ChatMessage::Assistant { text, tool_calls } => {
+            let mut o = json!({"role": "assistant", "content": text});
+            if !tool_calls.is_empty() {
+                o["tool_calls"] = Value::Array(tool_calls.iter().map(|c| {
+                    json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.arguments.to_string()}})
+                }).collect());
+            }
+            o
+        }
+        ChatMessage::ToolResult {
+            call_id, content, ..
+        } => json!({"role": "tool", "tool_call_id": call_id, "content": content}),
+    }
+}
+
+#[derive(Default)]
+struct StreamAcc {
+    text: String,
+    pending: BTreeMap<usize, (String, String, String)>,
+    calls: Vec<ToolCall>,
+}
+
+impl StreamAcc {
+    fn finish(mut self) -> Result<(String, Vec<ToolCall>), AgentError> {
+        for (i, (id, name, args)) in self.pending {
+            if !name.is_empty() {
+                let arguments = if args.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&args).map_err(|e| {
+                        AgentError::Provider(format!("malformed tool arguments for '{name}': {e}"))
+                    })?
+                };
+                let id = if id.is_empty() {
+                    format!("call_{i}")
+                } else {
+                    id
+                };
+                self.calls.push(ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    thought_signature: None,
+                });
+            }
+        }
+        Ok((self.text, self.calls))
+    }
+}
+
+fn handle_sse_line<F: FnMut(&str)>(
+    p: ProviderKind,
+    secret: Option<&SecretString>,
+    line: &str,
+    acc: &mut StreamAcc,
+    on_delta: &mut F,
+) -> Result<(), AgentError> {
+    let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+        return Ok(());
+    };
+    if data.is_empty() || data == "[DONE]" {
+        return Ok(());
+    }
+    let v: Value = serde_json::from_str(data)
+        .map_err(|e| AgentError::Provider(format!("malformed SSE JSON: {e}")))?;
+    if v.get("type").and_then(Value::as_str) == Some("error") || v.get("error").is_some() {
+        let detail = v
+            .get("error")
+            .map(Value::to_string)
+            .unwrap_or_else(|| data.to_owned());
+        return Err(provider_err(detail, secret));
+    }
+    let s = |ptr: &str| v.pointer(ptr).and_then(Value::as_str);
+    let mut emit = |t: &str| {
+        acc.text.push_str(t);
+        on_delta(t);
+    };
+    match p {
+        ProviderKind::Anthropic => match s("/type") {
+            Some("content_block_start") if s("/content_block/type") == Some("tool_use") => {
+                let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                acc.pending.insert(
+                    idx,
+                    (
+                        s("/content_block/id").unwrap_or("").into(),
+                        s("/content_block/name").unwrap_or("").into(),
+                        String::new(),
+                    ),
+                );
+            }
+            Some("content_block_delta") => match s("/delta/type") {
+                Some("text_delta") => {
+                    if let Some(t) = s("/delta/text") {
+                        emit(t);
+                    }
+                }
+                Some("input_json_delta") => {
+                    let idx = v.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    if let (Some(e), Some(part)) =
+                        (acc.pending.get_mut(&idx), s("/delta/partial_json"))
+                    {
+                        e.2.push_str(part);
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
+        },
+        ProviderKind::Gemini => {
+            for part in v
+                .pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(t) = part.get("text").and_then(Value::as_str) {
+                    emit(t);
+                }
+                if let Some(name) = part.pointer("/functionCall/name").and_then(Value::as_str) {
+                    let id = format!("gemini_{}", acc.calls.len());
+                    let arguments = part
+                        .pointer("/functionCall/args")
+                        .cloned()
+                        .unwrap_or_else(|| json!({}));
+                    let thought_signature = part
+                        .get("thoughtSignature")
+                        .or_else(|| part.get("thought_signature"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    acc.calls.push(ToolCall {
+                        id,
+                        name: name.into(),
+                        arguments,
+                        thought_signature,
+                    });
+                }
+            }
+        }
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            if let Some(t) = s("/choices/0/delta/content") {
+                emit(t);
+            }
+            for tc in v
+                .pointer("/choices/0/delta/tool_calls")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let e = acc
+                    .pending
+                    .entry(tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize)
+                    .or_default();
+                if let Some(id) = tc.get("id").and_then(Value::as_str) {
+                    e.0.push_str(id);
+                }
+                if let Some(n) = tc.pointer("/function/name").and_then(Value::as_str) {
+                    e.1.push_str(n);
+                }
+                if let Some(a) = tc.pointer("/function/arguments").and_then(Value::as_str) {
+                    e.2.push_str(a);
+                }
+            }
+        }
+    }
+    Ok(())
+}

@@ -19,6 +19,7 @@ use crate::persistence::store::{PersistenceError, StoreResult};
 pub const MAX_STEP_FRAMES: u32 = 600;
 pub const MAX_SCRIPT_STEPS: usize = 256;
 pub const MAX_SCRIPT_FRAMES: u32 = 3600;
+pub const MAX_SCRIPT_WRAM_PROBES: usize = 32;
 pub const MAX_SCRIPT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 10_000;
 pub const MAX_WRAM_READ_BYTES: usize = 4096;
@@ -318,6 +319,8 @@ struct Shared {
     saves: Arc<dyn SaveStore>,
     /// Wait-free flag so mid-script takeover interrupts `run_script` on the next frame.
     takeover_active: AtomicBool,
+    /// Serializes concurrent `set_takeover` calls without blocking behind `session`.
+    takeover_mu: Mutex<()>,
     /// What the disk holds for the loaded project. Lock it before `session`, and hold it while
     /// writing so an older copy never lands last.
     on_disk: Mutex<Option<ProjectSave>>,
@@ -389,6 +392,7 @@ impl EmulatorService {
             stop_saving: Condvar::new(),
             saves,
             takeover_active: AtomicBool::new(false),
+            takeover_mu: Mutex::new(()),
             on_disk: Mutex::new(None),
         });
         // Built first so a failed spawn below still shuts the other thread down on drop.
@@ -482,6 +486,11 @@ impl EmulatorService {
     }
 
     pub fn set_takeover(&self, owner: Option<String>) {
+        let _seq = self
+            .shared
+            .takeover_mu
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         match owner {
             Some(owner) => {
                 // Signal before locking so an active script aborts without stalling the caller.
@@ -510,15 +519,20 @@ impl EmulatorService {
             session.keys = step.keys;
             for _ in 0..step.frames {
                 if self.shared.takeover_active.load(Ordering::Acquire) {
+                    session.keys = 0;
                     return Err(ServiceError::TakeoverActive);
                 }
                 if Instant::now() >= deadline {
+                    session.keys = 0;
                     return Err(ServiceError::ScriptTimeout {
                         frames_executed,
                         max_ms: timeout_ms,
                     });
                 }
-                session.step()?;
+                if let Err(err) = session.step() {
+                    session.keys = 0;
+                    return Err(err);
+                }
                 frames_executed = frames_executed.saturating_add(1);
             }
         }
@@ -725,6 +739,11 @@ fn validate_script(req: &ScriptRequest) -> Result<u64, ServiceError> {
                 "expected_frame_sha256 must be 64 hex chars".into(),
             ));
         }
+    }
+    if req.wram_probes.len() > MAX_SCRIPT_WRAM_PROBES {
+        return Err(ServiceError::InvalidRequest(format!(
+            "wram_probes length must be <= {MAX_SCRIPT_WRAM_PROBES}"
+        )));
     }
     for probe in &req.wram_probes {
         if !(1..=MAX_WRAM_READ_BYTES).contains(&probe.len)
@@ -1222,6 +1241,18 @@ mod tests {
                 expected_frame_sha256: None,
                 timeout_ms: Some(0),
             },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: (0..=MAX_SCRIPT_WRAM_PROBES)
+                    .map(|_| WramProbe {
+                        addr: EWRAM,
+                        len: 1,
+                        expected_hex: None,
+                    })
+                    .collect(),
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
         ];
         for req in bad {
             assert_eq!(
@@ -1311,7 +1342,7 @@ mod tests {
         let err = service
             .run_script(ScriptRequest {
                 steps: vec![ScriptStep {
-                    keys: 0,
+                    keys: GBA_KEY_A,
                     frames: MAX_SCRIPT_FRAMES,
                 }],
                 wram_probes: vec![],
@@ -1320,5 +1351,6 @@ mod tests {
             })
             .expect_err("timeout aborts script");
         assert_eq!(err.code(), "SCRIPT_TIMEOUT");
+        assert_eq!(service.status().keys, 0, "abort must release held keys");
     }
 }

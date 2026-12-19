@@ -114,11 +114,25 @@ export function buildChatTimeline(
         break;
       }
       case "agent.error": {
+        const turnId = asStr(p.turn_id);
+        const message = asStr(p.message) ?? "Agent turn failed";
+        if (turnId) {
+          closeAssistant(turnId);
+          const prefix = `${turnId}\0`;
+          for (const [key, queue] of openTools) {
+            if (!key.startsWith(prefix)) continue;
+            for (const idx of queue) {
+              const prev = items[idx];
+              if (prev?.kind === "tool") items[idx] = { ...prev, status: "error", message };
+            }
+            openTools.delete(key);
+          }
+        }
         items.push({
           kind: "error",
           id: `err-${ev.seq}`,
           code: asStr(p.code) ?? "AGENT_ERROR",
-          message: asStr(p.message) ?? "Agent turn failed",
+          message,
         });
         break;
       }

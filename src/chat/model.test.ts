@@ -132,4 +132,38 @@ describe("buildChatTimeline", () => {
     });
     expect(items[4]).toMatchObject({ kind: "assistant", text: "Final.", done: true });
   });
+
+  it("finalizes active assistant and open tool items for a failed turn without touching other turns", () => {
+    const items = buildChatTimeline(
+      [
+        ev(1, "agent.message", { turn_id: "t1", delta: "Working", done: false }),
+        ev(2, "agent.tool_call", {
+          turn_id: "t1",
+          call_id: "c1",
+          tool: "entity_get",
+          status: "started",
+        }),
+        ev(3, "agent.tool_call", {
+          turn_id: "t2",
+          call_id: "c2",
+          tool: "entity_search",
+          status: "started",
+        }),
+        ev(4, "agent.message", { turn_id: "t2", delta: "Other", done: false }),
+        ev(5, "agent.error", { turn_id: "t1", code: "TURN_CANCELLED", message: "Stopped" }),
+      ],
+      [],
+    );
+
+    expect(items[0]).toMatchObject({ kind: "assistant", text: "Working", done: true });
+    expect(items[1]).toMatchObject({
+      kind: "tool",
+      tool: "entity_get",
+      status: "error",
+      message: "Stopped",
+    });
+    expect(items[2]).toMatchObject({ kind: "tool", tool: "entity_search", status: "started" });
+    expect(items[3]).toMatchObject({ kind: "assistant", text: "Other", done: false });
+    expect(items[4]).toMatchObject({ kind: "error", code: "TURN_CANCELLED", message: "Stopped" });
+  });
 });

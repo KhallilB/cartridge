@@ -5,6 +5,7 @@ pub mod events;
 pub mod patch;
 pub mod project;
 pub mod registry;
+pub mod workspace;
 pub mod writer;
 
 #[cfg(test)]

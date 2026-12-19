@@ -207,6 +207,26 @@ describe("decodeMapRgba", () => {
     expect(px(0, 6)).toEqual([10, 20, 30, 255]);
   });
 
+  it("derives primary/secondary tile and metatile splits from buffer sizes", () => {
+    // 1 primary metatile (16B) and 2 primary tiles (64B) — non-512 profile layout.
+    const record = makeMapRecord({
+      metatile_grid: { kind: "bytes", value: u16le(1) },
+      primary_tiles: { kind: "bytes", value: [...makeSolidTile4bpp(0), ...makeSolidTile4bpp(1)] },
+      secondary_tiles: { kind: "bytes", value: makeSolidTile4bpp(2) },
+      primary_metatiles: { kind: "bytes", value: makeMetatile([1, 1, 1, 1], [0, 0, 0, 0]) },
+      secondary_metatiles: { kind: "bytes", value: makeMetatile([2, 2, 2, 2], [0, 0, 0, 0]) },
+    });
+    const parsed = parseMapRecord(record);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+
+    const rgba = decodeMapRgba(parsed.value);
+    expect(rgba.ok).toBe(true);
+    if (!rgba.ok) return;
+    // Pixel (0,0) comes from secondary metatile #0 -> secondary tile #0 (color 2 = red 200,10,20,255)
+    expect(Array.from(rgba.value.pixels.slice(0, 4))).toEqual([200, 10, 20, 255]);
+  });
+
   it("fails closed when metatile grid is truncated", () => {
     const parsed = parseMapRecord(makeMapRecord({ metatile_grid: { kind: "bytes", value: [0] } }));
     expect(parsed.ok).toBe(true);

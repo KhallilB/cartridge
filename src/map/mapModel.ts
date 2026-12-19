@@ -6,8 +6,6 @@ export const TILE_PX = 8;
 const BYTES_PER_TILE = 32;
 const BYTES_PER_METATILE = 16;
 const BYTES_PER_PALETTE = 64;
-const PRIMARY_TILE_SPLIT = 512;
-const PRIMARY_METATILE_SPLIT = 512;
 export const MAX_MAP_TILES = 65_536;
 const MAX_MAP_DIM = 512;
 const MAX_EVENT_PAGES = 20;
@@ -146,8 +144,9 @@ function drawTile(
   const palBase = palIdx * BYTES_PER_PALETTE;
   if (palBase + BYTES_PER_PALETTE > map.palettesRgba.length) return;
 
-  const tiles = tileId < PRIMARY_TILE_SPLIT ? map.primaryTiles : map.secondaryTiles;
-  const localTile = tileId < PRIMARY_TILE_SPLIT ? tileId : tileId - PRIMARY_TILE_SPLIT;
+  const primaryTileCount = Math.floor(map.primaryTiles.length / BYTES_PER_TILE);
+  const tiles = tileId < primaryTileCount ? map.primaryTiles : map.secondaryTiles;
+  const localTile = tileId < primaryTileCount ? tileId : tileId - primaryTileCount;
   const tileBase = localTile * BYTES_PER_TILE;
   if (tileBase + BYTES_PER_TILE > tiles.length) return;
 
@@ -179,11 +178,12 @@ export function decodeMapRgba(map: DecodedMap): ParseResult<DecodedMapImage> {
   const heightPx = map.height * METATILE_PX;
   const pixels = new Uint8ClampedArray(widthPx * heightPx * 4);
 
+  const primaryMetaCount = Math.floor(map.primaryMetatiles.length / BYTES_PER_METATILE);
   for (let my = 0; my < map.height; my++) {
     for (let mx = 0; mx < map.width; mx++) {
       const metaId = u16At(map.metatileGrid, (my * map.width + mx) * 2) & 0x03ff;
-      const table = metaId < PRIMARY_METATILE_SPLIT ? map.primaryMetatiles : map.secondaryMetatiles;
-      const localMeta = metaId < PRIMARY_METATILE_SPLIT ? metaId : metaId - PRIMARY_METATILE_SPLIT;
+      const table = metaId < primaryMetaCount ? map.primaryMetatiles : map.secondaryMetatiles;
+      const localMeta = metaId < primaryMetaCount ? metaId : metaId - primaryMetaCount;
       const base = localMeta * BYTES_PER_METATILE;
       if (base + BYTES_PER_METATILE > table.length) continue;
 

@@ -278,14 +278,19 @@ fn decode_tileset(
 ) -> Result<DecodedTileset, AdapterError> {
     let ts = rom_slice(rom, gba_ptr_to_offset(ptr, rom.len())?, TILESET_SIZE)?;
     let tiles_off = gba_ptr_to_offset(u32_at(ts, 4)?, rom.len())?;
+    let expected_tiles = tile_count
+        .checked_mul(BYTES_PER_4BPP_TILE)
+        .ok_or_else(|| codec("tileset size overflow"))?;
     let tiles = match ts[0] {
-        0 => rom_slice(
-            rom,
-            tiles_off,
-            tile_count.saturating_mul(BYTES_PER_4BPP_TILE),
-        )?
-        .to_vec(),
-        1 => decompress_lz77(rom, tiles_off)?,
+        0 => rom_slice(rom, tiles_off, expected_tiles)?.to_vec(),
+        1 => {
+            let mut raw = decompress_lz77(rom, tiles_off)?;
+            if raw.len() > expected_tiles {
+                return Err(codec("decompressed tileset exceeds configured size"));
+            }
+            raw.resize(expected_tiles, 0);
+            raw
+        }
         flag => return Err(codec(format!("invalid tileset compression flag {flag}"))),
     };
     let pal_off = gba_ptr_to_offset(u32_at(ts, 8)?, rom.len())?;
@@ -403,7 +408,7 @@ mod tests {
         rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
     }
 
-    fn synthetic_map_rom() -> (Vec<u8>, MapTableConfig) {
+    pub(super) fn synthetic_map_rom() -> (Vec<u8>, MapTableConfig) {
         let mut rom = vec![0u8; 0x2000];
         write_ptr(&mut rom, 0x0600, 0x0610);
         write_ptr(&mut rom, 0x0610, 0x0620);
@@ -537,3 +542,7 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "map_test.rs"]
+mod padding_tests;

@@ -181,6 +181,23 @@ struct EntityProposeParams {
     fields: BTreeMap<String, FieldValue>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityEditItem {
+    schema_id: String,
+    entity_id: String,
+    fields: BTreeMap<String, FieldValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityBatchProposeParams {
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    edits: Vec<EntityEditItem>,
+}
+
 pub fn register_entity_commands(
     reg: &mut CommandRegistry,
     platform: Arc<dyn PlatformAdapter>,
@@ -381,6 +398,7 @@ pub fn register_entity_commands(
         },
     )?;
 
+    let (p_batch, c_batch) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
         "entity_propose",
@@ -470,7 +488,125 @@ pub fn register_entity_commands(
                 to_json(&prop)
             }
         },
+    )?;
+
+    add(
+        reg,
+        "entity_batch_propose",
+        "Atomically validate and stage multiple non-overlapping entity edits into one proposal",
+        RiskLevel::StageProposal,
+        json!({
+            "type": "object", "additionalProperties": false,
+            "required": ["project_id", "request_id", "expected_revision", "edits"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
+                "expected_revision": {"type": "integer", "minimum": 0},
+                "edits": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
+            }
+        }),
+        move |p, c| {
+            let (platform, catalog) = (Arc::clone(&p_batch), c_batch.clone());
+            async move {
+                let r: EntityBatchProposeParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                require_non_empty(&r.request_id, "request_id")?;
+                validate_rev(Some(r.expected_revision))?;
+                if r.edits.is_empty() {
+                    return Err(RuntimeError::InvalidParams(
+                        "edits must be non-empty".into(),
+                    ));
+                }
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, None).await?;
+                if rev != r.expected_revision {
+                    return Err(RuntimeError::Persistence(Pe::RevisionConflict {
+                        expected: r.expected_revision,
+                        observed: rev,
+                    }));
+                }
+                let base = BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: base_rom.as_deref().unwrap_or(&rom),
+                };
+                let (adapter, _, caps) =
+                    match_for_command("entity_batch_propose", &*platform, &catalog, &rom, base)?;
+                let edit_cap = caps.iter().find(|c| c.kind == CapabilityKind::EntityEdit);
+                if !edit_cap.is_some_and(|c| c.available) {
+                    let why = edit_cap
+                        .and_then(|c| c.reason.as_deref())
+                        .unwrap_or("unavailable");
+                    return Err(RuntimeError::CapabilityDenied {
+                        command: "entity_batch_propose".into(),
+                        missing: format!("entity_edit ({why})"),
+                    });
+                }
+                let mut patches = Vec::new();
+                for item in r.edits {
+                    require_non_empty(&item.schema_id, "edits.schema_id")?;
+                    require_non_empty(&item.entity_id, "edits.entity_id")?;
+                    if item.fields.is_empty() {
+                        return Err(RuntimeError::InvalidParams(
+                            "edit fields must be non-empty".into(),
+                        ));
+                    }
+                    let edit = StagedEdit {
+                        schema_id: item.schema_id,
+                        id: EntityId::from(item.entity_id),
+                        changes: item.fields,
+                    };
+                    let compiled = adapter
+                        .stage_edit_with_base(&rom, &edit, Some(base))
+                        .map_err(|e| map_adapter_error("entity_batch_propose", e))?;
+                    if compiled.is_empty() {
+                        return Err(RuntimeError::InvalidParams(
+                            "edit produced no changes".into(),
+                        ));
+                    }
+                    patches.extend(compiled);
+                }
+                reject_overlapping_patches(&patches)?;
+                let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
+                    patches,
+                    schema_id: None,
+                    entity_id: None,
+                    fields: None,
+                })
+                .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+                let prop = c
+                    .writer
+                    .propose(ProposalDraft {
+                        id: format!("prop-{}", r.request_id),
+                        project_id: r.project_id,
+                        request_id: r.request_id,
+                        expected_revision: r.expected_revision,
+                        patch_json,
+                    })
+                    .await?;
+                to_json(&prop)
+            }
+        },
     )
+}
+
+fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), RuntimeError> {
+    let mut ranges = patches
+        .iter()
+        .map(|p| {
+            let end = p
+                .offset
+                .checked_add(p.bytes.len())
+                .ok_or_else(|| RuntimeError::InvalidParams("patch offset overflow".into()))?;
+            Ok((p.offset, end))
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
+    ranges.sort_unstable();
+    match ranges.windows(2).find(|w| w[1].0 < w[0].1) {
+        Some(w) => Err(RuntimeError::InvalidParams(format!(
+            "overlapping byte patches at 0x{:X}",
+            w[1].0
+        ))),
+        None => Ok(()),
+    }
 }
 
 type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);
@@ -548,10 +684,10 @@ mod tests {
     use crate::runtime::writer::ProjectWriter;
     use crate::sdk::{FieldValue, StagedEdit};
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new(label: &str) -> Self {
+        pub(super) fn new(label: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
@@ -570,7 +706,7 @@ mod tests {
         }
     }
 
-    fn build_runtime(
+    pub(super) fn build_runtime(
         dir: &Path,
         adapter: Arc<dyn GameAdapter>,
     ) -> (Arc<CommandRegistry>, CommandContext) {
@@ -925,3 +1061,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "entities_batch_tests.rs"]
+mod entities_batch_tests;

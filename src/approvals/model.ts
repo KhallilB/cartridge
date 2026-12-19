@@ -25,7 +25,9 @@ export type ParsedProposalPayload =
       readonly changedBytes: number;
       readonly capabilitiesLost: readonly string[];
     }
-  | { readonly kind: "revert_to_revision"; readonly targetRevision: number };
+  | { readonly kind: "revert_to_revision"; readonly targetRevision: number }
+  | { readonly kind: "checkpoint_pin"; readonly rev: number; readonly label: string }
+  | { readonly kind: "checkpoint_rewind"; readonly checkpointId: string };
 
 export type ProposalRejectReason = "consumed" | "expired" | "stale" | "invalid";
 export type ProposalEligibility =
@@ -110,6 +112,16 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
     return isNonNegInt(raw.target_revision)
       ? { ok: true, value: { kind: "revert_to_revision", targetRevision: raw.target_revision } }
       : { ok: false, error: "invalid target_revision" };
+  }
+  if (raw.kind === "checkpoint_pin") {
+    return isNonNegInt(raw.rev) && isNonEmpty(raw.label)
+      ? { ok: true, value: { kind: "checkpoint_pin", rev: raw.rev, label: raw.label } }
+      : { ok: false, error: "invalid checkpoint_pin payload" };
+  }
+  if (raw.kind === "checkpoint_rewind") {
+    return isNonEmpty(raw.checkpoint_id)
+      ? { ok: true, value: { kind: "checkpoint_rewind", checkpointId: raw.checkpoint_id } }
+      : { ok: false, error: "invalid checkpoint_rewind payload" };
   }
   return { ok: false, error: `unknown proposal kind: ${raw.kind}` };
 }

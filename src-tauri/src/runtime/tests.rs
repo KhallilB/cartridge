@@ -759,7 +759,7 @@ async fn error_codes_writer_reads_and_event_kind_round_trip() {
 
     // Every core command must advertise property definitions and reject unknown fields.
     let cmds = reg.list_commands(&BTreeSet::new());
-    assert_eq!(cmds.len(), 13);
+    assert_eq!(cmds.len(), 15);
     for cmd in &cmds {
         assert_eq!(
             cmd.input_schema

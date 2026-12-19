@@ -3,10 +3,12 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::persistence::store::{Proposal, DEFAULT_EVENTS_POLL_LIMIT, MAX_EVENTS_POLL_LIMIT};
+use crate::persistence::store::{
+    Proposal, DEFAULT_EVENTS_POLL_LIMIT, MAX_CHECKPOINT_LABEL_LEN, MAX_EVENTS_POLL_LIMIT,
+};
 use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
-use crate::runtime::writer::ProposalPayload;
+use crate::runtime::writer::{ProposalDraft, ProposalPayload};
 
 const MAX_PATCH_PREVIEW_ITEMS: usize = 32;
 
@@ -93,6 +95,25 @@ struct UiNavigateParams {
     entity_id: Option<String>,
     #[serde(default)]
     proposal_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointPinProposeParams {
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    rev: i64,
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckpointRewindProposeParams {
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    checkpoint_id: String,
 }
 
 fn obj(required: &[&str], properties: Value) -> Value {
@@ -232,6 +253,46 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
             let ev = c.events.publish(pid, StudioEventKind::UiNavigate, payload);
             to_json(&ev)
         },
+    )?;
+    let r = ["project_id", "request_id", "expected_revision"];
+    add(
+        reg,
+        "checkpoint_pin_propose",
+        "Stage a proposal to pin a committed revision as a manual checkpoint",
+        RiskLevel::StageProposal,
+        obj(
+            &[r[0], r[1], r[2], "rev", "label"],
+            json!({"project_id": s, "request_id": s, "expected_revision": {"type": "integer", "minimum": 0}, "rev": {"type": "integer", "minimum": 0}, "label": {"type": "string", "minLength": 1, "maxLength": MAX_CHECKPOINT_LABEL_LEN}}),
+        ),
+        |p, c| async move {
+            let r: CheckpointPinProposeParams = parse(p)?;
+            let label = clean_req(r.label, "label")?;
+            if r.rev < 0 || label.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
+                return Err(RuntimeError::InvalidParams("invalid args".into()));
+            }
+            let payload = ProposalPayload::CheckpointPin { rev: r.rev, label };
+            let draft = make_draft(r.project_id, r.request_id, r.expected_revision, &payload)?;
+            to_json(&c.writer.propose_checkpoint_pin(draft, r.rev).await?)
+        },
+    )?;
+    add(
+        reg,
+        "checkpoint_rewind_propose",
+        "Stage a proposal to rewind the project to a checkpoint",
+        RiskLevel::StageProposal,
+        obj(
+            &[r[0], r[1], r[2], "checkpoint_id"],
+            json!({"project_id": s, "request_id": s, "expected_revision": {"type": "integer", "minimum": 0}, "checkpoint_id": s}),
+        ),
+        |p, c| async move {
+            let r: CheckpointRewindProposeParams = parse(p)?;
+            let chk_id = clean_req(r.checkpoint_id, "checkpoint_id")?;
+            let payload = ProposalPayload::CheckpointRewind {
+                checkpoint_id: chk_id.clone(),
+            };
+            let draft = make_draft(r.project_id, r.request_id, r.expected_revision, &payload)?;
+            to_json(&c.writer.propose_checkpoint_rewind(draft, chk_id).await?)
+        },
     )
 }
 
@@ -273,12 +334,41 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
         }) => {
             json!({"kind": "replace_rom", "source_rev": source_rev, "changed_bytes": changed_bytes, "capabilities_lost": capabilities_lost})
         }
+        Ok(ProposalPayload::CheckpointPin { rev, label }) => {
+            json!({"kind": "checkpoint_pin", "rev": rev, "label": label})
+        }
+        Ok(ProposalPayload::CheckpointRewind { checkpoint_id }) => {
+            json!({"kind": "checkpoint_rewind", "checkpoint_id": checkpoint_id})
+        }
         Err(_) => json!({"kind": "unknown"}),
     };
     json!({
         "id": prop.id, "project_id": prop.project_id, "request_id": prop.request_id,
         "expected_revision": prop.expected_revision, "status": status, "reject_reason": prop.reject_reason,
         "expires_at": prop.expires_at, "created_at": prop.created_at, "patch_summary": patch_summary,
+    })
+}
+
+fn make_draft(
+    project_id: String,
+    request_id: String,
+    expected_revision: i64,
+    payload: &ProposalPayload,
+) -> Result<ProposalDraft, RuntimeError> {
+    if expected_revision < 0 {
+        return Err(RuntimeError::InvalidParams(
+            "expected_revision must be >= 0".into(),
+        ));
+    }
+    let req_id = clean_req(request_id, "request_id")?;
+    let patch_json =
+        serde_json::to_string(payload).map_err(|e| RuntimeError::Internal(e.to_string()))?;
+    Ok(ProposalDraft {
+        id: format!("prop-{req_id}"),
+        project_id: clean_req(project_id, "project_id")?,
+        request_id: req_id,
+        expected_revision,
+        patch_json,
     })
 }
 

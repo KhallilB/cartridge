@@ -1,4 +1,4 @@
-import { Toast, ToggleButton, Tooltip, createToastManager } from "@kb.ui/react";
+import { Button, Toast, Tooltip, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
@@ -367,12 +367,21 @@ export function App({
         exportPatchAction={exportPatchAction}
         onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
         followAgentControl={
-          <Tooltip content={state.followAgent ? "Follow Agent: On" : "Follow Agent: Off"}>
-            <ToggleButton
+          <Tooltip
+            content={
+              state.followAgent
+                ? "Following Agent — click to stop jumping to agent focus"
+                : "Follow Agent — auto-jump the Inspector to the entity the agent is working on"
+            }
+          >
+            <Button
+              variant={state.followAgent ? "primary" : "secondary"}
               size="sm"
-              pressed={state.followAgent}
+              className="wb-follow-btn"
               aria-label="Follow Agent"
-              onPressedChange={(enabled) => {
+              aria-pressed={state.followAgent}
+              onClick={() => {
+                const enabled = !state.followAgent;
                 const f = state.agentFocus;
                 const diff =
                   enabled &&
@@ -392,13 +401,14 @@ export function App({
                 strokeWidth="1.5"
                 strokeLinecap="round"
                 strokeLinejoin="round"
+                className="wb-follow-icon"
                 aria-hidden="true"
               >
                 <circle cx="8" cy="8" r="5" />
-                <circle cx="8" cy="8" r="1.5" />
+                <circle cx="8" cy="8" r="1.5" className="wb-follow-dot" fill="currentColor" />
               </svg>
               <span>Follow</span>
-            </ToggleButton>
+            </Button>
           </Tooltip>
         }
         emulator={

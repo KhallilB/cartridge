@@ -121,29 +121,7 @@ export function WorkbenchShell({
           </Menu>
         </div>
 
-        <div className="wb-topbar-center">
-          <Button variant="secondary" size="sm" className="wb-jump-trigger" onClick={onOpenPalette}>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="m10.5 10.5 3 3" />
-            </svg>
-            <span>Jump to Entity</span>
-            <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
-          </Button>
-        </div>
-
         <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
-          {followAgentControl}
           <Tooltip content="Resync workspace">
             <Button
               variant="ghost"
@@ -168,6 +146,25 @@ export function WorkbenchShell({
               </svg>
             </Button>
           </Tooltip>
+          {followAgentControl}
+          <Button variant="secondary" size="sm" className="wb-jump-trigger" onClick={onOpenPalette}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="m10.5 10.5 3 3" />
+            </svg>
+            <span>Jump to Entity</span>
+            <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
+          </Button>
         </Toolbar>
       </header>
 

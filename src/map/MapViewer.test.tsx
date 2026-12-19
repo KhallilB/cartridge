@@ -174,10 +174,10 @@ describe("MapViewer", () => {
     });
     expect(await screen.findByText(/0x00100040/)).toBeTruthy();
 
-    // Navigate event list with ArrowDown + Enter to NPC #2 (no trainer link).
+    // Navigate event list with ArrowDown to focus NPC #2 (no trainer link), then activate it.
     const list = screen.getByRole("list", { name: "Map events" });
     fireEvent.keyDown(list, { key: "ArrowDown" });
-    fireEvent.keyDown(list, { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: /NPC #2/ }));
     expect(await screen.findByText(/0x00100010/)).toBeTruthy();
   });
 

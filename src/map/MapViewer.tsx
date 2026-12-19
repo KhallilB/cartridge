@@ -134,9 +134,6 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
       const el = itemRefs.current.get(next.id);
       el?.focus();
       el?.scrollIntoView?.({ block: "nearest" });
-    } else if (e.key === "Enter" && idx >= 0) {
-      e.preventDefault();
-      activateEvent(viewer.events[idx] ?? null);
     }
   };
 

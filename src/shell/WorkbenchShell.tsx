@@ -13,6 +13,8 @@ export interface WorkbenchShellProps {
   readonly exportPatch?: ReactNode;
   /** Extra toolbar control for connecting outside clients. */
   readonly connect?: ReactNode;
+  /** Toolbar toggle for following agent.focus events. */
+  readonly followAgentControl?: ReactNode;
   readonly schemeId?: SchemeId;
   readonly explorer?: ReactNode;
   readonly workspace?: ReactNode;
@@ -27,6 +29,7 @@ export function WorkbenchShell({
   onOpenProject,
   exportPatch,
   connect,
+  followAgentControl,
   schemeId,
   explorer,
   workspace,
@@ -74,6 +77,7 @@ export function WorkbenchShell({
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
           </Button>
           {connect}
+          {followAgentControl}
           <Tooltip content="Resync workspace">
             <Button
               variant="ghost"

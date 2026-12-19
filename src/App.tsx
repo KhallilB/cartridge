@@ -174,6 +174,7 @@ export function App({
   }, []);
   const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
+  const [loadedRev, setLoadedRev] = useState<number | null>(null);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -316,6 +317,8 @@ export function App({
                   client={client}
                   projectId={ready.project.project.id}
                   headRev={ready.project.project.head_rev}
+                  loadedRev={loadedRev}
+                  schemas={ready.schemas}
                   activity={state.activity}
                   proposals={ready.proposals}
                   onCommitted={() => store.reconnect()}
@@ -360,6 +363,7 @@ export function App({
           <EmulatorPane
             client={client}
             project={ready?.project ?? null}
+            onLoadedRevChange={setLoadedRev}
             onNotify={(notice) => toastManager.add(notice)}
           />
         }

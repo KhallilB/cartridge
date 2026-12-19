@@ -109,7 +109,7 @@ describe("AgentChatPane", () => {
   });
 
   it("renders inline proposal cards and rejects only the targeted proposal", async () => {
-    const invoke = vi.fn(async () => ({}));
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => ({}));
     const onReload = vi.fn();
     const agent = makeAgent();
     const p1 = makeProp("prop-1", "e1", 42);
@@ -142,7 +142,7 @@ describe("AgentChatPane", () => {
         reason: "Rejected by user",
       }),
     );
-    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter(([n]) => n === "changes_reject")).toHaveLength(1);
     expect(onReload).toHaveBeenCalledWith(1);
   });
 
@@ -210,6 +210,58 @@ describe("AgentChatPane", () => {
         checkpoint_id: "chk-1",
       }),
     );
+  });
+
+  it("fetches entity record context and schema labels for inline entity proposal diffs", async () => {
+    const invoke = vi.fn(async (name: string) => {
+      if (name === "entity_get") {
+        return {
+          project_id: "proj-1",
+          rev: 1,
+          record: {
+            schema_id: "stats",
+            id: "e1",
+            fields: { hp: { kind: "u16", value: 30 } },
+          },
+        };
+      }
+      return {};
+    });
+    const agent = makeAgent();
+    render(
+      <AgentChatPane
+        client={makeClient(agent, invoke)}
+        projectId="proj-1"
+        headRev={1}
+        schemas={[
+          {
+            id: "stats",
+            label: "Stats",
+            fields: [
+              {
+                name: "hp",
+                label: "Hit Points",
+                field_type: { kind: "u16" },
+                constraints: { min: 0, max: 999, readonly: false },
+              },
+            ],
+          },
+        ]}
+        activity={[ev(1, "proposal.created", { proposal_id: "prop-1" })]}
+        proposals={[makeProp("prop-1", "e1", 42)]}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("entity_get", {
+        project_id: "proj-1",
+        schema_id: "stats",
+        entity_id: "e1",
+        rev: 1,
+      }),
+    );
+    expect(await screen.findByText("30")).toBeTruthy();
+    expect(screen.getByText("Hit Points")).toBeTruthy();
   });
 
   it("cancels a streaming agent turn when pressing Escape", async () => {

@@ -130,7 +130,11 @@ export function HexDiffView({
           />,
         )}
       </Tabs.Panel>
-      {agent && <Tabs.Panel value="agent">{agent}</Tabs.Panel>}
+      {agent && (
+        <Tabs.Panel value="agent" keepMounted>
+          {agent}
+        </Tabs.Panel>
+      )}
     </Tabs>
   );
 }

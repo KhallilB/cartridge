@@ -31,6 +31,7 @@ export interface EmulatorPaneProps {
   readonly client: StudioClient;
   readonly project: ProjectSnapshot | null;
   readonly onNotify?: (notice: EmulatorNotice) => void;
+  readonly onLoadedRevChange?: (rev: number | null) => void;
   readonly fetchFrame?: FetchFrame;
 }
 
@@ -54,6 +55,7 @@ export function EmulatorPane({
   client,
   project,
   onNotify,
+  onLoadedRevChange,
   fetchFrame = fetchTauriFrame,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
@@ -72,6 +74,10 @@ export function EmulatorPane({
   const shownProjectRef = useRef(projectId);
 
   const status = view?.status.projectId === projectId ? (view?.status ?? null) : null;
+  const loadedRev = status?.rev ?? null;
+  useEffect(() => {
+    onLoadedRevChange?.(loadedRev);
+  }, [loadedRev, onLoadedRevChange]);
   const seated =
     status !== null &&
     project !== null &&

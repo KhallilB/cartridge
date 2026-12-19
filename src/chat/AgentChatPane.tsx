@@ -112,6 +112,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     try {
       await agent.sendMessage({ project_id: projectId, prompt: text });
     } catch (err) {
+      setPrompt((cur) => (cur.trim() === "" ? text : cur));
       setError(parseErrorPayload(err).message);
     } finally {
       setStreaming(false);

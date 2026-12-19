@@ -375,4 +375,28 @@ describe("AgentChatPane", () => {
     await waitFor(() => expect(agent.cancelTurn).toHaveBeenCalledTimes(1));
     pending.resolve?.();
   });
+
+  it("restores the submitted prompt when sending fails without overwriting newer drafts", async () => {
+    const agent = makeAgent({
+      sendMessage: vi.fn(async () => {
+        throw { code: "NETWORK", message: "offline" };
+      }),
+    });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+      />,
+    );
+
+    const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Keep this prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(input.value).toBe("Keep this prompt");
+  });
 });

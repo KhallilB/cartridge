@@ -66,22 +66,23 @@ export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
   if (record.schema_id !== "maps") return fail("expected maps schema record");
   const f = record.fields;
   const [width, height] = [readNum(f, "width"), readNum(f, "height")];
-  const invalidDim =
+  if (
     !width ||
     !height ||
     width > MAX_MAP_DIM ||
     height > MAX_MAP_DIM ||
-    width * height > MAX_MAP_TILES;
-  if (invalidDim) return fail("invalid map dimensions");
+    width * height > MAX_MAP_TILES
+  ) {
+    return fail("invalid map dimensions");
+  }
   const metatileGrid = readBytes(f, "metatile_grid");
   const primaryTiles = readBytes(f, "primary_tiles");
   const secondaryTiles = readBytes(f, "secondary_tiles") ?? [];
   const primaryMetatiles = readBytes(f, "primary_metatiles");
   const secondaryMetatiles = readBytes(f, "secondary_metatiles") ?? [];
   const palettesRgba = readBytes(f, "palettes_rgba");
-  if (!metatileGrid || !primaryTiles || !primaryMetatiles || !palettesRgba) {
+  if (!metatileGrid || !primaryTiles || !primaryMetatiles || !palettesRgba)
     return fail("missing required map tile or palette fields");
-  }
   return ok({
     id: record.id,
     width,

@@ -284,15 +284,12 @@ fn decode_tileset(
     let tiles = match ts[0] {
         0 => rom_slice(rom, tiles_off, expected_tiles)?.to_vec(),
         1 => {
-            let mut decompressed = decompress_lz77(rom, tiles_off)?;
-            if decompressed.len() > expected_tiles {
-                return Err(codec(format!(
-                    "decompressed tileset ({} bytes) exceeds configured {expected_tiles} bytes",
-                    decompressed.len()
-                )));
+            let mut raw = decompress_lz77(rom, tiles_off)?;
+            if raw.len() > expected_tiles {
+                return Err(codec("decompressed tileset exceeds configured size"));
             }
-            decompressed.resize(expected_tiles, 0);
-            decompressed
+            raw.resize(expected_tiles, 0);
+            raw
         }
         flag => return Err(codec(format!("invalid tileset compression flag {flag}"))),
     };
@@ -411,7 +408,7 @@ mod tests {
         rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
     }
 
-    fn synthetic_map_rom() -> (Vec<u8>, MapTableConfig) {
+    pub(super) fn synthetic_map_rom() -> (Vec<u8>, MapTableConfig) {
         let mut rom = vec![0u8; 0x2000];
         write_ptr(&mut rom, 0x0600, 0x0610);
         write_ptr(&mut rom, 0x0610, 0x0620);
@@ -544,27 +541,8 @@ mod tests {
             Err(AdapterError::OutOfBounds { .. })
         ));
     }
-
-    #[test]
-    fn pads_short_compressed_tileset_and_rejects_oversized_tileset() {
-        let (mut rom, mut cfg) = synthetic_map_rom();
-        // Configure 2 primary tiles (64 bytes); compressed primary stream has only 32 bytes.
-        cfg.tiles_per_primary = 2;
-        let rec = read_map(&rom, &cfg, &EntityId::from("0:0")).expect("read padded map");
-        let mut expected = vec![0x5Au8; 32];
-        expected.resize(64, 0);
-        assert_eq!(
-            rec.fields.get("primary_tiles"),
-            Some(&FieldValue::Bytes(expected))
-        );
-
-        // Overwrite primary tileset LZ77 stream (0x0700) with 36 bytes while configured for 1 tile (32 bytes).
-        cfg.tiles_per_primary = 1;
-        let oversized = [0x10u8, 36, 0, 0, 0x60, 0x5A, 0xF0, 0x00, 0xE0, 0x00];
-        rom[0x0700..0x0700 + oversized.len()].copy_from_slice(&oversized);
-        assert!(matches!(
-            read_map(&rom, &cfg, &EntityId::from("0:0")),
-            Err(AdapterError::CodecError(_))
-        ));
-    }
 }
+
+#[cfg(test)]
+#[path = "map_test.rs"]
+mod padding_tests;

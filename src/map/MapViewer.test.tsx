@@ -203,14 +203,22 @@ describe("MapViewer", () => {
       toJSON: () => ({}),
     });
 
-    // Click inside NPC #1 at tile (1, 1) at default 2x zoom.
+    // ArrowDown on canvas selects NPC #1 without immediately navigating away from the Map tab.
+    fireEvent.keyDown(canvas, { key: "ArrowDown" });
+    expect(onSelectLinkedEntity).not.toHaveBeenCalled();
+    expect(await screen.findByText(/0x00100040/)).toBeTruthy();
+
+    // Clicking the canvas marker also updates selection without auto-navigating.
     fireEvent.click(canvas, { clientX: 1 * METATILE_PX * 2 + 4, clientY: 1 * METATILE_PX * 2 + 4 });
+    expect(onSelectLinkedEntity).not.toHaveBeenCalled();
+
+    // Explicit activation from the sidebar event button opens the linked entity using schema label.
+    fireEvent.click(screen.getByRole("button", { name: /NPC #1/ }));
     expect(onSelectLinkedEntity).toHaveBeenCalledWith({
       schemaId: "trainers",
       entityId: "42",
       label: "Rivals 42",
     });
-    expect(await screen.findByText(/0x00100040/)).toBeTruthy();
 
     // Navigate event list with ArrowDown to focus NPC #2 (no trainer link), then activate it.
     const list = screen.getByRole("list", { name: "Map events" });

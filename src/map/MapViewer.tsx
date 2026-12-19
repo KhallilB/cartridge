@@ -222,7 +222,7 @@ export function MapViewer({
               events={viewer.events}
               selectedEventId={selectedEventId}
               scale={scale}
-              onSelectEvent={activateEvent}
+              onSelectEvent={(ev) => setSelectedEventId(ev?.id ?? null)}
             />
           </div>
           <aside className="crt-map-sidebar">

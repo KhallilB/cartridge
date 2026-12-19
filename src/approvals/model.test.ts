@@ -88,6 +88,36 @@ describe("parseProposalPayload", () => {
     expect(res.value).toEqual({ kind: "revert_to_revision", targetRevision: 1 });
   });
 
+  it("parses checkpoint_pin and checkpoint_rewind and marks them eligible for approval", () => {
+    const pinJson = JSON.stringify({ kind: "checkpoint_pin", rev: 2, label: "Pre-boss" });
+    expect(parseProposalPayload(pinJson)).toEqual({
+      ok: true,
+      value: { kind: "checkpoint_pin", rev: 2, label: "Pre-boss" },
+    });
+    expect(evaluateProposal(baseProposal({ patch_json: pinJson }), 3, 1_900_000).eligible).toBe(
+      true,
+    );
+
+    const rewindJson = JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "chk-abc123" });
+    expect(parseProposalPayload(rewindJson)).toEqual({
+      ok: true,
+      value: { kind: "checkpoint_rewind", checkpointId: "chk-abc123" },
+    });
+    expect(evaluateProposal(baseProposal({ patch_json: rewindJson }), 3, 1_900_000).eligible).toBe(
+      true,
+    );
+
+    expect(
+      parseProposalPayload(JSON.stringify({ kind: "checkpoint_pin", rev: -1, label: "x" })).ok,
+    ).toBe(false);
+    expect(
+      parseProposalPayload(JSON.stringify({ kind: "checkpoint_pin", rev: 0, label: " " })).ok,
+    ).toBe(false);
+    expect(
+      parseProposalPayload(JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "" })).ok,
+    ).toBe(false);
+  });
+
   it.each([
     ["no summary", {}],
     ["no lost capabilities", { changed_bytes: 1024 }],

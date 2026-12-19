@@ -589,24 +589,24 @@ pub fn register_entity_commands(
 }
 
 fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), RuntimeError> {
-    let mut ranges = Vec::with_capacity(patches.len());
-    for p in patches {
-        let end = p
-            .offset
-            .checked_add(p.bytes.len())
-            .ok_or_else(|| RuntimeError::InvalidParams("patch offset overflow".into()))?;
-        ranges.push((p.offset, end));
-    }
+    let mut ranges = patches
+        .iter()
+        .map(|p| {
+            let end = p
+                .offset
+                .checked_add(p.bytes.len())
+                .ok_or_else(|| RuntimeError::InvalidParams("patch offset overflow".into()))?;
+            Ok((p.offset, end))
+        })
+        .collect::<Result<Vec<_>, RuntimeError>>()?;
     ranges.sort_unstable();
-    for pair in ranges.windows(2) {
-        if pair[1].0 < pair[0].1 {
-            return Err(RuntimeError::InvalidParams(format!(
-                "overlapping byte patches at 0x{:X}",
-                pair[1].0
-            )));
-        }
+    match ranges.windows(2).find(|w| w[1].0 < w[0].1) {
+        Some(w) => Err(RuntimeError::InvalidParams(format!(
+            "overlapping byte patches at 0x{:X}",
+            w[1].0
+        ))),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);

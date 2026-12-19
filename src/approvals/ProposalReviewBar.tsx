@@ -79,7 +79,11 @@ function ProposalCard(
         ? `ROM replacement from r${payload.sourceRev} · ${payload.blobSha256.slice(0, 12)} · ${payload.changedBytes.toLocaleString("en-US")} bytes changed`
         : payload?.kind === "revert_to_revision"
           ? `Restore r${payload.targetRevision} as a new forward revision`
-          : null;
+          : payload?.kind === "checkpoint_pin"
+            ? `Pin r${payload.rev} as checkpoint "${payload.label}"`
+            : payload?.kind === "checkpoint_rewind"
+              ? `Rewind to checkpoint ${payload.checkpointId} as a new forward revision`
+              : null;
 
   return (
     <article className="crt-proposal-card" aria-label={`Proposal ${proposal.id}`}>

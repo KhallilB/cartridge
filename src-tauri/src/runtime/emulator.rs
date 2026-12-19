@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -7,12 +8,14 @@ use tauri::ipc::Response;
 use tauri::State;
 
 use crate::emulator::service::{
-    EmulatorService, RomImage, SaveStore, ServiceError, KEY_MASK, MAX_STEP_FRAMES,
-    MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
+    EmulatorService, RomImage, SaveStore, ScriptRequest, ServiceError, KEY_MASK, MAX_SCRIPT_FRAMES,
+    MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES,
+    SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
 use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
-use crate::persistence::store::StoreResult;
+use crate::persistence::blobs::{replace_file, sha256_hex};
+use crate::persistence::store::{PersistenceError, StoreResult};
 use crate::runtime::registry::{
     add, parse, to_json, CommandContext, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
 };
@@ -62,6 +65,18 @@ struct WramParams {
 #[serde(deny_unknown_fields)]
 struct SlotParams {
     slot: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StatusParams {}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RomExportParams {
+    project_id: String,
+    output_path: String,
+    rev: Option<i64>,
 }
 
 pub fn register_emulator_commands(
@@ -171,7 +186,176 @@ pub fn register_emulator_commands(
             let bytes = emu.read_wram(r.address, r.len)?;
             Ok(json!({"address": r.address, "bytes": bytes}))
         },
+    )?;
+    let emu_status = Arc::clone(&service);
+    add(
+        reg,
+        "emu_status",
+        "Return emulator playback state, frame count, loaded ROM SHA-256, staleness vs head, speed, and takeover owner",
+        RiskLevel::ReadOnly,
+        schema(json!({})),
+        move |p, c| {
+            let emu = Arc::clone(&emu_status);
+            async move {
+                let _: StatusParams = parse(p)?;
+                let (status, takeover_owner) = blocking(move || {
+                    Ok::<_, ServiceError>((emu.status(), emu.takeover_owner()))
+                })
+                .await?;
+                let is_stale_vs_head =
+                    check_stale_vs_head(&c, status.project_id.as_deref(), status.loaded_artifact_sha256.as_deref()).await?;
+                let state = if status.loaded_artifact_sha256.is_none() {
+                    "stopped"
+                } else if status.paused {
+                    "paused"
+                } else {
+                    "running"
+                };
+                Ok(json!({
+                    "state": state,
+                    "frame_count": status.frame,
+                    "loaded_artifact_sha256": status.loaded_artifact_sha256,
+                    "is_stale_vs_head": is_stale_vs_head,
+                    "speed_multiplier": status.speed,
+                    "takeover_owner": takeover_owner,
+                    "project_id": status.project_id,
+                    "loaded_rev": status.loaded_rev,
+                    "core_version": status.core_version,
+                    "paused": status.paused,
+                    "keys": status.keys,
+                    "save_problem": status.save_problem,
+                }))
+            }
+        },
+    )?;
+    add(
+        reg,
+        "emu_run_script",
+        "Run a bounded input sequence with optional WRAM and frame-SHA assertions in one call",
+        RiskLevel::Control,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["steps"],
+            "properties": {
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_SCRIPT_STEPS,
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["keys", "frames"],
+                        "properties": {
+                            "keys": {"type": "integer", "minimum": 0, "maximum": KEY_MASK},
+                            "frames": {"type": "integer", "minimum": 1, "maximum": MAX_SCRIPT_FRAMES}
+                        }
+                    }
+                },
+                "wram_probes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": ["addr", "len"],
+                        "properties": {
+                            "addr": {"type": "integer", "minimum": 0x0200_0000, "maximum": 0x0300_7FFF},
+                            "len": {"type": "integer", "minimum": 1, "maximum": MAX_WRAM_READ_BYTES},
+                            "expected_hex": {"type": "string"}
+                        }
+                    }
+                },
+                "expected_frame_sha256": {"type": "string", "minLength": 64, "maxLength": 64},
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAX_SCRIPT_TIMEOUT_MS}
+            }
+        }),
+        {
+            let emu = Arc::clone(&service);
+            move |p, _| {
+                let emu = Arc::clone(&emu);
+                async move {
+                    let req: ScriptRequest = parse(p)?;
+                    to_json(&blocking(move || emu.run_script(req)).await?)
+                }
+            }
+        },
+    )?;
+    add(
+        reg,
+        "rom_export",
+        "UI-only verified export of a committed revision to an absolute .gba path",
+        RiskLevel::CommitMutation,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "output_path"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "output_path": {"type": "string", "minLength": 1},
+                "rev": {"type": "integer", "minimum": 0}
+            }
+        }),
+        |p, c| async move {
+            let r: RomExportParams = parse(p)?;
+            if r.project_id.trim().is_empty() || r.output_path.trim().is_empty() {
+                return Err(RuntimeError::InvalidParams(
+                    "project_id and output_path must be non-empty".into(),
+                ));
+            }
+            let out_path = PathBuf::from(&r.output_path);
+            let is_gba = out_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("gba"));
+            if !out_path.is_absolute() || !is_gba {
+                return Err(RuntimeError::InvalidParams(
+                    "output_path must be an absolute .gba path".into(),
+                ));
+            }
+            let (parent, file_name) = match (out_path.parent(), out_path.file_name()) {
+                (Some(parent), Some(name)) if parent.is_dir() => {
+                    (parent.to_path_buf(), name.to_string_lossy().into_owned())
+                }
+                _ => {
+                    return Err(RuntimeError::InvalidParams(
+                        "output_path parent directory must exist".into(),
+                    ));
+                }
+            };
+            let (rev, bytes) = c.writer.read_revision_blob(&r.project_id, r.rev).await?;
+            let sha256 = sha256_hex(&bytes);
+            let size = bytes.len();
+            tokio::task::spawn_blocking(move || replace_file(&parent, &file_name, &bytes))
+                .await
+                .map_err(|e| RuntimeError::Internal(format!("export task failed: {e}")))?
+                .map_err(|e| RuntimeError::Internal(format!("export write failed: {e}")))?;
+            Ok(json!({
+                "project_id": r.project_id,
+                "rev": rev,
+                "sha256": sha256,
+                "output_path": r.output_path,
+                "size": size,
+            }))
+        },
     )
+}
+
+async fn check_stale_vs_head(
+    c: &CommandContext,
+    project_id: Option<&str>,
+    loaded_sha: Option<&str>,
+) -> Result<bool, RuntimeError> {
+    let (Some(project_id), Some(loaded_sha)) = (project_id, loaded_sha) else {
+        return Ok(false);
+    };
+    match c.writer.list_revisions(project_id).await {
+        Ok(revs) => Ok(revs
+            .iter()
+            .max_by_key(|r| r.rev)
+            .is_some_and(|r| r.blob_sha256 != loaded_sha)),
+        Err(RuntimeError::Persistence(PersistenceError::NotFound)) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Latest frame as raw 240x160 RGBA bytes (ADR-0004: never JSON).
@@ -530,5 +714,156 @@ mod tests {
         let result = serde_json::to_value(response).expect("json")["result"].take();
         assert_eq!(result["isError"], true, "{result}");
         assert!(result.to_string().contains("STATE_INCOMPATIBLE"));
+    }
+
+    #[tokio::test]
+    async fn emu_status_reports_state_staleness_and_takeover() {
+        let mut h = Harness::new("status").await;
+        let stopped = h.call("emu_status", json!({})).await;
+        assert_eq!(stopped["state"], "stopped");
+        assert_eq!(stopped["frame_count"], 0);
+        assert_eq!(stopped["loaded_artifact_sha256"], Value::Null);
+        assert_eq!(stopped["is_stale_vs_head"], false);
+        assert_eq!(stopped["speed_multiplier"], 1);
+        assert_eq!(stopped["takeover_owner"], Value::Null);
+
+        h.call("emu_pause", json!({"paused": true})).await;
+        h.call("emu_reload_latest", json!({"project_id": "p1"}))
+            .await;
+        let paused = h.call("emu_status", json!({})).await;
+        assert_eq!(paused["state"], "paused");
+        assert_eq!(paused["loaded_artifact_sha256"], rom_sha256_hex(&h.rom));
+        assert_eq!(paused["is_stale_vs_head"], false);
+
+        h.call("emu_pause", json!({"paused": false})).await;
+        assert_eq!(h.call("emu_status", json!({})).await["state"], "running");
+
+        h.call("emu_pause", json!({"paused": true})).await;
+        h.commit_edit().await;
+        assert_eq!(
+            h.call("emu_status", json!({})).await["is_stale_vs_head"],
+            true
+        );
+
+        h.service.set_takeover(Some("human".into()));
+        assert_eq!(
+            h.call("emu_status", json!({})).await["takeover_owner"],
+            "human"
+        );
+    }
+
+    #[tokio::test]
+    async fn emu_run_script_executes_and_reports_over_mcp() {
+        let h = Harness::new("script").await;
+        h.call("emu_pause", json!({"paused": true})).await;
+        h.call("emu_reload_latest", json!({"project_id": "p1"}))
+            .await;
+        let gateway = McpGateway::new(
+            Arc::clone(&h.reg),
+            h.ctx.writer.clone(),
+            h.ctx.events.clone(),
+            Arc::new(RwLock::new(BTreeSet::new())),
+            Duration::from_secs(30),
+        );
+        let request = serde_json::from_value(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {
+                "name": "emu_run_script",
+                "arguments": {
+                    "steps": [{"keys": GBA_KEY_A, "frames": 5}],
+                    "wram_probes": [{
+                        "addr": EWRAM,
+                        "len": 1,
+                        "expected_hex": "ff"
+                    }]
+                }
+            }
+        }))
+        .expect("request");
+        let response = gateway
+            .handle_request(request, "agent".into())
+            .await
+            .expect("response");
+        let result = serde_json::to_value(response).expect("json")["result"].take();
+        assert_ne!(result["isError"], true, "{result}");
+        let body: Value =
+            serde_json::from_str(result["content"][0]["text"].as_str().expect("text"))
+                .expect("script json");
+        assert_eq!(body["passed"], true);
+        assert_eq!(body["frames_executed"], 5);
+        assert_eq!(body["wram_results"][0]["passed"], true);
+
+        h.service.set_takeover(Some("human".into()));
+        assert_eq!(
+            h.error_code(
+                "emu_run_script",
+                json!({"steps": [{"keys": 0, "frames": 1}]}),
+            )
+            .await,
+            "TAKEOVER_ACTIVE"
+        );
+    }
+
+    #[tokio::test]
+    async fn rom_export_writes_verified_gba_and_blocks_mcp() {
+        let mut h = Harness::new("export").await;
+        let base_sha = rom_sha256_hex(&h.rom);
+        let base_blob = h.dir.join("blobs").join("sha256").join(&base_sha);
+        let before_blob = std::fs::read(&base_blob).expect("base blob");
+
+        let out_gba = h.dir.join("exported.gba");
+        let mcp_ctx = CommandContext {
+            caller: CallerKind::McpAgent {
+                client_id: "agent".into(),
+            },
+            ..h.ctx.clone()
+        };
+        let err = h
+            .reg
+            .dispatch(
+                "rom_export",
+                json!({"project_id": "p1", "output_path": out_gba.to_string_lossy()}),
+                &mcp_ctx,
+            )
+            .await
+            .expect_err("mcp blocked");
+        assert_eq!(err.code(), "LOCAL_APPROVAL_REQUIRED");
+
+        assert_eq!(
+            h.error_code(
+                "rom_export",
+                json!({"project_id": "p1", "output_path": "relative.gba"}),
+            )
+            .await,
+            "INVALID_PARAMS"
+        );
+        assert_eq!(
+            h.error_code(
+                "rom_export",
+                json!({"project_id": "p1", "output_path": h.dir.join("bad.bin").to_string_lossy()}),
+            )
+            .await,
+            "INVALID_PARAMS"
+        );
+
+        let head_sha = h.commit_edit().await;
+        let exported = h
+            .call(
+                "rom_export",
+                json!({
+                    "project_id": "p1",
+                    "output_path": out_gba.to_string_lossy(),
+                    "rev": 1
+                }),
+            )
+            .await;
+        assert_eq!(exported["sha256"], head_sha);
+        assert_eq!(exported["rev"], 1);
+        let written = std::fs::read(&out_gba).expect("exported file");
+        assert_eq!(rom_sha256_hex(&written), head_sha);
+        assert_eq!(
+            std::fs::read(&base_blob).expect("base blob intact"),
+            before_blob
+        );
     }
 }

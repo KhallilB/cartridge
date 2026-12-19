@@ -29,22 +29,56 @@
   background: #000;
 }
 
-.emu-controls,
-.emu-states,
-.emu-dock {
+.emu-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--crt-space-2);
 }
 
-.emu-states {
-  align-items: flex-end;
+.emu-transport {
+  display: flex;
+  align-items: center;
+  gap: var(--crt-space-1);
+}
+
+.emu-speed {
+  margin-left: auto;
+}
+
+.emu-deck {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2) var(--crt-space-3);
+  padding: var(--crt-space-2) var(--crt-space-3);
+  background: var(--crt-stone-graphite);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-mark);
 }
 
 .emu-dock {
+  display: flex;
   flex-wrap: nowrap;
-  gap: var(--crt-space-3);
+  align-items: center;
+  gap: var(--crt-space-2);
+  min-width: 0;
+}
+
+.emu-dock-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.emu-states {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-1);
 }
 
 .emu-note,

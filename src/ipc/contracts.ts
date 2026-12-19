@@ -1,4 +1,7 @@
 import type {
+  AgentStatus,
+  AgentTestResult,
+  AgentTurnReply,
   CapabilityDescriptor,
   CapabilityKind,
   CheckpointKind,
@@ -19,6 +22,7 @@ import type {
   ProjectSnapshot,
   ProjectSummary,
   ProposalSummary,
+  ProviderKind,
   RiskLevel,
   StudioEvent,
 } from "./types";
@@ -426,6 +430,15 @@ export function parseCheckpointListResponse(raw: unknown): ParseResult<Checkpoin
     : items;
 }
 
+const PROVIDER_KINDS: ReadonlySet<string> = new Set<ProviderKind>([
+  "anthropic",
+  "open_ai",
+  "gemini",
+  "open_ai_compatible",
+]);
+const isProviderKind = (v: unknown): v is ProviderKind =>
+  typeof v === "string" && PROVIDER_KINDS.has(v);
+
 export function parseCheckpointPinnedEvent(raw: unknown): ParseResult<CheckpointPinnedEvent> {
   const ev = parseStudioEvent(raw);
   if (!ev.ok) return ev;
@@ -433,4 +446,40 @@ export function parseCheckpointPinnedEvent(raw: unknown): ParseResult<Checkpoint
   const payload = parseCheckpointRecord(ev.value.payload);
   if (!payload.ok) return payload;
   return ok({ ...ev.value, kind: "checkpoint.pinned", payload: payload.value });
+}
+
+export function parseAgentStatus(raw: unknown): ParseResult<AgentStatus> {
+  if (!isRecord(raw) || typeof raw.configured !== "boolean" || typeof raw.has_key !== "boolean") {
+    return fail("invalid AgentStatus");
+  }
+  const provider = raw.provider ?? null;
+  const model = raw.model ?? null;
+  const base_url = raw.base_url ?? null;
+  if (provider !== null && !isProviderKind(provider)) return fail("invalid AgentStatus.provider");
+  if (!isNullableStr(model) || !isNullableStr(base_url)) return fail("invalid AgentStatus fields");
+  return ok({ configured: raw.configured, provider, model, base_url, has_key: raw.has_key });
+}
+
+export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult> {
+  if (
+    !isRecord(raw) ||
+    typeof raw.ok !== "boolean" ||
+    !isProviderKind(raw.provider) ||
+    typeof raw.model !== "string"
+  ) {
+    return fail("invalid AgentTestResult");
+  }
+  return ok({ ok: raw.ok, provider: raw.provider, model: raw.model });
+}
+
+export function parseAgentTurnReply(raw: unknown): ParseResult<AgentTurnReply> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.turn_id) ||
+    typeof raw.content !== "string" ||
+    !isNonNegInt(raw.tool_calls)
+  ) {
+    return fail("invalid AgentTurnReply");
+  }
+  return ok({ turn_id: raw.turn_id, content: raw.content, tool_calls: raw.tool_calls });
 }

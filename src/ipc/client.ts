@@ -1,6 +1,11 @@
 import { invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen as tauriListen } from "@tauri-apps/api/event";
 import {
+  type AgentConfigureInput,
+  type AgentSendInput,
+  type AgentStatus,
+  type AgentTestResult,
+  type AgentTurnReply,
   type CommandMeta,
   type EntitySchemasResponse,
   type EntitySearchResponse,
@@ -10,6 +15,9 @@ import {
   type ProposalSummary,
   STUDIO_EVENT_CHANNEL,
   type StudioEvent,
+  parseAgentStatus,
+  parseAgentTestResult,
+  parseAgentTurnReply,
   parseCommandMetaList,
   parseErrorPayload,
   parseMcpConnection,
@@ -24,6 +32,15 @@ export interface McpAccess {
   sessionToken(): Promise<string>;
 }
 
+/** Desktop only. Credentials stay in the OS keychain and Rust memory. */
+export interface AgentAccess {
+  configure(input: AgentConfigureInput): Promise<AgentStatus>;
+  status(): Promise<AgentStatus>;
+  testConnection(): Promise<AgentTestResult>;
+  sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
+  cancelTurn(): Promise<boolean>;
+}
+
 export interface StudioClient {
   readonly mode: "tauri" | "preview";
   listCommands(): Promise<readonly CommandMeta[]>;
@@ -34,6 +51,7 @@ export interface StudioClient {
     onSubscribed?: () => void,
   ): Unsubscribe;
   readonly mcp?: McpAccess;
+  readonly agent?: AgentAccess;
   emitPreviewEvent?: (event: StudioEvent) => void;
 }
 
@@ -86,6 +104,61 @@ export function createTauriStudioClient(
       async sessionToken() {
         try {
           return String(await transport.invoke("mcp_session_token"));
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+    },
+    agent: {
+      async configure(input) {
+        try {
+          const parsed = parseAgentStatus(await transport.invoke("agent_configure", { input }));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async status() {
+        try {
+          const parsed = parseAgentStatus(await transport.invoke("agent_status"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async testConnection() {
+        try {
+          const parsed = parseAgentTestResult(await transport.invoke("agent_test_connection"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async sendMessage(input) {
+        try {
+          const parsed = parseAgentTurnReply(
+            await transport.invoke("agent_send_message", { input }),
+          );
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async cancelTurn() {
+        try {
+          return Boolean(await transport.invoke("agent_cancel_turn"));
         } catch (err) {
           throw parseErrorPayload(err);
         }

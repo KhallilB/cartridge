@@ -1,0 +1,208 @@
+import { Button, Callout, Input, Select } from "@kb.ui/react";
+import { type FormEvent, useRef, useState } from "react";
+import type { AgentAccess } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
+import type { AgentStatus, ProviderKind } from "../ipc/types";
+import "./chat.css";
+
+const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
+  { value: "anthropic", label: "Anthropic" },
+  { value: "open_ai", label: "OpenAI" },
+  { value: "gemini", label: "Gemini" },
+  { value: "open_ai_compatible", label: "OpenAI-Compatible (Local)" },
+];
+
+const isProviderKind = (v: string | null): v is ProviderKind =>
+  PROVIDER_OPTIONS.some((o) => o.value === v);
+
+function validateBaseUrl(provider: ProviderKind, raw: string): string | null {
+  const value = raw.trim();
+  if (!value) {
+    return provider === "open_ai_compatible"
+      ? "Endpoint URL is required for OpenAI-Compatible providers."
+      : null;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return "Endpoint URL is not valid.";
+  }
+  if (parsed.username || parsed.password) return "Endpoint URL must not contain credentials.";
+  const host = parsed.hostname;
+  const loopback =
+    host === "127.0.0.1" || host === "localhost" || host === "[::1]" || host === "::1";
+  if (!(parsed.protocol === "https:" || (parsed.protocol === "http:" && loopback))) {
+    return "Endpoint URL must use https (or http only for localhost/127.0.0.1).";
+  }
+  return null;
+}
+
+export interface AgentOnboardingProps {
+  readonly agent: AgentAccess;
+  readonly initialStatus?: AgentStatus | null;
+  readonly onConfigured: (status: AgentStatus) => void;
+  readonly onSkip: () => void;
+}
+
+/** Provider setup on matte stone; API keys stay out of React state and browser storage. */
+export function AgentOnboarding({
+  agent,
+  initialStatus,
+  onConfigured,
+  onSkip,
+}: AgentOnboardingProps) {
+  const [provider, setProvider] = useState<ProviderKind>(initialStatus?.provider ?? "anthropic");
+  const [model, setModel] = useState(initialStatus?.model ?? "");
+  const [baseUrl, setBaseUrl] = useState(initialStatus?.base_url ?? "");
+  const [busy, setBusy] = useState<"idle" | "saving" | "testing">("idle");
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const apiKeyRef = useRef<HTMLInputElement | null>(null);
+
+  const needsKey = provider !== "open_ai_compatible" && !initialStatus?.has_key;
+
+  const clearSecretInput = () => {
+    if (apiKeyRef.current) apiKeyRef.current.value = "";
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy !== "idle") return;
+    const rawKey = apiKeyRef.current?.value.trim() ?? "";
+    clearSecretInput();
+    setError(null);
+    setNotice(null);
+
+    const trimmedModel = model.trim();
+    if (!trimmedModel) {
+      setError("Model name is required.");
+      return;
+    }
+    const urlError = validateBaseUrl(provider, baseUrl);
+    if (urlError) {
+      setError(urlError);
+      return;
+    }
+    if (needsKey && !rawKey) {
+      setError("API key is required for this provider.");
+      return;
+    }
+
+    setBusy("saving");
+    try {
+      const status = await agent.configure({
+        provider,
+        model: trimmedModel,
+        base_url: baseUrl.trim() || null,
+        api_key: rawKey || null,
+      });
+      onConfigured(status);
+    } catch (err) {
+      setError(parseErrorPayload(err).message);
+    } finally {
+      setBusy("idle");
+    }
+  };
+
+  const handleTest = async () => {
+    if (busy !== "idle") return;
+    setError(null);
+    setNotice(null);
+    setBusy("testing");
+    try {
+      const res = await agent.testConnection();
+      setNotice(
+        res.ok
+          ? `Connected to ${res.provider} (${res.model}).`
+          : `Connection check returned not ready for ${res.model}.`,
+      );
+    } catch (err) {
+      setError(parseErrorPayload(err).message);
+    } finally {
+      setBusy("idle");
+    }
+  };
+
+  return (
+    <section className="crt-agent-onboarding" aria-labelledby="agent-onboarding-title">
+      <h2 id="agent-onboarding-title" className="crt-agent-onboarding-title crt-voice-names">
+        Connect an agent
+      </h2>
+      <p className="wb-palette-meta crt-voice-reads">
+        Keys are saved in the OS keychain and never stored in browser storage.
+      </p>
+      {error && (
+        <Callout tone="danger" role="alert" title="Could not connect" icon="ERR">
+          {error}
+        </Callout>
+      )}
+      {notice && (
+        <Callout tone="success" title="Connection ready" icon="OK">
+          {notice}
+        </Callout>
+      )}
+      <form className="crt-agent-onboarding-form" onSubmit={(e) => void handleSubmit(e)}>
+        <Select
+          label="Provider"
+          value={provider}
+          options={PROVIDER_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+          onValueChange={(next) => {
+            if (isProviderKind(next)) setProvider(next);
+          }}
+        />
+        <Input
+          label="Model"
+          size="sm"
+          value={model}
+          onChange={(e) => setModel(e.target.value)}
+          placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
+        />
+        <Input
+          label="Endpoint URL (optional)"
+          size="sm"
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+          placeholder={
+            provider === "open_ai_compatible" ? "http://127.0.0.1:11434/v1" : "Default endpoint"
+          }
+        />
+        <Input
+          ref={apiKeyRef}
+          label="API key"
+          type="password"
+          size="sm"
+          autoComplete="off"
+          placeholder={
+            initialStatus?.has_key ? "Saved in keychain (leave blank to keep)" : "sk-..."
+          }
+        />
+        <div className="crt-agent-actions">
+          <Button type="submit" variant="primary" size="sm" loading={busy === "saving"}>
+            Connect
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            loading={busy === "testing"}
+            disabled={busy === "saving"}
+            onClick={() => void handleTest()}
+          >
+            Test Connection
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="crt-agent-actions-end"
+            disabled={busy !== "idle"}
+            onClick={onSkip}
+          >
+            Skip — use manually
+          </Button>
+        </div>
+      </form>
+    </section>
+  );
+}

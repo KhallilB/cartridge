@@ -22,6 +22,7 @@ export interface ProposalReviewBarProps {
   readonly scheme?: SchemeId;
   readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
 }
 
@@ -167,7 +168,9 @@ function ProposalCard(
           size="sm"
           disabled={!okApprove}
           loading={act === "approving"}
-          onClick={() => void run(true)}
+          onClick={() =>
+            p.onBeforeApprove ? p.onBeforeApprove(() => void run(true)) : void run(true)
+          }
         >
           Approve &amp; Materialize
         </Button>

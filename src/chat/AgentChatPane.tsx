@@ -34,9 +34,9 @@ export interface AgentChatPaneProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeRewind?: (run: () => void) => void;
   readonly onNotify?: (n: {
-    readonly title: string;
-    readonly description: string;
-    readonly type: "success" | "error" | "info";
+    title: string;
+    description: string;
+    type: "success" | "error" | "info";
   }) => void;
 }
 
@@ -89,6 +89,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const behind = loadedRev !== null && headRev > loadedRev;
 
   const cancel = () => agent && streaming && void agent.cancelTurn();
+  const notify = (title: string, description: string) =>
+    onNotify?.({ title, description, type: "success" });
   const run = async (key: string, fn: () => Promise<void>) => {
     setError(null);
     setBusyKey(key);
@@ -170,6 +172,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           schemas={schemas}
           scheme={scheme}
           onCommitted={onCommitted}
+          onBeforeApprove={onBeforeRewind}
         />
       ) : (
         <div key={item.id} className="crt-chat-row">
@@ -192,11 +195,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 onClick={() =>
                   void run("reload", async () => {
                     await client.invokeCommand("emu_reload_latest", { project_id: projectId });
-                    onNotify?.({
-                      title: "Reloaded",
-                      description: `Emulator seated at r${headRev}.`,
-                      type: "success",
-                    });
+                    notify("Reloaded", `Emulator seated at r${headRev}.`);
                   })
                 }
               >
@@ -238,11 +237,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                     });
                     setPinRev(null);
                     setPinLabel("");
-                    onNotify?.({
-                      title: "Checkpoint pinned",
-                      description: `${label} (r${item.rev})`,
-                      type: "success",
-                    });
+                    notify("Checkpoint pinned", `${label} (r${item.rev})`);
                   })
                 }
               >
@@ -277,11 +272,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                     headRev + 1,
                   );
                   await onCommitted?.(nextRev);
-                  onNotify?.({
-                    title: "Rewound",
-                    description: `Back to r${rev}, saved as r${nextRev}.`,
-                    type: "success",
-                  });
+                  notify("Rewound", `Back to r${rev}, saved as r${nextRev}.`);
                 });
               if (onBeforeRewind) onBeforeRewind(go);
               else go();

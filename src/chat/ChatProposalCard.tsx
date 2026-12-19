@@ -15,6 +15,7 @@ export interface ChatProposalCardProps {
   readonly schemas: readonly EntitySchema[];
   readonly scheme?: SchemeId;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  readonly onBeforeApprove?: (run: () => void) => void;
 }
 
 /** Inline proposal card that loads entity record context at expected_revision before diffing. */
@@ -27,6 +28,7 @@ export function ChatProposalCard({
   schemas,
   scheme,
   onCommitted,
+  onBeforeApprove,
 }: ChatProposalCardProps) {
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const ep = parsed.ok && parsed.value.kind === "entity_fields" ? parsed.value : null;
@@ -64,6 +66,7 @@ export function ChatProposalCard({
       client={client}
       scheme={scheme}
       onCommitted={onCommitted}
+      onBeforeApprove={onBeforeApprove}
       onRejected={() => onCommitted?.(headRev)}
     />
   );

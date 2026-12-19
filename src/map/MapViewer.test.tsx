@@ -1,0 +1,211 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import { MapViewer } from "./MapViewer";
+import { METATILE_PX } from "./mapModel";
+
+afterEach(cleanup);
+
+function makeMapPayload(rev: number) {
+  const tile = new Array<number>(32).fill(0x11);
+  const meta = [1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+  const pal = new Array<number>(64).fill(0);
+  pal[4] = 40;
+  pal[5] = 120;
+  pal[6] = 200;
+  pal[7] = 255;
+  return {
+    project_id: "p-1",
+    rev,
+    record: {
+      schema_id: "maps",
+      id: "0:0",
+      fields: {
+        bank: { kind: "u8", value: 0 },
+        map_index: { kind: "u8", value: 0 },
+        width: { kind: "u32", value: 4 },
+        height: { kind: "u32", value: 3 },
+        metatile_grid: { kind: "bytes", value: new Array<number>(4 * 3 * 2).fill(0) },
+        primary_tiles: { kind: "bytes", value: [...new Array<number>(32).fill(0), ...tile] },
+        secondary_tiles: { kind: "bytes", value: [] },
+        primary_metatiles: { kind: "bytes", value: meta },
+        secondary_metatiles: { kind: "bytes", value: [] },
+        palettes_rgba: { kind: "bytes", value: pal },
+        object_event_count: { kind: "u8", value: 2 },
+      },
+    },
+  };
+}
+
+function makeEventPayload(
+  rev: number,
+  id: string,
+  localId: number,
+  x: number,
+  y: number,
+  tid: string,
+) {
+  return {
+    project_id: "p-1",
+    rev,
+    record: {
+      schema_id: "map_events",
+      id,
+      fields: {
+        map_id: { kind: "text", value: "0:0" },
+        bank: { kind: "u8", value: 0 },
+        map_index: { kind: "u8", value: 0 },
+        local_id: { kind: "u8", value: localId },
+        graphics_id: { kind: "u8", value: 5 },
+        x: { kind: "u16", value: x },
+        y: { kind: "u16", value: y },
+        trainer_type: { kind: "u16", value: tid ? 1 : 0 },
+        trainer_range: { kind: "u16", value: tid ? 3 : 0 },
+        script_ptr: { kind: "pointer", value: tid ? 0x08100040 : 0x08100010 },
+        script_offset: { kind: "u32", value: tid ? 0x00100040 : 0x00100010 },
+        linked_trainer_id: { kind: "text", value: tid },
+        linked_trainer_schema: { kind: "text", value: tid ? "trainers" : "" },
+      },
+    },
+  };
+}
+
+function makeClient(getRevTid: (rev: number) => string) {
+  const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    const rev = Number(params.rev ?? 0);
+    if (name === "entity_search" && params.schema_id === "maps") {
+      return {
+        project_id: "p-1",
+        rev,
+        schema_id: "maps",
+        items: [{ id: "0:0", label: "Map 0:0" }],
+        total: 1,
+        offset: 0,
+        limit: 50,
+        truncated: false,
+        next_offset: null,
+      };
+    }
+    if (name === "entity_search" && params.schema_id === "map_events") {
+      return {
+        project_id: "p-1",
+        rev,
+        schema_id: "map_events",
+        items: [
+          { id: "0:0:0", label: "Map 0:0 NPC #1" },
+          { id: "0:0:1", label: "Map 0:0 NPC #2" },
+        ],
+        total: 2,
+        offset: 0,
+        limit: 50,
+        truncated: false,
+        next_offset: null,
+      };
+    }
+    if (name === "entity_get" && params.schema_id === "maps") {
+      return makeMapPayload(rev);
+    }
+    if (name === "entity_get" && params.schema_id === "map_events") {
+      return params.entity_id === "0:0:0"
+        ? makeEventPayload(rev, "0:0:0", 1, 1, 1, getRevTid(rev))
+        : makeEventPayload(rev, "0:0:1", 2, 2, 1, "");
+    }
+    throw { code: "UNKNOWN_COMMAND", message: `unexpected ${name}` };
+  });
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand,
+    subscribeStudioEvents: () => () => {},
+  };
+  return { client, invokeCommand };
+}
+
+describe("MapViewer", () => {
+  it("renders a pixelated Canvas 2D map with integer zoom scaling (AC-001)", async () => {
+    const { client } = makeClient(() => "12");
+    render(
+      <MapViewer client={client} projectId="p-1" headRev={0} onSelectLinkedEntity={vi.fn()} />,
+    );
+
+    const canvas = (await screen.findByLabelText(/Map 0:0/)) as HTMLCanvasElement;
+    expect(canvas.tagName).toBe("CANVAS");
+    expect(canvas.className).toContain("crt-map-canvas");
+    expect(canvas.width).toBe(4 * METATILE_PX * 2);
+    expect(canvas.height).toBe(3 * METATILE_PX * 2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(canvas.width).toBe(4 * METATILE_PX * 3);
+    expect(canvas.height).toBe(3 * METATILE_PX * 3);
+  });
+
+  it("cross-links clicked NPC event on canvas and keyboard list to Trainer and Script (AC-002)", async () => {
+    const onSelectLinkedEntity = vi.fn();
+    const { client } = makeClient(() => "42");
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        onSelectLinkedEntity={onSelectLinkedEntity}
+      />,
+    );
+
+    const canvas = (await screen.findByLabelText(/Map 0:0/)) as HTMLCanvasElement;
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: canvas.width,
+      bottom: canvas.height,
+      width: canvas.width,
+      height: canvas.height,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Click inside NPC #1 at tile (1, 1) at default 2x zoom.
+    fireEvent.click(canvas, { clientX: 1 * METATILE_PX * 2 + 4, clientY: 1 * METATILE_PX * 2 + 4 });
+    expect(onSelectLinkedEntity).toHaveBeenCalledWith({
+      schemaId: "trainers",
+      entityId: "42",
+      label: "Trainer 42",
+    });
+    expect(await screen.findByText(/0x00100040/)).toBeTruthy();
+
+    // Navigate event list with ArrowDown + Enter to NPC #2 (no trainer link).
+    const list = screen.getByRole("list", { name: "Map events" });
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    fireEvent.keyDown(list, { key: "Enter" });
+    expect(await screen.findByText(/0x00100010/)).toBeTruthy();
+  });
+
+  it("refreshes map and event data live when headRev advances (AC-003)", async () => {
+    const onSelectLinkedEntity = vi.fn();
+    const { client, invokeCommand } = makeClient((rev) => (rev === 0 ? "12" : "99"));
+    const { rerender } = render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        onSelectLinkedEntity={onSelectLinkedEntity}
+      />,
+    );
+
+    await screen.findByLabelText(/Map 0:0/);
+    const callsAtRev0 = invokeCommand.mock.calls.length;
+
+    rerender(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={1}
+        onSelectLinkedEntity={onSelectLinkedEntity}
+      />,
+    );
+
+    await waitFor(() => expect(invokeCommand.mock.calls.length).toBeGreaterThan(callsAtRev0));
+    expect(await screen.findByText(/Trainer 99/)).toBeTruthy();
+  });
+});

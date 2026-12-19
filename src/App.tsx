@@ -15,6 +15,7 @@ import {
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
+import { MapViewer } from "./map/MapViewer";
 import { McpConnectionPanel } from "./mcp/McpConnectionPanel";
 import { ExportPatchButton } from "./project/ExportPatchButton";
 import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
@@ -310,6 +311,19 @@ export function App({
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
+              map={
+                <MapViewer
+                  client={client}
+                  projectId={ready.project.project.id}
+                  headRev={ready.project.project.head_rev}
+                  onSelectLinkedEntity={(sel) => {
+                    leaveEntity(() => {
+                      store.selectEntity(sel);
+                      setWorkspaceTab("inspector");
+                    });
+                  }}
+                />
+              }
               inspectorTabRef={inspectorTabRef}
               onCommitted={() => store.reconnect()}
               onNotify={(notice) => toastManager.add(notice)}

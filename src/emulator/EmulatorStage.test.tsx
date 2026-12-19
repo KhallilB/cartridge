@@ -2,6 +2,12 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GamepadInputSource,
+  InputManager,
+  KeyboardInputSource,
+  createEmptyProfileStore,
+} from "../input";
 import { EmulatorStage, type EmulatorStageProps } from "./EmulatorStage";
 import { FRAME_RGBA_BYTES } from "./model";
 
@@ -137,5 +143,46 @@ describe("EmulatorStage", () => {
     await advance(0);
     fireEvent.blur(game());
     expect(onKeys.mock.calls.flat()).toEqual([1, 0, 0]);
+  });
+
+  it("polls InputManager gamepads on the frame tick without re-rendering React", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    let pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    onRender.mockClear();
+
+    fireEvent.keyDown(game(), { code: "ArrowUp" });
+    await advance(FRAME_MS * 2);
+    expect(onRender).not.toHaveBeenCalled();
+    expect(onKeys).toHaveBeenCalledWith(1 | 64);
+
+    pads = [null];
+    fireEvent(window, new Event("gamepaddisconnected"));
+    await advance(FRAME_MS);
+    expect(onKeys).toHaveBeenLastCalledWith(64);
+    input.dispose();
   });
 });

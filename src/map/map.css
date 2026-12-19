@@ -5,21 +5,12 @@
   gap: var(--crt-space-3);
   color: inherit;
 }
-
 .crt-map-toolbar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: var(--crt-space-2);
 }
-
-.crt-map-picker {
-  display: flex;
-  align-items: center;
-  gap: var(--crt-space-2);
-  font-size: var(--crt-text-sm);
-}
-
 .crt-map-zoom {
   display: flex;
   align-items: center;

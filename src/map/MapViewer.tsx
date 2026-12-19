@@ -176,17 +176,15 @@ export function MapViewer({
   return (
     <section className="crt-map-viewer" aria-label="Map viewer">
       <div className="crt-map-toolbar">
-        <div className="crt-map-picker">
-          <Select
-            label="Map"
-            options={mapOptions}
-            value={selectedMapId ?? ""}
-            onValueChange={(value) => {
-              setSelectedEventId(null);
-              setSelectedMapId(value || null);
-            }}
-          />
-        </div>
+        <Select
+          label="Map"
+          options={mapOptions}
+          value={selectedMapId ?? ""}
+          onValueChange={(value) => {
+            setSelectedEventId(null);
+            setSelectedMapId(value || null);
+          }}
+        />
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
             r{viewer.rev} · {scale}x

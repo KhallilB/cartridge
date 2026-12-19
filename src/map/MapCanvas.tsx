@@ -1,4 +1,4 @@
-import { type MouseEvent, useEffect, useRef } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useRef } from "react";
 import {
   type DecodedMapImage,
   METATILE_PX,
@@ -14,7 +14,6 @@ export interface MapCanvasProps {
   readonly scale: number;
   readonly onSelectEvent: (event: MapEventMarker | null) => void;
 }
-
 export function MapCanvas({
   mapId,
   image,
@@ -24,8 +23,7 @@ export function MapCanvas({
   onSelectEvent,
 }: MapCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const width = image.widthPx * scale;
-  const height = image.heightPx * scale;
+  const [width, height] = [image.widthPx * scale, image.heightPx * scale];
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -36,30 +34,32 @@ export function MapCanvas({
     ctx.clearRect(0, 0, width, height);
     ctx.imageSmoothingEnabled = false;
 
-    const offscreen = document.createElement("canvas");
-    offscreen.width = image.widthPx;
-    offscreen.height = image.heightPx;
+    const offscreen = Object.assign(document.createElement("canvas"), {
+      width: image.widthPx,
+      height: image.heightPx,
+    });
     const offCtx = offscreen.getContext("2d");
     if (offCtx && typeof ImageData !== "undefined") {
-      const copy = new Uint8ClampedArray(image.pixels);
-      offCtx.putImageData(new ImageData(copy, image.widthPx, image.heightPx), 0, 0);
+      offCtx.putImageData(
+        new ImageData(new Uint8ClampedArray(image.pixels), image.widthPx, image.heightPx),
+        0,
+        0,
+      );
       ctx.drawImage(offscreen, 0, 0, width, height);
     }
-
-    const box = METATILE_PX * scale;
+    const [box, size] = [METATILE_PX * scale, Math.max(2, METATILE_PX * scale - 2)];
     const lead = getComputedStyle(canvas).getPropertyValue("--kb-color-ring").trim() || "#3b66f5";
     for (const ev of events) {
       const selected = ev.id === selectedEventId;
-      const x = ev.x * box;
-      const y = ev.y * box;
+      const [x, y] = [ev.x * box + 1, ev.y * box + 1];
       ctx.lineWidth = selected ? 2 : 1;
       ctx.strokeStyle = selected ? lead : "rgba(255, 255, 255, 0.85)";
-      ctx.strokeRect(x + 1, y + 1, Math.max(2, box - 2), Math.max(2, box - 2));
+      ctx.strokeRect(x, y, size, size);
       if (selected) {
         ctx.save();
         ctx.globalAlpha = 0.22;
         ctx.fillStyle = lead;
-        ctx.fillRect(x + 1, y + 1, Math.max(2, box - 2), Math.max(2, box - 2));
+        ctx.fillRect(x, y, size, size);
         ctx.restore();
       }
     }
@@ -73,6 +73,14 @@ export function MapCanvas({
     const y = rect.height > 0 ? (e.clientY - rect.top) * (height / rect.height) : 0;
     onSelectEvent(hitTestMapEvent(events, x, y, scale));
   };
+  const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
+    if (e.key === "Escape") return onSelectEvent(null);
+    const delta = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key] ?? 0;
+    if (!delta || events.length === 0) return;
+    e.preventDefault();
+    const idx = events.findIndex((ev) => ev.id === selectedEventId);
+    onSelectEvent(events[idx < 0 ? 0 : (idx + delta + events.length) % events.length] ?? null);
+  };
 
   return (
     <canvas
@@ -83,9 +91,7 @@ export function MapCanvas({
       className="crt-map-canvas"
       aria-label={`Map ${mapId} (${image.widthPx / METATILE_PX}x${image.heightPx / METATILE_PX}, ${events.length} events)`}
       onClick={handleClick}
-      onKeyDown={(e) => {
-        if (e.key === "Escape") onSelectEvent(null);
-      }}
+      onKeyDown={handleKeyDown}
     />
   );
 }

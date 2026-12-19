@@ -243,7 +243,7 @@ export async function loadMapSnapshot(
   mapId: string,
   rev: number,
   loadEvents = true,
-): Promise<{ readonly map: DecodedMap; readonly events: readonly MapEventMarker[] }> {
+) {
   const get = (schema_id: string, entity_id: string) =>
     invoke("entity_get", { project_id: projectId, schema_id, entity_id, rev });
   const parsedMap = parseGet(await get("maps", mapId));
@@ -253,18 +253,19 @@ export async function loadMapSnapshot(
     throw new Error("Map response mismatch");
   const mapRes = parseMapRecord(p.record);
   if (!mapRes.ok) throw new Error(mapRes.error);
-  if (!loadEvents) return { map: mapRes.value, events: [] };
+  if (!loadEvents) return { map: mapRes.value, events: [] as readonly MapEventMarker[] };
   const prefix = `${mapId}:`;
   const ids: string[] = [];
   for (let page = 0, offset = 0; page < MAX_EVENT_PAGES; page++) {
-    const raw = await invoke("entity_search", {
-      project_id: projectId,
-      schema_id: "map_events",
-      rev,
-      offset,
-      limit: 100,
-    });
-    const list = parseSearch(raw);
+    const list = parseSearch(
+      await invoke("entity_search", {
+        project_id: projectId,
+        schema_id: "map_events",
+        rev,
+        offset,
+        limit: 100,
+      }),
+    );
     if (!list.ok) throw new Error(list.error);
     ids.push(...list.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id));
     if (!list.value.truncated || list.value.next_offset === null) break;

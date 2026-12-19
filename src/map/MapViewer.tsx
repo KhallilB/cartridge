@@ -1,8 +1,13 @@
-import { Button } from "@kb.ui/react";
+import { Button, Select } from "@kb.ui/react";
 import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { parseEntityGetResponse } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
-import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
+import {
+  type EntitySchema,
+  type EntitySummary,
+  parseEntitySearchResponse,
+  parseErrorPayload,
+} from "../ipc/contracts";
 import type { EntitySelection } from "../state/studioStore";
 import { MapCanvas } from "./MapCanvas";
 import {
@@ -16,11 +21,14 @@ import "./map.css";
 
 const MIN_SCALE = 1;
 const MAX_SCALE = 4;
+const MAX_MAP_PAGES = 20;
+const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
 
 export interface MapViewerProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  readonly schemas?: readonly EntitySchema[];
   readonly onSelectLinkedEntity: (selection: EntitySelection) => void;
 }
 
@@ -34,7 +42,13 @@ type ViewerState =
       readonly events: readonly MapEventMarker[];
     };
 
-export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: MapViewerProps) {
+export function MapViewer({
+  client,
+  projectId,
+  headRev,
+  schemas = EMPTY_SCHEMAS,
+  onSelectLinkedEntity,
+}: MapViewerProps) {
   const [maps, setMaps] = useState<readonly EntitySummary[]>([]);
   const [selectedMapId, setSelectedMapId] = useState<string | null>(null);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
@@ -44,31 +58,31 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
 
   useEffect(() => {
     let active = true;
-    void client
-      .invokeCommand("entity_search", {
-        project_id: projectId,
-        schema_id: "maps",
-        rev: headRev,
-        offset: 0,
-        limit: 50,
-      })
-      .then((raw) => {
-        if (!active) return;
+    const loadMaps = async () => {
+      const items: EntitySummary[] = [];
+      for (let page = 0, offset = 0; page < MAX_MAP_PAGES; page++) {
+        const raw = await client.invokeCommand("entity_search", {
+          project_id: projectId,
+          schema_id: "maps",
+          rev: headRev,
+          offset,
+          limit: 50,
+        });
         const parsed = parseEntitySearchResponse(raw);
-        if (!parsed.ok) {
-          setViewer({ status: "error", message: parsed.error });
-          return;
-        }
-        setMaps(parsed.value.items);
-        setSelectedMapId((prev) =>
-          prev && parsed.value.items.some((m) => m.id === prev)
-            ? prev
-            : (parsed.value.items[0]?.id ?? null),
-        );
-      })
-      .catch((err) => {
-        if (active) setViewer({ status: "error", message: parseErrorPayload(err).message });
-      });
+        if (!parsed.ok) throw new Error(parsed.error);
+        items.push(...parsed.value.items);
+        if (!parsed.value.truncated || parsed.value.next_offset === null) break;
+        offset = parsed.value.next_offset;
+      }
+      if (!active) return;
+      setMaps(items);
+      setSelectedMapId((prev) =>
+        prev && items.some((m) => m.id === prev) ? prev : (items[0]?.id ?? null),
+      );
+    };
+    void loadMaps().catch((err) => {
+      if (active) setViewer({ status: "error", message: parseErrorPayload(err).message });
+    });
     return () => {
       active = false;
     };
@@ -108,13 +122,21 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
       ? (viewer.events.find((e) => e.id === selectedEventId) ?? null)
       : null;
 
+  const linkedLabel = (schemaId: string | null, entityId: string | null) => {
+    if (!schemaId || !entityId) return "None";
+    const name = schemas.find((s) => s.id === schemaId)?.label ?? schemaId;
+    return `${name} ${entityId}`;
+  };
+
+  const mapOptions = useMemo(() => maps.map((m) => ({ value: m.id, label: m.label })), [maps]);
+
   const activateEvent = (ev: MapEventMarker | null) => {
     setSelectedEventId(ev?.id ?? null);
     if (ev?.linkedTrainerId && ev.linkedTrainerSchema) {
       onSelectLinkedEntity({
         schemaId: ev.linkedTrainerSchema,
         entityId: ev.linkedTrainerId,
-        label: `Trainer ${ev.linkedTrainerId}`,
+        label: linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId),
       });
     }
   };
@@ -137,43 +159,34 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
     }
   };
 
-  if (viewer.status === "error") {
+  if (viewer.status === "error")
     return (
       <p className="wb-empty" role="alert">
         Failed to load map: {viewer.message}
       </p>
     );
-  }
-  if (viewer.status === "loading" || !decoded) {
-    return <p className="wb-empty">Loading map…</p>;
-  }
-  if (!decoded.ok) {
+  if (viewer.status === "loading" || !decoded) return <p className="wb-empty">Loading map…</p>;
+  if (!decoded.ok)
     return (
       <p className="wb-empty" role="alert">
         Map decode error: {decoded.error}
       </p>
     );
-  }
 
   return (
     <section className="crt-map-viewer" aria-label="Map viewer">
       <div className="crt-map-toolbar">
-        <label className="crt-map-picker crt-voice-reads">
-          <span>Map</span>
-          <select
+        <div className="crt-map-picker">
+          <Select
+            label="Map"
+            options={mapOptions}
             value={selectedMapId ?? ""}
-            onChange={(e) => {
+            onValueChange={(value) => {
               setSelectedEventId(null);
-              setSelectedMapId(e.target.value || null);
+              setSelectedMapId(value || null);
             }}
-          >
-            {maps.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
+          />
+        </div>
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
             r{viewer.rev} · {scale}x
@@ -230,7 +243,10 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
                   >
                     <span className="crt-voice-names">NPC #{ev.localId}</span>
                     <span className="wb-palette-meta crt-voice-counts">
-                      ({ev.x}, {ev.y}){ev.linkedTrainerId ? ` · Trainer ${ev.linkedTrainerId}` : ""}
+                      ({ev.x}, {ev.y})
+                      {ev.linkedTrainerId
+                        ? ` · ${linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId)}`
+                        : ""}
                     </span>
                   </button>
                 </li>
@@ -242,11 +258,9 @@ export function MapViewer({ client, projectId, headRev, onSelectLinkedEntity }: 
             <dl className="crt-map-meta crt-voice-counts">
               <dt>Script</dt>
               <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
-              <dt>Linked Trainer</dt>
+              <dt>Linked Entity</dt>
               <dd>
-                {selectedEvent.linkedTrainerId
-                  ? `Trainer ${selectedEvent.linkedTrainerId}`
-                  : "None"}
+                {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
               </dd>
             </dl>
           )}

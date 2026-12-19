@@ -316,6 +316,7 @@ export function App({
                   client={client}
                   projectId={ready.project.project.id}
                   headRev={ready.project.project.head_rev}
+                  schemas={ready.schemas}
                   onSelectLinkedEntity={(sel) => {
                     leaveEntity(() => {
                       store.selectEntity(sel);

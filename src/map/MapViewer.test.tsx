@@ -71,10 +71,36 @@ function makeEventPayload(
   };
 }
 
-function makeClient(getRevTid: (rev: number) => string) {
+function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
   const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
     const rev = Number(params.rev ?? 0);
     if (name === "entity_search" && params.schema_id === "maps") {
+      if (multiPageMaps && params.offset === 0) {
+        return {
+          project_id: "p-1",
+          rev,
+          schema_id: "maps",
+          items: [{ id: "0:0", label: "Map 0:0" }],
+          total: 2,
+          offset: 0,
+          limit: 50,
+          truncated: true,
+          next_offset: 1,
+        };
+      }
+      if (multiPageMaps && params.offset === 1) {
+        return {
+          project_id: "p-1",
+          rev,
+          schema_id: "maps",
+          items: [{ id: "0:1", label: "Map 0:1" }],
+          total: 2,
+          offset: 1,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+        };
+      }
       return {
         project_id: "p-1",
         rev,
@@ -122,11 +148,19 @@ function makeClient(getRevTid: (rev: number) => string) {
   return { client, invokeCommand };
 }
 
+const SCHEMAS = [{ id: "trainers", label: "Rivals", fields: [] }] as const;
+
 describe("MapViewer", () => {
   it("renders a pixelated Canvas 2D map with integer zoom scaling (AC-001)", async () => {
     const { client } = makeClient(() => "12");
     render(
-      <MapViewer client={client} projectId="p-1" headRev={0} onSelectLinkedEntity={vi.fn()} />,
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={vi.fn()}
+      />,
     );
 
     const canvas = (await screen.findByLabelText(/Map 0:0/)) as HTMLCanvasElement;
@@ -140,7 +174,7 @@ describe("MapViewer", () => {
     expect(canvas.height).toBe(3 * METATILE_PX * 3);
   });
 
-  it("cross-links clicked NPC event on canvas and keyboard list to Trainer and Script (AC-002)", async () => {
+  it("cross-links clicked NPC event on canvas and keyboard list using runtime schema label (AC-002)", async () => {
     const onSelectLinkedEntity = vi.fn();
     const { client } = makeClient(() => "42");
     render(
@@ -148,6 +182,7 @@ describe("MapViewer", () => {
         client={client}
         projectId="p-1"
         headRev={0}
+        schemas={SCHEMAS}
         onSelectLinkedEntity={onSelectLinkedEntity}
       />,
     );
@@ -170,7 +205,7 @@ describe("MapViewer", () => {
     expect(onSelectLinkedEntity).toHaveBeenCalledWith({
       schemaId: "trainers",
       entityId: "42",
-      label: "Trainer 42",
+      label: "Rivals 42",
     });
     expect(await screen.findByText(/0x00100040/)).toBeTruthy();
 
@@ -189,6 +224,7 @@ describe("MapViewer", () => {
         client={client}
         projectId="p-1"
         headRev={0}
+        schemas={SCHEMAS}
         onSelectLinkedEntity={onSelectLinkedEntity}
       />,
     );
@@ -201,11 +237,33 @@ describe("MapViewer", () => {
         client={client}
         projectId="p-1"
         headRev={1}
+        schemas={SCHEMAS}
         onSelectLinkedEntity={onSelectLinkedEntity}
       />,
     );
 
     await waitFor(() => expect(invokeCommand.mock.calls.length).toBeGreaterThan(callsAtRev0));
-    expect(await screen.findByText(/Trainer 99/)).toBeTruthy();
+    expect(await screen.findByText(/Rivals 99/)).toBeTruthy();
+  });
+
+  it("paginates map picker searches and renders kbui Select instead of native select", async () => {
+    const { client, invokeCommand } = makeClient(() => "12", true);
+    const { container } = render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+
+    await screen.findByLabelText(/Map 0:0/);
+    expect(
+      invokeCommand.mock.calls.some(
+        ([name, p]) => name === "entity_search" && p.schema_id === "maps" && p.offset === 1,
+      ),
+    ).toBe(true);
+    expect(container.querySelector("select")).toBeNull();
   });
 });

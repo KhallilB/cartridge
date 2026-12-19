@@ -20,14 +20,6 @@
   font-size: var(--crt-text-sm);
 }
 
-.crt-map-picker select {
-  background: transparent;
-  color: inherit;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-control);
-  padding: 4px var(--crt-space-2);
-}
-
 .crt-map-zoom {
   display: flex;
   align-items: center;

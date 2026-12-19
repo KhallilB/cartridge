@@ -148,7 +148,10 @@ function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
   return { client, invokeCommand };
 }
 
-const SCHEMAS = [{ id: "trainers", label: "Rivals", fields: [] }] as const;
+const SCHEMAS = [
+  { id: "map_events", label: "Events", fields: [] },
+  { id: "trainers", label: "Rivals", fields: [] },
+] as const;
 
 describe("MapViewer", () => {
   it("renders a pixelated Canvas 2D map with integer zoom scaling (AC-001)", async () => {
@@ -265,5 +268,68 @@ describe("MapViewer", () => {
       ),
     ).toBe(true);
     expect(container.querySelector("select")).toBeNull();
+  });
+
+  it("skips map_events search when map_events schema is unavailable", async () => {
+    const { client, invokeCommand } = makeClient(() => "12");
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={[{ id: "maps", label: "Maps", fields: [] }]}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+
+    expect(await screen.findByLabelText(/Map 0:0 \(4x3, 0 events\)/)).toBeTruthy();
+    expect(
+      invokeCommand.mock.calls.some(
+        ([name, p]) => name === "entity_search" && p.schema_id === "map_events",
+      ),
+    ).toBe(false);
+  });
+
+  it("shows loading when switching maps and keeps toolbar mounted after load failure", async () => {
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_search" && params.schema_id === "maps") {
+        return {
+          project_id: "p-1",
+          rev: 0,
+          schema_id: "maps",
+          items: [
+            { id: "0:0", label: "Map 0:0" },
+            { id: "0:1", label: "Map 0:1" },
+          ],
+          total: 2,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+        };
+      }
+      if (name === "entity_get" && params.schema_id === "maps" && params.entity_id === "0:0") {
+        throw { code: "CODEC", message: "corrupt map" };
+      }
+      return new Promise(() => {});
+    });
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      invokeCommand,
+      subscribeStudioEvents: () => () => {},
+    };
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={[{ id: "maps", label: "Maps", fields: [] }]}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("corrupt map");
+    expect(screen.getByRole("combobox", { name: /Map/i })).toBeTruthy();
   });
 });

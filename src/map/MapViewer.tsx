@@ -88,10 +88,14 @@ export function MapViewer({
     };
   }, [client, headRev, projectId]);
 
+  const hasMapEvents = schemas.some((s) => s.id === "map_events");
+
   useEffect(() => {
     if (!selectedMapId) return;
     let active = true;
-    setViewer((prev) => (prev.status === "ready" ? prev : { status: "loading" }));
+    setViewer((prev) =>
+      prev.status === "ready" && prev.map.id === selectedMapId ? prev : { status: "loading" },
+    );
 
     void loadMapSnapshot(
       client.invokeCommand,
@@ -100,6 +104,7 @@ export function MapViewer({
       projectId,
       selectedMapId,
       headRev,
+      hasMapEvents,
     )
       .then((snap) => {
         if (active) setViewer({ status: "ready", rev: headRev, ...snap });
@@ -110,7 +115,7 @@ export function MapViewer({
     return () => {
       active = false;
     };
-  }, [client, headRev, projectId, selectedMapId]);
+  }, [client, hasMapEvents, headRev, projectId, selectedMapId]);
 
   const decoded = useMemo(
     () => (viewer.status === "ready" ? decodeMapRgba(viewer.map) : null),
@@ -159,19 +164,7 @@ export function MapViewer({
     }
   };
 
-  if (viewer.status === "error")
-    return (
-      <p className="wb-empty" role="alert">
-        Failed to load map: {viewer.message}
-      </p>
-    );
-  if (viewer.status === "loading" || !decoded) return <p className="wb-empty">Loading map…</p>;
-  if (!decoded.ok)
-    return (
-      <p className="wb-empty" role="alert">
-        Map decode error: {decoded.error}
-      </p>
-    );
+  const revLabel = viewer.status === "ready" ? `r${viewer.rev}` : `r${headRev}`;
 
   return (
     <section className="crt-map-viewer" aria-label="Map viewer">
@@ -187,7 +180,7 @@ export function MapViewer({
         />
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
-            r{viewer.rev} · {scale}x
+            {revLabel} · {scale}x
           </span>
           <Button
             size="sm"
@@ -210,60 +203,74 @@ export function MapViewer({
         </div>
       </div>
 
-      <div className="crt-map-body">
-        <div className="crt-map-stage">
-          <MapCanvas
-            mapId={viewer.map.id}
-            image={decoded.value}
-            events={viewer.events}
-            selectedEventId={selectedEventId}
-            scale={scale}
-            onSelectEvent={activateEvent}
-          />
+      {viewer.status === "error" ? (
+        <p className="wb-empty" role="alert">
+          Failed to load map: {viewer.message}
+        </p>
+      ) : viewer.status === "loading" || !decoded ? (
+        <p className="wb-empty">Loading map…</p>
+      ) : !decoded.ok ? (
+        <p className="wb-empty" role="alert">
+          Map decode error: {decoded.error}
+        </p>
+      ) : (
+        <div className="crt-map-body">
+          <div className="crt-map-stage">
+            <MapCanvas
+              mapId={viewer.map.id}
+              image={decoded.value}
+              events={viewer.events}
+              selectedEventId={selectedEventId}
+              scale={scale}
+              onSelectEvent={activateEvent}
+            />
+          </div>
+          <aside className="crt-map-sidebar">
+            <h3 className="crt-map-heading crt-voice-names">Events ({viewer.events.length})</h3>
+            <ul
+              aria-label="Map events"
+              className="crt-map-event-list"
+              onKeyDown={handleListKeyDown}
+            >
+              {viewer.events.map((ev) => {
+                const selected = ev.id === selectedEventId;
+                return (
+                  <li key={ev.id}>
+                    <button
+                      type="button"
+                      ref={(el) => {
+                        if (el) itemRefs.current.set(ev.id, el);
+                        else itemRefs.current.delete(ev.id);
+                      }}
+                      aria-pressed={selected}
+                      className={selected ? "crt-map-event-item is-selected" : "crt-map-event-item"}
+                      onClick={() => activateEvent(ev)}
+                    >
+                      <span className="crt-voice-names">NPC #{ev.localId}</span>
+                      <span className="wb-palette-meta crt-voice-counts">
+                        ({ev.x}, {ev.y})
+                        {ev.linkedTrainerId
+                          ? ` · ${linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId)}`
+                          : ""}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+            {selectedEvent && (
+              <dl className="crt-map-meta crt-voice-counts">
+                <dt>Script</dt>
+                <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
+                <dt>Linked Entity</dt>
+                <dd>
+                  {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
+                </dd>
+              </dl>
+            )}
+          </aside>
         </div>
-
-        <aside className="crt-map-sidebar">
-          <h3 className="crt-map-heading crt-voice-names">Events ({viewer.events.length})</h3>
-          <ul aria-label="Map events" className="crt-map-event-list" onKeyDown={handleListKeyDown}>
-            {viewer.events.map((ev) => {
-              const selected = ev.id === selectedEventId;
-              return (
-                <li key={ev.id}>
-                  <button
-                    type="button"
-                    ref={(el) => {
-                      if (el) itemRefs.current.set(ev.id, el);
-                      else itemRefs.current.delete(ev.id);
-                    }}
-                    aria-pressed={selected}
-                    className={selected ? "crt-map-event-item is-selected" : "crt-map-event-item"}
-                    onClick={() => activateEvent(ev)}
-                  >
-                    <span className="crt-voice-names">NPC #{ev.localId}</span>
-                    <span className="wb-palette-meta crt-voice-counts">
-                      ({ev.x}, {ev.y})
-                      {ev.linkedTrainerId
-                        ? ` · ${linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId)}`
-                        : ""}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-
-          {selectedEvent && (
-            <dl className="crt-map-meta crt-voice-counts">
-              <dt>Script</dt>
-              <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
-              <dt>Linked Entity</dt>
-              <dd>
-                {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
-              </dd>
-            </dl>
-          )}
-        </aside>
-      </div>
+      )}
     </section>
   );
 }

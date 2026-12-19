@@ -68,6 +68,16 @@ pub fn run() {
                 writer.clone(),
                 events.clone(),
             );
+            let agent_host = Arc::new(agent::host::AgentHost::new(
+                agent::config::AgentConfigStore::new(
+                    &data_dir,
+                    Arc::new(agent::config::OsKeychainSecretStore),
+                ),
+                Arc::clone(runtime_state.registry()),
+                writer.clone(),
+                events.clone(),
+                runtime_state.capabilities_handle(),
+            )?);
             let mcp_handle = tauri::async_runtime::block_on(mcp::start_mcp_server(
                 mcp::McpConfig::new(data_dir),
                 Arc::clone(runtime_state.registry()),
@@ -75,6 +85,7 @@ pub fn run() {
                 events,
                 runtime_state.capabilities_handle(),
             ))?;
+            app.manage(agent_host);
             app.manage(runtime_state);
             app.manage(mcp_handle);
             Ok(())
@@ -83,6 +94,11 @@ pub fn run() {
             runtime_status,
             runtime::bridge::command_list,
             runtime::bridge::command_invoke,
+            runtime::bridge::agent_configure,
+            runtime::bridge::agent_status,
+            runtime::bridge::agent_test_connection,
+            runtime::bridge::agent_send_message,
+            runtime::bridge::agent_cancel_turn,
             runtime::emulator::emu_frame,
             mcp::connection::mcp_connection,
             mcp::connection::mcp_session_token,
@@ -101,6 +117,9 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
         if let Err(e) = emu.flush_battery_save() {
             eprintln!("{e}");
         }
+    }
+    if let Some(agent_host) = app.try_state::<Arc<agent::host::AgentHost>>() {
+        agent_host.cancel_turn();
     }
     if let Some(mcp_handle) = app.try_state::<mcp::McpServerHandle>() {
         mcp_handle.shutdown_now();

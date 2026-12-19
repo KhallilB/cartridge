@@ -1,0 +1,525 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde_json::{json, Value};
+use tokio::net::TcpListener;
+
+use crate::agent::config::{AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind};
+use crate::agent::config_tests::MemorySecretStore;
+use crate::agent::host::{AgentHost, AgentSendInput};
+use crate::persistence::store::ProjectStore;
+use crate::runtime::events::{EventBus, StudioEventKind};
+use crate::runtime::registry::{register_core_commands, CommandRegistry};
+use crate::runtime::writer::ProjectWriter;
+
+async fn setup_host(label: &str) -> (std::path::PathBuf, Arc<AgentHost>, ProjectWriter, EventBus) {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "cartridge-agent-host-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let store = ProjectStore::open(&dir).expect("open store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+    writer
+        .create_project("proj-1", "Test ROM", b"base-rom-bytes!!")
+        .await
+        .expect("create project");
+    let mut reg = CommandRegistry::new();
+    register_core_commands(&mut reg).expect("register core");
+    let cfg_store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let host = Arc::new(
+        AgentHost::new(
+            cfg_store,
+            Arc::new(reg),
+            writer.clone(),
+            events.clone(),
+            Arc::new(RwLock::new(BTreeSet::new())),
+        )
+        .expect("agent host"),
+    );
+    (dir, host, writer, events)
+}
+
+async fn spawn_mock(router: Router) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    format!("http://{addr}")
+}
+
+#[tokio::test]
+async fn streaming_tool_loop_dispatches_via_registry_emits_events_and_stages_without_committing() {
+    let (dir, host, writer, events) = setup_host("tool-loop").await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen_tools = Arc::new(RwLock::new(Vec::<String>::new()));
+
+    type ToolLoopState = (Arc<AtomicUsize>, Arc<RwLock<Vec<String>>>);
+    let app = Router::new()
+        .route(
+            "/chat/completions",
+            post(
+                |State((calls, seen_tools)): State<ToolLoopState>, Json(body): Json<Value>| async move {
+                    if let Some(arr) = body.get("tools").and_then(Value::as_array) {
+                        let names = arr
+                            .iter()
+                            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+                            .map(str::to_owned)
+                            .collect();
+                        *seen_tools.write().expect("write tools") = names;
+                    }
+                    let round = calls.fetch_add(1, Ordering::SeqCst);
+                    let sse = if round == 0 {
+                        let args = json!({
+                            "id": "prop-agent-1",
+                            "project_id": "proj-1",
+                            "request_id": "req-agent-1",
+                            "expected_revision": 0,
+                            "patches": [{"offset": 0, "bytes": [0x42]}]
+                        })
+                        .to_string();
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({
+                                "choices": [{
+                                    "delta": {
+                                        "tool_calls": [{
+                                            "index": 0,
+                                            "id": "call_1",
+                                            "function": {"name": "changes_propose", "arguments": args}
+                                        }]
+                                    }
+                                }]
+                            })
+                        )
+                    } else {
+                        format!(
+                            "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"content": "Staged "}}]}),
+                            json!({"choices": [{"delta": {"content": "proposal."}}]}),
+                        )
+                    };
+                    Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .expect("resp")
+                },
+            ),
+        )
+        .with_state((calls, seen_tools.clone()));
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local-test".into(),
+        base_url: Some(base_url),
+        api_key: None,
+    })
+    .expect("configure");
+
+    let mut rx = events.subscribe();
+    let reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "Stage a 1-byte patch".into(),
+        })
+        .await
+        .expect("send message");
+
+    assert_eq!(reply.content, "Staged proposal.");
+    assert_eq!(
+        writer.get_project("proj-1").await.expect("proj").head_rev,
+        0,
+        "agent must never commit mutations without local approval"
+    );
+
+    let advertised = seen_tools.read().expect("read tools").clone();
+    assert!(advertised.contains(&"changes_propose".to_owned()));
+    assert!(!advertised.contains(&"changes_commit".to_owned()));
+    assert!(!advertised.contains(&"changes_reject".to_owned()));
+    assert!(!advertised.contains(&"checkpoint_rewind".to_owned()));
+
+    let mut kinds = Vec::new();
+    while let Ok(ev) = rx.try_recv() {
+        kinds.push(ev.kind);
+    }
+    assert!(kinds.contains(&StudioEventKind::AgentToolCall));
+    assert!(kinds.contains(&StudioEventKind::ProposalCreated));
+    assert!(kinds.contains(&StudioEventKind::AgentMessage));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn embedded_agent_commit_mutation_attempt_fails_closed_with_local_approval_required() {
+    let (dir, host, writer, events) = setup_host("approval-block").await;
+    let calls = Arc::new(AtomicUsize::new(0));
+
+    let app = Router::new()
+        .route(
+            "/chat/completions",
+            post(|State(calls): State<Arc<AtomicUsize>>| async move {
+                let round = calls.fetch_add(1, Ordering::SeqCst);
+                let sse = if round == 0 {
+                    let args = json!({"project_id": "proj-1", "proposal_id": "prop-1"}).to_string();
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({
+                            "choices": [{
+                                "delta": {
+                                    "tool_calls": [{
+                                        "index": 0,
+                                        "id": "call_commit",
+                                        "function": {"name": "changes_commit", "arguments": args}
+                                    }]
+                                }
+                            }]
+                        })
+                    )
+                } else {
+                    format!(
+                        "data: {}\n\ndata: [DONE]\n\n",
+                        json!({"choices": [{"delta": {"content": "Needs your approval."}}]}),
+                    )
+                };
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        )
+        .with_state(calls);
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local-test".into(),
+        base_url: Some(base_url),
+        api_key: None,
+    })
+    .expect("configure");
+
+    let mut rx = events.subscribe();
+    let reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "Commit directly".into(),
+        })
+        .await
+        .expect("turn finishes with tool error");
+    assert_eq!(reply.content, "Needs your approval.");
+    assert_eq!(
+        writer.get_project("proj-1").await.expect("proj").head_rev,
+        0
+    );
+
+    let mut saw_approval_block = false;
+    while let Ok(ev) = rx.try_recv() {
+        if ev.kind == StudioEventKind::AgentToolCall
+            && ev.payload.get("code").and_then(Value::as_str) == Some("LOCAL_APPROVAL_REQUIRED")
+        {
+            saw_approval_block = true;
+        }
+    }
+    assert!(saw_approval_block, "must emit LOCAL_APPROVAL_REQUIRED");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn in_flight_turn_cancels_cleanly_via_cancellation_token() {
+    let (dir, host, _writer, events) = setup_host("cancel").await;
+    let app = Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            let stream = futures_util::stream::once(async {
+                Ok::<_, std::io::Error>(format!(
+                    "data: {}\n\n",
+                    json!({"choices": [{"delta": {"content": "working..."}}]})
+                ))
+            })
+            .chain(futures_util::stream::pending());
+            Response::builder()
+                .header("content-type", "text/event-stream")
+                .body(Body::from_stream(stream))
+                .expect("resp")
+        }),
+    );
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local-test".into(),
+        base_url: Some(base_url),
+        api_key: None,
+    })
+    .expect("configure");
+
+    let mut rx = events.subscribe();
+    let host_clone = Arc::clone(&host);
+    let task = tokio::spawn(async move {
+        host_clone
+            .send_message(AgentSendInput {
+                project_id: "proj-1".into(),
+                prompt: "stream forever".into(),
+            })
+            .await
+    });
+
+    // Wait for first streamed delta before cancelling.
+    let first = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .expect("delta timeout")
+        .expect("delta event");
+    assert_eq!(first.kind, StudioEventKind::AgentMessage);
+
+    assert!(host.cancel_turn(), "active turn should be cancelled");
+    let err = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("cancel join timeout")
+        .expect("task join")
+        .expect_err("turn must return Cancelled");
+    assert_eq!(err, AgentError::Cancelled);
+    assert_eq!(err.code(), "TURN_CANCELLED");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn anthropic_gemini_streaming_and_secret_redaction_on_provider_error() {
+    let (dir, host, _writer, events) = setup_host("providers").await;
+    let secret = "sk-ant-top-secret-4242";
+
+    let app = Router::new()
+        .route(
+            "/v1/models",
+            get(|headers: HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) == Some("sk-ant-top-secret-4242") {
+                    (StatusCode::OK, Json(json!({"data": []}))).into_response()
+                } else {
+                    (StatusCode::UNAUTHORIZED, "bad key: sk-ant-top-secret-4242").into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/messages",
+            post(|headers: HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("sk-ant-top-secret-4242") {
+                    return (StatusCode::UNAUTHORIZED, "rejected sk-ant-top-secret-4242").into_response();
+                }
+                let sse = format!(
+                    "data: {}\n\ndata: {}\n\n",
+                    json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hi from Anthropic"}}),
+                    json!({"type": "message_stop"})
+                );
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        )
+        .route(
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            post(|headers: HeaderMap| async move {
+                let key = headers.get("x-goog-api-key").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if key == "bad-gemini-key" {
+                    return (StatusCode::UNAUTHORIZED, format!("invalid key {key}")).into_response();
+                }
+                let sse = format!(
+                    "data: {}\n\n",
+                    json!({"candidates": [{"content": {"parts": [{"text": "Hi from Gemini"}]}}]})
+                );
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            }),
+        );
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::Anthropic,
+        model: "claude-sonnet-4-5".into(),
+        base_url: Some(base_url.clone()),
+        api_key: Some(secret.into()),
+    })
+    .expect("configure anthropic");
+    assert!(host.test_connection().await.is_ok());
+
+    let reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "hello".into(),
+        })
+        .await
+        .expect("anthropic turn");
+    assert_eq!(reply.content, "Hi from Anthropic");
+
+    // Gemini happy path + redacted error path.
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::Gemini,
+        model: "gemini-2.5-pro".into(),
+        base_url: Some(base_url.clone()),
+        api_key: Some("good-gemini-key".into()),
+    })
+    .expect("configure gemini");
+    let g_reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "hello".into(),
+        })
+        .await
+        .expect("gemini turn");
+    assert_eq!(g_reply.content, "Hi from Gemini");
+
+    let mut rx = events.subscribe();
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::Gemini,
+        model: "gemini-2.5-pro".into(),
+        base_url: Some(base_url),
+        api_key: Some("bad-gemini-key".into()),
+    })
+    .expect("configure bad gemini");
+    let err = host
+        .send_message(AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "hello".into(),
+        })
+        .await
+        .expect_err("401 must fail");
+    assert_eq!(err.code(), "PROVIDER_ERROR");
+    assert!(!err.to_string().contains("bad-gemini-key"));
+
+    let ev = rx.try_recv().expect("agent.error event");
+    assert_eq!(ev.kind, StudioEventKind::AgentError);
+    assert!(!ev.payload.to_string().contains("bad-gemini-key"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn includes_project_id_in_provider_context_and_blocks_control_tools_before_dispatch() {
+    use crate::runtime::registry::{CommandMeta, RiskLevel};
+    use std::sync::atomic::AtomicBool;
+
+    let dir =
+        std::env::temp_dir().join(format!("cartridge-agent-allowlist-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let store = ProjectStore::open(&dir).expect("open store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+    writer
+        .create_project("proj-selected-99", "Test ROM", b"base-rom-bytes!!")
+        .await
+        .expect("create project");
+
+    let control_invoked = Arc::new(AtomicBool::new(false));
+    let control_flag = Arc::clone(&control_invoked);
+    let mut reg = CommandRegistry::new();
+    register_core_commands(&mut reg).expect("register core");
+    reg.register(
+        CommandMeta {
+            name: "emu_input".into(),
+            description: "Press GBA buttons".into(),
+            risk: RiskLevel::Control,
+            required_capabilities: vec![],
+            input_schema: json!({"type": "object", "additionalProperties": false, "required": [], "properties": {}}),
+        },
+        Arc::new(move |_p, _c| {
+            control_flag.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(json!({"pressed": true})) })
+        }),
+    )
+    .expect("register control command");
+
+    let cfg_store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let host = Arc::new(
+        AgentHost::new(
+            cfg_store,
+            Arc::new(reg),
+            writer,
+            events.clone(),
+            Arc::new(RwLock::new(BTreeSet::new())),
+        )
+        .expect("host"),
+    );
+
+    type CaptureState = (Arc<AtomicUsize>, Arc<RwLock<Option<Value>>>);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let first_body = Arc::new(RwLock::new(None::<Value>));
+    let app = Router::new()
+        .route(
+            "/chat/completions",
+            post(
+                |State((calls, cap)): State<CaptureState>, Json(body): Json<Value>| async move {
+                    let round = calls.fetch_add(1, Ordering::SeqCst);
+                    let sse = if round == 0 {
+                        *cap.write().expect("write cap") = Some(body);
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"tool_calls": [{
+                                "index": 0, "id": "c_ctrl",
+                                "function": {"name": "emu_input", "arguments": "{}"}
+                            }]}}]})
+                        )
+                    } else {
+                        format!(
+                            "data: {}\n\ndata: [DONE]\n\n",
+                            json!({"choices": [{"delta": {"content": "Control blocked."}}]})
+                        )
+                    };
+                    Response::builder()
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from(sse))
+                        .expect("resp")
+                },
+            ),
+        )
+        .with_state((calls, first_body.clone()));
+
+    let base_url = spawn_mock(app).await;
+    host.configure(AgentConfigureInput {
+        provider: ProviderKind::OpenAiCompatible,
+        model: "local".into(),
+        base_url: Some(base_url),
+        api_key: None,
+    })
+    .expect("configure");
+
+    let reply = host
+        .send_message(AgentSendInput {
+            project_id: "proj-selected-99".into(),
+            prompt: "List checkpoints".into(),
+        })
+        .await
+        .expect("turn completes");
+    assert_eq!(reply.content, "Control blocked.");
+    assert!(
+        !control_invoked.load(Ordering::SeqCst),
+        "RiskLevel::Control command must be blocked before CommandRegistry::dispatch"
+    );
+    let req_body = first_body
+        .read()
+        .expect("read cap")
+        .clone()
+        .expect("captured first request");
+    assert!(
+        req_body.to_string().contains("proj-selected-99"),
+        "provider context must include selected project_id"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+use futures_util::StreamExt;

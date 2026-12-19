@@ -182,3 +182,37 @@ export interface CheckpointListResponse {
   readonly truncated: boolean;
   readonly next_offset: number | null;
 }
+
+export type ProviderKind = "anthropic" | "open_ai" | "gemini" | "open_ai_compatible";
+
+export interface AgentConfigureInput {
+  readonly provider: ProviderKind;
+  readonly model: string;
+  readonly base_url?: string | null;
+  readonly api_key?: string | null;
+}
+
+export interface AgentStatus {
+  readonly configured: boolean;
+  readonly provider: ProviderKind | null;
+  readonly model: string | null;
+  readonly base_url: string | null;
+  readonly has_key: boolean;
+}
+
+export interface AgentTestResult {
+  readonly ok: boolean;
+  readonly provider: ProviderKind;
+  readonly model: string;
+}
+
+export interface AgentSendInput {
+  readonly project_id: string;
+  readonly prompt: string;
+}
+
+export interface AgentTurnReply {
+  readonly turn_id: string;
+  readonly content: string;
+  readonly tool_calls: number;
+}

@@ -1,0 +1,33 @@
+.crt-agent-onboarding {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+  padding: var(--crt-space-4);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-value);
+  max-width: 480px;
+}
+
+.crt-agent-onboarding-title {
+  margin: 0;
+  font-size: var(--crt-text-base);
+  line-height: var(--crt-leading-heading);
+}
+
+.crt-agent-onboarding-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+
+.crt-agent-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+}
+
+.crt-agent-actions-end {
+  margin-left: auto;
+}

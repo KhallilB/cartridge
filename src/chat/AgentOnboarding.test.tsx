@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AgentAccess } from "../ipc/client";
+import type { AgentStatus } from "../ipc/types";
+import { AgentOnboarding } from "./AgentOnboarding";
+
+beforeEach(() => {
+  vi.spyOn(Storage.prototype, "setItem");
+});
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
+  return {
+    configure: vi.fn(async (input) => ({
+      configured: true,
+      provider: input.provider,
+      model: input.model,
+      base_url: input.base_url ?? null,
+      has_key: Boolean(input.api_key),
+    })),
+    status: vi.fn(
+      async (): Promise<AgentStatus> => ({
+        configured: false,
+        provider: null,
+        model: null,
+        base_url: null,
+        has_key: false,
+      }),
+    ),
+    testConnection: vi.fn(async () => ({
+      ok: true,
+      provider: "anthropic" as const,
+      model: "claude",
+    })),
+    sendMessage: vi.fn(async () => ({ turn_id: "turn-1", content: "ok", tool_calls: 0 })),
+    cancelTurn: vi.fn(async () => false),
+    ...overrides,
+  };
+}
+
+describe("AgentOnboarding", () => {
+  it("submits provider config via agent_configure, clears secret immediately, and writes no storage", async () => {
+    const agent = makeAgent();
+    const onConfigured = vi.fn();
+    render(<AgentOnboarding agent={agent} onConfigured={onConfigured} onSkip={vi.fn()} />);
+
+    const modelInput = screen.getByLabelText("Model") as HTMLInputElement;
+    const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    expect(keyInput.type).toBe("password");
+
+    fireEvent.change(modelInput, { target: { value: "claude-sonnet-4" } });
+    fireEvent.change(keyInput, { target: { value: "sk-ant-secret-123" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    // Cleared synchronously before the async promise settles.
+    expect(keyInput.value).toBe("");
+
+    await waitFor(() => expect(onConfigured).toHaveBeenCalledTimes(1));
+    expect(agent.configure).toHaveBeenCalledWith({
+      provider: "anthropic",
+      model: "claude-sonnet-4",
+      base_url: null,
+      api_key: "sk-ant-secret-123",
+    });
+    expect(Storage.prototype.setItem).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when model is empty and forwards null api_key so backend can reuse saved keys", async () => {
+    const agent = makeAgent();
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/model/i);
+    expect(agent.configure).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith({
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        base_url: null,
+        api_key: null,
+      }),
+    );
+  });
+
+  it("clears secret and shows inline error when agent_configure rejects", async () => {
+    const agent = makeAgent({
+      configure: vi.fn(async () => {
+        throw { code: "INVALID_PARAMS", message: "invalid api key" };
+      }),
+    });
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+
+    const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
+    fireEvent.change(keyInput, { target: { value: "bad-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(keyInput.value).toBe("");
+    expect((await screen.findByRole("alert")).textContent).toContain("invalid api key");
+  });
+
+  it("configures entered form values before testing the connection and skips manually", async () => {
+    const agent = makeAgent();
+    const onSkip = vi.fn();
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={onSkip} />);
+
+    const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
+    fireEvent.change(keyInput, { target: { value: "sk-test-key" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+
+    expect(keyInput.value).toBe("");
+    await waitFor(() => expect(agent.testConnection).toHaveBeenCalledTimes(1));
+    expect(agent.configure).toHaveBeenCalledWith({
+      provider: "anthropic",
+      model: "claude-sonnet-4",
+      base_url: null,
+      api_key: "sk-test-key",
+    });
+    expect(await screen.findByText(/connected/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Skip/i }));
+    expect(onSkip).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects non-https remote base URLs and allows loopback http for open_ai_compatible", async () => {
+    const agent = makeAgent();
+    render(
+      <AgentOnboarding
+        agent={agent}
+        initialStatus={{
+          configured: false,
+          provider: "open_ai_compatible",
+          model: "qwen2.5-coder",
+          base_url: null,
+          has_key: false,
+        }}
+        onConfigured={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    const urlInput = screen.getByLabelText("Endpoint URL (optional)");
+    fireEvent.change(urlInput, { target: { value: "http://example.com/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect((await screen.findByRole("alert")).textContent).toMatch(/https/i);
+    expect(agent.configure).not.toHaveBeenCalled();
+
+    fireEvent.change(urlInput, { target: { value: "http://127.0.0.1:11434/v1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() => expect(agent.configure).toHaveBeenCalledTimes(1));
+    expect(agent.configure).toHaveBeenCalledWith({
+      provider: "open_ai_compatible",
+      model: "qwen2.5-coder",
+      base_url: "http://127.0.0.1:11434/v1",
+      api_key: null,
+    });
+  });
+});

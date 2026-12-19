@@ -169,4 +169,10 @@ describe("MCP connection panel", () => {
     render(<App client={createPreviewStudioClient()} />);
     expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
   });
+
+  it("suppresses Cmd+K command palette while the MCP dialog is open", async () => {
+    await openPanel();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+  });
 });

@@ -189,14 +189,14 @@ export function App({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!openDialogShown) setPaletteOpen((prev) => !prev);
+        if (!openDialogShown && !mcpDialogOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openDialogShown]);
+  }, [openDialogShown, mcpDialogOpen]);
 
   /** Runs an action that replaces the open entity, asking first if edits would be lost. */
   const leaveEntity = (run: () => void) => {

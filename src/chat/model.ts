@@ -38,7 +38,15 @@ export function buildChatTimeline(
   const byPropId = new Map<string, ProposalSummary>(proposals.map((p) => [p.id, p]));
   const items: ChatItem[] = [];
   const assistantIndex = new Map<string, number>();
-  const toolIndex = new Map<string, number>();
+  const openTools = new Map<string, number[]>();
+
+  const closeAssistant = (turnId: string) => {
+    const idx = assistantIndex.get(turnId);
+    if (idx === undefined) return;
+    const prev = items[idx];
+    if (prev?.kind === "assistant" && !prev.done) items[idx] = { ...prev, done: true };
+    assistantIndex.delete(turnId);
+  };
 
   for (const ev of activity) {
     const p = isObj(ev.payload) ? ev.payload : {};
@@ -52,35 +60,56 @@ export function buildChatTimeline(
         if (existingIdx !== undefined) {
           const prev = items[existingIdx];
           if (prev?.kind === "assistant") {
-            items[existingIdx] = {
-              ...prev,
-              text: content ?? `${prev.text}${delta}`,
-              done,
-            };
+            items[existingIdx] = { ...prev, text: content ?? `${prev.text}${delta}`, done };
           }
         } else {
           assistantIndex.set(turnId, items.length);
-          items.push({ kind: "assistant", id: `msg-${turnId}`, text: content ?? delta, done });
+          items.push({
+            kind: "assistant",
+            id: `msg-${turnId}-${ev.seq}`,
+            text: content ?? delta,
+            done,
+          });
         }
+        if (done) assistantIndex.delete(turnId);
         break;
       }
       case "agent.tool_call": {
+        const turnId = asStr(p.turn_id) ?? `ev-${ev.seq}`;
         const callId = asStr(p.call_id) ?? `ev-${ev.seq}`;
         const tool = asStr(p.tool) ?? "tool";
         const rawStatus = asStr(p.status);
         const status = rawStatus === "completed" || rawStatus === "error" ? rawStatus : "started";
-        const next: ChatItem = {
-          kind: "tool",
-          id: `tool-${callId}`,
-          tool,
-          status,
-          message: asStr(p.message),
-        };
-        const existingIdx = toolIndex.get(callId);
-        if (existingIdx !== undefined) items[existingIdx] = next;
-        else {
-          toolIndex.set(callId, items.length);
-          items.push(next);
+        closeAssistant(turnId);
+        const key = `${turnId}\0${callId}\0${tool}`;
+        const queue = openTools.get(key);
+        if (status === "started") {
+          const idx = items.length;
+          items.push({
+            kind: "tool",
+            id: `tool-${ev.seq}`,
+            tool,
+            status,
+            message: asStr(p.message),
+          });
+          if (queue) queue.push(idx);
+          else openTools.set(key, [idx]);
+        } else {
+          const openIdx = queue?.shift();
+          if (openIdx !== undefined) {
+            const prev = items[openIdx];
+            if (prev?.kind === "tool") {
+              items[openIdx] = { ...prev, status, message: asStr(p.message) };
+            }
+          } else {
+            items.push({
+              kind: "tool",
+              id: `tool-${ev.seq}`,
+              tool,
+              status,
+              message: asStr(p.message),
+            });
+          }
         }
         break;
       }

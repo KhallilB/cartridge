@@ -27,13 +27,13 @@ describe("buildChatTimeline", () => {
     const items = buildChatTimeline(
       [
         ev(1, "agent.message", { turn_id: "t1", delta: "Hel", done: false }),
-        ev(2, "agent.tool_call", {
+        ev(2, "agent.message", { turn_id: "t1", delta: "lo", done: true }),
+        ev(3, "agent.tool_call", {
           turn_id: "t1",
           call_id: "c1",
           tool: "entity_get",
           status: "started",
         }),
-        ev(3, "agent.message", { turn_id: "t1", delta: "lo", done: true }),
         ev(4, "agent.tool_call", {
           turn_id: "t1",
           call_id: "c1",
@@ -45,8 +45,8 @@ describe("buildChatTimeline", () => {
     );
 
     expect(items).toEqual([
-      { kind: "assistant", id: "msg-t1", text: "Hello", done: true },
-      { kind: "tool", id: "tool-c1", tool: "entity_get", status: "completed", message: null },
+      { kind: "assistant", id: "msg-t1-1", text: "Hello", done: true },
+      { kind: "tool", id: "tool-3", tool: "entity_get", status: "completed", message: null },
     ]);
   });
 
@@ -77,5 +77,59 @@ describe("buildChatTimeline", () => {
     });
     expect(items[1]).toEqual({ kind: "revision", id: "rev-2-2", rev: 2 });
     expect(items[2]?.kind).toBe("checkpoint");
+  });
+
+  it("preserves assistant prose segments across tool rounds and separates reused call_ids", () => {
+    const items = buildChatTimeline(
+      [
+        ev(1, "agent.message", { turn_id: "t1", delta: "First ", done: false }),
+        ev(2, "agent.tool_call", {
+          turn_id: "t1",
+          call_id: "gemini_0",
+          tool: "entity_get",
+          status: "started",
+        }),
+        ev(3, "agent.tool_call", {
+          turn_id: "t1",
+          call_id: "gemini_0",
+          tool: "entity_get",
+          status: "completed",
+        }),
+        ev(4, "agent.message", { turn_id: "t1", delta: "Second.", done: false }),
+        ev(5, "agent.tool_call", {
+          turn_id: "t1",
+          call_id: "gemini_0",
+          tool: "entity_search",
+          status: "started",
+        }),
+        ev(6, "agent.tool_call", {
+          turn_id: "t1",
+          call_id: "gemini_0",
+          tool: "entity_search",
+          status: "error",
+          message: "boom",
+        }),
+        ev(7, "agent.message", { turn_id: "t1", content: "Final.", done: true }),
+      ],
+      [],
+    );
+
+    expect(items.map((i) => i.kind)).toEqual([
+      "assistant",
+      "tool",
+      "assistant",
+      "tool",
+      "assistant",
+    ]);
+    expect(items[0]).toMatchObject({ kind: "assistant", text: "First ", done: true });
+    expect(items[1]).toMatchObject({ kind: "tool", tool: "entity_get", status: "completed" });
+    expect(items[2]).toMatchObject({ kind: "assistant", text: "Second.", done: true });
+    expect(items[3]).toMatchObject({
+      kind: "tool",
+      tool: "entity_search",
+      status: "error",
+      message: "boom",
+    });
+    expect(items[4]).toMatchObject({ kind: "assistant", text: "Final.", done: true });
   });
 });

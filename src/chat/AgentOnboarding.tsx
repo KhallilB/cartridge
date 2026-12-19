@@ -60,15 +60,11 @@ export function AgentOnboarding({
   const [notice, setNotice] = useState<string | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
 
-  const needsKey = provider !== "open_ai_compatible" && !initialStatus?.has_key;
-
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
   };
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (busy !== "idle") return;
+  const configureFromForm = async (): Promise<AgentStatus | null> => {
     const rawKey = apiKeyRef.current?.value.trim() ?? "";
     clearSecretInput();
     setError(null);
@@ -77,27 +73,28 @@ export function AgentOnboarding({
     const trimmedModel = model.trim();
     if (!trimmedModel) {
       setError("Model name is required.");
-      return;
+      return null;
     }
     const urlError = validateBaseUrl(provider, baseUrl);
     if (urlError) {
       setError(urlError);
-      return;
+      return null;
     }
-    if (needsKey && !rawKey) {
-      setError("API key is required for this provider.");
-      return;
-    }
+    return agent.configure({
+      provider,
+      model: trimmedModel,
+      base_url: baseUrl.trim() || null,
+      api_key: rawKey || null,
+    });
+  };
 
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (busy !== "idle") return;
     setBusy("saving");
     try {
-      const status = await agent.configure({
-        provider,
-        model: trimmedModel,
-        base_url: baseUrl.trim() || null,
-        api_key: rawKey || null,
-      });
-      onConfigured(status);
+      const status = await configureFromForm();
+      if (status) onConfigured(status);
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
@@ -107,10 +104,10 @@ export function AgentOnboarding({
 
   const handleTest = async () => {
     if (busy !== "idle") return;
-    setError(null);
-    setNotice(null);
     setBusy("testing");
     try {
+      const configured = await configureFromForm();
+      if (!configured) return;
       const res = await agent.testConnection();
       setNotice(
         res.ok

@@ -70,7 +70,7 @@ describe("AgentOnboarding", () => {
     expect(Storage.prototype.setItem).not.toHaveBeenCalled();
   });
 
-  it("fails closed when API key is missing for cloud provider or model is empty", async () => {
+  it("fails closed when model is empty and forwards null api_key so backend can reuse saved keys", async () => {
     const agent = makeAgent();
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
 
@@ -83,8 +83,14 @@ describe("AgentOnboarding", () => {
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
-    expect((await screen.findByRole("alert")).textContent).toMatch(/api key/i);
-    expect(agent.configure).not.toHaveBeenCalled();
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith({
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        base_url: null,
+        api_key: null,
+      }),
+    );
   });
 
   it("clears secret and shows inline error when agent_configure rejects", async () => {
@@ -104,13 +110,24 @@ describe("AgentOnboarding", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("invalid api key");
   });
 
-  it("allows testing the connection and skipping for offline manual editing", async () => {
+  it("configures entered form values before testing the connection and skips manually", async () => {
     const agent = makeAgent();
     const onSkip = vi.fn();
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={onSkip} />);
 
+    const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
+    fireEvent.change(keyInput, { target: { value: "sk-test-key" } });
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+
+    expect(keyInput.value).toBe("");
     await waitFor(() => expect(agent.testConnection).toHaveBeenCalledTimes(1));
+    expect(agent.configure).toHaveBeenCalledWith({
+      provider: "anthropic",
+      model: "claude-sonnet-4",
+      base_url: null,
+      api_key: "sk-test-key",
+    });
     expect(await screen.findByText(/connected/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Skip/i }));

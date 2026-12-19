@@ -133,6 +133,7 @@ export function EmulatorStage({
   useEffect(() => {
     const release = () => {
       input?.keyboard.clear();
+      input?.releaseHotkeys();
       hold(0);
     };
     const onBlur = () => {

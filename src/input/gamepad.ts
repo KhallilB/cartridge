@@ -171,7 +171,15 @@ export class InputManager {
     return kb.mask | gp.mask;
   }
 
+  releaseHotkeys(): void {
+    for (const action of this.activeHotkeys) {
+      this.activeHotkeys.delete(action);
+      this.onHotkeyUp?.(action);
+    }
+  }
+
   dispose(): void {
+    this.releaseHotkeys();
     this.gamepad.dispose();
   }
 }

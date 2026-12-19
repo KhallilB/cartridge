@@ -340,4 +340,64 @@ describe("MapViewer", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("corrupt map");
     expect(screen.getByRole("combobox", { name: /Map/i })).toBeTruthy();
   });
+
+  it("advances arrow navigation from the currently focused event button", async () => {
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_search" && params.schema_id === "maps") {
+        return {
+          project_id: "p-1",
+          rev: 0,
+          schema_id: "maps",
+          items: [{ id: "0:0", label: "Map 0:0" }],
+          total: 1,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+        };
+      }
+      if (name === "entity_search" && params.schema_id === "map_events") {
+        return {
+          project_id: "p-1",
+          rev: 0,
+          schema_id: "map_events",
+          items: [
+            { id: "0:0:0", label: "NPC #1" },
+            { id: "0:0:1", label: "NPC #2" },
+            { id: "0:0:2", label: "NPC #3" },
+          ],
+          total: 3,
+          offset: 0,
+          limit: 100,
+          truncated: false,
+          next_offset: null,
+        };
+      }
+      if (name === "entity_get" && params.schema_id === "maps") return makeMapPayload(0);
+      const id = String(params.entity_id);
+      const localId = Number(id.split(":")[2] ?? 0) + 1;
+      return makeEventPayload(0, id, localId, localId - 1, 0, "");
+    });
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      invokeCommand,
+      subscribeStudioEvents: () => () => {},
+    };
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+
+    const npc2 = await screen.findByRole("button", { name: /NPC #2/ });
+    const npc3 = screen.getByRole("button", { name: /NPC #3/ });
+    npc2.focus();
+    fireEvent.keyDown(npc2, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(npc3);
+  });
 });

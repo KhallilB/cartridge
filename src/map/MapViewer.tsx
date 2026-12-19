@@ -148,20 +148,22 @@ export function MapViewer({
 
   const handleListKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
     if (viewer.status !== "ready" || viewer.events.length === 0) return;
-    const idx = viewer.events.findIndex((ev) => ev.id === selectedEventId);
-    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-      e.preventDefault();
-      const nextIdx =
-        e.key === "ArrowDown"
-          ? Math.min(viewer.events.length - 1, idx + 1)
-          : Math.max(0, idx <= 0 ? 0 : idx - 1);
-      const next = viewer.events[nextIdx];
-      if (!next) return;
-      setSelectedEventId(next.id);
-      const el = itemRefs.current.get(next.id);
-      el?.focus();
-      el?.scrollIntoView?.({ block: "nearest" });
-    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const focused = viewer.events.findIndex(
+      (ev) => itemRefs.current.get(ev.id) === document.activeElement,
+    );
+    const idx = focused >= 0 ? focused : viewer.events.findIndex((ev) => ev.id === selectedEventId);
+    const nextIdx =
+      e.key === "ArrowDown"
+        ? Math.min(viewer.events.length - 1, idx + 1)
+        : Math.max(0, idx <= 0 ? 0 : idx - 1);
+    const next = viewer.events[nextIdx];
+    if (!next) return;
+    setSelectedEventId(next.id);
+    const el = itemRefs.current.get(next.id);
+    el?.focus();
+    el?.scrollIntoView?.({ block: "nearest" });
   };
 
   const revLabel = viewer.status === "ready" ? `r${viewer.rev}` : `r${headRev}`;

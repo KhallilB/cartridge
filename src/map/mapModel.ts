@@ -8,7 +8,9 @@ const BYTES_PER_METATILE = 16;
 const BYTES_PER_PALETTE = 64;
 const PRIMARY_TILE_SPLIT = 512;
 const PRIMARY_METATILE_SPLIT = 512;
+export const MAX_MAP_TILES = 65_536;
 const MAX_MAP_DIM = 512;
+const MAX_EVENT_PAGES = 20;
 
 export interface DecodedMap {
   readonly id: string;
@@ -49,22 +51,15 @@ const fail = (error: string): ParseResult<never> => ({ ok: false, error });
 
 function readNum(fields: Readonly<Record<string, FieldValue>>, key: string): number | null {
   const f = fields[key];
-  if (!f) return null;
-  if (f.kind === "u8" || f.kind === "u16" || f.kind === "u32" || f.kind === "pointer") {
-    return f.value;
-  }
-  return null;
+  return f && typeof f.value === "number" ? f.value : null;
 }
 
-function readBytes(
-  fields: Readonly<Record<string, FieldValue>>,
-  key: string,
-): readonly number[] | null {
+function readBytes(fields: Readonly<Record<string, FieldValue>>, key: string) {
   const f = fields[key];
   return f?.kind === "bytes" ? f.value : null;
 }
 
-function readText(fields: Readonly<Record<string, FieldValue>>, key: string): string | null {
+function readText(fields: Readonly<Record<string, FieldValue>>, key: string) {
   const f = fields[key];
   return f?.kind === "text" ? f.value : null;
 }
@@ -72,11 +67,14 @@ function readText(fields: Readonly<Record<string, FieldValue>>, key: string): st
 export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
   if (record.schema_id !== "maps") return fail("expected maps schema record");
   const f = record.fields;
-  const width = readNum(f, "width");
-  const height = readNum(f, "height");
-  if (!width || !height || width > MAX_MAP_DIM || height > MAX_MAP_DIM) {
-    return fail("invalid map dimensions");
-  }
+  const [width, height] = [readNum(f, "width"), readNum(f, "height")];
+  const invalidDim =
+    !width ||
+    !height ||
+    width > MAX_MAP_DIM ||
+    height > MAX_MAP_DIM ||
+    width * height > MAX_MAP_TILES;
+  if (invalidDim) return fail("invalid map dimensions");
   const metatileGrid = readBytes(f, "metatile_grid");
   const primaryTiles = readBytes(f, "primary_tiles");
   const secondaryTiles = readBytes(f, "secondary_tiles") ?? [];
@@ -110,10 +108,9 @@ export function parseMapEventRecord(record: EntityRecord): ParseResult<MapEventM
   if (!mapId || localId === null || x === null || y === null) {
     return fail("missing required map event fields");
   }
-  const rawTid = readText(f, "linked_trainer_id") ?? "";
-  const rawSchema = readText(f, "linked_trainer_schema") ?? "";
-  const linkedTrainerId = rawTid.length > 0 ? rawTid : null;
-  const linkedTrainerSchema = rawSchema.length > 0 && linkedTrainerId ? rawSchema : null;
+  const raw = (k: string) => readText(f, k) ?? "";
+  const linkedTrainerId = raw("linked_trainer_id") || null;
+  const linkedTrainerSchema = linkedTrainerId ? raw("linked_trainer_schema") || null : null;
   return ok({
     id: record.id,
     mapId,
@@ -243,10 +240,16 @@ export interface MapSnapshot {
 
 export async function loadMapSnapshot(
   invokeCommand: (name: string, params: Record<string, unknown>) => Promise<unknown>,
-  parseGet: (raw: unknown) => ParseResult<{ readonly record: EntityRecord }>,
-  parseSearch: (
-    raw: unknown,
-  ) => ParseResult<{ readonly items: readonly { readonly id: string }[] }>,
+  parseGet: (raw: unknown) => ParseResult<{
+    readonly project_id: string;
+    readonly rev: number;
+    readonly record: EntityRecord;
+  }>,
+  parseSearch: (raw: unknown) => ParseResult<{
+    readonly items: readonly { readonly id: string }[];
+    readonly truncated: boolean;
+    readonly next_offset: number | null;
+  }>,
   projectId: string,
   mapId: string,
   rev: number,
@@ -259,35 +262,47 @@ export async function loadMapSnapshot(
   });
   const parsedMapRes = parseGet(rawMap);
   if (!parsedMapRes.ok) throw new Error(parsedMapRes.error);
-  const mapRes = parseMapRecord(parsedMapRes.value.record);
+  const p = parsedMapRes.value;
+  if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId) {
+    throw new Error("Map response mismatch");
+  }
+  const mapRes = parseMapRecord(p.record);
   if (!mapRes.ok) throw new Error(mapRes.error);
 
-  const rawEvents = await invokeCommand("entity_search", {
-    project_id: projectId,
-    schema_id: "map_events",
-    rev,
-    offset: 0,
-    limit: 100,
-  });
-  const parsedList = parseSearch(rawEvents);
-  if (!parsedList.ok) throw new Error(parsedList.error);
-
   const prefix = `${mapId}:`;
+  const matching: string[] = [];
+  for (let page = 0, offset = 0; page < MAX_EVENT_PAGES; page++) {
+    const raw = await invokeCommand("entity_search", {
+      project_id: projectId,
+      schema_id: "map_events",
+      rev,
+      offset,
+      limit: 100,
+    });
+    const parsedList = parseSearch(raw);
+    if (!parsedList.ok) throw new Error(parsedList.error);
+    matching.push(
+      ...parsedList.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id),
+    );
+    if (!parsedList.value.truncated || parsedList.value.next_offset === null) break;
+    offset = parsedList.value.next_offset;
+  }
+
   const fetched = await Promise.all(
-    parsedList.value.items
-      .filter((item) => item.id.startsWith(prefix))
-      .map(async (item) => {
-        const rawEv = await invokeCommand("entity_get", {
+    matching.map(async (id) => {
+      const parsed = parseGet(
+        await invokeCommand("entity_get", {
           project_id: projectId,
           schema_id: "map_events",
-          entity_id: item.id,
+          entity_id: id,
           rev,
-        });
-        const parsedEvRes = parseGet(rawEv);
-        if (!parsedEvRes.ok) return null;
-        const evRes = parseMapEventRecord(parsedEvRes.value.record);
-        return evRes.ok ? evRes.value : null;
-      }),
+        }),
+      );
+      if (!parsed.ok || parsed.value.project_id !== projectId || parsed.value.rev !== rev)
+        return null;
+      const ev = parseMapEventRecord(parsed.value.record);
+      return ev.ok ? ev.value : null;
+    }),
   );
   return { map: mapRes.value, events: fetched.filter((e): e is MapEventMarker => e !== null) };
 }

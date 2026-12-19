@@ -56,8 +56,11 @@ export function MapCanvas({
       ctx.strokeStyle = selected ? lead : "rgba(255, 255, 255, 0.85)";
       ctx.strokeRect(x + 1, y + 1, Math.max(2, box - 2), Math.max(2, box - 2));
       if (selected) {
-        ctx.fillStyle = "rgba(59, 102, 245, 0.22)";
+        ctx.save();
+        ctx.globalAlpha = 0.22;
+        ctx.fillStyle = lead;
         ctx.fillRect(x + 1, y + 1, Math.max(2, box - 2), Math.max(2, box - 2));
+        ctx.restore();
       }
     }
   }, [events, height, image, scale, selectedEventId, width]);
@@ -66,8 +69,8 @@ export function MapCanvas({
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
+    const x = rect.width > 0 ? (e.clientX - rect.left) * (width / rect.width) : 0;
+    const y = rect.height > 0 ? (e.clientY - rect.top) * (height / rect.height) : 0;
     onSelectEvent(hitTestMapEvent(events, x, y, scale));
   };
 

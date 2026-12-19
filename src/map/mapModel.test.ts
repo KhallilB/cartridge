@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { EntityRecord } from "../inspector/model";
 import {
+  MAX_MAP_TILES,
   METATILE_PX,
   decodeMapRgba,
   formatScriptRef,
   hitTestMapEvent,
+  loadMapSnapshot,
   parseMapEventRecord,
   parseMapRecord,
 } from "./mapModel";
@@ -121,6 +123,15 @@ describe("parseMapRecord", () => {
 
   it("fails closed on missing fields or invalid dimensions", () => {
     expect(parseMapRecord(makeMapRecord({ width: { kind: "u32", value: 0 } })).ok).toBe(false);
+    expect(
+      parseMapRecord(
+        makeMapRecord({
+          width: { kind: "u32", value: 300 },
+          height: { kind: "u32", value: 300 },
+        }),
+      ).ok,
+    ).toBe(false);
+    expect(MAX_MAP_TILES).toBe(65_536);
     expect(
       parseMapRecord({
         schema_id: "maps",
@@ -239,6 +250,55 @@ describe("hitTestMapEvent", () => {
   it("returns topmost matching event scaled by zoom, or null outside bounds", () => {
     expect(hitTestMapEvent(events, 16 * 2 + 4, 32 * 2 + 4, 2)?.id).toBe("0:0:1");
     expect(hitTestMapEvent(events, 0, 0, 2)).toBeNull();
+  });
+});
+
+describe("loadMapSnapshot", () => {
+  it("paginates truncated map_events searches and rejects mismatched map response", async () => {
+    const mapRecord = makeMapRecord();
+    const invoke = async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_get" && params.schema_id === "maps") {
+        return { project_id: "p-1", rev: 2, record: mapRecord };
+      }
+      if (name === "entity_search" && params.schema_id === "map_events") {
+        return params.offset === 0
+          ? { items: [{ id: "0:0:0" }], truncated: true, next_offset: 1 }
+          : { items: [{ id: "0:0:1" }], truncated: false, next_offset: null };
+      }
+      if (name === "entity_get" && params.schema_id === "map_events") {
+        return {
+          project_id: "p-1",
+          rev: 2,
+          record: { ...makeEventRecord(), id: String(params.entity_id) },
+        };
+      }
+      throw new Error(`unexpected ${name}`);
+    };
+    const parseGet = (raw: unknown) => {
+      const r = raw as { project_id: string; rev: number; record: EntityRecord };
+      return { ok: true as const, value: r };
+    };
+    const parseSearch = (raw: unknown) => {
+      const r = raw as {
+        items: readonly { readonly id: string }[];
+        truncated: boolean;
+        next_offset: number | null;
+      };
+      return { ok: true as const, value: r };
+    };
+
+    const snap = await loadMapSnapshot(invoke, parseGet, parseSearch, "p-1", "0:0", 2);
+    expect(snap.events).toHaveLength(2);
+
+    const mismatch = async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_get" && params.schema_id === "maps") {
+        return { project_id: "other", rev: 2, record: mapRecord };
+      }
+      return { items: [], truncated: false, next_offset: null };
+    };
+    await expect(loadMapSnapshot(mismatch, parseGet, parseSearch, "p-1", "0:0", 2)).rejects.toThrow(
+      /mismatch/i,
+    );
   });
 });
 

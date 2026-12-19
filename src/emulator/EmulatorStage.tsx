@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { InputManager } from "../input";
 import { parseErrorPayload } from "../ipc/contracts";
 import { type FetchFrame, isBlankFrame, paintFrame } from "./frames";
 import { GBA_HEIGHT, GBA_WIDTH, KEY_HELP, keyBit } from "./model";
@@ -23,6 +24,8 @@ export interface EmulatorStageProps {
   readonly onKeys: (mask: number) => Promise<boolean>;
   /** Receives the first frame that is not blank, as a data URL. */
   readonly onPicture: (src: string) => void;
+  readonly input?: InputManager;
+  readonly projectId?: string | null;
 }
 
 export function EmulatorStage({
@@ -33,11 +36,31 @@ export function EmulatorStage({
   fetchFrame,
   onKeys,
   onPicture,
+  input,
+  projectId = null,
 }: EmulatorStageProps) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const heldRef = useRef(0);
   const refusedRef = useRef(false);
   const picturedRef = useRef(false);
+  const focusedRef = useRef(true);
+
+  const hold = useCallback(
+    (mask: number) => {
+      // After a refusal the emulator may still hold the old buttons, so send even the same mask.
+      if (mask === heldRef.current && !refusedRef.current) return;
+      heldRef.current = mask;
+      refusedRef.current = false;
+      void onKeys(mask).then((taken) => {
+        if (!taken) refusedRef.current = true;
+      });
+    },
+    [onKeys],
+  );
+
+  const syncInput = useCallback(() => {
+    if (input && focusedRef.current) hold(input.poll(projectId));
+  }, [hold, input, projectId]);
 
   const paint = useCallback(
     async (isActive: () => boolean): Promise<boolean> => {
@@ -60,6 +83,22 @@ export function EmulatorStage({
     },
     [canvasRef, fetchFrame, onPicture],
   );
+
+  useEffect(() => {
+    if (!input) return;
+    let active = true;
+    let raf = 0;
+    const poll = () => {
+      if (!active) return;
+      syncInput();
+      raf = requestAnimationFrame(poll);
+    };
+    raf = requestAnimationFrame(poll);
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [input, syncInput]);
 
   useEffect(() => {
     if (!running) return;
@@ -90,35 +129,55 @@ export function EmulatorStage({
     };
   }, [paint, pausedFrame, running]);
 
-  const hold = useCallback(
-    (mask: number) => {
-      // After a refusal the emulator may still hold the old buttons, so send even the same mask.
-      if (mask === heldRef.current && !refusedRef.current) return;
-      heldRef.current = mask;
-      refusedRef.current = false;
-      void onKeys(mask).then((taken) => {
-        if (!taken) refusedRef.current = true;
-      });
-    },
-    [onKeys],
-  );
   // Switching apps can leave the game focused, so its own blur is not enough.
   useEffect(() => {
-    const release = () => hold(0);
-    window.addEventListener("blur", release);
-    return () => {
-      window.removeEventListener("blur", release);
+    const release = () => {
+      input?.keyboard.clear();
+      input?.releaseHotkeys();
+      hold(0);
+    };
+    const onBlur = () => {
+      focusedRef.current = false;
       release();
     };
-  }, [hold]);
+    const onFocus = () => {
+      focusedRef.current = true;
+    };
+    if (input) input.gamepad.onDisconnect = syncInput;
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      if (input?.gamepad.onDisconnect === syncInput) input.gamepad.onDisconnect = undefined;
+      release();
+    };
+  }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     // macOS sends no keyup for keys released while Cmd is down.
-    if (e.metaKey || e.ctrlKey || e.altKey) return hold(0);
+    if (e.metaKey || e.ctrlKey || e.altKey) {
+      input?.keyboard.clear();
+      return hold(input ? input.poll(projectId) : 0);
+    }
+    if (input) {
+      if (!input.isBoundKey(projectId, e.code)) return;
+      e.preventDefault();
+      input.keyboard.keyDown(e.code);
+      return syncInput();
+    }
     const bit = keyBit(e.code);
     if (bit === 0) return;
     e.preventDefault();
     hold(heldRef.current | bit);
+  };
+
+  const onKeyUp = (e: KeyboardEvent) => {
+    if (input) {
+      input.keyboard.keyUp(e.code);
+      return syncInput();
+    }
+    hold(heldRef.current & ~keyBit(e.code));
   };
 
   return (
@@ -131,8 +190,11 @@ export function EmulatorStage({
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the game takes the keyboard while focused.
         tabIndex={0}
         onKeyDown={onKeyDown}
-        onKeyUp={(e) => hold(heldRef.current & ~keyBit(e.code))}
-        onBlur={() => hold(0)}
+        onKeyUp={onKeyUp}
+        onBlur={() => {
+          input?.keyboard.clear();
+          hold(input ? input.poll(projectId) : 0);
+        }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />
       </div>

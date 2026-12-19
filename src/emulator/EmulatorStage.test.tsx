@@ -2,6 +2,12 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { Profiler, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  GamepadInputSource,
+  InputManager,
+  KeyboardInputSource,
+  createEmptyProfileStore,
+} from "../input";
 import { EmulatorStage, type EmulatorStageProps } from "./EmulatorStage";
 import { FRAME_RGBA_BYTES } from "./model";
 
@@ -137,5 +143,202 @@ describe("EmulatorStage", () => {
     await advance(0);
     fireEvent.blur(game());
     expect(onKeys.mock.calls.flat()).toEqual([1, 0, 0]);
+  });
+
+  it("polls InputManager gamepads on the frame tick without re-rendering React", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    let pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    onRender.mockClear();
+
+    fireEvent.keyDown(game(), { code: "ArrowUp" });
+    await advance(FRAME_MS * 2);
+    expect(onRender).not.toHaveBeenCalled();
+    expect(onKeys).toHaveBeenCalledWith(1 | 64);
+
+    pads = [null];
+    fireEvent(window, new Event("gamepaddisconnected"));
+    await advance(FRAME_MS);
+    expect(onKeys).toHaveBeenLastCalledWith(64);
+    input.dispose();
+  });
+
+  it("keeps polling controller hotkeys while paused", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 6,
+      touched: i === 6,
+      value: i === 6 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const onHotkeyDown = vi.fn();
+    const store = createEmptyProfileStore();
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: {
+        ...store,
+        global: { ...store.global, workbenchHotkeys: { Pause: 6 } },
+      },
+      onHotkeyDown,
+    });
+    render(stage({ running: false, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onHotkeyDown).toHaveBeenCalledWith("Pause");
+    input.dispose();
+  });
+
+  it("sends a zero mask on unmount even when a controller button is still held", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenCalledWith(1);
+    cleanup();
+    expect(onKeys).toHaveBeenLastCalledWith(0);
+    input.dispose();
+  });
+
+  it("suspends controller polling while the window is unfocused and resumes on focus", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenLastCalledWith(1);
+
+    fireEvent(window, new Event("blur"));
+    expect(onKeys).toHaveBeenLastCalledWith(0);
+    onKeys.mockClear();
+    await advance(FRAME_MS * 3);
+    expect(onKeys).not.toHaveBeenCalled();
+
+    fireEvent(window, new Event("focus"));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenLastCalledWith(1);
+    input.dispose();
+  });
+
+  it("releases active controller hotkeys on blur and unmount", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 6,
+      touched: i === 6,
+      value: i === 6 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const onHotkeyDown = vi.fn();
+    const onHotkeyUp = vi.fn();
+    const store = createEmptyProfileStore();
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: { ...store, global: { ...store.global, workbenchHotkeys: { FastForward: 6 } } },
+      onHotkeyDown,
+      onHotkeyUp,
+    });
+    render(stage({ input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onHotkeyDown).toHaveBeenCalledWith("FastForward");
+
+    fireEvent(window, new Event("blur"));
+    expect(onHotkeyUp).toHaveBeenCalledWith("FastForward");
+
+    onHotkeyDown.mockClear();
+    onHotkeyUp.mockClear();
+    fireEvent(window, new Event("focus"));
+    await advance(FRAME_MS * 2);
+    expect(onHotkeyDown).toHaveBeenCalledWith("FastForward");
+    cleanup();
+    expect(onHotkeyUp).toHaveBeenCalledWith("FastForward");
+    input.dispose();
   });
 });

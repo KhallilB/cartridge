@@ -20,6 +20,7 @@ pub const MAX_STEP_FRAMES: u32 = 600;
 pub const MAX_SCRIPT_STEPS: usize = 256;
 pub const MAX_SCRIPT_FRAMES: u32 = 3600;
 pub const MAX_SCRIPT_WRAM_PROBES: usize = 32;
+pub const MAX_SCRIPT_WRAM_BYTES: usize = 16 * 1024;
 pub const MAX_SCRIPT_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 10_000;
 pub const MAX_WRAM_READ_BYTES: usize = 4096;
@@ -551,8 +552,19 @@ impl EmulatorService {
 
         let mut wram_results = Vec::with_capacity(req.wram_probes.len());
         for probe in req.wram_probes {
+            if self.shared.takeover_active.load(Ordering::Acquire) {
+                session.keys = 0;
+                return Err(ServiceError::TakeoverActive);
+            }
+            if Instant::now() >= deadline {
+                session.keys = 0;
+                return Err(ServiceError::ScriptTimeout {
+                    frames_executed,
+                    max_ms: timeout_ms,
+                });
+            }
             let mut buf = vec![0u8; probe.len];
-            loaded.core.read_work_ram(probe.addr, &mut buf)?;
+            session.loaded()?.core.read_work_ram(probe.addr, &mut buf)?;
             let observed_hex = hex_lower(&buf);
             let expected_hex = probe.expected_hex.map(|h| h.to_ascii_lowercase());
             let passed = expected_hex.as_deref().is_none_or(|e| e == observed_hex);
@@ -567,10 +579,11 @@ impl EmulatorService {
 
         let passed = frame_assertion.as_ref().is_none_or(|a| a.passed)
             && wram_results.iter().all(|w| w.passed);
+        let final_frame = session.loaded()?.frame;
         Ok(ScriptResult {
             passed,
             frames_executed,
-            final_frame: loaded.frame,
+            final_frame,
             frame_sha256,
             frame_assertion,
             wram_results,
@@ -745,6 +758,7 @@ fn validate_script(req: &ScriptRequest) -> Result<u64, ServiceError> {
             "wram_probes length must be <= {MAX_SCRIPT_WRAM_PROBES}"
         )));
     }
+    let mut total_wram_bytes: usize = 0;
     for probe in &req.wram_probes {
         if !(1..=MAX_WRAM_READ_BYTES).contains(&probe.len)
             || !is_valid_wram_range(probe.addr, probe.len)
@@ -754,6 +768,14 @@ fn validate_script(req: &ScriptRequest) -> Result<u64, ServiceError> {
                 probe.addr, probe.len
             )));
         }
+        total_wram_bytes = total_wram_bytes
+            .checked_add(probe.len)
+            .filter(|&t| t <= MAX_SCRIPT_WRAM_BYTES)
+            .ok_or_else(|| {
+                ServiceError::InvalidRequest(format!(
+                    "total wram_probes bytes must be <= {MAX_SCRIPT_WRAM_BYTES}"
+                ))
+            })?;
         if let Some(ref hex) = probe.expected_hex {
             if !is_hex(hex) || hex.len() != probe.len.saturating_mul(2) {
                 return Err(ServiceError::InvalidRequest(format!(
@@ -1247,6 +1269,18 @@ mod tests {
                     .map(|_| WramProbe {
                         addr: EWRAM,
                         len: 1,
+                        expected_hex: None,
+                    })
+                    .collect(),
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: (0..5)
+                    .map(|_| WramProbe {
+                        addr: EWRAM,
+                        len: MAX_WRAM_READ_BYTES,
                         expected_hex: None,
                     })
                     .collect(),

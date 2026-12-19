@@ -9,8 +9,8 @@ use tauri::State;
 
 use crate::emulator::service::{
     EmulatorService, RomImage, SaveStore, ScriptRequest, ServiceError, KEY_MASK, MAX_SCRIPT_FRAMES,
-    MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES,
-    SAVE_STATE_SLOTS,
+    MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES, MAX_STEP_FRAMES,
+    MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
 use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
@@ -254,6 +254,7 @@ pub fn register_emulator_commands(
                 },
                 "wram_probes": {
                     "type": "array",
+                    "maxItems": MAX_SCRIPT_WRAM_PROBES,
                     "items": {
                         "type": "object",
                         "additionalProperties": false,

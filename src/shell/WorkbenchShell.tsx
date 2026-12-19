@@ -1,5 +1,6 @@
-import { Badge, Button, Status, Toolbar, Tooltip } from "@kb.ui/react";
+import { Badge, Button, Menu, Status, Toolbar, Tooltip } from "@kb.ui/react";
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
+import type { ExportPatchAction } from "../project/ExportPatchButton";
 import type { StudioState } from "../state/studioStore";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
 import { streamStatusLabel } from "./ActivityStrip";
@@ -9,10 +10,10 @@ export interface WorkbenchShellProps {
   readonly onOpenPalette: () => void;
   readonly onReconnect: () => void;
   readonly onOpenProject?: () => void;
-  /** Toolbar control that exports the open project. */
-  readonly exportPatch?: ReactNode;
-  /** Extra toolbar control for connecting outside clients. */
-  readonly connect?: ReactNode;
+  /** Project-menu action that exports the open project. */
+  readonly exportPatchAction?: ExportPatchAction;
+  /** Opens the MCP connection dialog from the Project menu. */
+  readonly onOpenMcp?: () => void;
   /** Toolbar toggle for following agent.focus events. */
   readonly followAgentControl?: ReactNode;
   readonly schemeId?: SchemeId;
@@ -27,8 +28,8 @@ export function WorkbenchShell({
   onOpenPalette,
   onReconnect,
   onOpenProject,
-  exportPatch,
-  connect,
+  exportPatchAction,
+  onOpenMcp,
   followAgentControl,
   schemeId,
   explorer,
@@ -38,6 +39,7 @@ export function WorkbenchShell({
 }: WorkbenchShellProps) {
   const [activityOpen, setActivityOpen] = useState(false);
   const activityTrayId = useId();
+  const exportReasonId = useId();
   const ready = state.connection.status === "ready" ? state.connection : null;
   const activeScheme: SchemeId = schemeId ?? (ready ? DEFAULT_SCHEME_ID : EMPTY_SCHEME_ID);
   const profileLabel = ready?.profileId ? `Layer 2 · ${ready.profileId}` : "Layer 1 · Generic";
@@ -46,6 +48,9 @@ export function WorkbenchShell({
     (state.connection.status === "ready" && state.connection.resyncing);
   const activityStatus = streamStatusLabel(state);
 
+  const projectLabel = ready
+    ? `${ready.project.project.title} · r${ready.project.project.head_rev}`
+    : state.connection.status;
   const schemeVars: CSSProperties = schemeToCssVars(activeScheme);
 
   return (
@@ -59,24 +64,85 @@ export function WorkbenchShell({
       <header className="wb-topbar">
         <div className="wb-brand crt-voice-names">
           <span>Cartridge</span>
-          <Badge tone="info" appearance="chip" mono preserveCase>
-            {ready
-              ? `${ready.project.project.title} · r${ready.project.project.head_rev}`
-              : state.connection.status}
-          </Badge>
+          <Menu>
+            <Menu.Trigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="wb-project-trigger crt-voice-counts"
+                  aria-label={`Project menu: ${projectLabel}`}
+                />
+              }
+            >
+              <span>{projectLabel}</span>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M3 4.5 6 7.5l3-3" />
+              </svg>
+            </Menu.Trigger>
+            <Menu.Content align="start" side="bottom" className="wb-project-menu crt-voice-reads">
+              {onOpenProject && (
+                <Menu.Item onClick={onOpenProject}>Open / Switch Project…</Menu.Item>
+              )}
+              {exportPatchAction && (
+                <>
+                  <Menu.Item
+                    disabled={exportPatchAction.disabled || exportPatchAction.busy}
+                    title={exportPatchAction.reason ?? undefined}
+                    aria-describedby={exportPatchAction.reason ? exportReasonId : undefined}
+                    aria-busy={exportPatchAction.busy || undefined}
+                    onClick={exportPatchAction.onExport}
+                  >
+                    {exportPatchAction.busy ? "Exporting patch…" : "Export patch…"}
+                  </Menu.Item>
+                  {exportPatchAction.reason && (
+                    <span id={exportReasonId} className="crt-sr-only">
+                      {exportPatchAction.reason}
+                    </span>
+                  )}
+                </>
+              )}
+              {onOpenMcp && <Menu.Item onClick={onOpenMcp}>Connect MCP…</Menu.Item>}
+              <Menu.Separator />
+              <Menu.Item disabled={isResyncing} onClick={onReconnect}>
+                Resync workspace
+              </Menu.Item>
+            </Menu.Content>
+          </Menu>
         </div>
-        <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
-          {onOpenProject && (
-            <Button variant="secondary" size="sm" onClick={onOpenProject}>
-              Open…
-            </Button>
-          )}
-          {exportPatch}
-          <Button variant="secondary" size="sm" onClick={onOpenPalette}>
+
+        <div className="wb-topbar-center">
+          <Button variant="secondary" size="sm" className="wb-jump-trigger" onClick={onOpenPalette}>
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="7" cy="7" r="4.5" />
+              <path d="m10.5 10.5 3 3" />
+            </svg>
             <span>Jump to Entity</span>
             <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
           </Button>
-          {connect}
+        </div>
+
+        <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
           {followAgentControl}
           <Tooltip content="Resync workspace">
             <Button

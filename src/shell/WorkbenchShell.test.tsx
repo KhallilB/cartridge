@@ -203,7 +203,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
 
     rejectImport = true;
-    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
     const dialog = await screen.findByRole("dialog", { name: "Open a project" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("ROM too small");
@@ -226,7 +227,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       },
     };
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
     const dialog = await screen.findByRole("dialog", { name: "Open a project" });
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -247,7 +249,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const preview = createPreviewStudioClient();
     const client: StudioClient = { ...preview, mode: "tauri", invokeCommand: async () => [] };
     render(<App client={client} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
@@ -528,5 +531,64 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     fireEvent.click(toggleBtn);
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
     expect(trayRegion?.hidden).toBe(true);
+  });
+
+  it("organizes the topbar into 3 zones with project actions tucked inside the Project menu", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const onOpenProject = vi.fn();
+    const onExportPatch = vi.fn();
+    const onOpenMcp = vi.fn();
+    const onReconnect = vi.fn();
+
+    render(
+      <WorkbenchShell
+        state={store.getSnapshot()}
+        onOpenPalette={vi.fn()}
+        onReconnect={onReconnect}
+        onOpenProject={onOpenProject}
+        exportPatchAction={{
+          busy: false,
+          disabled: false,
+          reason: null,
+          onExport: onExportPatch,
+        }}
+        onOpenMcp={onOpenMcp}
+      />,
+    );
+
+    // Low-frequency actions are no longer cluttering the topbar directly.
+    expect(screen.queryByRole("button", { name: "Open…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Export patch…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
+
+    // Opening the Project menu exposes Open/Switch, Export patch, Connect MCP, and Resync.
+    const projectTrigger = screen.getByRole("button", { name: /Project menu:/i });
+    fireEvent.click(projectTrigger);
+
+    const openItem = await screen.findByRole("menuitem", { name: "Open / Switch Project…" });
+    const exportItem = screen.getByRole("menuitem", { name: "Export patch…" });
+    const mcpItem = screen.getByRole("menuitem", { name: "Connect MCP…" });
+    const resyncItem = screen.getByRole("menuitem", { name: "Resync workspace" });
+
+    fireEvent.click(openItem);
+    expect(onOpenProject).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(projectTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Export patch…" }));
+    expect(onExportPatch).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(projectTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Connect MCP…" }));
+    expect(onOpenMcp).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(projectTrigger);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Resync workspace" }));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    expect(exportItem).toBeTruthy();
+    expect(mcpItem).toBeTruthy();
+    expect(resyncItem).toBeTruthy();
   });
 });

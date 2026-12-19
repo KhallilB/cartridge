@@ -67,6 +67,11 @@ describe("GamepadInputSource", () => {
     const onDisconnect = vi.fn();
     source.onDisconnect = onDisconnect;
 
+    // Constructing must not attach window listeners before commit-phase attach().
+    window.dispatchEvent(new Event("gamepaddisconnected"));
+    expect(onDisconnect).not.toHaveBeenCalled();
+
+    source.attach();
     expect(source.poll(DEFAULT_GLOBAL_PROFILE).mask).toBe(GBA_KEY_BITS.B | GBA_KEY_BITS.Left);
 
     pads = [null];
@@ -76,6 +81,7 @@ describe("GamepadInputSource", () => {
 
     window.dispatchEvent(new Event("gamepaddisconnected"));
     expect(onDisconnect).toHaveBeenCalledTimes(1);
+    source.dispose();
   });
 
   it("reports connected gamepad id and emits workbench hotkeys", () => {

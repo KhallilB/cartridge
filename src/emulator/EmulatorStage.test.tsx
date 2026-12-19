@@ -185,4 +185,73 @@ describe("EmulatorStage", () => {
     expect(onKeys).toHaveBeenLastCalledWith(64);
     input.dispose();
   });
+
+  it("keeps polling controller hotkeys while paused", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 6,
+      touched: i === 6,
+      value: i === 6 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const onHotkeyDown = vi.fn();
+    const store = createEmptyProfileStore();
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: {
+        ...store,
+        global: { ...store.global, workbenchHotkeys: { Pause: 6 } },
+      },
+      onHotkeyDown,
+    });
+    render(stage({ running: false, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onHotkeyDown).toHaveBeenCalledWith("Pause");
+    input.dispose();
+  });
+
+  it("sends a zero mask on unmount even when a controller button is still held", async () => {
+    const buttons = Array.from({ length: 16 }, (_, i) => ({
+      pressed: i === 1,
+      touched: i === 1,
+      value: i === 1 ? 1 : 0,
+    }));
+    const pads: (Gamepad | null)[] = [
+      {
+        id: "Pad",
+        index: 0,
+        connected: true,
+        mapping: "standard",
+        timestamp: 0,
+        axes: [0, 0, 0, 0],
+        buttons,
+        hapticActuators: [],
+        vibrationActuator: null,
+      } as unknown as Gamepad,
+    ];
+    const input = new InputManager({
+      keyboard: new KeyboardInputSource(),
+      gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+      store: createEmptyProfileStore(),
+    });
+    const onKeys = accept();
+    render(stage({ onKeys, input, projectId: "p1" }));
+    await advance(FRAME_MS * 2);
+    expect(onKeys).toHaveBeenCalledWith(1);
+    cleanup();
+    expect(onKeys).toHaveBeenLastCalledWith(0);
+    input.dispose();
+  });
 });

@@ -57,7 +57,6 @@ export class GamepadInputSource implements InputSource {
 
   constructor(provider: GamepadProvider = defaultGamepadProvider()) {
     this.provider = provider;
-    this.attach();
   }
 
   attach(): void {

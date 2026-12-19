@@ -84,12 +84,27 @@ export function EmulatorStage({
   );
 
   useEffect(() => {
+    if (!input) return;
+    let active = true;
+    let raf = 0;
+    const poll = () => {
+      if (!active) return;
+      syncInput();
+      raf = requestAnimationFrame(poll);
+    };
+    raf = requestAnimationFrame(poll);
+    return () => {
+      active = false;
+      cancelAnimationFrame(raf);
+    };
+  }, [input, syncInput]);
+
+  useEffect(() => {
     if (!running) return;
     let active = true;
     let raf = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
     const tick = async () => {
-      syncInput();
       const painted = await paint(() => active);
       if (!active) return;
       if (painted) raf = requestAnimationFrame(tick);
@@ -101,7 +116,7 @@ export function EmulatorStage({
       cancelAnimationFrame(raf);
       clearTimeout(retry);
     };
-  }, [paint, running, syncInput]);
+  }, [paint, running]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: pausedFrame is the repaint trigger.
   useEffect(() => {
@@ -117,7 +132,7 @@ export function EmulatorStage({
   useEffect(() => {
     const release = () => {
       input?.keyboard.clear();
-      hold(input ? input.poll(projectId) : 0);
+      hold(0);
     };
     if (input) input.gamepad.onDisconnect = syncInput;
     window.addEventListener("blur", release);
@@ -126,7 +141,7 @@ export function EmulatorStage({
       if (input?.gamepad.onDisconnect === syncInput) input.gamepad.onDisconnect = undefined;
       release();
     };
-  }, [hold, input, projectId, syncInput]);
+  }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
     // macOS sends no keyup for keys released while Cmd is down.

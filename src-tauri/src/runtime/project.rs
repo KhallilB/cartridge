@@ -6,9 +6,18 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::persistence::store::Project;
+use crate::persistence::store::{
+    Project, DEFAULT_PROJECT_LIST_LIMIT, MAX_PROJECT_LIST_LIMIT, MAX_PROJECT_TITLE_LEN,
+};
 use crate::runtime::entities::AdapterCatalog;
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, to_json, CallerKind, CommandRegistry, RiskLevel, RuntimeError,
+};
+use crate::runtime::writer::probe_rom_bytes;
+pub use crate::runtime::writer::{
+    LayerSummary, PagedList, ProjectListItem, ProjectListResponse, RomLibraryEntry,
+    RomLibraryResponse, RomProbeResult,
+};
 use crate::sdk::{
     BaseProvenance, ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader,
 };
@@ -63,7 +72,32 @@ struct ImportParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct NoParams {}
+struct PageParams {
+    offset: Option<usize>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProbeParams {
+    rom_path: Option<String>,
+    base_blob_sha256: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateFromBaseParams {
+    id: String,
+    title: String,
+    base_blob_sha256: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RenameParams {
+    project_id: String,
+    title: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -164,30 +198,162 @@ pub fn register_project_commands_with_adapters(
                     None if !header.title.trim().is_empty() => header.title.clone(),
                     None => "Untitled ROM".into(),
                 };
-                let project = c
-                    .writer
-                    .import_project(&r.id, &title, &header.sha256, rom)
-                    .await?;
+                let project = c.writer.import_project(&r.id, &title, rom).await?;
                 let head_sha = project.base_blob_sha256.clone();
                 to_json(&snapshot(project, header, head_sha, capabilities))
             }
         },
     )?;
 
+    let (p_list, c_list) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
         "project_list",
-        "List existing projects, newest first",
+        "List existing projects with bounded pagination and Layer 1/2 summary, newest first",
+        RiskLevel::ReadOnly,
+        page_schema(),
+        move |p, c| {
+            let (pl, cat) = (Arc::clone(&p_list), c_list.clone());
+            async move {
+                let (off, lim) = parse_page(p)?;
+                to_json(&c.writer.list_projects_page(off, lim, pl, cat).await?)
+            }
+        },
+    )?;
+
+    let (p_lib, c_lib) = (Arc::clone(&platform), catalog.clone());
+    add(
+        reg,
+        "rom_library_list",
+        "List unique imported base ROMs with header info, matched layer/profile, and project count",
+        RiskLevel::ReadOnly,
+        page_schema(),
+        move |p, c| {
+            let (pl, cat) = (Arc::clone(&p_lib), c_lib.clone());
+            async move {
+                let (off, lim) = parse_page(p)?;
+                to_json(&c.writer.list_rom_library(off, lim, pl, cat).await?)
+            }
+        },
+    )?;
+
+    let (p_probe, c_probe) = (Arc::clone(&platform), catalog.clone());
+    add(
+        reg,
+        "rom_probe",
+        "Dry-run probe a .gba file (UI-only) or stored base_blob_sha256 without mutating state",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
             "additionalProperties": false,
             "required": [],
-            "properties": {}
+            "properties": {
+                "rom_path": {"type": "string", "minLength": 1},
+                "base_blob_sha256": {"type": "string", "minLength": 64, "maxLength": 64}
+            }
+        }),
+        move |p, c| {
+            let (platform, catalog) = (Arc::clone(&p_probe), c_probe.clone());
+            async move {
+                let r: ProbeParams = parse(p)?;
+                match (r.rom_path, r.base_blob_sha256) {
+                    (Some(rom_path), None) => {
+                        if matches!(c.caller, CallerKind::McpAgent { .. }) {
+                            return Err(RuntimeError::LocalApprovalRequired {
+                                command: "rom_probe".into(),
+                            });
+                        }
+                        require_non_empty(&rom_path, "rom_path")?;
+                        let path = PathBuf::from(&rom_path);
+                        let rom = tokio::task::spawn_blocking(move || read_rom_readonly(path))
+                            .await
+                            .map_err(|e| {
+                                RuntimeError::Internal(format!("rom reader join error: {e}"))
+                            })??;
+                        let res = probe_rom_bytes(&rom, platform.as_ref(), &catalog)
+                            .map_err(RuntimeError::InvalidParams)?;
+                        to_json(&res)
+                    }
+                    (None, Some(sha)) => {
+                        require_non_empty(&sha, "base_blob_sha256")?;
+                        to_json(&c.writer.probe_base_blob(&sha, platform, catalog).await?)
+                    }
+                    _ => Err(RuntimeError::InvalidParams(
+                        "provide exactly one of rom_path or base_blob_sha256".into(),
+                    )),
+                }
+            }
+        },
+    )?;
+
+    let (p_cfb, c_cfb) = (Arc::clone(&platform), catalog.clone());
+    add(
+        reg,
+        "project_create_from_base",
+        "Create a new named project from an existing verified base_blob_sha256 (rev 0 + auto-checkpoint)",
+        RiskLevel::CommitMutation,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "title", "base_blob_sha256"],
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "title": {"type": "string", "minLength": 1, "maxLength": MAX_PROJECT_TITLE_LEN},
+                "base_blob_sha256": {"type": "string", "minLength": 64, "maxLength": 64}
+            }
+        }),
+        move |p, c| {
+            let (pl, cat) = (Arc::clone(&p_cfb), c_cfb.clone());
+            async move {
+                let r: CreateFromBaseParams = parse(p)?;
+                require_non_empty(&r.id, "id")?;
+                require_non_empty(&r.title, "title")?;
+                require_non_empty(&r.base_blob_sha256, "base_blob_sha256")?;
+                let (proj, hdr, sha, caps) = c
+                    .writer
+                    .create_project_from_base(&r.id, &r.title, &r.base_blob_sha256, pl, cat)
+                    .await?;
+                to_json(&snapshot(proj, hdr, sha, caps))
+            }
+        },
+    )?;
+
+    add(
+        reg,
+        "project_rename",
+        "Rename an existing project and publish project.renamed",
+        RiskLevel::CommitMutation,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "title"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "title": {"type": "string", "minLength": 1, "maxLength": MAX_PROJECT_TITLE_LEN}
+            }
         }),
         |p, c| async move {
-            let NoParams {} = parse(p)?;
-            to_json(&c.writer.list_projects().await?)
+            let r: RenameParams = parse(p)?;
+            require_non_empty(&r.project_id, "project_id")?;
+            require_non_empty(&r.title, "title")?;
+            to_json(&c.writer.rename_project(&r.project_id, &r.title).await?)
+        },
+    )?;
+
+    add(
+        reg,
+        "project_delete",
+        "Delete a project and its metadata while preserving shared base ROM blobs",
+        RiskLevel::CommitMutation,
+        project_id_schema(),
+        |p, c| async move {
+            let r: ProjectIdParams = parse(p)?;
+            require_non_empty(&r.project_id, "project_id")?;
+            let deleted = c.writer.delete_project(&r.project_id).await?;
+            to_json(&json!({
+                "deleted_project_id": deleted.id,
+                "base_blob_sha256": deleted.base_blob_sha256
+            }))
         },
     )?;
 
@@ -413,6 +579,29 @@ pub fn register_project_commands_with_adapters(
     )
 }
 
+fn page_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PROJECT_LIST_LIMIT}
+        }
+    })
+}
+
+fn parse_page(p: Value) -> Result<(usize, usize), RuntimeError> {
+    let r: PageParams = parse(p)?;
+    let lim = r.limit.unwrap_or(DEFAULT_PROJECT_LIST_LIMIT);
+    if lim == 0 || lim > MAX_PROJECT_LIST_LIMIT {
+        return Err(RuntimeError::InvalidParams(format!(
+            "limit must be in 1..={MAX_PROJECT_LIST_LIMIT}"
+        )));
+    }
+    Ok((r.offset.unwrap_or(0), lim))
+}
+
 fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
     // Reject non-regular files (e.g. FIFOs/directories) before open() can block.
     check_rom_metadata(
@@ -518,10 +707,10 @@ mod tests {
     use crate::runtime::writer::ProjectWriter;
     use crate::sdk::CapabilityKind;
 
-    struct TempDir(PathBuf);
+    pub(super) struct TempDir(pub(super) PathBuf);
 
     impl TempDir {
-        fn new(label: &str) -> Self {
+        pub(super) fn new(label: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
@@ -546,7 +735,10 @@ mod tests {
         digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    fn build_runtime(dir: &Path, clock: Arc<AtomicI64>) -> (Arc<CommandRegistry>, CommandContext) {
+    pub(super) fn build_runtime(
+        dir: &Path,
+        clock: Arc<AtomicI64>,
+    ) -> (Arc<CommandRegistry>, CommandContext) {
         let store = ProjectStore::open(dir).expect("open store");
         let events = EventBus::default();
         let writer = ProjectWriter::spawn_with_clock(
@@ -568,7 +760,7 @@ mod tests {
         (Arc::new(reg), ctx)
     }
 
-    fn blob_count(dir: &Path) -> usize {
+    pub(super) fn blob_count(dir: &Path) -> usize {
         let root = dir.join("blobs").join("sha256");
         if !root.exists() {
             return 0;
@@ -719,48 +911,6 @@ mod tests {
             .expect_err("duplicate id must fail");
         assert_eq!(dup.code(), "INVALID_PARAMS");
         assert!(rx.try_recv().is_err());
-    }
-
-    #[tokio::test]
-    async fn duplicate_rom_is_rejected_and_projects_list_newest_first() {
-        let dir = TempDir::new("duplicate");
-        let clock = Arc::new(AtomicI64::new(100));
-        let (reg, ctx) = build_runtime(&dir.0, Arc::clone(&clock));
-        let list = || reg.dispatch("project_list", json!({}), &ctx);
-        assert_eq!(list().await.expect("empty list"), json!([]));
-
-        let rom_path = dir.0.join("homebrew.gba");
-        fs::write(&rom_path, build_homebrew_rom()).expect("write homebrew");
-        let import = |id: &str, title: &str| {
-            let rom_path = rom_path.to_string_lossy().into_owned();
-            reg.dispatch(
-                "project_import",
-                json!({"id": id, "title": title, "rom_path": rom_path}),
-                &ctx,
-            )
-        };
-        import("a-old", "First Hack").await.expect("first import");
-
-        let mut rx = ctx.events.subscribe();
-        let dup = import("b-new", "Second Hack")
-            .await
-            .expect_err("same ROM bytes must not create a second project");
-        assert_eq!(dup.code(), "ROM_ALREADY_IMPORTED");
-        assert!(dup.to_string().contains("First Hack"), "{dup}");
-        assert!(ctx.writer.get_project("b-new").await.is_err());
-        assert!(rx.try_recv().is_err());
-
-        // A different ROM still imports.
-        clock.store(200, Ordering::SeqCst);
-        let mut other = build_homebrew_rom();
-        let last = other.len() - 1;
-        other[last] ^= 0xFF;
-        fs::write(&rom_path, &other).expect("write other rom");
-        import("b-new", "Second Hack").await.expect("other import");
-        let rows: Vec<Project> =
-            serde_json::from_value(list().await.expect("list")).expect("projects");
-        let ids: Vec<&str> = rows.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["b-new", "a-old"]);
     }
 
     #[tokio::test]
@@ -1271,3 +1421,7 @@ mod tests {
         assert_eq!(frag2.next_offset, None);
     }
 }
+
+#[cfg(test)]
+#[path = "project_tests.rs"]
+mod library_tests;

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -9,12 +10,98 @@ use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
     Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
+    MAX_PROJECT_LIST_BYTES,
 };
-use crate::runtime::entities::AdapterCatalog;
+use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
-use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapter, RomHeader};
+use crate::sdk::{
+    BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, FieldValue, PlatformAdapter,
+    RomHeader,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerSummary {
+    pub layer: u8,
+    pub profile_id: Option<String>,
+    pub profile_title: Option<String>,
+    pub downgrade_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectListItem {
+    #[serde(flatten)]
+    pub project: Project,
+    pub header: Option<RomHeader>,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomLibraryEntry {
+    pub base_blob_sha256: String,
+    pub project_count: usize,
+    pub latest_created_at: i64,
+    pub header: Option<RomHeader>,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RomProbeResult {
+    pub header: RomHeader,
+    #[serde(flatten)]
+    pub summary: LayerSummary,
+    pub capabilities: Vec<CapabilityDescriptor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PagedList<T> {
+    pub items: Vec<T>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
+}
+
+pub type ProjectListResponse = PagedList<ProjectListItem>;
+pub type RomLibraryResponse = PagedList<RomLibraryEntry>;
+
+pub(crate) fn probe_rom_bytes(
+    rom: &[u8],
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+) -> Result<RomProbeResult, String> {
+    let header = platform.probe_header(rom).map_err(|e| e.to_string())?;
+    let base = Some(BaseProvenance {
+        sha256: &header.sha256,
+        rom,
+    });
+    let capabilities = catalog.resolve_capabilities(&header, rom, base);
+    let summary = match catalog.match_rom(&header, rom, base) {
+        CatalogMatch::Matched {
+            profile_id, title, ..
+        } => LayerSummary {
+            layer: 2,
+            profile_id: Some(profile_id),
+            profile_title: Some(title),
+            downgrade_reason: None,
+        },
+        CatalogMatch::Downgraded { reason } => LayerSummary {
+            layer: 1,
+            profile_id: None,
+            profile_title: None,
+            downgrade_reason: Some(reason),
+        },
+    };
+    Ok(RomProbeResult {
+        header,
+        summary,
+        capabilities,
+    })
+}
 
 /// Typed staged payload serialized inside `proposals.patch_json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -22,6 +109,12 @@ use crate::sdk::{BaseProvenance, BytePatch, CapabilityDescriptor, PlatformAdapte
 pub enum ProposalPayload {
     BytePatches {
         patches: Vec<BytePatch>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schema_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        entity_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fields: Option<BTreeMap<String, FieldValue>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -31,6 +124,10 @@ pub enum ProposalPayload {
         blob_sha256: String,
         /// Revision the patch was applied to; anything committed after it is replaced.
         source_rev: i64,
+        /// Bytes that differ from the revision this would replace.
+        changed_bytes: usize,
+        /// What the project can do today but not after this import.
+        capabilities_lost: Vec<CapabilityKind>,
     },
 }
 
@@ -131,30 +228,136 @@ impl ProjectWriter {
             .await
     }
 
-    /// Imports a ROM not yet in the store with an `"Initial import"` auto-checkpoint, then publishes.
+    /// Imports a ROM with an `"Initial import"` auto-checkpoint, then publishes.
     pub async fn import_project(
         &self,
         id: &str,
         title: &str,
-        rom_sha256: &str,
         rom: Vec<u8>,
     ) -> Result<Project, RuntimeError> {
         let (id, title, clock) = (id.to_owned(), title.to_owned(), Arc::clone(&self.clock));
-        let sha = rom_sha256.to_owned();
         self.exec(move |s, ev| {
             if s.get_project(&id).is_ok() {
                 return Err(Pe::InvalidInput(format!("project '{id}' already exists")));
-            }
-            if let Some(existing) = s.find_project_by_base(&sha)? {
-                return Err(Pe::RomAlreadyImported {
-                    title: existing.title,
-                });
             }
             let (proj, chk) =
                 s.create_project_with_checkpoint(&id, &title, &rom, "Initial import", clock())?;
             publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
             publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
             Ok(proj)
+        })
+        .await
+    }
+
+    /// Creates a project from an existing verified base blob with zero duplicate blob writes.
+    pub async fn create_project_from_base(
+        &self,
+        id: &str,
+        title: &str,
+        base_blob_sha256: &str,
+        platform: Arc<dyn PlatformAdapter>,
+        catalog: AdapterCatalog,
+    ) -> Result<(Project, RomHeader, String, Vec<CapabilityDescriptor>), RuntimeError> {
+        let (id, title, sha, clock) = (
+            id.to_owned(),
+            title.to_owned(),
+            base_blob_sha256.to_owned(),
+            Arc::clone(&self.clock),
+        );
+        self.exec(move |s, ev| {
+            let rom = s.blobs().read_verified(&sha)?;
+            let probe =
+                probe_rom_bytes(&rom, platform.as_ref(), &catalog).map_err(Pe::InvalidInput)?;
+            let (proj, chk) =
+                s.create_project_from_verified_base(&id, &title, &sha, "Initial import", clock())?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectOpened, &proj);
+            publish_after_commit(ev, &proj.id, StudioEventKind::CheckpointPinned, &chk);
+            Ok((proj, probe.header, sha, probe.capabilities))
+        })
+        .await
+    }
+
+    pub async fn rename_project(&self, pid: &str, title: &str) -> Result<Project, RuntimeError> {
+        let (pid, title, clock) = (pid.to_owned(), title.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, ev| {
+            let proj = s.rename_project(&pid, &title, clock())?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectRenamed, &proj);
+            Ok(proj)
+        })
+        .await
+    }
+
+    pub async fn delete_project(&self, pid: &str) -> Result<Project, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, ev| {
+            let proj = s.delete_project(&pid)?;
+            publish_after_commit(ev, &proj.id, StudioEventKind::ProjectDeleted, &proj);
+            Ok(proj)
+        })
+        .await
+    }
+
+    pub async fn probe_base_blob(
+        &self,
+        sha: &str,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<RomProbeResult, RuntimeError> {
+        let sha = sha.to_owned();
+        self.exec(move |s, _| {
+            let rom = s.blobs().read_verified(&sha)?;
+            probe_rom_bytes(&rom, p.as_ref(), &cat).map_err(Pe::InvalidInput)
+        })
+        .await
+    }
+
+    pub async fn list_projects_page(
+        &self,
+        off: usize,
+        lim: usize,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<ProjectListResponse, RuntimeError> {
+        self.exec(move |s, _| {
+            let (rows, total) = s.list_projects_page(off, lim)?;
+            let mut cache: BTreeMap<String, (Option<RomHeader>, LayerSummary)> = BTreeMap::new();
+            let it = rows.into_iter().map(|project| {
+                let sha = &project.base_blob_sha256;
+                let (header, summary) = cache
+                    .entry(sha.clone())
+                    .or_insert_with(|| summarize_base(s, sha, p.as_ref(), &cat))
+                    .clone();
+                ProjectListItem {
+                    project,
+                    header,
+                    summary,
+                }
+            });
+            Ok(build_page(it, total, off, lim))
+        })
+        .await
+    }
+
+    pub async fn list_rom_library(
+        &self,
+        off: usize,
+        lim: usize,
+        p: Arc<dyn PlatformAdapter>,
+        cat: AdapterCatalog,
+    ) -> Result<RomLibraryResponse, RuntimeError> {
+        self.exec(move |s, _| {
+            let (groups, total) = s.list_distinct_base_blobs(off, lim)?;
+            let it = groups.into_iter().map(|g| {
+                let (header, summary) = summarize_base(s, &g.base_blob_sha256, p.as_ref(), &cat);
+                RomLibraryEntry {
+                    base_blob_sha256: g.base_blob_sha256,
+                    project_count: g.project_count,
+                    latest_created_at: g.latest_created_at,
+                    header,
+                    summary,
+                }
+            });
+            Ok(build_page(it, total, off, lim))
         })
         .await
     }
@@ -396,21 +599,45 @@ impl ProjectWriter {
                 }
                 _ => {}
             }
-            let source_sha256 = s
-                .list_revisions(&proj.id)?
-                .into_iter()
-                .find(|r| r.rev == draft.source_rev)
-                .ok_or(Pe::NotFound)?
-                .blob_sha256;
-            let source = s.blobs().read_verified(&source_sha256)?;
+            let revisions = s.list_revisions(&proj.id)?;
+            let blob_at = |rev: i64| {
+                let row = revisions.iter().find(|r| r.rev == rev);
+                row.map(|r| r.blob_sha256.as_str()).ok_or(Pe::NotFound)
+            };
+            let source_sha256 = blob_at(draft.source_rev)?;
+            let source = s.blobs().read_verified(source_sha256)?;
             let candidate = apply_to_source(&source, &draft.patch, MAX_ROM_BYTES)?;
-            let header = platform
-                .probe_header(&candidate)
-                .map_err(|e| Pe::InvalidInput(e.to_string()))?;
+            let probe = |rom: &[u8]| {
+                let header = platform.probe_header(rom);
+                header.map_err(|e| Pe::InvalidInput(e.to_string()))
+            };
+            let header = probe(&candidate)?;
             let candidate_sha256 = header.sha256.clone();
+            // Reads a ROM only when it is not the source we already hold.
+            let read_other = |sha256: &str| {
+                (sha256 != source_sha256)
+                    .then(|| s.blobs().read_verified(sha256))
+                    .transpose()
+            };
+            let base_owned = read_other(&proj.base_blob_sha256)?;
+            let resolve = |header: &RomHeader, rom: &[u8]| {
+                let base = BaseProvenance {
+                    sha256: &proj.base_blob_sha256,
+                    rom: base_owned.as_deref().unwrap_or(&source),
+                };
+                catalog.resolve_capabilities(header, rom, Some(base))
+            };
+            let capabilities = resolve(&header, &candidate);
+            // Not the current head: a retry must describe the revision it was staged against.
+            let replaced_owned = read_other(blob_at(draft.expected_revision)?)?;
+            let replaced = replaced_owned.as_deref().unwrap_or(&source);
+            // A head too damaged to probe has nothing to lose, and an import may repair it.
+            let current = probe(replaced).map_or_else(|_| Vec::new(), |h| resolve(&h, replaced));
             let patch_json = serde_json::to_string(&ProposalPayload::ReplaceRom {
                 blob_sha256: candidate_sha256.clone(),
                 source_rev: draft.source_rev,
+                changed_bytes: changed_bytes(replaced, &candidate),
+                capabilities_lost: capabilities_lost(&current, &capabilities),
             })
             .map_err(|e| Pe::InvalidInput(e.to_string()))?;
             if existing
@@ -419,19 +646,6 @@ impl ProjectWriter {
             {
                 return Err(reused());
             }
-            let base_owned = if source_sha256 == proj.base_blob_sha256 {
-                None
-            } else {
-                Some(s.blobs().read_verified(&proj.base_blob_sha256)?)
-            };
-            let capabilities = catalog.resolve_capabilities(
-                &header,
-                &candidate,
-                Some(BaseProvenance {
-                    sha256: &proj.base_blob_sha256,
-                    rom: base_owned.as_deref().unwrap_or(&source),
-                }),
-            );
             let proposal = match existing {
                 Some(proposal) => proposal,
                 None => {
@@ -621,6 +835,58 @@ impl ProjectWriter {
     }
 }
 
+fn summarize_base(
+    s: &ProjectStore,
+    sha: &str,
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+) -> (Option<RomHeader>, LayerSummary) {
+    match s
+        .blobs()
+        .read_verified(sha)
+        .map_err(|e| e.to_string())
+        .and_then(|rom| probe_rom_bytes(&rom, platform, catalog))
+    {
+        Ok(p) => (Some(p.header), p.summary),
+        Err(reason) => (
+            None,
+            LayerSummary {
+                layer: 1,
+                profile_id: None,
+                profile_title: None,
+                downgrade_reason: Some(reason),
+            },
+        ),
+    }
+}
+
+fn build_page<T: Serialize>(
+    iter: impl Iterator<Item = T>,
+    total: usize,
+    offset: usize,
+    limit: usize,
+) -> PagedList<T> {
+    let (mut items, mut used) = (Vec::new(), 0usize);
+    for item in iter {
+        let sz = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
+        if !items.is_empty() && used.saturating_add(sz) > MAX_PROJECT_LIST_BYTES {
+            break;
+        }
+        used = used.saturating_add(sz);
+        items.push(item);
+    }
+    let next = offset.saturating_add(items.len());
+    let truncated = next < total;
+    PagedList {
+        items,
+        total,
+        offset,
+        limit,
+        truncated,
+        next_offset: truncated.then_some(next),
+    }
+}
+
 fn head_revision(store: &ProjectStore, proj: &Project) -> StoreResult<Revision> {
     store
         .list_revisions(&proj.id)?
@@ -666,7 +932,7 @@ fn commit_staged(
         .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
     let revisions = store.list_revisions(pid)?;
     let rom = match payload {
-        ProposalPayload::BytePatches { patches } => {
+        ProposalPayload::BytePatches { patches, .. } => {
             let head_rev = revisions
                 .into_iter()
                 .find(|r| r.rev == proj.head_rev)
@@ -687,6 +953,21 @@ fn commit_staged(
         }
     };
     store.commit_proposal(pid, prop_id, &rom, now)
+}
+
+/// Bytes past the end of the shorter ROM count as changed.
+fn changed_bytes(before: &[u8], after: &[u8]) -> usize {
+    let differing = before.iter().zip(after).filter(|(b, a)| b != a).count();
+    differing + before.len().abs_diff(after.len())
+}
+
+fn capabilities_lost(
+    before: &[CapabilityDescriptor],
+    after: &[CapabilityDescriptor],
+) -> Vec<CapabilityKind> {
+    let kept = |kind| after.iter().any(|c| c.available && c.kind == kind);
+    let had = before.iter().filter(|c| c.available).map(|c| c.kind);
+    had.filter(|kind| !kept(*kind)).collect()
 }
 
 fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {

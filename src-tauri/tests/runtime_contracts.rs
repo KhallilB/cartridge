@@ -18,6 +18,7 @@ use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry, RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
+use cartridge_lib::scenarios::register_scenario_commands;
 use cartridge_lib::sdk::PlatformAdapter;
 use serde_json::{json, Value};
 
@@ -59,6 +60,7 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     let saves = BatterySaveStore::open(&dir.0).expect("open battery saves");
     let emulator = Arc::new(EmulatorService::spawn(Arc::new(saves)).expect("spawn emulator"));
     register_emulator_commands(&mut reg, emulator).expect("register emulator commands");
+    register_scenario_commands(&mut reg).expect("register scenario commands");
 
     let ui_ctx = CommandContext {
         caller: CallerKind::Ui,

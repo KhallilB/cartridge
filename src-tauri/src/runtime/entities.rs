@@ -450,8 +450,13 @@ pub fn register_entity_commands(
                         "edit produced no changes".into(),
                     ));
                 }
-                let patch_json = serde_json::to_string(&ProposalPayload::BytePatches { patches })
-                    .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+                let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
+                    patches,
+                    schema_id: Some(edit.schema_id),
+                    entity_id: Some(edit.id.0),
+                    fields: Some(edit.changes),
+                })
+                .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
                     .writer
                     .propose(ProposalDraft {
@@ -887,6 +892,14 @@ mod tests {
             .await
             .expect("entity_propose");
         let prop_id = prop["id"].as_str().expect("proposal id");
+        let persisted: serde_json::Value =
+            serde_json::from_str(prop["patch_json"].as_str().expect("patch_json")).expect("json");
+        assert_eq!(persisted["schema_id"], "trainers");
+        assert_eq!(persisted["entity_id"], "1");
+        assert_eq!(
+            persisted["fields"]["party_0_lvl"],
+            json!({ "kind": "u8", "value": 40 })
+        );
         reg.dispatch(
             "changes_commit",
             json!({ "project_id": "p1", "proposal_id": prop_id }),

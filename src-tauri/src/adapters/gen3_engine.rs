@@ -4,6 +4,11 @@ use std::fmt::{self, Write as _};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::adapters::gen3::events::{
+    list_map_events, map_events_schema, read_map_event, validate_map_configs, verify_map_groups,
+    MapEventsConfig,
+};
+use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType,
@@ -14,7 +19,7 @@ pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
 pub const GBA_ROM_MAX_SIZE: u32 = 0x0200_0000;
 pub const EMERALD_EN_1_0_TOML: &str = include_str!("../../profiles/pokemon-emerald-en-1.0.toml");
 
-const GBA_HEADER_LEN: usize = 0xC0;
+pub(crate) const GBA_HEADER_LEN: usize = 0xC0;
 const PUNCT: &[(char, u8)] = &[
     (' ', 0x00),
     ('!', 0xAB),
@@ -31,7 +36,15 @@ pub struct Gen3Profile {
     pub game_code: String,
     pub base_sha256: String,
     pub signatures: Signatures,
-    pub tables: BTreeMap<String, TableDescriptor>,
+    pub tables: ProfileTables,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProfileTables {
+    pub maps: Option<MapTableConfig>,
+    pub map_events: Option<MapEventsConfig>,
+    #[serde(flatten)]
+    pub records: BTreeMap<String, TableDescriptor>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -145,6 +158,30 @@ impl Gen3Adapter {
         })
     }
 
+    fn maps_cfg(&self) -> Result<&MapTableConfig, AdapterError> {
+        self.profile
+            .tables
+            .maps
+            .as_ref()
+            .ok_or_else(|| AdapterError::UnknownSchema("maps".into()))
+    }
+
+    fn map_events_ctx(&self) -> Result<(&MapTableConfig, &MapEventsConfig, usize), AdapterError> {
+        let ev = self
+            .profile
+            .tables
+            .map_events
+            .as_ref()
+            .ok_or_else(|| AdapterError::UnknownSchema("map_events".into()))?;
+        let n = self
+            .profile
+            .tables
+            .records
+            .get(&ev.linked_trainer_schema)
+            .map_or(0, |t| t.count);
+        Ok((self.maps_cfg()?, ev, n))
+    }
+
     pub fn profile(&self) -> &Gen3Profile {
         &self.profile
     }
@@ -217,8 +254,11 @@ impl Gen3Adapter {
                 return Err(format!("signature '{}' mismatch", check.name));
             }
         }
-        for (table_id, table) in &self.profile.tables {
+        for (table_id, table) in &self.profile.tables.records {
             verify_table_integrity(rom, base_rom, table_id, table)?;
+        }
+        if let Some(ref maps) = self.profile.tables.maps {
+            verify_map_groups(rom, base_rom, maps)?;
         }
         Ok(())
     }
@@ -242,21 +282,22 @@ impl Gen3Adapter {
         if let Err(reason) = self.verify_rom_bytes(rom, base) {
             return ProfileMatch::DowngradedToLayer1 { reason };
         }
+        let cap = |kind| CapabilityDescriptor {
+            kind,
+            available: true,
+            reason: None,
+        };
+        let mut capabilities = vec![
+            cap(CapabilityKind::EntityRead),
+            cap(CapabilityKind::EntityEdit),
+        ];
+        if self.profile.tables.maps.is_some() {
+            capabilities.push(cap(CapabilityKind::MapView));
+        }
         ProfileMatch::Matched {
             profile_id: self.profile.id.clone(),
             title: self.profile.title.clone(),
-            capabilities: vec![
-                CapabilityDescriptor {
-                    kind: CapabilityKind::EntityRead,
-                    available: true,
-                    reason: None,
-                },
-                CapabilityDescriptor {
-                    kind: CapabilityKind::EntityEdit,
-                    available: true,
-                    reason: None,
-                },
-            ],
+            capabilities,
         }
     }
 }
@@ -327,9 +368,17 @@ impl GameAdapter for Gen3Adapter {
         rom: &[u8],
         schema_id: &str,
     ) -> Result<Vec<EntitySummary>, AdapterError> {
+        if schema_id == "maps" {
+            return list_maps(rom, self.maps_cfg()?);
+        }
+        if schema_id == "map_events" {
+            let (maps, events, count) = self.map_events_ctx()?;
+            return list_map_events(rom, maps, events, count);
+        }
         let table = self
             .profile
             .tables
+            .records
             .get(schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
         let label_field = table
@@ -368,9 +417,17 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<EntityRecord, AdapterError> {
+        if schema_id == "maps" {
+            return read_map(rom, self.maps_cfg()?, id);
+        }
+        if schema_id == "map_events" {
+            let (maps, events, count) = self.map_events_ctx()?;
+            return read_map_event(rom, maps, events, count, id);
+        }
         let table = self
             .profile
             .tables
+            .records
             .get(schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
         let idx = parse_entity_index(schema_id, id, table.count)?;
@@ -456,9 +513,18 @@ impl GameAdapter for Gen3Adapter {
     ) -> Result<Vec<BytePatch>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
+        if (edit.schema_id == "maps" && self.profile.tables.maps.is_some())
+            || (edit.schema_id == "map_events" && self.profile.tables.map_events.is_some())
+        {
+            return Err(AdapterError::ConstraintViolation {
+                field: "*".into(),
+                message: format!("schema '{}' is read-only", edit.schema_id),
+            });
+        }
         let table = self
             .profile
             .tables
+            .records
             .get(&edit.schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
         if edit.changes.is_empty() {
@@ -756,7 +822,7 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             expected,
         });
     }
-    for (tid, t) in &profile.tables {
+    for (tid, t) in &profile.tables.records {
         if t.record_size == 0 || t.offset < GBA_HEADER_LEN {
             return Err(ProfileLoadError(format!(
                 "table '{tid}' has invalid offset or record_size"
@@ -858,12 +924,20 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             }
         }
     }
+    let table_names: BTreeSet<&str> = profile.tables.records.keys().map(String::as_str).collect();
+    validate_map_configs(
+        profile.tables.maps.as_ref(),
+        profile.tables.map_events.as_ref(),
+        rom_size,
+        &table_names,
+    )?;
     Ok(checks)
 }
 
 fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
-    profile
+    let mut schemas: Vec<EntitySchema> = profile
         .tables
+        .records
         .iter()
         .map(|(id, table)| {
             let mut fields: Vec<FieldDescriptor> = table
@@ -917,7 +991,14 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                 fields,
             }
         })
-        .collect()
+        .collect();
+    if let Some(ref maps) = profile.tables.maps {
+        schemas.push(map_schema(maps));
+    }
+    if let Some(ref events) = profile.tables.map_events {
+        schemas.push(map_events_schema(events));
+    }
+    schemas
 }
 
 fn verify_table_integrity(
@@ -1043,7 +1124,7 @@ fn resolve_party(
     })
 }
 
-fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, AdapterError> {
+pub(crate) fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, AdapterError> {
     let max_addr = GBA_ROM_BASE_ADDR.saturating_add(GBA_ROM_MAX_SIZE);
     if !(GBA_ROM_BASE_ADDR..max_addr).contains(&ptr) {
         return Err(AdapterError::CodecError(format!(
@@ -1309,9 +1390,15 @@ pub(crate) mod tests {
             offset: 0x0400,
             expected_hex: "00000000".into(),
         };
-        let trainers = profile.tables.get_mut("trainers").expect("trainers table");
+        let trainers = profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers table");
         trainers.offset = 0x0400;
         trainers.count = 3;
+        profile.tables.maps = None;
+        profile.tables.map_events = None;
 
         let adapter = Gen3Adapter::from_profile(profile).expect("build adapter");
         (rom, adapter)
@@ -1322,17 +1409,19 @@ pub(crate) mod tests {
         let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
         assert_eq!(adapter.profile().id, "pokemon-emerald-en-1.0");
         assert_eq!(adapter.profile().game_code, "BPEE");
-        assert_eq!(adapter.profile().tables["trainers"].count, 855);
+        assert_eq!(adapter.profile().tables.records["trainers"].count, 855);
 
         let schemas = adapter.schemas();
-        assert_eq!(schemas.len(), 1);
-        assert_eq!(schemas[0].id, "trainers");
-        assert!(schemas[0].fields.iter().any(|f| f.name == "trainer_name"));
-        assert!(schemas[0].fields.iter().any(|f| f.name == "party_0_lvl"));
-        assert!(schemas[0]
-            .fields
+        assert_eq!(schemas.len(), 3);
+        let trainers = schemas
             .iter()
-            .any(|f| f.name == "party_5_species"));
+            .find(|s| s.id == "trainers")
+            .expect("trainers schema");
+        assert!(trainers.fields.iter().any(|f| f.name == "trainer_name"));
+        assert!(trainers.fields.iter().any(|f| f.name == "party_0_lvl"));
+        assert!(trainers.fields.iter().any(|f| f.name == "party_5_species"));
+        assert!(schemas.iter().any(|s| s.id == "maps"));
+        assert!(schemas.iter().any(|s| s.id == "map_events"));
 
         let enc = encode_gen3_text("Brendan 1!", 12).expect("encode text");
         assert_eq!(decode_gen3_text(&enc), "Brendan 1!");

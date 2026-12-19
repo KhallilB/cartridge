@@ -1,0 +1,27 @@
+.crt-timeline {
+  display: flex;
+  gap: var(--crt-space-4);
+  align-items: flex-start;
+  padding-bottom: var(--crt-space-3);
+  margin-bottom: var(--crt-space-3);
+  border-bottom: 1px solid var(--crt-stone-border);
+}
+.crt-timeline-list {
+  flex: 1;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+.crt-timeline-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
+  padding: var(--crt-space-1) var(--crt-space-2);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+}

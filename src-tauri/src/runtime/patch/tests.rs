@@ -161,6 +161,12 @@ fn edit_available(caps: &Value) -> bool {
     edit.expect("entity_edit")["available"] == true
 }
 
+/// The stored payload, which is all the approval card gets to show.
+fn approval_summary(staged: &Value) -> Value {
+    let payload = staged["proposal"]["patch_json"].as_str().expect("payload");
+    serde_json::from_str(payload).expect("json")
+}
+
 #[tokio::test]
 async fn exported_patch_rebuilds_the_committed_revision_and_imports_back() {
     let s = Studio::new().await;
@@ -231,9 +237,9 @@ async fn import_only_stages_and_downgrades_when_the_profile_no_longer_matches() 
     bad_signature[0x0400] ^= 0x01;
     let expanded = [s.rom.as_slice(), &[0xFF; 0x1000]].concat();
 
-    for (req, candidate, reason) in [
-        ("signature", &bad_signature, "signature"),
-        ("expanded", &expanded, "size"),
+    for (req, candidate, reason, changed_bytes) in [
+        ("signature", &bad_signature, "signature", 1),
+        ("expanded", &expanded, "size", 0x1000),
     ] {
         let staged = s
             .import(req, 0, &create_bps(&s.rom, candidate))
@@ -243,6 +249,12 @@ async fn import_only_stages_and_downgrades_when_the_profile_no_longer_matches() 
         assert_eq!(staged["candidate_sha256"], rom_sha256_hex(candidate));
         assert!(!edit_available(&staged["capabilities"]));
         assert!(staged["capabilities"].to_string().contains(reason));
+        let summary = approval_summary(&staged);
+        assert_eq!(
+            summary["capabilities_lost"],
+            json!(["entity_read", "entity_edit"])
+        );
+        assert_eq!(summary["changed_bytes"], changed_bytes);
     }
 
     // The project keeps its head and its Layer 2 profile until the user approves.
@@ -466,9 +478,11 @@ async fn a_patch_for_the_original_rom_imports_after_edits() {
     let staged = s.ui("patch_apply_propose", params.clone()).await;
     let staged = staged.expect("stage");
     // The approver must be able to see that the import does not build on the head.
-    let payload = staged["proposal"]["patch_json"].as_str().expect("payload");
-    let payload: Value = serde_json::from_str(payload).expect("json");
-    assert_eq!(payload["source_rev"], 0);
+    let summary = approval_summary(&staged);
+    assert_eq!(summary["source_rev"], 0);
+    // Counted against the head: the import's own byte and the edit it undoes.
+    assert_eq!(summary["changed_bytes"], 2);
+    assert_eq!(summary["capabilities_lost"], json!([]));
 
     params["source_rev"] = json!(9);
     params["request_id"] = json!("absent");
@@ -479,6 +493,30 @@ async fn a_patch_for_the_original_rom_imports_after_edits() {
     let rev = s.commit("prop-hack").await.expect("commit");
     assert_eq!(rev["rev"], 2);
     assert_eq!(rev["blob_sha256"], rom_sha256_hex(&hack));
+}
+
+#[tokio::test]
+async fn an_import_can_repair_a_head_that_no_longer_probes() {
+    let s = Studio::new().await;
+    s.ui(
+        "changes_propose",
+        json!({
+            "id": "break", "project_id": "p1", "request_id": "break", "expected_revision": 0,
+            "patches": [{"offset": 0xB2, "bytes": [0]}]
+        }),
+    )
+    .await
+    .expect("propose");
+    s.commit("break").await.expect("commit");
+
+    let patch = s.dir.0.join("repair.bps");
+    fs::write(&patch, create_bps(&s.rom, &s.rom)).expect("write patch");
+    let mut params = import_params("repair", 0, &patch.to_string_lossy());
+    params["expected_revision"] = json!(1);
+    let staged = s.ui("patch_apply_propose", params).await.expect("stage");
+    let summary = approval_summary(&staged);
+    assert_eq!(summary["changed_bytes"], 1);
+    assert_eq!(summary["capabilities_lost"], json!([]));
 }
 
 #[tokio::test]

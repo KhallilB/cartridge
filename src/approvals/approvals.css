@@ -1,0 +1,35 @@
+.crt-proposal-list,
+.crt-proposal-card,
+.crt-diff-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+.crt-proposal-card {
+  padding: var(--crt-space-3);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-value);
+}
+.crt-proposal-diff {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--crt-space-3);
+}
+.crt-reject-btn {
+  border-color: var(--kb-color-danger, #e5534b);
+  color: var(--kb-color-danger, #e5534b);
+}
+.crt-agent-badge {
+  animation: crt-agent-pulse 1.8s ease-in-out infinite;
+}
+@keyframes crt-agent-pulse {
+  50% {
+    opacity: 0.62;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .crt-agent-badge {
+    animation: none;
+  }
+}

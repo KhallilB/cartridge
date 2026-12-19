@@ -301,9 +301,13 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                     "patches must be non-empty with non-empty bytes".into(),
                 ));
             }
-            let patch_json =
-                serde_json::to_string(&ProposalPayload::BytePatches { patches: r.patches })
-                    .map_err(|e| RuntimeError::Internal(e.to_string()))?;
+            let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
+                patches: r.patches,
+                schema_id: None,
+                entity_id: None,
+                fields: None,
+            })
+            .map_err(|e| RuntimeError::Internal(e.to_string()))?;
             let prop = c
                 .writer
                 .propose(ProposalDraft {

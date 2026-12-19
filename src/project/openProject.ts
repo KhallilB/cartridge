@@ -5,7 +5,7 @@ import {
   type ParseResult,
   type ProjectSummary,
   parseErrorPayload,
-  parseProjectList,
+  parseProjectListPage,
   parseProjectSnapshot,
 } from "../ipc/contracts";
 
@@ -31,8 +31,28 @@ export function unwrap<T>(parsed: ParseResult<T>): T {
 export const failureReason = (err: unknown) =>
   parseErrorPayload(err).message.replace(/^(invalid (params|input)|io): /, "");
 
+const MAX_PROJECT_LIST_PAGES = 100;
+
 export async function listProjects(client: StudioClient): Promise<readonly ProjectSummary[]> {
-  return unwrap(parseProjectList(await client.invokeCommand("project_list", {})));
+  const all: ProjectSummary[] = [];
+  let offset = 0;
+  for (let page = 0; page < MAX_PROJECT_LIST_PAGES; page += 1) {
+    const raw = await client.invokeCommand("project_list", offset === 0 ? {} : { offset });
+    const parsed = unwrap(parseProjectListPage(raw));
+    all.push(...parsed.items);
+    if (parsed.nextOffset === null) return all;
+    if (parsed.nextOffset <= offset) {
+      throw {
+        code: "INVALID_RESPONSE",
+        message: "project_list next_offset did not advance",
+      } satisfies ErrorPayload;
+    }
+    offset = parsed.nextOffset;
+  }
+  throw {
+    code: "INVALID_RESPONSE",
+    message: "project_list exceeded page cap",
+  } satisfies ErrorPayload;
 }
 
 export const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;

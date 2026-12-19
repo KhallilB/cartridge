@@ -989,3 +989,239 @@ async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
     assert_eq!(rev_ev.kind, StudioEventKind::RevisionCommitted);
     assert_eq!(rev_ev.payload.get("rev").and_then(Value::as_i64), Some(2));
 }
+
+#[tokio::test]
+async fn writer_lifecycle_fails_closed_on_invalid_rom_and_emits_zero_events_on_failure() {
+    use crate::adapters::gba_platform::GbaPlatformAdapter;
+    use crate::homebrew_fixture::{build_homebrew_rom, EXPECTED_SHA256};
+    use crate::runtime::entities::AdapterCatalog;
+    use crate::sdk::PlatformAdapter;
+
+    let clock = Arc::new(AtomicI64::new(100));
+    let (dir, _reg, ctx) = setup_runtime_with_clock("writer-lifecycle", Arc::clone(&clock)).await;
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let catalog = AdapterCatalog::default();
+    let mut rx = ctx.events.subscribe();
+
+    // A non-GBA blob already in blobs/sha256/ must fail GBA probe before committing any DB row.
+    let non_gba_sha = ctx
+        .writer
+        .get_project("proj-1")
+        .await
+        .expect("proj-1")
+        .base_blob_sha256;
+    let bad_err = ctx
+        .writer
+        .create_project_from_base(
+            "bad-gba",
+            "Invalid ROM",
+            &non_gba_sha,
+            Arc::clone(&platform),
+            catalog.clone(),
+        )
+        .await
+        .expect_err("non-GBA blob must not create project");
+    assert_eq!(bad_err.code(), "INVALID_PARAMS");
+    assert_eq!(
+        ctx.writer
+            .get_project("bad-gba")
+            .await
+            .expect_err("no partial row")
+            .code(),
+        "NOT_FOUND"
+    );
+    assert!(rx.try_recv().is_err(), "failed create must emit no events");
+
+    // Failed rename/delete emit zero events.
+    assert_eq!(
+        ctx.writer
+            .rename_project("missing", "Valid")
+            .await
+            .expect_err("missing rename")
+            .code(),
+        "NOT_FOUND"
+    );
+    assert_eq!(
+        ctx.writer
+            .rename_project("proj-1", "   ")
+            .await
+            .expect_err("blank rename")
+            .code(),
+        "INVALID_PARAMS"
+    );
+    assert_eq!(
+        ctx.writer
+            .delete_project("missing")
+            .await
+            .expect_err("missing delete")
+            .code(),
+        "NOT_FOUND"
+    );
+    assert!(
+        rx.try_recv().is_err(),
+        "failed mutations must emit no events"
+    );
+
+    // Seed a valid homebrew base blob and exercise full lifecycle event order.
+    ctx.writer
+        .import_project("hb-1", "Base HB", build_homebrew_rom())
+        .await
+        .expect("import hb-1");
+    let _ = rx.try_recv().expect("hb-1 opened");
+    let _ = rx.try_recv().expect("hb-1 checkpoint");
+    let blobs_dir = dir.0.join("blobs").join("sha256");
+    let blobs_before = std::fs::read_dir(&blobs_dir).expect("blobs").count();
+
+    let (proj, hdr, sha, _) = ctx
+        .writer
+        .create_project_from_base("hb-2", "Sibling HB", EXPECTED_SHA256, platform, catalog)
+        .await
+        .expect("create hb-2 from base");
+    assert_eq!(proj.id, "hb-2");
+    assert_eq!(hdr.game_code, "CHB0");
+    assert_eq!(sha, EXPECTED_SHA256);
+    assert_eq!(
+        std::fs::read_dir(&blobs_dir).expect("blobs").count(),
+        blobs_before
+    );
+
+    let renamed = ctx
+        .writer
+        .rename_project("hb-2", "Renamed HB")
+        .await
+        .expect("rename hb-2");
+    assert_eq!(renamed.title, "Renamed HB");
+
+    let deleted = ctx
+        .writer
+        .delete_project("hb-2")
+        .await
+        .expect("delete hb-2");
+    assert_eq!(deleted.id, "hb-2");
+    assert_eq!(
+        std::fs::read_dir(&blobs_dir).expect("blobs").count(),
+        blobs_before
+    );
+
+    let evs: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let kinds: Vec<_> = evs.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            StudioEventKind::ProjectOpened,
+            StudioEventKind::CheckpointPinned,
+            StudioEventKind::ProjectRenamed,
+            StudioEventKind::ProjectDeleted,
+        ]
+    );
+    assert!(evs.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_writer_lifecycle_mutations_publish_events_in_exact_order() {
+    use std::collections::BTreeMap;
+
+    use crate::adapters::gba_platform::GbaPlatformAdapter;
+    use crate::homebrew_fixture::{build_homebrew_rom, EXPECTED_SHA256};
+    use crate::runtime::entities::AdapterCatalog;
+    use crate::sdk::PlatformAdapter;
+
+    let clock = Arc::new(AtomicI64::new(100));
+    let (_dir, _reg, ctx) =
+        setup_runtime_with_clock("writer-lifecycle-mt", Arc::clone(&clock)).await;
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let catalog = AdapterCatalog::default();
+
+    ctx.writer
+        .import_project("seed", "Seed HB", build_homebrew_rom())
+        .await
+        .expect("import seed");
+    let mut rx = ctx.events.subscribe();
+
+    // Concurrently create 6 sibling projects sharing one verified base blob.
+    let mut handles = Vec::new();
+    for i in 0..6 {
+        let writer = ctx.writer.clone();
+        let platform = Arc::clone(&platform);
+        let catalog = catalog.clone();
+        handles.push(tokio::spawn(async move {
+            let id = format!("sib-{i}");
+            let title = format!("Sibling {i}");
+            writer
+                .create_project_from_base(&id, &title, EXPECTED_SHA256, platform, catalog)
+                .await
+                .expect("concurrent create_project_from_base");
+        }));
+    }
+    for h in handles {
+        h.await.expect("join create");
+    }
+
+    // Concurrently rename sib-0 from 4 threads, then delete sib-1..sib-3 concurrently.
+    let mut mut_handles = Vec::new();
+    for i in 0..4 {
+        let writer = ctx.writer.clone();
+        mut_handles.push(tokio::spawn(async move {
+            writer
+                .rename_project("sib-0", &format!("Title-{i}"))
+                .await
+                .expect("concurrent rename");
+        }));
+    }
+    for i in 1..=3 {
+        let writer = ctx.writer.clone();
+        mut_handles.push(tokio::spawn(async move {
+            writer
+                .delete_project(&format!("sib-{i}"))
+                .await
+                .expect("concurrent delete");
+        }));
+    }
+    for h in mut_handles {
+        h.await.expect("join rename/delete");
+    }
+
+    let evs: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    // 6 creates * 2 events + 4 renames + 3 deletes = 19 events with strictly monotonic seqs.
+    assert_eq!(evs.len(), 19);
+    assert!(evs.windows(2).all(|w| w[0].seq + 1 == w[1].seq));
+
+    let mut opened_seq = BTreeMap::new();
+    let mut last_renamed_title = None;
+    for ev in &evs {
+        match ev.kind {
+            StudioEventKind::ProjectOpened => {
+                opened_seq.insert(ev.project_id.clone(), ev.seq);
+            }
+            StudioEventKind::CheckpointPinned => {
+                let open = opened_seq.get(&ev.project_id).expect("opened before chk");
+                assert!(ev.seq > *open);
+            }
+            StudioEventKind::ProjectRenamed => {
+                let open = opened_seq
+                    .get(&ev.project_id)
+                    .expect("opened before rename");
+                assert!(ev.seq > *open);
+                last_renamed_title = ev
+                    .payload
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned);
+            }
+            StudioEventKind::ProjectDeleted => {
+                let open = opened_seq
+                    .get(&ev.project_id)
+                    .expect("opened before delete");
+                assert!(ev.seq > *open);
+            }
+            _ => {}
+        }
+    }
+
+    // Final published ProjectRenamed event must match the persisted title in SQLite.
+    let persisted = ctx.writer.get_project("sib-0").await.expect("sib-0");
+    assert_eq!(
+        last_renamed_title.as_deref(),
+        Some(persisted.title.as_str())
+    );
+}

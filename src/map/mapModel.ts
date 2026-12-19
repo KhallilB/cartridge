@@ -1,14 +1,11 @@
 import type { EntityRecord, FieldValue } from "../inspector/model";
 import type { ParseResult } from "../ipc/types";
 
-export const METATILE_PX = 16;
-export const TILE_PX = 8;
-const BYTES_PER_TILE = 32;
-const BYTES_PER_METATILE = 16;
-const BYTES_PER_PALETTE = 64;
+const [METATILE_PX, TILE_PX] = [16, 8];
+export { METATILE_PX, TILE_PX };
+const [BYTES_PER_TILE, BYTES_PER_METATILE, BYTES_PER_PALETTE] = [32, 16, 64];
 export const MAX_MAP_TILES = 65_536;
-const MAX_MAP_DIM = 512;
-const MAX_EVENT_PAGES = 20;
+const [MAX_MAP_DIM, MAX_EVENT_PAGES] = [512, 20];
 
 export interface DecodedMap {
   readonly id: string;
@@ -51,12 +48,10 @@ function readNum(fields: Readonly<Record<string, FieldValue>>, key: string): num
   const f = fields[key];
   return f && typeof f.value === "number" ? f.value : null;
 }
-
 function readBytes(fields: Readonly<Record<string, FieldValue>>, key: string) {
   const f = fields[key];
   return f?.kind === "bytes" ? f.value : null;
 }
-
 function readText(fields: Readonly<Record<string, FieldValue>>, key: string) {
   const f = fields[key];
   return f?.kind === "text" ? f.value : null;
@@ -72,9 +67,8 @@ export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
     width > MAX_MAP_DIM ||
     height > MAX_MAP_DIM ||
     width * height > MAX_MAP_TILES
-  ) {
+  )
     return fail("invalid map dimensions");
-  }
   const metatileGrid = readBytes(f, "metatile_grid");
   const primaryTiles = readBytes(f, "primary_tiles");
   const secondaryTiles = readBytes(f, "secondary_tiles") ?? [];
@@ -229,47 +223,39 @@ export function hitTestMapEvent(
 }
 
 export function formatScriptRef(offset: number, ptr: number): string {
-  if (offset === 0 && ptr === 0) return "None";
+  if (!offset && !ptr) return "None";
   const hex = (n: number) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
   return `${hex(offset)} (${hex(ptr)})`;
 }
 
-export interface MapSnapshot {
-  readonly map: DecodedMap;
-  readonly events: readonly MapEventMarker[];
-}
+type GetRes = ParseResult<{ project_id: string; rev: number; record: EntityRecord }>;
+type SearchRes = ParseResult<{
+  items: readonly { id: string }[];
+  truncated: boolean;
+  next_offset: number | null;
+}>;
 
 export async function loadMapSnapshot(
   invoke: (name: string, params: Record<string, unknown>) => Promise<unknown>,
-  parseGet: (raw: unknown) => ParseResult<{
-    readonly project_id: string;
-    readonly rev: number;
-    readonly record: EntityRecord;
-  }>,
-  parseSearch: (raw: unknown) => ParseResult<{
-    readonly items: readonly { readonly id: string }[];
-    readonly truncated: boolean;
-    readonly next_offset: number | null;
-  }>,
+  parseGet: (raw: unknown) => GetRes,
+  parseSearch: (raw: unknown) => SearchRes,
   projectId: string,
   mapId: string,
   rev: number,
   loadEvents = true,
-): Promise<MapSnapshot> {
+): Promise<{ readonly map: DecodedMap; readonly events: readonly MapEventMarker[] }> {
   const get = (schema_id: string, entity_id: string) =>
     invoke("entity_get", { project_id: projectId, schema_id, entity_id, rev });
-  const parsedMapRes = parseGet(await get("maps", mapId));
-  if (!parsedMapRes.ok) throw new Error(parsedMapRes.error);
-  const p = parsedMapRes.value;
-  if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId) {
+  const parsedMap = parseGet(await get("maps", mapId));
+  if (!parsedMap.ok) throw new Error(parsedMap.error);
+  const p = parsedMap.value;
+  if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId)
     throw new Error("Map response mismatch");
-  }
   const mapRes = parseMapRecord(p.record);
   if (!mapRes.ok) throw new Error(mapRes.error);
   if (!loadEvents) return { map: mapRes.value, events: [] };
-
   const prefix = `${mapId}:`;
-  const matching: string[] = [];
+  const ids: string[] = [];
   for (let page = 0, offset = 0; page < MAX_EVENT_PAGES; page++) {
     const raw = await invoke("entity_search", {
       project_id: projectId,
@@ -280,17 +266,15 @@ export async function loadMapSnapshot(
     });
     const list = parseSearch(raw);
     if (!list.ok) throw new Error(list.error);
-    matching.push(...list.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id));
+    ids.push(...list.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id));
     if (!list.value.truncated || list.value.next_offset === null) break;
     offset = list.value.next_offset;
   }
-
   const fetched = await Promise.all(
-    matching.map(async (id) => {
-      const parsed = parseGet(await get("map_events", id));
-      if (!parsed.ok || parsed.value.project_id !== projectId || parsed.value.rev !== rev)
-        return null;
-      const ev = parseMapEventRecord(parsed.value.record);
+    ids.map(async (id) => {
+      const r = parseGet(await get("map_events", id));
+      if (!r.ok || r.value.project_id !== projectId || r.value.rev !== rev) return null;
+      const ev = parseMapEventRecord(r.value.record);
       return ev.ok ? ev.value : null;
     }),
   );

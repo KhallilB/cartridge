@@ -322,6 +322,7 @@ export function App({
                   activity={state.activity}
                   proposals={ready.proposals}
                   onCommitted={() => store.reconnect()}
+                  onBeforeRewind={leaveEntity}
                   onNotify={(notice) => toastManager.add(notice)}
                 />
               }

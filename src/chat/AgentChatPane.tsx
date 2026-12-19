@@ -1,8 +1,14 @@
 import { Badge, Button, Callout, Input, Textarea } from "@kb.ui/react";
-import { type FormEvent, type KeyboardEvent, useMemo, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
+import { parseCheckpointListResponse, parseErrorPayload } from "../ipc/contracts";
+import type {
+  AgentStatus,
+  CheckpointRecord,
+  EntitySchema,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/types";
 import type { SchemeId } from "../ui/schemes";
 import { AgentOnboarding } from "./AgentOnboarding";
 import { ChatProposalCard } from "./ChatProposalCard";
@@ -26,6 +32,7 @@ export interface AgentChatPaneProps {
   readonly proposals: readonly ProposalSummary[];
   readonly scheme?: SchemeId;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  readonly onBeforeRewind?: (run: () => void) => void;
   readonly onNotify?: (n: {
     readonly title: string;
     readonly description: string;
@@ -36,7 +43,7 @@ export interface AgentChatPaneProps {
 /** Interactive agent chat docked inside <main> so the right-column emulator stays visible. */
 export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
-  const { schemas = EMPTY_SCHEMAS, onCommitted, onNotify } = props;
+  const { schemas = EMPTY_SCHEMAS, onCommitted, onBeforeRewind, onNotify } = props;
   const [prompt, setPrompt] = useState("");
   const [streaming, setStreaming] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -45,7 +52,28 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [pinLabel, setPinLabel] = useState("");
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const items = useMemo(() => buildChatTimeline(activity, proposals), [activity, proposals]);
+  const [savedPins, setSavedPins] = useState<readonly CheckpointRecord[]>([]);
+  useEffect(() => {
+    let active = true;
+    void client
+      .invokeCommand("checkpoint_list", { project_id: projectId, offset: 0, limit: 50 })
+      .then((raw) => {
+        const res = parseCheckpointListResponse(raw);
+        if (active && res.ok) setSavedPins(res.value.items);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [client, projectId]);
+  const items = useMemo(() => {
+    const live = buildChatTimeline(activity, proposals);
+    const seen = new Set(live.flatMap((i) => (i.kind === "checkpoint" ? [i.checkpoint.id] : [])));
+    const extra: ChatItem[] = savedPins
+      .filter((c) => !seen.has(c.id))
+      .map((checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }));
+    return [...extra, ...live];
+  }, [activity, proposals, savedPins]);
   const agent = client.agent;
   const behind = loadedRev !== null && headRev > loadedRev;
 
@@ -227,23 +255,26 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             size="sm"
             aria-label={`Rewind to r${rev}`}
             loading={busyKey === `rewind-${cid}`}
-            onClick={() =>
-              void run(`rewind-${cid}`, async () => {
-                const nextRev = revOf(
-                  await client.invokeCommand("checkpoint_rewind", {
-                    project_id: projectId,
-                    checkpoint_id: cid,
-                  }),
-                  headRev + 1,
-                );
-                await onCommitted?.(nextRev);
-                onNotify?.({
-                  title: "Rewound",
-                  description: `Back to r${rev}, saved as r${nextRev}.`,
-                  type: "success",
+            onClick={() => {
+              const go = () =>
+                void run(`rewind-${cid}`, async () => {
+                  const nextRev = revOf(
+                    await client.invokeCommand("checkpoint_rewind", {
+                      project_id: projectId,
+                      checkpoint_id: cid,
+                    }),
+                    headRev + 1,
+                  );
+                  await onCommitted?.(nextRev);
+                  onNotify?.({
+                    title: "Rewound",
+                    description: `Back to r${rev}, saved as r${nextRev}.`,
+                    type: "success",
+                  });
                 });
-              })
-            }
+              if (onBeforeRewind) onBeforeRewind(go);
+              else go();
+            }}
           >
             Rewind
           </Button>

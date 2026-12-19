@@ -264,6 +264,59 @@ describe("AgentChatPane", () => {
     expect(screen.getByText("Hit Points")).toBeTruthy();
   });
 
+  it("guards rewind through onBeforeRewind and hydrates saved checkpoints via checkpoint_list", async () => {
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
+      if (name === "checkpoint_list") {
+        return {
+          project_id: "proj-1",
+          total: 1,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+          items: [
+            {
+              id: "chk-saved",
+              project_id: "proj-1",
+              rev: 1,
+              label: "Saved pin",
+              kind: "manual",
+              summary: "",
+              blob_sha256: "cd".repeat(32),
+              created_at: 50,
+            },
+          ],
+        };
+      }
+      return { rev: 4 };
+    });
+    const guard = vi.fn();
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent(), invoke)}
+        projectId="proj-1"
+        headRev={3}
+        activity={[]}
+        proposals={[]}
+        onBeforeRewind={guard}
+      />,
+    );
+
+    expect(await screen.findByText("Saved pin")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Rewind to r1" }));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter(([n]) => n === "checkpoint_rewind")).toHaveLength(0);
+
+    const proceed = guard.mock.calls[0]?.[0] as (() => void) | undefined;
+    proceed?.();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("checkpoint_rewind", {
+        project_id: "proj-1",
+        checkpoint_id: "chk-saved",
+      }),
+    );
+  });
+
   it("cancels a streaming agent turn when pressing Escape", async () => {
     const pending: { resolve?: () => void } = {};
     const agent = makeAgent({

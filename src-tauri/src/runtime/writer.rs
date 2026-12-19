@@ -129,6 +129,13 @@ pub enum ProposalPayload {
         /// What the project can do today but not after this import.
         capabilities_lost: Vec<CapabilityKind>,
     },
+    CheckpointPin {
+        rev: i64,
+        label: String,
+    },
+    CheckpointRewind {
+        checkpoint_id: String,
+    },
 }
 
 /// A patch made for `source_rev`, staged while the project head is `expected_revision`.
@@ -533,6 +540,42 @@ impl ProjectWriter {
         draft: ProposalDraft,
         target_revision: i64,
     ) -> Result<Proposal, RuntimeError> {
+        self.propose_with_check(draft, move |s, pid| {
+            let exists = s
+                .list_revisions(pid)?
+                .iter()
+                .any(|r| r.rev == target_revision);
+            exists.then_some(()).ok_or(Pe::NotFound)
+        })
+        .await
+    }
+
+    pub async fn propose_checkpoint_pin(
+        &self,
+        draft: ProposalDraft,
+        rev: i64,
+    ) -> Result<Proposal, RuntimeError> {
+        self.propose_revert(draft, rev).await
+    }
+
+    pub async fn propose_checkpoint_rewind(
+        &self,
+        draft: ProposalDraft,
+        checkpoint_id: String,
+    ) -> Result<Proposal, RuntimeError> {
+        self.propose_with_check(draft, move |s, pid| {
+            s.lookup_checkpoint(pid, &checkpoint_id)?
+                .map(|_| ())
+                .ok_or(Pe::NotFound)
+        })
+        .await
+    }
+
+    async fn propose_with_check(
+        &self,
+        draft: ProposalDraft,
+        check: impl FnOnce(&ProjectStore, &str) -> StoreResult<()> + Send + 'static,
+    ) -> Result<Proposal, RuntimeError> {
         let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
         let p = NewProposal {
             id: draft.id,
@@ -543,13 +586,7 @@ impl ProjectWriter {
             expires_at,
         };
         self.exec(move |s, events| {
-            let exists = s
-                .list_revisions(&p.project_id)?
-                .iter()
-                .any(|r| r.rev == target_revision);
-            if !exists {
-                return Err(Pe::NotFound);
-            }
+            check(s, &p.project_id)?;
             let (prop, created) = s.propose_or_get(p)?;
             if created {
                 publish_after_commit(
@@ -684,13 +721,22 @@ impl ProjectWriter {
     ) -> Result<Revision, RuntimeError> {
         let (pid, prop_id, clock) = (pid.to_owned(), prop_id.to_owned(), Arc::clone(&self.clock));
         self.exec(move |s, events| {
-            let rev = commit_staged(s, &pid, &prop_id, clock())?;
-            publish_after_commit(
-                events,
-                &rev.project_id,
-                StudioEventKind::RevisionCommitted,
-                &rev,
-            );
+            let (rev, pinned) = commit_staged(s, &pid, &prop_id, clock())?;
+            if let Some(chk) = pinned {
+                publish_after_commit(
+                    events,
+                    &chk.project_id,
+                    StudioEventKind::CheckpointPinned,
+                    &chk,
+                );
+            } else {
+                publish_after_commit(
+                    events,
+                    &rev.project_id,
+                    StudioEventKind::RevisionCommitted,
+                    &rev,
+                );
+            }
             Ok(rev)
         })
         .await
@@ -941,7 +987,7 @@ fn commit_staged(
     pid: &str,
     prop_id: &str,
     now: i64,
-) -> StoreResult<Revision> {
+) -> StoreResult<(Revision, Option<Checkpoint>)> {
     let prop = store.get_proposal(pid, prop_id)?;
     if prop.status != "pending" {
         return Err(Pe::ProposalAlreadyConsumed {
@@ -960,6 +1006,10 @@ fn commit_staged(
     }
     let payload: ProposalPayload = serde_json::from_str(&prop.patch_json)
         .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
+    if let ProposalPayload::CheckpointPin { rev, label } = payload {
+        let (chk, row) = store.commit_checkpoint_pin_proposal(pid, prop_id, rev, &label, now)?;
+        return Ok((row, Some(chk)));
+    }
     let revisions = store.list_revisions(pid)?;
     let rom = match payload {
         ProposalPayload::BytePatches { patches, .. } => {
@@ -981,8 +1031,15 @@ fn commit_staged(
         ProposalPayload::ReplaceRom { blob_sha256, .. } => {
             store.blobs().read_verified(&blob_sha256)?
         }
+        ProposalPayload::CheckpointRewind { checkpoint_id } => {
+            let (_, sha) = store
+                .lookup_checkpoint(pid, &checkpoint_id)?
+                .ok_or(Pe::NotFound)?;
+            store.blobs().read_verified(&sha)?
+        }
+        ProposalPayload::CheckpointPin { .. } => unreachable!(),
     };
-    store.commit_proposal(pid, prop_id, &rom, now)
+    Ok((store.commit_proposal(pid, prop_id, &rom, now)?, None))
 }
 
 /// Bytes past the end of the shorter ROM count as changed.

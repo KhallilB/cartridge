@@ -653,6 +653,67 @@ impl ProjectStore {
         })
     }
 
+    pub fn lookup_checkpoint(
+        &self,
+        pid: &str,
+        chk_id: &str,
+    ) -> StoreResult<Option<(String, String)>> {
+        Ok(self
+            .conn
+            .query_row(SEL_CHK_ID, (pid, chk_id), |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    pub fn commit_checkpoint_pin_proposal(
+        &mut self,
+        pid: &str,
+        prop_id: &str,
+        rev: i64,
+        label: &str,
+        now: i64,
+    ) -> StoreResult<(Checkpoint, Revision)> {
+        let tx = self.tx()?;
+        let prop = fetch_prop(&tx, pid, prop_id)?;
+        if prop.status != "pending" {
+            return Err(E::ProposalAlreadyConsumed {
+                status: prop.status,
+            });
+        }
+        if prop.expires_at <= now {
+            return Err(E::ProposalExpired);
+        }
+        let head = head_rev(&tx, pid)?;
+        if prop.expected_revision != head {
+            return Err(E::RevisionConflict {
+                expected: prop.expected_revision,
+                observed: head,
+            });
+        }
+        let row = tx
+            .query_row(
+                "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 AND rev=?2",
+                (pid, rev),
+                row_rev,
+            )
+            .optional()?
+            .ok_or(E::NotFound)?;
+        let chk = write_chk(
+            &tx,
+            pid,
+            rev,
+            label,
+            CheckpointKind::Manual,
+            (row.summary.clone(), row.blob_sha256.clone()),
+            now,
+        )?;
+        tx.execute(
+            "UPDATE proposals SET status='committed' WHERE project_id=?1 AND id=?2",
+            (pid, prop_id),
+        )?;
+        tx.commit()?;
+        Ok((chk, row))
+    }
+
     pub fn rewind_to_checkpoint(
         &mut self,
         pid: &str,

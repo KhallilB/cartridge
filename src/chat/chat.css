@@ -15,12 +15,20 @@
   line-height: var(--crt-leading-heading);
 }
 
-.crt-agent-onboarding-form {
+.crt-agent-onboarding-form,
+.crt-chat-pane,
+.crt-chat-feed {
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-3);
 }
 
+.crt-chat-pane {
+  padding: var(--crt-space-2) 0;
+}
+
+.crt-chat-header,
+.crt-chat-row,
 .crt-agent-actions {
   display: flex;
   flex-wrap: wrap;
@@ -30,4 +38,29 @@
 
 .crt-agent-actions-end {
   margin-left: auto;
+}
+
+.crt-chat-prose {
+  margin: 0;
+  padding: var(--crt-space-2) var(--crt-space-3);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-value);
+  white-space: pre-wrap;
+}
+
+.crt-chat-milestone {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+  padding: var(--crt-space-2) var(--crt-space-3);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+}
+
+.crt-chat-composer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
 }

@@ -1,20 +1,26 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rtrb::Producer;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::emulator::audio::AudioOutput;
 use crate::emulator::core::{CoreState, EmulatorCore, EmulatorError, FRAME_RGBA_BYTES};
 use crate::emulator::mgba_ffi::MgbaCore;
 use crate::persistence::battery_saves::StoredSave;
+use crate::persistence::blobs::sha256_hex;
 use crate::persistence::store::{PersistenceError, StoreResult};
 
 pub const MAX_STEP_FRAMES: u32 = 600;
+pub const MAX_SCRIPT_STEPS: usize = 256;
+pub const MAX_SCRIPT_FRAMES: u32 = 3600;
+pub const MAX_SCRIPT_TIMEOUT_MS: u64 = 30_000;
+pub const DEFAULT_SCRIPT_TIMEOUT_MS: u64 = 10_000;
 pub const MAX_WRAM_READ_BYTES: usize = 4096;
 pub const SAVE_STATE_SLOTS: u8 = 10;
 pub const KEY_MASK: u16 = 0x03FF;
@@ -51,6 +57,8 @@ pub enum ServiceError {
     InvalidRequest(String),
     SlotEmpty(u8),
     StateIncompatible { saved: StateTag, loaded: StateTag },
+    TakeoverActive,
+    ScriptTimeout { frames_executed: u32, max_ms: u64 },
     Core(EmulatorError),
     BatterySave(PersistenceError),
 }
@@ -62,6 +70,8 @@ impl ServiceError {
             Self::InvalidRequest(_) => "INVALID_PARAMS",
             Self::SlotEmpty(_) => "NOT_FOUND",
             Self::StateIncompatible { .. } => "STATE_INCOMPATIBLE",
+            Self::TakeoverActive => "TAKEOVER_ACTIVE",
+            Self::ScriptTimeout { .. } => "SCRIPT_TIMEOUT",
             Self::Core(_) => "EMULATOR_FAILED",
             Self::BatterySave(_) => "BATTERY_SAVE_FAILED",
         }
@@ -81,6 +91,14 @@ impl fmt::Display for ServiceError {
                 saved.core_version,
                 loaded.artifact_sha256,
                 loaded.core_version
+            ),
+            Self::TakeoverActive => f.write_str("human takeover is active"),
+            Self::ScriptTimeout {
+                frames_executed,
+                max_ms,
+            } => write!(
+                f,
+                "script timed out after {frames_executed} frames (limit {max_ms} ms)"
             ),
             Self::Core(e) => write!(f, "{e}"),
             Self::BatterySave(e) => write!(f, "battery save could not be read or written: {e}"),
@@ -115,6 +133,60 @@ pub struct EmulatorStatus {
     pub speed: u8,
     pub keys: u16,
     pub save_problem: Option<SaveProblem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptStep {
+    pub keys: u16,
+    pub frames: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WramProbe {
+    pub addr: u32,
+    pub len: usize,
+    #[serde(default)]
+    pub expected_hex: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScriptRequest {
+    pub steps: Vec<ScriptStep>,
+    #[serde(default)]
+    pub wram_probes: Vec<WramProbe>,
+    #[serde(default)]
+    pub expected_frame_sha256: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WramProbeResult {
+    pub addr: u32,
+    pub len: usize,
+    pub observed_hex: String,
+    pub expected_hex: Option<String>,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FrameAssertionResult {
+    pub observed_sha256: String,
+    pub expected_sha256: String,
+    pub passed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScriptResult {
+    pub passed: bool,
+    pub frames_executed: u32,
+    pub final_frame: u64,
+    pub frame_sha256: String,
+    pub frame_assertion: Option<FrameAssertionResult>,
+    pub wram_results: Vec<WramProbeResult>,
 }
 
 struct Loaded {
@@ -181,6 +253,7 @@ struct Session {
     keys: u16,
     save_damaged: bool,
     save_write_failed: bool,
+    takeover_owner: Option<String>,
     shutdown: bool,
 }
 
@@ -243,6 +316,8 @@ struct Shared {
     wake: Condvar,
     stop_saving: Condvar,
     saves: Arc<dyn SaveStore>,
+    /// Wait-free flag so mid-script takeover interrupts `run_script` on the next frame.
+    takeover_active: AtomicBool,
     /// What the disk holds for the loaded project. Lock it before `session`, and hold it while
     /// writing so an older copy never lands last.
     on_disk: Mutex<Option<ProjectSave>>,
@@ -307,11 +382,13 @@ impl EmulatorService {
                 keys: 0,
                 save_damaged: false,
                 save_write_failed: false,
+                takeover_owner: None,
                 shutdown: false,
             }),
             wake: Condvar::new(),
             stop_saving: Condvar::new(),
             saves,
+            takeover_active: AtomicBool::new(false),
             on_disk: Mutex::new(None),
         });
         // Built first so a failed spawn below still shuts the other thread down on drop.
@@ -398,6 +475,92 @@ impl EmulatorService {
 
     pub fn status(&self) -> EmulatorStatus {
         self.shared.lock().status()
+    }
+
+    pub fn takeover_owner(&self) -> Option<String> {
+        self.shared.lock().takeover_owner.clone()
+    }
+
+    pub fn set_takeover(&self, owner: Option<String>) {
+        match owner {
+            Some(owner) => {
+                // Signal before locking so an active script aborts without stalling the caller.
+                self.shared.takeover_active.store(true, Ordering::Release);
+                self.shared.lock().takeover_owner = Some(owner);
+            }
+            None => {
+                self.shared.lock().takeover_owner = None;
+                self.shared.takeover_active.store(false, Ordering::Release);
+            }
+        }
+    }
+
+    pub fn run_script(&self, req: ScriptRequest) -> Result<ScriptResult, ServiceError> {
+        let timeout_ms = validate_script(&req)?;
+        if self.shared.takeover_active.load(Ordering::Acquire) {
+            return Err(ServiceError::TakeoverActive);
+        }
+        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let mut session = self.shared.lock();
+        session.loaded()?;
+        session.paused = true;
+
+        let mut frames_executed: u32 = 0;
+        for step in &req.steps {
+            session.keys = step.keys;
+            for _ in 0..step.frames {
+                if self.shared.takeover_active.load(Ordering::Acquire) {
+                    return Err(ServiceError::TakeoverActive);
+                }
+                if Instant::now() >= deadline {
+                    return Err(ServiceError::ScriptTimeout {
+                        frames_executed,
+                        max_ms: timeout_ms,
+                    });
+                }
+                session.step()?;
+                frames_executed = frames_executed.saturating_add(1);
+            }
+        }
+
+        let loaded = session.loaded()?;
+        let frame_sha256 = sha256_hex(&loaded.frame_rgba);
+        let frame_assertion = req.expected_frame_sha256.map(|expected| {
+            let expected_sha256 = expected.to_ascii_lowercase();
+            let passed = frame_sha256 == expected_sha256;
+            FrameAssertionResult {
+                observed_sha256: frame_sha256.clone(),
+                expected_sha256,
+                passed,
+            }
+        });
+
+        let mut wram_results = Vec::with_capacity(req.wram_probes.len());
+        for probe in req.wram_probes {
+            let mut buf = vec![0u8; probe.len];
+            loaded.core.read_work_ram(probe.addr, &mut buf)?;
+            let observed_hex = hex_lower(&buf);
+            let expected_hex = probe.expected_hex.map(|h| h.to_ascii_lowercase());
+            let passed = expected_hex.as_deref().is_none_or(|e| e == observed_hex);
+            wram_results.push(WramProbeResult {
+                addr: probe.addr,
+                len: probe.len,
+                observed_hex,
+                expected_hex,
+                passed,
+            });
+        }
+
+        let passed = frame_assertion.as_ref().is_none_or(|a| a.passed)
+            && wram_results.iter().all(|w| w.passed);
+        Ok(ScriptResult {
+            passed,
+            frames_executed,
+            final_frame: loaded.frame,
+            frame_sha256,
+            frame_assertion,
+            wram_results,
+        })
     }
 
     pub fn set_paused(&self, paused: bool) -> EmulatorStatus {
@@ -521,6 +684,94 @@ fn check_slot(slot: u8) -> Result<(), ServiceError> {
     Err(ServiceError::InvalidRequest(format!(
         "slot must be below {SAVE_STATE_SLOTS}"
     )))
+}
+
+fn validate_script(req: &ScriptRequest) -> Result<u64, ServiceError> {
+    if req.steps.is_empty() || req.steps.len() > MAX_SCRIPT_STEPS {
+        return Err(ServiceError::InvalidRequest(format!(
+            "steps length must be in 1..={MAX_SCRIPT_STEPS}"
+        )));
+    }
+    let mut total_frames: u32 = 0;
+    for step in &req.steps {
+        if step.keys & !KEY_MASK != 0 {
+            return Err(ServiceError::InvalidRequest(format!(
+                "keys must fit mask {KEY_MASK}"
+            )));
+        }
+        if step.frames == 0 {
+            return Err(ServiceError::InvalidRequest(
+                "step frames must be >= 1".into(),
+            ));
+        }
+        total_frames = total_frames
+            .checked_add(step.frames)
+            .filter(|&t| t <= MAX_SCRIPT_FRAMES)
+            .ok_or_else(|| {
+                ServiceError::InvalidRequest(format!(
+                    "total script frames must be <= {MAX_SCRIPT_FRAMES}"
+                ))
+            })?;
+    }
+    let timeout_ms = req.timeout_ms.unwrap_or(DEFAULT_SCRIPT_TIMEOUT_MS);
+    if !(1..=MAX_SCRIPT_TIMEOUT_MS).contains(&timeout_ms) {
+        return Err(ServiceError::InvalidRequest(format!(
+            "timeout_ms must be in 1..={MAX_SCRIPT_TIMEOUT_MS}"
+        )));
+    }
+    if let Some(ref sha) = req.expected_frame_sha256 {
+        if !is_hex(sha) || sha.len() != 64 {
+            return Err(ServiceError::InvalidRequest(
+                "expected_frame_sha256 must be 64 hex chars".into(),
+            ));
+        }
+    }
+    for probe in &req.wram_probes {
+        if !(1..=MAX_WRAM_READ_BYTES).contains(&probe.len)
+            || !is_valid_wram_range(probe.addr, probe.len)
+        {
+            return Err(ServiceError::InvalidRequest(format!(
+                "0x{:08X}+{} is outside GBA work RAM",
+                probe.addr, probe.len
+            )));
+        }
+        if let Some(ref hex) = probe.expected_hex {
+            if !is_hex(hex) || hex.len() != probe.len.saturating_mul(2) {
+                return Err(ServiceError::InvalidRequest(format!(
+                    "expected_hex must be {} hex chars",
+                    probe.len.saturating_mul(2)
+                )));
+            }
+        }
+    }
+    Ok(timeout_ms)
+}
+
+fn is_valid_wram_range(addr: u32, len: usize) -> bool {
+    const EWRAM_START: u32 = 0x0200_0000;
+    const EWRAM_END: u32 = 0x0204_0000;
+    const IWRAM_START: u32 = 0x0300_0000;
+    const IWRAM_END: u32 = 0x0300_8000;
+    let Ok(len_u32) = u32::try_from(len) else {
+        return false;
+    };
+    let Some(end) = addr.checked_add(len_u32) else {
+        return false;
+    };
+    (addr >= EWRAM_START && end <= EWRAM_END) || (addr >= IWRAM_START && end <= IWRAM_END)
+}
+
+fn is_hex(s: &str) -> bool {
+    s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(bytes.len().saturating_mul(2));
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 fn run_worker(shared: &Shared) {
@@ -903,5 +1154,171 @@ mod tests {
         ]
         .map(|r| r.map_err(|e| e.code()));
         assert_eq!(codes, [Err("INVALID_PARAMS"); 8]);
+    }
+
+    #[test]
+    fn run_script_validates_bounds_and_executes_assertions() {
+        let service = paused_service(image("p1", 0, build_battery_rom(b"CHB0")));
+        let bad = [
+            ScriptRequest {
+                steps: vec![],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 0 }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep {
+                    keys: 0,
+                    frames: MAX_SCRIPT_FRAMES + 1,
+                }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep {
+                    keys: KEY_MASK + 1,
+                    frames: 1,
+                }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: vec![WramProbe {
+                    addr: 0x0400_0000,
+                    len: 1,
+                    expected_hex: None,
+                }],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: vec![WramProbe {
+                    addr: EWRAM,
+                    len: 2,
+                    expected_hex: Some("ff".into()),
+                }],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: vec![],
+                expected_frame_sha256: Some("not-a-sha".into()),
+                timeout_ms: None,
+            },
+            ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: Some(0),
+            },
+        ];
+        for req in bad {
+            assert_eq!(
+                service.run_script(req).expect_err("invalid").code(),
+                "INVALID_PARAMS"
+            );
+        }
+        assert_eq!(service.status().frame, 0);
+
+        let res = service
+            .run_script(ScriptRequest {
+                steps: vec![
+                    ScriptStep {
+                        keys: GBA_KEY_A,
+                        frames: 5,
+                    },
+                    ScriptStep { keys: 0, frames: 2 },
+                ],
+                wram_probes: vec![WramProbe {
+                    addr: EWRAM,
+                    len: 1,
+                    expected_hex: Some("ff".into()),
+                }],
+                expected_frame_sha256: None,
+                timeout_ms: Some(5_000),
+            })
+            .expect("script passes");
+        assert!(res.passed);
+        assert_eq!(res.frames_executed, 7);
+        assert_eq!(res.final_frame, 7);
+        assert_eq!(res.wram_results[0].observed_hex, "ff");
+
+        let mismatch = service
+            .run_script(ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                wram_probes: vec![],
+                expected_frame_sha256: Some("0".repeat(64)),
+                timeout_ms: None,
+            })
+            .expect("script reports assertion failure");
+        assert!(!mismatch.passed);
+        assert_eq!(
+            mismatch.frame_assertion.as_ref().map(|a| a.passed),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn run_script_aborts_on_takeover_and_timeout() {
+        let service = paused_service(image("p1", 0, build_homebrew_rom()));
+        service.set_takeover(Some("human".into()));
+        assert_eq!(service.takeover_owner().as_deref(), Some("human"));
+        let err = service
+            .run_script(ScriptRequest {
+                steps: vec![ScriptStep { keys: 0, frames: 5 }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            })
+            .expect_err("takeover blocks script");
+        assert_eq!(err.code(), "TAKEOVER_ACTIVE");
+        assert_eq!(service.status().frame, 0);
+
+        service.set_takeover(None);
+        let shared = Arc::clone(&service.shared);
+        let trigger = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(2));
+            shared.takeover_active.store(true, Ordering::Release);
+            shared.lock().takeover_owner = Some("human".into());
+        });
+        let err = service
+            .run_script(ScriptRequest {
+                steps: vec![ScriptStep {
+                    keys: 0,
+                    frames: MAX_SCRIPT_FRAMES,
+                }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: Some(5_000),
+            })
+            .expect_err("mid-script takeover aborts");
+        trigger.join().expect("join");
+        assert_eq!(err.code(), "TAKEOVER_ACTIVE");
+        assert!(service.status().frame < u64::from(MAX_SCRIPT_FRAMES));
+
+        service.set_takeover(None);
+        let err = service
+            .run_script(ScriptRequest {
+                steps: vec![ScriptStep {
+                    keys: 0,
+                    frames: MAX_SCRIPT_FRAMES,
+                }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: Some(1),
+            })
+            .expect_err("timeout aborts script");
+        assert_eq!(err.code(), "SCRIPT_TIMEOUT");
     }
 }

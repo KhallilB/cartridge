@@ -620,3 +620,120 @@ fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
     assert_eq!(chk.label, "Initial import");
     assert_eq!(chk.rev, 0);
 }
+
+#[test]
+fn multi_project_base_blob_sharing_lifecycle_and_distinct_library() {
+    let dir = TempDir::new("multi-proj-library");
+    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let blobs_dir = dir.path.join("blobs").join("sha256");
+    let count_blobs = || {
+        fs::read_dir(&blobs_dir)
+            .expect("read blobs dir")
+            .filter_map(Result::ok)
+            .count()
+    };
+
+    let (p1, _) = store
+        .create_project_with_checkpoint("p1", "Hack One", b"base-rom-a", "Initial import", 100)
+        .expect("create p1");
+    let base_a = p1.base_blob_sha256.clone();
+    assert_eq!(count_blobs(), 1);
+
+    // Creating a second project from the same base blob writes zero extra blobs and pins rev 0.
+    let (p2, chk2, verified_bytes) = store
+        .create_project_from_base("p2", "Hack Two", &base_a, "Initial import", 200)
+        .expect("create p2 from base");
+    assert_eq!(p2.base_blob_sha256, base_a);
+    assert_eq!(p2.head_rev, 0);
+    assert_eq!(chk2.rev, 0);
+    assert_eq!(chk2.label, "Initial import");
+    assert_eq!(verified_bytes, b"base-rom-a");
+    assert_eq!(count_blobs(), 1);
+    assert_eq!(store.list_revisions("p2").expect("p2 revs").len(), 1);
+
+    // Fail closed on duplicate id, blank title, bad sha, missing blob.
+    assert!(matches!(
+        store.create_project_from_base("p2", "Dup", &base_a, "Initial import", 201),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.create_project_from_base("p3", "   ", &base_a, "Initial import", 201),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        store.create_project_from_base("p3", "Bad Sha", "not-hex", "Initial import", 201),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert_eq!(
+        store.create_project_from_base("p3", "Missing", &"0".repeat(64), "Initial import", 201),
+        Err(PersistenceError::NotFound)
+    );
+
+    // Add a second distinct base ROM so library grouping and pagination can be verified.
+    let (p3, _) = store
+        .create_project_with_checkpoint("p3", "Other ROM", b"base-rom-b", "Initial import", 150)
+        .expect("create p3");
+    let base_b = p3.base_blob_sha256.clone();
+    assert_eq!(count_blobs(), 2);
+
+    // Deterministic paginated project list (created_at DESC, id ASC).
+    let (page1, total) = store.list_projects_page(0, 2).expect("page 1");
+    assert_eq!(total, 3);
+    assert_eq!(
+        page1.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["p2", "p3"]
+    );
+    let (page2, _) = store.list_projects_page(2, 2).expect("page 2");
+    assert_eq!(
+        page2.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        ["p1"]
+    );
+
+    // Distinct base ROMs grouped with project_count, newest-used first.
+    let (groups, group_total) = store.list_distinct_base_blobs(0, 10).expect("groups");
+    assert_eq!(group_total, 2);
+    assert_eq!(groups[0].base_blob_sha256, base_a);
+    assert_eq!(groups[0].project_count, 2);
+    assert_eq!(groups[0].latest_created_at, 200);
+    assert_eq!(groups[1].base_blob_sha256, base_b);
+    assert_eq!(groups[1].project_count, 1);
+
+    // Rename updates title, records event, and fails closed on empty title or unknown id.
+    let renamed = store
+        .rename_project("p2", "  Hack Two Renamed  ", 250)
+        .expect("rename");
+    assert_eq!(renamed.title, "Hack Two Renamed");
+    assert_eq!(
+        store.get_project("p2").expect("get p2").title,
+        "Hack Two Renamed"
+    );
+    assert!(store
+        .list_events_after("p2", 0)
+        .expect("events")
+        .iter()
+        .any(|e| e.kind == "project.renamed"));
+    assert!(matches!(
+        store.rename_project("p2", "   ", 251),
+        Err(PersistenceError::InvalidInput(_))
+    ));
+    assert_eq!(
+        store.rename_project("missing", "Valid", 251),
+        Err(PersistenceError::NotFound)
+    );
+
+    // Delete cascades project rows while preserving the shared base blob for sibling p1.
+    let deleted = store.delete_project("p2").expect("delete p2");
+    assert_eq!(deleted.id, "p2");
+    assert_eq!(store.get_project("p2"), Err(PersistenceError::NotFound));
+    assert!(store.list_revisions("p2").expect("p2 revs").is_empty());
+    assert_eq!(count_blobs(), 2);
+    assert_eq!(
+        store
+            .blobs()
+            .read_verified(&base_a)
+            .expect("shared blob intact"),
+        b"base-rom-a"
+    );
+    assert_eq!(store.get_project("p1").expect("p1 intact").id, "p1");
+    assert_eq!(store.delete_project("p2"), Err(PersistenceError::NotFound));
+}

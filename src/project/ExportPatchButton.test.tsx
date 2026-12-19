@@ -31,7 +31,7 @@ async function openApp(
   render(
     <App client={client} initialProjectId="p-1" pickPatchDestination={pickPatchDestination} />,
   );
-  await screen.findByText(`${title} · r3`);
+  await screen.findByText(`${title} · v3`);
   return () => invokeCommand.mock.calls.filter(([n]) => n === "patch_export").map(([, p]) => p);
 }
 

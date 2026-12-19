@@ -119,7 +119,7 @@ describe("Follow Agent mode", () => {
     });
 
     fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
-    const undoBtn = await screen.findByRole("button", { name: "Undo to r1" });
+    const undoBtn = await screen.findByRole("button", { name: "Revert to v1" });
     fireEvent.click(undoBtn);
 
     await waitFor(() => {

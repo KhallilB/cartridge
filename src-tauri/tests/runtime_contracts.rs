@@ -73,6 +73,14 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
             client_id: "contract-agent".into(),
         },
         active_capabilities: BTreeSet::new(),
+        writer: writer.clone(),
+        events: events.clone(),
+    };
+    let embedded_ctx = CommandContext {
+        caller: CallerKind::EmbeddedAgent {
+            provider: "anthropic".into(),
+        },
+        active_capabilities: BTreeSet::new(),
         writer,
         events,
     };
@@ -138,18 +146,20 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
             cmd.name
         );
 
-        // ADR-0005: MCP agents may never directly invoke CommitMutation commands.
+        // ADR-0005 / ADR-0007: MCP and embedded agents may never directly invoke CommitMutation.
         if cmd.risk == RiskLevel::CommitMutation {
-            let err = reg
-                .dispatch(&cmd.name, json!({}), &mcp_ctx)
-                .await
-                .expect_err("MCP commit mutation must be denied");
-            assert_eq!(
-                err.code(),
-                "LOCAL_APPROVAL_REQUIRED",
-                "command '{}' allowed MCP agent without local approval",
-                cmd.name
-            );
+            for (label, ctx) in [("MCP", &mcp_ctx), ("EmbeddedAgent", &embedded_ctx)] {
+                let err = reg
+                    .dispatch(&cmd.name, json!({}), ctx)
+                    .await
+                    .expect_err("agent commit mutation must be denied");
+                assert_eq!(
+                    err.code(),
+                    "LOCAL_APPROVAL_REQUIRED",
+                    "command '{}' allowed {label} without local approval",
+                    cmd.name
+                );
+            }
         }
     }
 }

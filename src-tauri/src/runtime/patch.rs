@@ -180,7 +180,7 @@ pub fn register_patch_commands(
 fn trust(caller: &CallerKind) -> HandleTrust {
     match caller {
         CallerKind::Ui => HandleTrust::LocalUi,
-        CallerKind::McpAgent { .. } => HandleTrust::External,
+        CallerKind::McpAgent { .. } | CallerKind::EmbeddedAgent { .. } => HandleTrust::External,
     }
 }
 

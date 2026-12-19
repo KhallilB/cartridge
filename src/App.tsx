@@ -2,6 +2,7 @@ import { Switch, Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
+import { AgentChatPane } from "./chat/AgentChatPane";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -174,6 +175,7 @@ export function App({
   }, []);
   const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
+  const [loadedRev, setLoadedRev] = useState<number | null>(null);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -326,6 +328,20 @@ export function App({
                   }}
                 />
               }
+              agent={
+                <AgentChatPane
+                  client={client}
+                  projectId={ready.project.project.id}
+                  headRev={ready.project.project.head_rev}
+                  loadedRev={loadedRev}
+                  schemas={ready.schemas}
+                  activity={state.activity}
+                  proposals={ready.proposals}
+                  onCommitted={() => store.reconnect()}
+                  onBeforeRewind={leaveEntity}
+                  onNotify={(notice) => toastManager.add(notice)}
+                />
+              }
               inspectorTabRef={inspectorTabRef}
               onCommitted={() => store.reconnect()}
               onNotify={(notice) => toastManager.add(notice)}
@@ -364,6 +380,7 @@ export function App({
           <EmulatorPane
             client={client}
             project={ready?.project ?? null}
+            onLoadedRevChange={setLoadedRev}
             onNotify={(notice) => toastManager.add(notice)}
           />
         }

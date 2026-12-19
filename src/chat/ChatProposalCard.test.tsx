@@ -128,4 +128,35 @@ describe("ChatProposalCard", () => {
     expect(screen.getByRole("article", { name: "Proposal prop-1" })).toBeTruthy();
     expect(screen.getByText("Hit Points")).toBeTruthy();
   });
+
+  it("guards approval through onBeforeApprove before calling changes_commit", async () => {
+    const p1 = makeProp("prop-1", "e1", 42);
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => ({ rev: 3 }));
+    const guard = vi.fn();
+
+    render(
+      <ChatProposalCard
+        client={makeClient(invoke)}
+        projectId="proj-1"
+        headRev={2}
+        proposal={p1}
+        proposals={[p1]}
+        schemas={[SCHEMA]}
+        onBeforeApprove={guard}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Approve/i }));
+    expect(guard).toHaveBeenCalledTimes(1);
+    expect(invoke.mock.calls.filter(([n]) => n === "changes_commit")).toHaveLength(0);
+
+    const proceed = guard.mock.calls[0]?.[0] as (() => void) | undefined;
+    proceed?.();
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("changes_commit", {
+        project_id: "proj-1",
+        proposal_id: "prop-1",
+      }),
+    );
+  });
 });

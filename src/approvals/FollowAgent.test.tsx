@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
@@ -166,8 +166,9 @@ describe("Follow Agent mode", () => {
     render(<App client={client} />);
 
     // Project-wide replace_rom proposal is visible with no entity selected.
-    expect(await screen.findByText(/512 bytes changed/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    const inspector = await screen.findByRole("tabpanel", { name: "Inspector" });
+    expect(await within(inspector).findByText(/512 bytes changed/)).toBeTruthy();
+    fireEvent.click(within(inspector).getByRole("button", { name: "Reject" }));
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith("changes_reject", {
         project_id: PREVIEW_PROJECT_ID,

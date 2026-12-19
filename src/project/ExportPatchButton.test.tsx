@@ -35,7 +35,10 @@ async function openApp(
   return () => invokeCommand.mock.calls.filter(([n]) => n === "patch_export").map(([, p]) => p);
 }
 
-const exportButton = () => screen.getByRole("button", { name: "Export patch…" });
+const openProjectMenu = async () => {
+  fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+  return screen.findByRole("menuitem", { name: /Export(ing)? patch…/ });
+};
 const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
 const notifications = () => screen.getByRole("region", { name: "Notifications" });
 
@@ -57,12 +60,13 @@ describe("ExportPatchButton", () => {
       });
       return exported(params);
     });
-    const button = exportButton();
-    button.focus();
-    fireEvent.click(button);
+    const item = await openProjectMenu();
+    fireEvent.click(item);
 
     expect(await within(notifications()).findByText(/Exporting revision 3/)).toBeTruthy();
-    expect(button.getAttribute("aria-busy")).toBe("true");
+    const busyItem = await openProjectMenu();
+    expect(busyItem.getAttribute("aria-busy")).toBe("true");
+    fireEvent.keyDown(busyItem, { key: "Escape" });
     expect(pick).toHaveBeenCalledWith("My Hack r3.bps");
     expect(calls()).toEqual([
       {
@@ -79,8 +83,7 @@ describe("ExportPatchButton", () => {
     expect(await within(notifications()).findByText("Patch exported")).toBeTruthy();
     expect(notifications().textContent).toContain("Revision 3 is saved as v1.bps");
     expect(notifications().textContent).not.toContain("Exporting");
-    expect(isDisabled(button)).toBe(false);
-    expect(document.activeElement).toBe(button);
+    expect(isDisabled(await openProjectMenu())).toBe(false);
   });
 
   it("never replaces a file the dialog did not ask about", async () => {
@@ -93,23 +96,23 @@ describe("ExportPatchButton", () => {
         };
       },
     );
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("v1.bps wasn't exported");
     expect(alert.textContent).toContain("a different patch uses this name");
     expect(alert.textContent).not.toContain("invalid input");
     expect(calls()[0]).toMatchObject({ dest_handle: "/out/v1.bps", replace_existing: false });
-    expect(isDisabled(exportButton())).toBe(false);
+    expect(isDisabled(await openProjectMenu())).toBe(false);
   });
 
   it("does nothing when the save dialog is cancelled", async () => {
     const pick = vi.fn(async () => null);
     const calls = await openApp(pick);
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
 
     await waitFor(() => expect(pick).toHaveBeenCalled());
-    await waitFor(() => expect(isDisabled(exportButton())).toBe(false));
+    expect(isDisabled(await openProjectMenu())).toBe(false);
     expect(calls()).toEqual([]);
     expect(notifications().textContent).toBe("");
   });
@@ -118,7 +121,7 @@ describe("ExportPatchButton", () => {
     await openApp(async () => {
       throw new Error("dialog.save not allowed");
     });
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("The save dialog didn't open");
     expect(alert.textContent).toContain("dialog.save not allowed");
@@ -135,12 +138,12 @@ describe("ExportPatchButton", () => {
       if (refuse) throw { code: "INTERNAL", message: "io: Permission denied" };
       return exported(params);
     });
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
     await act(async () => answer("/locked/v1.bps"));
     expect((await screen.findByRole("alert")).textContent).toContain("Permission denied");
 
     refuse = false;
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
     await act(async () => answer("/out/v1.bps"));
     expect(await within(notifications()).findByText("Patch exported")).toBeTruthy();
@@ -149,10 +152,11 @@ describe("ExportPatchButton", () => {
   it("opens one save dialog even when pressed twice", async () => {
     const pick = vi.fn(() => new Promise<string | null>(() => {}));
     await openApp(pick);
-    // One batch, so the second press lands before React disables the button.
+    const item = await openProjectMenu();
+    // One batch, so the second press lands before React disables the item.
     act(() => {
-      exportButton().click();
-      exportButton().click();
+      item.click();
+      item.click();
     });
     expect(pick).toHaveBeenCalledTimes(1);
   });
@@ -160,7 +164,7 @@ describe("ExportPatchButton", () => {
   it("suggests a file name every system accepts", async () => {
     const pick = vi.fn(async () => null);
     await openApp(pick, undefined, "..A/B: C?");
-    fireEvent.click(exportButton());
+    fireEvent.click(await openProjectMenu());
     await waitFor(() => expect(pick).toHaveBeenCalledWith("A-B- C- r3.bps"));
   });
 
@@ -169,16 +173,19 @@ describe("ExportPatchButton", () => {
     const { unmount } = render(
       <App client={{ ...preview, mode: "tauri", invokeCommand: async () => [] }} />,
     );
-    expect(isDisabled(exportButton())).toBe(true);
-    expect(screen.getByRole("button", { description: "Available once a game is loaded" })).toBe(
-      exportButton(),
+    const idleItem = await openProjectMenu();
+    expect(isDisabled(idleItem)).toBe(true);
+    expect(screen.getByRole("menuitem", { description: "Available once a game is loaded" })).toBe(
+      idleItem,
     );
     unmount();
 
     render(<App client={preview} />);
-    expect(await screen.findByRole("button", { description: "preview mode is read-only" })).toBe(
-      exportButton(),
+    await screen.findByText(/CARTRIDGE_HB \(Preview\)/);
+    const previewItem = await openProjectMenu();
+    expect(await screen.findByRole("menuitem", { description: "preview mode is read-only" })).toBe(
+      previewItem,
     );
-    expect(isDisabled(exportButton())).toBe(true);
+    expect(isDisabled(previewItem)).toBe(true);
   });
 });

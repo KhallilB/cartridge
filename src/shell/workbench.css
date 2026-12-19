@@ -28,9 +28,9 @@ body,
 }
 
 .wb-topbar {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
   gap: var(--crt-space-3);
   padding: 0 var(--crt-pane-pad);
   background: var(--crt-stone-graphite);
@@ -41,13 +41,32 @@ body,
   display: flex;
   align-items: center;
   gap: var(--crt-space-2);
+  min-width: 0;
   font-weight: var(--crt-weight-semibold);
+}
+
+.wb-project-trigger {
+  max-width: 260px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wb-topbar-center {
+  display: flex;
+  justify-content: center;
+}
+
+.wb-jump-trigger {
+  min-width: 196px;
+  justify-content: space-between;
 }
 
 .wb-actions {
   display: flex;
   align-items: center;
-  gap: var(--crt-space-2);
+  justify-content: flex-end;
+  gap: var(--crt-space-1);
 }
 
 .wb-kbd {

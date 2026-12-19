@@ -30,6 +30,7 @@ const SEL_PROJ_BASE: &str = "SELECT id,title,base_blob_sha256,head_rev,created_a
 const SEL_REVS: &str = "SELECT project_id,rev,blob_sha256,parent_rev,summary,created_at FROM revisions WHERE project_id=?1 ORDER BY rev ASC";
 const SEL_PROPS: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 ORDER BY created_at ASC, id ASC";
 const SEL_EVTS: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE project_id=?1 AND seq>?2 ORDER BY seq ASC";
+const SEL_EVTS_PAGE: &str = "SELECT seq,project_id,kind,payload_json,created_at FROM events WHERE (?1 IS NULL OR project_id=?1) AND seq>?2 ORDER BY seq ASC LIMIT ?3";
 const SEL_CHKS: &str = "SELECT c.id,c.project_id,c.rev,c.label,c.kind,r.summary,r.blob_sha256,c.created_at FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 ORDER BY c.rev DESC, c.created_at DESC, c.id DESC LIMIT ?2 OFFSET ?3";
 const SEL_CHK_ID: &str = "SELECT c.label,r.blob_sha256 FROM checkpoints c JOIN revisions r ON r.project_id=c.project_id AND r.rev=c.rev WHERE c.project_id=?1 AND c.id=?2";
 pub const DEFAULT_CHECKPOINT_LIST_LIMIT: usize = 50;
@@ -40,6 +41,9 @@ pub const DEFAULT_PROJECT_LIST_LIMIT: usize = 50;
 pub const MAX_PROJECT_LIST_LIMIT: usize = 200;
 pub const MAX_PROJECT_LIST_BYTES: usize = 64 * 1024;
 pub const MAX_PROJECT_TITLE_LEN: usize = 256;
+pub const DEFAULT_EVENTS_POLL_LIMIT: usize = 50;
+pub const MAX_EVENTS_POLL_LIMIT: usize = 100;
+pub const MAX_EVENTS_POLL_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
@@ -330,6 +334,14 @@ impl ProjectStore {
         if let Some(existing) = prev.optional()? {
             return Ok((existing, false));
         }
+        let id_used: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proposals WHERE id=?1)",
+            [&p.id],
+            |r| r.get(0),
+        )?;
+        if id_used {
+            return Err(E::InvalidInput("id already names another proposal".into()));
+        }
         let _ = head_rev(&tx, &p.project_id)?;
         let now = unix_now();
         let row = (
@@ -518,6 +530,53 @@ impl ProjectStore {
         let mut st = self.conn.prepare(SEL_EVTS)?;
         let rows = st.query_map((pid, after_seq), row_evt)?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    pub fn count_pending_proposals(&self, pid: Option<&str>, now: i64) -> StoreResult<usize> {
+        let q = "SELECT COUNT(*) FROM proposals WHERE (?1 IS NULL OR project_id=?1) AND status='pending' AND expires_at>?2";
+        let n: i64 = self.conn.query_row(q, (pid, now), |r| r.get(0))?;
+        Ok(usize::try_from(n).unwrap_or(0))
+    }
+
+    pub fn list_events_after_page(
+        &self,
+        pid: Option<&str>,
+        after_seq: i64,
+        limit: usize,
+        max_bytes: usize,
+    ) -> StoreResult<(Vec<StoredEvent>, bool)> {
+        if after_seq < 0 || limit == 0 || limit > MAX_EVENTS_POLL_LIMIT || max_bytes == 0 {
+            return Err(E::InvalidInput("invalid events_poll bounds".into()));
+        }
+        let fetch = i64::try_from(limit.saturating_add(1))
+            .map_err(|_| E::InvalidInput("limit overflow".into()))?;
+        let mut st = self.conn.prepare(SEL_EVTS_PAGE)?;
+        let budget = max_bytes.saturating_sub(128);
+        let (mut items, mut used, mut truncated) = (Vec::new(), 0usize, false);
+        for row in st.query_map((pid, after_seq, fetch), row_evt)? {
+            let mut item = row?;
+            if items.len() >= limit {
+                truncated = true;
+                break;
+            }
+            let sep = usize::from(!items.is_empty());
+            let sz = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
+            if items.is_empty() && sz > budget {
+                item.payload_json =
+                    json!({"truncated": true, "original_bytes": item.payload_json.len()})
+                        .to_string();
+                items.push(item);
+                truncated = true;
+                break;
+            }
+            if !items.is_empty() && used.saturating_add(sep).saturating_add(sz) > budget {
+                truncated = true;
+                break;
+            }
+            used = used.saturating_add(sep).saturating_add(sz);
+            items.push(item);
+        }
+        Ok((items, truncated))
     }
 
     pub fn pin_checkpoint(

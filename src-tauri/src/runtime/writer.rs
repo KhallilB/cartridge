@@ -10,7 +10,7 @@ use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
     Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
-    MAX_PROJECT_LIST_BYTES,
+    MAX_EVENTS_POLL_BYTES, MAX_PROJECT_LIST_BYTES,
 };
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
@@ -766,6 +766,36 @@ impl ProjectWriter {
     pub async fn get_proposal(&self, pid: &str, prop_id: &str) -> Result<Proposal, RuntimeError> {
         let (pid, prop_id) = (pid.to_owned(), prop_id.to_owned());
         self.exec(move |s, _| s.get_proposal(&pid, &prop_id)).await
+    }
+
+    /// Returns `(proposal, now)` so callers can derive live expiry from the runtime clock.
+    pub async fn get_proposal_with_now(
+        &self,
+        pid: &str,
+        prop_id: &str,
+    ) -> Result<(Proposal, i64), RuntimeError> {
+        let (pid, prop_id, clock) = (pid.to_owned(), prop_id.to_owned(), Arc::clone(&self.clock));
+        self.exec(move |s, _| Ok((s.get_proposal(&pid, &prop_id)?, clock())))
+            .await
+    }
+
+    pub async fn count_pending_proposals(&self, pid: Option<&str>) -> Result<usize, RuntimeError> {
+        let (pid, clock) = (pid.map(str::to_owned), Arc::clone(&self.clock));
+        self.exec(move |s, _| s.count_pending_proposals(pid.as_deref(), clock()))
+            .await
+    }
+
+    pub async fn poll_events(
+        &self,
+        pid: Option<&str>,
+        after_seq: i64,
+        limit: usize,
+    ) -> Result<(Vec<StoredEvent>, bool), RuntimeError> {
+        let pid = pid.map(str::to_owned);
+        self.exec(move |s, _| {
+            s.list_events_after_page(pid.as_deref(), after_seq, limit, MAX_EVENTS_POLL_BYTES)
+        })
+        .await
     }
 
     pub async fn list_events_after(

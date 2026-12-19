@@ -14,6 +14,7 @@ export interface ProposalReviewBarProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly proposals: readonly ProposalSummary[];
+  readonly proposalId?: string;
   readonly scope?: "entity" | "project";
   readonly schema?: EntitySchema;
   readonly record?: EntityRecord;
@@ -179,6 +180,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
   const scope = props.scope ?? (props.schema && props.record ? "entity" : "project");
   const visible = props.proposals.filter((p) => {
     if (p.status !== "pending") return false;
+    if (props.proposalId !== undefined) return p.id === props.proposalId;
     const parsed = parseProposalPayload(p.patch_json);
     if (parsed.ok && parsed.value.kind === "entity_fields") {
       return (

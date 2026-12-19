@@ -293,6 +293,71 @@ async fn events_poll_respects_cursor_project_filter_and_bounds() {
 }
 
 #[tokio::test]
+async fn events_poll_caps_oversized_first_event_and_advances_cursor() {
+    let now = Arc::new(AtomicI64::new(100));
+    let (_dir, reg, ui_ctx, _events) = build_env("events-oversized", now);
+    let rom = build_homebrew_rom();
+    ui_ctx
+        .writer
+        .create_project("p1", "One", &rom)
+        .await
+        .expect("p1");
+    let before = reg
+        .dispatch("events_poll", json!({"after_seq": 0, "limit": 10}), &ui_ctx)
+        .await
+        .expect("before");
+    let cursor = before["next_seq"].as_i64().expect("cursor");
+
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "prop-big",
+            "project_id": "p1",
+            "request_id": "req-big",
+            "expected_revision": 0,
+            "patches": [{"offset": 0, "bytes": [1]}]
+        }),
+        &ui_ctx,
+    )
+    .await
+    .expect("propose");
+    reg.dispatch(
+        "changes_reject",
+        json!({
+            "project_id": "p1",
+            "proposal_id": "prop-big",
+            "reason": "x".repeat(90 * 1024)
+        }),
+        &ui_ctx,
+    )
+    .await
+    .expect("reject with huge reason");
+
+    let page = reg
+        .dispatch(
+            "events_poll",
+            json!({"after_seq": cursor, "limit": 1}),
+            &ui_ctx,
+        )
+        .await
+        .expect("poll oversized event");
+    let encoded_len = serde_json::to_vec(&page).expect("encode").len();
+    assert!(
+        encoded_len <= 64 * 1024,
+        "response exceeded 64 KiB budget: {encoded_len}"
+    );
+    assert_eq!(page["truncated"], true);
+    let item = &page["events"][0];
+    let item_seq = item["seq"].as_i64().expect("seq");
+    assert!(item_seq > cursor);
+    assert_eq!(page["next_seq"], item_seq);
+    let payload: Value =
+        serde_json::from_str(item["payload_json"].as_str().expect("payload_json")).expect("json");
+    assert_eq!(payload["truncated"], true);
+    assert!(payload["original_bytes"].as_u64().expect("original_bytes") > 64 * 1024);
+}
+
+#[tokio::test]
 async fn proposal_get_checks_project_scope_expiry_and_replace_rom_summary() {
     let now = Arc::new(AtomicI64::new(100));
     let (_dir, reg, ui_ctx, _events) = build_env("prop-get", Arc::clone(&now));

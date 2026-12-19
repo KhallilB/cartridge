@@ -3,9 +3,7 @@ use std::sync::{Arc, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::persistence::store::{
-    Proposal, StoredEvent, DEFAULT_EVENTS_POLL_LIMIT, MAX_EVENTS_POLL_LIMIT,
-};
+use crate::persistence::store::{Proposal, DEFAULT_EVENTS_POLL_LIMIT, MAX_EVENTS_POLL_LIMIT};
 use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
 use crate::runtime::writer::ProposalPayload;
@@ -75,14 +73,6 @@ struct EventsPollParams {
     after_seq: i64,
     #[serde(default)]
     limit: Option<usize>,
-}
-
-#[derive(Serialize)]
-struct EventsPollResponse {
-    events: Vec<StoredEvent>,
-    after_seq: i64,
-    next_seq: i64,
-    truncated: bool,
 }
 
 #[derive(Deserialize)]
@@ -198,12 +188,9 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
                 .poll_events(pid.as_deref(), r.after_seq, limit)
                 .await?;
             let next_seq = events.last().map_or(r.after_seq, |e| e.seq);
-            to_json(&EventsPollResponse {
-                events,
-                after_seq: r.after_seq,
-                next_seq,
-                truncated,
-            })
+            Ok(
+                json!({"events": events, "after_seq": r.after_seq, "next_seq": next_seq, "truncated": truncated}),
+            )
         },
     )?;
     add(

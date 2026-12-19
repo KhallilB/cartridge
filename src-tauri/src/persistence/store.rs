@@ -551,19 +551,29 @@ impl ProjectStore {
         let fetch = i64::try_from(limit.saturating_add(1))
             .map_err(|_| E::InvalidInput("limit overflow".into()))?;
         let mut st = self.conn.prepare(SEL_EVTS_PAGE)?;
+        let budget = max_bytes.saturating_sub(128);
         let (mut items, mut used, mut truncated) = (Vec::new(), 0usize, false);
         for row in st.query_map((pid, after_seq, fetch), row_evt)? {
-            let item = row?;
+            let mut item = row?;
             if items.len() >= limit {
                 truncated = true;
                 break;
             }
+            let sep = usize::from(!items.is_empty());
             let sz = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
-            if !items.is_empty() && used.saturating_add(sz) > max_bytes {
+            if items.is_empty() && sz > budget {
+                item.payload_json =
+                    json!({"truncated": true, "original_bytes": item.payload_json.len()})
+                        .to_string();
+                items.push(item);
                 truncated = true;
                 break;
             }
-            used = used.saturating_add(sz);
+            if !items.is_empty() && used.saturating_add(sep).saturating_add(sz) > budget {
+                truncated = true;
+                break;
+            }
+            used = used.saturating_add(sep).saturating_add(sz);
             items.push(item);
         }
         Ok((items, truncated))

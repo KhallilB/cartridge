@@ -321,6 +321,7 @@ export function App({
                     leaveEntity(() => {
                       store.selectEntity(sel);
                       setWorkspaceTab("inspector");
+                      inspectorTabRef.current?.focus();
                     });
                   }}
                 />

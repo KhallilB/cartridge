@@ -16,7 +16,6 @@
   align-items: center;
   gap: var(--crt-space-1);
 }
-
 .crt-map-body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 220px;

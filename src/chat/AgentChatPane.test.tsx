@@ -1,0 +1,244 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AgentAccess, StudioClient } from "../ipc/client";
+import type { AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
+import { AgentChatPane } from "./AgentChatPane";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
+  return {
+    configure: vi.fn(async (input) => ({
+      configured: true,
+      provider: input.provider,
+      model: input.model,
+      base_url: input.base_url ?? null,
+      has_key: true,
+    })),
+    status: vi.fn(async () => ({
+      configured: true,
+      provider: "anthropic" as const,
+      model: "claude-sonnet-4",
+      base_url: null,
+      has_key: true,
+    })),
+    testConnection: vi.fn(async () => ({
+      ok: true,
+      provider: "anthropic" as const,
+      model: "claude-sonnet-4",
+    })),
+    sendMessage: vi.fn(async () => ({ turn_id: "turn-1", content: "Done", tool_calls: 0 })),
+    cancelTurn: vi.fn(async () => true),
+    ...overrides,
+  };
+}
+
+function makeClient(agent: AgentAccess, invoke?: StudioClient["invokeCommand"]): StudioClient {
+  return {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand: invoke ?? vi.fn(async () => ({ rev: 3 })),
+    subscribeStudioEvents: () => () => {},
+    agent,
+  };
+}
+
+const makeProp = (id: string, entityId: string, val: number): ProposalSummary => ({
+  id,
+  project_id: "proj-1",
+  request_id: `req-${id}`,
+  expected_revision: 1,
+  patch_json: JSON.stringify({
+    kind: "byte_patches",
+    schema_id: "stats",
+    entity_id: entityId,
+    fields: { hp: { kind: "u16", value: val } },
+    patches: [{ offset: 16, bytes: [val, 0] }],
+  }),
+  status: "pending",
+  reject_reason: null,
+  expires_at: 0,
+  created_at: 100,
+});
+
+const ev = (seq: number, kind: string, payload: unknown): StudioEvent => ({
+  seq,
+  project_id: "proj-1",
+  kind,
+  payload,
+  timestamp_ms: 1000 + seq,
+});
+
+describe("AgentChatPane", () => {
+  it("renders streaming prose, tool status, and inline errors", () => {
+    const agent = makeAgent();
+    const activity: StudioEvent[] = [
+      ev(1, "agent.message", { turn_id: "t1", delta: "Checking ", done: false }),
+      ev(2, "agent.tool_call", {
+        turn_id: "t1",
+        call_id: "c1",
+        tool: "entity_get",
+        status: "completed",
+      }),
+      ev(3, "agent.message", {
+        turn_id: "t1",
+        delta: "stats.",
+        done: true,
+        content: "Checking stats.",
+      }),
+      ev(4, "agent.error", { turn_id: "t2", code: "RATE_LIMIT", message: "Try again soon" }),
+    ];
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={activity}
+        proposals={[]}
+      />,
+    );
+
+    expect(screen.getByText("Checking stats.")).toBeTruthy();
+    expect(screen.getByText("entity_get")).toBeTruthy();
+    expect(screen.getByText("completed")).toBeTruthy();
+    expect(screen.getByText("Try again soon")).toBeTruthy();
+  });
+
+  it("renders inline proposal cards and rejects only the targeted proposal", async () => {
+    const invoke = vi.fn(async () => ({}));
+    const onReload = vi.fn();
+    const agent = makeAgent();
+    const p1 = makeProp("prop-1", "e1", 42);
+    const p2 = makeProp("prop-2", "e2", 99);
+    const activity: StudioEvent[] = [
+      ev(1, "proposal.created", { proposal_id: "prop-1" }),
+      ev(2, "proposal.created", { proposal_id: "prop-2" }),
+    ];
+    render(
+      <AgentChatPane
+        client={makeClient(agent, invoke)}
+        projectId="proj-1"
+        headRev={1}
+        activity={activity}
+        proposals={[p1, p2]}
+        onCommitted={onReload}
+      />,
+    );
+
+    const rejectButtons = screen.getAllByRole("button", { name: "Reject" });
+    expect(rejectButtons).toHaveLength(2);
+    const firstReject = rejectButtons[0];
+    if (!firstReject) throw new Error("missing reject button");
+    fireEvent.click(firstReject);
+
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("changes_reject", {
+        project_id: "proj-1",
+        proposal_id: "prop-1",
+        reason: "Rejected by user",
+      }),
+    );
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(onReload).toHaveBeenCalledWith(1);
+  });
+
+  it("shows Seat & Reload rN when emulator is behind headRev and triggers emu_reload_latest", async () => {
+    const invoke = vi.fn(async () => ({}));
+    const agent = makeAgent();
+    render(
+      <AgentChatPane
+        client={makeClient(agent, invoke)}
+        projectId="proj-1"
+        headRev={3}
+        loadedRev={1}
+        activity={[ev(1, "revision.committed", { rev: 3 })]}
+        proposals={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Seat & Reload r3" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("emu_reload_latest", { project_id: "proj-1" }),
+    );
+  });
+
+  it("pins a named checkpoint and rewinds to a pinned checkpoint", async () => {
+    const invoke = vi.fn(async () => ({ rev: 4 }));
+    const agent = makeAgent();
+    const activity: StudioEvent[] = [
+      ev(1, "revision.committed", { rev: 2 }),
+      ev(2, "checkpoint.pinned", {
+        id: "chk-1",
+        project_id: "proj-1",
+        rev: 1,
+        label: "Baseline",
+        kind: "manual",
+        summary: "Initial",
+        blob_sha256: "ab".repeat(32),
+        created_at: 100,
+      }),
+    ];
+    render(
+      <AgentChatPane
+        client={makeClient(agent, invoke)}
+        projectId="proj-1"
+        headRev={2}
+        activity={activity}
+        proposals={[]}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Pin checkpoint" }));
+    fireEvent.change(screen.getByLabelText("Checkpoint label"), { target: { value: "Boss tune" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save pin" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("checkpoint_pin", {
+        project_id: "proj-1",
+        rev: 2,
+        label: "Boss tune",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Rewind to r1" }));
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("checkpoint_rewind", {
+        project_id: "proj-1",
+        checkpoint_id: "chk-1",
+      }),
+    );
+  });
+
+  it("cancels a streaming agent turn when pressing Escape", async () => {
+    const pending: { resolve?: () => void } = {};
+    const agent = makeAgent({
+      sendMessage: vi.fn(
+        () =>
+          new Promise<AgentTurnReply>((resolve) => {
+            pending.resolve = () => resolve({ turn_id: "t1", content: "stopped", tool_calls: 0 });
+          }),
+      ),
+    });
+    const { container } = render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Balance starter" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    expect(await screen.findByRole("button", { name: /Stop/i })).toBeTruthy();
+    fireEvent.keyDown(container.firstChild as Element, { key: "Escape" });
+
+    await waitFor(() => expect(agent.cancelTurn).toHaveBeenCalledTimes(1));
+    pending.resolve?.();
+  });
+});

@@ -2,6 +2,7 @@ import { Switch, Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
+import { AgentChatPane } from "./chat/AgentChatPane";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -310,6 +311,17 @@ export function App({
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
+              agent={
+                <AgentChatPane
+                  client={client}
+                  projectId={ready.project.project.id}
+                  headRev={ready.project.project.head_rev}
+                  activity={state.activity}
+                  proposals={ready.proposals}
+                  onCommitted={() => store.reconnect()}
+                  onNotify={(notice) => toastManager.add(notice)}
+                />
+              }
               inspectorTabRef={inspectorTabRef}
               onCommitted={() => store.reconnect()}
               onNotify={(notice) => toastManager.add(notice)}

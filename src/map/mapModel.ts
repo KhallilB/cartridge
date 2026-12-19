@@ -239,7 +239,7 @@ export interface MapSnapshot {
 }
 
 export async function loadMapSnapshot(
-  invokeCommand: (name: string, params: Record<string, unknown>) => Promise<unknown>,
+  invoke: (name: string, params: Record<string, unknown>) => Promise<unknown>,
   parseGet: (raw: unknown) => ParseResult<{
     readonly project_id: string;
     readonly rev: number;
@@ -253,14 +253,11 @@ export async function loadMapSnapshot(
   projectId: string,
   mapId: string,
   rev: number,
+  loadEvents = true,
 ): Promise<MapSnapshot> {
-  const rawMap = await invokeCommand("entity_get", {
-    project_id: projectId,
-    schema_id: "maps",
-    entity_id: mapId,
-    rev,
-  });
-  const parsedMapRes = parseGet(rawMap);
+  const get = (schema_id: string, entity_id: string) =>
+    invoke("entity_get", { project_id: projectId, schema_id, entity_id, rev });
+  const parsedMapRes = parseGet(await get("maps", mapId));
   if (!parsedMapRes.ok) throw new Error(parsedMapRes.error);
   const p = parsedMapRes.value;
   if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId) {
@@ -268,36 +265,28 @@ export async function loadMapSnapshot(
   }
   const mapRes = parseMapRecord(p.record);
   if (!mapRes.ok) throw new Error(mapRes.error);
+  if (!loadEvents) return { map: mapRes.value, events: [] };
 
   const prefix = `${mapId}:`;
   const matching: string[] = [];
   for (let page = 0, offset = 0; page < MAX_EVENT_PAGES; page++) {
-    const raw = await invokeCommand("entity_search", {
+    const raw = await invoke("entity_search", {
       project_id: projectId,
       schema_id: "map_events",
       rev,
       offset,
       limit: 100,
     });
-    const parsedList = parseSearch(raw);
-    if (!parsedList.ok) throw new Error(parsedList.error);
-    matching.push(
-      ...parsedList.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id),
-    );
-    if (!parsedList.value.truncated || parsedList.value.next_offset === null) break;
-    offset = parsedList.value.next_offset;
+    const list = parseSearch(raw);
+    if (!list.ok) throw new Error(list.error);
+    matching.push(...list.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id));
+    if (!list.value.truncated || list.value.next_offset === null) break;
+    offset = list.value.next_offset;
   }
 
   const fetched = await Promise.all(
     matching.map(async (id) => {
-      const parsed = parseGet(
-        await invokeCommand("entity_get", {
-          project_id: projectId,
-          schema_id: "map_events",
-          entity_id: id,
-          rev,
-        }),
-      );
+      const parsed = parseGet(await get("map_events", id));
       if (!parsed.ok || parsed.value.project_id !== projectId || parsed.value.rev !== rev)
         return null;
       const ev = parseMapEventRecord(parsed.value.record);

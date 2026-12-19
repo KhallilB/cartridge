@@ -319,6 +319,20 @@ describe("loadMapSnapshot", () => {
     await expect(loadMapSnapshot(mismatch, parseGet, parseSearch, "p-1", "0:0", 2)).rejects.toThrow(
       /mismatch/i,
     );
+
+    const noEvents = await loadMapSnapshot(
+      async (name, params) => {
+        if (name === "entity_search") throw new Error("should not search map_events");
+        return invoke(name, params);
+      },
+      parseGet,
+      parseSearch,
+      "p-1",
+      "0:0",
+      2,
+      false,
+    );
+    expect(noEvents.events).toEqual([]);
   });
 });
 

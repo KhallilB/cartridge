@@ -278,14 +278,22 @@ fn decode_tileset(
 ) -> Result<DecodedTileset, AdapterError> {
     let ts = rom_slice(rom, gba_ptr_to_offset(ptr, rom.len())?, TILESET_SIZE)?;
     let tiles_off = gba_ptr_to_offset(u32_at(ts, 4)?, rom.len())?;
+    let expected_tiles = tile_count
+        .checked_mul(BYTES_PER_4BPP_TILE)
+        .ok_or_else(|| codec("tileset size overflow"))?;
     let tiles = match ts[0] {
-        0 => rom_slice(
-            rom,
-            tiles_off,
-            tile_count.saturating_mul(BYTES_PER_4BPP_TILE),
-        )?
-        .to_vec(),
-        1 => decompress_lz77(rom, tiles_off)?,
+        0 => rom_slice(rom, tiles_off, expected_tiles)?.to_vec(),
+        1 => {
+            let mut decompressed = decompress_lz77(rom, tiles_off)?;
+            if decompressed.len() > expected_tiles {
+                return Err(codec(format!(
+                    "decompressed tileset ({} bytes) exceeds configured {expected_tiles} bytes",
+                    decompressed.len()
+                )));
+            }
+            decompressed.resize(expected_tiles, 0);
+            decompressed
+        }
         flag => return Err(codec(format!("invalid tileset compression flag {flag}"))),
     };
     let pal_off = gba_ptr_to_offset(u32_at(ts, 8)?, rom.len())?;
@@ -534,6 +542,29 @@ mod tests {
         assert!(matches!(
             read_map(&rom, &cfg, &EntityId::from("0:0")),
             Err(AdapterError::OutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn pads_short_compressed_tileset_and_rejects_oversized_tileset() {
+        let (mut rom, mut cfg) = synthetic_map_rom();
+        // Configure 2 primary tiles (64 bytes); compressed primary stream has only 32 bytes.
+        cfg.tiles_per_primary = 2;
+        let rec = read_map(&rom, &cfg, &EntityId::from("0:0")).expect("read padded map");
+        let mut expected = vec![0x5Au8; 32];
+        expected.resize(64, 0);
+        assert_eq!(
+            rec.fields.get("primary_tiles"),
+            Some(&FieldValue::Bytes(expected))
+        );
+
+        // Overwrite primary tileset LZ77 stream (0x0700) with 36 bytes while configured for 1 tile (32 bytes).
+        cfg.tiles_per_primary = 1;
+        let oversized = [0x10u8, 36, 0, 0, 0x60, 0x5A, 0xF0, 0x00, 0xE0, 0x00];
+        rom[0x0700..0x0700 + oversized.len()].copy_from_slice(&oversized);
+        assert!(matches!(
+            read_map(&rom, &cfg, &EntityId::from("0:0")),
+            Err(AdapterError::CodecError(_))
         ));
     }
 }

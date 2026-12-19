@@ -38,13 +38,13 @@ describe("RevisionTimeline", () => {
     );
 
     expect(screen.getByRole("group", { name: /Core sample/i })).toBeTruthy();
-    expect(screen.getByText("r3 · current")).toBeTruthy();
-    expect(screen.getByText("r0 · original")).toBeTruthy();
+    expect(screen.getByText("v3 · current")).toBeTruthy();
+    expect(screen.getByText("Original")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Compare r1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Compare v1" }));
     expect(onCompareRevision).toHaveBeenCalledWith(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Undo to r1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Revert to v1" }));
 
     await waitFor(() => {
       expect(invokeCommand).toHaveBeenCalledWith(
@@ -63,7 +63,7 @@ describe("RevisionTimeline", () => {
 
     expect(onCommitted).toHaveBeenCalledWith(4);
     expect(onNotify).toHaveBeenCalledWith(
-      expect.objectContaining({ description: "Back to r1, saved as r4" }),
+      expect.objectContaining({ description: "Back to v1, saved as v4" }),
     );
   });
 
@@ -77,7 +77,7 @@ describe("RevisionTimeline", () => {
       />,
     );
 
-    expect(screen.getByText(/r0 is the original game/i)).toBeTruthy();
+    expect(screen.getByText(/Original is the unmodified game/i)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Undo to/i })).toBeNull();
   });
 });

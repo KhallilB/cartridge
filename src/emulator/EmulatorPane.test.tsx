@@ -134,7 +134,7 @@ async function playing(backend = fakeBackend()) {
   );
   const view = render(pane(projectAt(backend.emu.headRev)));
   await advance(FRAME_MS);
-  await press(/^Play r/);
+  await press(/^Play$/);
   backend.calls.length = 0;
   return { ...backend, onNotify, show: (p: ProjectSnapshot | null) => view.rerender(pane(p)) };
 }
@@ -184,7 +184,7 @@ describe("EmulatorPane projects", () => {
     expect(emu.paused).toBe(true);
 
     emu.headRev = 0;
-    await press(/^Play r0/);
+    await press(/^Play$/);
     expect(game()).toBeTruthy();
     expect(emu).toMatchObject({ loaded: { project: "p2", rev: 0 }, paused: false });
     expect(calls.map(([name]) => name)).toEqual(["emu_pause", "emu_reload_latest", "emu_pause"]);
@@ -216,7 +216,7 @@ describe("EmulatorPane while switching projects", () => {
     );
     const view = render(pane(projectAt(1)));
     await advance(FRAME_MS);
-    fireEvent.click(screen.getByRole("button", { name: /^Play r1/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Play$/ }));
     view.rerender(pane(null));
     view.rerender(pane(projectAt(0, "p2")));
     release();
@@ -292,13 +292,13 @@ describe("EmulatorPane reload", () => {
     emu.headRev = 2;
     show(projectAt(2));
     expect(dock().getAttribute("data-seated")).toBe("false");
-    expect(screen.getByRole("status").textContent).toContain("r2 is ready");
+    expect(screen.getByRole("status").textContent).toContain("New changes ready");
 
     expect(reloadShortcut()).toBe(false);
     await advance(FRAME_MS);
     expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
     expect(dock().getAttribute("data-seated")).toBe("true");
-    expect(screen.getByRole("status").textContent).toContain("Running r2");
+    expect(screen.getByRole("status").textContent).toContain("Playing · v2");
   });
 
   it("loads the waiting revision from the raised cartridge, and ignores a seated one", async () => {
@@ -495,5 +495,19 @@ describe("EmulatorPane controls", () => {
     expect(deck?.contains(dock())).toBe(true);
     expect(deck?.contains(screen.getByRole("button", { name: "Save state" }))).toBe(true);
     expect(deck?.contains(screen.getByRole("button", { name: "Load state" }))).toBe(true);
+  });
+
+  it("restarts via the transport Restart button and ignores Cmd+Shift+R", async () => {
+    const { calls } = await playing();
+    const before = calls.filter(([n]) => n === "emu_reload_latest").length;
+
+    // Cmd+Shift+R is reserved for window reload and must not trigger emulator reload.
+    fireEvent.keyDown(window, { key: "r", metaKey: true, shiftKey: true });
+    await advance(FRAME_MS);
+    expect(calls.filter(([n]) => n === "emu_reload_latest").length).toBe(before);
+
+    // Clicking the Restart icon button reloads the emulator cleanly.
+    await press("Restart game");
+    expect(calls.filter(([n]) => n === "emu_reload_latest").length).toBe(before + 1);
   });
 });

@@ -1,9 +1,12 @@
 import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar, Tooltip } from "@kb.ui/react";
+import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { EmulatorStage } from "./EmulatorStage";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
 import {
@@ -132,12 +135,30 @@ export function EmulatorPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== "r") return;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "r") {
+        return;
+      }
       e.preventDefault();
       if (!e.repeat) void reload();
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
+  }, [reload]);
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void listen("emulator:reload", () => {
+      if (!disposed) void reload();
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, [reload]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new view can mount the game.
@@ -246,15 +267,16 @@ export function EmulatorPane({
     status === null
       ? null
       : status.paused
-        ? `Paused r${status.rev} at frame ${status.frame}.`
-        : `Running r${status.rev}.`;
-  const waiting = seated ? null : `r${headRev} is ready.`;
+        ? `Paused · ${formatVersionLabel(status.rev)} (frame ${status.frame})`
+        : `Playing · ${formatVersionLabel(status.rev)}`;
+  const waiting = seated ? null : "New changes ready.";
+  const restartLabel = seated ? "Restart game" : "Reload with changes";
   return (
     <div className="emu-pane">
       {status === null ? (
         <div className="emu-stage emu-stage--empty">
           <Button variant="primary" size="sm" loading={loading} onClick={() => void reload()}>
-            Play r{headRev}
+            Play
           </Button>
         </div>
       ) : (
@@ -282,6 +304,31 @@ export function EmulatorPane({
           >
             {running || status === null ? "Pause" : "Resume"}
           </Button>
+          <Tooltip content={`${restartLabel} (⌘R)`}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={restartLabel}
+              disabled={status === null}
+              loading={loading}
+              onClick={() => void reload()}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
+                <path d="M13.5 2.5v2.75h-2.75" />
+              </svg>
+            </Button>
+          </Tooltip>
           <Tooltip content="Step frame">
             <Button
               variant="ghost"
@@ -375,7 +422,7 @@ export function EmulatorPane({
             <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
             <p className="emu-hint">
               <kbd className="wb-kbd crt-voice-counts">⌘R</kbd>{" "}
-              {seated ? "restarts the game" : `loads r${headRev}`}
+              {seated ? "restarts" : "loads latest changes"}
             </p>
           </div>
         </div>

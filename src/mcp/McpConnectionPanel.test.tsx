@@ -60,7 +60,8 @@ async function openPanel(overrides: Record<string, () => unknown> = {}) {
   const invoke = vi.fn<TauriTransport["invoke"]>(async (cmd) => replies[cmd]?.());
   const client = createTauriStudioClient({ invoke, listen: async () => () => {} });
   render(<App client={client} pickRom={async () => null} />);
-  fireEvent.click(screen.getByRole("button", { name: "Connect MCP…" }));
+  fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Connect MCP…" }));
   await screen.findByRole("dialog");
   const tokenReads = () => invoke.mock.calls.filter(([cmd]) => cmd === "mcp_session_token").length;
   return { tokenReads };
@@ -92,7 +93,8 @@ describe("MCP connection panel", () => {
     await waitFor(() => expect(page()).toContain(TOKEN));
     press("Close");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    press("Connect MCP…");
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Connect MCP…" }));
     expect(await screen.findByRole("button", { name: "Show token" })).toBeTruthy();
     expect(page()).not.toContain(TOKEN);
   });
@@ -166,5 +168,11 @@ describe("MCP connection panel", () => {
   it("is absent in the browser preview, which has no server", () => {
     render(<App client={createPreviewStudioClient()} />);
     expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
+  });
+
+  it("suppresses Cmd+K command palette while the MCP dialog is open", async () => {
+    await openPanel();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
   });
 });

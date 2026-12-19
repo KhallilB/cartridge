@@ -99,7 +99,7 @@ describe("Follow Agent mode", () => {
     const client = { ...base, invokeCommand: invokeSpy };
     const { container } = render(<App client={client} />);
 
-    const followToggle = await screen.findByRole("switch", { name: "Follow Agent" });
+    const followToggle = await screen.findByRole("button", { name: "Follow Agent" });
     fireEvent.click(followToggle);
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Editing title offset"));
@@ -177,7 +177,7 @@ describe("Follow Agent mode", () => {
     });
 
     // Enable Follow Agent, jump to hdr-title, make an unsaved edit, then receive another focus.
-    const followToggle = screen.getByRole("switch", { name: "Follow Agent" });
+    const followToggle = screen.getByRole("button", { name: "Follow Agent" });
     fireEvent.click(followToggle);
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Title"));
     const offsetInput = await screen.findByLabelText("Offset");

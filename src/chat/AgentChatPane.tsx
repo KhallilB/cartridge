@@ -205,7 +205,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       ) : (
         <div key={item.id} className="crt-chat-row">
           <span className="wb-palette-meta crt-voice-counts">
-            Proposal {item.proposalId} · {item.proposal?.status ?? "dismissed"}
+            Proposal {item.proposalId} · {item.proposal?.status ?? "loading"}
           </span>
         </div>
       );

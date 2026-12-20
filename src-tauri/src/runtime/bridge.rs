@@ -104,9 +104,13 @@ pub fn agent_status(agent: State<'_, Arc<AgentHost>>) -> Result<AgentStatus, Err
 
 #[tauri::command]
 pub async fn agent_test_connection(
+    input: AgentConfigureInput,
     agent: State<'_, Arc<AgentHost>>,
 ) -> Result<Value, ErrorPayload> {
-    agent.test_connection().await.map_err(|e| e.to_payload())
+    agent
+        .test_connection(input)
+        .await
+        .map_err(|e| e.to_payload())
 }
 
 #[tauri::command]

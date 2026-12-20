@@ -2,7 +2,7 @@ import { Button, Callout, Input, Select } from "@kb.ui/react";
 import { type FormEvent, useRef, useState } from "react";
 import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentStatus, ProviderKind } from "../ipc/types";
+import type { AgentConfigureInput, AgentStatus, ProviderKind } from "../ipc/types";
 import "./chat.css";
 
 const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
@@ -64,7 +64,7 @@ export function AgentOnboarding({
     if (apiKeyRef.current) apiKeyRef.current.value = "";
   };
 
-  const configureFromForm = async (): Promise<AgentStatus | null> => {
+  const readForm = (): AgentConfigureInput | null => {
     setError(null);
     setNotice(null);
 
@@ -78,14 +78,12 @@ export function AgentOnboarding({
       setError(urlError);
       return null;
     }
-    const rawKey = apiKeyRef.current?.value.trim() ?? "";
-    clearSecretInput();
-    return agent.configure({
+    return {
       provider,
       model: trimmedModel,
       base_url: baseUrl.trim() || null,
-      api_key: rawKey || null,
-    });
+      api_key: apiKeyRef.current?.value.trim() || null,
+    };
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -93,8 +91,10 @@ export function AgentOnboarding({
     if (busy !== "idle") return;
     setBusy("saving");
     try {
-      const status = await configureFromForm();
-      if (status) onConfigured(status);
+      const input = readForm();
+      if (!input) return;
+      clearSecretInput();
+      onConfigured(await agent.configure(input));
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
@@ -106,12 +106,12 @@ export function AgentOnboarding({
     if (busy !== "idle") return;
     setBusy("testing");
     try {
-      const configured = await configureFromForm();
-      if (!configured) return;
-      const res = await agent.testConnection();
+      const input = readForm();
+      if (!input) return;
+      const res = await agent.testConnection(input);
       setNotice(
         res.ok
-          ? `Connected to ${res.provider} (${res.model}).`
+          ? `Connected to ${res.provider} (${res.model}). Press Connect to save these settings.`
           : `Connection check returned not ready for ${res.model}.`,
       );
     } catch (err) {

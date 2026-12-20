@@ -76,8 +76,9 @@ impl AgentHost {
         self.config.status()
     }
 
-    pub async fn test_connection(&self) -> Result<Value, AgentError> {
-        let (cfg, secret) = self.config.load_active()?;
+    /// Checks the given settings without saving them.
+    pub async fn test_connection(&self, input: AgentConfigureInput) -> Result<Value, AgentError> {
+        let (cfg, secret) = self.config.load_draft(&input)?;
         providers::test_connection(&self.client, &cfg, secret.as_ref()).await?;
         Ok(json!({ "ok": true, "provider": cfg.provider, "model": cfg.model }))
     }

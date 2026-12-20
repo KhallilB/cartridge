@@ -222,13 +222,9 @@ impl AgentConfigStore {
     }
 
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
-        let model = input.model.trim();
-        if model.is_empty() {
-            return Err(AgentError::InvalidParams("model must be non-empty".into()));
-        }
-        let base_url = validate_base_url(input.provider, input.base_url.as_deref())?;
-        let account = input.provider.keychain_account(base_url.as_deref());
-        let needs_key = input.provider.requires_api_key();
+        let cfg = parse_config(&input)?;
+        let account = cfg.provider.keychain_account(cfg.base_url.as_deref());
+        let needs_key = cfg.provider.requires_api_key();
         let has_key = match input.api_key.as_deref().map(str::trim) {
             Some("") if needs_key => {
                 return Err(AgentError::InvalidParams(
@@ -251,13 +247,26 @@ impl AgentConfigStore {
                 existing
             }
         };
-        let cfg = AgentConfig {
-            provider: input.provider,
-            model: model.into(),
-            base_url,
-        };
         write_json_atomic(&self.config_path, &cfg)?;
         Ok(status_from(cfg, has_key))
+    }
+
+    /// Reads settings without saving them; a missing key falls back to the endpoint's saved one.
+    pub fn load_draft(
+        &self,
+        input: &AgentConfigureInput,
+    ) -> Result<(AgentConfig, Option<SecretString>), AgentError> {
+        let cfg = parse_config(input)?;
+        let key = match input.api_key.as_deref().map(str::trim) {
+            Some(key) => Some(key.to_owned()).filter(|k| !k.is_empty()),
+            None => self
+                .secrets
+                .get_secret(&cfg.provider.keychain_account(cfg.base_url.as_deref()))?,
+        };
+        if cfg.provider.requires_api_key() && key.is_none() {
+            return Err(AgentError::InvalidParams("api_key is required".into()));
+        }
+        Ok((cfg, key.map(SecretString::new)))
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
@@ -292,6 +301,18 @@ impl AgentConfigStore {
             Err(e) => Err(AgentError::Internal(e.to_string())),
         }
     }
+}
+
+fn parse_config(input: &AgentConfigureInput) -> Result<AgentConfig, AgentError> {
+    let model = input.model.trim();
+    if model.is_empty() {
+        return Err(AgentError::InvalidParams("model must be non-empty".into()));
+    }
+    Ok(AgentConfig {
+        provider: input.provider,
+        model: model.into(),
+        base_url: validate_base_url(input.provider, input.base_url.as_deref())?,
+    })
 }
 
 fn status_from(cfg: AgentConfig, has_key: bool) -> AgentStatus {

@@ -50,6 +50,9 @@ impl ChatMessage {
     }
 }
 
+/// Marks ids made up here for calls Gemini sent without one; they are never sent back.
+const GEMINI_LOCAL_ID: &str = "gemini_";
+
 /// Thinking counts toward this, so a low limit can end a turn before any answer.
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
 
@@ -181,7 +184,7 @@ fn build_request(
             )
         }
         ProviderKind::Gemini => {
-            let c: Vec<Value> = msgs.iter().map(msg_gemini).collect();
+            let c = contents_gemini(msgs);
             let d: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "parametersJsonSchema": s.input_schema})).collect();
             let mut body = json!({"contents": c});
             if !d.is_empty() {
@@ -230,25 +233,50 @@ fn msg_anthropic(m: &ChatMessage) -> Value {
     }
 }
 
-fn msg_gemini(m: &ChatMessage) -> Value {
+/// Gemini answers 400 unless the results of parallel calls share one content, in call order.
+fn contents_gemini(msgs: &[ChatMessage]) -> Vec<Value> {
+    let is_result = |m: &ChatMessage| matches!(m, ChatMessage::ToolResult { .. });
+    msgs.chunk_by(|a, b| is_result(a) && is_result(b))
+        .map(|group| {
+            let from_model = matches!(group, [ChatMessage::Assistant { .. }]);
+            let parts: Vec<Value> = group.iter().flat_map(parts_gemini).collect();
+            json!({"role": if from_model { "model" } else { "user" }, "parts": parts})
+        })
+        .collect()
+}
+
+fn parts_gemini(m: &ChatMessage) -> Vec<Value> {
+    let with_id = |mut call: Value, id: &str| {
+        if !id.starts_with(GEMINI_LOCAL_ID) {
+            call["id"] = json!(id);
+        }
+        call
+    };
     match m {
-        ChatMessage::User(t) => json!({"role": "user", "parts": [{"text": t}]}),
+        ChatMessage::User(t) => vec![json!({"text": t})],
         ChatMessage::Assistant { text, tool_calls } => {
             let mut p: Vec<Value> = (!text.is_empty())
                 .then(|| json!({"text": text}))
                 .into_iter()
                 .collect();
             p.extend(tool_calls.iter().map(|c| {
-                let mut part = json!({"functionCall": {"name": c.name, "args": c.arguments}});
+                let call = with_id(json!({"name": c.name, "args": c.arguments}), &c.id);
+                let mut part = json!({"functionCall": call});
                 if let Some(sig) = &c.thought_signature {
                     part["thoughtSignature"] = Value::String(sig.clone());
                 }
                 part
             }));
-            json!({"role": "model", "parts": p})
+            p
         }
-        ChatMessage::ToolResult { name, content, .. } => {
-            json!({"role": "user", "parts": [{"functionResponse": {"name": name, "response": {"output": content}}}]})
+        ChatMessage::ToolResult {
+            call_id,
+            name,
+            content,
+            ..
+        } => {
+            let response = json!({"name": name, "response": {"output": content}});
+            vec![json!({"functionResponse": with_id(response, call_id)})]
         }
     }
 }
@@ -397,7 +425,14 @@ fn handle_sse_line<F: FnMut(&str)>(
                     emit(t);
                 }
                 if let Some(name) = part.pointer("/functionCall/name").and_then(Value::as_str) {
-                    let id = format!("gemini_{}", acc.calls.len());
+                    let id = part
+                        .pointer("/functionCall/id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .map_or_else(
+                            || format!("{GEMINI_LOCAL_ID}{}", acc.calls.len()),
+                            str::to_owned,
+                        );
                     let arguments = part
                         .pointer("/functionCall/args")
                         .cloned()

@@ -70,7 +70,7 @@ export function EmulatorPane({
   const playtest = project?.capabilities.find((c) => c.kind === "playtest");
   const canPlay = playtest?.available === true;
 
-  const { view, pollError, run, control } = useEmulatorSession(client, canPlay);
+  const { view, pollError, run, read, control } = useEmulatorSession(client, canPlay);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState("0");
@@ -79,6 +79,7 @@ export function EmulatorPane({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const focusGameRef = useRef(false);
   const shownProjectRef = useRef(projectId);
+  const replacedLastGameRef = useRef(false);
   const input = useMemo(
     () =>
       new InputManager({
@@ -123,17 +124,19 @@ export function EmulatorPane({
     if (canvas && screen && !isBlankFrame(screen.data.buffer)) onPicture(canvas.toDataURL());
   }, [onPicture]);
 
-  // The last poll can miss a game that just started, so ask. The queue puts this after any load.
+  // The last poll can miss a game that just started, so ask, after any load already sent.
   const pauseLeftGame = useCallback(
     async (left: string) => {
-      const asked = await run("emu_capture_frame", {});
+      const asked = await read("emu_capture_frame", {});
       const capture = asked.ok ? parseFrameCapture(asked.raw) : null;
       const game = capture?.ok ? capture.value?.status : null;
       if (game?.projectId !== left || game.paused || shownProjectRef.current === left) return;
+      // A late answer can describe a game this project's own has already replaced.
+      if (replacedLastGameRef.current) return;
       const paused = await control("emu_pause", { paused: true });
       if (!paused.ok) setIssue(problem("The last game is still running", paused.error));
     },
-    [control, run],
+    [control, read],
   );
 
   const firstPlay = status === null;
@@ -150,6 +153,7 @@ export function EmulatorPane({
       focusGameRef.current = false;
       return;
     }
+    replacedLastGameRef.current = true;
     if (!firstPlay) return;
     // A reload keeps the pause, but that pause belonged to the previous project.
     const started = await control("emu_pause", { paused: false });
@@ -178,6 +182,7 @@ export function EmulatorPane({
     const left = shownProjectRef.current;
     if (projectId === left) return;
     shownProjectRef.current = projectId;
+    replacedLastGameRef.current = false;
     focusGameRef.current = false;
     if (left === null) return;
     setIssue(null);

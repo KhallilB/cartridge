@@ -513,7 +513,9 @@ impl GameAdapter for Gen3Adapter {
         edit: &StagedEdit,
         base: Option<BaseProvenance<'_>>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
-        self.stage_edits_with_base(rom, std::slice::from_ref(edit), base)
+        self.verify_rom_bytes(rom, base)
+            .map_err(AdapterError::DowngradedToLayer1)?;
+        self.stage_on_verified_rom(rom, edit)
     }
 
     fn stage_edits_with_base(
@@ -526,7 +528,10 @@ impl GameAdapter for Gen3Adapter {
             .map_err(AdapterError::DowngradedToLayer1)?;
         let mut patches = Vec::new();
         for edit in edits {
-            patches.extend(self.stage_on_verified_rom(rom, edit)?);
+            patches.extend(
+                self.stage_on_verified_rom(rom, edit)
+                    .map_err(|e| e.in_record(edit))?,
+            );
         }
         Ok(patches)
     }
@@ -791,7 +796,8 @@ fn parse_party_field_name(name: &str, max_party_size: u8) -> Option<(u8, PartyFi
     let rest = name.strip_prefix("party_")?;
     let (slot_str, suffix) = rest.split_once('_')?;
     let slot: u8 = slot_str.parse().ok()?;
-    if slot >= max_party_size {
+    // One spelling per slot, so one edit cannot name the same byte twice.
+    if slot >= max_party_size || slot.to_string() != slot_str {
         return None;
     }
     match suffix {
@@ -1713,6 +1719,19 @@ pub(crate) mod tests {
             )
             .expect_err("slot >= party_size must fail");
         assert!(matches!(bad_slot, AdapterError::ConstraintViolation { .. }));
+
+        // A padded slot would let one edit name the same byte twice.
+        let padded_slot = adapter
+            .apply_stage(
+                &base,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: EntityId::from("1"),
+                    changes: BTreeMap::from([("party_00_lvl".into(), FieldValue::U8(50))]),
+                },
+            )
+            .expect_err("non-canonical slot must fail");
+        assert!(matches!(padded_slot, AdapterError::UnknownField { .. }));
 
         let readonly_ptr = adapter
             .apply_stage(

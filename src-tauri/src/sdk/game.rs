@@ -189,4 +189,18 @@ pub trait GameAdapter: Send + Sync {
         let _ = base;
         self.stage_edit(rom, edit)
     }
+
+    /// Stage several edits to different records; override to verify the ROM once for all of them.
+    fn stage_edits_with_base(
+        &self,
+        rom: &[u8],
+        edits: &[StagedEdit],
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        let mut patches = Vec::new();
+        for edit in edits {
+            patches.extend(self.stage_edit_with_base(rom, edit, base)?);
+        }
+        Ok(patches)
+    }
 }

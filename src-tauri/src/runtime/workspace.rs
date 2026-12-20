@@ -8,7 +8,7 @@ use crate::persistence::store::{
 };
 use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
-use crate::runtime::writer::{ProposalDraft, ProposalPayload};
+use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
 const MAX_PATCH_PREVIEW_ITEMS: usize = 32;
 
@@ -363,9 +363,10 @@ fn make_draft(
     let req_id = clean_req(request_id, "request_id")?;
     let patch_json =
         serde_json::to_string(payload).map_err(|e| RuntimeError::Internal(e.to_string()))?;
+    let project_id = clean_req(project_id, "project_id")?;
     Ok(ProposalDraft {
-        id: format!("prop-{req_id}"),
-        project_id: clean_req(project_id, "project_id")?,
+        id: proposal_id(&project_id, &req_id),
+        project_id,
         request_id: req_id,
         expected_revision,
         patch_json,

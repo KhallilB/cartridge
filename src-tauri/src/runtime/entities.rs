@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::persistence::store::PersistenceError as Pe;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
-use crate::runtime::writer::{ProposalDraft, ProposalPayload};
+use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
     EntitySchema, EntitySummary, FieldValue, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
@@ -18,6 +18,7 @@ pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
 pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 /// Matches the search page size, so one page of ids fits one batch.
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
+pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Game-agnostic catalog of Layer 2/3 adapters; add games without modifying `runtime/`.
@@ -557,7 +558,7 @@ pub fn register_entity_commands(
                 let prop = c
                     .writer
                     .propose(ProposalDraft {
-                        id: format!("prop-{}", r.request_id),
+                        id: proposal_id(&r.project_id, &r.request_id),
                         project_id: r.project_id,
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
@@ -580,7 +581,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
             }
         }),
         move |p, c| {
@@ -590,11 +591,12 @@ pub fn register_entity_commands(
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.request_id, "request_id")?;
                 validate_rev(Some(r.expected_revision))?;
-                if r.edits.is_empty() {
-                    return Err(RuntimeError::InvalidParams(
-                        "edits must be non-empty".into(),
-                    ));
+                if !(1..=MAX_ENTITY_BATCH_EDITS).contains(&r.edits.len()) {
+                    return Err(RuntimeError::InvalidParams(format!(
+                        "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
+                    )));
                 }
+                let edits = merge_edits(r.edits)?;
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, None).await?;
                 if rev != r.expected_revision {
@@ -619,29 +621,13 @@ pub fn register_entity_commands(
                         missing: format!("entity_edit ({why})"),
                     });
                 }
-                let mut patches = Vec::new();
-                for item in r.edits {
-                    require_non_empty(&item.schema_id, "edits.schema_id")?;
-                    require_non_empty(&item.entity_id, "edits.entity_id")?;
-                    if item.fields.is_empty() {
-                        return Err(RuntimeError::InvalidParams(
-                            "edit fields must be non-empty".into(),
-                        ));
-                    }
-                    let edit = StagedEdit {
-                        schema_id: item.schema_id,
-                        id: EntityId::from(item.entity_id),
-                        changes: item.fields,
-                    };
-                    let compiled = adapter
-                        .stage_edit_with_base(&rom, &edit, Some(base))
-                        .map_err(|e| map_adapter_error("entity_batch_propose", e))?;
-                    if compiled.is_empty() {
-                        return Err(RuntimeError::InvalidParams(
-                            "edit produced no changes".into(),
-                        ));
-                    }
-                    patches.extend(compiled);
+                let patches = adapter
+                    .stage_edits_with_base(&rom, &edits, Some(base))
+                    .map_err(|e| map_adapter_error("entity_batch_propose", e))?;
+                if patches.is_empty() {
+                    return Err(RuntimeError::InvalidParams(
+                        "edits produced no changes".into(),
+                    ));
                 }
                 reject_overlapping_patches(&patches)?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
@@ -654,7 +640,7 @@ pub fn register_entity_commands(
                 let prop = c
                     .writer
                     .propose(ProposalDraft {
-                        id: format!("prop-{}", r.request_id),
+                        id: proposal_id(&r.project_id, &r.request_id),
                         project_id: r.project_id,
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
@@ -686,6 +672,42 @@ fn collect_records(
         out.push(record);
     }
     Ok(out)
+}
+
+/// Joins edits to one record so the adapter checks its fields together, keeping request order.
+fn merge_edits(items: Vec<EntityEditItem>) -> Result<Vec<StagedEdit>, RuntimeError> {
+    let mut edits: Vec<StagedEdit> = Vec::with_capacity(items.len());
+    for item in items {
+        require_non_empty(&item.schema_id, "edits.schema_id")?;
+        require_non_empty(&item.entity_id, "edits.entity_id")?;
+        if item.fields.is_empty() {
+            return Err(RuntimeError::InvalidParams(
+                "edit fields must be non-empty".into(),
+            ));
+        }
+        let id = EntityId::from(item.entity_id);
+        let Some(edit) = edits
+            .iter_mut()
+            .find(|e| e.schema_id == item.schema_id && e.id == id)
+        else {
+            edits.push(StagedEdit {
+                schema_id: item.schema_id,
+                id,
+                changes: item.fields,
+            });
+            continue;
+        };
+        for (field, value) in item.fields {
+            if edit.changes.contains_key(&field) {
+                return Err(RuntimeError::InvalidParams(format!(
+                    "edits set '{field}' twice on {} {}",
+                    edit.schema_id, edit.id.0
+                )));
+            }
+            edit.changes.insert(field, value);
+        }
+    }
+    Ok(edits)
 }
 
 fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), RuntimeError> {

@@ -138,6 +138,11 @@ pub enum ProposalPayload {
     },
 }
 
+/// Proposal ids are unique across projects. The length keeps `a` + `b-c` apart from `a-b` + `c`.
+pub fn proposal_id(project_id: &str, request_id: &str) -> String {
+    format!("prop-{}-{project_id}-{request_id}", project_id.len())
+}
+
 /// A patch made for `source_rev`, staged while the project head is `expected_revision`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchDraft {

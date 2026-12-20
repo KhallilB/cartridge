@@ -104,16 +104,18 @@ impl AgentHost {
                 "project_id and prompt must be non-empty".into(),
             ));
         }
+        let ticket = self.conversation.ticket();
         let (cfg, secret) = self.config.load_active()?;
         let turn_num = TURN_SEQ.fetch_add(1, Ordering::Relaxed);
         let turn_id = format!("turn-{turn_num}");
-        let (turn, mut messages) = self.conversation.begin(turn_num, &project_id, &cfg);
+        let (mut turn, mut messages) =
+            self.conversation
+                .begin(ticket, turn_num, &project_id, &cfg)?;
         self.emit(
             &project_id,
             StudioEventKind::AgentPrompt,
             json!({ "turn_id": turn_id, "text": prompt }),
         );
-        let replayed = messages.len();
         messages.push(ChatMessage::User(format!(
             "Active Cartridge project_id: {project_id}\n\n{prompt}"
         )));
@@ -124,10 +126,13 @@ impl AgentHost {
                 &mut messages,
                 &cfg,
                 secret.as_ref(),
-                &turn,
+                &mut turn,
             )
             .await
-            .and_then(|reply| turn.finish(messages.split_off(replayed)).map(|()| reply));
+            .and_then(|reply| {
+                let new = messages.split_off(turn.replayed_len());
+                turn.finish(new).map(|()| reply)
+            });
         match &res {
             Ok(reply) => self.emit(
                 &project_id,
@@ -154,7 +159,7 @@ impl AgentHost {
         messages: &mut Vec<ChatMessage>,
         cfg: &AgentConfig,
         secret: Option<&SecretString>,
-        turn: &ActiveTurn<'_>,
+        turn: &mut ActiveTurn<'_>,
     ) -> Result<AgentTurnReply, AgentError> {
         let caps = self
             .capabilities
@@ -181,19 +186,33 @@ impl AgentHost {
             writer: self.writer.clone(),
             events: self.events.clone(),
         };
-        let cancel = &turn.cancel;
+        let cancel = turn.cancel.clone();
         let mut tool_calls = 0usize;
 
         for _ in 0..MAX_TOOL_ROUNDS {
-            let (text, calls) =
-                providers::stream_turn(&self.client, cfg, secret, messages, &tools, cancel, |d| {
-                    self.emit(
-                        project_id,
-                        StudioEventKind::AgentMessage,
-                        json!({ "turn_id": turn_id, "delta": d, "done": false }),
-                    )
-                })
-                .await?;
+            let (text, calls) = loop {
+                let res = providers::stream_turn(
+                    &self.client,
+                    cfg,
+                    secret,
+                    messages,
+                    &tools,
+                    &cancel,
+                    |d| {
+                        self.emit(
+                            project_id,
+                            StudioEventKind::AgentMessage,
+                            json!({ "turn_id": turn_id, "delta": d, "done": false }),
+                        )
+                    },
+                )
+                .await;
+                // Retry without the oldest history: a long chat can outgrow the context window.
+                match res {
+                    Err(AgentError::Rejected(_)) if turn.drop_oldest_history(messages) => {}
+                    res => break res?,
+                }
+            };
 
             if calls.is_empty() {
                 // Anthropic rejects a replayed assistant message that has no text.

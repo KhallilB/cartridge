@@ -186,6 +186,43 @@ describe("AgentOnboarding", () => {
     expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
+  it("forgets a typed key when the provider changes, so it is never sent to the new one", async () => {
+    const agent = makeAgent();
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-x" } });
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant-KEY" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText(/press connect to save/i);
+
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    const option = await screen.findByRole("option", { name: "OpenAI" });
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option, { detail: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "open_ai", api_key: null }),
+      ),
+    );
+  });
+
+  it("hides the connection-ready notice once a field changes", async () => {
+    const agent = makeAgent();
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-x" } });
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText(/press connect to save/i);
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-y" } });
+    expect(screen.queryByText(/press connect to save/i)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    await screen.findByText(/press connect to save/i);
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-other" } });
+    expect(screen.queryByText(/press connect to save/i)).toBeNull();
+  });
+
   it("rejects non-https remote base URLs and allows loopback http for open_ai_compatible", async () => {
     const agent = makeAgent();
     render(

@@ -146,7 +146,12 @@ async fn check_status(
     }
     let code = resp.status();
     let body = resp.text().await.unwrap_or_default();
-    Err(provider_err(format!("HTTP {code}: {body}"), secret))
+    match provider_err(format!("HTTP {code}: {body}"), secret) {
+        AgentError::Provider(msg) if matches!(code.as_u16(), 400 | 413) => {
+            Err(AgentError::Rejected(msg))
+        }
+        err => Err(err),
+    }
 }
 
 fn auth(req: RequestBuilder, p: ProviderKind, s: Option<&SecretString>) -> RequestBuilder {

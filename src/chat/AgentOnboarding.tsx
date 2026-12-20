@@ -147,22 +147,30 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
-            // The old endpoint would otherwise receive the new provider's key.
+            setNotice(null);
+            // The old endpoint would otherwise receive the new provider's key, and vice versa.
             setBaseUrl("");
+            clearSecretInput();
           }}
         />
         <Input
           label="Model"
           size="sm"
           value={model}
-          onChange={(e) => setModel(e.target.value)}
+          onChange={(e) => {
+            setModel(e.target.value);
+            setNotice(null);
+          }}
           placeholder={provider === "anthropic" ? "claude-sonnet-4-20250514" : "gpt-4.1"}
         />
         <Input
           label="Endpoint URL (optional)"
           size="sm"
           value={baseUrl}
-          onChange={(e) => setBaseUrl(e.target.value)}
+          onChange={(e) => {
+            setBaseUrl(e.target.value);
+            setNotice(null);
+          }}
           placeholder={
             provider === "open_ai_compatible" ? "http://127.0.0.1:11434/v1" : "Default endpoint"
           }
@@ -173,6 +181,7 @@ export function AgentOnboarding({
           type="password"
           size="sm"
           autoComplete="off"
+          onChange={() => setNotice(null)}
           placeholder={
             initialStatus?.has_key ? "Saved in keychain (leave blank to keep)" : "sk-..."
           }

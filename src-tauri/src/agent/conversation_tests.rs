@@ -1,15 +1,19 @@
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 
 use axum::body::Body;
 use axum::extract::State;
+use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Json, Router};
 use serde_json::{json, Value};
 
-use crate::agent::config::{AgentConfig, AgentConfigureInput, AgentError, ProviderKind};
-use crate::agent::conversation::Conversation;
+use crate::agent::config::{
+    AgentConfig, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+};
+use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::host::{AgentHost, AgentSendInput};
-use crate::agent::host_tests::{setup_host, spawn_mock};
+use crate::agent::host_tests::{setup_host, setup_host_with, spawn_mock};
 use crate::agent::providers::ChatMessage;
 use crate::runtime::events::{StudioEvent, StudioEventKind};
 
@@ -342,12 +346,17 @@ fn config() -> AgentConfig {
     }
 }
 
+fn start(chat: &Conversation, turn: u64) -> (ActiveTurn<'_>, Vec<ChatMessage>) {
+    chat.begin(chat.ticket(), turn, "p", &config())
+        .expect("begin")
+}
+
 fn user(text: impl Into<String>) -> Vec<ChatMessage> {
     vec![ChatMessage::User(text.into())]
 }
 
 fn history(chat: &Conversation) -> Vec<String> {
-    let (_turn, messages) = chat.begin(u64::MAX, "p", &config());
+    let (_turn, messages) = start(chat, u64::MAX);
     messages
         .into_iter()
         .map(|m| match m {
@@ -360,12 +369,12 @@ fn history(chat: &Conversation) -> Vec<String> {
 #[test]
 fn a_turn_that_was_stopped_replaced_or_cleared_cannot_enter_the_history() {
     let chat = Conversation::default();
-    let (stopped, _) = chat.begin(1, "p", &config());
+    let (stopped, _) = start(&chat, 1);
     assert!(chat.cancel());
     assert_eq!(stopped.finish(user("stopped")), Err(AgentError::Cancelled));
 
-    let (replaced, _) = chat.begin(2, "p", &config());
-    let (cleared, _) = chat.begin(3, "p", &config());
+    let (replaced, _) = start(&chat, 2);
+    let (cleared, _) = start(&chat, 3);
     assert!(replaced.cancel.is_cancelled());
     assert_eq!(
         replaced.finish(user("replaced")),
@@ -375,7 +384,7 @@ fn a_turn_that_was_stopped_replaced_or_cleared_cannot_enter_the_history() {
     assert!(cleared.cancel.is_cancelled());
     assert_eq!(cleared.finish(user("cleared")), Err(AgentError::Cancelled));
 
-    let (kept, _) = chat.begin(4, "p", &config());
+    let (kept, _) = start(&chat, 4);
     assert_eq!(kept.finish(user("kept")), Ok(()));
     assert_eq!(history(&chat), ["kept"]);
 }
@@ -384,7 +393,7 @@ fn a_turn_that_was_stopped_replaced_or_cleared_cannot_enter_the_history() {
 fn history_drops_the_oldest_whole_turns_and_always_keeps_the_newest() {
     let chat = Conversation::default();
     let add = |n: u64, text: String| {
-        let (turn, _) = chat.begin(n, "p", &config());
+        let (turn, _) = start(&chat, n);
         turn.finish(user(text)).expect("finish");
     };
     for n in 1..=22 {
@@ -398,4 +407,167 @@ fn history_drops_the_oldest_whole_turns_and_always_keeps_the_newest() {
     assert_eq!(history(&chat)[0], "22", "only what still fits stays");
     add(24, "y".repeat(300_000));
     assert_eq!(history(&chat).len(), 1);
+}
+
+#[test]
+fn history_is_never_replayed_to_other_provider_settings() {
+    let chat = Conversation::default();
+    let (turn, _) = start(&chat, 1);
+    turn.finish(user("one")).expect("finish");
+    let other = AgentConfig {
+        model: "other".into(),
+        ..config()
+    };
+    let (_turn, replay) = chat.begin(chat.ticket(), 2, "p", &other).expect("begin");
+    assert!(replay.is_empty());
+}
+
+#[test]
+fn a_huge_tool_result_is_stored_shortened_so_earlier_turns_stay() {
+    let chat = Conversation::default();
+    let (turn, _) = start(&chat, 1);
+    turn.finish(user("first")).expect("finish");
+    let (turn, _) = start(&chat, 2);
+    let result = ChatMessage::ToolResult {
+        call_id: "c".into(),
+        name: "map_read".into(),
+        content: "é".repeat(150_000),
+        is_error: false,
+    };
+    turn.finish(vec![result]).expect("finish");
+
+    let (_turn, replay) = start(&chat, 3);
+    assert!(matches!(&replay[0], ChatMessage::User(t) if t == "first"));
+    let ChatMessage::ToolResult { content, .. } = &replay[1] else {
+        panic!("expected the tool result, got {:?}", replay[1]);
+    };
+    assert!(content.len() < 20_000, "stored {} bytes", content.len());
+}
+
+/// Answers "ok", except with `status` while a request still carries both `old` and `new`.
+async fn serve_rejecting(status: u16, old: &'static str, new: &'static str) -> (Script, String) {
+    let script = Script::default();
+    let app = Router::new()
+        .fallback(
+            move |State(s): State<Script>, Json(body): Json<Value>| async move {
+                let text = body.to_string();
+                s.bodies.lock().expect("bodies").push(body);
+                if text.contains(old) && text.contains(new) {
+                    return Response::builder()
+                        .status(StatusCode::from_u16(status).expect("status"))
+                        .body(Body::from("prompt is too long"))
+                        .expect("resp");
+                }
+                let sse: String = say("ok").iter().map(|e| format!("data: {e}\n\n")).collect();
+                Response::builder()
+                    .header("content-type", "text/event-stream")
+                    .body(Body::from(sse))
+                    .expect("resp")
+            },
+        )
+        .with_state(script.clone());
+    let base_url = spawn_mock(app).await;
+    (script, base_url)
+}
+
+#[tokio::test]
+async fn a_request_rejected_for_its_size_drops_the_oldest_turns_and_retries() {
+    for status in [400, 413] {
+        let (dir, host, _writer, _events) = setup_host("too-long").await;
+        let (script, base_url) = serve_rejecting(status, "one", "three").await;
+        configure(&host, LOCAL, "m", &base_url);
+        send(&host, "proj-1", "one").await;
+        send(&host, "proj-1", "two").await;
+        send(&host, "proj-1", "three").await;
+        send(&host, "proj-1", "four").await;
+        assert_eq!(prompts(&script.body(2)), ["one", "two", "three"]);
+        assert_eq!(prompts(&script.body(3)), ["two", "three"], "HTTP {status}");
+        assert_eq!(prompts(&script.body(4)), ["two", "three", "four"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test]
+async fn rate_limits_and_server_errors_are_not_retried_with_less_history() {
+    for status in [429, 500] {
+        let (dir, host, _writer, _events) = setup_host("not-too-long").await;
+        let (script, base_url) = serve_rejecting(status, "one", "two").await;
+        configure(&host, LOCAL, "m", &base_url);
+        send(&host, "proj-1", "one").await;
+        let input = AgentSendInput {
+            project_id: "proj-1".into(),
+            prompt: "two".into(),
+        };
+        host.send_message(input).await.expect_err("provider error");
+        assert_eq!(
+            script.bodies.lock().expect("bodies").len(),
+            2,
+            "HTTP {status}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// A keychain whose reads wait for the test while `held` is set.
+struct HeldSecrets {
+    held: AtomicBool,
+    reading: Mutex<mpsc::Sender<()>>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
+impl SecretStore for HeldSecrets {
+    fn get_secret(&self, _: &str) -> Result<Option<String>, AgentError> {
+        if self.held.swap(false, Ordering::SeqCst) {
+            self.reading.lock().expect("lock").send(()).expect("signal");
+            self.release.lock().expect("lock").recv().expect("release");
+        }
+        Ok(Some("test-key".into()))
+    }
+    fn set_secret(&self, _: &str, _: &str) -> Result<(), AgentError> {
+        Ok(())
+    }
+    fn delete_secret(&self, _: &str) -> Result<(), AgentError> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_or_closing_the_project_during_the_keychain_read_ends_the_turn() {
+    let stop = |h: &AgentHost| {
+        h.cancel_turn();
+    };
+    let close = |h: &AgentHost| h.new_chat("proj-1");
+    for interrupt in [stop, close] {
+        let (reading_tx, reading) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
+        let secrets = Arc::new(HeldSecrets {
+            held: AtomicBool::new(false),
+            reading: Mutex::new(reading_tx),
+            release: Mutex::new(release_rx),
+        });
+        let (dir, host, _writer, _events) = setup_host_with("held", secrets.clone()).await;
+        let (script, base_url) = Script::serve(vec![say("a"), say("b")]).await;
+        configure(&host, LOCAL, "m", &base_url);
+
+        secrets.held.store(true, Ordering::SeqCst);
+        let h = host.clone();
+        let turn = tokio::spawn(async move {
+            h.send_message(AgentSendInput {
+                project_id: "proj-1".into(),
+                prompt: "stopped".into(),
+            })
+            .await
+        });
+        tokio::task::spawn_blocking(move || reading.recv().expect("reading"))
+            .await
+            .expect("join");
+        interrupt(&host);
+        release.send(()).expect("release");
+        let res = turn.await.expect("join");
+        assert_eq!(res.map(|r| r.content), Err(AgentError::Cancelled));
+
+        send(&host, "proj-1", "after").await;
+        assert_eq!(prompts(&script.body(0)), ["after"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

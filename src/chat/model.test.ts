@@ -79,6 +79,54 @@ describe("buildChatTimeline", () => {
     expect(items[2]?.kind).toBe("checkpoint");
   });
 
+  it("shows each prompt ahead of the reply it got", () => {
+    const items = buildChatTimeline(
+      [
+        ev(1, "agent.prompt", { turn_id: "t1", text: "Raise HP" }),
+        ev(2, "agent.message", { turn_id: "t1", content: "To 40?", done: true }),
+        ev(3, "agent.prompt", { turn_id: "t2", text: "yes, but make it 50" }),
+      ],
+      [],
+    );
+    expect(items).toEqual([
+      { kind: "prompt", id: "prompt-t1", text: "Raise HP" },
+      { kind: "assistant", id: "msg-t1-2", text: "To 40?", done: true },
+      { kind: "prompt", id: "prompt-t2", text: "yes, but make it 50" },
+    ]);
+  });
+
+  it("drops the conversation when the chat is cleared, but keeps project history", () => {
+    const items = buildChatTimeline(
+      [
+        ev(1, "agent.prompt", { turn_id: "t1", text: "Raise HP" }),
+        ev(2, "agent.tool_call", { turn_id: "t1", call_id: "c", tool: "x", status: "started" }),
+        ev(3, "proposal.created", { proposal_id: "prop-1" }),
+        ev(4, "revision.committed", { rev: 2 }),
+        ev(5, "agent.chat_cleared", {}),
+        ev(6, "agent.message", { turn_id: "t1", delta: "late", done: false }),
+        ev(7, "agent.error", { turn_id: "t1", code: "TURN_CANCELLED", message: "cancelled" }),
+        ev(8, "agent.prompt", { turn_id: "t2", text: "Hi" }),
+      ],
+      [PROP],
+    );
+    expect(items.map((i) => i.id)).toEqual(["prop-prop-1", "rev-2-4", "prompt-t2"]);
+  });
+
+  it("shows a stopped turn as stopped, not as a failure", () => {
+    const items = buildChatTimeline(
+      [
+        ev(1, "agent.prompt", { turn_id: "t1", text: "Go" }),
+        ev(2, "agent.tool_call", { turn_id: "t1", call_id: "c", tool: "x", status: "started" }),
+        ev(3, "agent.error", { turn_id: "t1", code: "TURN_CANCELLED", message: "cancelled" }),
+      ],
+      [],
+    );
+    expect(items.slice(1)).toEqual([
+      { kind: "tool", id: "tool-2", tool: "x", status: "stopped", message: null },
+      { kind: "stopped", id: "stop-3" },
+    ]);
+  });
+
   it("preserves assistant prose segments across tool rounds and separates reused call_ids", () => {
     const items = buildChatTimeline(
       [
@@ -150,7 +198,7 @@ describe("buildChatTimeline", () => {
           status: "started",
         }),
         ev(4, "agent.message", { turn_id: "t2", delta: "Other", done: false }),
-        ev(5, "agent.error", { turn_id: "t1", code: "TURN_CANCELLED", message: "Stopped" }),
+        ev(5, "agent.error", { turn_id: "t1", code: "PROVIDER_ERROR", message: "Overloaded" }),
       ],
       [],
     );
@@ -160,10 +208,14 @@ describe("buildChatTimeline", () => {
       kind: "tool",
       tool: "entity_get",
       status: "error",
-      message: "Stopped",
+      message: "Overloaded",
     });
     expect(items[2]).toMatchObject({ kind: "tool", tool: "entity_search", status: "started" });
     expect(items[3]).toMatchObject({ kind: "assistant", text: "Other", done: false });
-    expect(items[4]).toMatchObject({ kind: "error", code: "TURN_CANCELLED", message: "Stopped" });
+    expect(items[4]).toMatchObject({
+      kind: "error",
+      code: "PROVIDER_ERROR",
+      message: "Overloaded",
+    });
   });
 });

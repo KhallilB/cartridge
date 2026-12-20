@@ -49,6 +49,20 @@
   white-space: pre-wrap;
 }
 
+.crt-chat-prompt {
+  padding: 0 var(--crt-space-3);
+}
+
+.crt-chat-prompt p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.crt-chat-stopped {
+  margin: 0;
+}
+
 .crt-chat-milestone {
   display: flex;
   flex-direction: column;

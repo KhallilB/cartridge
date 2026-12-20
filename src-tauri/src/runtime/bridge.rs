@@ -122,6 +122,11 @@ pub fn agent_cancel_turn(agent: State<'_, Arc<AgentHost>>) -> bool {
     agent.cancel_turn()
 }
 
+#[tauri::command]
+pub fn agent_new_chat(project_id: String, agent: State<'_, Arc<AgentHost>>) {
+    agent.new_chat(&project_id)
+}
+
 pub fn attach_event_bridge(app: AppHandle, bus: &EventBus) {
     let mut rx = bus.subscribe();
     tauri::async_runtime::spawn(async move {

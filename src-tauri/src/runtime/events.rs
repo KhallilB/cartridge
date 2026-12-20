@@ -8,9 +8,11 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StudioEventKind {
     AgentFocus,
+    AgentPrompt,
     AgentMessage,
     AgentToolCall,
     AgentError,
+    AgentChatCleared,
     ProposalCreated,
     ProposalRejected,
     RevisionCommitted,
@@ -26,9 +28,11 @@ impl StudioEventKind {
     pub fn as_str(&self) -> &str {
         match self {
             Self::AgentFocus => "agent.focus",
+            Self::AgentPrompt => "agent.prompt",
             Self::AgentMessage => "agent.message",
             Self::AgentToolCall => "agent.tool_call",
             Self::AgentError => "agent.error",
+            Self::AgentChatCleared => "agent.chat_cleared",
             Self::ProposalCreated => "proposal.created",
             Self::ProposalRejected => "proposal.rejected",
             Self::RevisionCommitted => "revision.committed",
@@ -53,9 +57,11 @@ impl<'de> Deserialize<'de> for StudioEventKind {
         let s = String::deserialize(d)?;
         Ok(match s.as_str() {
             "agent.focus" => Self::AgentFocus,
+            "agent.prompt" => Self::AgentPrompt,
             "agent.message" => Self::AgentMessage,
             "agent.tool_call" => Self::AgentToolCall,
             "agent.error" => Self::AgentError,
+            "agent.chat_cleared" => Self::AgentChatCleared,
             "proposal.created" => Self::ProposalCreated,
             "proposal.rejected" => Self::ProposalRejected,
             "revision.committed" => Self::RevisionCommitted,

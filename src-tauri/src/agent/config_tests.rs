@@ -35,9 +35,11 @@ impl SecretStore for MemorySecretStore {
 #[test]
 fn studio_event_kind_round_trips_agent_variants() {
     for (wire, expected) in [
+        ("agent.prompt", StudioEventKind::AgentPrompt),
         ("agent.message", StudioEventKind::AgentMessage),
         ("agent.tool_call", StudioEventKind::AgentToolCall),
         ("agent.error", StudioEventKind::AgentError),
+        ("agent.chat_cleared", StudioEventKind::AgentChatCleared),
     ] {
         let encoded = serde_json::to_string(&expected).expect("serialize");
         assert_eq!(encoded, format!("\"{wire}\""));

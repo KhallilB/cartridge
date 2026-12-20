@@ -20,7 +20,9 @@ use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{register_core_commands, CommandRegistry};
 use crate::runtime::writer::ProjectWriter;
 
-async fn setup_host(label: &str) -> (std::path::PathBuf, Arc<AgentHost>, ProjectWriter, EventBus) {
+pub(super) async fn setup_host(
+    label: &str,
+) -> (std::path::PathBuf, Arc<AgentHost>, ProjectWriter, EventBus) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
         "cartridge-agent-host-{label}-{}-{}",
@@ -53,7 +55,7 @@ async fn setup_host(label: &str) -> (std::path::PathBuf, Arc<AgentHost>, Project
     (dir, host, writer, events)
 }
 
-async fn spawn_mock(router: Router) -> String {
+pub(super) async fn spawn_mock(router: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
@@ -279,11 +281,11 @@ async fn in_flight_turn_cancels_cleanly_via_cancellation_token() {
     });
 
     // Wait for first streamed delta before cancelling.
-    let first = tokio::time::timeout(Duration::from_secs(5), rx.recv())
-        .await
-        .expect("delta timeout")
-        .expect("delta event");
-    assert_eq!(first.kind, StudioEventKind::AgentMessage);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rx.recv().await.expect("event").kind != StudioEventKind::AgentMessage {}
+    })
+    .await
+    .expect("delta timeout");
 
     assert!(host.cancel_turn(), "active turn should be cancelled");
     let err = tokio::time::timeout(Duration::from_secs(5), task)
@@ -401,8 +403,9 @@ async fn anthropic_gemini_streaming_and_secret_redaction_on_provider_error() {
     assert_eq!(err.code(), "PROVIDER_ERROR");
     assert!(!err.to_string().contains("bad-gemini-key"));
 
-    let ev = rx.try_recv().expect("agent.error event");
-    assert_eq!(ev.kind, StudioEventKind::AgentError);
+    let ev = std::iter::from_fn(|| rx.try_recv().ok())
+        .find(|ev| ev.kind == StudioEventKind::AgentError)
+        .expect("agent.error event");
     assert!(!ev.payload.to_string().contains("bad-gemini-key"));
     let _ = std::fs::remove_dir_all(&dir);
 }

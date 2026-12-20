@@ -12,11 +12,16 @@ import type {
 import type { SchemeId } from "../ui/schemes";
 import { AgentOnboarding } from "./AgentOnboarding";
 import { ChatProposalCard } from "./ChatProposalCard";
-import { type ChatItem, buildChatTimeline } from "./model";
+import { type ChatItem, TURN_CANCELLED, buildChatTimeline } from "./model";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
-const TOOL_TONE = { error: "danger", completed: "success", started: "info" } as const;
+const TOOL_TONE = {
+  error: "danger",
+  completed: "success",
+  started: "info",
+  stopped: "neutral",
+} as const;
 const revOf = (res: unknown, fb: number) =>
   typeof res === "object" && res !== null && "rev" in res && typeof res.rev === "number"
     ? res.rev
@@ -54,6 +59,12 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [savedPins, setSavedPins] = useState<readonly CheckpointRecord[]>([]);
+  const agent = client.agent;
+  // Closing the project takes the Stop button away, so stop its turn and forget the chat too.
+  useEffect(() => {
+    if (!agent) return;
+    return () => void agent.newChat(projectId).catch(() => {});
+  }, [agent, projectId]);
   useEffect(() => {
     let active = true;
     void client
@@ -86,7 +97,6 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       }));
     return [...pins, ...pending, ...live];
   }, [activity, proposals, savedPins]);
-  const agent = client.agent;
   const behind = loadedRev !== null && headRev > loadedRev;
 
   const cancel = () => agent && streaming && void agent.cancelTurn();
@@ -116,7 +126,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await agent.sendMessage({ project_id: projectId, prompt: text });
     } catch (err) {
       setPrompt((cur) => (cur.trim() === "" ? text : cur));
-      setError(parseErrorPayload(err).message);
+      const { code, message } = parseErrorPayload(err);
+      if (code !== TURN_CANCELLED) setError(message);
     } finally {
       setStreaming(false);
     }
@@ -142,6 +153,19 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     );
 
   const renderItem = (item: ChatItem) => {
+    if (item.kind === "prompt")
+      return (
+        <div key={item.id} className="crt-chat-prompt">
+          <span className="wb-palette-meta crt-voice-names">You</span>
+          <p className="crt-voice-reads">{item.text}</p>
+        </div>
+      );
+    if (item.kind === "stopped")
+      return (
+        <p key={item.id} className="crt-chat-stopped wb-palette-meta crt-voice-reads">
+          Stopped
+        </p>
+      );
     if (item.kind === "assistant")
       return (
         <p key={item.id} className="crt-chat-prose crt-voice-reads">
@@ -304,6 +328,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             variant="ghost"
             size="sm"
             className="crt-agent-actions-end"
+            disabled={streaming}
+            onClick={() =>
+              void run("new-chat", async () => {
+                await agent.newChat(projectId);
+                promptRef.current?.focus();
+              })
+            }
+          >
+            New chat
+          </Button>
+        )}
+        {agent && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
             onClick={() =>
               void run("config", async () => {
                 try {

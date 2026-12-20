@@ -1,7 +1,10 @@
 import { parseCheckpointRecord } from "../ipc/contracts";
 import type { CheckpointRecord, ProposalSummary, StudioEvent } from "../ipc/types";
 
+export const TURN_CANCELLED = "TURN_CANCELLED";
+
 export type ChatItem =
+  | { readonly kind: "prompt"; readonly id: string; readonly text: string }
   | {
       readonly kind: "assistant";
       readonly id: string;
@@ -12,9 +15,10 @@ export type ChatItem =
       readonly kind: "tool";
       readonly id: string;
       readonly tool: string;
-      readonly status: "started" | "completed" | "error";
+      readonly status: "started" | "completed" | "error" | "stopped";
       readonly message: string | null;
     }
+  | { readonly kind: "stopped"; readonly id: string }
   | { readonly kind: "error"; readonly id: string; readonly code: string; readonly message: string }
   | {
       readonly kind: "proposal";
@@ -24,6 +28,14 @@ export type ChatItem =
     }
   | { readonly kind: "revision"; readonly id: string; readonly rev: number }
   | { readonly kind: "checkpoint"; readonly id: string; readonly checkpoint: CheckpointRecord };
+
+const CONVERSATION: ReadonlySet<ChatItem["kind"]> = new Set([
+  "prompt",
+  "assistant",
+  "tool",
+  "stopped",
+  "error",
+]);
 
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
@@ -36,9 +48,11 @@ export function buildChatTimeline(
   proposals: readonly ProposalSummary[],
 ): readonly ChatItem[] {
   const byPropId = new Map<string, ProposalSummary>(proposals.map((p) => [p.id, p]));
-  const items: ChatItem[] = [];
+  let items: ChatItem[] = [];
   const assistantIndex = new Map<string, number>();
   const openTools = new Map<string, number[]>();
+  const seenTurns = new Set<string>();
+  const clearedTurns = new Set<string>();
 
   const closeAssistant = (turnId: string) => {
     const idx = assistantIndex.get(turnId);
@@ -50,7 +64,25 @@ export function buildChatTimeline(
 
   for (const ev of activity) {
     const p = isObj(ev.payload) ? ev.payload : {};
+    const evTurn = asStr(p.turn_id);
+    if (evTurn !== null) {
+      // A cleared turn can still deliver a last event or two.
+      if (clearedTurns.has(evTurn)) continue;
+      seenTurns.add(evTurn);
+    }
     switch (ev.kind) {
+      case "agent.prompt": {
+        const text = asStr(p.text);
+        if (text) items.push({ kind: "prompt", id: `prompt-${evTurn ?? ev.seq}`, text });
+        break;
+      }
+      case "agent.chat_cleared": {
+        for (const turn of seenTurns) clearedTurns.add(turn);
+        items = items.filter((item) => !CONVERSATION.has(item.kind));
+        assistantIndex.clear();
+        openTools.clear();
+        break;
+      }
       case "agent.message": {
         const turnId = asStr(p.turn_id) ?? `ev-${ev.seq}`;
         const done = p.done === true;
@@ -114,7 +146,8 @@ export function buildChatTimeline(
         break;
       }
       case "agent.error": {
-        const turnId = asStr(p.turn_id);
+        const turnId = evTurn;
+        const stopped = p.code === TURN_CANCELLED;
         const message = asStr(p.message) ?? "Agent turn failed";
         if (turnId) {
           closeAssistant(turnId);
@@ -123,10 +156,18 @@ export function buildChatTimeline(
             if (!key.startsWith(prefix)) continue;
             for (const idx of queue) {
               const prev = items[idx];
-              if (prev?.kind === "tool") items[idx] = { ...prev, status: "error", message };
+              if (prev?.kind === "tool") {
+                items[idx] = stopped
+                  ? { ...prev, status: "stopped", message: null }
+                  : { ...prev, status: "error", message };
+              }
             }
             openTools.delete(key);
           }
+        }
+        if (stopped) {
+          items.push({ kind: "stopped", id: `stop-${ev.seq}` });
+          break;
         }
         items.push({
           kind: "error",

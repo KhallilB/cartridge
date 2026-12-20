@@ -114,6 +114,8 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
         return;
     }
     if let Some(emu) = app.try_state::<Arc<emulator::service::EmulatorService>>() {
+        // A running script would hold up the save, and the quit with it.
+        let _takeover = emu.take_over();
         if let Err(e) = emu.flush_battery_save() {
             eprintln!("{e}");
         }
@@ -128,6 +130,7 @@ fn on_run_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, event: tauri::RunE
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -135,7 +138,9 @@ mod tests {
     use tauri::{Manager, RunEvent, WebviewWindowBuilder};
 
     use super::{on_run_event, runtime_status};
-    use crate::emulator::service::{EmulatorService, RomImage};
+    use crate::emulator::service::{
+        EmulatorService, RomImage, ScriptRequest, ScriptStep, MAX_SCRIPT_FRAMES,
+    };
     use crate::emulator::test_rom::{build_battery_rom, SAVED_BYTE};
     use crate::emulator::{CoreState, EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_KEY_A};
     use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
@@ -214,6 +219,10 @@ mod tests {
             Err(EmulatorError::SaveRejected)
         }
 
+        fn rewind(&mut self, _: &CoreState, _: Option<&[u8]>) -> Result<(), EmulatorError> {
+            Err(EmulatorError::StateRejected)
+        }
+
         fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError> {
             Err(EmulatorError::InvalidAddress {
                 address,
@@ -223,7 +232,7 @@ mod tests {
     }
 
     #[test]
-    fn quitting_the_app_writes_the_battery_save() {
+    fn quitting_the_app_stops_a_script_and_writes_the_battery_save() {
         let dir = std::env::temp_dir().join(format!("cartridge-quit-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let saves = BatterySaveStore::open(&dir).expect("open saves");
@@ -246,8 +255,26 @@ mod tests {
         service.step_frames(5).expect("save in game");
         assert_eq!(saves.read("p1"), Ok(StoredSave::Missing));
 
+        let service = Arc::new(service);
+        let agent = Arc::clone(&service);
+        // Back-to-back scripts, so one is always in the way when the app quits.
+        let scripts = std::thread::spawn(move || {
+            (0..20).find_map(|_| {
+                let script = ScriptRequest {
+                    steps: vec![ScriptStep {
+                        keys: 0,
+                        frames: MAX_SCRIPT_FRAMES,
+                    }],
+                    wram_probes: vec![],
+                    expected_frame_sha256: None,
+                    timeout_ms: Some(30_000),
+                };
+                agent.run_script(script, &AtomicBool::new(false)).err()
+            })
+        });
+
         let app = mock_builder()
-            .manage(Arc::new(service))
+            .manage(service)
             .build(mock_context(noop_assets()))
             .expect("build app");
         WebviewWindowBuilder::new(&app, "main", Default::default())
@@ -262,6 +289,8 @@ mod tests {
             on_run_event(app, event);
         });
 
+        let stopped = scripts.join().expect("script thread").map(|e| e.code());
+        assert_eq!(stopped, Some("TAKEOVER_ACTIVE"));
         let stored = saves.read("p1");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(stored, Ok(StoredSave::Found(save)) if save[0] == SAVED_BYTE));

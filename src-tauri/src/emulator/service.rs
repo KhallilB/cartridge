@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -60,6 +60,7 @@ pub enum ServiceError {
     SlotEmpty(u8),
     StateIncompatible { saved: StateTag, loaded: StateTag },
     TakeoverActive,
+    ScriptCancelled,
     ScriptTimeout { frames_executed: u32, max_ms: u64 },
     Core(EmulatorError),
     BatterySave(PersistenceError),
@@ -73,6 +74,7 @@ impl ServiceError {
             Self::SlotEmpty(_) => "NOT_FOUND",
             Self::StateIncompatible { .. } => "STATE_INCOMPATIBLE",
             Self::TakeoverActive => "TAKEOVER_ACTIVE",
+            Self::ScriptCancelled => "SCRIPT_CANCELLED",
             Self::ScriptTimeout { .. } => "SCRIPT_TIMEOUT",
             Self::Core(_) => "EMULATOR_FAILED",
             Self::BatterySave(_) => "BATTERY_SAVE_FAILED",
@@ -94,7 +96,8 @@ impl fmt::Display for ServiceError {
                 loaded.artifact_sha256,
                 loaded.core_version
             ),
-            Self::TakeoverActive => f.write_str("human takeover is active"),
+            Self::TakeoverActive => f.write_str("the player took over; the script stopped"),
+            Self::ScriptCancelled => f.write_str("the script's caller went away"),
             Self::ScriptTimeout {
                 frames_executed,
                 max_ms,
@@ -200,11 +203,63 @@ struct Loaded {
     frame_rgba: Vec<u8>,
 }
 
+impl Loaded {
+    fn capture(&mut self) -> Result<SaveState, ServiceError> {
+        Ok(SaveState {
+            tag: self.tag.clone(),
+            core: self.core.save_state()?,
+            frame: self.frame,
+            frame_rgba: self.frame_rgba.clone(),
+        })
+    }
+}
+
 struct SaveState {
     tag: StateTag,
     core: CoreState,
     frame: u64,
     frame_rgba: Vec<u8>,
+}
+
+struct BeforeScript {
+    state: SaveState,
+    battery_save: Option<Vec<u8>>,
+    keys: u16,
+}
+
+struct ScriptLimits<'a> {
+    takeovers: &'a AtomicUsize,
+    cancel: &'a AtomicBool,
+    deadline: Instant,
+    timeout_ms: u64,
+}
+
+impl ScriptLimits<'_> {
+    fn check(&self, frames_executed: u32) -> Result<(), ServiceError> {
+        if self.takeovers.load(Ordering::Acquire) > 0 {
+            return Err(ServiceError::TakeoverActive);
+        }
+        if self.cancel.load(Ordering::Relaxed) {
+            return Err(ServiceError::ScriptCancelled);
+        }
+        if Instant::now() >= self.deadline {
+            return Err(ServiceError::ScriptTimeout {
+                frames_executed,
+                max_ms: self.timeout_ms,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Scripts stay stopped while this is held.
+#[must_use]
+pub struct Takeover(Arc<Shared>);
+
+impl Drop for Takeover {
+    fn drop(&mut self) {
+        self.0.takeovers.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 struct Audio {
@@ -255,7 +310,6 @@ struct Session {
     keys: u16,
     save_damaged: bool,
     save_write_failed: bool,
-    takeover_owner: Option<String>,
     shutdown: bool,
 }
 
@@ -284,6 +338,86 @@ impl Session {
             audio.play(loaded.core.as_mut());
         }
         Ok(())
+    }
+
+    fn before_script(&mut self) -> Result<BeforeScript, ServiceError> {
+        let keys = self.keys;
+        let loaded = self.loaded()?;
+        Ok(BeforeScript {
+            state: loaded.capture()?,
+            battery_save: loaded.core.battery_save(),
+            keys,
+        })
+    }
+
+    fn rewind(&mut self, before: BeforeScript) -> Result<(), ServiceError> {
+        self.keys = before.keys;
+        let loaded = self.loaded()?;
+        let save = before.battery_save.as_deref();
+        if let Err(err) = loaded.core.rewind(&before.state.core, save) {
+            // Unload, or the script's save would replace the player's on disk.
+            self.loaded = None;
+            return Err(err.into());
+        }
+        loaded.frame = before.state.frame;
+        loaded.frame_rgba = before.state.frame_rgba;
+        Ok(())
+    }
+
+    fn run_script(
+        &mut self,
+        req: ScriptRequest,
+        limits: &ScriptLimits<'_>,
+    ) -> Result<ScriptResult, ServiceError> {
+        let mut frames_executed: u32 = 0;
+        for step in &req.steps {
+            self.keys = step.keys;
+            for _ in 0..step.frames {
+                limits.check(frames_executed)?;
+                self.step()?;
+                frames_executed = frames_executed.saturating_add(1);
+            }
+        }
+
+        let loaded = self.loaded()?;
+        let frame_sha256 = sha256_hex(&loaded.frame_rgba);
+        let frame_assertion = req.expected_frame_sha256.map(|expected| {
+            let expected_sha256 = expected.to_ascii_lowercase();
+            let passed = frame_sha256 == expected_sha256;
+            FrameAssertionResult {
+                observed_sha256: frame_sha256.clone(),
+                expected_sha256,
+                passed,
+            }
+        });
+
+        let mut wram_results = Vec::with_capacity(req.wram_probes.len());
+        for probe in req.wram_probes {
+            limits.check(frames_executed)?;
+            let mut buf = vec![0u8; probe.len];
+            loaded.core.read_work_ram(probe.addr, &mut buf)?;
+            let observed_hex = hex_lower(&buf);
+            let expected_hex = probe.expected_hex.map(|h| h.to_ascii_lowercase());
+            let passed = expected_hex.as_deref().is_none_or(|e| e == observed_hex);
+            wram_results.push(WramProbeResult {
+                addr: probe.addr,
+                len: probe.len,
+                observed_hex,
+                expected_hex,
+                passed,
+            });
+        }
+
+        let passed = frame_assertion.as_ref().is_none_or(|a| a.passed)
+            && wram_results.iter().all(|w| w.passed);
+        Ok(ScriptResult {
+            passed,
+            frames_executed,
+            final_frame: loaded.frame,
+            frame_sha256,
+            frame_assertion,
+            wram_results,
+        })
     }
 
     fn status(&self) -> EmulatorStatus {
@@ -318,10 +452,8 @@ struct Shared {
     wake: Condvar,
     stop_saving: Condvar,
     saves: Arc<dyn SaveStore>,
-    /// Wait-free flag so mid-script takeover interrupts `run_script` on the next frame.
-    takeover_active: AtomicBool,
-    /// Serializes concurrent `set_takeover` calls without blocking behind `session`.
-    takeover_mu: Mutex<()>,
+    /// Live [`Takeover`] guards. Outside `session`, which a running script keeps locked.
+    takeovers: AtomicUsize,
     /// What the disk holds for the loaded project. Lock it before `session`, and hold it while
     /// writing so an older copy never lands last.
     on_disk: Mutex<Option<ProjectSave>>,
@@ -386,14 +518,12 @@ impl EmulatorService {
                 keys: 0,
                 save_damaged: false,
                 save_write_failed: false,
-                takeover_owner: None,
                 shutdown: false,
             }),
             wake: Condvar::new(),
             stop_saving: Condvar::new(),
             saves,
-            takeover_active: AtomicBool::new(false),
-            takeover_mu: Mutex::new(()),
+            takeovers: AtomicUsize::new(0),
             on_disk: Mutex::new(None),
         });
         // Built first so a failed spawn below still shuts the other thread down on drop.
@@ -482,112 +612,37 @@ impl EmulatorService {
         self.shared.lock().status()
     }
 
-    pub fn takeover_owner(&self) -> Option<String> {
-        self.shared.lock().takeover_owner.clone()
+    pub fn takeover_owner(&self) -> Option<&'static str> {
+        (self.shared.takeovers.load(Ordering::Acquire) > 0).then_some("human")
     }
 
-    pub fn set_takeover(&self, owner: Option<String>) {
-        let _seq = self
-            .shared
-            .takeover_mu
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        match owner {
-            Some(owner) => {
-                // Signal before locking so an active script aborts without stalling the caller.
-                self.shared.takeover_active.store(true, Ordering::Release);
-                self.shared.lock().takeover_owner = Some(owner);
-            }
-            None => {
-                self.shared.lock().takeover_owner = None;
-                self.shared.takeover_active.store(false, Ordering::Release);
-            }
-        }
+    /// Takes the game back from any script. Scripts stop within a frame, and none start, until the
+    /// returned guard drops.
+    pub fn take_over(&self) -> Takeover {
+        self.shared.takeovers.fetch_add(1, Ordering::AcqRel);
+        Takeover(Arc::clone(&self.shared))
     }
 
-    pub fn run_script(&self, req: ScriptRequest) -> Result<ScriptResult, ServiceError> {
+    /// Plays inputs from the player's current spot, then puts the player's game, battery save and
+    /// held buttons back however the script ended.
+    pub fn run_script(
+        &self,
+        req: ScriptRequest,
+        cancel: &AtomicBool,
+    ) -> Result<ScriptResult, ServiceError> {
         let timeout_ms = validate_script(&req)?;
-        if self.shared.takeover_active.load(Ordering::Acquire) {
-            return Err(ServiceError::TakeoverActive);
-        }
-        let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+        let limits = ScriptLimits {
+            takeovers: &self.shared.takeovers,
+            cancel,
+            deadline: Instant::now() + Duration::from_millis(timeout_ms),
+            timeout_ms,
+        };
+        limits.check(0)?;
         let mut session = self.shared.lock();
-        session.loaded()?;
-        session.paused = true;
-
-        let mut frames_executed: u32 = 0;
-        for step in &req.steps {
-            session.keys = step.keys;
-            for _ in 0..step.frames {
-                if self.shared.takeover_active.load(Ordering::Acquire) {
-                    session.keys = 0;
-                    return Err(ServiceError::TakeoverActive);
-                }
-                if Instant::now() >= deadline {
-                    session.keys = 0;
-                    return Err(ServiceError::ScriptTimeout {
-                        frames_executed,
-                        max_ms: timeout_ms,
-                    });
-                }
-                if let Err(err) = session.step() {
-                    session.keys = 0;
-                    return Err(err);
-                }
-                frames_executed = frames_executed.saturating_add(1);
-            }
-        }
-
-        let loaded = session.loaded()?;
-        let frame_sha256 = sha256_hex(&loaded.frame_rgba);
-        let frame_assertion = req.expected_frame_sha256.map(|expected| {
-            let expected_sha256 = expected.to_ascii_lowercase();
-            let passed = frame_sha256 == expected_sha256;
-            FrameAssertionResult {
-                observed_sha256: frame_sha256.clone(),
-                expected_sha256,
-                passed,
-            }
-        });
-
-        let mut wram_results = Vec::with_capacity(req.wram_probes.len());
-        for probe in req.wram_probes {
-            if self.shared.takeover_active.load(Ordering::Acquire) {
-                session.keys = 0;
-                return Err(ServiceError::TakeoverActive);
-            }
-            if Instant::now() >= deadline {
-                session.keys = 0;
-                return Err(ServiceError::ScriptTimeout {
-                    frames_executed,
-                    max_ms: timeout_ms,
-                });
-            }
-            let mut buf = vec![0u8; probe.len];
-            session.loaded()?.core.read_work_ram(probe.addr, &mut buf)?;
-            let observed_hex = hex_lower(&buf);
-            let expected_hex = probe.expected_hex.map(|h| h.to_ascii_lowercase());
-            let passed = expected_hex.as_deref().is_none_or(|e| e == observed_hex);
-            wram_results.push(WramProbeResult {
-                addr: probe.addr,
-                len: probe.len,
-                observed_hex,
-                expected_hex,
-                passed,
-            });
-        }
-
-        let passed = frame_assertion.as_ref().is_none_or(|a| a.passed)
-            && wram_results.iter().all(|w| w.passed);
-        let final_frame = session.loaded()?.frame;
-        Ok(ScriptResult {
-            passed,
-            frames_executed,
-            final_frame,
-            frame_sha256,
-            frame_assertion,
-            wram_results,
-        })
+        let before = session.before_script()?;
+        let result = session.run_script(req, &limits);
+        session.rewind(before)?;
+        result
     }
 
     pub fn set_paused(&self, paused: bool) -> EmulatorStatus {
@@ -662,13 +717,7 @@ impl EmulatorService {
     pub fn save_state(&self, slot: u8) -> Result<StateTag, ServiceError> {
         check_slot(slot)?;
         let mut session = self.shared.lock();
-        let loaded = session.loaded()?;
-        let state = SaveState {
-            tag: loaded.tag.clone(),
-            core: loaded.core.save_state()?,
-            frame: loaded.frame,
-            frame_rgba: loaded.frame_rgba.clone(),
-        };
+        let state = session.loaded()?.capture()?;
         let tag = state.tag.clone();
         session.slots.insert(slot, state);
         Ok(tag)
@@ -864,7 +913,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::emulator::core::GBA_KEY_A;
+    use crate::emulator::core::{GBA_KEY_A, GBA_KEY_B};
     use crate::emulator::test_rom::{build_battery_rom, EWRAM, SAVED_BYTE, UNUSED_OFFSET};
     use crate::homebrew_fixture::{build_homebrew_rom, rom_sha256_hex};
 
@@ -1197,6 +1246,42 @@ mod tests {
         assert_eq!(codes, [Err("INVALID_PARAMS"); 8]);
     }
 
+    fn hold(keys: u16, frames: u32) -> ScriptRequest {
+        ScriptRequest {
+            steps: vec![ScriptStep { keys, frames }],
+            wram_probes: vec![],
+            expected_frame_sha256: None,
+            timeout_ms: None,
+        }
+    }
+
+    fn live() -> AtomicBool {
+        AtomicBool::new(false)
+    }
+
+    #[test]
+    fn a_script_that_saves_in_game_leaves_the_players_game_and_save_alone() {
+        let saves = Arc::<FakeSaves>::default();
+        let service = service_on(&saves, image("p1", 0, build_battery_rom(b"CHB0")));
+        service.step_frames(3).expect("play");
+        service.set_keys(GBA_KEY_B).expect("hold B");
+        let ram = service.read_wram(EWRAM, 8).expect("ram");
+        let before = service.frame().expect("frame");
+
+        let script = service
+            .run_script(hold(GBA_KEY_A, 5), &live())
+            .expect("script");
+        assert_eq!(script.final_frame, 8);
+        assert!(service.frame().expect("frame") == before, "game moved on");
+        assert_eq!(service.read_wram(EWRAM, 8).expect("ram"), ram);
+        service.flush_battery_save().expect("background save");
+        assert_eq!(saves.first_byte("p1"), Some(0xFF), "script's save kept");
+
+        service.set_paused(false);
+        service.run_script(hold(0, 1), &live()).expect("script");
+        assert!(!service.status().paused, "a running game keeps running");
+    }
+
     #[test]
     fn run_script_validates_bounds_and_executes_assertions() {
         let service = paused_service(image("p1", 0, build_battery_rom(b"CHB0")));
@@ -1290,29 +1375,35 @@ mod tests {
         ];
         for req in bad {
             assert_eq!(
-                service.run_script(req).expect_err("invalid").code(),
+                service
+                    .run_script(req, &live())
+                    .expect_err("invalid")
+                    .code(),
                 "INVALID_PARAMS"
             );
         }
         assert_eq!(service.status().frame, 0);
 
         let res = service
-            .run_script(ScriptRequest {
-                steps: vec![
-                    ScriptStep {
-                        keys: GBA_KEY_A,
-                        frames: 5,
-                    },
-                    ScriptStep { keys: 0, frames: 2 },
-                ],
-                wram_probes: vec![WramProbe {
-                    addr: EWRAM,
-                    len: 1,
-                    expected_hex: Some("ff".into()),
-                }],
-                expected_frame_sha256: None,
-                timeout_ms: Some(5_000),
-            })
+            .run_script(
+                ScriptRequest {
+                    steps: vec![
+                        ScriptStep {
+                            keys: GBA_KEY_A,
+                            frames: 5,
+                        },
+                        ScriptStep { keys: 0, frames: 2 },
+                    ],
+                    wram_probes: vec![WramProbe {
+                        addr: EWRAM,
+                        len: 1,
+                        expected_hex: Some("ff".into()),
+                    }],
+                    expected_frame_sha256: None,
+                    timeout_ms: Some(5_000),
+                },
+                &live(),
+            )
             .expect("script passes");
         assert!(res.passed);
         assert_eq!(res.frames_executed, 7);
@@ -1320,12 +1411,15 @@ mod tests {
         assert_eq!(res.wram_results[0].observed_hex, "ff");
 
         let mismatch = service
-            .run_script(ScriptRequest {
-                steps: vec![ScriptStep { keys: 0, frames: 1 }],
-                wram_probes: vec![],
-                expected_frame_sha256: Some("0".repeat(64)),
-                timeout_ms: None,
-            })
+            .run_script(
+                ScriptRequest {
+                    steps: vec![ScriptStep { keys: 0, frames: 1 }],
+                    wram_probes: vec![],
+                    expected_frame_sha256: Some("0".repeat(64)),
+                    timeout_ms: None,
+                },
+                &live(),
+            )
             .expect("script reports assertion failure");
         assert!(!mismatch.passed);
         assert_eq!(
@@ -1337,54 +1431,39 @@ mod tests {
     #[test]
     fn run_script_aborts_on_takeover_and_timeout() {
         let service = paused_service(image("p1", 0, build_homebrew_rom()));
-        service.set_takeover(Some("human".into()));
-        assert_eq!(service.takeover_owner().as_deref(), Some("human"));
-        let err = service
-            .run_script(ScriptRequest {
-                steps: vec![ScriptStep { keys: 0, frames: 5 }],
-                wram_probes: vec![],
-                expected_frame_sha256: None,
-                timeout_ms: None,
-            })
-            .expect_err("takeover blocks script");
-        assert_eq!(err.code(), "TAKEOVER_ACTIVE");
-        assert_eq!(service.status().frame, 0);
+        let takeover = service.take_over();
+        assert_eq!(
+            service.run_script(hold(0, 5), &live()),
+            Err(ServiceError::TakeoverActive)
+        );
+        drop(takeover);
 
-        service.set_takeover(None);
-        let shared = Arc::clone(&service.shared);
-        let trigger = thread::spawn(move || {
-            thread::sleep(Duration::from_millis(2));
-            shared.takeover_active.store(true, Ordering::Release);
-            shared.lock().takeover_owner = Some("human".into());
+        let before = service.status();
+        let script = || service.run_script(hold(GBA_KEY_A, MAX_SCRIPT_FRAMES), &live());
+        thread::scope(|scope| {
+            let running = scope.spawn(script);
+            // The script holds the session until it ends.
+            while service.shared.session.try_lock().is_ok() {
+                assert!(!running.is_finished(), "script never seen running");
+                thread::yield_now();
+            }
+            let _takeover = service.take_over();
+            let err = running.join().expect("join").expect_err("takeover");
+            assert_eq!(err.code(), "TAKEOVER_ACTIVE");
         });
-        let err = service
-            .run_script(ScriptRequest {
-                steps: vec![ScriptStep {
-                    keys: 0,
-                    frames: MAX_SCRIPT_FRAMES,
-                }],
-                wram_probes: vec![],
-                expected_frame_sha256: None,
-                timeout_ms: Some(5_000),
-            })
-            .expect_err("mid-script takeover aborts");
-        trigger.join().expect("join");
-        assert_eq!(err.code(), "TAKEOVER_ACTIVE");
-        assert!(service.status().frame < u64::from(MAX_SCRIPT_FRAMES));
+        assert_eq!(service.status(), before);
 
-        service.set_takeover(None);
-        let err = service
-            .run_script(ScriptRequest {
-                steps: vec![ScriptStep {
-                    keys: GBA_KEY_A,
-                    frames: MAX_SCRIPT_FRAMES,
-                }],
-                wram_probes: vec![],
-                expected_frame_sha256: None,
-                timeout_ms: Some(1),
-            })
-            .expect_err("timeout aborts script");
+        let cancelled = service.run_script(hold(0, 5), &AtomicBool::new(true));
+        assert_eq!(cancelled, Err(ServiceError::ScriptCancelled));
+
+        let mut script = hold(GBA_KEY_A, MAX_SCRIPT_FRAMES);
+        script.timeout_ms = Some(1);
+        let err = service.run_script(script, &live()).expect_err("timeout");
         assert_eq!(err.code(), "SCRIPT_TIMEOUT");
-        assert_eq!(service.status().keys, 0, "abort must release held keys");
+        assert_eq!(
+            service.status(),
+            before,
+            "an aborted script leaves no trace"
+        );
     }
 }

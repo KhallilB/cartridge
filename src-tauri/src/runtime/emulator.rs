@@ -8,16 +8,17 @@ use tauri::ipc::Response;
 use tauri::State;
 
 use crate::emulator::service::{
-    EmulatorService, RomImage, SaveStore, ScriptRequest, ServiceError, KEY_MASK, MAX_SCRIPT_FRAMES,
-    MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES, MAX_STEP_FRAMES,
-    MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
+    EmulatorService, RomImage, SaveStore, ScriptRequest, ServiceError, Takeover, KEY_MASK,
+    MAX_SCRIPT_FRAMES, MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES,
+    MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
 use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
 use crate::persistence::blobs::{replace_file, sha256_hex};
 use crate::persistence::store::{PersistenceError, StoreResult};
 use crate::runtime::registry::{
-    add, parse, to_json, CommandContext, CommandRegistry, ErrorPayload, RiskLevel, RuntimeError,
+    add, parse, to_json, CallerKind, CancelOnDrop, CommandContext, CommandRegistry, ErrorPayload,
+    RiskLevel, RuntimeError,
 };
 
 #[derive(Deserialize)]
@@ -95,7 +96,12 @@ pub fn register_emulator_commands(
             async move {
                 let r: ReloadParams = parse(p)?;
                 let image = head_image(&c, r.project_id).await?;
-                to_json(&blocking(move || emu.load(image)).await?)
+                let takeover = player_takeover(&emu, RiskLevel::Control, &c);
+                let load = move || {
+                    let _takeover = takeover;
+                    emu.load(image)
+                };
+                to_json(&blocking(load).await?)
             }
         },
     )?;
@@ -231,7 +237,10 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_run_script",
-        "Run a bounded input sequence with optional WRAM and frame-SHA assertions in one call",
+        "Run a bounded input sequence from the player's current spot, with optional WRAM and \
+         frame-SHA assertions. The game and its battery save are then put back, so scripts cannot \
+         build on each other; assert or probe everything you need in this call. Fails with \
+         TAKEOVER_ACTIVE if the player uses the controls",
         RiskLevel::Control,
         json!({
             "type": "object",
@@ -276,7 +285,9 @@ pub fn register_emulator_commands(
                 let emu = Arc::clone(&emu);
                 async move {
                     let req: ScriptRequest = parse(p)?;
-                    to_json(&blocking(move || emu.run_script(req)).await?)
+                    let call = CancelOnDrop::default();
+                    let cancel = Arc::clone(&call.0);
+                    to_json(&blocking(move || emu.run_script(req, &cancel)).await?)
                 }
             }
         },
@@ -411,13 +422,23 @@ fn add_service<P: for<'de> Deserialize<'de> + Send + 'static>(
     f: fn(&EmulatorService, P) -> Result<Value, RuntimeError>,
 ) -> Result<(), RuntimeError> {
     let service = Arc::clone(service);
-    add(reg, name, desc, risk, schema(properties), move |p, _| {
+    add(reg, name, desc, risk, schema(properties), move |p, c| {
         let emu = Arc::clone(&service);
         async move {
             let params: P = parse(p)?;
-            blocking(move || f(&emu, params)).await
+            let takeover = player_takeover(&emu, risk, &c);
+            blocking(move || {
+                let _takeover = takeover;
+                f(&emu, params)
+            })
+            .await
         }
     })
+}
+
+/// The player's own controls stop a script; the pane's constant status reads must not.
+fn player_takeover(emu: &EmulatorService, risk: RiskLevel, c: &CommandContext) -> Option<Takeover> {
+    (risk == RiskLevel::Control && c.caller == CallerKind::Ui).then(|| emu.take_over())
 }
 
 fn slot_schema() -> Value {
@@ -460,7 +481,7 @@ mod tests {
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
     use std::sync::RwLock;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use tauri::ipc::{InvokeResponseBody, IpcResponse};
 
@@ -471,7 +492,7 @@ mod tests {
     use crate::mcp::gateway::McpGateway;
     use crate::persistence::store::ProjectStore;
     use crate::runtime::events::EventBus;
-    use crate::runtime::registry::{register_core_commands, CallerKind, CommandContext};
+    use crate::runtime::registry::register_core_commands;
     use crate::runtime::writer::ProjectWriter;
 
     struct Harness {
@@ -746,7 +767,7 @@ mod tests {
             true
         );
 
-        h.service.set_takeover(Some("human".into()));
+        let _takeover = h.service.take_over();
         assert_eq!(
             h.call("emu_status", json!({})).await["takeover_owner"],
             "human"
@@ -793,16 +814,91 @@ mod tests {
         assert_eq!(body["passed"], true);
         assert_eq!(body["frames_executed"], 5);
         assert_eq!(body["wram_results"][0]["passed"], true);
+    }
 
-        h.service.set_takeover(Some("human".into()));
-        assert_eq!(
-            h.error_code(
-                "emu_run_script",
-                json!({"steps": [{"keys": 0, "frames": 1}]}),
-            )
-            .await,
-            "TAKEOVER_ACTIVE"
-        );
+    impl Harness {
+        fn agent(&self) -> CommandContext {
+            CommandContext {
+                caller: CallerKind::McpAgent {
+                    client_id: "agent".into(),
+                },
+                ..self.ctx.clone()
+            }
+        }
+
+        async fn agent_script(&self, frames: u32) -> Result<Value, RuntimeError> {
+            let params = json!({"steps": [{"keys": 0, "frames": frames}], "timeout_ms": 30_000});
+            self.reg
+                .dispatch("emu_run_script", params, &self.agent())
+                .await
+        }
+
+        /// Runs an agent's script while `caller` repeats `command` until the script ends.
+        async fn script_during(
+            &self,
+            frames: u32,
+            command: &str,
+            params: Value,
+            caller: &CommandContext,
+        ) -> Result<Value, RuntimeError> {
+            // The last case's command can still be in flight, and would refuse this script.
+            while self.service.takeover_owner().is_some() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let script = self.agent_script(frames);
+            tokio::pin!(script);
+            loop {
+                tokio::select! {
+                    biased;
+                    ended = &mut script => return ended,
+                    other = self.reg.dispatch(command, params.clone(), caller) => {
+                        other.expect(command);
+                    }
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_the_players_own_controls_interrupt_a_script() {
+        let h = Harness::new("interrupt").await;
+        h.boot().await;
+        for (command, params) in [
+            ("emu_pause", json!({"paused": true})),
+            ("emu_input", json!({"keys": GBA_KEY_A})),
+            ("emu_reload_latest", json!({"project_id": "p1"})),
+        ] {
+            let err = h
+                .script_during(MAX_SCRIPT_FRAMES, command, params, &h.ctx)
+                .await
+                .expect_err(command);
+            assert_eq!(err.code(), "TAKEOVER_ACTIVE", "{command}");
+        }
+
+        // The pane polls the picture all the time, and an agent is not the player.
+        h.script_during(60, "emu_capture_frame", json!({}), &h.ctx)
+            .await
+            .expect("status poll");
+        h.script_during(60, "emu_pause", json!({"paused": true}), &h.agent())
+            .await
+            .expect("agent command");
+    }
+
+    #[tokio::test]
+    async fn dropping_the_call_stops_its_script() {
+        let h = Harness::new("drop").await;
+        h.boot().await;
+        let started = Instant::now();
+        h.agent_script(MAX_SCRIPT_FRAMES)
+            .await
+            .expect("full script");
+        let full = started.elapsed();
+
+        let dropped = tokio::time::timeout(full / 10, h.agent_script(MAX_SCRIPT_FRAMES)).await;
+        assert!(dropped.is_err(), "script ended before the call was dropped");
+        let waiting = Instant::now();
+        h.call("emu_capture_frame", json!({})).await;
+        assert!(waiting.elapsed() < full / 2, "{:?}", waiting.elapsed());
     }
 
     #[tokio::test]

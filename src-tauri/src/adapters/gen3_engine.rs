@@ -1451,6 +1451,14 @@ pub(crate) mod tests {
             Some(&FieldValue::Text("CALVIN".into()))
         );
         assert_eq!(calvin.fields.get("party_0_lvl"), Some(&FieldValue::U8(5)));
+
+        // 64 Battle Pyramid characters name trainer 494 as a placeholder; one real battle uses it.
+        let events = adapter
+            .list_entities(&rom, "map_events")
+            .expect("list events");
+        let linked = |suffix: &str| events.iter().filter(|e| e.label.contains(suffix)).count();
+        assert_eq!((events.len(), linked("(trainer ")), (2941, 513));
+        assert_eq!(linked("(trainer 494)"), 1);
     }
 
     #[test]

@@ -63,6 +63,7 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
         label: "Map Events".into(),
         trainerbattle_opcode: 0x5C,
         linked_trainer_schema: "trainers".into(),
+        fixed_opponent_battle_types: vec![0],
         max_script_scan_bytes: 64,
     };
     (rom, maps, events)
@@ -73,6 +74,9 @@ fn parses_npc_links_null_ptrs_multibyte_opcodes_and_out_of_range_trainers() {
     let (rom, maps, events) = synthetic_events_rom();
     let tables = BTreeSet::from(["trainers"]);
     validate_map_configs(Some(&maps), Some(&events), rom.len(), &tables).expect("valid config");
+    let mut no_types = events.clone();
+    no_types.fixed_opponent_battle_types.clear();
+    assert!(validate_map_configs(Some(&maps), Some(&no_types), rom.len(), &tables).is_err());
     assert_eq!(map_events_schema(&events).id, "map_events");
 
     let list = list_map_events(&rom, &maps, &events, 3).expect("list events");
@@ -113,7 +117,7 @@ fn parses_npc_links_null_ptrs_multibyte_opcodes_and_out_of_range_trainers() {
 }
 
 #[test]
-fn rejects_bad_script_pointers_truncated_streams_and_divergent_bank_pointers() {
+fn unlinks_unreadable_scripts_and_rejects_divergent_bank_pointers() {
     let (mut rom, maps, events) = synthetic_events_rom();
     let base = rom.clone();
     verify_map_groups(&rom, Some(&base), &maps).expect("matching base");
@@ -123,19 +127,24 @@ fn rejects_bad_script_pointers_truncated_streams_and_divergent_bank_pointers() {
     write_ptr(&mut repointed, 0x0600, 0x0620);
     assert!(verify_map_groups(&repointed, Some(&base), &maps).is_err());
 
-    // Script pointer below 0x08000000 fails closed.
-    rom[0x0710..0x0714].copy_from_slice(&0x0200_0000u32.to_le_bytes());
-    assert!(matches!(
-        read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:0")),
-        Err(AdapterError::CodecError(_))
-    ));
-
-    // Truncated trainerbattle at end of ROM fails closed without panicking.
+    // A script pointer outside the ROM, or a battle cut off by its end, unlinks only that NPC.
     let tail = rom.len() - 2;
     rom[tail] = 0x5C;
-    write_ptr(&mut rom, 0x0710, tail);
-    assert!(matches!(
-        read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:0")),
-        Err(AdapterError::OutOfBounds { .. })
-    ));
+    for (ptr, offset) in [
+        (0x0200_0000u32, 0u32),
+        (GBA_ROM_BASE_ADDR + tail as u32, tail as u32),
+    ] {
+        rom[0x0710..0x0714].copy_from_slice(&ptr.to_le_bytes());
+        let npc = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:0")).expect("npc0");
+        assert_eq!(
+            npc.fields.get("linked_trainer_id"),
+            Some(&FieldValue::Text(String::new()))
+        );
+        assert_eq!(
+            npc.fields.get("script_offset"),
+            Some(&FieldValue::U32(offset))
+        );
+        let list = list_map_events(&rom, &maps, &events, 3).expect("list events");
+        assert_eq!(list.len(), 4);
+    }
 }

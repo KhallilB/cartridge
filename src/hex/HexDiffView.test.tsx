@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
+import { MapViewer } from "../map/MapViewer";
 import { HexDiffView, type WorkspaceTab } from "./HexDiffView";
 
 afterEach(cleanup);
@@ -10,6 +11,7 @@ afterEach(cleanup);
 const CAPABILITIES: readonly CapabilityDescriptor[] = [
   { kind: "hex_inspect", available: true, reason: null },
   { kind: "byte_diff", available: true, reason: null },
+  { kind: "map_view", available: true, reason: null },
 ];
 
 type Params = Record<string, unknown>;
@@ -46,6 +48,16 @@ function setup(options: {
       tab={tab}
       onTabChange={onTabChange}
       inspector={<input aria-label="Unsaved field" />}
+      map={(mapView, onViewChange) => (
+        <MapViewer
+          client={client}
+          projectId="p-1"
+          headRev={headRev}
+          view={mapView}
+          onViewChange={onViewChange}
+          onSelectLinkedEntity={() => {}}
+        />
+      )}
     />
   );
   const { rerender } = render(view(options.tab));
@@ -283,5 +295,46 @@ describe("Inspector tab", () => {
     show("bytes");
     show("inspector");
     expect(field().value).toBe("draft");
+  });
+});
+
+describe("Map tab", () => {
+  it("returns to the chosen map and zoom after another tab was open", async () => {
+    const { params, show } = setup({
+      tab: "map",
+      respond: (name, p) => {
+        if (name === "rom_read_region") return region(p);
+        if (name === "entity_get") return new Promise(() => {});
+        return {
+          ...p,
+          items: ["0:0", "0:1"].map((id) => ({ id, label: `Map ${id}` })),
+          total: 2,
+          truncated: false,
+          next_offset: null,
+        };
+      },
+    });
+    const picker = await screen.findByRole("combobox", { name: /Map/ });
+    await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
+    fireEvent.click(picker);
+    const option = await screen.findByRole("option", { name: "Map 0:1" });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(params().at(-1)).toMatchObject({ entity_id: "0:1" }));
+    fireEvent.click(button("Zoom in"));
+    expect(screen.getByText(/3x/)).toBeTruthy();
+
+    show("bytes");
+    await screen.findByText("0x00000000");
+    show("map");
+    expect(screen.getByText(/3x/)).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: /Map/ }).textContent).toContain("Map 0:1"),
+    );
+    expect(
+      params()
+        .filter((p) => p.entity_id)
+        .at(-1),
+    ).toMatchObject({ entity_id: "0:1" });
   });
 });

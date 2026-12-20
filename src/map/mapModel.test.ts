@@ -273,6 +273,8 @@ describe("hitTestMapEvent", () => {
   });
 });
 
+type Invoke = (name: string, params: Record<string, unknown>) => Promise<unknown>;
+
 describe("loadMapSnapshot", () => {
   it("paginates truncated map_events searches and rejects mismatched map response", async () => {
     const mapRecord = makeMapRecord();
@@ -285,17 +287,22 @@ describe("loadMapSnapshot", () => {
           ? { items: [{ id: "0:0:0" }], truncated: true, next_offset: 1 }
           : { items: [{ id: "0:0:1" }], truncated: false, next_offset: null };
       }
-      if (name === "entity_get" && params.schema_id === "map_events") {
+      if (name === "entity_get_batch" && params.schema_id === "map_events") {
+        const ids = params.entity_ids as readonly string[];
         return {
           project_id: "p-1",
           rev: 2,
-          record: { ...makeEventRecord(), id: String(params.entity_id) },
+          records: ids.map((id) => ({ ...makeEventRecord(), id })),
         };
       }
       throw new Error(`unexpected ${name}`);
     };
     const parseGet = (raw: unknown) => {
       const r = raw as { project_id: string; rev: number; record: EntityRecord };
+      return { ok: true as const, value: r };
+    };
+    const parseBatch = (raw: unknown) => {
+      const r = raw as { project_id: string; rev: number; records: readonly EntityRecord[] };
       return { ok: true as const, value: r };
     };
     const parseSearch = (raw: unknown) => {
@@ -306,8 +313,10 @@ describe("loadMapSnapshot", () => {
       };
       return { ok: true as const, value: r };
     };
+    const load = (call: Invoke, mapId: string, loadEvents = true) =>
+      loadMapSnapshot(call, parseGet, parseBatch, parseSearch, "p-1", mapId, 2, loadEvents);
 
-    const snap = await loadMapSnapshot(invoke, parseGet, parseSearch, "p-1", "0:0", 2);
+    const snap = await load(invoke, "0:0");
     expect(snap.events).toHaveLength(2);
 
     // A whole game has more events than the page limit, so the search must be for this map only.
@@ -329,16 +338,20 @@ describe("loadMapSnapshot", () => {
         next_offset: truncated ? end : null,
       };
     };
-    const late = await loadMapSnapshot(wholeGame, parseGet, parseSearch, "p-1", "0:3", 2);
+    const late = await load(wholeGame, "0:3");
     expect(late.events.map((e) => e.id)).toEqual(["0:3:0", "0:3:1"]);
 
     const endless = async (name: string, params: Record<string, unknown>) =>
       name === "entity_search"
         ? { items: [], truncated: true, next_offset: Number(params.offset) + 100 }
         : invoke(name, params);
-    await expect(loadMapSnapshot(endless, parseGet, parseSearch, "p-1", "0:0", 2)).rejects.toThrow(
-      /too many events/i,
-    );
+    await expect(load(endless, "0:0")).rejects.toThrow(/too many events/i);
+
+    const otherRev = async (name: string, params: Record<string, unknown>) => {
+      const answer = await invoke(name, params);
+      return name === "entity_get_batch" ? { ...answer, rev: 1 } : answer;
+    };
+    await expect(load(otherRev, "0:0")).rejects.toThrow(/mismatch/i);
 
     const mismatch = async (name: string, params: Record<string, unknown>) => {
       if (name === "entity_get" && params.schema_id === "maps") {
@@ -346,20 +359,14 @@ describe("loadMapSnapshot", () => {
       }
       return { items: [], truncated: false, next_offset: null };
     };
-    await expect(loadMapSnapshot(mismatch, parseGet, parseSearch, "p-1", "0:0", 2)).rejects.toThrow(
-      /mismatch/i,
-    );
+    await expect(load(mismatch, "0:0")).rejects.toThrow(/mismatch/i);
 
-    const noEvents = await loadMapSnapshot(
+    const noEvents = await load(
       async (name, params) => {
         if (name === "entity_search") throw new Error("should not search map_events");
         return invoke(name, params);
       },
-      parseGet,
-      parseSearch,
-      "p-1",
       "0:0",
-      2,
       false,
     );
     expect(noEvents.events).toEqual([]);
@@ -370,5 +377,6 @@ describe("formatScriptRef", () => {
   it("formats script offset and pointer or reports none", () => {
     expect(formatScriptRef(0x00100020, 0x08100020)).toBe("0x00100020 (0x08100020)");
     expect(formatScriptRef(0, 0)).toBe("None");
+    expect(formatScriptRef(0, 0x02000000)).toBe("Not in this ROM (0x02000000)");
   });
 });

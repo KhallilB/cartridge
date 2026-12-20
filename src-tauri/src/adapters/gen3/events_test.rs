@@ -185,11 +185,53 @@ fn resolves_npc_events_to_linked_trainer_ids_and_script_offsets() {
         Err(AdapterError::ConstraintViolation { .. })
     ));
 
+    // One character's broken script must not hide the others on its map.
     rom[0x0D10..0x0D14].copy_from_slice(&0x0200_0000u32.to_le_bytes());
-    assert!(matches!(
-        adapter.read_entity(&rom, "map_events", &EntityId::from("0:0:0")),
-        Err(AdapterError::CodecError(_))
-    ));
+    let broken = adapter
+        .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))
+        .expect("read NPC with an invalid script pointer");
+    assert_eq!(
+        broken.fields.get("linked_trainer_id"),
+        Some(&FieldValue::Text(String::new()))
+    );
+    assert_eq!(
+        broken.fields.get("script_ptr"),
+        Some(&FieldValue::Pointer(0x0200_0000))
+    );
+    let events = adapter
+        .list_entities(&rom, "map_events")
+        .expect("list events beside an invalid script pointer");
+    assert_eq!(events.len(), 2);
+}
+
+#[test]
+fn shipped_profile_links_only_battle_types_with_a_fixed_opponent() {
+    let (mut rom, adapter) = synthetic_map_adapter_fixture();
+    // Emerald: 5 and 7 are rematches, 9 is Battle Pyramid, 12 is Trainer Hill, 13 is undefined.
+    for (battle_type, linked) in [
+        (0u8, "1"),
+        (1, "1"),
+        (2, "1"),
+        (3, "1"),
+        (4, "1"),
+        (5, ""),
+        (6, "1"),
+        (7, ""),
+        (8, "1"),
+        (9, ""),
+        (12, ""),
+        (13, ""),
+    ] {
+        rom[0x0E03] = battle_type;
+        let npc = adapter
+            .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))
+            .expect("read trainer NPC");
+        assert_eq!(
+            npc.fields.get("linked_trainer_id"),
+            Some(&FieldValue::Text(linked.into())),
+            "battle type {battle_type}"
+        );
+    }
 }
 
 #[tokio::test]

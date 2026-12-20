@@ -218,10 +218,22 @@ export function hitTestMapEvent(
 export function formatScriptRef(offset: number, ptr: number): string {
   if (!offset && !ptr) return "None";
   const hex = (n: number) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
-  return `${hex(offset)} (${hex(ptr)})`;
+  return `${offset ? hex(offset) : "Not in this ROM"} (${hex(ptr)})`;
 }
 
+export interface MapView {
+  readonly mapId: string | null;
+  readonly scale: number;
+}
+
+export const FIRST_MAP_VIEW: MapView = { mapId: null, scale: 2 };
+
 type GetRes = ParseResult<{ project_id: string; rev: number; record: EntityRecord }>;
+type BatchRes = ParseResult<{
+  project_id: string;
+  rev: number;
+  records: readonly EntityRecord[];
+}>;
 type SearchRes = ParseResult<{
   items: readonly { id: string }[];
   truncated: boolean;
@@ -231,15 +243,21 @@ type SearchRes = ParseResult<{
 export async function loadMapSnapshot(
   invoke: (name: string, params: Record<string, unknown>) => Promise<unknown>,
   parseGet: (raw: unknown) => GetRes,
+  parseBatch: (raw: unknown) => BatchRes,
   parseSearch: (raw: unknown) => SearchRes,
   projectId: string,
   mapId: string,
   rev: number,
   loadEvents = true,
+  signal?: AbortSignal,
 ) {
-  const get = (schema_id: string, entity_id: string) =>
-    invoke("entity_get", { project_id: projectId, schema_id, entity_id, rev });
-  const parsedMap = parseGet(await get("maps", mapId));
+  const call = async (name: string, params: Record<string, unknown>) => {
+    signal?.throwIfAborted();
+    const raw = await invoke(name, { project_id: projectId, rev, ...params });
+    signal?.throwIfAborted();
+    return raw;
+  };
+  const parsedMap = parseGet(await call("entity_get", { schema_id: "maps", entity_id: mapId }));
   if (!parsedMap.ok) throw new Error(parsedMap.error);
   const p = parsedMap.value;
   if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId)
@@ -248,31 +266,33 @@ export async function loadMapSnapshot(
   if (!mapRes.ok) throw new Error(mapRes.error);
   if (!loadEvents) return { map: mapRes.value, events: [] as readonly MapEventMarker[] };
   const prefix = `${mapId}:`;
-  const ids: string[] = [];
+  const events: MapEventMarker[] = [];
   for (let page = 0, offset = 0; ; page++) {
     if (page === MAX_EVENT_PAGES) throw new Error(`Map ${mapId} has too many events to load`);
     const list = parseSearch(
-      await invoke("entity_search", {
-        project_id: projectId,
+      await call("entity_search", {
         schema_id: "map_events",
-        rev,
         query: prefix,
         offset,
         limit: 100,
       }),
     );
     if (!list.ok) throw new Error(list.error);
-    ids.push(...list.value.items.filter((i) => i.id.startsWith(prefix)).map((i) => i.id));
+    const ids = list.value.items.map((i) => i.id).filter((id) => id.startsWith(prefix));
+    if (ids.length > 0) {
+      const batch = parseBatch(
+        await call("entity_get_batch", { schema_id: "map_events", entity_ids: ids }),
+      );
+      if (!batch.ok) throw new Error(batch.error);
+      if (batch.value.project_id !== projectId || batch.value.rev !== rev)
+        throw new Error("Map events response mismatch");
+      for (const record of batch.value.records) {
+        const ev = parseMapEventRecord(record);
+        if (ev.ok) events.push(ev.value);
+      }
+    }
     if (!list.value.truncated || list.value.next_offset === null) break;
     offset = list.value.next_offset;
   }
-  const fetched = await Promise.all(
-    ids.map(async (id) => {
-      const r = parseGet(await get("map_events", id));
-      if (!r.ok || r.value.project_id !== projectId || r.value.rev !== rev) return null;
-      const ev = parseMapEventRecord(r.value.record);
-      return ev.ok ? ev.value : null;
-    }),
-  );
-  return { map: mapRes.value, events: fetched.filter((e): e is MapEventMarker => e !== null) };
+  return { map: mapRes.value, events: events as readonly MapEventMarker[] };
 }

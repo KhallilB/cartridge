@@ -1,10 +1,18 @@
 import { Tabs } from "@kb.ui/react";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import {
+  type Dispatch,
+  type ReactNode,
+  type RefObject,
+  type SetStateAction,
+  useRef,
+  useState,
+} from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, CapabilityKind, ProposalSummary } from "../ipc/contracts";
+import { FIRST_MAP_VIEW, type MapView } from "../map/mapModel";
 import { BytesPanel } from "./BytesPanel";
 import { ChangesPanel, FIRST_COMPARISON } from "./ChangesPanel";
 import { rowStart } from "./hexModel";
@@ -29,7 +37,7 @@ export interface HexDiffViewProps {
   readonly tab: WorkspaceTab;
   readonly onTabChange: (tab: WorkspaceTab) => void;
   readonly inspector: ReactNode;
-  readonly map?: ReactNode;
+  readonly map?: (view: MapView, onViewChange: Dispatch<SetStateAction<MapView>>) => ReactNode;
   readonly agent?: ReactNode;
   readonly inspectorTabRef?: RefObject<HTMLButtonElement | null>;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -58,6 +66,7 @@ export function HexDiffView({
 }: HexDiffViewProps) {
   const [offset, setOffset] = useState(0);
   const [comparison, setComparison] = useState(FIRST_COMPARISON);
+  const [mapView, setMapView] = useState(FIRST_MAP_VIEW);
   const bytesTab = useRef<HTMLButtonElement>(null);
 
   const gated = (kind: CapabilityKind, panel: ReactNode) => {
@@ -142,7 +151,9 @@ export function HexDiffView({
           />,
         )}
       </Tabs.Panel>
-      {map !== undefined && <Tabs.Panel value="map">{gated("map_view", map)}</Tabs.Panel>}
+      {map !== undefined && (
+        <Tabs.Panel value="map">{gated("map_view", map(mapView, setMapView))}</Tabs.Panel>
+      )}
       {agent && (
         <Tabs.Panel value="agent" keepMounted>
           {agent}

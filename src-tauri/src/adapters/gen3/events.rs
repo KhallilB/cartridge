@@ -15,6 +15,8 @@ pub struct MapEventsConfig {
     pub label: String,
     pub trainerbattle_opcode: u8,
     pub linked_trainer_schema: String,
+    /// Other types pick their opponent while the game runs, so their trainer id is a placeholder.
+    pub fixed_opponent_battle_types: Vec<u8>,
     pub max_script_scan_bytes: usize,
 }
 
@@ -52,6 +54,7 @@ pub fn validate_map_configs(
     if let Some(e) = events {
         if !table_names.contains(e.linked_trainer_schema.as_str())
             || !(4..=1024).contains(&e.max_script_scan_bytes)
+            || e.fixed_opponent_battle_types.is_empty()
         {
             return fail("invalid map_events table config");
         }
@@ -223,12 +226,8 @@ pub fn list_map_events(
                 .iter()
                 .enumerate()
             {
-                let (_, tid) = resolve_trainer_from_script(
-                    rom,
-                    u32_at(rec, 0x10)?,
-                    events_cfg,
-                    trainer_count,
-                )?;
+                let (_, tid) =
+                    resolve_trainer_from_script(rom, u32_at(rec, 0x10)?, events_cfg, trainer_count);
                 let suffix = tid.map_or_else(String::new, |t| format!(" (trainer {t})"));
                 out.push(EntitySummary {
                     id: EntityId::from(format!("{bank}:{map_idx}:{ev_idx}")),
@@ -256,7 +255,7 @@ pub fn read_map_event(
         .ok_or_else(|| unknown_event(id))?;
     let script_ptr = u32_at(rec, 0x10)?;
     let (script_offset, tid) =
-        resolve_trainer_from_script(rom, script_ptr, events_cfg, trainer_count)?;
+        resolve_trainer_from_script(rom, script_ptr, events_cfg, trainer_count);
     let lid = tid.map_or_else(String::new, |t| t.to_string());
     let lsch = if tid.is_some() {
         events_cfg.linked_trainer_schema.clone()
@@ -319,35 +318,34 @@ fn resolve_object_events<'a>(
     )
 }
 
+/// Scripts are editable content, not table structure, so an unreadable one unlinks only its
+/// character. Structural pointers still downgrade the whole ROM in `verify_map_groups`.
 fn resolve_trainer_from_script(
     rom: &[u8],
     script_ptr: u32,
     cfg: &MapEventsConfig,
     trainer_count: usize,
-) -> Result<(u32, Option<u16>), AdapterError> {
-    if script_ptr == 0 {
-        return Ok((0, None));
+) -> (u32, Option<u16>) {
+    match gba_ptr_to_offset(script_ptr, rom.len()) {
+        Ok(start) => (
+            start as u32,
+            fixed_opponent(rom.get(start..).unwrap_or_default(), cfg, trainer_count),
+        ),
+        Err(_) => (0, None),
     }
-    let start = gba_ptr_to_offset(script_ptr, rom.len())?;
-    let limit = start
-        .saturating_add(cfg.max_script_scan_bytes)
-        .min(rom.len());
-    let mut cursor = start;
-    while cursor < limit {
-        let op = *rom.get(cursor).ok_or_else(|| codec("script read OOB"))?;
-        if op == cfg.trainerbattle_opcode {
-            let tid = u16_at(rom_slice(rom, cursor, 4)?, 2)?;
-            return Ok((
-                start as u32,
-                (usize::from(tid) < trainer_count).then_some(tid),
-            ));
-        }
-        if !matches!(op, 0x00 | 0x01 | 0x5A | 0x6A | 0x6B) {
-            break;
-        }
-        cursor += 1;
-    }
-    Ok((start as u32, None))
+}
+
+fn fixed_opponent(script: &[u8], cfg: &MapEventsConfig, trainer_count: usize) -> Option<u16> {
+    let battle_at = script
+        .iter()
+        .take(cfg.max_script_scan_bytes)
+        .position(|op| !matches!(op, 0x00 | 0x01 | 0x5A | 0x6A | 0x6B))?;
+    let &[opcode, battle_type, lo, hi] = script.get(battle_at..)?.first_chunk::<4>()?;
+    let trainer = u16::from_le_bytes([lo, hi]);
+    (opcode == cfg.trainerbattle_opcode
+        && cfg.fixed_opponent_battle_types.contains(&battle_type)
+        && usize::from(trainer) < trainer_count)
+        .then_some(trainer)
 }
 
 fn unknown_event(id: &EntityId) -> AdapterError {

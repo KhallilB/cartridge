@@ -472,6 +472,15 @@ impl EmulatorCore for MgbaCore {
         Ok(())
     }
 
+    fn rewind(&mut self, state: &CoreState, save: Option<&[u8]>) -> Result<(), EmulatorError> {
+        match save {
+            Some(save) => self.attach_save(save)?,
+            // With no save back then, `state` has no detected chip, so restoring it empties the chip.
+            None => self.installed_save.clear(),
+        }
+        self.restore_state(state)
+    }
+
     fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError> {
         let invalid = EmulatorError::InvalidAddress {
             address,
@@ -783,6 +792,43 @@ mod tests {
         assert!(core.battery_save() == save, "battery save was dropped");
         step(&mut core, 2);
         assert_eq!(ram(&mut core, EWRAM)[0], SAVED_BYTE);
+    }
+
+    #[test]
+    fn rewinding_discards_what_the_game_saved_since() {
+        let long_save = vec![0x77; 128 * 1024];
+        for (game_code, installed, frames) in [
+            (b"CHB0", None, 0), // no chip detected yet
+            (b"CHB0", None, 3),
+            (b"CHB0", Some(&long_save), 0),
+            (b"CHB0", Some(&long_save), 3), // save longer than the detected chip
+            (b"BPEE", None, 3),
+        ] {
+            let case = format!("{game_code:?} {} {frames}", installed.is_some());
+            let mut core = booted(&build_battery_rom(game_code));
+            if let Some(save) = installed {
+                core.load_battery_save(save).expect("install");
+            }
+            step(&mut core, frames);
+            let (state, save) = (core.save_state().expect("state"), core.battery_save());
+            step(&mut core, 3);
+            let next = (ram(&mut core, EWRAM), ram(&mut core, EWRAM + 4));
+
+            core.set_keys(GBA_KEY_A);
+            step(&mut core, 20);
+            core.set_keys(0);
+            assert_eq!(core.battery_save().expect("save")[0], SAVED_BYTE, "{case}");
+
+            core.rewind(&state, save.as_deref()).expect("rewind");
+            assert!(core.battery_save() == save, "{case}");
+            step(&mut core, 3);
+            assert_eq!(
+                (ram(&mut core, EWRAM), ram(&mut core, EWRAM + 4)),
+                next,
+                "{case}"
+            );
+            assert_ne!(core.battery_save().expect("save")[0], SAVED_BYTE, "{case}");
+        }
     }
 
     #[test]

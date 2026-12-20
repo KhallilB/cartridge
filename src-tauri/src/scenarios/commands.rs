@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
@@ -8,7 +7,9 @@ use serde_json::json;
 use crate::emulator::service::ServiceError;
 use crate::emulator::MgbaCore;
 use crate::persistence::store::PersistenceError;
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, to_json, CancelOnDrop, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::scenarios::runner::run_scenario;
 use crate::scenarios::spec::{parse_scenario, ScenarioReport};
 
@@ -48,14 +49,6 @@ struct ScenarioResultParams {
     run_id: String,
 }
 
-struct CancelOnDrop(Arc<AtomicBool>);
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 pub fn register_scenario_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
     let store = Arc::new(Mutex::new(ReportStore::default()));
     let run_store = Arc::clone(&store);
@@ -90,8 +83,8 @@ pub fn register_scenario_commands(reg: &mut CommandRegistry) -> Result<(), Runti
                     .find(|row| row.rev == rev)
                     .map(|row| row.blob_sha256)
                     .ok_or_else(|| RuntimeError::Internal(format!("revision {rev} disappeared")))?;
-                let cancel = Arc::new(AtomicBool::new(false));
-                let _cancel_guard = CancelOnDrop(Arc::clone(&cancel));
+                let call = CancelOnDrop::default();
+                let cancel = Arc::clone(&call.0);
                 let report = tokio::task::spawn_blocking(move || {
                     let mut core = MgbaCore::new(0)?;
                     run_scenario(&mut core, &rom_bytes, sha, &spec, Some(&cancel))

@@ -454,6 +454,13 @@ fn cooperative_cancellation_stops_runner_promptly() {
         fn load_battery_save(&mut self, save: &[u8]) -> Result<(), crate::emulator::EmulatorError> {
             self.inner.load_battery_save(save)
         }
+        fn rewind(
+            &mut self,
+            _: &crate::emulator::CoreState,
+            _: Option<&[u8]>,
+        ) -> Result<(), crate::emulator::EmulatorError> {
+            Ok(())
+        }
         fn read_work_ram(
             &mut self,
             addr: u32,

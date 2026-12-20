@@ -71,6 +71,9 @@ pub trait EmulatorCore: Send {
     fn battery_save(&mut self) -> Option<Vec<u8>>;
     /// Installs a battery save and resets, so the game boots with it present.
     fn load_battery_save(&mut self, save: &[u8]) -> Result<(), EmulatorError>;
+    /// Returns to `state` with exactly `save` on the cartridge. Unlike [`Self::load_state`], this
+    /// discards anything the game has saved since.
+    fn rewind(&mut self, state: &CoreState, save: Option<&[u8]>) -> Result<(), EmulatorError>;
     /// Copies EWRAM or IWRAM only; other regions have read side effects.
     fn read_work_ram(&mut self, address: u32, out: &mut [u8]) -> Result<(), EmulatorError>;
 }

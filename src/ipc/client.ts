@@ -39,6 +39,8 @@ export interface AgentAccess {
   testConnection(): Promise<AgentTestResult>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
+  /** Forgets this project's chat and stops its running turn. */
+  newChat(projectId: string): Promise<void>;
 }
 
 export interface StudioClient {
@@ -159,6 +161,13 @@ export function createTauriStudioClient(
       async cancelTurn() {
         try {
           return Boolean(await transport.invoke("agent_cancel_turn"));
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async newChat(projectId) {
+        try {
+          await transport.invoke("agent_new_chat", { projectId });
         } catch (err) {
           throw parseErrorPayload(err);
         }

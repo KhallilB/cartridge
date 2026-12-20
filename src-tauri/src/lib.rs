@@ -99,6 +99,7 @@ pub fn run() {
             runtime::bridge::agent_test_connection,
             runtime::bridge::agent_send_message,
             runtime::bridge::agent_cancel_turn,
+            runtime::bridge::agent_new_chat,
             runtime::emulator::emu_frame,
             mcp::connection::mcp_connection,
             mcp::connection::mcp_session_token,

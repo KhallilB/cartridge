@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{
     AgentConfig, AgentConfigStore, AgentConfigureInput, AgentError, AgentStatus, SecretString,
 };
+use crate::agent::conversation::{ActiveTurn, Conversation};
 use crate::agent::providers::{self, ChatMessage};
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
@@ -41,7 +41,7 @@ pub struct AgentHost {
     events: EventBus,
     capabilities: Arc<RwLock<BTreeSet<String>>>,
     client: Client,
-    active_turn: Mutex<Option<(u64, CancellationToken)>>,
+    conversation: Conversation,
 }
 
 impl AgentHost {
@@ -60,12 +60,16 @@ impl AgentHost {
             events,
             capabilities,
             client,
-            active_turn: Mutex::new(None),
+            conversation: Conversation::default(),
         })
     }
 
     pub fn configure(&self, input: AgentConfigureInput) -> Result<AgentStatus, AgentError> {
-        self.config.configure(input)
+        let status = self.config.configure(input)?;
+        if let Some(project_id) = self.conversation.clear_unless_using(&status) {
+            self.emit(&project_id, StudioEventKind::AgentChatCleared, json!({}));
+        }
+        Ok(status)
     }
 
     pub fn status(&self) -> Result<AgentStatus, AgentError> {
@@ -79,11 +83,14 @@ impl AgentHost {
     }
 
     pub fn cancel_turn(&self) -> bool {
-        let mut g = self.active_turn.lock().unwrap_or_else(|e| e.into_inner());
-        g.take().is_some_and(|(_, token)| {
-            token.cancel();
-            true
-        })
+        self.conversation.cancel()
+    }
+
+    /// Forgets the project's chat and stops its turn. Proposals it staged stay for review.
+    pub fn new_chat(&self, project_id: &str) {
+        if self.conversation.clear(project_id) {
+            self.emit(project_id, StudioEventKind::AgentChatCleared, json!({}));
+        }
     }
 
     pub async fn send_message(&self, input: AgentSendInput) -> Result<AgentTurnReply, AgentError> {
@@ -99,35 +106,38 @@ impl AgentHost {
         let (cfg, secret) = self.config.load_active()?;
         let turn_num = TURN_SEQ.fetch_add(1, Ordering::Relaxed);
         let turn_id = format!("turn-{turn_num}");
-        let cancel = CancellationToken::new();
-        if let Some((_, prev)) = self
-            .active_turn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .replace((turn_num, cancel.clone()))
-        {
-            prev.cancel();
-        }
-        let _guard = ActiveTurnGuard {
-            slot: &self.active_turn,
-            turn_num,
-        };
+        let (turn, mut messages) = self.conversation.begin(turn_num, &project_id, &cfg);
+        self.emit(
+            &project_id,
+            StudioEventKind::AgentPrompt,
+            json!({ "turn_id": turn_id, "text": prompt }),
+        );
+        let replayed = messages.len();
+        messages.push(ChatMessage::User(format!(
+            "Active Cartridge project_id: {project_id}\n\n{prompt}"
+        )));
         let res = self
             .run_loop(
                 &project_id,
                 &turn_id,
-                prompt,
+                &mut messages,
                 &cfg,
                 secret.as_ref(),
-                &cancel,
+                &turn,
             )
-            .await;
-        if let Err(ref e) = res {
-            self.emit(
+            .await
+            .and_then(|reply| turn.finish(messages.split_off(replayed)).map(|()| reply));
+        match &res {
+            Ok(reply) => self.emit(
+                &project_id,
+                StudioEventKind::AgentMessage,
+                json!({ "turn_id": turn_id, "content": reply.content, "done": true }),
+            ),
+            Err(e) => self.emit(
                 &project_id,
                 StudioEventKind::AgentError,
                 json!({ "turn_id": turn_id, "code": e.code(), "message": e.to_string() }),
-            );
+            ),
         }
         res
     }
@@ -140,10 +150,10 @@ impl AgentHost {
         &self,
         project_id: &str,
         turn_id: &str,
-        prompt: String,
+        messages: &mut Vec<ChatMessage>,
         cfg: &AgentConfig,
         secret: Option<&SecretString>,
-        cancel: &CancellationToken,
+        turn: &ActiveTurn<'_>,
     ) -> Result<AgentTurnReply, AgentError> {
         let caps = self
             .capabilities
@@ -170,14 +180,12 @@ impl AgentHost {
             writer: self.writer.clone(),
             events: self.events.clone(),
         };
-        let mut messages = vec![ChatMessage::User(format!(
-            "Active Cartridge project_id: {project_id}\n\n{prompt}"
-        ))];
+        let cancel = &turn.cancel;
         let mut tool_calls = 0usize;
 
         for _ in 0..MAX_TOOL_ROUNDS {
             let (text, calls) =
-                providers::stream_turn(&self.client, cfg, secret, &messages, &tools, cancel, |d| {
+                providers::stream_turn(&self.client, cfg, secret, messages, &tools, cancel, |d| {
                     self.emit(
                         project_id,
                         StudioEventKind::AgentMessage,
@@ -187,11 +195,13 @@ impl AgentHost {
                 .await?;
 
             if calls.is_empty() {
-                self.emit(
-                    project_id,
-                    StudioEventKind::AgentMessage,
-                    json!({ "turn_id": turn_id, "content": text, "done": true }),
-                );
+                // Anthropic rejects a replayed assistant message that has no text.
+                if !text.trim().is_empty() {
+                    messages.push(ChatMessage::Assistant {
+                        text: text.clone(),
+                        tool_calls: vec![],
+                    });
+                }
                 return Ok(AgentTurnReply {
                     turn_id: turn_id.into(),
                     content: text,
@@ -253,19 +263,5 @@ impl AgentHost {
         Err(AgentError::Provider(
             "exceeded maximum tool call rounds".into(),
         ))
-    }
-}
-
-struct ActiveTurnGuard<'a> {
-    slot: &'a Mutex<Option<(u64, CancellationToken)>>,
-    turn_num: u64,
-}
-
-impl Drop for ActiveTurnGuard<'_> {
-    fn drop(&mut self) {
-        let mut g = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if g.as_ref().is_some_and(|(id, _)| *id == self.turn_num) {
-            *g = None;
-        }
     }
 }

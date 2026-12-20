@@ -33,6 +33,23 @@ pub enum ChatMessage {
     },
 }
 
+impl ChatMessage {
+    /// Roughly how many bytes this message adds to a request.
+    pub fn byte_size(&self) -> usize {
+        match self {
+            Self::User(text) => text.len(),
+            Self::ToolResult { content, .. } => content.len(),
+            Self::Assistant { text, tool_calls } => {
+                let calls = tool_calls.iter().map(|c| {
+                    c.arguments.to_string().len()
+                        + c.thought_signature.as_ref().map_or(0, String::len)
+                });
+                text.len() + calls.sum::<usize>()
+            }
+        }
+    }
+}
+
 /// Thinking counts toward this, so a low limit can end a turn before any answer.
 const MAX_OUTPUT_TOKENS: u32 = 16_000;
 

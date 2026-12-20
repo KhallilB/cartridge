@@ -1,9 +1,12 @@
 pub mod config;
+pub mod conversation;
 pub mod host;
 pub mod providers;
 
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod conversation_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]

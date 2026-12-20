@@ -33,6 +33,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
     })),
     sendMessage: vi.fn(async () => ({ turn_id: "turn-1", content: "Done", tool_calls: 0 })),
     cancelTurn: vi.fn(async () => true),
+    newChat: vi.fn(async () => {}),
     ...overrides,
   };
 }
@@ -398,6 +399,65 @@ describe("AgentChatPane", () => {
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(input.value).toBe("Keep this prompt");
+  });
+
+  it("shows the user's prompt and starts a new chat on request", async () => {
+    const agent = makeAgent();
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[ev(1, "agent.prompt", { turn_id: "t1", text: "Raise HP" })]}
+        proposals={[]}
+      />,
+    );
+    expect(screen.getByText("Raise HP")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+    await waitFor(() => expect(agent.newChat).toHaveBeenCalledWith("proj-1"));
+    expect(document.activeElement).toBe(screen.getByLabelText("Message"));
+  });
+
+  it("shows no error when the user stops a turn, and hands the prompt back", async () => {
+    const agent = makeAgent({
+      sendMessage: vi.fn(async () => {
+        throw { code: "TURN_CANCELLED", message: "agent turn cancelled" };
+      }),
+    });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[
+          ev(1, "agent.prompt", { turn_id: "t1", text: "Go" }),
+          ev(2, "agent.error", { turn_id: "t1", code: "TURN_CANCELLED", message: "cancelled" }),
+        ]}
+        proposals={[]}
+      />,
+    );
+    const box = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "Go" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(box.value).toBe("");
+    await waitFor(() => expect(box.value).toBe("Go"));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("Stopped")).toBeTruthy();
+  });
+
+  it("stops the turn and forgets the chat when its project closes", () => {
+    const agent = makeAgent();
+    const client = makeClient(agent);
+    const pane = (id: string) => (
+      <AgentChatPane client={client} projectId={id} headRev={1} activity={[]} proposals={[]} />
+    );
+    const { rerender, unmount } = render(pane("proj-1"));
+    expect(agent.newChat).not.toHaveBeenCalled();
+    rerender(pane("proj-2"));
+    expect(agent.newChat).toHaveBeenLastCalledWith("proj-1");
+    unmount();
+    expect(agent.newChat).toHaveBeenLastCalledWith("proj-2");
   });
 
   it("moves focus to the message box on Send, so Esc reaches Stop", async () => {

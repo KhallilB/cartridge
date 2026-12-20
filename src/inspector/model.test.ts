@@ -173,6 +173,15 @@ describe("inspector model", () => {
     expect(
       validateFieldValue(byName("rom_id"), { kind: "u16", value: 8 }, { kind: "u16", value: 7 }),
     ).toContain("read-only");
+    // Schemas declare map data as 0 bytes because its size varies by map.
+    const grid = { kind: "bytes", value: [1, 2, 3, 4] } as const;
+    const mapData = {
+      name: "grid",
+      label: "Grid",
+      field_type: { kind: "bytes", len: 0 },
+      constraints: { min: null, max: null, readonly: true },
+    } as const;
+    expect(validateFieldValue(mapData, grid, grid)).toBeNull();
 
     const invalidDraft = updateDraftField(createDraft(SAMPLE_RECORD), "level", {
       kind: "u8",

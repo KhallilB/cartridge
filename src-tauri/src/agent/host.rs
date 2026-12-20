@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::Duration;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
@@ -53,10 +52,7 @@ impl AgentHost {
         events: EventBus,
         capabilities: Arc<RwLock<BTreeSet<String>>>,
     ) -> Result<Self, AgentError> {
-        let client = Client::builder()
-            .connect_timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| AgentError::Internal(e.to_string()))?;
+        let client = providers::http_client()?;
         Ok(Self {
             config,
             registry,

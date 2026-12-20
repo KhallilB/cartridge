@@ -56,6 +56,8 @@ export interface StudioStore {
   subscribe(listener: () => void): Unsubscribe;
   connect(projectId: string): Promise<void>;
   reconnect(): Promise<void>;
+  /** Reloads the project but keeps the event stream, which loses events while it reattaches. */
+  refresh(): Promise<void>;
   disconnect(): void;
   selectEntity(selection: EntitySelection | null): void;
   setFollowAgent(enabled: boolean): void;
@@ -71,6 +73,30 @@ interface HydratedData {
   readonly profileId: string | null;
   readonly schemas: readonly EntitySchema[];
   readonly proposals: readonly ProposalSummary[];
+}
+
+/** Joins a streamed reply's text into one entry, so a long reply cannot push out older activity. */
+function appendActivity(
+  activity: readonly StudioEvent[],
+  event: StudioEvent,
+  max: number,
+): readonly StudioEvent[] {
+  const last = activity.at(-1);
+  const [prev, next] = [last && streamedDelta(last), streamedDelta(event)];
+  if (last && prev && next && prev.turn_id === next.turn_id) {
+    const payload = { ...next, delta: prev.delta + next.delta };
+    return [...activity.slice(0, -1), { ...last, payload }];
+  }
+  return [...activity.slice(Math.max(0, activity.length - max + 1)), event];
+}
+
+function streamedDelta({ kind, payload }: StudioEvent) {
+  if (kind !== "agent.message" || typeof payload !== "object" || payload === null) return null;
+  if (!("turn_id" in payload && "delta" in payload && "done" in payload)) return null;
+  const { turn_id, delta, done } = payload;
+  return typeof turn_id === "string" && typeof delta === "string" && done === false
+    ? { turn_id, delta, done }
+    : null;
 }
 
 export function createStudioStore(
@@ -158,7 +184,8 @@ export function createStudioStore(
     if (!activeProjectId) return Promise.resolve();
     if (resyncInFlight) {
       resyncQueued = true;
-      return resyncInFlight;
+      // The read in flight may predate the caller's commit, so wait for the queued one too.
+      return resyncInFlight.then(() => resyncInFlight ?? undefined);
     }
 
     const projectId = activeProjectId;
@@ -224,10 +251,7 @@ export function createStudioStore(
         if (event.seq <= state.lastSeq) return;
 
         const hasGap = state.lastSeq > 0 && event.seq > state.lastSeq + 1;
-        const nextActivity =
-          state.activity.length >= maxActivity
-            ? [...state.activity.slice(state.activity.length - maxActivity + 1), event]
-            : [...state.activity, event];
+        const nextActivity = appendActivity(state.activity, event, maxActivity);
 
         let nextAgentFocus = state.agentFocus;
         let nextSelection = state.selection;
@@ -306,6 +330,7 @@ export function createStudioStore(
       attachEvents(epoch);
       await scheduleResync();
     },
+    refresh: scheduleResync,
     disconnect() {
       epoch += 1;
       resyncQueued = false;

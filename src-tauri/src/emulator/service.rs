@@ -1410,6 +1410,11 @@ mod tests {
         assert_eq!(res.final_frame, 7);
         assert_eq!(res.wram_results[0].observed_hex, "ff");
 
+        service
+            .run_script(hold(GBA_KEY_A, 1), &live())
+            .expect("script ending on a held key");
+        assert_eq!(service.status().keys, 0, "the player resumes with A held");
+
         let mismatch = service
             .run_script(
                 ScriptRequest {

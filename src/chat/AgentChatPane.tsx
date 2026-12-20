@@ -1,5 +1,5 @@
 import { Badge, Button, Callout, Input, Textarea } from "@kb.ui/react";
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseCheckpointListResponse, parseErrorPayload } from "../ipc/contracts";
 import type {
@@ -45,6 +45,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
   const { schemas = EMPTY_SCHEMAS, onCommitted, onBeforeRewind, onNotify } = props;
   const [prompt, setPrompt] = useState("");
+  const promptRef = useRef<HTMLTextAreaElement>(null);
   const [streaming, setStreaming] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -109,6 +110,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     setError(null);
     setPrompt("");
     setStreaming(true);
+    // Send is disabled while streaming, which would drop focus and leave Esc unheard.
+    promptRef.current?.focus();
     try {
       await agent.sendMessage({ project_id: projectId, prompt: text });
     } catch (err) {
@@ -303,8 +306,12 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             className="crt-agent-actions-end"
             onClick={() =>
               void run("config", async () => {
-                if (agent) setStatus(await agent.status());
-                setSetupOpen(true);
+                try {
+                  setStatus(await agent.status());
+                } finally {
+                  // Setup is where unreadable settings get repaired, so open it either way.
+                  setSetupOpen(true);
+                }
               })
             }
           >
@@ -329,6 +336,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       </div>
       <form className="crt-chat-composer" onSubmit={(e) => void send(e)}>
         <Textarea
+          ref={promptRef}
           label="Message"
           rows={2}
           resize="vertical"

@@ -9,7 +9,8 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{AgentConfig, AgentError, ProviderKind, SecretString};
-use crate::agent::providers::{stream_turn, test_connection, ChatMessage};
+use crate::agent::providers::{http_client, stream_turn, test_connection, ChatMessage};
+use crate::runtime::registry::{CommandMeta, RiskLevel};
 
 async fn spawn_mock(router: Router) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -350,4 +351,136 @@ async fn preserves_gemini_thought_signature_rejects_inline_sse_errors_and_malfor
     .await
     .expect_err("malformed tool args must fail");
     assert_eq!(bad_args.code(), "PROVIDER_ERROR");
+}
+
+fn cfg(provider: ProviderKind, base: &str) -> AgentConfig {
+    AgentConfig {
+        provider,
+        model: "m".into(),
+        base_url: Some(base.into()),
+    }
+}
+
+async fn turn(
+    cfg: &AgentConfig,
+    tools: &[CommandMeta],
+    cancel: &CancellationToken,
+) -> Result<String, AgentError> {
+    let key = SecretString::new("sk-secret");
+    let user = [ChatMessage::User("hi".into())];
+    let client = http_client()?;
+    stream_turn(&client, cfg, Some(&key), &user, tools, cancel, |_| {})
+        .await
+        .map(|(text, _)| text)
+}
+
+#[tokio::test]
+async fn a_reply_the_model_cut_short_is_an_error_not_a_finished_answer() {
+    let sse = |v: serde_json::Value| post(move || async move { format!("data: {v}\n\n") });
+    let base = spawn_mock(
+        Router::new()
+            .route(
+                "/v1/messages",
+                sse(json!({"type": "message_delta", "delta": {"stop_reason": "max_tokens"}})),
+            )
+            .route(
+                "/chat/completions",
+                sse(json!({"choices": [{"delta": {"content": "Half"}, "finish_reason": "length"}]})),
+            )
+            .route(
+                "/v1beta/models/m:streamGenerateContent",
+                sse(json!({"candidates": [{"content": {"parts": [{"text": "Half"}]}, "finishReason": "MAX_TOKENS"}]})),
+            ),
+    )
+    .await;
+    for provider in [
+        ProviderKind::Anthropic,
+        ProviderKind::OpenAiCompatible,
+        ProviderKind::Gemini,
+    ] {
+        let err = turn(&cfg(provider, &base), &[], &CancellationToken::new())
+            .await
+            .expect_err("cut-off reply");
+        assert!(err.to_string().contains("stopped early"), "{err}");
+    }
+}
+
+#[tokio::test]
+async fn gemini_tools_use_the_field_that_accepts_full_json_schema() {
+    // Gemini's `parameters` rejects `additionalProperties`, which every command schema has.
+    let base = spawn_mock(Router::new().route(
+        "/v1beta/models/m:streamGenerateContent",
+        post(|Json(body): Json<serde_json::Value>| async move {
+            let tool = &body["tools"][0]["functionDeclarations"][0];
+            let ok = tool.get("parameters").is_none()
+                && tool["parametersJsonSchema"]["additionalProperties"] == json!(false);
+            let text = if ok { "accepted" } else { "rejected" };
+            let reply = json!({"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": "STOP"}]});
+            format!("data: {reply}\n\n")
+        }),
+    ))
+    .await;
+    let tool = CommandMeta {
+        name: "entity_get".into(),
+        description: "Read an entity".into(),
+        risk: RiskLevel::ReadOnly,
+        required_capabilities: vec![],
+        input_schema: json!({"type": "object", "additionalProperties": false}),
+    };
+    let reply = turn(
+        &cfg(ProviderKind::Gemini, &base),
+        &[tool],
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("turn");
+    assert_eq!(reply, "accepted");
+}
+
+#[tokio::test]
+async fn redirects_never_carry_the_api_key_to_another_host() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let leaked = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&leaked);
+    let other = spawn_mock(
+        Router::new().fallback(move |headers: HeaderMap| async move {
+            if headers.contains_key("x-api-key") || headers.contains_key("x-goog-api-key") {
+                seen.store(true, Ordering::SeqCst);
+            }
+            "data: {}\n\n"
+        }),
+    )
+    .await;
+    let base = spawn_mock(Router::new().fallback(move || async move {
+        (StatusCode::TEMPORARY_REDIRECT, [("location", other)]).into_response()
+    }))
+    .await;
+    for provider in [ProviderKind::Anthropic, ProviderKind::Gemini] {
+        turn(&cfg(provider, &base), &[], &CancellationToken::new())
+            .await
+            .expect_err("a redirect is not an answer");
+    }
+    assert!(!leaked.load(Ordering::SeqCst), "key sent to another host");
+}
+
+#[tokio::test]
+async fn stop_works_while_an_error_reply_stalls() {
+    let base = spawn_mock(Router::new().fallback(|| async {
+        let never = futures_util::stream::pending::<Result<Vec<u8>, std::io::Error>>();
+        (StatusCode::INTERNAL_SERVER_ERROR, Body::from_stream(never)).into_response()
+    }))
+    .await;
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        stop.cancel();
+    });
+    let cfg = cfg(ProviderKind::Anthropic, &base);
+    let res = tokio::time::timeout(std::time::Duration::from_secs(5), turn(&cfg, &[], &cancel))
+        .await
+        .expect("stop must end the turn");
+    assert!(matches!(res, Err(AgentError::Cancelled)), "{res:?}");
 }

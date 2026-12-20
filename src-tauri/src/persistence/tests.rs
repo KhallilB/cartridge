@@ -215,11 +215,27 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
             project_id: "p1".into(),
             request_id: "req-idem".into(),
             expected_revision: 0,
-            patch_json: r#"{"op":"different"}"#.into(),
+            patch_json: r#"{"op":"replace"}"#.into(),
             expires_at: 999,
         })
         .expect("propose retry");
     assert_eq!(first, retry);
+
+    // Returning the old proposal here would report a new edit as staged and drop it.
+    for (patch, rev) in [(r#"{"op":"different"}"#, 0), (r#"{"op":"replace"}"#, 1)] {
+        let reused = store.propose(NewProposal {
+            id: "prop-1-reused".into(),
+            project_id: "p1".into(),
+            request_id: "req-idem".into(),
+            expected_revision: rev,
+            patch_json: patch.into(),
+            expires_at: 999,
+        });
+        assert!(
+            matches!(&reused, Err(PersistenceError::InvalidInput(m)) if m.contains("request_id")),
+            "{reused:?}"
+        );
+    }
 
     // Expired proposal is rejected without mutating head_rev.
     let exp_err = store

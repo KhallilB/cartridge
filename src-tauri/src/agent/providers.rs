@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use futures_util::StreamExt;
+use reqwest::redirect::Policy;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -31,6 +33,18 @@ pub enum ChatMessage {
     },
 }
 
+/// Thinking counts toward this, so a low limit can end a turn before any answer.
+const MAX_OUTPUT_TOKENS: u32 = 16_000;
+
+pub fn http_client() -> Result<Client, AgentError> {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        // reqwest drops only `Authorization` across hosts, not `x-api-key` or `x-goog-api-key`.
+        .redirect(Policy::none())
+        .build()
+        .map_err(|e| AgentError::Internal(e.to_string()))
+}
+
 pub async fn test_connection(
     client: &Client,
     cfg: &AgentConfig,
@@ -43,6 +57,7 @@ pub async fn test_connection(
     };
     let url = format!("{}{path}", cfg.effective_base_url()?);
     let resp = auth(client.get(&url), cfg.provider, secret)
+        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|e| provider_err(e.to_string(), secret))?;
@@ -60,11 +75,19 @@ pub async fn stream_turn<F: FnMut(&str)>(
 ) -> Result<(String, Vec<ToolCall>), AgentError> {
     let (url, body) = build_request(cfg.effective_base_url()?, cfg, messages, tools);
     let req = auth(client.post(&url), cfg.provider, secret).json(&body);
+    let open = async {
+        let resp = req.send().await;
+        check_status(
+            resp.map_err(|e| provider_err(e.to_string(), secret))?,
+            secret,
+        )
+        .await
+    };
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Err(AgentError::Cancelled),
-        r = req.send() => r.map_err(|e| provider_err(e.to_string(), secret))?,
+        r = open => r?,
     };
-    let mut stream = check_status(resp, secret).await?.bytes_stream();
+    let mut stream = resp.bytes_stream();
     let mut acc = StreamAcc::default();
     let mut raw = Vec::new();
     loop {
@@ -137,12 +160,12 @@ fn build_request(
             let t: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "input_schema": s.input_schema})).collect();
             (
                 format!("{base}/v1/messages"),
-                json!({"model": cfg.model, "max_tokens": 4096, "stream": true, "messages": m, "tools": t}),
+                json!({"model": cfg.model, "max_tokens": MAX_OUTPUT_TOKENS, "stream": true, "messages": m, "tools": t}),
             )
         }
         ProviderKind::Gemini => {
             let c: Vec<Value> = msgs.iter().map(msg_gemini).collect();
-            let d: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "parameters": s.input_schema})).collect();
+            let d: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "parametersJsonSchema": s.input_schema})).collect();
             let mut body = json!({"contents": c});
             if !d.is_empty() {
                 body["tools"] = json!([{"functionDeclarations": d}]);
@@ -236,10 +259,17 @@ struct StreamAcc {
     text: String,
     pending: BTreeMap<usize, (String, String, String)>,
     calls: Vec<ToolCall>,
+    stopped_early: Option<String>,
 }
 
 impl StreamAcc {
     fn finish(mut self) -> Result<(String, Vec<ToolCall>), AgentError> {
+        // Checked first: tool arguments cut off mid-way would otherwise read as malformed.
+        if let Some(reason) = self.stopped_early {
+            return Err(AgentError::Provider(format!(
+                "the model stopped early ({reason}), so this reply is incomplete"
+            )));
+        }
         for (i, (id, name, args)) in self.pending {
             if !name.is_empty() {
                 let arguments = if args.trim().is_empty() {
@@ -289,6 +319,21 @@ fn handle_sse_line<F: FnMut(&str)>(
         return Err(provider_err(detail, secret));
     }
     let s = |ptr: &str| v.pointer(ptr).and_then(Value::as_str);
+    let stop = match p {
+        ProviderKind::Anthropic => s("/delta/stop_reason").filter(|r| {
+            matches!(
+                *r,
+                "max_tokens" | "model_context_window_exceeded" | "refusal"
+            )
+        }),
+        ProviderKind::Gemini => s("/candidates/0/finishReason").filter(|r| *r != "STOP"),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
+            s("/choices/0/finish_reason").filter(|r| matches!(*r, "length" | "content_filter"))
+        }
+    };
+    if let Some(reason) = stop {
+        acc.stopped_early = Some(reason.to_owned());
+    }
     let mut emit = |t: &str| {
         acc.text.push_str(t);
         on_delta(t);

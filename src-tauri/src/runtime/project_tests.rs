@@ -240,12 +240,18 @@ async fn rom_probe_dry_run_inspects_file_or_blob_and_fails_closed_without_mutati
     assert!(ctx.writer.list_projects().await.expect("list").is_empty());
     assert!(rx.try_recv().is_err());
 
-    // MCP caller passing rom_path fails closed with LOCAL_APPROVAL_REQUIRED.
-    let mcp_path_err = reg
-        .dispatch("rom_probe", json!({"rom_path": "/etc/passwd"}), &mcp_ctx)
-        .await
-        .expect_err("MCP rom_path must be rejected");
-    assert_eq!(mcp_path_err.code(), "LOCAL_APPROVAL_REQUIRED");
+    // No agent, in-app or external, may read a path the user did not pick.
+    let mut embedded_ctx = ctx.clone();
+    embedded_ctx.caller = CallerKind::EmbeddedAgent {
+        provider: "anthropic".into(),
+    };
+    for agent_ctx in [&mcp_ctx, &embedded_ctx] {
+        let path_err = reg
+            .dispatch("rom_probe", json!({"rom_path": "/etc/passwd"}), agent_ctx)
+            .await
+            .expect_err("agent rom_path must be rejected");
+        assert_eq!(path_err.code(), "LOCAL_APPROVAL_REQUIRED");
+    }
 
     // Neither or both inputs fail closed.
     assert_eq!(

@@ -9,3 +9,7 @@ members = [
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
+
+# Debug builds hash 16 MiB ROMs on every reload; unoptimized sha2 takes ~0.7 s.
+[profile.dev.package.sha2]
+opt-level = 3

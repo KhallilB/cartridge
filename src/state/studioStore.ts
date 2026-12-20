@@ -73,6 +73,30 @@ interface HydratedData {
   readonly proposals: readonly ProposalSummary[];
 }
 
+/** Joins a streamed reply's text into one entry, so a long reply cannot push out older activity. */
+function appendActivity(
+  activity: readonly StudioEvent[],
+  event: StudioEvent,
+  max: number,
+): readonly StudioEvent[] {
+  const last = activity.at(-1);
+  const [prev, next] = [last && streamedDelta(last), streamedDelta(event)];
+  if (last && prev && next && prev.turn_id === next.turn_id) {
+    const payload = { ...next, delta: prev.delta + next.delta };
+    return [...activity.slice(0, -1), { ...last, payload }];
+  }
+  return [...activity.slice(Math.max(0, activity.length - max + 1)), event];
+}
+
+function streamedDelta({ kind, payload }: StudioEvent) {
+  if (kind !== "agent.message" || typeof payload !== "object" || payload === null) return null;
+  if (!("turn_id" in payload && "delta" in payload && "done" in payload)) return null;
+  const { turn_id, delta, done } = payload;
+  return typeof turn_id === "string" && typeof delta === "string" && done === false
+    ? { turn_id, delta, done }
+    : null;
+}
+
 export function createStudioStore(
   client: StudioClient,
   options: StudioStoreOptions = {},
@@ -224,10 +248,7 @@ export function createStudioStore(
         if (event.seq <= state.lastSeq) return;
 
         const hasGap = state.lastSeq > 0 && event.seq > state.lastSeq + 1;
-        const nextActivity =
-          state.activity.length >= maxActivity
-            ? [...state.activity.slice(state.activity.length - maxActivity + 1), event]
-            : [...state.activity, event];
+        const nextActivity = appendActivity(state.activity, event, maxActivity);
 
         let nextAgentFocus = state.agentFocus;
         let nextSelection = state.selection;

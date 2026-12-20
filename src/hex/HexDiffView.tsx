@@ -33,6 +33,8 @@ export interface HexDiffViewProps {
   readonly agent?: ReactNode;
   readonly inspectorTabRef?: RefObject<HTMLButtonElement | null>;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  /** Wraps every commit made here, since a new revision resets the inspector's draft. */
+  readonly onBeforeCommit?: (run: () => void) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
 }
 
@@ -51,6 +53,7 @@ export function HexDiffView({
   agent,
   inspectorTabRef,
   onCommitted,
+  onBeforeCommit,
   onNotify,
 }: HexDiffViewProps) {
   const [offset, setOffset] = useState(0);
@@ -89,6 +92,7 @@ export function HexDiffView({
             proposals={proposals}
             client={client}
             onCommitted={onCommitted}
+            onBeforeApprove={onBeforeCommit}
             onRejected={() => onCommitted?.(headRev)}
           />
         )}
@@ -117,6 +121,7 @@ export function HexDiffView({
               setComparison({ fromRev: rev, pinnedTo: null, pages: [0], pagedTo: headRev })
             }
             onCommitted={onCommitted}
+            onBeforeUndo={onBeforeCommit}
             onNotify={onNotify}
           />
         )}

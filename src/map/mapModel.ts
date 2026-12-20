@@ -249,12 +249,14 @@ export async function loadMapSnapshot(
   if (!loadEvents) return { map: mapRes.value, events: [] as readonly MapEventMarker[] };
   const prefix = `${mapId}:`;
   const ids: string[] = [];
-  for (let page = 0, offset = 0; page < MAX_EVENT_PAGES; page++) {
+  for (let page = 0, offset = 0; ; page++) {
+    if (page === MAX_EVENT_PAGES) throw new Error(`Map ${mapId} has too many events to load`);
     const list = parseSearch(
       await invoke("entity_search", {
         project_id: projectId,
         schema_id: "map_events",
         rev,
+        query: prefix,
         offset,
         limit: 100,
       }),

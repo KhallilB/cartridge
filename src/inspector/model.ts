@@ -110,7 +110,8 @@ export function validateFieldValue(
 ): string | null {
   const ft = f.field_type;
   if (!v || v.kind !== ft.kind) return `Expected ${ft.kind}`;
-  if (f.constraints.readonly && base && !fieldValuesEqual(base, v)) return "Field is read-only";
+  if (f.constraints.readonly && base)
+    return fieldValuesEqual(base, v) ? null : "Field is read-only";
   if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
     const b = resolveIntBounds(f);
     if (typeof v.value !== "number" || !Number.isSafeInteger(v.value)) return "Must be an integer";

@@ -18,6 +18,7 @@ export interface RevisionTimelineProps {
   readonly scheme?: SchemeId;
   readonly onCompareRevision: (rev: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  readonly onBeforeUndo?: (run: () => void) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
 }
 
@@ -30,6 +31,7 @@ export function RevisionTimeline({
   scheme = DEFAULT_SCHEME_ID,
   onCompareRevision,
   onCommitted,
+  onBeforeUndo = (run) => run(),
   onNotify,
 }: RevisionTimelineProps) {
   const [undoingRev, setUndoingRev] = useState<number | null>(null);
@@ -126,7 +128,7 @@ export function RevisionTimeline({
                       aria-label={`Undo to r${rev}`}
                       disabled={undoingRev !== null}
                       loading={undoingRev === rev}
-                      onClick={() => void handleUndo(rev)}
+                      onClick={() => onBeforeUndo(() => void handleUndo(rev))}
                     >
                       Undo to r{rev}
                     </Button>

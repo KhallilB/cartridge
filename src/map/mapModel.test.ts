@@ -310,6 +310,36 @@ describe("loadMapSnapshot", () => {
     const snap = await loadMapSnapshot(invoke, parseGet, parseSearch, "p-1", "0:0", 2);
     expect(snap.events).toHaveLength(2);
 
+    // A whole game has more events than the page limit, so the search must be for this map only.
+    const allIds = [
+      ...Array.from({ length: 2500 }, (_, i) => `0:0:${i + 2}`),
+      ...["10:3:0", "0:3:0", "0:3:1"],
+    ];
+    const wholeGame = async (name: string, params: Record<string, unknown>) => {
+      if (name !== "entity_search")
+        return params.schema_id === "maps"
+          ? { project_id: "p-1", rev: 2, record: { ...mapRecord, id: "0:3" } }
+          : invoke(name, params);
+      const hits = allIds.filter((id) => id.includes(String(params.query ?? "")));
+      const end = Number(params.offset) + Number(params.limit);
+      const truncated = end < hits.length;
+      return {
+        items: hits.slice(Number(params.offset), end).map((id) => ({ id })),
+        truncated,
+        next_offset: truncated ? end : null,
+      };
+    };
+    const late = await loadMapSnapshot(wholeGame, parseGet, parseSearch, "p-1", "0:3", 2);
+    expect(late.events.map((e) => e.id)).toEqual(["0:3:0", "0:3:1"]);
+
+    const endless = async (name: string, params: Record<string, unknown>) =>
+      name === "entity_search"
+        ? { items: [], truncated: true, next_offset: Number(params.offset) + 100 }
+        : invoke(name, params);
+    await expect(loadMapSnapshot(endless, parseGet, parseSearch, "p-1", "0:0", 2)).rejects.toThrow(
+      /too many events/i,
+    );
+
     const mismatch = async (name: string, params: Record<string, unknown>) => {
       if (name === "entity_get" && params.schema_id === "maps") {
         return { project_id: "other", rev: 2, record: mapRecord };

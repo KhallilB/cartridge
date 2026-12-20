@@ -56,6 +56,8 @@ export interface StudioStore {
   subscribe(listener: () => void): Unsubscribe;
   connect(projectId: string): Promise<void>;
   reconnect(): Promise<void>;
+  /** Reloads the project but keeps the event stream, which loses events while it reattaches. */
+  refresh(): Promise<void>;
   disconnect(): void;
   selectEntity(selection: EntitySelection | null): void;
   setFollowAgent(enabled: boolean): void;
@@ -158,7 +160,8 @@ export function createStudioStore(
     if (!activeProjectId) return Promise.resolve();
     if (resyncInFlight) {
       resyncQueued = true;
-      return resyncInFlight;
+      // The read in flight may predate the caller's commit, so wait for the queued one too.
+      return resyncInFlight.then(() => resyncInFlight ?? undefined);
     }
 
     const projectId = activeProjectId;
@@ -306,6 +309,7 @@ export function createStudioStore(
       attachEvents(epoch);
       await scheduleResync();
     },
+    refresh: scheduleResync,
     disconnect() {
       epoch += 1;
       resyncQueued = false;

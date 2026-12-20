@@ -514,26 +514,32 @@ impl EmulatorService {
         let mut session = self.shared.lock();
         session.loaded()?;
         session.paused = true;
+        let result = self.run_script_locked(&mut session, req, deadline, timeout_ms);
+        session.keys = 0; // However the script ended, the player must not resume with a key held.
+        result
+    }
 
+    fn run_script_locked(
+        &self,
+        session: &mut Session,
+        req: ScriptRequest,
+        deadline: Instant,
+        timeout_ms: u64,
+    ) -> Result<ScriptResult, ServiceError> {
         let mut frames_executed: u32 = 0;
         for step in &req.steps {
             session.keys = step.keys;
             for _ in 0..step.frames {
                 if self.shared.takeover_active.load(Ordering::Acquire) {
-                    session.keys = 0;
                     return Err(ServiceError::TakeoverActive);
                 }
                 if Instant::now() >= deadline {
-                    session.keys = 0;
                     return Err(ServiceError::ScriptTimeout {
                         frames_executed,
                         max_ms: timeout_ms,
                     });
                 }
-                if let Err(err) = session.step() {
-                    session.keys = 0;
-                    return Err(err);
-                }
+                session.step()?;
                 frames_executed = frames_executed.saturating_add(1);
             }
         }
@@ -553,11 +559,9 @@ impl EmulatorService {
         let mut wram_results = Vec::with_capacity(req.wram_probes.len());
         for probe in req.wram_probes {
             if self.shared.takeover_active.load(Ordering::Acquire) {
-                session.keys = 0;
                 return Err(ServiceError::TakeoverActive);
             }
             if Instant::now() >= deadline {
-                session.keys = 0;
                 return Err(ServiceError::ScriptTimeout {
                     frames_executed,
                     max_ms: timeout_ms,
@@ -1318,6 +1322,19 @@ mod tests {
         assert_eq!(res.frames_executed, 7);
         assert_eq!(res.final_frame, 7);
         assert_eq!(res.wram_results[0].observed_hex, "ff");
+
+        service
+            .run_script(ScriptRequest {
+                steps: vec![ScriptStep {
+                    keys: GBA_KEY_A,
+                    frames: 1,
+                }],
+                wram_probes: vec![],
+                expected_frame_sha256: None,
+                timeout_ms: None,
+            })
+            .expect("script ending on a held key");
+        assert_eq!(service.status().keys, 0, "the player resumes with A held");
 
         let mismatch = service
             .run_script(ScriptRequest {

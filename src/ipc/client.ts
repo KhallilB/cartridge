@@ -36,7 +36,8 @@ export interface McpAccess {
 export interface AgentAccess {
   configure(input: AgentConfigureInput): Promise<AgentStatus>;
   status(): Promise<AgentStatus>;
-  testConnection(): Promise<AgentTestResult>;
+  /** Checks these settings without saving them. */
+  testConnection(input: AgentConfigureInput): Promise<AgentTestResult>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */
@@ -134,9 +135,11 @@ export function createTauriStudioClient(
           throw parseErrorPayload(err);
         }
       },
-      async testConnection() {
+      async testConnection(input) {
         try {
-          const parsed = parseAgentTestResult(await transport.invoke("agent_test_connection"));
+          const parsed = parseAgentTestResult(
+            await transport.invoke("agent_test_connection", { input }),
+          );
           if (!parsed.ok) {
             throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
           }

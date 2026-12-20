@@ -357,8 +357,6 @@ async fn anthropic_gemini_streaming_and_secret_redaction_on_provider_error() {
         api_key: Some(secret.into()),
     })
     .expect("configure anthropic");
-    assert!(host.test_connection().await.is_ok());
-
     let reply = host
         .send_message(AgentSendInput {
             project_id: "proj-1".into(),
@@ -407,6 +405,47 @@ async fn anthropic_gemini_streaming_and_secret_redaction_on_provider_error() {
         .find(|ev| ev.kind == StudioEventKind::AgentError)
         .expect("agent.error event");
     assert!(!ev.payload.to_string().contains("bad-gemini-key"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn testing_a_connection_never_changes_the_saved_settings() {
+    let (dir, host, _writer, _events) = setup_host("test-connection").await;
+    let app = Router::new().route(
+        "/v1/models",
+        get(|headers: HeaderMap| async move {
+            if headers.get("x-api-key").is_some_and(|k| k == "good-key") {
+                (StatusCode::OK, Json(json!({"data": []}))).into_response()
+            } else {
+                (StatusCode::UNAUTHORIZED, "rejected bad-key").into_response()
+            }
+        }),
+    );
+    let base_url = spawn_mock(app).await;
+    let settings = |model: &str, key: Option<&str>| AgentConfigureInput {
+        provider: ProviderKind::Anthropic,
+        model: model.into(),
+        base_url: Some(base_url.clone()),
+        api_key: key.map(str::to_owned),
+    };
+
+    host.test_connection(settings("draft", Some("good-key")))
+        .await
+        .expect("a first setup can be tested before it is saved");
+    assert!(!host.status().expect("status").configured);
+
+    let saved = host
+        .configure(settings("saved", Some("good-key")))
+        .expect("configure");
+    let err = host
+        .test_connection(settings("draft", Some("bad-key")))
+        .await
+        .expect_err("wrong key");
+    assert!(!err.to_string().contains("bad-key"));
+    assert_eq!(host.status().expect("status"), saved);
+    host.test_connection(settings("saved", None))
+        .await
+        .expect("a blank key tests the one already saved, which is unchanged");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

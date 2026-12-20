@@ -170,6 +170,35 @@ async fn a_gemini_follow_up_replays_the_previous_turn_with_its_thought_signature
     );
 }
 
+#[tokio::test]
+async fn gemini_gets_parallel_tool_results_together_with_their_call_ids() {
+    let (dir, host, _writer, _events) = setup_host("gemini-parallel").await;
+    let args = json!({"project_id": "proj-1"});
+    let calls = json!([
+        {"functionCall": {"id": "fc-1", "name": "checkpoint_list", "args": args}, "thoughtSignature": "sig-1"},
+        {"functionCall": {"id": "fc-2", "name": "checkpoint_list", "args": args}},
+    ]);
+    let text = json!({"candidates": [{"content": {"parts": [{"text": "Done"}]}}]});
+    let (script, base_url) = Script::serve(vec![
+        vec![json!({"candidates": [{"content": {"parts": calls}}]})],
+        vec![text],
+    ])
+    .await;
+    configure(&host, ProviderKind::Gemini, "m", &base_url);
+    send(&host, "proj-1", "List them").await;
+
+    let contents = script.body(1)["contents"].clone();
+    assert_eq!(contents[1], json!({"role": "model", "parts": calls}));
+    let results = contents[2]["parts"].as_array().expect("result parts");
+    let ids: Vec<_> = results
+        .iter()
+        .map(|p| p["functionResponse"]["id"].as_str())
+        .collect();
+    assert_eq!(ids, [Some("fc-1"), Some("fc-2")]);
+    assert_eq!(contents.as_array().map(Vec::len), Some(3));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn say(text: &str) -> Vec<Value> {
     vec![json!({"choices": [{"delta": {"content": text}}]})]
 }

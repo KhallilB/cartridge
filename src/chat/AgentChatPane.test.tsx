@@ -109,6 +109,19 @@ describe("AgentChatPane", () => {
     expect(screen.getByText("Try again soon")).toBeTruthy();
   });
 
+  it("says a new proposal is loading until the proposal list catches up", () => {
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={1}
+        activity={[ev(1, "proposal.created", { proposal_id: "prop-1" })]}
+        proposals={[]}
+      />,
+    );
+    expect(screen.getByText("Proposal prop-1 · loading")).toBeTruthy();
+  });
+
   it("renders inline proposal cards and rejects only the targeted proposal", async () => {
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => ({}));
     const onReload = vi.fn();

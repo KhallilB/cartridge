@@ -160,7 +160,7 @@ describe("AgentOnboarding", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("invalid api key");
   });
 
-  it("configures entered form values before testing the connection and skips manually", async () => {
+  it("tests the entered settings without saving them, and keeps the typed key for Connect", async () => {
     const agent = makeAgent();
     const onSkip = vi.fn();
     render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={onSkip} />);
@@ -170,15 +170,17 @@ describe("AgentOnboarding", () => {
     fireEvent.change(keyInput, { target: { value: "sk-test-key" } });
     fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
 
-    expect(keyInput.value).toBe("");
-    await waitFor(() => expect(agent.testConnection).toHaveBeenCalledTimes(1));
-    expect(agent.configure).toHaveBeenCalledWith({
-      provider: "anthropic",
-      model: "claude-sonnet-4",
-      base_url: null,
-      api_key: "sk-test-key",
-    });
-    expect(await screen.findByText(/connected/i)).toBeTruthy();
+    await waitFor(() =>
+      expect(agent.testConnection).toHaveBeenCalledWith({
+        provider: "anthropic",
+        model: "claude-sonnet-4",
+        base_url: null,
+        api_key: "sk-test-key",
+      }),
+    );
+    expect(await screen.findByText(/connected.*press connect to save/i)).toBeTruthy();
+    expect(agent.configure).not.toHaveBeenCalled();
+    expect(keyInput.value).toBe("sk-test-key");
 
     fireEvent.click(screen.getByRole("button", { name: /Skip/i }));
     expect(onSkip).toHaveBeenCalledTimes(1);

@@ -202,6 +202,24 @@ export function parseWireField(raw: unknown): ParseResult<FieldValue> {
   return { ok: false, error: `invalid ${raw.kind}` };
 }
 
+function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
+  if (
+    !isObj(raw) ||
+    typeof raw.schema_id !== "string" ||
+    typeof raw.id !== "string" ||
+    !isObj(raw.fields)
+  ) {
+    return { ok: false, error: "invalid entity record" };
+  }
+  const fields: Record<string, FieldValue> = {};
+  for (const [k, v] of Object.entries(raw.fields)) {
+    const p = parseWireField(v);
+    if (!p.ok) return p;
+    fields[k] = p.value;
+  }
+  return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
+}
+
 export function parseEntityGetResponse(raw: unknown): ParseResult<{
   readonly project_id: string;
   readonly rev: number;
@@ -211,26 +229,37 @@ export function parseEntityGetResponse(raw: unknown): ParseResult<{
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
     !raw.project_id.trim() ||
-    !inRange(raw.rev, Number.MAX_SAFE_INTEGER) ||
-    !isObj(raw.record) ||
-    typeof raw.record.schema_id !== "string" ||
-    typeof raw.record.id !== "string" ||
-    !isObj(raw.record.fields)
+    !inRange(raw.rev, Number.MAX_SAFE_INTEGER)
   ) {
     return { ok: false, error: "invalid EntityGetResponse" };
   }
-  const fields: Record<string, FieldValue> = {};
-  for (const [k, v] of Object.entries(raw.record.fields)) {
-    const p = parseWireField(v);
-    if (!p.ok) return p;
-    fields[k] = p.value;
-  }
+  const record = parseEntityRecord(raw.record);
+  if (!record.ok) return record;
   return {
     ok: true,
-    value: {
-      project_id: raw.project_id,
-      rev: raw.rev,
-      record: { schema_id: raw.record.schema_id, id: raw.record.id, fields },
-    },
+    value: { project_id: raw.project_id, rev: raw.rev, record: record.value },
   };
+}
+
+export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
+  readonly project_id: string;
+  readonly rev: number;
+  readonly records: readonly EntityRecord[];
+}> {
+  if (
+    !isObj(raw) ||
+    typeof raw.project_id !== "string" ||
+    !raw.project_id.trim() ||
+    !inRange(raw.rev, Number.MAX_SAFE_INTEGER) ||
+    !Array.isArray(raw.records)
+  ) {
+    return { ok: false, error: "invalid EntityGetBatchResponse" };
+  }
+  const records: EntityRecord[] = [];
+  for (const item of raw.records) {
+    const record = parseEntityRecord(item);
+    if (!record.ok) return record;
+    records.push(record.value);
+  }
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
 }

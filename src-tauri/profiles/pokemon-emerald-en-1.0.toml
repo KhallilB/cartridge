@@ -57,4 +57,6 @@ tiles_per_secondary = 512
 label = "Map Events"
 trainerbattle_opcode = 0x5C
 linked_trainer_schema = "trainers"
+# Left out: rematches (5, 7), Battle Pyramid (9), two-trainer setup (10, 11), Trainer Hill (12).
+fixed_opponent_battle_types = [0, 1, 2, 3, 4, 6, 8]
 max_script_scan_bytes = 64

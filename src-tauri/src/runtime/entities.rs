@@ -16,6 +16,9 @@ use crate::sdk::{
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
 pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
+/// Matches the search page size, so one page of ids fits one batch.
+pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
+pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// Game-agnostic catalog of Layer 2/3 adapters; add games without modifying `runtime/`.
 #[derive(Clone, Default)]
@@ -143,6 +146,13 @@ pub struct EntityGetResponse {
     pub record: EntityRecord,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityGetBatchResponse {
+    pub project_id: String,
+    pub rev: i64,
+    pub records: Vec<EntityRecord>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EntitySchemasParams {
@@ -167,6 +177,15 @@ struct EntityGetParams {
     project_id: String,
     schema_id: String,
     entity_id: String,
+    rev: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityGetBatchParams {
+    project_id: String,
+    schema_id: String,
+    entity_ids: Vec<String>,
     rev: Option<i64>,
 }
 
@@ -398,6 +417,66 @@ pub fn register_entity_commands(
         },
     )?;
 
+    let (p_reads, c_reads) = (Arc::clone(&platform), catalog.clone());
+    add(
+        reg,
+        "entity_get_batch",
+        "Read several typed entity records of one schema from a verified project revision",
+        RiskLevel::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "schema_id", "entity_ids"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "schema_id": {"type": "string", "minLength": 1},
+                "entity_ids": {
+                    "type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_IDS,
+                    "items": {"type": "string", "minLength": 1}
+                },
+                "rev": {"type": "integer", "minimum": 0}
+            }
+        }),
+        move |p, c| {
+            let platform = Arc::clone(&p_reads);
+            let catalog = c_reads.clone();
+            async move {
+                let r: EntityGetBatchParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                require_non_empty(&r.schema_id, "schema_id")?;
+                validate_rev(r.rev)?;
+                if !(1..=MAX_ENTITY_BATCH_IDS).contains(&r.entity_ids.len()) {
+                    return Err(RuntimeError::InvalidParams(format!(
+                        "entity_ids must hold 1..={MAX_ENTITY_BATCH_IDS} ids"
+                    )));
+                }
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let base_slice = base_rom.as_deref().unwrap_or(&rom);
+                let (adapter, _, _) = match_for_command(
+                    "entity_get_batch",
+                    &*platform,
+                    &catalog,
+                    &rom,
+                    BaseProvenance {
+                        sha256: &proj.base_blob_sha256,
+                        rom: base_slice,
+                    },
+                )?;
+                let records = collect_records(r.entity_ids.into_iter().map(|id| {
+                    adapter
+                        .read_entity(&rom, &r.schema_id, &EntityId::from(id))
+                        .map_err(|e| map_adapter_error("entity_get_batch", e))
+                }))?;
+                to_json(&EntityGetBatchResponse {
+                    project_id: r.project_id,
+                    rev,
+                    records,
+                })
+            }
+        },
+    )?;
+
     let (p_batch, c_batch) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
@@ -586,6 +665,27 @@ pub fn register_entity_commands(
             }
         },
     )
+}
+
+fn collect_records(
+    records: impl IntoIterator<Item = Result<EntityRecord, RuntimeError>>,
+) -> Result<Vec<EntityRecord>, RuntimeError> {
+    let mut bytes = 0usize;
+    let mut out = Vec::new();
+    for record in records {
+        let record = record?;
+        let size = serde_json::to_vec(&record)
+            .map_err(|e| RuntimeError::Internal(e.to_string()))?
+            .len();
+        bytes = bytes.saturating_add(size);
+        if bytes > MAX_ENTITY_BATCH_RESPONSE_BYTES {
+            return Err(RuntimeError::InvalidParams(format!(
+                "records exceed {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes; ask for fewer at a time"
+            )));
+        }
+        out.push(record);
+    }
+    Ok(out)
 }
 
 fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), RuntimeError> {

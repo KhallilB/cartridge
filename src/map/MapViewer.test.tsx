@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
-import { MapViewer } from "./MapViewer";
-import { METATILE_PX } from "./mapModel";
+import { MapViewer as ControlledMapViewer, type MapViewerProps } from "./MapViewer";
+import { FIRST_MAP_VIEW, METATILE_PX } from "./mapModel";
 
 afterEach(cleanup);
+
+function MapViewer(props: Omit<MapViewerProps, "view" | "onViewChange">) {
+  const [view, setView] = useState(FIRST_MAP_VIEW);
+  return <ControlledMapViewer {...props} view={view} onViewChange={setView} />;
+}
 
 function makeMapPayload(rev: number) {
   const tile = new Array<number>(32).fill(0x11);
@@ -71,6 +77,10 @@ function makeEventPayload(
   };
 }
 
+function batchOf(rev: number, payloads: readonly { readonly record: unknown }[]) {
+  return { project_id: "p-1", rev, records: payloads.map((p) => p.record) };
+}
+
 function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
   const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
     const rev = Number(params.rev ?? 0);
@@ -132,10 +142,11 @@ function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
     if (name === "entity_get" && params.schema_id === "maps") {
       return makeMapPayload(rev);
     }
-    if (name === "entity_get" && params.schema_id === "map_events") {
-      return params.entity_id === "0:0:0"
-        ? makeEventPayload(rev, "0:0:0", 1, 1, 1, getRevTid(rev))
-        : makeEventPayload(rev, "0:0:1", 2, 2, 1, "");
+    if (name === "entity_get_batch" && params.schema_id === "map_events") {
+      return batchOf(rev, [
+        makeEventPayload(rev, "0:0:0", 1, 1, 1, getRevTid(rev)),
+        makeEventPayload(rev, "0:0:1", 2, 2, 1, ""),
+      ]);
     }
     throw { code: "UNKNOWN_COMMAND", message: `unexpected ${name}` };
   });
@@ -374,9 +385,11 @@ describe("MapViewer", () => {
         };
       }
       if (name === "entity_get" && params.schema_id === "maps") return makeMapPayload(0);
-      const id = String(params.entity_id);
-      const localId = Number(id.split(":")[2] ?? 0) + 1;
-      return makeEventPayload(0, id, localId, localId - 1, 0, "");
+      const ids = params.entity_ids as readonly string[];
+      return batchOf(
+        0,
+        ids.map((id, i) => makeEventPayload(0, id, i + 1, i, 0, "")),
+      );
     });
     const client: StudioClient = {
       mode: "tauri",
@@ -399,5 +412,58 @@ describe("MapViewer", () => {
     npc2.focus();
     fireEvent.keyDown(npc2, { key: "ArrowDown" });
     expect(document.activeElement).toBe(npc3);
+  });
+
+  it("stops loading a map once the user has switched to another", async () => {
+    let finishFirst = () => {};
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_search" && params.schema_id === "maps") {
+        return {
+          project_id: "p-1",
+          rev: 0,
+          schema_id: "maps",
+          items: ["0:0", "0:1"].map((id) => ({ id, label: `Map ${id}` })),
+          total: 2,
+          offset: 0,
+          limit: 50,
+          truncated: false,
+          next_offset: null,
+        };
+      }
+      if (name === "entity_get" && params.entity_id === "0:0") {
+        return new Promise((resolve) => {
+          finishFirst = () => resolve(makeMapPayload(0));
+        });
+      }
+      return new Promise(() => {});
+    });
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      invokeCommand,
+      subscribeStudioEvents: () => () => {},
+    };
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+    const asked = (id: string) =>
+      invokeCommand.mock.calls.some(([, p]) => p.entity_id === id || p.query === `${id}:`);
+    await waitFor(() => expect(asked("0:0")).toBe(true));
+
+    fireEvent.click(screen.getByRole("combobox", { name: /Map/ }));
+    const option = await screen.findByRole("option", { name: "Map 0:1" });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(asked("0:1")).toBe(true));
+
+    finishFirst();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(invokeCommand.mock.calls.some(([, p]) => p.schema_id === "map_events")).toBe(false);
   });
 });

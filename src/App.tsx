@@ -317,12 +317,14 @@ export function App({
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
-              map={
+              map={(view, onViewChange) => (
                 <MapViewer
                   client={client}
                   projectId={ready.project.project.id}
                   headRev={ready.project.project.head_rev}
                   schemas={ready.schemas}
+                  view={view}
+                  onViewChange={onViewChange}
                   onSelectLinkedEntity={(sel) => {
                     leaveEntity(() => {
                       store.selectEntity(sel);
@@ -331,7 +333,7 @@ export function App({
                     });
                   }}
                 />
-              }
+              )}
               agent={
                 <AgentChatPane
                   client={client}

@@ -15,6 +15,8 @@ export interface EmulatorSession {
   readonly pollError: string | null;
   /** Runs commands one at a time, so a key release cannot overtake its press. */
   readonly run: (name: string, params: Record<string, unknown>) => Promise<CommandResult>;
+  /** Waits for commands already sent but holds up none, as a script can delay its answer. */
+  readonly read: EmulatorSession["run"];
   /** Like `run`, for commands that answer with the new emulator status. */
   readonly control: (name: string, params: Record<string, unknown>) => Promise<CommandResult>;
 }
@@ -39,23 +41,29 @@ export function useEmulatorSession(client: StudioClient, enabled: boolean): Emul
   const issued = useRef(0);
   const pending = useRef(0);
 
+  const read = useCallback<EmulatorSession["read"]>(
+    async (name, params) => {
+      await queue.current;
+      try {
+        return { ok: true, raw: await client.invokeCommand(name, params) };
+      } catch (err) {
+        return { ok: false, error: parseErrorPayload(err) };
+      }
+    },
+    [client],
+  );
+
   const run = useCallback<EmulatorSession["run"]>(
     (name, params) => {
       issued.current += 1;
       pending.current += 1;
-      const job = queue.current.then(async (): Promise<CommandResult> => {
-        try {
-          return { ok: true, raw: await client.invokeCommand(name, params) };
-        } catch (err) {
-          return { ok: false, error: parseErrorPayload(err) };
-        } finally {
-          pending.current -= 1;
-        }
+      const job = read(name, params).finally(() => {
+        pending.current -= 1;
       });
       queue.current = job;
       return job;
     },
-    [client],
+    [read],
   );
 
   const control = useCallback<EmulatorSession["control"]>(
@@ -107,5 +115,5 @@ export function useEmulatorSession(client: StudioClient, enabled: boolean): Emul
     };
   }, [client, enabled]);
 
-  return { view, pollError, run, control };
+  return { view, pollError, run, read, control };
 }

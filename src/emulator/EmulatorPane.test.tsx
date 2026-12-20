@@ -242,6 +242,32 @@ describe("EmulatorPane while switching projects", () => {
     expect(backend.emu.paused).toBe(paused);
   });
 
+  it("plays the next project at once while an agent's script holds up status reads", async () => {
+    const { client, emu, show } = await playing();
+    const invoke = client.invokeCommand;
+    let scriptEnds = () => {};
+    const script = new Promise<void>((resolve) => {
+      scriptEnds = resolve;
+    });
+    Object.assign(client, {
+      invokeCommand: async (name: string, params: Record<string, unknown>) => {
+        const answer = await invoke(name, params);
+        if (name === "emu_capture_frame") await script;
+        return answer;
+      },
+    });
+    show(projectAt(0, "p2"));
+    await advance(FRAME_MS);
+    emu.headRev = 0;
+    await press(/^Play r0/);
+    expect(emu.loaded?.project).toBe("p2");
+
+    // The held-up answer still describes the old game, so it must not pause the new one.
+    scriptEnds();
+    await advance(FRAME_MS);
+    expect(emu.paused).toBe(false);
+  });
+
   it("says so when the game left behind could not be paused", async () => {
     const backend = fakeBackend();
     const { show } = await playing(backend);

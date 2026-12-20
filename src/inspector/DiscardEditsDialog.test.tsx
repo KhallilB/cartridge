@@ -130,7 +130,12 @@ describe("leaving unsaved inspector edits", () => {
       tab: "Inspector",
       button: "Approve & Materialize",
     },
-    { action: "undoing a revision", proposal: null, tab: "Changes", button: "Undo to r0" },
+    {
+      action: "undoing a revision",
+      proposal: null,
+      tab: "Changes",
+      button: "Revert to Original",
+    },
   ])("asks before $action replaces them", async ({ proposal, tab, button }) => {
     const preview = createPreviewStudioClient();
     const committed = vi.fn();

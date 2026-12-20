@@ -272,7 +272,7 @@ describe("EmulatorPane while switching projects", () => {
     show(projectAt(0, "p2"));
     await advance(FRAME_MS);
     emu.headRev = 0;
-    await press(/^Play r0/);
+    await press(/^Play$/);
     expect(emu.loaded?.project).toBe("p2");
 
     // The held-up answer still describes the old game, so it must not pause the new one.

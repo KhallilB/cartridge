@@ -93,6 +93,55 @@ describe("AgentOnboarding", () => {
     );
   });
 
+  it("keeps a typed key when another field needs fixing first", async () => {
+    const agent = makeAgent();
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-new" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await screen.findByRole("alert");
+
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "m" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith(expect.objectContaining({ api_key: "sk-new" })),
+    );
+  });
+
+  it("does not send a new provider's key to the previous provider's endpoint", async () => {
+    const agent = makeAgent();
+    render(
+      <AgentOnboarding
+        agent={agent}
+        initialStatus={{
+          configured: true,
+          provider: "open_ai_compatible",
+          model: "m",
+          base_url: "https://proxy.example/v1",
+          has_key: true,
+        }}
+        onConfigured={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    const option = await screen.findByRole("option", { name: "Anthropic" });
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option, { detail: 1 });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toContain("Anthropic"),
+    );
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant" } });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith({
+        provider: "anthropic",
+        model: "m",
+        base_url: null,
+        api_key: "sk-ant",
+      }),
+    );
+  });
+
   it("clears secret and shows inline error when agent_configure rejects", async () => {
     const agent = makeAgent({
       configure: vi.fn(async () => {

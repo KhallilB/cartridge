@@ -65,8 +65,6 @@ export function AgentOnboarding({
   };
 
   const configureFromForm = async (): Promise<AgentStatus | null> => {
-    const rawKey = apiKeyRef.current?.value.trim() ?? "";
-    clearSecretInput();
     setError(null);
     setNotice(null);
 
@@ -80,6 +78,8 @@ export function AgentOnboarding({
       setError(urlError);
       return null;
     }
+    const rawKey = apiKeyRef.current?.value.trim() ?? "";
+    clearSecretInput();
     return agent.configure({
       provider,
       model: trimmedModel,
@@ -145,7 +145,10 @@ export function AgentOnboarding({
           value={provider}
           options={PROVIDER_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
           onValueChange={(next) => {
-            if (isProviderKind(next)) setProvider(next);
+            if (!isProviderKind(next) || next === provider) return;
+            setProvider(next);
+            // The old endpoint would otherwise receive the new provider's key.
+            setBaseUrl("");
           }}
         />
         <Input

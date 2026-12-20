@@ -258,7 +258,7 @@ pub fn register_project_commands_with_adapters(
                 let r: ProbeParams = parse(p)?;
                 match (r.rom_path, r.base_blob_sha256) {
                     (Some(rom_path), None) => {
-                        if matches!(c.caller, CallerKind::McpAgent { .. }) {
+                        if c.caller != CallerKind::Ui {
                             return Err(RuntimeError::LocalApprovalRequired {
                                 command: "rom_probe".into(),
                             });

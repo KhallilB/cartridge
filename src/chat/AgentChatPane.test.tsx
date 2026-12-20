@@ -399,4 +399,45 @@ describe("AgentChatPane", () => {
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(input.value).toBe("Keep this prompt");
   });
+
+  it("moves focus to the message box on Send, so Esc reaches Stop", async () => {
+    const agent = makeAgent({ sendMessage: vi.fn(() => new Promise<AgentTurnReply>(() => {})) });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+      />,
+    );
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Go" } });
+    const sendButton = screen.getByRole("button", { name: "Send" });
+    sendButton.focus();
+    fireEvent.click(sendButton);
+    await screen.findByRole("button", { name: "Stop (Esc)" });
+    expect(document.activeElement).toBe(box);
+    fireEvent.keyDown(box, { key: "Escape" });
+    expect(agent.cancelTurn).toHaveBeenCalled();
+  });
+
+  it("opens setup even when the saved settings cannot be read", async () => {
+    const agent = makeAgent({
+      status: vi.fn(async () => {
+        throw { code: "KEYCHAIN_ERROR", message: "keychain denied" };
+      }),
+    });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
+    expect(await screen.findByRole("heading", { name: "Connect an agent" })).toBeTruthy();
+  });
 });

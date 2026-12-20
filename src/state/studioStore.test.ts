@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { buildChatTimeline } from "../chat/model";
 import type { StudioClient } from "../ipc/client";
 import type {
   EntitySchemasResponse,
@@ -223,6 +224,28 @@ describe("StudioStore", () => {
     }
 
     expect(store.getSnapshot().activity.map((e) => e.seq)).toEqual([3, 4, 5]);
+  });
+
+  it("keeps earlier activity through a long streamed reply", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client, { maxActivity: 5 });
+    await store.connect("proj-1");
+    const send = (seq: number, kind: string, payload: unknown) =>
+      fake.emit({ seq, project_id: "proj-1", kind, payload, timestamp_ms: seq });
+
+    send(1, "revision.committed", { rev: 1 });
+    send(2, "agent.message", { turn_id: "t1", content: "First answer", done: true });
+    for (let i = 0; i < 50; i += 1)
+      send(3 + i, "agent.message", { turn_id: "t2", delta: `${i},`, done: false });
+    const reply = Array.from({ length: 50 }, (_, i) => `${i},`).join("");
+
+    const { activity, lastSeq } = store.getSnapshot();
+    expect(lastSeq).toBe(52);
+    expect(buildChatTimeline(activity, [])).toMatchObject([
+      { kind: "revision", rev: 1 },
+      { kind: "assistant", text: "First answer", done: true },
+      { kind: "assistant", text: reply, done: false },
+    ]);
   });
 
   it("unsubscribes cleanly on disconnect and updates entity selection", async () => {

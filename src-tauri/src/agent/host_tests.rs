@@ -12,7 +12,9 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::net::TcpListener;
 
-use crate::agent::config::{AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind};
+use crate::agent::config::{
+    AgentConfigStore, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
+};
 use crate::agent::config_tests::MemorySecretStore;
 use crate::agent::host::{AgentHost, AgentSendInput};
 use crate::persistence::store::ProjectStore;
@@ -22,6 +24,13 @@ use crate::runtime::writer::ProjectWriter;
 
 pub(super) async fn setup_host(
     label: &str,
+) -> (std::path::PathBuf, Arc<AgentHost>, ProjectWriter, EventBus) {
+    setup_host_with(label, Arc::new(MemorySecretStore::new())).await
+}
+
+pub(super) async fn setup_host_with(
+    label: &str,
+    secrets: Arc<dyn SecretStore>,
 ) -> (std::path::PathBuf, Arc<AgentHost>, ProjectWriter, EventBus) {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -41,7 +50,7 @@ pub(super) async fn setup_host(
         .expect("create project");
     let mut reg = CommandRegistry::new();
     register_core_commands(&mut reg).expect("register core");
-    let cfg_store = AgentConfigStore::new(&dir, Arc::new(MemorySecretStore::new()));
+    let cfg_store = AgentConfigStore::new(&dir, secrets);
     let host = Arc::new(
         AgentHost::new(
             cfg_store,

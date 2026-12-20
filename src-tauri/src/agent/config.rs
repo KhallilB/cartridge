@@ -79,6 +79,8 @@ pub enum AgentError {
     NotConfigured,
     Cancelled,
     Provider(String),
+    /// HTTP 400 or 413: the provider refused this request, often for its size.
+    Rejected(String),
     Keychain(String),
     Internal(String),
 }
@@ -89,7 +91,7 @@ impl AgentError {
             Self::InvalidParams(_) => "INVALID_PARAMS",
             Self::NotConfigured => "AGENT_NOT_CONFIGURED",
             Self::Cancelled => "TURN_CANCELLED",
-            Self::Provider(_) => "PROVIDER_ERROR",
+            Self::Provider(_) | Self::Rejected(_) => "PROVIDER_ERROR",
             Self::Keychain(_) => "KEYCHAIN_ERROR",
             Self::Internal(_) => "INTERNAL",
         }
@@ -108,7 +110,7 @@ impl fmt::Display for AgentError {
             Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::Cancelled => f.write_str("agent turn cancelled"),
-            Self::Provider(m) => write!(f, "provider error: {m}"),
+            Self::Provider(m) | Self::Rejected(m) => write!(f, "provider error: {m}"),
             Self::Keychain(m) => write!(f, "keychain error: {m}"),
             Self::Internal(m) => write!(f, "internal error: {m}"),
         }

@@ -332,6 +332,13 @@ impl ProjectStore {
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
         if let Some(existing) = prev.optional()? {
+            if existing.expected_revision != p.expected_revision
+                || existing.patch_json != p.patch_json
+            {
+                return Err(E::InvalidInput(
+                    "request_id already names a different proposal".into(),
+                ));
+            }
             return Ok((existing, false));
         }
         let id_used: bool = tx.query_row(

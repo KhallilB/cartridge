@@ -42,6 +42,8 @@ export interface SchemaInspectorProps {
   readonly followAgent?: boolean;
   readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
+  /** Wraps an approval here, since the new revision resets this draft. */
+  readonly onBeforeCommit?: (run: () => void) => void;
   readonly onReload?: () => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
   /** Reports whether leaving this entity would lose edits. */
@@ -240,6 +242,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           scheme={p.scheme}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
+          onBeforeApprove={p.onBeforeCommit}
           onRejected={() => p.onReload?.()}
         />
       ) : null}

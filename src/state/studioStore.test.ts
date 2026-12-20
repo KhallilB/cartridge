@@ -341,6 +341,44 @@ describe("StudioStore", () => {
     resolvers[2]?.();
   });
 
+  it("waits for a snapshot requested after the call, not one already in flight", async () => {
+    let head = 0;
+    const releases: Array<() => void> = [];
+    const fake = createFakeClient({
+      onInvoke: async (name) => {
+        if (name === "project_get") {
+          const snapshot = makeSnapshot(head);
+          await new Promise<void>((resolve) => releases.push(resolve));
+          return snapshot;
+        }
+        return name === "entity_schemas" ? makeSchemas(0) : [];
+      },
+    });
+    const store = createStudioStore(fake.client);
+    const headShown = () => {
+      const { connection } = store.getSnapshot();
+      return connection.status === "ready" ? connection.project.project.head_rev : null;
+    };
+    const connected = store.connect("proj-1");
+    releases[0]?.();
+    await connected;
+
+    // The proposal event starts a read of r0, then the commit lands before that read returns.
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "proposal.created",
+      payload: {},
+      timestamp_ms: 1,
+    });
+    head = 1;
+    const seen = store.reconnect().then(headShown);
+    releases[1]?.();
+    await vi.waitFor(() => expect(releases).toHaveLength(3));
+    releases[2]?.();
+    expect(await seen).toBe(1);
+  });
+
   it("refreshes snapshot once async event subscription finishes establishing", async () => {
     const subscribedCbs: Array<() => void> = [];
     let rev = 0;

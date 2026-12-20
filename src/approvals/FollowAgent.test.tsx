@@ -194,4 +194,45 @@ describe("Follow Agent mode", () => {
     fireEvent.click(followToggle);
     expect(await screen.findByRole("dialog")).toBeTruthy();
   });
+
+  it("keeps receiving agent events while an approval refreshes the project", async () => {
+    const base = createPreviewStudioClient();
+    const committed = vi.fn();
+    let subscriptions = 0;
+    const client = {
+      ...base,
+      // A second Tauri listen() takes time to attach, and events before then are lost.
+      subscribeStudioEvents: (...args: Parameters<typeof base.subscribeStudioEvents>) =>
+        subscriptions++ === 0 ? base.subscribeStudioEvents(...args) : () => {},
+      invokeCommand: async (name: string, params: Record<string, unknown>) => {
+        if (name === "proposal_list")
+          return [
+            {
+              id: "prop-restore",
+              project_id: PREVIEW_PROJECT_ID,
+              request_id: "req-restore",
+              expected_revision: 0,
+              patch_json: JSON.stringify({ kind: "revert_to_revision", target_revision: 0 }),
+              status: committed.mock.calls.length > 0 ? "committed" : "pending",
+              reject_reason: null,
+              expires_at: Math.floor(Date.now() / 1000) + 300,
+              created_at: Math.floor(Date.now() / 1000),
+            },
+          ];
+        if (name === "changes_commit") {
+          committed();
+          return { rev: 1 };
+        }
+        return base.invokeCommand(name, params);
+      },
+    };
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Approve & Materialize" }));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "Approve & Materialize" })).toBeNull(),
+    );
+
+    client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Still working"));
+    expect(await screen.findByText(/· seq 1$/)).toBeTruthy();
+  });
 });

@@ -48,6 +48,7 @@ function EntityInspectorSlot({
   entityId,
   client,
   onReload,
+  onBeforeCommit,
   onNotify,
   onUnsavedChange,
   agentFocus,
@@ -58,6 +59,7 @@ function EntityInspectorSlot({
   readonly entityId: string;
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
+  readonly onBeforeCommit: (run: () => void) => void;
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onUnsavedChange: (unsaved: boolean) => void;
   readonly agentFocus: AgentFocus | null;
@@ -129,6 +131,7 @@ function EntityInspectorSlot({
       agentFocus={agentFocus}
       followAgent={followAgent}
       onCommitted={onReload}
+      onBeforeCommit={onBeforeCommit}
       onReload={() => {
         void onReload();
       }}
@@ -243,7 +246,8 @@ export function App({
         schema={selectedSchema}
         entityId={state.selection.entityId}
         client={client}
-        onReload={() => store.reconnect()}
+        onReload={() => store.refresh()}
+        onBeforeCommit={leaveEntity}
         onNotify={(notice) => {
           toastManager.add(notice);
         }}
@@ -337,13 +341,14 @@ export function App({
                   schemas={ready.schemas}
                   activity={state.activity}
                   proposals={ready.proposals}
-                  onCommitted={() => store.reconnect()}
+                  onCommitted={() => store.refresh()}
                   onBeforeRewind={leaveEntity}
                   onNotify={(notice) => toastManager.add(notice)}
                 />
               }
               inspectorTabRef={inspectorTabRef}
-              onCommitted={() => store.reconnect()}
+              onCommitted={() => store.refresh()}
+              onBeforeCommit={leaveEntity}
               onNotify={(notice) => toastManager.add(notice)}
             />
           ) : (

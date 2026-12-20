@@ -60,9 +60,10 @@ fn rom_for_shipped_config(cfg: &MapTableConfig) -> Vec<u8> {
         put(&mut rom, tileset + 4, ptr(ZEROES));
         put(&mut rom, tileset + 8, ptr(palettes));
         put(&mut rom, tileset + 0x0C, ptr(ZEROES));
-        for entry in rom[palettes..palettes + 0x200].chunks_exact_mut(2) {
-            entry.copy_from_slice(&color.to_le_bytes());
-        }
+        rom[palettes..palettes + 0x200]
+            .as_chunks_mut::<2>()
+            .0
+            .fill(color.to_le_bytes());
     }
     rom
 }

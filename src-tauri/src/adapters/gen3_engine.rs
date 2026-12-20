@@ -204,6 +204,8 @@ impl Gen3Adapter {
     }
 
     fn verify_rom_bytes(&self, rom: &[u8], base: Option<BaseProvenance<'_>>) -> Result<(), String> {
+        #[cfg(test)]
+        tests::ROM_VERIFICATIONS.with(|n| n.set(n.get() + 1));
         if rom.len() != self.profile.signatures.rom_size || rom.len() < GBA_HEADER_LEN {
             return Err(format!(
                 "ROM size mismatch: expected {}, got {}",
@@ -511,8 +513,32 @@ impl GameAdapter for Gen3Adapter {
         edit: &StagedEdit,
         base: Option<BaseProvenance<'_>>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
+        self.stage_edits_with_base(rom, std::slice::from_ref(edit), base)
+    }
+
+    fn stage_edits_with_base(
+        &self,
+        rom: &[u8],
+        edits: &[StagedEdit],
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
         self.verify_rom_bytes(rom, base)
             .map_err(AdapterError::DowngradedToLayer1)?;
+        let mut patches = Vec::new();
+        for edit in edits {
+            patches.extend(self.stage_on_verified_rom(rom, edit)?);
+        }
+        Ok(patches)
+    }
+}
+
+impl Gen3Adapter {
+    /// Callers must have passed `verify_rom_bytes` for this ROM first.
+    fn stage_on_verified_rom(
+        &self,
+        rom: &[u8],
+        edit: &StagedEdit,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
         if (edit.schema_id == "maps" && self.profile.tables.maps.is_some())
             || (edit.schema_id == "map_events" && self.profile.tables.map_events.is_some())
         {
@@ -1154,20 +1180,15 @@ fn find_field<'a>(
 }
 
 fn parse_entity_index(schema_id: &str, id: &EntityId, count: usize) -> Result<usize, AdapterError> {
-    let idx: usize = id
-        .as_str()
+    // "01" and "+1" also parse as 1; one spelling per record lets callers compare ids as text.
+    id.as_str()
         .parse()
-        .map_err(|_| AdapterError::UnknownEntity {
+        .ok()
+        .filter(|idx: &usize| *idx < count && idx.to_string() == id.as_str())
+        .ok_or_else(|| AdapterError::UnknownEntity {
             schema_id: schema_id.to_owned(),
             id: id.clone(),
-        })?;
-    if idx >= count {
-        return Err(AdapterError::UnknownEntity {
-            schema_id: schema_id.to_owned(),
-            id: id.clone(),
-        });
-    }
-    Ok(idx)
+        })
 }
 
 fn record_span(
@@ -1348,6 +1369,11 @@ pub(crate) mod tests {
             .iter()
             .fold(0u8, |acc, &b| acc.wrapping_add(b));
         0u8.wrapping_sub(sum.wrapping_add(0x19))
+    }
+
+    thread_local! {
+        /// Full ROM checks on this thread; each one hashes the whole image.
+        pub(crate) static ROM_VERIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     pub(crate) fn synthetic_emerald_fixture() -> (Vec<u8>, Gen3Adapter) {

@@ -129,13 +129,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
       );
       const pid =
-        typeof res === "object" &&
-        res !== null &&
-        "id" in res &&
-        typeof res.id === "string" &&
-        res.id.trim()
-          ? res.id
-          : `prop-${reqId}`;
+        typeof res === "object" && res !== null && "id" in res && typeof res.id === "string"
+          ? res.id.trim()
+          : "";
+      if (!pid)
+        throw { code: "INVALID_RESPONSE", message: "The staged edit came back without an id" };
       const commitRes = await p.client.invokeCommand("changes_commit", {
         project_id: p.projectId,
         proposal_id: pid,

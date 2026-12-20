@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::tests::{build_runtime, TempDir};
-use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
+use crate::adapters::gen3_engine::tests::{synthetic_emerald_fixture, ROM_VERIFICATIONS};
 use crate::adapters::gen3_engine::Gen3Adapter;
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, EntityId, EntityRecord, EntitySchema, EntitySummary,
@@ -194,4 +194,114 @@ fn record_batches_stop_at_the_byte_budget() {
         .map(|records| records.len())
         .expect_err("over budget");
     assert_eq!(err.code(), "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn batch_edits_to_one_record_are_checked_together() {
+    let (rom, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new("batch-merge");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    ctx.writer
+        .create_project("p1", "Emerald Fixture", &rom)
+        .await
+        .expect("create project");
+    let edit = |id: &str, field: &str, value: u8| json!({"schema_id": "trainers", "entity_id": id, "fields": {field: {"kind": "u8", "value": value}}});
+
+    // Trainer 1 has two party members, so each edit is valid until the party shrinks to one.
+    for (why, edits) in [
+        (
+            "edits a member the batch removes",
+            [edit("1", "party_size", 1), edit("1", "party_1_lvl", 40)],
+        ),
+        (
+            "names the trainer two ways",
+            [edit("1", "party_size", 1), edit("01", "party_1_lvl", 40)],
+        ),
+        (
+            "sets one field twice",
+            [edit("1", "party_0_lvl", 40), edit("1", "party_0_lvl", 40)],
+        ),
+    ] {
+        let err = reg
+            .dispatch(
+                "entity_batch_propose",
+                json!({"project_id": "p1", "request_id": why, "expected_revision": 0, "edits": edits}),
+                &ctx,
+            )
+            .await
+            .expect_err(why);
+        assert_eq!(err.code(), "INVALID_PARAMS", "{why}");
+    }
+}
+
+#[tokio::test]
+async fn batch_size_is_capped_and_does_not_add_rom_verifications() {
+    let (rom, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new("batch-cost");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    ctx.writer
+        .create_project("p1", "Emerald Fixture", &rom)
+        .await
+        .expect("create project");
+    let level = |id: &str| json!({"schema_id": "trainers", "entity_id": id, "fields": {"party_0_lvl": {"kind": "u8", "value": 40}}});
+    let mut costs = Vec::new();
+    for (request, edits, accepted) in [
+        ("one", vec![level("1")], true),
+        ("two", vec![level("1"), level("2")], true),
+        ("too-many", vec![level("1"); 101], false),
+    ] {
+        ROM_VERIFICATIONS.set(0);
+        let result = reg
+            .dispatch(
+                "entity_batch_propose",
+                json!({"project_id": "p1", "request_id": request, "expected_revision": 0, "edits": edits}),
+                &ctx,
+            )
+            .await;
+        assert_eq!(result.is_ok(), accepted, "{request}");
+        costs.push(ROM_VERIFICATIONS.get());
+    }
+    assert_eq!(costs[1], costs[0], "a second edit verified the ROM again");
+    assert_eq!(costs[2], 0, "an oversized batch was not refused up front");
+}
+
+#[tokio::test]
+async fn one_request_id_can_be_used_in_several_projects() {
+    let (rom, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new("request-scope");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    for project in ["a", "b", "a-x"] {
+        ctx.writer
+            .create_project(project, "Emerald Fixture", &rom)
+            .await
+            .expect("create project");
+    }
+    let fields = json!({"party_0_lvl": {"kind": "u8", "value": 40}});
+    for (command, extra) in [
+        (
+            "entity_propose",
+            json!({"schema_id": "trainers", "entity_id": "1", "fields": fields}),
+        ),
+        (
+            "entity_batch_propose",
+            json!({"edits": [{"schema_id": "trainers", "entity_id": "1", "fields": fields}]}),
+        ),
+        (
+            "checkpoint_pin_propose",
+            json!({"rev": 0, "label": "Start"}),
+        ),
+    ] {
+        // "a" + "x-r" and "a-x" + "r" must not join into one id either.
+        for (project, request) in [("a", "r"), ("b", "r"), ("a", "x-r"), ("a-x", "r")] {
+            let mut params = extra.clone();
+            params["project_id"] = json!(project);
+            params["request_id"] = json!(format!("{request}-{command}"));
+            params["expected_revision"] = json!(0);
+            let proposal = reg
+                .dispatch(command, params, &ctx)
+                .await
+                .unwrap_or_else(|e| panic!("{command} in {project}: {e:?}"));
+            assert_eq!(proposal["project_id"], project);
+        }
+    }
 }

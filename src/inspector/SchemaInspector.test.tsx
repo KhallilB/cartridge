@@ -423,6 +423,25 @@ describe("SchemaInspector", () => {
     expect(screen.queryByText(/Invalid hex/i)).toBeNull();
   });
 
+  it("reports a staged edit without an id instead of committing a guessed one", async () => {
+    const invoke = vi.fn().mockResolvedValue({});
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={TRAINER_LIKE_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "MIRA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Save failed");
+    expect(invoke.mock.calls.map(([name]) => name)).toEqual(["entity_propose"]);
+  });
+
   it("renders and validates only fields present on sparse entity records so Save stays enabled", async () => {
     const invoke = vi
       .fn()

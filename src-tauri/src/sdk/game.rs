@@ -107,6 +107,29 @@ pub enum AdapterError {
         rom_len: usize,
     },
     CodecError(String),
+    /// A batch edit failed; names the record so the caller can find it.
+    InRecord {
+        schema_id: String,
+        id: EntityId,
+        source: Box<AdapterError>,
+    },
+}
+
+impl AdapterError {
+    /// Errors that already name the record, or concern the whole ROM, pass through.
+    pub fn in_record(self, edit: &StagedEdit) -> Self {
+        match self {
+            Self::DowngradedToLayer1(_)
+            | Self::UnknownSchema(_)
+            | Self::UnknownEntity { .. }
+            | Self::InRecord { .. } => self,
+            other => Self::InRecord {
+                schema_id: edit.schema_id.clone(),
+                id: edit.id.clone(),
+                source: Box::new(other),
+            },
+        }
+    }
 }
 
 impl fmt::Display for AdapterError {
@@ -137,6 +160,11 @@ impl fmt::Display for AdapterError {
                 "adapter access out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
             ),
             Self::CodecError(msg) => write!(f, "codec error: {msg}"),
+            Self::InRecord {
+                schema_id,
+                id,
+                source,
+            } => write!(f, "{schema_id} {id}: {source}"),
         }
     }
 }
@@ -199,7 +227,10 @@ pub trait GameAdapter: Send + Sync {
     ) -> Result<Vec<BytePatch>, AdapterError> {
         let mut patches = Vec::new();
         for edit in edits {
-            patches.extend(self.stage_edit_with_base(rom, edit, base)?);
+            patches.extend(
+                self.stage_edit_with_base(rom, edit, base)
+                    .map_err(|e| e.in_record(edit))?,
+            );
         }
         Ok(patches)
     }

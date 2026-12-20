@@ -67,10 +67,12 @@ export function MapViewer({
   const { mapId: selectedMapId, scale } = view;
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerState>({ status: "loading" });
+  const [listError, setListError] = useState<string | null>(null);
   const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
 
   useEffect(() => {
     let active = true;
+    setListError(null);
     const loadMaps = async () => {
       const items: EntitySummary[] = [];
       for (let page = 0, offset = 0; page < MAX_MAP_PAGES; page++) {
@@ -94,7 +96,7 @@ export function MapViewer({
       );
     };
     void loadMaps().catch((err) => {
-      if (active) setViewer({ status: "error", message: parseErrorPayload(err).message });
+      if (active) setListError(parseErrorPayload(err).message);
     });
     return () => {
       active = false;
@@ -223,7 +225,13 @@ export function MapViewer({
         </div>
       </div>
 
-      {viewer.status === "error" ? (
+      {listError ? (
+        <p className="wb-empty" role="alert">
+          Failed to load map list: {listError}
+        </p>
+      ) : null}
+
+      {listError && !selectedMapId ? null : viewer.status === "error" ? (
         <p className="wb-empty" role="alert">
           Failed to load map: {viewer.message}
         </p>

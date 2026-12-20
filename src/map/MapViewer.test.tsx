@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { MapViewer as ControlledMapViewer, type MapViewerProps } from "./MapViewer";
-import { FIRST_MAP_VIEW, METATILE_PX } from "./mapModel";
+import { FIRST_MAP_VIEW, METATILE_PX, type MapView } from "./mapModel";
 
 afterEach(cleanup);
 
@@ -350,6 +350,65 @@ describe("MapViewer", () => {
 
     expect((await screen.findByRole("alert")).textContent).toContain("corrupt map");
     expect(screen.getByRole("combobox", { name: /Map/i })).toBeTruthy();
+  });
+
+  it("shows a map-list failure instead of loading forever when no map is remembered", async () => {
+    const invokeCommand = vi.fn(async () => {
+      throw { code: "IO", message: "list unavailable" };
+    });
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      invokeCommand,
+      subscribeStudioEvents: () => () => {},
+    };
+    render(
+      <MapViewer client={client} projectId="p-1" headRev={0} onSelectLinkedEntity={vi.fn()} />,
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("list unavailable");
+    expect(screen.queryByText("Loading map…")).toBeNull();
+  });
+
+  it("keeps a map-list failure visible after the remembered map loads", async () => {
+    let finishMap = () => {};
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_search" && params.schema_id === "maps") {
+        throw { code: "IO", message: "list unavailable" };
+      }
+      if (name === "entity_get" && params.schema_id === "maps") {
+        return new Promise((resolve) => {
+          finishMap = () => resolve(makeMapPayload(0));
+        });
+      }
+      return new Promise(() => {});
+    });
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      invokeCommand,
+      subscribeStudioEvents: () => () => {},
+    };
+    function RememberedMap() {
+      const [view, setView] = useState<MapView>({ ...FIRST_MAP_VIEW, mapId: "0:0" });
+      return (
+        <ControlledMapViewer
+          client={client}
+          projectId="p-1"
+          headRev={0}
+          schemas={[{ id: "maps", label: "Maps", fields: [] }]}
+          onSelectLinkedEntity={vi.fn()}
+          view={view}
+          onViewChange={setView}
+        />
+      );
+    }
+    render(<RememberedMap />);
+
+    expect((await screen.findByRole("alert")).textContent).toContain("list unavailable");
+    finishMap();
+    await screen.findByLabelText(/Map 0:0/);
+    expect(screen.getByRole("alert").textContent).toContain("list unavailable");
   });
 
   it("advances arrow navigation from the currently focused event button", async () => {

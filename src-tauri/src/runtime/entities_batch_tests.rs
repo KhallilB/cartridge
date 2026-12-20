@@ -235,6 +235,29 @@ async fn batch_edits_to_one_record_are_checked_together() {
 }
 
 #[tokio::test]
+async fn batch_errors_name_the_record_that_failed() {
+    let (rom, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new("batch-names");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    ctx.writer
+        .create_project("p1", "Emerald Fixture", &rom)
+        .await
+        .expect("create project");
+    let level = |id: &str, slot: u8| json!({"schema_id": "trainers", "entity_id": id, "fields": {format!("party_{slot}_lvl"): {"kind": "u8", "value": 40}}});
+
+    // Trainer 2 has one party member, so slot 1 is the only bad edit.
+    let err = reg
+        .dispatch(
+            "entity_batch_propose",
+            json!({"project_id": "p1", "request_id": "b-names", "expected_revision": 0, "edits": [level("1", 1), level("2", 1)]}),
+            &ctx,
+        )
+        .await
+        .expect_err("slot 1 on trainer 2");
+    assert!(err.to_string().contains("trainers 2"), "{err}");
+}
+
+#[tokio::test]
 async fn batch_size_is_capped_and_does_not_add_rom_verifications() {
     let (rom, adapter) = synthetic_emerald_fixture();
     let dir = TempDir::new("batch-cost");

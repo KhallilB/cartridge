@@ -48,6 +48,8 @@ export interface StudioState {
   readonly selection: EntitySelection | null;
   readonly followAgent: boolean;
   readonly agentFocus: AgentFocus | null;
+  readonly emuInputOwner: "human" | "agent" | null;
+  readonly emuAgentKeys: number;
   readonly streamError: ErrorPayload | null;
 }
 
@@ -90,6 +92,10 @@ function appendActivity(
   return [...activity.slice(Math.max(0, activity.length - max + 1)), event];
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
 function streamedDelta({ kind, payload }: StudioEvent) {
   if (kind !== "agent.message" || typeof payload !== "object" || payload === null) return null;
   if (!("turn_id" in payload && "delta" in payload && "done" in payload)) return null;
@@ -114,6 +120,8 @@ export function createStudioStore(
     selection: null,
     followAgent: false,
     agentFocus: null,
+    emuInputOwner: null,
+    emuAgentKeys: 0,
     streamError: null,
   };
 
@@ -255,6 +263,8 @@ export function createStudioStore(
 
         let nextAgentFocus = state.agentFocus;
         let nextSelection = state.selection;
+        let nextEmuOwner = state.emuInputOwner;
+        let nextEmuAgentKeys = state.emuAgentKeys;
         if (event.kind === "agent.focus") {
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
           if (parsedFocus.ok) {
@@ -267,6 +277,15 @@ export function createStudioStore(
               };
             }
           }
+        } else if (event.kind === "emu.input" && isRecord(event.payload)) {
+          if (event.payload.source === "agent" && typeof event.payload.keys === "number") {
+            nextEmuAgentKeys = event.payload.keys;
+          }
+        } else if (event.kind === "emu.takeover" && isRecord(event.payload)) {
+          if (event.payload.owner === "human" || event.payload.owner === "agent") {
+            nextEmuOwner = event.payload.owner;
+            if (event.payload.owner === "human") nextEmuAgentKeys = 0;
+          }
         }
 
         setState({
@@ -275,6 +294,8 @@ export function createStudioStore(
           activity: nextActivity,
           agentFocus: nextAgentFocus,
           selection: nextSelection,
+          emuInputOwner: nextEmuOwner,
+          emuAgentKeys: nextEmuAgentKeys,
           streamError: null,
         });
 
@@ -318,6 +339,8 @@ export function createStudioStore(
         selection: null,
         followAgent: state.followAgent,
         agentFocus: null,
+        emuInputOwner: null,
+        emuAgentKeys: 0,
         streamError: null,
       });
 
@@ -345,6 +368,8 @@ export function createStudioStore(
         selection: null,
         followAgent: false,
         agentFocus: null,
+        emuInputOwner: null,
+        emuAgentKeys: 0,
         streamError: null,
       });
     },

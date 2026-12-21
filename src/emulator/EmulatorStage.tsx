@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -26,6 +27,8 @@ export interface EmulatorStageProps {
   readonly onPicture: (src: string) => void;
   readonly input?: InputManager;
   readonly projectId?: string | null;
+  readonly onHumanInput?: () => void;
+  readonly overlay?: ReactNode;
 }
 
 export function EmulatorStage({
@@ -38,6 +41,8 @@ export function EmulatorStage({
   onPicture,
   input,
   projectId = null,
+  onHumanInput,
+  overlay,
 }: EmulatorStageProps) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const heldRef = useRef(0);
@@ -59,8 +64,11 @@ export function EmulatorStage({
   );
 
   const syncInput = useCallback(() => {
-    if (input && focusedRef.current) hold(input.poll(projectId));
-  }, [hold, input, projectId]);
+    if (!input || !focusedRef.current) return;
+    const mask = input.poll(projectId);
+    if (mask !== 0) onHumanInput?.();
+    hold(mask);
+  }, [hold, input, onHumanInput, projectId]);
 
   const paint = useCallback(
     async (isActive: () => boolean): Promise<boolean> => {
@@ -155,6 +163,7 @@ export function EmulatorStage({
   }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") onHumanInput?.();
     // macOS sends no keyup for keys released while Cmd is down.
     if (e.metaKey || e.ctrlKey || e.altKey) {
       input?.keyboard.clear();
@@ -189,6 +198,7 @@ export function EmulatorStage({
         aria-label={`Game screen. ${KEY_HELP}`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the game takes the keyboard while focused.
         tabIndex={0}
+        onPointerDown={() => onHumanInput?.()}
         onKeyDown={onKeyDown}
         onKeyUp={onKeyUp}
         onBlur={() => {
@@ -197,6 +207,7 @@ export function EmulatorStage({
         }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />
+        {overlay}
       </div>
       {frameError && (
         <p role="alert" className="emu-note">

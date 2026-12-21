@@ -4,6 +4,8 @@ export const GBA_WIDTH = 240;
 export const GBA_HEIGHT = 160;
 export const FRAME_RGBA_BYTES = GBA_WIDTH * GBA_HEIGHT * 4;
 
+export type InputOwner = "human" | "agent";
+
 export interface EmulatorStatus {
   readonly projectId: string;
   readonly rev: number;
@@ -11,6 +13,7 @@ export interface EmulatorStatus {
   readonly frame: number;
   readonly paused: boolean;
   readonly speed: number;
+  readonly inputOwner?: InputOwner;
 }
 
 export interface HeadBuild {
@@ -28,7 +31,7 @@ const isText = (v: unknown): v is string => typeof v === "string" && v.length > 
 export function parseEmulatorStatus(raw: unknown): ParseResult<EmulatorStatus | null> {
   if (!isRecord(raw)) return { ok: false, error: "invalid emulator status" };
   if (raw.project_id === null) return { ok: true, value: null };
-  const { project_id, loaded_rev, loaded_artifact_sha256, frame, paused, speed } = raw;
+  const { project_id, loaded_rev, loaded_artifact_sha256, frame, paused, speed, input_owner } = raw;
   if (
     !isText(project_id) ||
     !isCount(loaded_rev) ||
@@ -36,21 +39,21 @@ export function parseEmulatorStatus(raw: unknown): ParseResult<EmulatorStatus | 
     !isCount(frame) ||
     typeof paused !== "boolean" ||
     !isCount(speed) ||
-    speed === 0
+    speed === 0 ||
+    (input_owner !== undefined && input_owner !== "human" && input_owner !== "agent")
   ) {
     return { ok: false, error: "invalid emulator status" };
   }
-  return {
-    ok: true,
-    value: {
-      projectId: project_id,
-      rev: loaded_rev,
-      artifactSha256: loaded_artifact_sha256,
-      frame,
-      paused,
-      speed,
-    },
+  const value: EmulatorStatus = {
+    projectId: project_id,
+    rev: loaded_rev,
+    artifactSha256: loaded_artifact_sha256,
+    frame,
+    paused,
+    speed,
+    ...(input_owner === undefined ? {} : { inputOwner: input_owner }),
   };
+  return { ok: true, value };
 }
 
 export interface EmulatorView {
@@ -95,6 +98,39 @@ export const KEY_HELP =
 
 export function keyBit(code: string): number {
   return KEY_BITS.get(code) ?? 0;
+}
+
+export const OVERLAY_BUTTONS = [
+  { label: "Up", bit: 1 << 6 },
+  { label: "Down", bit: 1 << 7 },
+  { label: "Left", bit: 1 << 5 },
+  { label: "Right", bit: 1 << 4 },
+  { label: "A", bit: 1 << 0 },
+  { label: "B", bit: 1 << 1 },
+  { label: "Start", bit: 1 << 3 },
+] as const;
+
+export interface EmuInputEvent {
+  readonly keys: number;
+  readonly source: string;
+}
+
+export interface EmuTakeoverEvent {
+  readonly owner: InputOwner;
+}
+
+export function parseEmuInputEvent(payload: unknown): ParseResult<EmuInputEvent> {
+  if (!isRecord(payload) || !isCount(payload.keys) || typeof payload.source !== "string") {
+    return { ok: false, error: "invalid emu.input event" };
+  }
+  return { ok: true, value: { keys: payload.keys, source: payload.source } };
+}
+
+export function parseEmuTakeoverEvent(payload: unknown): ParseResult<EmuTakeoverEvent> {
+  if (!isRecord(payload) || (payload.owner !== "human" && payload.owner !== "agent")) {
+    return { ok: false, error: "invalid emu.takeover event" };
+  }
+  return { ok: true, value: { owner: payload.owner } };
 }
 
 export function describeStateError(error: ErrorPayload, slot: number): string {

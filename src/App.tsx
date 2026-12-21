@@ -417,6 +417,8 @@ export function App({
             project={ready?.project ?? null}
             onLoadedRevChange={setLoadedRev}
             onNotify={(notice) => toastManager.add(notice)}
+            agentKeys={state.emuAgentKeys}
+            leaseOwner={state.emuInputOwner}
           />
         }
         activity={<ActivityStrip state={state} />}

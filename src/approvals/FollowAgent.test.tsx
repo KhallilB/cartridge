@@ -104,11 +104,12 @@ describe("Follow Agent mode", () => {
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Editing title offset"));
 
+    // The scroll runs in a passive effect, which can land after the highlight is visible.
     await waitFor(() => {
       expect(container.querySelector('[data-agent-focused="true"]')).not.toBeNull();
+      expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
     });
     expect(screen.getByText("Agent")).toBeTruthy();
-    expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
 
     fireEvent.click(screen.getByRole("button", { name: "Approve & Materialize" }));
     await waitFor(() => {

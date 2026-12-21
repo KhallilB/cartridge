@@ -1,5 +1,6 @@
 import type { ParseResult } from "../ipc/types";
 import {
+  type AxisBinding,
   type ControlProfile,
   GBA_ACTIONS,
   type GamepadButtonBindings,
@@ -76,10 +77,16 @@ function mergeOverride(base: ControlProfile, override?: ProfileOverride): Contro
   return {
     preset: override.preset ?? base.preset,
     deadzone: override.deadzone ?? base.deadzone,
+    ...(override.analogToDpad !== undefined || base.analogToDpad !== undefined
+      ? { analogToDpad: override.analogToDpad ?? base.analogToDpad }
+      : {}),
     keyboard: override.keyboard ? { ...base.keyboard, ...override.keyboard } : base.keyboard,
     gamepadButtons: override.gamepadButtons
       ? { ...base.gamepadButtons, ...override.gamepadButtons }
       : base.gamepadButtons,
+    ...(override.gamepadAxes || base.gamepadAxes
+      ? { gamepadAxes: { ...base.gamepadAxes, ...override.gamepadAxes } }
+      : {}),
     workbenchHotkeys: override.workbenchHotkeys
       ? { ...base.workbenchHotkeys, ...override.workbenchHotkeys }
       : base.workbenchHotkeys,
@@ -94,6 +101,8 @@ const isDeadzone = (v: unknown): v is number =>
 const isButtonIndex = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isKeyCode = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isAxisBinding = (v: unknown): v is AxisBinding =>
+  isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1);
 
 function parseActionMap<K extends string, V>(
   raw: unknown,
@@ -123,6 +132,12 @@ function parseOverride(raw: unknown): ParseResult<ProfileOverride> {
     if (!isDeadzone(raw.deadzone)) return { ok: false, error: "invalid deadzone" };
     out.deadzone = raw.deadzone;
   }
+  if ("analogToDpad" in raw) {
+    if (typeof raw.analogToDpad !== "boolean") {
+      return { ok: false, error: "invalid analogToDpad" };
+    }
+    out.analogToDpad = raw.analogToDpad;
+  }
   if ("keyboard" in raw) {
     const parsed = parseActionMap(raw.keyboard, GBA_ACTIONS, isKeyCode, "keyboard binding");
     if (!parsed.ok) return parsed;
@@ -132,6 +147,11 @@ function parseOverride(raw: unknown): ParseResult<ProfileOverride> {
     const parsed = parseActionMap(raw.gamepadButtons, GBA_ACTIONS, isButtonIndex, "button index");
     if (!parsed.ok) return parsed;
     out.gamepadButtons = parsed.value;
+  }
+  if ("gamepadAxes" in raw) {
+    const parsed = parseActionMap(raw.gamepadAxes, GBA_ACTIONS, isAxisBinding, "axis binding");
+    if (!parsed.ok) return parsed;
+    out.gamepadAxes = parsed.value;
   }
   if ("workbenchHotkeys" in raw) {
     const parsed = parseActionMap(

@@ -1,0 +1,245 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import { ProjectLibrary } from "./ProjectLibrary";
+
+afterEach(cleanup);
+
+const SHA_A = "aa".repeat(32);
+const SHA_B = "bb".repeat(32);
+
+const HEADER_A = {
+  platform_id: "gba",
+  title: "CLEAN_HB_A",
+  game_code: "CHA0",
+  maker_code: "00",
+  version: 0,
+  header_checksum_valid: true,
+  rom_size: 16384,
+  sha256: SHA_A,
+};
+
+const HEADER_B = {
+  platform_id: "gba",
+  title: "CLEAN_HB_B",
+  game_code: "CHB0",
+  maker_code: "00",
+  version: 0,
+  header_checksum_valid: true,
+  rom_size: 32768,
+  sha256: SHA_B,
+};
+
+const sampleProjects = () => [
+  {
+    id: "p-1",
+    title: "Balanced Run",
+    base_blob_sha256: SHA_A,
+    head_rev: 3,
+    created_at: 1_700_000_200,
+    header: HEADER_A,
+    layer: 2,
+    profile_id: "clean-hb-a",
+    profile_title: "Clean HB A",
+    downgrade_reason: null,
+  },
+  {
+    id: "p-2",
+    title: "Hard Mode",
+    base_blob_sha256: SHA_A,
+    head_rev: 0,
+    created_at: 1_700_000_100,
+    header: HEADER_A,
+    layer: 2,
+    profile_id: "clean-hb-a",
+    profile_title: "Clean HB A",
+    downgrade_reason: null,
+  },
+  {
+    id: "p-3",
+    title: "Generic Probe",
+    base_blob_sha256: SHA_B,
+    head_rev: 1,
+    created_at: 1_700_000_050,
+    header: HEADER_B,
+    layer: 1,
+    profile_id: null,
+    profile_title: null,
+    downgrade_reason: "no profile matched",
+  },
+];
+
+const sampleLibrary = () => [
+  {
+    base_blob_sha256: SHA_A,
+    project_count: 2,
+    latest_created_at: 1_700_000_200,
+    header: HEADER_A,
+    layer: 2,
+    profile_id: "clean-hb-a",
+    profile_title: "Clean HB A",
+    downgrade_reason: null,
+  },
+  {
+    base_blob_sha256: SHA_B,
+    project_count: 1,
+    latest_created_at: 1_700_000_050,
+    header: HEADER_B,
+    layer: 1,
+    profile_id: null,
+    profile_title: null,
+    downgrade_reason: "no profile matched",
+  },
+];
+
+function setup(
+  overrides: {
+    projects?: ReturnType<typeof sampleProjects>;
+    library?: ReturnType<typeof sampleLibrary>;
+    onOpenMcp?: () => void;
+    onOpenAiSetup?: () => void;
+    onNewProject?: () => void;
+    activeProjectId?: string | null;
+  } = {},
+) {
+  let projects = overrides.projects ?? sampleProjects();
+  const library = overrides.library ?? sampleLibrary();
+  const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    switch (name) {
+      case "project_list":
+        return { items: projects, next_offset: null };
+      case "rom_library_list":
+        return { items: library, next_offset: null };
+      case "project_open":
+        return {
+          project: projects.find((p) => p.id === params.project_id) ?? projects[0],
+          header: HEADER_A,
+          head_blob_sha256: SHA_A,
+          capabilities: [],
+        };
+      case "project_rename": {
+        projects = projects.map((p) =>
+          p.id === params.project_id ? { ...p, title: String(params.title) } : p,
+        );
+        return projects.find((p) => p.id === params.project_id);
+      }
+      case "project_delete": {
+        const target = projects.find((p) => p.id === params.project_id);
+        projects = projects.filter((p) => p.id !== params.project_id);
+        return {
+          deleted_project_id: params.project_id,
+          base_blob_sha256: target?.base_blob_sha256,
+        };
+      }
+      default:
+        throw { code: "UNKNOWN_COMMAND", message: name };
+    }
+  });
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand,
+    subscribeStudioEvents: () => () => {},
+  };
+  const onOpened = vi.fn();
+  render(
+    <ProjectLibrary
+      client={client}
+      activeProjectId={overrides.activeProjectId ?? null}
+      onOpened={onOpened}
+      onNewProject={overrides.onNewProject}
+      onOpenMcp={overrides.onOpenMcp}
+      onOpenAiSetup={overrides.onOpenAiSetup}
+    />,
+  );
+  return { invokeCommand, onOpened };
+}
+
+describe("ProjectLibrary", () => {
+  it("renders empty-state landing view with New Project and optional setup links", async () => {
+    const onNewProject = vi.fn();
+    const onOpenMcp = vi.fn();
+    const onOpenAiSetup = vi.fn();
+    setup({ projects: [], library: [], onNewProject, onOpenMcp, onOpenAiSetup });
+
+    expect(await screen.findByText(/No projects yet/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /New Project/i }));
+    expect(onNewProject).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Connect MCP/i }));
+    expect(onOpenMcp).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /AI setup/i }));
+    expect(onOpenAiSetup).toHaveBeenCalledTimes(1);
+  });
+
+  it("groups projects by shared base ROM with short SHA, layer badge, and revision count", async () => {
+    setup();
+
+    const groupA = await screen.findByRole("region", { name: /CLEAN_HB_A/i });
+    expect(within(groupA).getByText(SHA_A.slice(0, 8))).toBeTruthy();
+    expect(within(groupA).getByText(/Layer 2/i)).toBeTruthy();
+    expect(within(groupA).getByText("Balanced Run")).toBeTruthy();
+    expect(within(groupA).getByText("Hard Mode")).toBeTruthy();
+    expect(within(groupA).getByText(/v3/)).toBeTruthy();
+
+    const groupB = screen.getByRole("region", { name: /CLEAN_HB_B/i });
+    expect(within(groupB).getByText(SHA_B.slice(0, 8))).toBeTruthy();
+    expect(within(groupB).getByText(/Layer 1/i)).toBeTruthy();
+    expect(within(groupB).getByText("Generic Probe")).toBeTruthy();
+  });
+
+  it("switches to an existing project on Open click", async () => {
+    const { invokeCommand, onOpened } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Open Balanced Run" }));
+
+    await waitFor(() => expect(onOpened).toHaveBeenCalledWith("p-1"));
+    expect(invokeCommand).toHaveBeenCalledWith("project_open", { project_id: "p-1" });
+  });
+
+  it("supports inline rename and fails closed on empty or whitespace-only titles", async () => {
+    const { invokeCommand } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Rename Balanced Run" }));
+
+    const input = screen.getByRole("textbox", { name: /Project name/i });
+    fireEvent.change(input, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(invokeCommand).not.toHaveBeenCalledWith("project_rename", expect.anything());
+
+    fireEvent.change(input, { target: { value: "Rebalanced v2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() =>
+      expect(invokeCommand).toHaveBeenCalledWith("project_rename", {
+        project_id: "p-1",
+        title: "Rebalanced v2",
+      }),
+    );
+    expect(await screen.findByText("Rebalanced v2")).toBeTruthy();
+  });
+
+  it("requires confirmation before deleting and states shared base ROM stays intact", async () => {
+    const { invokeCommand } = setup();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toMatch(/shared base ROM/i);
+    expect(dialog.textContent).toMatch(/sibling projects/i);
+
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(invokeCommand).not.toHaveBeenCalledWith("project_delete", expect.anything());
+
+    fireEvent.click(screen.getByRole("button", { name: "Delete Hard Mode" }));
+    const dialogAgain = await screen.findByRole("dialog");
+    fireEvent.click(within(dialogAgain).getByRole("button", { name: "Delete project" }));
+
+    await waitFor(() =>
+      expect(invokeCommand).toHaveBeenCalledWith("project_delete", { project_id: "p-2" }),
+    );
+    await waitFor(() => expect(screen.queryByText("Hard Mode")).toBeNull());
+    expect(screen.getByText("Balanced Run")).toBeTruthy();
+  });
+});

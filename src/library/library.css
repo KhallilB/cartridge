@@ -1,0 +1,55 @@
+/* Library Home & New Project flow: flat matte stone, Cartridge scale tokens. */
+
+.lib-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-4);
+  max-width: 680px;
+}
+
+.lib-header,
+.lib-group-header,
+.lib-meta,
+.lib-row-actions,
+.lib-rename-form,
+.lib-footer-links {
+  display: flex;
+  align-items: center;
+  gap: var(--crt-space-2);
+  flex-wrap: wrap;
+}
+
+.lib-header,
+.lib-group-header {
+  justify-content: space-between;
+}
+
+.lib-lead {
+  margin: 0;
+}
+
+.lib-groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-4);
+}
+
+.lib-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+
+.lib-group-title {
+  margin: 0;
+  font-size: var(--crt-text-base);
+  line-height: var(--crt-leading-heading);
+}
+
+.lib-meta {
+  font-size: var(--crt-text-sm);
+}
+
+.lib-footer-links {
+  padding-top: var(--crt-space-2);
+}

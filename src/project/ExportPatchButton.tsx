@@ -29,15 +29,21 @@ function blockedReason(project: ProjectSnapshot | null): string | null {
   return capability?.reason ?? "This project can't be exported";
 }
 
-export function ExportPatchButton({
+export interface ExportPatchAction {
+  readonly busy: boolean;
+  readonly disabled: boolean;
+  readonly reason: string | null;
+  readonly onExport: () => void;
+}
+
+export function useExportPatch({
   client,
   project,
   toasts,
   pickDestination = pickPatchFile,
-}: ExportPatchButtonProps) {
+}: ExportPatchButtonProps): ExportPatchAction {
   const [busy, setBusy] = useState(false);
   const busyRef = useRef(false);
-  const reasonId = useId();
   const blocked = blockedReason(project);
 
   const fail = (title: string, err: unknown) =>
@@ -97,6 +103,20 @@ export function ExportPatchButton({
       setBusy(false);
     }
   };
+
+  return {
+    busy,
+    disabled: blocked !== null,
+    reason: blocked,
+    onExport: () => {
+      void start();
+    },
+  };
+}
+
+export function ExportPatchButton(props: ExportPatchButtonProps) {
+  const reasonId = useId();
+  const { busy, reason: blocked, onExport: start } = useExportPatch(props);
 
   return (
     <>

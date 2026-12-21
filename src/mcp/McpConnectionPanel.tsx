@@ -1,4 +1,4 @@
-import { Button, Callout, CodeBlock, CopyableText, Popover, Status } from "@kb.ui/react";
+import { Button, Callout, CodeBlock, CopyableText, Dialog, Popover, Status } from "@kb.ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
 import { type McpConnection, parseErrorPayload } from "../ipc/contracts";
@@ -50,6 +50,30 @@ export function McpConnectionPanel({ access }: McpConnectionPanelProps) {
         </Popover.Footer>
       </Popover.Content>
     </Popover>
+  );
+}
+
+export interface McpConnectionDialogProps extends McpConnectionPanelProps {
+  readonly open: boolean;
+  readonly onClose: () => void;
+}
+
+/** Controlled dialog variant for launching Connect MCP from the Project menu. */
+export function McpConnectionDialog({ access, open, onClose }: McpConnectionDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <Dialog.Content
+        title="Connect an MCP client"
+        description="Run one command in a terminal to let that agent work in Cartridge."
+        data-theme="dark"
+        className="mcp-popover crt-voice-reads"
+      >
+        <Dialog.Body>{open ? <ConnectionDetails access={access} /> : null}</Dialog.Body>
+        <Dialog.Actions>
+          <Dialog.Close render={<Button variant="ghost" size="sm" />}>Close</Dialog.Close>
+        </Dialog.Actions>
+      </Dialog.Content>
+    </Dialog>
   );
 }
 

@@ -1,4 +1,4 @@
-import { Switch, Toast, createToastManager } from "@kb.ui/react";
+import { Button, Toast, Tooltip, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
@@ -17,8 +17,8 @@ import {
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
 import { MapViewer } from "./map/MapViewer";
-import { McpConnectionPanel } from "./mcp/McpConnectionPanel";
-import { ExportPatchButton } from "./project/ExportPatchButton";
+import { McpConnectionDialog } from "./mcp/McpConnectionPanel";
+import { useExportPatch } from "./project/ExportPatchButton";
 import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
 import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
 import type { PickPatchDestination } from "./project/exportPatch";
@@ -179,6 +179,7 @@ export function App({
   const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
+  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -194,14 +195,14 @@ export function App({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!openDialogShown) setPaletteOpen((prev) => !prev);
+        if (!openDialogShown && !mcpDialogOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openDialogShown]);
+  }, [openDialogShown, mcpDialogOpen]);
 
   /** Runs an action that replaces the open entity, asking first if edits would be lost. */
   const leaveEntity = (run: () => void) => {
@@ -221,6 +222,12 @@ export function App({
   };
 
   const ready = state.connection.status === "ready" ? state.connection : null;
+  const exportPatchAction = useExportPatch({
+    client,
+    project: ready?.project ?? null,
+    toasts: toastManager,
+    pickDestination: pickPatchDestination,
+  });
   const readyProjectId = ready?.project.project.id;
   const focusSeq = state.agentFocus?.seq ?? 0;
 
@@ -357,31 +364,52 @@ export function App({
             inspector
           )
         }
-        exportPatch={
-          <ExportPatchButton
-            client={client}
-            project={ready?.project ?? null}
-            toasts={toastManager}
-            pickDestination={pickPatchDestination}
-          />
-        }
-        connect={client.mcp && <McpConnectionPanel access={client.mcp} />}
+        exportPatchAction={exportPatchAction}
+        onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
         followAgentControl={
-          <Switch
-            size="sm"
-            label="Follow Agent"
-            checked={state.followAgent}
-            onCheckedChange={(enabled) => {
-              const f = state.agentFocus;
-              const diff =
-                enabled &&
-                f &&
-                (state.selection?.schemaId !== f.schemaId ||
-                  state.selection?.entityId !== f.entityId);
-              if (diff) leaveEntity(() => store.setFollowAgent(true));
-              else store.setFollowAgent(enabled);
-            }}
-          />
+          <Tooltip
+            content={
+              state.followAgent
+                ? "Following Agent — click to stop jumping to agent focus"
+                : "Follow Agent — auto-jump the Inspector to the entity the agent is working on"
+            }
+          >
+            <Button
+              variant={state.followAgent ? "primary" : "secondary"}
+              size="sm"
+              className="wb-follow-btn"
+              aria-label="Follow Agent"
+              aria-pressed={state.followAgent}
+              onClick={() => {
+                const enabled = !state.followAgent;
+                const f = state.agentFocus;
+                const diff =
+                  enabled &&
+                  f &&
+                  (state.selection?.schemaId !== f.schemaId ||
+                    state.selection?.entityId !== f.entityId);
+                if (diff) leaveEntity(() => store.setFollowAgent(true));
+                else store.setFollowAgent(enabled);
+              }}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="wb-follow-icon"
+                aria-hidden="true"
+              >
+                <circle cx="8" cy="8" r="5" />
+                <circle cx="8" cy="8" r="1.5" className="wb-follow-dot" fill="currentColor" />
+              </svg>
+              <span>Follow</span>
+            </Button>
+          </Tooltip>
         }
         emulator={
           <EmulatorPane
@@ -393,6 +421,13 @@ export function App({
         }
         activity={<ActivityStrip state={state} />}
       />
+      {client.mcp && (
+        <McpConnectionDialog
+          access={client.mcp}
+          open={mcpDialogOpen}
+          onClose={() => setMcpDialogOpen(false)}
+        />
+      )}
       <ProjectOpenDialog
         open={openDialogShown}
         onClose={() => setOpenDialogShown(false)}

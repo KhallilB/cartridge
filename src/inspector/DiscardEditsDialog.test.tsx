@@ -90,7 +90,8 @@ describe("leaving unsaved inspector edits", () => {
     await screen.findByRole("tab", { name: "Inspector" });
     await editTitleBlock();
 
-    fireEvent.click(screen.getByRole("button", { name: "Open…" }));
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open a ROM" }));
     const discard = await screen.findByRole("button", { name: "Discard edits" });
     expect(opened).not.toHaveBeenCalled();

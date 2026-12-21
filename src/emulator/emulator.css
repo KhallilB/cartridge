@@ -47,6 +47,22 @@
   margin-left: auto;
 }
 
+.emu-pad-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--crt-space-1);
+  padding: 2px var(--crt-space-2);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-mark);
+  font-size: 12px;
+  color: var(--kb-color-muted, #96a0b5);
+}
+
+.emu-pad-status[data-connected="true"] {
+  border-color: var(--crt-lead-film);
+  color: #fff;
+}
+
 .emu-deck {
   display: flex;
   flex-wrap: wrap;

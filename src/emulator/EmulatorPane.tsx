@@ -3,11 +3,14 @@ import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ControlsModal,
   GamepadInputSource,
   InputManager,
   KeyboardInputSource,
+  type ProfileStore,
   type WorkbenchAction,
   loadProfileStore,
+  saveProfileStore,
 } from "../input";
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
@@ -78,8 +81,12 @@ export function EmulatorPane({
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState("0");
   const [art, setArt] = useState<{ projectId: string; src: string } | null>(null);
+  const [controlsOpen, setControlsOpen] = useState(false);
+  const [store, setStore] = useState<ProfileStore>(() => loadProfileStore());
+  const [controllerId, setControllerId] = useState<string | null>(null);
   const gameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const controlsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const focusGameRef = useRef(false);
   const shownProjectRef = useRef(projectId);
   const replacedLastGameRef = useRef(false);
@@ -94,8 +101,24 @@ export function EmulatorPane({
   );
   useEffect(() => {
     input.gamepad.attach();
-    return () => input.dispose();
+    const syncPad = () => setControllerId(input.gamepad.currentControllerId());
+    syncPad();
+    window.addEventListener("gamepadconnected", syncPad);
+    window.addEventListener("gamepaddisconnected", syncPad);
+    return () => {
+      window.removeEventListener("gamepadconnected", syncPad);
+      window.removeEventListener("gamepaddisconnected", syncPad);
+      input.dispose();
+    };
   }, [input]);
+  const updateStore = useCallback(
+    (next: ProfileStore) => {
+      input.store = next;
+      setStore(next);
+      saveProfileStore(next);
+    },
+    [input],
+  );
 
   const status = view?.status.projectId === projectId ? (view?.status ?? null) : null;
   const loadedRev = status?.rev ?? null;
@@ -165,11 +188,14 @@ export function EmulatorPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "r") {
-        return;
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() === "r") {
+        e.preventDefault();
+        if (!e.repeat) void reload();
+      } else if (e.key === ",") {
+        e.preventDefault();
+        if (!e.repeat) setControlsOpen(true);
       }
-      e.preventDefault();
-      if (!e.repeat) void reload();
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
@@ -426,7 +452,35 @@ export function EmulatorPane({
               </svg>
             </Button>
           </Tooltip>
+          <Tooltip content="Controls (⌘,)">
+            <Button
+              ref={controlsTriggerRef}
+              variant="ghost"
+              size="sm"
+              onClick={() => setControlsOpen(true)}
+            >
+              Controls
+            </Button>
+          </Tooltip>
         </div>
+        <span
+          className="emu-pad-status crt-voice-counts"
+          data-connected={controllerId ? "true" : "false"}
+        >
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            aria-hidden="true"
+          >
+            <rect x="1.5" y="4.5" width="13" height="7" rx="3" />
+            <path d="M5 8h2M6 7v2M10.5 7.5h.01M12 8.5h.01" />
+          </svg>
+          <span>{controllerId ? `Gamepad: ${controllerId}` : "Keyboard only"}</span>
+        </span>
         <ToggleGroup
           aria-label="Speed"
           className="emu-speed"
@@ -490,6 +544,17 @@ export function EmulatorPane({
           </Button>
         </div>
       </div>
+
+      <ControlsModal
+        open={controlsOpen}
+        onOpenChange={setControlsOpen}
+        input={input}
+        store={store}
+        controllerId={controllerId}
+        projectId={projectId}
+        onStoreChange={updateStore}
+        triggerRef={controlsTriggerRef}
+      />
     </div>
   );
 }

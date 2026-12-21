@@ -20,6 +20,7 @@ import {
   type ProfileScope,
   type ProfileStore,
 } from "./types";
+import "./controls.css";
 
 interface PendingConflict {
   readonly action: GbaAction;

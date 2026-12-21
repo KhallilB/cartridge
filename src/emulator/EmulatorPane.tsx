@@ -1,4 +1,4 @@
-import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar } from "@kb.ui/react";
+import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar, Tooltip } from "@kb.ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   GamepadInputSource,
@@ -23,7 +23,7 @@ import {
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
 import "./emulator.css";
 
-const DOCK_WIDTH_PX = 88;
+const DOCK_WIDTH_PX = 72;
 const SPEEDS = ["1", "2", "4"] as const;
 // Numbered from 0 so the pane and MCP clients name the same slot.
 const SLOTS = Array.from({ length: 10 }, (_, i) => ({ value: `${i}`, label: `Slot ${i}` }));
@@ -317,31 +317,72 @@ export function EmulatorPane({
       )}
 
       <Toolbar appearance="flat" aria-label="Emulator controls" className="emu-controls">
-        <Button
-          variant="secondary"
-          size="sm"
-          disabled={status === null}
-          onClick={async () =>
-            report("Pause failed", await control("emu_pause", { paused: running }))
-          }
-        >
-          {running || status === null ? "Pause" : "Resume"}
-        </Button>
-        <Button
-          variant="ghost"
-          size="sm"
-          disabled={status === null}
-          onClick={async () =>
-            report("Step failed", await control("emu_step_frames", { frames: 1 }))
-          }
-        >
-          Step frame
-        </Button>
-        <Button variant="ghost" size="sm" disabled={status === null} onClick={copyScreenshot}>
-          Copy screenshot
-        </Button>
+        <div className="emu-transport">
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={status === null}
+            onClick={async () =>
+              report("Pause failed", await control("emu_pause", { paused: running }))
+            }
+          >
+            {running || status === null ? "Pause" : "Resume"}
+          </Button>
+          <Tooltip content="Step frame">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Step frame"
+              disabled={status === null}
+              onClick={async () =>
+                report("Step failed", await control("emu_step_frames", { frames: 1 }))
+              }
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M4 3.5v9l6-4.5-6-4.5Z" />
+                <path d="M12 3.5v9" />
+              </svg>
+            </Button>
+          </Tooltip>
+          <Tooltip content="Copy screenshot">
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label="Copy screenshot"
+              disabled={status === null}
+              onClick={copyScreenshot}
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <rect x="2" y="4" width="12" height="9" rx="1.5" />
+                <circle cx="8" cy="8.5" r="2.25" />
+                <path d="M5.5 4 6.5 2.5h3L10.5 4" />
+              </svg>
+            </Button>
+          </Tooltip>
+        </div>
         <ToggleGroup
           aria-label="Speed"
+          className="emu-speed"
           disabled={status === null}
           value={[`${status?.speed ?? 1}`]}
           onValueChange={async (next) => {
@@ -361,42 +402,45 @@ export function EmulatorPane({
         </ToggleGroup>
       </Toolbar>
 
-      <div className="emu-states">
-        <Select
-          label="Save slot"
-          value={slot}
-          options={SLOTS}
-          disabled={status === null}
-          onValueChange={(next) => next !== null && setSlot(next)}
-        />
-        <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
-          Save state
-        </Button>
-        <Button variant="ghost" size="sm" disabled={status === null} onClick={loadState}>
-          Load state
-        </Button>
-      </div>
-
       {alert}
 
-      <div className="emu-dock">
-        <CartridgeDock
-          name={project.project.title}
-          artSrc={art?.projectId === projectId ? art.src : null}
-          scheme={DEFAULT_SCHEME_ID}
-          revisions={revisions}
-          seated={seated}
-          widthPx={DOCK_WIDTH_PX}
-          onActivate={() => {
-            if (!seated) void reload();
-          }}
-        />
-        <div>
-          <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
-          <p className="emu-hint">
-            <kbd className="wb-kbd crt-voice-counts">⌘R</kbd>{" "}
-            {seated ? "restarts the game" : `loads r${headRev}`}
-          </p>
+      <div className="emu-deck">
+        <div className="emu-dock">
+          <CartridgeDock
+            name={project.project.title}
+            artSrc={art?.projectId === projectId ? art.src : null}
+            scheme={DEFAULT_SCHEME_ID}
+            revisions={revisions}
+            seated={seated}
+            widthPx={DOCK_WIDTH_PX}
+            onActivate={() => {
+              if (!seated) void reload();
+            }}
+          />
+          <div className="emu-dock-meta">
+            <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
+            <p className="emu-hint">
+              <kbd className="wb-kbd crt-voice-counts">⌘R</kbd>{" "}
+              {seated ? "restarts the game" : `loads r${headRev}`}
+            </p>
+          </div>
+        </div>
+
+        <div className="emu-states">
+          <Select
+            label="Save slot"
+            classNames={{ label: "crt-sr-only" }}
+            value={slot}
+            options={SLOTS}
+            disabled={status === null}
+            onValueChange={(next) => next !== null && setSlot(next)}
+          />
+          <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
+            Save state
+          </Button>
+          <Button variant="secondary" size="sm" disabled={status === null} onClick={loadState}>
+            Load state
+          </Button>
         </div>
       </div>
     </div>

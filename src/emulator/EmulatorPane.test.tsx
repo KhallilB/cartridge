@@ -506,4 +506,20 @@ describe("EmulatorPane controls", () => {
     expect(await item.items["image/png"]).toBe(png);
     expect(onNotify).toHaveBeenCalledWith(expect.objectContaining({ title: "Screenshot copied" }));
   });
+
+  it("packs Step/Screenshot as icon buttons and unifies dock + save states in one compact deck", async () => {
+    await playing();
+    const stepBtn = screen.getByRole("button", { name: "Step frame" });
+    const shotBtn = screen.getByRole("button", { name: "Copy screenshot" });
+    expect(stepBtn.textContent?.trim()).toBe("");
+    expect(shotBtn.textContent?.trim()).toBe("");
+    expect(stepBtn.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+    expect(shotBtn.querySelector("svg")?.getAttribute("aria-hidden")).toBe("true");
+
+    const deck = document.querySelector(".emu-deck");
+    expect(deck).not.toBeNull();
+    expect(deck?.contains(dock())).toBe(true);
+    expect(deck?.contains(screen.getByRole("button", { name: "Save state" }))).toBe(true);
+    expect(deck?.contains(screen.getByRole("button", { name: "Load state" }))).toBe(true);
+  });
 });

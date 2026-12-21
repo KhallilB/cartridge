@@ -6,6 +6,7 @@ import { parseErrorPayload } from "../ipc/contracts";
 import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { buildRevertProposePayload } from "./model";
 import "./timeline.css";
 
@@ -38,7 +39,7 @@ export function RevisionTimeline({
   const [error, setError] = useState<string | null>(null);
 
   if (headRev === 0) {
-    return <p className="wb-empty">Nothing has changed yet. r0 is the original game.</p>;
+    return <p className="wb-empty">Nothing has changed yet. Original is the unmodified game.</p>;
   }
 
   const entries: RevisionEntry[] = Array.from({ length: headRev }, (_, i) => ({
@@ -83,8 +84,8 @@ export function RevisionTimeline({
           : headRev + 1;
       await onCommitted?.(nextRev);
       onNotify?.({
-        title: "Revision restored",
-        description: `Back to r${targetRev}, saved as r${nextRev}`,
+        title: "Version restored",
+        description: `Back to ${formatVersionLabel(targetRev)}, saved as ${formatVersionLabel(nextRev)}`,
         type: "success",
       });
     } catch (err) {
@@ -105,8 +106,8 @@ export function RevisionTimeline({
         <CoreSample side="left" ridges={ridges} showFineDetail />
         <ol className="crt-timeline-list">
           {visibleRevs.map((rev) => {
-            const label =
-              rev === headRev ? `r${rev} · current` : rev === 0 ? "r0 · original" : `r${rev}`;
+            const ver = formatVersionLabel(rev);
+            const label = rev === headRev ? `${ver} · current` : ver;
             return (
               <li key={rev} className="crt-timeline-row">
                 <span className="crt-voice-counts">{label}</span>
@@ -116,7 +117,7 @@ export function RevisionTimeline({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      aria-label={`Compare r${rev}`}
+                      aria-label={`Compare ${ver}`}
                       onClick={() => onCompareRevision(rev)}
                     >
                       Compare
@@ -125,12 +126,12 @@ export function RevisionTimeline({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      aria-label={`Undo to r${rev}`}
+                      aria-label={`Revert to ${ver}`}
                       disabled={undoingRev !== null}
                       loading={undoingRev === rev}
                       onClick={() => onBeforeUndo(() => void handleUndo(rev))}
                     >
-                      Undo to r{rev}
+                      Revert to {ver}
                     </Button>
                   </div>
                 )}

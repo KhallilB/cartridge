@@ -200,7 +200,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
 
     fireEvent.click(screen.getByRole("button", { name: "Open a ROM" }));
-    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
 
     rejectImport = true;
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
@@ -208,7 +208,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const dialog = await screen.findByRole("dialog", { name: "Open a project" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
     expect((await within(dialog).findByRole("alert")).textContent).toContain("ROM too small");
-    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 
   it("keeps the Open dialog up until a running import finishes, with no palette behind it", async () => {
@@ -242,7 +242,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     finishImport();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+    expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 
   it("closes the Open dialog from its Cancel button", async () => {
@@ -330,7 +330,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     broken = false;
     fireEvent.click(await screen.findByRole("button", { name: "Open a ROM" }));
-    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · r0/)).toBeTruthy();
+    expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 
   it("opens CommandPalette cleanly in idle state without triggering an effect loop", () => {

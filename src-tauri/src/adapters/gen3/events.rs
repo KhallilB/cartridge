@@ -208,6 +208,8 @@ pub fn map_events_schema(cfg: &MapEventsConfig) -> EntitySchema {
         id: "map_events".into(),
         label: cfg.label.clone(),
         fields: defs.into_iter().map(|(n, l, t)| ro(n, l, t)).collect(),
+        operations: Vec::new(),
+        creation_template: None,
     }
 }
 

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AdapterError, ByteDiffHunk, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
-    EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType,
-    FieldValue, GameAdapter, PlatformAdapter, PlatformError, ProfileMatch, RomHeader, StagedEdit,
+    AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
+    CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
+    EntitySummary, FieldConstraints, FieldDescriptor, FieldType, FieldValue, GameAdapter,
+    PlatformAdapter, PlatformError, ProfileMatch, RomHeader, SchemaOperation, StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -96,6 +97,8 @@ impl SyntheticShipAdapter {
                         constraints: FieldConstraints::default(),
                     },
                 ],
+                operations: Vec::new(),
+                creation_template: None,
             }],
         }
     }
@@ -313,6 +316,8 @@ fn wire_contracts_round_trip_deterministically_as_json() {
                 constraints: FieldConstraints::default(),
             },
         ],
+        operations: Vec::new(),
+        creation_template: None,
     };
     let schema_json = serde_json::to_string(&schema).expect("serialize schema");
     let schema_back: EntitySchema = serde_json::from_str(&schema_json).expect("deserialize schema");
@@ -352,4 +357,191 @@ fn wire_contracts_round_trip_deterministically_as_json() {
     let header_json = serde_json::to_string(&header).expect("serialize header");
     let header_back: RomHeader = serde_json::from_str(&header_json).expect("deserialize header");
     assert_eq!(header, header_back);
+}
+
+#[test]
+fn entity_schema_backwards_compat_and_entity_ref_round_trip() {
+    let legacy_json = r#"{
+        "id": "ships",
+        "label": "Starships",
+        "fields": [
+            {
+                "name": "hull",
+                "label": "Hull Integrity",
+                "field_type": { "kind": "u16" },
+                "constraints": { "min": 1, "max": 999, "readonly": false }
+            }
+        ]
+    }"#;
+    let legacy: EntitySchema = serde_json::from_str(legacy_json).expect("deserialize legacy");
+    assert!(legacy.operations.is_empty());
+    assert!(legacy.creation_template.is_none());
+
+    let mut template = BTreeMap::new();
+    template.insert(
+        "pilot".to_string(),
+        FieldValue::EntityRef("pilots:0".to_string()),
+    );
+    let schema = EntitySchema {
+        id: "ships".to_string(),
+        label: "Starships".to_string(),
+        fields: vec![FieldDescriptor {
+            name: "pilot".to_string(),
+            label: "Pilot".to_string(),
+            field_type: FieldType::EntityRef {
+                target_schema: "pilots".to_string(),
+            },
+            constraints: FieldConstraints::default(),
+        }],
+        operations: vec![
+            SchemaOperation::Read,
+            SchemaOperation::Update,
+            SchemaOperation::Create,
+            SchemaOperation::Delete,
+        ],
+        creation_template: Some(template),
+    };
+    let json = serde_json::to_string(&schema).expect("serialize schema");
+    let back: EntitySchema = serde_json::from_str(&json).expect("deserialize schema");
+    assert_eq!(schema, back);
+    assert!(json.contains(r#""kind":"entity_ref""#));
+    assert!(json.contains(r#""target_schema":"pilots""#));
+    assert!(json.contains(r#""operations":["read","update","create","delete"]"#));
+    assert!(json.contains(r#""creation_template""#));
+}
+
+#[test]
+fn authoring_capabilities_round_trip_as_snake_case_json() {
+    let cases = [
+        (CapabilityKind::EntityCreate, r#""entity_create""#),
+        (CapabilityKind::EntityDelete, r#""entity_delete""#),
+        (CapabilityKind::ScriptEdit, r#""script_edit""#),
+        (CapabilityKind::AssetImport, r#""asset_import""#),
+        (CapabilityKind::MapAuthor, r#""map_author""#),
+        (CapabilityKind::SourceBuild, r#""source_build""#),
+    ];
+    for (kind, expected_json) in cases {
+        let json = serde_json::to_string(&kind).expect("serialize capability");
+        assert_eq!(json, expected_json);
+        let back: CapabilityKind = serde_json::from_str(&json).expect("deserialize capability");
+        assert_eq!(back, kind);
+    }
+}
+
+#[test]
+fn authoring_mutation_and_diagnostic_round_trip_as_json() {
+    let mut fields = BTreeMap::new();
+    fields.insert(
+        "sprite".to_string(),
+        FieldValue::EntityRef("sprites:1".to_string()),
+    );
+    let mut match_key = BTreeMap::new();
+    match_key.insert("slot".to_string(), FieldValue::U8(3));
+
+    let mutations = [
+        AuthoringMutation::Create {
+            schema_id: "npcs".to_string(),
+            id: None,
+            fields: fields.clone(),
+        },
+        AuthoringMutation::Update {
+            schema_id: "npcs".to_string(),
+            id: EntityId::from("npc_1"),
+            changes: fields.clone(),
+        },
+        AuthoringMutation::Upsert {
+            schema_id: "npcs".to_string(),
+            match_key,
+            fields,
+        },
+        AuthoringMutation::Delete {
+            schema_id: "npcs".to_string(),
+            id: EntityId::from("npc_1"),
+        },
+    ];
+    for mutation in mutations {
+        let json = serde_json::to_string(&mutation).expect("serialize mutation");
+        let back: AuthoringMutation = serde_json::from_str(&json).expect("deserialize mutation");
+        assert_eq!(back, mutation);
+    }
+
+    let mut constraints = BTreeMap::new();
+    constraints.insert("max_colors".to_string(), "15".to_string());
+    let diagnostic = AuthoringDiagnostic {
+        code: "PALETTE_COLOR_LIMIT_EXCEEDED".to_string(),
+        severity: DiagnosticSeverity::Error,
+        resource_ref: Some("sprite.hero".to_string()),
+        field_path: Some("/palette".to_string()),
+        message: "palette has 21 colors".to_string(),
+        constraints,
+        suggested_fix: Some("set quantize: true".to_string()),
+    };
+    let json = serde_json::to_string(&diagnostic).expect("serialize diagnostic");
+    let back: AuthoringDiagnostic = serde_json::from_str(&json).expect("deserialize diagnostic");
+    assert_eq!(back, diagnostic);
+    assert!(json.contains(r#""severity":"error""#));
+}
+
+#[test]
+fn default_game_adapter_mutation_methods_fail_closed_with_diagnostic() {
+    let adapter = SyntheticShipAdapter::new();
+    let rom = vec![0u8; 32];
+    let mutations = [
+        (
+            AuthoringMutation::Create {
+                schema_id: "ships".to_string(),
+                id: None,
+                fields: BTreeMap::new(),
+            },
+            CapabilityKind::EntityCreate,
+        ),
+        (
+            AuthoringMutation::Update {
+                schema_id: "ships".to_string(),
+                id: EntityId::from("0"),
+                changes: BTreeMap::new(),
+            },
+            CapabilityKind::EntityEdit,
+        ),
+        (
+            AuthoringMutation::Upsert {
+                schema_id: "ships".to_string(),
+                match_key: BTreeMap::new(),
+                fields: BTreeMap::new(),
+            },
+            CapabilityKind::EntityCreate,
+        ),
+        (
+            AuthoringMutation::Delete {
+                schema_id: "ships".to_string(),
+                id: EntityId::from("0"),
+            },
+            CapabilityKind::EntityDelete,
+        ),
+    ];
+
+    for (mutation, expected_cap) in mutations {
+        let validate_err = adapter
+            .validate_mutation(&rom, &mutation, None)
+            .expect_err("default validate_mutation must fail closed");
+        let stage_err = adapter
+            .stage_mutation(&rom, &mutation, None)
+            .expect_err("default stage_mutation must fail closed");
+
+        for err in [validate_err, stage_err] {
+            match err {
+                AdapterError::UnsupportedCapability {
+                    capability,
+                    diagnostic,
+                } => {
+                    assert_eq!(capability, expected_cap);
+                    assert_eq!(diagnostic.code, "UNSUPPORTED_CAPABILITY");
+                    assert_eq!(diagnostic.severity, DiagnosticSeverity::Error);
+                    assert_eq!(diagnostic.resource_ref.as_deref(), Some("ships"));
+                    assert!(diagnostic.suggested_fix.is_some());
+                }
+                other => panic!("expected UnsupportedCapability, got {other:?}"),
+            }
+        }
+    }
 }

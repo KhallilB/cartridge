@@ -1,0 +1,166 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { ControlsModal } from "./ControlsModal";
+import { GamepadInputSource, InputManager, KeyboardInputSource } from "./gamepad";
+import { createEmptyProfileStore, resolveProfile } from "./profiles";
+import type { ProfileStore } from "./types";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function makeInput(pads: (Gamepad | null)[] = []) {
+  return new InputManager({
+    keyboard: new KeyboardInputSource(),
+    gamepad: new GamepadInputSource({ getGamepads: () => pads }),
+    store: createEmptyProfileStore(),
+  });
+}
+
+function Harness({
+  controllerId = null,
+  projectId = "proj-1",
+  pads = [],
+}: {
+  controllerId?: string | null;
+  projectId?: string | null;
+  pads?: (Gamepad | null)[];
+}) {
+  const [open, setOpen] = useState(true);
+  const [store, setStore] = useState<ProfileStore>(() => createEmptyProfileStore());
+  const [input] = useState(() => makeInput(pads));
+
+  return (
+    <>
+      <button type="button" onClick={() => setOpen(true)}>
+        Controls
+      </button>
+      <ControlsModal
+        open={open}
+        onOpenChange={setOpen}
+        input={input}
+        store={store}
+        controllerId={controllerId}
+        projectId={projectId}
+        onStoreChange={(next) => {
+          input.store = next;
+          setStore(next);
+        }}
+      />
+      <output data-testid="resolved-a">
+        {resolveProfile(store, controllerId, projectId).keyboard.A}
+      </output>
+      <output data-testid="resolved-b">
+        {resolveProfile(store, controllerId, projectId).keyboard.B}
+      </output>
+      <output data-testid="resolved-preset">
+        {resolveProfile(store, controllerId, projectId).preset}
+      </output>
+      <output data-testid="resolved-deadzone">
+        {resolveProfile(store, controllerId, projectId).deadzone}
+      </output>
+    </>
+  );
+}
+
+describe("ControlsModal", () => {
+  it("captures keyboard binding, cancels on Escape, and handles conflict swap", () => {
+    render(<Harness />);
+
+    const captureA = screen.getByRole("button", { name: "Bind keyboard A" });
+    fireEvent.click(captureA);
+    expect(screen.getByText(/Press any button or move stick/i)).toBeTruthy();
+
+    fireEvent.keyDown(window, { code: "Escape", key: "Escape" });
+    expect(screen.queryByText(/Press any button or move stick/i)).toBeNull();
+    expect(screen.getByTestId("resolved-a").textContent).toBe("KeyX");
+
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
+    expect(screen.getByRole("alert").textContent).toContain("B");
+
+    fireEvent.click(screen.getByRole("button", { name: "Swap" }));
+    expect(screen.getByTestId("resolved-a").textContent).toBe("KeyZ");
+    expect(screen.getByTestId("resolved-b").textContent).toBe("KeyX");
+  });
+
+  it("toggles presets, analog deadzone, scope, and resets to defaults", () => {
+    render(<Harness controllerId="Xbox Pad" projectId="proj-1" />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Xbox A/B" }));
+    expect(screen.getByTestId("resolved-preset").textContent).toBe("xbox");
+
+    fireEvent.change(screen.getByLabelText(/Analog deadzone/i), { target: { value: "0.55" } });
+    expect(screen.getByTestId("resolved-deadzone").textContent).toBe("0.55");
+
+    fireEvent.click(screen.getByRole("button", { name: "This Project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Defaults" }));
+    expect(screen.getByTestId("resolved-preset").textContent).toBe("xbox");
+
+    fireEvent.click(screen.getByRole("button", { name: "Global" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset to Defaults" }));
+    expect(screen.getByTestId("resolved-preset").textContent).toBe("nintendo");
+    expect(screen.getByTestId("resolved-deadzone").textContent).toBe("0.35");
+  });
+
+  it("runs Quick Setup Wizard through Up..Select with Skip, Back, and Cancel", () => {
+    render(<Harness />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Quick Setup" }));
+    expect(screen.getByText(/Step 1 of 10/i)).toBeTruthy();
+    expect(screen.getByText("Up")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    expect(screen.getByText(/Step 2 of 10/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(screen.getByText(/Step 1 of 10/i)).toBeTruthy();
+
+    act(() => {
+      fireEvent.keyDown(window, { code: "KeyW", key: "w" });
+    });
+    expect(screen.getByText(/Step 2 of 10/i)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/Step 2 of 10/i)).toBeNull();
+  });
+
+  it("highlights pressed buttons in the live button tester", () => {
+    const pad = {
+      id: "Test Pad",
+      index: 0,
+      connected: true,
+      mapping: "standard",
+      timestamp: 0,
+      axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, (_, i) => ({
+        pressed: i === 1,
+        touched: i === 1,
+        value: i === 1 ? 1 : 0,
+      })),
+      hapticActuators: [],
+      vibrationActuator: null,
+    } as unknown as Gamepad;
+
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    render(<Harness controllerId="Test Pad" pads={[pad]} />);
+    act(() => {
+      const cb = rafCallbacks.shift();
+      cb?.(16);
+    });
+
+    const chipA = screen.getByTestId("tester-A");
+    expect(chipA.getAttribute("data-pressed")).toBe("true");
+    const chipB = screen.getByTestId("tester-B");
+    expect(chipB.getAttribute("data-pressed")).toBe("false");
+  });
+});

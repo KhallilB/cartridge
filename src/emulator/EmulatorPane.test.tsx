@@ -605,4 +605,40 @@ describe("EmulatorPane controls", () => {
       tauriMocks.listen.mockImplementation(async () => () => {});
     }
   });
+
+  it("shows controller status badge and opens Controls dialog via button or Cmd+,", async () => {
+    const origGetGamepads = navigator.getGamepads;
+    Object.defineProperty(navigator, "getGamepads", {
+      configurable: true,
+      value: () => [],
+    });
+    try {
+      await playing();
+      expect(screen.getByText("Keyboard only")).toBeTruthy();
+
+      const trigger = screen.getByRole("button", { name: "Controls" });
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(screen.queryByRole("dialog", { name: "Controls" })).toBeNull();
+
+      fireEvent.keyDown(window, { key: ",", metaKey: true });
+      expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      Object.defineProperty(navigator, "getGamepads", {
+        configurable: true,
+        value: () => [{ id: "Pro Controller", index: 0, connected: true, buttons: [], axes: [] }],
+      });
+      act(() => {
+        window.dispatchEvent(new Event("gamepadconnected"));
+      });
+      expect(screen.getByText("Gamepad: Pro Controller")).toBeTruthy();
+    } finally {
+      Object.defineProperty(navigator, "getGamepads", {
+        configurable: true,
+        value: origGetGamepads,
+      });
+    }
+  });
 });

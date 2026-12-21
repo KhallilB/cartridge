@@ -12,6 +12,8 @@ export function ProjectLibraryDialog({
   onClose,
   onOpened,
   onNewProject,
+  onOpenMcp,
+  onOpenAiSetup,
   ...rest
 }: ProjectLibraryDialogProps) {
   const [busy, setBusy] = useState(false);
@@ -27,6 +29,22 @@ export function ProjectLibraryDialog({
                 ? () => {
                     onClose();
                     onNewProject();
+                  }
+                : undefined
+            }
+            onOpenMcp={
+              onOpenMcp
+                ? () => {
+                    onClose();
+                    onOpenMcp();
+                  }
+                : undefined
+            }
+            onOpenAiSetup={
+              onOpenAiSetup
+                ? () => {
+                    onClose();
+                    onOpenAiSetup();
                   }
                 : undefined
             }

@@ -20,7 +20,6 @@ export function AgentInputOverlay({ keys }: AgentInputOverlayProps) {
             className="emu-agent-key crt-voice-counts"
             data-button={label}
             data-active={active ? "true" : "false"}
-            aria-pressed={active}
           >
             {label}
           </span>

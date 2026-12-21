@@ -17,6 +17,7 @@ export interface ProjectLibraryProps {
   readonly client: StudioClient;
   readonly activeProjectId?: string | null;
   readonly onOpened: (projectId: string) => void;
+  readonly onDeleted?: (projectId: string) => void;
   readonly onNewProject?: () => void;
   readonly onOpenMcp?: () => void;
   readonly onOpenAiSetup?: () => void;
@@ -40,6 +41,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     client,
     activeProjectId = null,
     onOpened,
+    onDeleted,
     onNewProject,
     onOpenMcp,
     onOpenAiSetup,
@@ -120,10 +122,12 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
 
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
-    await runAction(deleteTarget.id, async () => {
-      await deleteProject(client, deleteTarget.id);
+    const deletedId = deleteTarget.id;
+    await runAction(deletedId, async () => {
+      await deleteProject(client, deletedId);
       if (mountedRef.current) {
         setDeleteTarget(null);
+        onDeleted?.(deletedId);
         await refresh();
       }
     });
@@ -204,6 +208,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                             <Input
                               label="Project name"
                               visuallyHidden
+                              autoFocus
                               value={editing.title}
                               disabled={busy}
                               onChange={(e) => {

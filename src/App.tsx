@@ -199,11 +199,13 @@ export function App({
     void syncWorkspaceState(client, {
       active_project_id: targetProjectId,
       active_pane: workspaceTab,
-      selected_entity: null,
+      selected_entity: state.selection
+        ? { schema_id: state.selection.schemaId, entity_id: state.selection.entityId }
+        : null,
       emulator_status: null,
-      human_takeover: true,
+      human_takeover: state.emuInputOwner !== "agent",
     }).catch(() => {});
-  }, [client, targetProjectId, workspaceTab]);
+  }, [client, targetProjectId, workspaceTab, state.selection, state.emuInputOwner]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -456,6 +458,13 @@ export function App({
         client={client}
         activeProjectId={readyProjectId ?? null}
         onOpened={showProject}
+        onDeleted={(id) => {
+          if (id === targetProjectId) {
+            setOpenedProjectId(null);
+            store.disconnect();
+            setOpenDialogShown(false);
+          }
+        }}
         onNewProject={() => setNewProjectOpen(true)}
         onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
         onOpenAiSetup={() => setWorkspaceTab("agent")}

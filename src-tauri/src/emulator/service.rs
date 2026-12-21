@@ -661,9 +661,8 @@ impl EmulatorService {
                 .swap(owner.as_raw(), Ordering::AcqRel),
         );
         if prev == InputOwner::Agent && owner == InputOwner::Human {
-            if let Ok(mut session) = self.shared.session.try_lock() {
-                session.keys = 0;
-            }
+            let mut session = self.shared.lock();
+            session.keys = 0;
         }
         prev
     }

@@ -139,26 +139,34 @@ pub fn register_emulator_commands(
         schema(json!({"frames": {"type": "integer", "minimum": 1, "maximum": MAX_STEP_FRAMES}})),
         move |p, c| {
             let emu = Arc::clone(&emu_step);
+            let emu_check = Arc::clone(&emu_step);
             async move {
                 let r: StepParams = parse(p)?;
+                let agent_id = agent_source_id(&c.caller).map(str::to_owned);
+                let is_agent = agent_id.is_some();
                 let takeover = player_takeover(&emu, RiskLevel::Control, &c);
                 let status = blocking(move || {
                     let _takeover = takeover;
+                    if is_agent && emu.input_owner() != InputOwner::Agent {
+                        return Err(ServiceError::HumanTakeover);
+                    }
                     emu.step_frames(r.frames)
                 })
                 .await?;
-                if let Some(client_id) = agent_source_id(&c.caller) {
-                    c.events.publish(
-                        status.project_id.clone().unwrap_or_default(),
-                        StudioEventKind::EmuInput,
-                        json!({
-                            "keys": status.keys,
-                            "source": "agent",
-                            "client_id": client_id,
-                            "frame": status.frame,
-                            "frames": r.frames,
-                        }),
-                    );
+                if let Some(client_id) = agent_id {
+                    if emu_check.input_owner() == InputOwner::Agent {
+                        c.events.publish(
+                            status.project_id.clone().unwrap_or_default(),
+                            StudioEventKind::EmuInput,
+                            json!({
+                                "keys": status.keys,
+                                "source": "agent",
+                                "client_id": client_id,
+                                "frame": status.frame,
+                                "frames": r.frames,
+                            }),
+                        );
+                    }
                 }
                 to_json(&status)
             }
@@ -174,6 +182,7 @@ pub fn register_emulator_commands(
         schema(json!({"keys": {"type": "integer", "minimum": 0, "maximum": KEY_MASK}})),
         move |p, c| {
             let emu = Arc::clone(&emu_input);
+            let emu_check = Arc::clone(&emu_input);
             async move {
                 let r: InputParams = parse(p)?;
                 let agent_id = agent_source_id(&c.caller).map(str::to_owned);
@@ -189,16 +198,18 @@ pub fn register_emulator_commands(
                 })
                 .await?;
                 if let Some(client_id) = agent_id {
-                    c.events.publish(
-                        status.project_id.clone().unwrap_or_default(),
-                        StudioEventKind::EmuInput,
-                        json!({
-                            "keys": status.keys,
-                            "source": "agent",
-                            "client_id": client_id,
-                            "frame": status.frame,
-                        }),
-                    );
+                    if emu_check.input_owner() == InputOwner::Agent {
+                        c.events.publish(
+                            status.project_id.clone().unwrap_or_default(),
+                            StudioEventKind::EmuInput,
+                            json!({
+                                "keys": status.keys,
+                                "source": "agent",
+                                "client_id": client_id,
+                                "frame": status.frame,
+                            }),
+                        );
+                    }
                 }
                 to_json(&status)
             }

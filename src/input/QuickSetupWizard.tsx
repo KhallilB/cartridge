@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { WIZARD_SEQUENCE, detectGamepadCapture } from "./controlsModel";
 import type { GamepadInputSource } from "./gamepad";
 import type { CapturedInput, GbaAction } from "./types";
@@ -13,6 +13,7 @@ export interface QuickSetupWizardProps {
 
 export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: QuickSetupWizardProps) {
   const [step, setStep] = useState(0);
+  const waitForReleaseRef = useRef(false);
   const action = WIZARD_SEQUENCE[step];
 
   useEffect(() => {
@@ -39,8 +40,14 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
     const poll = () => {
       if (!active) return;
       const captured = detectGamepadCapture(gamepad.currentGamepad());
+      if (waitForReleaseRef.current) {
+        if (!captured) waitForReleaseRef.current = false;
+        raf = requestAnimationFrame(poll);
+        return;
+      }
       if (captured) {
         active = false;
+        waitForReleaseRef.current = true;
         advance(captured);
         return;
       }

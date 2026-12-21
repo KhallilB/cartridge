@@ -164,6 +164,11 @@ export class InputManager {
     return GBA_ACTIONS.some((action) => profile.keyboard[action] === code);
   }
 
+  peekMask(projectId: string | null): number {
+    const profile = resolveProfile(this.store, this.gamepad.currentControllerId(), projectId);
+    return this.keyboard.poll(profile).mask | this.gamepad.poll(profile).mask;
+  }
+
   poll(projectId: string | null): number {
     const controllerId = this.gamepad.currentControllerId();
     const profile = resolveProfile(this.store, controllerId, projectId);

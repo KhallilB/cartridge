@@ -70,7 +70,7 @@ describe("ControlsModal", () => {
   it("captures keyboard binding, cancels on Escape, and handles conflict swap", () => {
     render(<Harness />);
 
-    const captureA = screen.getByRole("button", { name: "Bind keyboard A" });
+    const captureA = screen.getByRole("button", { name: "Bind A" });
     fireEvent.click(captureA);
     expect(screen.getByText(/Press any button or move stick/i)).toBeTruthy();
 
@@ -78,7 +78,7 @@ describe("ControlsModal", () => {
     expect(screen.queryByText(/Press any button or move stick/i)).toBeNull();
     expect(screen.getByTestId("resolved-a").textContent).toBe("KeyX");
 
-    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bind A" }));
     fireEvent.keyDown(window, { code: "KeyZ", key: "z" });
     expect(screen.getByRole("alert").textContent).toContain("B");
 

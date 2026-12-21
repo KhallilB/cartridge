@@ -155,14 +155,26 @@ export function applyBinding(
   if (input.kind === "button") {
     const gamepadButtons: Partial<Record<GbaAction, number>> = { [target]: input.index };
     if (mode === "swap" && conflict) gamepadButtons[conflict] = active.gamepadButtons[target];
-    return updateScopeProfile(store, scope, controllerId, projectId, { gamepadButtons });
+    const nextAxes = { ...(active.gamepadAxes ?? {}) };
+    delete nextAxes[target];
+    return updateScopeProfile(store, scope, controllerId, projectId, {
+      gamepadButtons,
+      gamepadAxes: nextAxes,
+    });
   }
   const axis: AxisBinding = { axis: input.axis, dir: input.dir };
-  const gamepadAxes: Partial<Record<GbaAction, AxisBinding>> = { [target]: axis };
-  if (mode === "swap" && conflict && active.gamepadAxes?.[target]) {
-    gamepadAxes[conflict] = active.gamepadAxes[target];
+  const nextAxes: Partial<Record<GbaAction, AxisBinding>> = {
+    ...(active.gamepadAxes ?? {}),
+    [target]: axis,
+  };
+  if (conflict) {
+    if (mode === "swap" && active.gamepadAxes?.[target]) {
+      nextAxes[conflict] = active.gamepadAxes[target];
+    } else {
+      delete nextAxes[conflict];
+    }
   }
-  return updateScopeProfile(store, scope, controllerId, projectId, { gamepadAxes });
+  return updateScopeProfile(store, scope, controllerId, projectId, { gamepadAxes: nextAxes });
 }
 
 export function formatKeyCode(code: string): string {

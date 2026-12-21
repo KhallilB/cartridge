@@ -69,7 +69,10 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
 
 const KEY_PROBLEM = "Button press not sent";
 
-const inDialog = () => document.activeElement?.closest("dialog, [role='dialog']") != null;
+const inDialog = () =>
+  document.activeElement?.closest(
+    "dialog, [role='dialog'], [role='alertdialog'], [role='menu'], [role='listbox']",
+  ) != null;
 
 export function EmulatorPane({
   client,
@@ -175,11 +178,16 @@ export function EmulatorPane({
 
   const changeInputOwner = useCallback(
     async (owner: InputOwner) => {
+      const previous = inputOwnerRef.current;
       inputOwnerRef.current = owner;
       setInputOwner(owner);
       if (owner === "human") setAgentKeys(0);
       const res = await run("emu_set_input_owner", { owner });
-      if (!res.ok) setIssue(problem("Controller handoff failed", res.error));
+      if (!res.ok) {
+        inputOwnerRef.current = previous;
+        setInputOwner(previous);
+        setIssue(problem("Controller handoff failed", res.error));
+      }
     },
     [run],
   );
@@ -190,7 +198,10 @@ export function EmulatorPane({
   }, [changeInputOwner]);
 
   const stopAgent = useCallback(() => {
-    void client.mcp?.cancelInFlight?.();
+    void client.mcp?.cancelInFlight?.().catch((err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      setIssue(problem("Could not stop agent", { code: "CANCEL_FAILED", message }));
+    });
     revokeAgentLease();
   }, [client, revokeAgentLease]);
   const seated =
@@ -256,22 +267,25 @@ export function EmulatorPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !inDialog()) {
-        stopAgent();
-        return;
-      }
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
       if (e.key.toLowerCase() === "r") {
         e.preventDefault();
         if (!e.repeat) void reload();
       } else if (e.key === ",") {
         e.preventDefault();
-        if (!e.repeat) setControlsOpen(true);
+        if (!e.repeat && canPlay && projectId !== null && !inDialog()) setControlsOpen(true);
       }
     };
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !inDialog()) stopAgent();
+    };
     window.addEventListener("keydown", onKeyDown, { capture: true });
-    return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [reload, stopAgent]);
+    window.addEventListener("keydown", onEscape);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("keydown", onEscape);
+    };
+  }, [canPlay, projectId, reload, stopAgent]);
 
   useEffect(() => {
     if (!isTauri()) return;

@@ -53,7 +53,6 @@ export function ControlsModal({
   controllerId,
   projectId,
   onStoreChange,
-  triggerRef,
 }: ControlsModalProps) {
   const [scope, setScope] = useState<ProfileScope>("global");
   const [capturing, setCapturing] = useState<GbaAction | null>(null);
@@ -85,7 +84,7 @@ export function ControlsModal({
     let raf = 0;
     const tick = () => {
       if (!active) return;
-      const mask = input.poll(projectId);
+      const mask = input.peekMask(projectId);
       setPressedMask((prev) => (prev === mask ? prev : mask));
       raf = requestAnimationFrame(tick);
     };
@@ -151,7 +150,6 @@ export function ControlsModal({
         description={controllerId ? `Gamepad: ${controllerId}` : "Keyboard only"}
         data-theme="dark"
         className="ctr-dialog crt-voice-reads"
-        finalFocus={() => triggerRef?.current ?? null}
       >
         <div className="ctr-body">
           <div className="ctr-row">
@@ -205,11 +203,11 @@ export function ControlsModal({
                   onValueChange={(next) => {
                     const picked = next.find((v) => v !== profile.preset);
                     if (picked !== "nintendo" && picked !== "xbox") return;
+                    const preset = picked === "nintendo" ? NINTENDO_AB_BUTTONS : XBOX_AB_BUTTONS;
                     onStoreChange(
                       updateScopeProfile(store, activeScope, controllerId, projectId, {
                         preset: picked,
-                        gamepadButtons:
-                          picked === "nintendo" ? NINTENDO_AB_BUTTONS : XBOX_AB_BUTTONS,
+                        gamepadButtons: { A: preset.A, B: preset.B },
                       }),
                     );
                   }}
@@ -307,6 +305,7 @@ export function ControlsModal({
                       className="ctr-tester-chip crt-voice-counts"
                     >
                       {action}
+                      {pressed && <span className="crt-sr-only"> (pressed)</span>}
                     </span>
                   );
                 })}
@@ -321,7 +320,7 @@ export function ControlsModal({
                       <Button
                         variant={capturing === action ? "primary" : "secondary"}
                         size="sm"
-                        aria-label={`Bind keyboard ${action}`}
+                        aria-label={`Bind ${action}`}
                         onClick={() => {
                           setConflict(null);
                           setCapturing(action);

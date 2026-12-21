@@ -1,4 +1,5 @@
 import { type AgentFocus, parseAgentFocusPayload } from "../approvals/model";
+import { parseEmuInputEvent, parseEmuTakeoverEvent } from "../emulator/model";
 import type { StudioClient, Unsubscribe } from "../ipc/client";
 import {
   type EntitySchema,
@@ -90,10 +91,6 @@ function appendActivity(
     return [...activity.slice(0, -1), { ...last, payload }];
   }
   return [...activity.slice(Math.max(0, activity.length - max + 1)), event];
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null;
 }
 
 function streamedDelta({ kind, payload }: StudioEvent) {
@@ -277,14 +274,20 @@ export function createStudioStore(
               };
             }
           }
-        } else if (event.kind === "emu.input" && isRecord(event.payload)) {
-          if (event.payload.source === "agent" && typeof event.payload.keys === "number") {
-            nextEmuAgentKeys = event.payload.keys;
+        } else if (event.kind === "emu.input") {
+          const parsedInput = parseEmuInputEvent(event.payload);
+          if (
+            parsedInput.ok &&
+            parsedInput.value.source === "agent" &&
+            state.emuInputOwner === "agent"
+          ) {
+            nextEmuAgentKeys = parsedInput.value.keys;
           }
-        } else if (event.kind === "emu.takeover" && isRecord(event.payload)) {
-          if (event.payload.owner === "human" || event.payload.owner === "agent") {
-            nextEmuOwner = event.payload.owner;
-            if (event.payload.owner === "human") nextEmuAgentKeys = 0;
+        } else if (event.kind === "emu.takeover") {
+          const parsedTakeover = parseEmuTakeoverEvent(event.payload);
+          if (parsedTakeover.ok) {
+            nextEmuOwner = parsedTakeover.value.owner;
+            if (parsedTakeover.value.owner === "human") nextEmuAgentKeys = 0;
           }
         }
 

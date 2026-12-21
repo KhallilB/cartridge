@@ -1,3 +1,5 @@
+export { ControlsModal } from "./ControlsModal";
+export type { ControlsModalProps } from "./ControlsModal";
 export { QuickSetupWizard } from "./QuickSetupWizard";
 export type { QuickSetupWizardProps } from "./QuickSetupWizard";
 export {

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -53,6 +53,30 @@ pub struct StateTag {
     pub core_version: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputOwner {
+    Human,
+    Agent,
+}
+
+impl InputOwner {
+    fn from_raw(raw: u8) -> Self {
+        if raw == 1 {
+            Self::Agent
+        } else {
+            Self::Human
+        }
+    }
+
+    fn as_raw(self) -> u8 {
+        match self {
+            Self::Human => 0,
+            Self::Agent => 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceError {
     NotLoaded,
@@ -60,6 +84,7 @@ pub enum ServiceError {
     SlotEmpty(u8),
     StateIncompatible { saved: StateTag, loaded: StateTag },
     TakeoverActive,
+    HumanTakeover,
     ScriptCancelled,
     ScriptTimeout { frames_executed: u32, max_ms: u64 },
     Core(EmulatorError),
@@ -74,6 +99,7 @@ impl ServiceError {
             Self::SlotEmpty(_) => "NOT_FOUND",
             Self::StateIncompatible { .. } => "STATE_INCOMPATIBLE",
             Self::TakeoverActive => "TAKEOVER_ACTIVE",
+            Self::HumanTakeover => "HUMAN_TAKEOVER",
             Self::ScriptCancelled => "SCRIPT_CANCELLED",
             Self::ScriptTimeout { .. } => "SCRIPT_TIMEOUT",
             Self::Core(_) => "EMULATOR_FAILED",
@@ -97,6 +123,9 @@ impl fmt::Display for ServiceError {
                 loaded.core_version
             ),
             Self::TakeoverActive => f.write_str("the player took over; the script stopped"),
+            Self::HumanTakeover => {
+                f.write_str("human owns the emulator controls; agent input rejected")
+            }
             Self::ScriptCancelled => f.write_str("the script's caller went away"),
             Self::ScriptTimeout {
                 frames_executed,
@@ -454,6 +483,8 @@ struct Shared {
     saves: Arc<dyn SaveStore>,
     /// Live [`Takeover`] guards. Outside `session`, which a running script keeps locked.
     takeovers: AtomicUsize,
+    /// Persistent single-owner input lease (0 = Human, 1 = Agent). Outside `session` for instant revoke.
+    lease_owner: AtomicU8,
     /// What the disk holds for the loaded project. Lock it before `session`, and hold it while
     /// writing so an older copy never lands last.
     on_disk: Mutex<Option<ProjectSave>>,
@@ -524,6 +555,7 @@ impl EmulatorService {
             stop_saving: Condvar::new(),
             saves,
             takeovers: AtomicUsize::new(0),
+            lease_owner: AtomicU8::new(InputOwner::Human.as_raw()),
             on_disk: Mutex::new(None),
         });
         // Built first so a failed spawn below still shuts the other thread down on drop.
@@ -614,6 +646,40 @@ impl EmulatorService {
 
     pub fn takeover_owner(&self) -> Option<&'static str> {
         (self.shared.takeovers.load(Ordering::Acquire) > 0).then_some("human")
+    }
+
+    pub fn input_owner(&self) -> InputOwner {
+        InputOwner::from_raw(self.shared.lease_owner.load(Ordering::Acquire))
+    }
+
+    /// Sets the persistent input lease owner and returns the previous owner.
+    /// Revoking an agent lease clears held keys so nothing stays stuck.
+    pub fn set_input_owner(&self, owner: InputOwner) -> InputOwner {
+        let prev = InputOwner::from_raw(
+            self.shared
+                .lease_owner
+                .swap(owner.as_raw(), Ordering::AcqRel),
+        );
+        if prev == InputOwner::Agent && owner == InputOwner::Human {
+            if let Ok(mut session) = self.shared.session.try_lock() {
+                session.keys = 0;
+            }
+        }
+        prev
+    }
+
+    pub fn agent_set_keys(&self, keys: u16) -> Result<EmulatorStatus, ServiceError> {
+        if keys & !KEY_MASK != 0 {
+            return Err(ServiceError::InvalidRequest(format!(
+                "keys must fit mask {KEY_MASK}"
+            )));
+        }
+        let mut session = self.shared.lock();
+        if self.input_owner() != InputOwner::Agent {
+            return Err(ServiceError::HumanTakeover);
+        }
+        session.keys = keys;
+        Ok(session.status())
     }
 
     /// Takes the game back from any script. Scripts stop within a frame, and none start, until the

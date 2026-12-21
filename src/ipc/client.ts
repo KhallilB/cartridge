@@ -30,6 +30,7 @@ export type Unsubscribe = () => void;
 export interface McpAccess {
   connection(): Promise<McpConnection>;
   sessionToken(): Promise<string>;
+  cancelInFlight?(): Promise<void>;
 }
 
 /** Desktop only. Credentials stay in the OS keychain and Rust memory. */
@@ -107,6 +108,13 @@ export function createTauriStudioClient(
       async sessionToken() {
         try {
           return String(await transport.invoke("mcp_session_token"));
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async cancelInFlight() {
+        try {
+          await transport.invoke("mcp_cancel");
         } catch (err) {
           throw parseErrorPayload(err);
         }

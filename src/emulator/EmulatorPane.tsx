@@ -14,13 +14,17 @@ import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { AgentInputOverlay } from "./AgentInputOverlay";
 import { EmulatorStage } from "./EmulatorStage";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
 import {
   GBA_HEIGHT,
   GBA_WIDTH,
+  type InputOwner,
   describeStateError,
   isRunningHead,
+  parseEmuInputEvent,
+  parseEmuTakeoverEvent,
   parseFrameCapture,
 } from "./model";
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
@@ -43,6 +47,9 @@ export interface EmulatorPaneProps {
   readonly onNotify?: (notice: EmulatorNotice) => void;
   readonly onLoadedRevChange?: (rev: number | null) => void;
   readonly fetchFrame?: FetchFrame;
+  /** Supplied by App so studioStore remains the sole studio-event subscriber. */
+  readonly agentKeys?: number;
+  readonly leaseOwner?: InputOwner | null;
 }
 
 interface Problem {
@@ -67,6 +74,8 @@ export function EmulatorPane({
   onNotify,
   onLoadedRevChange,
   fetchFrame = fetchTauriFrame,
+  agentKeys: controlledAgentKeys,
+  leaseOwner: controlledLeaseOwner,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
   const headRev = project?.project.head_rev ?? 0;
@@ -78,6 +87,9 @@ export function EmulatorPane({
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState("0");
   const [art, setArt] = useState<{ projectId: string; src: string } | null>(null);
+  const [inputOwner, setInputOwner] = useState<InputOwner>("human");
+  const [agentKeys, setAgentKeys] = useState(0);
+  const inputOwnerRef = useRef<InputOwner>("human");
   const gameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const focusGameRef = useRef(false);
@@ -102,6 +114,62 @@ export function EmulatorPane({
   useEffect(() => {
     onLoadedRevChange?.(loadedRev);
   }, [loadedRev, onLoadedRevChange]);
+  const reportedOwner = status?.inputOwner;
+  useEffect(() => {
+    if (reportedOwner === undefined) return;
+    inputOwnerRef.current = reportedOwner;
+    setInputOwner(reportedOwner);
+    if (reportedOwner === "human") setAgentKeys(0);
+  }, [reportedOwner]);
+
+  useEffect(() => {
+    if (controlledLeaseOwner == null) return;
+    inputOwnerRef.current = controlledLeaseOwner;
+    setInputOwner(controlledLeaseOwner);
+    if (controlledLeaseOwner === "human") setAgentKeys(0);
+  }, [controlledLeaseOwner]);
+
+  useEffect(() => {
+    if (controlledAgentKeys !== undefined) setAgentKeys(controlledAgentKeys);
+  }, [controlledAgentKeys]);
+
+  const externalEvents = controlledAgentKeys !== undefined || controlledLeaseOwner !== undefined;
+  useEffect(() => {
+    if (externalEvents) return;
+    return client.subscribeStudioEvents((event) => {
+      if (event.kind === "emu.input") {
+        const parsed = parseEmuInputEvent(event.payload);
+        if (parsed.ok && parsed.value.source === "agent") setAgentKeys(parsed.value.keys);
+      } else if (event.kind === "emu.takeover") {
+        const parsed = parseEmuTakeoverEvent(event.payload);
+        if (!parsed.ok) return;
+        inputOwnerRef.current = parsed.value.owner;
+        setInputOwner(parsed.value.owner);
+        if (parsed.value.owner === "human") setAgentKeys(0);
+      }
+    });
+  }, [client, externalEvents]);
+
+  const changeInputOwner = useCallback(
+    async (owner: InputOwner) => {
+      inputOwnerRef.current = owner;
+      setInputOwner(owner);
+      if (owner === "human") setAgentKeys(0);
+      const res = await run("emu_set_input_owner", { owner });
+      if (!res.ok) setIssue(problem("Controller handoff failed", res.error));
+    },
+    [run],
+  );
+
+  const revokeAgentLease = useCallback(() => {
+    if (inputOwnerRef.current !== "agent") return;
+    void changeInputOwner("human");
+  }, [changeInputOwner]);
+
+  const stopAgent = useCallback(() => {
+    void client.mcp?.cancelInFlight?.();
+    revokeAgentLease();
+  }, [client, revokeAgentLease]);
   const seated =
     status !== null &&
     project !== null &&
@@ -165,6 +233,10 @@ export function EmulatorPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented && !inDialog()) {
+        stopAgent();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "r") {
         return;
       }
@@ -173,7 +245,7 @@ export function EmulatorPane({
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [reload]);
+  }, [reload, stopAgent]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -335,6 +407,12 @@ export function EmulatorPane({
           onPicture={onPicture}
           input={input}
           projectId={projectId}
+          onHumanInput={revokeAgentLease}
+          overlay={
+            inputOwner === "agent" || agentKeys !== 0 ? (
+              <AgentInputOverlay keys={agentKeys} />
+            ) : null
+          }
         />
       )}
 
@@ -427,6 +505,32 @@ export function EmulatorPane({
             </Button>
           </Tooltip>
         </div>
+        <ToggleGroup
+          aria-label="Controller owner"
+          className="emu-handoff"
+          disabled={status === null}
+          value={[inputOwner]}
+          onValueChange={(next) => {
+            const picked = next.find((v) => v !== inputOwner);
+            if (picked === "human" || picked === "agent") void changeInputOwner(picked);
+          }}
+        >
+          <ToggleButton value="human" size="sm">
+            Human
+          </ToggleButton>
+          <ToggleButton value="agent" size="sm">
+            Agent
+          </ToggleButton>
+        </ToggleGroup>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="emu-stop-agent"
+          disabled={status === null}
+          onClick={stopAgent}
+        >
+          Stop Agent
+        </Button>
         <ToggleGroup
           aria-label="Speed"
           className="emu-speed"

@@ -1,0 +1,197 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import type { ProjectSnapshot, StudioEvent } from "../ipc/types";
+import { resetActiveCartridgeCountForTests } from "../ui/cartridge";
+import { EmulatorPane } from "./EmulatorPane";
+import { FRAME_RGBA_BYTES } from "./model";
+
+vi.mock("@tauri-apps/api/core", () => ({ isTauri: () => false }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+
+const shaOf = (id: string, rev: number) => `${id}-sha-${rev}`;
+
+function projectAt(rev = 1, id = "p1"): ProjectSnapshot {
+  return {
+    project: { id, title: "Homebrew", base_blob_sha256: "base", head_rev: rev, created_at: 0 },
+    header: {
+      platform_id: "gba",
+      title: "HB",
+      game_code: "CHB0",
+      maker_code: "00",
+      version: 0,
+      header_checksum_valid: true,
+      rom_size: 256,
+      sha256: "base",
+    },
+    head_blob_sha256: shaOf(id, rev),
+    capabilities: [{ kind: "playtest", available: true, reason: null }],
+  };
+}
+
+function makeHarness() {
+  const listeners = new Set<(event: StudioEvent) => void>();
+  const calls: [string, Record<string, unknown>][] = [];
+  const cancelInFlight = vi.fn(async () => {});
+  let inputOwner: "human" | "agent" = "human";
+  let loaded = false;
+
+  const status = () => ({
+    project_id: loaded ? "p1" : null,
+    loaded_rev: loaded ? 1 : null,
+    loaded_artifact_sha256: loaded ? shaOf("p1", 1) : null,
+    core_version: loaded ? "mgba" : null,
+    frame: 0,
+    paused: true,
+    speed: 1,
+    keys: 0,
+    input_owner: inputOwner,
+  });
+
+  const emit = (kind: StudioEvent["kind"], payload: unknown) => {
+    const event: StudioEvent = {
+      seq: 1,
+      project_id: "p1",
+      kind,
+      payload,
+      timestamp_ms: 0,
+    };
+    act(() => {
+      for (const listener of listeners) listener(event);
+    });
+  };
+
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand: async (name, params) => {
+      calls.push([name, params]);
+      if (name === "emu_reload_latest") {
+        loaded = true;
+        return status();
+      }
+      if (name === "emu_pause") return status();
+      if (name === "emu_capture_frame") return { status: status(), frame_sha256: "f1" };
+      if (name === "emu_set_input_owner") {
+        const next = params.owner === "agent" ? "agent" : "human";
+        const previous = inputOwner;
+        inputOwner = next;
+        if (next !== previous) {
+          emit("emu.takeover", { owner: next, previous_owner: previous });
+        }
+        return { owner: next, previous_owner: previous };
+      }
+      return status();
+    },
+    subscribeStudioEvents: (onEvent) => {
+      listeners.add(onEvent);
+      return () => {
+        listeners.delete(onEvent);
+      };
+    },
+    mcp: {
+      connection: async () => ({
+        url: "http://127.0.0.1:1/mcp",
+        manifestPath: "/m",
+        shimPath: null,
+      }),
+      sessionToken: async () => "tok",
+      cancelInFlight,
+    },
+  };
+
+  const fetchFrame = async () => new Uint8Array(FRAME_RGBA_BYTES).buffer;
+  return { client, calls, emit, cancelInFlight, fetchFrame, getOwner: () => inputOwner };
+}
+
+async function boot() {
+  const h = makeHarness();
+  render(<EmulatorPane client={h.client} project={projectAt()} fetchFrame={h.fetchFrame} />);
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Play" }));
+    await Promise.resolve();
+  });
+  return h;
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  resetActiveCartridgeCountForTests();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+describe("EmulatorPane agent overlay and human takeover", () => {
+  it("renders live agent button presses (A, B, D-pad, Start) from emu.input events", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    // A=1 | Up=64 | Start=8
+    h.emit("emu.input", { keys: 1 | 64 | 8, source: "agent", frame: 10 });
+    const overlay = screen.getByTestId("agent-input-overlay");
+    expect(overlay.querySelector('[data-button="A"]')?.getAttribute("data-active")).toBe("true");
+    expect(overlay.querySelector('[data-button="Up"]')?.getAttribute("data-active")).toBe("true");
+    expect(overlay.querySelector('[data-button="Start"]')?.getAttribute("data-active")).toBe(
+      "true",
+    );
+    expect(overlay.querySelector('[data-button="B"]')?.getAttribute("data-active")).toBe("false");
+    expect(overlay.querySelector('[data-button="Down"]')?.getAttribute("data-active")).toBe(
+      "false",
+    );
+  });
+
+  it("immediately revokes agent lease on emulator click or keydown", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.getOwner()).toBe("agent");
+
+    fireEvent.pointerDown(screen.getByRole("application"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.getOwner()).toBe("human");
+
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.getOwner()).toBe("agent");
+
+    fireEvent.keyDown(screen.getByRole("application"), { code: "KeyZ", key: "z" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.getOwner()).toBe("human");
+  });
+
+  it("cancels in-flight MCP calls on Stop Agent button and Escape key", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop Agent/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.cancelInFlight).toHaveBeenCalledTimes(1);
+    expect(h.getOwner()).toBe("human");
+
+    fireEvent.keyDown(window, { key: "Escape", code: "Escape" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.cancelInFlight).toHaveBeenCalledTimes(2);
+  });
+});

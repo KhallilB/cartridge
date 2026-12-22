@@ -166,6 +166,7 @@ pub struct EmulatorStatus {
     pub paused: bool,
     pub speed: u8,
     pub keys: u16,
+    pub input_owner: InputOwner,
     pub save_problem: Option<SaveProblem>,
 }
 
@@ -449,7 +450,7 @@ impl Session {
         })
     }
 
-    fn status(&self) -> EmulatorStatus {
+    fn status(&self, input_owner: InputOwner) -> EmulatorStatus {
         let loaded = self.loaded.as_ref();
         EmulatorStatus {
             project_id: loaded.map(|l| l.project_id.clone()),
@@ -460,6 +461,7 @@ impl Session {
             paused: self.paused,
             speed: self.speed,
             keys: self.keys,
+            input_owner,
             save_problem: if self.save_write_failed {
                 Some(SaveProblem::WriteFailed)
             } else {
@@ -583,7 +585,7 @@ impl EmulatorService {
             .as_ref()
             .is_some_and(|l| l.project_id == image.project_id && l.rev > image.rev);
         if newer_loaded {
-            return Ok(session.status());
+            return Ok(session.status(self.input_owner()));
         }
         let audio = session.audio.get_or_insert_with(Audio::start);
         let mut core = MgbaCore::new(audio.sample_rate)?;
@@ -632,7 +634,7 @@ impl EmulatorService {
             frame_rgba: vec![0; FRAME_RGBA_BYTES],
         });
         self.shared.wake.notify_one();
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 
     /// Writes the running game's battery save to disk if it changed.
@@ -641,7 +643,7 @@ impl EmulatorService {
     }
 
     pub fn status(&self) -> EmulatorStatus {
-        self.shared.lock().status()
+        self.shared.lock().status(self.input_owner())
     }
 
     pub fn takeover_owner(&self) -> Option<&'static str> {
@@ -652,8 +654,8 @@ impl EmulatorService {
         InputOwner::from_raw(self.shared.lease_owner.load(Ordering::Acquire))
     }
 
-    /// Sets the persistent input lease owner and returns the previous owner.
-    /// Revoking an agent lease clears held keys so nothing stays stuck.
+    /// Hands over the input lease and returns the previous owner. Taking it back from the agent
+    /// also stops its script and releases its held keys.
     pub fn set_input_owner(&self, owner: InputOwner) -> InputOwner {
         let prev = InputOwner::from_raw(
             self.shared
@@ -661,9 +663,9 @@ impl EmulatorService {
                 .swap(owner.as_raw(), Ordering::AcqRel),
         );
         if prev == InputOwner::Agent && owner == InputOwner::Human {
-            if let Ok(mut session) = self.shared.session.try_lock() {
-                session.keys = 0;
-            }
+            // A running script keeps the session locked, so stop it before waiting for the lock.
+            let _takeover = self.take_over();
+            self.shared.lock().keys = 0;
         }
         prev
     }
@@ -679,7 +681,7 @@ impl EmulatorService {
             return Err(ServiceError::HumanTakeover);
         }
         session.keys = keys;
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 
     /// Takes the game back from any script. Scripts stop within a frame, and none start, until the
@@ -715,7 +717,7 @@ impl EmulatorService {
         let mut session = self.shared.lock();
         session.paused = paused;
         self.shared.wake.notify_one();
-        session.status()
+        session.status(self.input_owner())
     }
 
     pub fn set_speed(&self, speed: u8) -> Result<EmulatorStatus, ServiceError> {
@@ -726,7 +728,7 @@ impl EmulatorService {
         }
         let mut session = self.shared.lock();
         session.speed = speed;
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 
     pub fn set_keys(&self, keys: u16) -> Result<EmulatorStatus, ServiceError> {
@@ -737,7 +739,7 @@ impl EmulatorService {
         }
         let mut session = self.shared.lock();
         session.keys = keys;
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 
     /// Pauses, then advances exactly `frames` frames.
@@ -753,14 +755,14 @@ impl EmulatorService {
         for _ in 0..frames {
             session.step()?;
         }
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 
     /// Latest raw 240x160 RGBA frame with the status it was drawn under.
     pub fn frame(&self) -> Result<(EmulatorStatus, Vec<u8>), ServiceError> {
         let mut session = self.shared.lock();
         let frame = session.loaded()?.frame_rgba.clone();
-        Ok((session.status(), frame))
+        Ok((session.status(self.input_owner()), frame))
     }
 
     pub fn read_wram(&self, address: u32, len: usize) -> Result<Vec<u8>, ServiceError> {
@@ -807,7 +809,7 @@ impl EmulatorService {
         loaded.core.load_state(&state.core)?;
         loaded.frame = state.frame;
         loaded.frame_rgba.clone_from(&state.frame_rgba);
-        Ok(session.status())
+        Ok(session.status(self.input_owner()))
     }
 }
 
@@ -1497,6 +1499,26 @@ mod tests {
             mismatch.frame_assertion.as_ref().map(|a| a.passed),
             Some(false)
         );
+    }
+
+    #[test]
+    fn revoking_the_agent_lease_stops_its_script_and_releases_its_keys() {
+        let service = paused_service(image("p1", 0, build_homebrew_rom()));
+        service.set_input_owner(InputOwner::Agent);
+        service.agent_set_keys(GBA_KEY_A).expect("agent holds A");
+        thread::scope(|scope| {
+            let running = scope.spawn(|| service.run_script(hold(0, MAX_SCRIPT_FRAMES), &live()));
+            while service.shared.session.try_lock().is_ok() {
+                assert!(!running.is_finished(), "script never seen running");
+                thread::yield_now();
+            }
+            service.set_input_owner(InputOwner::Human);
+            assert_eq!(service.status().keys, 0, "the agent's A stays held");
+            assert_eq!(
+                running.join().expect("join"),
+                Err(ServiceError::TakeoverActive)
+            );
+        });
     }
 
     #[test]

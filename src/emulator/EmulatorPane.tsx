@@ -152,11 +152,16 @@ export function EmulatorPane({
 
   const changeInputOwner = useCallback(
     async (owner: InputOwner) => {
+      const previous = inputOwnerRef.current;
       inputOwnerRef.current = owner;
       setInputOwner(owner);
       if (owner === "human") setAgentKeys(0);
       const res = await run("emu_set_input_owner", { owner });
-      if (!res.ok) setIssue(problem("Controller handoff failed", res.error));
+      if (!res.ok) {
+        inputOwnerRef.current = previous;
+        setInputOwner(previous);
+        setIssue(problem("Controller handoff failed", res.error));
+      }
     },
     [run],
   );

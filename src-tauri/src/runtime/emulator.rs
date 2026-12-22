@@ -738,7 +738,8 @@ mod tests {
             json!({
                 "project_id": "p1", "loaded_rev": 1, "loaded_artifact_sha256": head,
                 "core_version": status["core_version"], "frame": 3,
-                "paused": true, "speed": 4, "keys": GBA_KEY_A, "save_problem": null
+                "paused": true, "speed": 4, "keys": GBA_KEY_A,
+                "input_owner": "human", "save_problem": null
             })
         );
 
@@ -1148,6 +1149,11 @@ mod takeover {
         let ev = rx.recv().await.expect("takeover event");
         assert_eq!(ev.kind, StudioEventKind::EmuTakeover);
         assert_eq!(ev.payload["owner"], "agent");
+        let polled = reg
+            .dispatch("emu_capture_frame", json!({}), &ui)
+            .await
+            .expect("poll");
+        assert_eq!(polled["status"]["input_owner"], "agent");
 
         // MCP agents cannot grant themselves the lease.
         let denied = reg

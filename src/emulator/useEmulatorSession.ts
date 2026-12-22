@@ -30,6 +30,7 @@ function sameView(a: EmulatorView | null, b: EmulatorView): boolean {
     a.status.artifactSha256 === b.status.artifactSha256 &&
     a.status.paused === b.status.paused &&
     a.status.speed === b.status.speed &&
+    a.status.inputOwner === b.status.inputOwner &&
     (!b.status.paused || (a.status.frame === b.status.frame && a.frameSha === b.frameSha))
   );
 }

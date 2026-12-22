@@ -36,6 +36,7 @@ function makeHarness() {
   const cancelInFlight = vi.fn(async () => {});
   let inputOwner: "human" | "agent" = "human";
   let loaded = false;
+  let refuseHandoff = false;
 
   const status = () => ({
     project_id: loaded ? "p1" : null,
@@ -74,6 +75,7 @@ function makeHarness() {
       if (name === "emu_pause") return status();
       if (name === "emu_capture_frame") return { status: status(), frame_sha256: "f1" };
       if (name === "emu_set_input_owner") {
+        if (refuseHandoff) throw { code: "INTERNAL", message: "no handoff" };
         const next = params.owner === "agent" ? "agent" : "human";
         const previous = inputOwner;
         inputOwner = next;
@@ -102,7 +104,21 @@ function makeHarness() {
   };
 
   const fetchFrame = async () => new Uint8Array(FRAME_RGBA_BYTES).buffer;
-  return { client, calls, emit, cancelInFlight, fetchFrame, getOwner: () => inputOwner };
+  return {
+    client,
+    calls,
+    emit,
+    cancelInFlight,
+    fetchFrame,
+    getOwner: () => inputOwner,
+    /** Changes the backend owner without an event, as a dropped one would. */
+    missHandoff: (owner: "human" | "agent") => {
+      inputOwner = owner;
+    },
+    refuseHandoffs: () => {
+      refuseHandoff = true;
+    },
+  };
 }
 
 async function boot() {
@@ -172,6 +188,44 @@ describe("EmulatorPane agent overlay and human takeover", () => {
       await Promise.resolve();
     });
     expect(h.getOwner()).toBe("human");
+  });
+
+  it("learns the owner from polling when the takeover event was missed", async () => {
+    const h = await boot();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    h.missHandoff("agent");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+
+    fireEvent.pointerDown(screen.getByRole("application"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.getOwner()).toBe("human");
+  });
+
+  it("still lets the player take over after a handoff failed", async () => {
+    const h = await boot();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    h.missHandoff("agent");
+    h.refuseHandoffs();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const attempts = () => h.calls.filter(([name]) => name === "emu_set_input_owner").length;
+
+    for (const expected of [1, 2]) {
+      fireEvent.pointerDown(screen.getByRole("application"));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(attempts()).toBe(expected);
+    }
   });
 
   it("cancels in-flight MCP calls on Stop Agent button and Escape key", async () => {

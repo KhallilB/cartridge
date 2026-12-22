@@ -1,4 +1,4 @@
-import { resolveProfile } from "./profiles";
+import { resolveProfile, stickBinding } from "./profiles";
 import {
   type ControlProfile,
   EMPTY_HOTKEYS,
@@ -79,6 +79,12 @@ export class GamepadInputSource implements InputSource {
     return id;
   }
 
+  currentGamepad(): Gamepad | null {
+    const pad = this.firstConnectedPad();
+    this.activeControllerId = pad?.id ?? null;
+    return pad;
+  }
+
   poll(profile: ControlProfile): InputSnapshot {
     const pad = this.firstConnectedPad();
     if (!pad) {
@@ -93,14 +99,14 @@ export class GamepadInputSource implements InputSource {
       if (pad.buttons[profile.gamepadButtons[action]]?.pressed === true) {
         mask |= GBA_KEY_BITS[action];
       }
+      const axis = stickBinding(profile, action);
+      if (axis) {
+        const value = pad.axes[axis.axis] ?? 0;
+        if (axis.dir < 0 ? value < -profile.deadzone : value > profile.deadzone) {
+          mask |= GBA_KEY_BITS[action];
+        }
+      }
     }
-
-    const x = pad.axes[0] ?? 0;
-    const y = pad.axes[1] ?? 0;
-    if (x < -profile.deadzone) mask |= GBA_KEY_BITS.Left;
-    else if (x > profile.deadzone) mask |= GBA_KEY_BITS.Right;
-    if (y < -profile.deadzone) mask |= GBA_KEY_BITS.Up;
-    else if (y > profile.deadzone) mask |= GBA_KEY_BITS.Down;
 
     const hotkeys = new Set<WorkbenchAction>();
     for (const action of WORKBENCH_ACTIONS) {

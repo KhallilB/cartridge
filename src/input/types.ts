@@ -38,24 +38,41 @@ export const WORKBENCH_ACTIONS: readonly WorkbenchAction[] = [
 ];
 
 export type InputPreset = "nintendo" | "xbox";
+export type ProfileScope = "global" | "controller" | "project";
+
+export interface AxisBinding {
+  readonly axis: number;
+  readonly dir: -1 | 1;
+}
+
+export type CapturedInput =
+  | { readonly kind: "key"; readonly code: string }
+  | { readonly kind: "button"; readonly index: number }
+  | { readonly kind: "axis"; readonly axis: number; readonly dir: -1 | 1 };
 
 export type KeyboardBindings = Readonly<Record<GbaAction, string>>;
 export type GamepadButtonBindings = Readonly<Record<GbaAction, number>>;
+/** Null cancels a stick binding made in a lower scope. */
+export type GamepadAxisBindings = Readonly<Partial<Record<GbaAction, AxisBinding | null>>>;
 export type WorkbenchHotkeyBindings = Readonly<Partial<Record<WorkbenchAction, number>>>;
 
 export interface ControlProfile {
   readonly preset: InputPreset;
   readonly deadzone: number;
+  readonly analogToDpad?: boolean;
   readonly keyboard: KeyboardBindings;
   readonly gamepadButtons: GamepadButtonBindings;
+  readonly gamepadAxes?: GamepadAxisBindings;
   readonly workbenchHotkeys: WorkbenchHotkeyBindings;
 }
 
 export interface ProfileOverride {
   readonly preset?: InputPreset;
   readonly deadzone?: number;
+  readonly analogToDpad?: boolean;
   readonly keyboard?: Readonly<Partial<Record<GbaAction, string>>>;
   readonly gamepadButtons?: Readonly<Partial<Record<GbaAction, number>>>;
+  readonly gamepadAxes?: GamepadAxisBindings;
   readonly workbenchHotkeys?: WorkbenchHotkeyBindings;
 }
 

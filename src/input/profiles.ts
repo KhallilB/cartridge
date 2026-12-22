@@ -1,8 +1,11 @@
 import type { ParseResult } from "../ipc/types";
 import {
+  type AxisBinding,
   type ControlProfile,
   GBA_ACTIONS,
+  type GamepadAxisBindings,
   type GamepadButtonBindings,
+  type GbaAction,
   type InputPreset,
   type KeyboardBindings,
   type ProfileOverride,
@@ -71,15 +74,39 @@ export function resolveProfile(
   return mergeOverride(mergeOverride(store.global, controller), project);
 }
 
-function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {
+const STICK_DPAD: GamepadAxisBindings = {
+  Left: { axis: 0, dir: -1 },
+  Right: { axis: 0, dir: 1 },
+  Up: { axis: 1, dir: -1 },
+  Down: { axis: 1, dir: 1 },
+};
+
+/** The stick direction that presses `action`: its own, else the D-pad default if still free. */
+export function stickBinding(profile: ControlProfile, action: GbaAction): AxisBinding | null {
+  const own = profile.gamepadAxes?.[action];
+  const spare = profile.analogToDpad === false ? null : STICK_DPAD[action];
+  if (own || !spare) return own ?? null;
+  const taken = Object.values(profile.gamepadAxes ?? {}).some(
+    (axis) => axis?.axis === spare.axis && axis.dir === spare.dir,
+  );
+  return taken ? null : spare;
+}
+
+export function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {
   if (!override) return base;
   return {
     preset: override.preset ?? base.preset,
     deadzone: override.deadzone ?? base.deadzone,
+    ...(override.analogToDpad !== undefined || base.analogToDpad !== undefined
+      ? { analogToDpad: override.analogToDpad ?? base.analogToDpad }
+      : {}),
     keyboard: override.keyboard ? { ...base.keyboard, ...override.keyboard } : base.keyboard,
     gamepadButtons: override.gamepadButtons
       ? { ...base.gamepadButtons, ...override.gamepadButtons }
       : base.gamepadButtons,
+    ...(override.gamepadAxes || base.gamepadAxes
+      ? { gamepadAxes: { ...base.gamepadAxes, ...override.gamepadAxes } }
+      : {}),
     workbenchHotkeys: override.workbenchHotkeys
       ? { ...base.workbenchHotkeys, ...override.workbenchHotkeys }
       : base.workbenchHotkeys,
@@ -94,6 +121,8 @@ const isDeadzone = (v: unknown): v is number =>
 const isButtonIndex = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isKeyCode = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+const isAxisBinding = (v: unknown): v is AxisBinding | null =>
+  v === null || (isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1));
 
 function parseActionMap<K extends string, V>(
   raw: unknown,
@@ -123,6 +152,12 @@ function parseOverride(raw: unknown): ParseResult<ProfileOverride> {
     if (!isDeadzone(raw.deadzone)) return { ok: false, error: "invalid deadzone" };
     out.deadzone = raw.deadzone;
   }
+  if ("analogToDpad" in raw) {
+    if (typeof raw.analogToDpad !== "boolean") {
+      return { ok: false, error: "invalid analogToDpad" };
+    }
+    out.analogToDpad = raw.analogToDpad;
+  }
   if ("keyboard" in raw) {
     const parsed = parseActionMap(raw.keyboard, GBA_ACTIONS, isKeyCode, "keyboard binding");
     if (!parsed.ok) return parsed;
@@ -132,6 +167,11 @@ function parseOverride(raw: unknown): ParseResult<ProfileOverride> {
     const parsed = parseActionMap(raw.gamepadButtons, GBA_ACTIONS, isButtonIndex, "button index");
     if (!parsed.ok) return parsed;
     out.gamepadButtons = parsed.value;
+  }
+  if ("gamepadAxes" in raw) {
+    const parsed = parseActionMap(raw.gamepadAxes, GBA_ACTIONS, isAxisBinding, "axis binding");
+    if (!parsed.ok) return parsed;
+    out.gamepadAxes = parsed.value;
   }
   if ("workbenchHotkeys" in raw) {
     const parsed = parseActionMap(

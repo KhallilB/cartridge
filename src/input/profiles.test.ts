@@ -72,6 +72,8 @@ describe("input profiles", () => {
       JSON.stringify({ version: 1, global: { preset: "playstation" } }),
       JSON.stringify({ version: 1, global: { keyboard: { A: 123 } } }),
       JSON.stringify({ version: 1, global: { gamepadButtons: { A: -1 } } }),
+      JSON.stringify({ version: 1, global: { analogToDpad: "no" } }),
+      JSON.stringify({ version: 1, global: { gamepadAxes: { A: { axis: 0, dir: 0 } } } }),
       JSON.stringify({ version: 1, controllers: { bad: "shape" } }),
       JSON.stringify({ version: 1, projects: { bad: { deadzone: Number.NaN } } }),
     ];
@@ -99,7 +101,13 @@ describe("input profiles", () => {
     const store = {
       ...createEmptyProfileStore(),
       controllers: {
-        "Pad 1": { preset: "xbox" as const, gamepadButtons: XBOX_AB_BUTTONS, deadzone: 0.3 },
+        "Pad 1": {
+          preset: "xbox" as const,
+          gamepadButtons: XBOX_AB_BUTTONS,
+          deadzone: 0.3,
+          analogToDpad: false,
+          gamepadAxes: { A: { axis: 2, dir: -1 as const }, B: null },
+        },
       },
     };
     saveProfileStore(store, storage);

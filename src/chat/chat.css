@@ -221,9 +221,9 @@
   font-size: 12px;
 }
 
-.crt-attachment .kb-button {
+.crt-attachment > .kb-button[data-size] {
   min-width: 20px;
-  min-height: 20px;
+  height: 20px;
   padding: 0;
 }
 

@@ -1,10 +1,13 @@
-import { Badge, Button, Menu, Status, Toolbar, Tooltip } from "@kb.ui/react";
+import { Button, Menu, Status, Toolbar } from "@kb.ui/react";
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
 import type { ExportPatchAction } from "../project/ExportPatchButton";
 import type { StudioState } from "../state/studioStore";
+import { ActionTooltip } from "../ui/ActionTooltip";
+import { useMotionPreference } from "../ui/motionPreference";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { streamStatusLabel } from "./ActivityStrip";
+import { StatusBar } from "./StatusBar";
 
 export interface WorkbenchShellProps {
   readonly state: StudioState;
@@ -43,7 +46,7 @@ export function WorkbenchShell({
   const exportReasonId = useId();
   const ready = state.connection.status === "ready" ? state.connection : null;
   const activeScheme: SchemeId = schemeId ?? (ready ? DEFAULT_SCHEME_ID : EMPTY_SCHEME_ID);
-  const profileLabel = ready?.profileId ? `Layer 2 · ${ready.profileId}` : "Layer 1 · Generic";
+  const motion = useMotionPreference();
   const isResyncing =
     state.connection.status === "loading" ||
     (state.connection.status === "ready" && state.connection.resyncing);
@@ -58,6 +61,7 @@ export function WorkbenchShell({
     <div
       className="wb-shell crt-voice-reads"
       data-theme="dark"
+      data-motion={motion.reduced ? "reduced" : "auto"}
       data-kb-surface="flat"
       data-scheme={activeScheme}
       style={schemeVars}
@@ -97,15 +101,16 @@ export function WorkbenchShell({
               )}
               {exportPatchAction && (
                 <>
-                  <Menu.Item
-                    disabled={exportPatchAction.disabled || exportPatchAction.busy}
-                    title={exportPatchAction.reason ?? undefined}
-                    aria-describedby={exportPatchAction.reason ? exportReasonId : undefined}
-                    aria-busy={exportPatchAction.busy || undefined}
-                    onClick={exportPatchAction.onExport}
-                  >
-                    {exportPatchAction.busy ? "Exporting patch…" : "Export patch…"}
-                  </Menu.Item>
+                  <ActionTooltip label="Export patch" detail={exportPatchAction.reason}>
+                    <Menu.Item
+                      disabled={exportPatchAction.disabled || exportPatchAction.busy}
+                      aria-describedby={exportPatchAction.reason ? exportReasonId : undefined}
+                      aria-busy={exportPatchAction.busy || undefined}
+                      onClick={exportPatchAction.onExport}
+                    >
+                      {exportPatchAction.busy ? "Exporting patch…" : "Export patch…"}
+                    </Menu.Item>
+                  </ActionTooltip>
                   {exportPatchAction.reason && (
                     <span id={exportReasonId} className="crt-sr-only">
                       {exportPatchAction.reason}
@@ -123,7 +128,7 @@ export function WorkbenchShell({
         </div>
 
         <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
-          <Tooltip content="Resync workspace">
+          <ActionTooltip label="Resync workspace">
             <Button
               variant="ghost"
               size="icon"
@@ -146,26 +151,33 @@ export function WorkbenchShell({
                 <path d="M13.5 2.5v2.75h-2.75" />
               </svg>
             </Button>
-          </Tooltip>
+          </ActionTooltip>
           {followAgentControl}
-          <Button variant="secondary" size="sm" className="wb-jump-trigger" onClick={onOpenPalette}>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
+          <ActionTooltip label="Jump to entity" shortcut="⌘K">
+            <Button
+              variant="secondary"
+              size="sm"
+              className="wb-jump-trigger"
+              onClick={onOpenPalette}
             >
-              <circle cx="7" cy="7" r="4.5" />
-              <path d="m10.5 10.5 3 3" />
-            </svg>
-            <span>Jump to Entity</span>
-            <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
-          </Button>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="7" cy="7" r="4.5" />
+                <path d="m10.5 10.5 3 3" />
+              </svg>
+              <span>Jump to Entity</span>
+              <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
+            </Button>
+          </ActionTooltip>
         </Toolbar>
       </header>
 
@@ -201,32 +213,34 @@ export function WorkbenchShell({
 
       <section className="wb-activity-tray" aria-label="Activity tray">
         <div className="wb-activity-tray-bar">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="wb-tray-toggle crt-voice-names"
-            aria-expanded={activityOpen}
-            aria-controls={activityTrayId}
-            onClick={() => setActivityOpen((open) => !open)}
-          >
-            <svg
-              width="12"
-              height="12"
-              viewBox="0 0 12 12"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="wb-tray-chevron"
-              data-open={activityOpen ? "true" : "false"}
-              aria-hidden="true"
+          <ActionTooltip label={activityOpen ? "Hide activity" : "Show activity"}>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="wb-tray-toggle crt-voice-names"
+              aria-expanded={activityOpen}
+              aria-controls={activityTrayId}
+              onClick={() => setActivityOpen((open) => !open)}
             >
-              <path d="M3 7.5 6 4.5l3 3" />
-            </svg>
-            <span>Activity</span>
-            <span className="wb-tray-count crt-voice-counts">({state.activity.length})</span>
-          </Button>
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="wb-tray-chevron"
+                data-open={activityOpen ? "true" : "false"}
+                aria-hidden="true"
+              >
+                <path d="M3 7.5 6 4.5l3 3" />
+              </svg>
+              <span>Activity</span>
+              <span className="wb-tray-count crt-voice-counts">({state.activity.length})</span>
+            </Button>
+          </ActionTooltip>
           <Status tone={activityStatus.tone} appearance="chip" compact live>
             {activityStatus.text} · seq {state.lastSeq}
           </Status>
@@ -236,26 +250,11 @@ export function WorkbenchShell({
         </div>
       </section>
 
-      <footer
-        className="wb-statusbar crt-voice-counts"
-        aria-label="Capabilities and profile status"
-      >
-        <span>{profileLabel}</span>
-        <div className="wb-cap-list">
-          {ready?.project.capabilities.map((cap) => (
-            <Badge
-              key={cap.kind}
-              title={cap.reason ?? undefined}
-              tone={cap.available ? "success" : "warning"}
-              appearance="chip"
-              mono
-              preserveCase
-            >
-              {cap.available ? "ON" : "OFF"} {cap.kind}
-            </Badge>
-          ))}
-        </div>
-      </footer>
+      <StatusBar
+        profileId={ready?.profileId}
+        capabilities={ready?.project.capabilities}
+        motion={motion}
+      />
     </div>
   );
 }

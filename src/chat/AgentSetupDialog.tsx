@@ -12,16 +12,24 @@ export interface AgentSetupDialogProps {
 
 /** Agent setup for when no project, and so no chat pane, is open. */
 export function AgentSetupDialog({ agent, open, onClose }: AgentSetupDialogProps) {
+  // Closing during a save would hide its failure.
+  const [busy, setBusy] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
       <Dialog.Content title="AI setup" data-theme="dark" className="crt-voice-reads">
-        <Dialog.Body>{open ? <SavedSetup agent={agent} onClose={onClose} /> : null}</Dialog.Body>
+        <Dialog.Body>
+          {open ? <SavedSetup agent={agent} onClose={onClose} onBusyChange={setBusy} /> : null}
+        </Dialog.Body>
       </Dialog.Content>
     </Dialog>
   );
 }
 
-function SavedSetup({ agent, onClose }: Omit<AgentSetupDialogProps, "open">) {
+interface SavedSetupProps extends Omit<AgentSetupDialogProps, "open"> {
+  readonly onBusyChange: (busy: boolean) => void;
+}
+
+function SavedSetup({ agent, onClose, onBusyChange }: SavedSetupProps) {
   /** Undefined while loading; null when the saved settings can't be read, so setup can repair them. */
   const [saved, setSaved] = useState<AgentStatus | null>();
   useEffect(() => {
@@ -37,6 +45,12 @@ function SavedSetup({ agent, onClose }: Omit<AgentSetupDialogProps, "open">) {
 
   if (saved === undefined) return <p className="wb-empty">Loading settings…</p>;
   return (
-    <AgentOnboarding agent={agent} initialStatus={saved} onConfigured={onClose} onSkip={onClose} />
+    <AgentOnboarding
+      agent={agent}
+      initialStatus={saved}
+      onConfigured={onClose}
+      onSkip={onClose}
+      onBusyChange={onBusyChange}
+    />
   );
 }

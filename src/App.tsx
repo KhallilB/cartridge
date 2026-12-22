@@ -196,6 +196,7 @@ export function App({
     };
   }, [store, targetProjectId]);
 
+  const { selection } = state;
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
@@ -203,12 +204,15 @@ export function App({
       void syncWorkspaceState(client, {
         active_project_id: activeProjectId,
         active_pane: workspaceTab,
-        selected_entity: null,
+        selected_entity:
+          activeProjectId && selection
+            ? { schema_id: selection.schemaId, entity_id: selection.entityId }
+            : null,
         emulator_status: null,
-        human_takeover: true,
+        human_takeover: false,
       }).catch(() => {});
     },
-    [client, workspaceTab],
+    [client, selection, workspaceTab],
   );
   useEffect(() => {
     if (targetProjectId) syncWorkspace(targetProjectId);
@@ -306,6 +310,8 @@ export function App({
           Open a game to start
         </h2>
         <ProjectLibrary
+          // Reloads after the library dialog, which can rename or delete what this lists.
+          key={String(openDialogShown)}
           client={client}
           onOpened={openFromWelcome}
           onDeleted={closeDeleted}

@@ -1558,7 +1558,8 @@ mod tests {
                 let refused = steps.join().expect("join");
                 assert_eq!(refused, Some(ServiceError::HumanTakeover));
             });
-            service.status().frame % u64::from(MAX_STEP_FRAMES) != 0
+            let frame = service.status().frame;
+            !frame.is_multiple_of(u64::from(MAX_STEP_FRAMES))
         });
         assert!(cut_short, "every step ran to its end after the handback");
     }

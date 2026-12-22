@@ -1,13 +1,5 @@
-import { Badge, Button, Input } from "@kb.ui/react";
-import {
-  type ChangeEvent,
-  type FormEvent,
-  type KeyboardEvent,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { Badge, Button, Input, Textarea } from "@kb.ui/react";
+import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseCheckpointListResponse, parseErrorPayload } from "../ipc/contracts";
 import type {
@@ -69,6 +61,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [prompt, setPrompt] = useState("");
   const promptRef = useRef<HTMLTextAreaElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const [streaming, setStreaming] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -121,14 +114,17 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const behind = loadedRev !== null && headRev > loadedRev;
 
-  // Keep newest output visible only when user is already near the bottom.
+  // Track bottom proximity before updates arrive so tall cards or replies keep auto-scrolling.
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
   useEffect(() => {
     const el = scrollRef.current;
-    if (!el || items.length === 0) return;
-    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distance < 120) {
-      el.scrollTop = el.scrollHeight;
-    }
+    if (!el || items.length === 0 || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
   }, [items]);
 
   const resizeComposer = () => {
@@ -138,8 +134,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   };
 
-  const handlePromptChange = (e: ChangeEvent<HTMLTextAreaElement>) => {
-    setPrompt(e.target.value);
+  const handlePromptChange = (next: string) => {
+    setPrompt(next);
     resizeComposer();
   };
 
@@ -430,7 +426,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         </SlimAlert>
       )}
 
-      <div ref={scrollRef} className="crt-chat-scroll" aria-live="polite">
+      <div ref={scrollRef} className="crt-chat-scroll" aria-live="polite" onScroll={handleScroll}>
         <div className="crt-chat-column">
           {items.length === 0 ? (
             <div className="crt-chat-empty">
@@ -467,13 +463,15 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
       <div className="crt-chat-composer-wrap">
         <form className="crt-chat-composer" onSubmit={send}>
-          <textarea
+          <Textarea
             ref={promptRef}
-            aria-label="Message"
-            className="crt-chat-input"
+            label="Message"
+            visuallyHidden
+            className="crt-chat-textarea"
             rows={1}
+            resize="none"
             value={prompt}
-            onChange={handlePromptChange}
+            onValueChange={handlePromptChange}
             onKeyDown={onComposerKeyDown}
             disabled={!agent}
             placeholder="Message the agent…"

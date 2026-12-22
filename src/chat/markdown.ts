@@ -80,6 +80,13 @@ function runLength(text: string, from: number): number {
 const isEscape = (text: string, at: number) =>
   text[at] === "\\" && /[\\`*_~[\]()#+\-.!|>]/.test(text[at + 1] ?? "");
 
+/** One space at both ends only separates the code from its ticks; other spaces are content. */
+function codeText(raw: string): string {
+  const text = raw.replace(/\n/g, " ");
+  const padded = text.startsWith(" ") && text.endsWith(" ") && text.trim() !== "";
+  return padded ? text.slice(1, -1) : text;
+}
+
 /** Reads the code span at `from`; `unclosed` keeps ticks with no closer from being searched twice. */
 function codeAt(text: string, from: number, unclosed: Set<number>) {
   const size = runLength(text, from);
@@ -87,7 +94,7 @@ function codeAt(text: string, from: number, unclosed: Set<number>) {
   let close = unclosed.has(size) ? -1 : text.indexOf("`", inner);
   while (close >= 0) {
     const run = runLength(text, close);
-    if (run === size) return { code: text.slice(inner, close).trim(), end: close + size };
+    if (run === size) return { code: codeText(text.slice(inner, close)), end: close + size };
     close = text.indexOf("`", close + run);
   }
   unclosed.add(size);

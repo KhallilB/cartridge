@@ -94,6 +94,15 @@ describe("ChatMarkdown", () => {
   });
 
   it.each([
+    ["` a`", " a"],
+    ["`a `", "a "],
+    ["`  `", "  "],
+    ["`  a  `", " a "],
+  ])("keeps the spaces that belong to inline code: %s", (text, code) => {
+    expect(show(text).querySelector("code")?.textContent).toBe(code);
+  });
+
+  it.each([
     ["**bold and *italic***", "<strong>bold and <em>italic</em></strong>"],
     ["*italic and **bold***", "<em>italic and <strong>bold</strong></em>"],
     ["***both***", "<em><strong>both</strong></em>"],

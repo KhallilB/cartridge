@@ -2,6 +2,7 @@ import { DEFAULT_GLOBAL_PROFILE, resolveProfile } from "./profiles";
 import {
   type AxisBinding,
   type CapturedInput,
+  type ControlProfile,
   GBA_ACTIONS,
   type GbaAction,
   type ProfileOverride,
@@ -136,6 +137,20 @@ export function resetScope(
   return store;
 }
 
+/** The profile an edit in `scope` works on, without the overrides ranked above it. */
+export function resolveScopeProfile(
+  store: ProfileStore,
+  scope: ProfileScope,
+  controllerId: string | null,
+  projectId: string | null,
+): ControlProfile {
+  return resolveProfile(
+    store,
+    scope === "global" ? null : controllerId,
+    scope === "project" ? projectId : null,
+  );
+}
+
 export function applyBinding(
   store: ProfileStore,
   scope: ProfileScope,
@@ -145,7 +160,7 @@ export function applyBinding(
   input: CapturedInput,
   mode: "replace" | "swap",
 ): ProfileStore {
-  const active = resolveProfile(store, controllerId, projectId);
+  const active = resolveScopeProfile(store, scope, controllerId, projectId);
   const conflict = findConflict(active, target, input);
   if (input.kind === "key") {
     const keyboard: Partial<Record<GbaAction, string>> = { [target]: input.code };

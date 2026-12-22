@@ -8,9 +8,10 @@ import {
   formatAxisBinding,
   formatKeyCode,
   resetScope,
+  resolveScopeProfile,
   updateScopeProfile,
 } from "./controlsModel";
-import type { InputManager } from "./gamepad";
+import { type InputManager, KeyboardInputSource } from "./gamepad";
 import { NINTENDO_AB_BUTTONS, XBOX_AB_BUTTONS, resolveProfile } from "./profiles";
 import {
   type CapturedInput,
@@ -78,30 +79,46 @@ export function ControlsModal({
     [activeScope, controllerId, onStoreChange, projectId, store],
   );
 
-  // Live visual button tester polls combined keyboard + gamepad state while dialog is open.
+  // Reads the sources directly: InputManager.poll would also run workbench hotkeys.
   useEffect(() => {
     if (!open || wizardOpen || capturing) return;
+    const keyboard = new KeyboardInputSource();
+    const onKeyDown = (e: KeyboardEvent) => {
+      // macOS sends no keyup for keys released while Cmd is down.
+      if (e.metaKey || e.ctrlKey || e.altKey) keyboard.clear();
+      else keyboard.keyDown(e.code);
+    };
+    const onKeyUp = (e: KeyboardEvent) => keyboard.keyUp(e.code);
+    const onBlur = () => keyboard.clear();
     let active = true;
     let raf = 0;
     const tick = () => {
       if (!active) return;
-      const mask = input.poll(projectId);
+      const tested = resolveProfile(store, controllerId, projectId);
+      const mask = keyboard.poll(tested).mask | input.gamepad.poll(tested).mask;
       setPressedMask((prev) => (prev === mask ? prev : mask));
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
+    window.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("keyup", onKeyUp, { capture: true });
+    window.addEventListener("blur", onBlur);
     return () => {
       active = false;
       cancelAnimationFrame(raf);
+      window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("keyup", onKeyUp, { capture: true });
+      window.removeEventListener("blur", onBlur);
     };
-  }, [capturing, input, open, projectId, wizardOpen]);
+  }, [capturing, controllerId, input, open, projectId, store, wizardOpen]);
 
   // Single-action capture listens for next keyboard key, gamepad button, or axis > 0.6.
   useEffect(() => {
     if (!open || !capturing) return;
     const handleCapture = (captured: CapturedInput) => {
       setCapturing(null);
-      const other = findConflict(profile, capturing, captured);
+      const scoped = resolveScopeProfile(store, activeScope, controllerId, projectId);
+      const other = findConflict(scoped, capturing, captured);
       if (other) setConflict({ action: capturing, conflictWith: other, captured });
       else commitCaptured(capturing, captured, "replace");
     };
@@ -133,7 +150,7 @@ export function ControlsModal({
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown, { capture: true });
     };
-  }, [capturing, commitCaptured, input.gamepad, open, profile]);
+  }, [activeScope, capturing, commitCaptured, controllerId, input.gamepad, open, projectId, store]);
 
   const handleOpenChange = (next: boolean) => {
     if (!next) {

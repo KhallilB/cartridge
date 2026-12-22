@@ -65,6 +65,24 @@ fn find_executable(name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
+const MAX_CAPTURE_BYTES: u64 = 8 * 1024;
+
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(stream) = pipe {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stream.take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
+            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+        });
+    } else {
+        let _ = tx.send(String::new());
+    }
+    rx
+}
+
 fn probe_version_blocking(path: &Path) -> Result<String, (CliHealthStatus, String)> {
     let mut child = match Command::new(path)
         .arg("--version")
@@ -79,6 +97,10 @@ fn probe_version_blocking(path: &Path) -> Result<String, (CliHealthStatus, Strin
         }
         Err(err) => return Err((CliHealthStatus::NotExecutable, err.to_string())),
     };
+
+    // Drain both pipes concurrently so noisy children never deadlock on a full pipe buffer.
+    let stdout_rx = spawn_pipe_reader(child.stdout.take());
+    let stderr_rx = spawn_pipe_reader(child.stderr.take());
 
     let deadline = Instant::now() + PROBE_TIMEOUT;
     let status = loop {
@@ -104,14 +126,17 @@ fn probe_version_blocking(path: &Path) -> Result<String, (CliHealthStatus, Strin
         ));
     }
 
-    let mut stdout = String::new();
-    let mut stderr = String::new();
-    if let Some(mut out) = child.stdout.take() {
-        let _ = out.read_to_string(&mut stdout);
-    }
-    if let Some(mut err) = child.stderr.take() {
-        let _ = err.read_to_string(&mut stderr);
-    }
+    // Keep the same deadline while collecting pipes in case a descendant holds them open.
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let stdout = stdout_rx.recv_timeout(remaining).map_err(|_| {
+        (
+            CliHealthStatus::NotExecutable,
+            "Timed out after 2s draining --version output".into(),
+        )
+    })?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let stderr = stderr_rx.recv_timeout(remaining).unwrap_or_default();
+
     let first = stdout
         .lines()
         .chain(stderr.lines())

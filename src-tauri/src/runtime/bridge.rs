@@ -126,49 +126,55 @@ pub fn agent_cancel_turn(agent: State<'_, Arc<AgentHost>>) -> bool {
     agent.cancel_turn()
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LocalModelOption {
     pub runtime: String,
     pub base_url: String,
     pub model: String,
 }
 
-#[tauri::command]
-pub async fn agent_discover_local() -> Vec<LocalModelOption> {
-    let Ok(client) = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(800))
-        .build()
-    else {
+async fn discover_local_at(
+    ollama_tags_url: &str,
+    ollama_base_url: &str,
+    lm_studio_models_url: &str,
+    lm_studio_base_url: &str,
+    timeout: std::time::Duration,
+) -> Vec<LocalModelOption> {
+    let Ok(client) = reqwest::Client::builder().timeout(timeout).build() else {
         return Vec::new();
     };
     let mut found = Vec::new();
 
-    if let Ok(resp) = client.get("http://127.0.0.1:11434/api/tags").send().await {
-        if let Ok(body) = resp.json::<Value>().await {
-            if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
-                for item in models {
-                    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
-                        found.push(LocalModelOption {
-                            runtime: "Ollama".into(),
-                            base_url: "http://127.0.0.1:11434/v1".into(),
-                            model: name.into(),
-                        });
+    if let Ok(resp) = client.get(ollama_tags_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.json::<Value>().await {
+                if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
+                    for item in models {
+                        if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                            found.push(LocalModelOption {
+                                runtime: "Ollama".into(),
+                                base_url: ollama_base_url.into(),
+                                model: name.into(),
+                            });
+                        }
                     }
                 }
             }
         }
     }
 
-    if let Ok(resp) = client.get("http://127.0.0.1:1234/v1/models").send().await {
-        if let Ok(body) = resp.json::<Value>().await {
-            if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
-                for item in data {
-                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
-                        found.push(LocalModelOption {
-                            runtime: "LM Studio".into(),
-                            base_url: "http://127.0.0.1:1234/v1".into(),
-                            model: id.into(),
-                        });
+    if let Ok(resp) = client.get(lm_studio_models_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(body) = resp.json::<Value>().await {
+                if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
+                    for item in data {
+                        if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                            found.push(LocalModelOption {
+                                runtime: "LM Studio".into(),
+                                base_url: lm_studio_base_url.into(),
+                                model: id.into(),
+                            });
+                        }
                     }
                 }
             }
@@ -176,6 +182,98 @@ pub async fn agent_discover_local() -> Vec<LocalModelOption> {
     }
 
     found
+}
+
+#[tauri::command]
+pub async fn agent_discover_local() -> Vec<LocalModelOption> {
+    discover_local_at(
+        "http://127.0.0.1:11434/api/tags",
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:1234/v1/models",
+        "http://127.0.0.1:1234/v1",
+        std::time::Duration::from_millis(800),
+    )
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_http(
+        status_line: &'static str,
+        body: &'static str,
+        delay_ms: u64,
+    ) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local_addr");
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut req = [0u8; 512];
+                let _ = socket.read(&mut req).await;
+                if delay_ms > 0 {
+                    tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn discovers_ollama_and_lm_studio_models() {
+        let ollama =
+            spawn_mock_http("200 OK", r#"{"models":[{"name":"qwen2.5-coder:14b"}]}"#, 0).await;
+        let lm = spawn_mock_http("200 OK", r#"{"data":[{"id":"llama-3.2-3b-instruct"}]}"#, 0).await;
+
+        let found = discover_local_at(
+            &format!("{ollama}/api/tags"),
+            &format!("{ollama}/v1"),
+            &format!("{lm}/v1/models"),
+            &format!("{lm}/v1"),
+            std::time::Duration::from_millis(800),
+        )
+        .await;
+
+        assert_eq!(
+            found,
+            vec![
+                LocalModelOption {
+                    runtime: "Ollama".into(),
+                    base_url: format!("{ollama}/v1"),
+                    model: "qwen2.5-coder:14b".into(),
+                },
+                LocalModelOption {
+                    runtime: "LM Studio".into(),
+                    base_url: format!("{lm}/v1"),
+                    model: "llama-3.2-3b-instruct".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ignores_malformed_error_and_timed_out_servers() {
+        let malformed = spawn_mock_http("200 OK", "{not json", 0).await;
+        let slow = spawn_mock_http("200 OK", r#"{"data":[{"id":"slow"}]}"#, 400).await;
+
+        let found = discover_local_at(
+            &format!("{malformed}/api/tags"),
+            &format!("{malformed}/v1"),
+            &format!("{slow}/v1/models"),
+            &format!("{slow}/v1"),
+            std::time::Duration::from_millis(120),
+        )
+        .await;
+
+        assert!(found.is_empty());
+    }
 }
 
 #[tauri::command]

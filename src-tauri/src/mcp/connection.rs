@@ -126,11 +126,31 @@ fn write_atomic(path: &Path, contents: &str) -> Result<(), ErrorPayload> {
             message: format!("failed to create config directory: {e}"),
         })?;
     }
+    #[cfg(unix)]
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777)
+            .unwrap_or(0o600)
+    };
     let tmp = path.with_extension("cartridge.tmp");
-    let mut file = fs::File::create(&tmp).map_err(|e| ErrorPayload {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(mode);
+    }
+    let mut file = opts.open(&tmp).map_err(|e| ErrorPayload {
         code: "IO_ERROR".into(),
         message: format!("failed to write temporary config: {e}"),
     })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = file.set_permissions(fs::Permissions::from_mode(mode));
+    }
     file.write_all(contents.as_bytes())
         .map_err(|e| ErrorPayload {
             code: "IO_ERROR".into(),
@@ -307,8 +327,24 @@ mod tests {
             r#"{"theme":"dark","mcpServers":{"other":{"command":"foo"}}}"#,
         )
         .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(home.join(".claude.json"), fs::Permissions::from_mode(0o600))
+                .unwrap();
+        }
         let claude = register_client_at(&home, "claude", &conn).unwrap();
         assert!(claude.registered);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(home.join(".claude.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let parsed: Value =
             serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert_eq!(parsed["theme"], "dark");

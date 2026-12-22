@@ -30,6 +30,8 @@ export interface EntityExplorerProps {
 
 interface Listing {
   readonly schemaId: string;
+  /** The search these rows answer; another one starts at the first page. */
+  readonly search: string;
   readonly items: readonly EntitySummary[];
   readonly total: number;
   readonly next: number | null;
@@ -40,10 +42,12 @@ export function EntityExplorer(props: EntityExplorerProps) {
   const { client, projectId, headRev, schemas, view, onViewChange, onSelect } = props;
   const [loaded, setListing] = useState<Listing | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [offset, setOffset] = useState(0);
+  const [page, setPage] = useState({ search: "", offset: 0 });
   const schema = schemas.find((s) => s.id === view.schemaId) ?? schemas[0];
   const schemaId = schema?.id;
   const { query } = view;
+  const search = JSON.stringify([projectId, headRev, schemaId, query]);
+  const offset = page.search === search ? page.offset : 0;
   // Another kind's rows would open the wrong record.
   const listing = loaded?.schemaId === schemaId ? loaded : null;
 
@@ -61,7 +65,11 @@ export function EntityExplorer(props: EntityExplorerProps) {
         setError(null);
         setListing((prev) => ({
           schemaId,
-          items: offset > 0 && prev ? [...prev.items.slice(0, offset), ...items] : items,
+          search,
+          items:
+            offset > 0 && prev?.search === search
+              ? [...prev.items.slice(0, offset), ...items]
+              : items,
           total,
           next: next_offset,
         }));
@@ -70,7 +78,7 @@ export function EntityExplorer(props: EntityExplorerProps) {
     return () => {
       active = false;
     };
-  }, [client, headRev, offset, projectId, query, schemaId]);
+  }, [client, headRev, offset, projectId, query, schemaId, search]);
 
   if (!schema) {
     return (
@@ -79,10 +87,7 @@ export function EntityExplorer(props: EntityExplorerProps) {
       </p>
     );
   }
-  const change = (next: Partial<ExplorerView>) => {
-    setOffset(0);
-    onViewChange({ ...view, ...next });
-  };
+  const change = (next: Partial<ExplorerView>) => onViewChange({ ...view, ...next });
 
   return (
     <div className="ws-explorer">
@@ -124,8 +129,12 @@ export function EntityExplorer(props: EntityExplorerProps) {
           ))}
         </ul>
       )}
-      {listing?.next != null && (
-        <Button variant="secondary" size="sm" onClick={() => setOffset(listing.next ?? 0)}>
+      {listing?.search === search && listing.next !== null && (
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => setPage({ search, offset: listing.next ?? 0 })}
+        >
           Show more ({listing.items.length} of {listing.total})
         </Button>
       )}

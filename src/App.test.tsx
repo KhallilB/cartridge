@@ -134,6 +134,39 @@ describe("App", () => {
     expect(running()).toBe(1);
   });
 
+  it("loads a new version into the running game from the conversation", async () => {
+    const { client, commit, running } = playableApp();
+    render(<App client={client} />);
+    await play();
+    await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
+
+    commit();
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    fireEvent.click(await chat.findByRole("button", { name: "Load this version" }));
+    await waitFor(() => expect(emulator().getByText("Playing · v1")).toBeTruthy());
+    expect(running()).toBe(1);
+  });
+
+  it("says why a version could not be loaded from the conversation", async () => {
+    const { client, commit } = playableApp();
+    const invoke = client.invokeCommand;
+    const failing: StudioClient = {
+      ...client,
+      invokeCommand: async (name, params) => {
+        if (name === "emu_reload_latest") throw { code: "EMULATOR_FAILED", message: "bad ROM" };
+        return invoke(name, params);
+      },
+    };
+    render(<App client={failing} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+    commit();
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    const load = await chat.findByRole("button", { name: "Load this version" });
+    fireEvent.click(load);
+    expect(await screen.findByText("bad ROM")).toBeTruthy();
+    await waitFor(() => expect(load.hasAttribute("disabled")).toBe(false));
+  });
+
   it("keeps Cmd+K from opening the palette over another dialog", async () => {
     const { client } = playableApp();
     render(<App client={client} />);

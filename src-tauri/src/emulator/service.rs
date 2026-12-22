@@ -1550,14 +1550,13 @@ mod tests {
             let service = paused_service(image("p1", 0, build_homebrew_rom()));
             service.set_input_owner(InputOwner::Agent);
             thread::scope(|scope| {
-                let steps = scope.spawn(|| loop {
-                    if let Err(err) = service.agent_step_frames(MAX_STEP_FRAMES) {
-                        return err;
-                    }
+                let steps = scope.spawn(|| {
+                    (0..20).find_map(|_| service.agent_step_frames(MAX_STEP_FRAMES).err())
                 });
                 thread::sleep(Duration::from_millis(10));
                 service.set_input_owner(InputOwner::Human);
-                assert_eq!(steps.join().expect("join"), ServiceError::HumanTakeover);
+                let refused = steps.join().expect("join");
+                assert_eq!(refused, Some(ServiceError::HumanTakeover));
             });
             service.status().frame % u64::from(MAX_STEP_FRAMES) != 0
         });

@@ -25,6 +25,8 @@ import "../hex/hex.css";
 
 export interface ToolViews {
   readonly offset: number;
+  /** The version Bytes reads; null follows the latest. */
+  readonly bytesRev: number | null;
   readonly comparison: Comparison;
   readonly map: MapView;
   readonly explorer: ExplorerView;
@@ -32,6 +34,7 @@ export interface ToolViews {
 
 const FIRST_VIEWS: ToolViews = {
   offset: 0,
+  bytesRev: null,
   comparison: FIRST_COMPARISON,
   map: FIRST_MAP_VIEW,
   explorer: { schemaId: null, query: "" },
@@ -101,7 +104,13 @@ export function ToolPanels(props: ToolPanelsProps) {
         <BytesPanel
           client={client}
           projectId={projectId}
-          rev={headRev}
+          rev={views.bytesRev ?? headRev}
+          headRev={headRev}
+          onShowLatest={() => {
+            onViews(() => ({ bytesRev: null }));
+            // The pressed button goes away, so the panel takes its focus.
+            onOpenTool("bytes");
+          }}
           romSize={romSize}
           offset={views.offset}
           onOffsetChange={(offset) => onViews(() => ({ offset }))}
@@ -133,7 +142,7 @@ export function ToolPanels(props: ToolPanelsProps) {
             comparison={views.comparison}
             onCompare={(comparison) => onViews(() => ({ comparison }))}
             onShowBytes={(target) => {
-              onViews(() => ({ offset: rowStart(target) }));
+              onViews(() => ({ offset: rowStart(target), bytesRev: null }));
               onOpenTool("bytes");
             }}
             schemas={schemas}

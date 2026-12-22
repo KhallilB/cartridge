@@ -220,8 +220,8 @@ export function App({
     [leaveEntity, openTool, store],
   );
   const openBytes = useCallback(
-    (offset: number) => {
-      setViews(() => ({ offset: rowStart(offset) }));
+    (offset: number, bytesRev: number | null = null) => {
+      setViews(() => ({ offset: rowStart(offset), bytesRev }));
       openTool("bytes", { focus: true });
     },
     [openTool, setViews],
@@ -466,7 +466,7 @@ export function App({
           }}
           onShowOriginal={() => {
             closeOverlay();
-            openBytes(0);
+            openBytes(0, 0);
           }}
         />
       )}

@@ -380,4 +380,23 @@ describe("tuning", () => {
     fireEvent.keyDown(inside, { key: "Escape" });
     await waitFor(() => expect(document.activeElement).toBe(cartridge));
   });
+
+  it("shows the original game's bytes after edits, with a way back to the latest", async () => {
+    const studio = await openWorkspace();
+    const card = await askAgent();
+    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(studio.headRev()).toBe(1));
+    const preview = within(dock() as HTMLElement);
+    fireEvent.click(await preview.findByRole("button", { name: /^Look inside Lantern Keep/ }));
+    const inside = within(await screen.findByRole("dialog", { name: "Lantern Keep" }));
+    fireEvent.click(inside.getByRole("button", { name: "View bytes" }));
+    expect(await screen.findByText(/^Original, \d+ bytes/)).toBeTruthy();
+
+    const latest = screen.getByRole("button", { name: "Show latest" });
+    latest.focus();
+    fireEvent.click(latest);
+    expect(await screen.findByText(/^v1, \d+ bytes/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Show latest" })).toBeNull();
+    expect(document.activeElement).toBe(drawer());
+  });
 });

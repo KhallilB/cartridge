@@ -257,6 +257,7 @@ Each matches kbui's published curve to within 0.3%.
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
+| Side panel, emulator, activity log | None | None | Slide from their own edge with Arrive while the chat makes room |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |

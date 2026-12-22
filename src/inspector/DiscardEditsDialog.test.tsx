@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { ProposalSummary } from "../ipc/types";
 
+beforeEach(() => {
+  window.innerWidth = 1440;
+});
 afterEach(cleanup);
 
 const offset = () => screen.findByLabelText<HTMLInputElement>(/^Offset/);
@@ -27,7 +30,7 @@ async function editTitleBlock() {
 describe("leaving unsaved inspector edits", () => {
   it("asks before another entity replaces them, and keeps them unless told otherwise", async () => {
     render(<App client={createPreviewStudioClient()} />);
-    await screen.findByRole("tab", { name: "Inspector" });
+    await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
 
     await pick(/Header Entry Point/);
@@ -44,13 +47,13 @@ describe("leaving unsaved inspector edits", () => {
     expect(prompt()).toBeNull();
     expect(screen.queryByText("1 unsaved")).toBeNull();
     await waitFor(() =>
-      expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Inspector" })),
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Records" })),
     );
   });
 
   it("does not ask when nothing would be lost", async () => {
     render(<App client={createPreviewStudioClient()} />);
-    await screen.findByRole("tab", { name: "Inspector" });
+    await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
 
     await pick(/ROM Title Block/);
@@ -108,11 +111,11 @@ describe("leaving unsaved inspector edits", () => {
     render(
       <App client={client} initialProjectId={start.project.id} pickRom={async () => "/b.gba"} />,
     );
-    await screen.findByRole("tab", { name: "Inspector" });
+    await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
 
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     fireEvent.click(await screen.findByRole("button", { name: "+ New Project" }));
     fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
@@ -144,22 +147,22 @@ describe("leaving unsaved inspector edits", () => {
         fields: { size: { kind: "u32", value: 12 } },
         patches: [{ offset: 160, bytes: [192, 0, 0, 0] }],
       }),
-      tab: "Inspector",
+      place: "Records panel",
       button: "Approve",
     },
     {
       action: "approving a project-wide suggestion",
       proposal: pending("p-project", { kind: "revert_to_revision", target_revision: 0 }),
-      tab: "Inspector",
+      place: "Agent chat",
       button: "Approve",
     },
     {
-      action: "undoing a revision",
+      action: "restoring an older version",
       proposal: null,
-      tab: "Changes",
+      place: "Changes panel",
       button: "Restore Original",
     },
-  ])("asks before $action replaces them", async ({ proposal, tab, button }) => {
+  ])("asks before $action replaces them", async ({ proposal, place, button }) => {
     const preview = createPreviewStudioClient();
     const committed = vi.fn();
     const client: StudioClient = {
@@ -183,10 +186,10 @@ describe("leaving unsaved inspector edits", () => {
       },
     };
     render(<App client={client} />);
-    await screen.findByRole("tab", { name: "Inspector" });
+    await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
-    fireEvent.click(screen.getByRole("tab", { name: tab }));
-    const panel = await screen.findByRole("tabpanel", { name: tab });
+    if (place === "Changes panel") fireEvent.click(screen.getByRole("button", { name: "Changes" }));
+    const panel = screen.getByLabelText(place);
 
     fireEvent.click(await within(panel).findByRole("button", { name: button }));
     fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));

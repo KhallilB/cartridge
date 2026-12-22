@@ -557,9 +557,9 @@ describe("SchemaInspector", () => {
     });
 
     render(<App client={makeClient(invoke)} initialProjectId="p1" />);
-    await screen.findByText("Trainers");
+    await screen.findByRole("heading", { name: "Demo · v2" });
 
-    fireEvent.click(screen.getByRole("button", { name: /Jump to Entity/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Find record/i }));
     await waitFor(() => {
       expect(screen.getByRole("button", { name: /Rival/i })).toBeTruthy();
     });

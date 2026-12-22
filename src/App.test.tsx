@@ -11,6 +11,7 @@ import {
 import type { ProjectSnapshot } from "./ipc/types";
 
 beforeEach(() => {
+  window.innerWidth = 1440;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
 });
 afterEach(() => {
@@ -19,6 +20,10 @@ afterEach(() => {
 });
 
 const emulator = () => within(screen.getByRole("complementary", { name: "Emulator" }));
+const play = async () => {
+  await screen.findByRole("complementary", { name: "Emulator" });
+  fireEvent.click(await emulator().findByRole("button", { name: "Play" }));
+};
 const pressReload = () => fireEvent.keyDown(window, { key: "r", code: "KeyR", metaKey: true });
 
 /** A playable project whose head moves when `commit` is called, as a save in the inspector does. */
@@ -117,7 +122,7 @@ describe("App", () => {
   it("plays the open project, and Cmd+R loads a committed edit into the running game", async () => {
     const { client, commit, running } = playableApp();
     render(<App client={client} />);
-    fireEvent.click(await emulator().findByRole("button", { name: "Play" }));
+    await play();
     await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
 
     commit();
@@ -151,7 +156,7 @@ describe("App", () => {
   it("shows emulator notices as toasts", async () => {
     const { client } = playableApp();
     render(<App client={client} />);
-    fireEvent.click(await emulator().findByRole("button", { name: "Play" }));
+    await play();
     await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
     fireEvent.click(emulator().getByRole("button", { name: "Save state" }));
     expect(await screen.findByText("Saved to slot 0")).toBeTruthy();
@@ -163,8 +168,8 @@ describe("App", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
     await waitFor(() => expect(screen.queryByText("Open a game to start")).toBeNull());
 
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     const library = await screen.findByRole("dialog", { name: "Project library" });
     fireEvent.click(await within(library).findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
@@ -180,8 +185,8 @@ describe("App", () => {
     const { client } = desktopApp();
     render(<App client={client} />);
     await screen.findByRole("button", { name: /^Delete CARTRIDGE_HB/ });
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     const library = await screen.findByRole("dialog", { name: "Project library" });
     fireEvent.click(await within(library).findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
@@ -210,8 +215,8 @@ describe("App", () => {
     );
 
     // The first project's selection must never be reported as the next one's.
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
     const inOther = () => synced.filter((s) => s.active_project_id === "other");
     await waitFor(() => expect(inOther()).not.toEqual([]));
@@ -222,11 +227,11 @@ describe("App", () => {
     const { client } = desktopApp({ unreadable: true });
     render(<App client={client} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
-    expect(await screen.findByText(/Load error/)).toBeTruthy();
+    expect(await screen.findByText(/didn.t open/)).toBeTruthy();
 
     fireEvent.click(await screen.findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
-    await waitFor(() => expect(screen.queryByText(/Load error/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/didn.t open/)).toBeNull());
   });
 
   it("opens agent settings from the welcome screen, with no project", async () => {
@@ -236,7 +241,7 @@ describe("App", () => {
     const { client } = desktopApp();
     render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /Agent settings/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Agent settings" }));
     const setup = await screen.findByRole("dialog", { name: "Agent settings" });
     const model = await within(setup).findByRole("textbox", { name: "Model" });
     expect((model as HTMLInputElement).value).toBe("gemini-x");
@@ -256,7 +261,7 @@ describe("App", () => {
       });
     const { client } = desktopApp();
     render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
-    fireEvent.click(await screen.findByRole("button", { name: /Agent settings/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Agent settings" }));
     const connect = await screen.findByRole("button", { name: "Connect" });
     fireEvent.click(connect);
     fireEvent.keyDown(connect, { key: "Escape" });
@@ -270,7 +275,6 @@ describe("App", () => {
   it("keeps Cmd+R from reloading the window with no project open", () => {
     const client = { ...createPreviewStudioClient(), mode: "tauri" as const };
     render(<App client={client} />);
-    expect(emulator().getByText("Open a project to play it here.")).toBeTruthy();
     expect(pressReload()).toBe(false);
   });
 });

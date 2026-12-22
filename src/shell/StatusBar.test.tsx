@@ -4,7 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
 import type { CapabilityKind } from "../ipc/types";
 import { createStudioStore } from "../state/studioStore";
-import { WorkbenchShell } from "./WorkbenchShell";
+import { WorkbenchShell, type WorkbenchShellProps } from "./WorkbenchShell";
+import { useWorkspaceLayout } from "./useWorkspaceLayout";
+
+function Shell(props: Omit<WorkbenchShellProps, "layout">) {
+  return <WorkbenchShell {...props} layout={useWorkspaceLayout()} />;
+}
 
 beforeEach(() => {
   const values = new Map<string, string>();
@@ -28,7 +33,7 @@ async function mount(unknown = false) {
     ? [{ kind: "tile_tools" as CapabilityKind, available: false, reason: "No adapter" }]
     : connection.project.capabilities;
   return render(
-    <WorkbenchShell
+    <Shell
       state={{
         ...state,
         connection: { ...connection, project: { ...connection.project, capabilities } },
@@ -42,7 +47,7 @@ async function mount(unknown = false) {
 it("explains unavailable capabilities on focus without a native title", async () => {
   const { container } = await mount();
   expect(container.querySelector("footer [title]")).toBeNull();
-  const chip = screen.getByText(/Maps/).closest("[tabindex]") as HTMLElement;
+  const chip = screen.getByText("No maps").closest("[tabindex]") as HTMLElement;
   expect(chip.getAttribute("aria-description")).toContain("no map adapter in preview");
   act(() => chip.focus());
   expect(await screen.findByText("no map adapter in preview")).toBeTruthy();
@@ -50,7 +55,7 @@ it("explains unavailable capabilities on focus without a native title", async ()
 
 it("shows the reported reason for unfamiliar capabilities", async () => {
   await mount(true);
-  const chip = screen.getByText(/Tile tools/).closest("[tabindex]") as HTMLElement;
+  const chip = screen.getByText(/No tile tools/).closest("[tabindex]") as HTMLElement;
   act(() => chip.focus());
   expect(await screen.findByText("No adapter")).toBeTruthy();
 });

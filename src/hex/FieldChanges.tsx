@@ -97,14 +97,15 @@ export function FieldChanges(props: FieldChangesProps) {
           const [old, now] = [before.get(entityId), after.get(entityId)];
           if (!old || !now) continue;
           for (const name of names) {
-            if (fieldValuesEqual(old.fields[name], now.fields[name])) continue;
+            const [was, is] = [old.fields[name], now.fields[name]];
+            if ((!was && !is) || fieldValuesEqual(was, is)) continue;
             found.push({
               schemaId,
               entityId,
               record: recordLabel(schema, now),
               field: schema?.fields.find((f) => f.name === name)?.label ?? name,
-              before: formatFieldValue(old.fields[name]),
-              after: formatFieldValue(now.fields[name]),
+              before: formatFieldValue(was),
+              after: formatFieldValue(is),
             });
           }
         }

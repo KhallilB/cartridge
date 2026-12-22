@@ -8,6 +8,11 @@ interface SchemePickerProps {
   onSchemeChange?: (scheme: SchemeId) => void;
 }
 
+const storageKey = (projectId: string) => `cartridge.ui.scheme.${projectId}`;
+
+/** The scheme picked for this project, or null while it follows the automatic one. */
+export const readSchemeOverride = (projectId: string) => readOverride(storageKey(projectId));
+
 function readOverride(key: string) {
   try {
     const stored = window.localStorage.getItem(key);
@@ -22,7 +27,7 @@ export function SchemePicker(props: SchemePickerProps) {
 }
 
 function ProjectPicker({ projectId, automatic, onSchemeChange }: SchemePickerProps) {
-  const key = `cartridge.ui.scheme.${projectId}`;
+  const key = storageKey(projectId);
   const [override, setOverride] = useState(() => readOverride(key));
   const [unsaved, setUnsaved] = useState(false);
   const effective = override ?? automatic;
@@ -50,7 +55,7 @@ function ProjectPicker({ projectId, automatic, onSchemeChange }: SchemePickerPro
   }
   return (
     <fieldset>
-      <legend>Project scheme</legend>
+      <legend>Project colour</legend>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
         {[null, ...SCHEME_IDS].map((choice) => {
           const id = choice ?? automatic;
@@ -81,7 +86,7 @@ function ProjectPicker({ projectId, automatic, onSchemeChange }: SchemePickerPro
           );
         })}
       </div>
-      {unsaved && <output>Couldn’t save this scheme. It only applies for now.</output>}
+      {unsaved && <output>Couldn’t save this colour. It only applies for now.</output>}
     </fieldset>
   );
 }

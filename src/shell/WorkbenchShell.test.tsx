@@ -137,7 +137,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     await store.connect(PREVIEW_PROJECT_ID);
 
     const { rerender } = render(<ActivityStrip state={store.getSnapshot()} />);
-    expect(screen.getByText(/No studio events yet/i)).toBeTruthy();
+    expect(screen.getByText(/Nothing has happened yet/i)).toBeTruthy();
 
     act(() => {
       client.emitPreviewEvent?.({

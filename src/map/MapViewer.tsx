@@ -17,6 +17,7 @@ import {
   parseErrorPayload,
 } from "../ipc/contracts";
 import type { EntitySelection } from "../state/studioStore";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { MapCanvas } from "./MapCanvas";
 import {
   type DecodedMap,
@@ -182,7 +183,7 @@ export function MapViewer({
     el?.scrollIntoView?.({ block: "nearest" });
   };
 
-  const revLabel = viewer.status === "ready" ? `r${viewer.rev}` : `r${headRev}`;
+  const revLabel = formatVersionLabel(viewer.status === "ready" ? viewer.rev : headRev);
 
   return (
     <section className="crt-map-viewer" aria-label="Map viewer">
@@ -227,19 +228,19 @@ export function MapViewer({
 
       {listError ? (
         <p className="wb-empty" role="alert">
-          Failed to load map list: {listError}
+          The map list can't be loaded: {listError}
         </p>
       ) : null}
 
       {listError && !selectedMapId ? null : viewer.status === "error" ? (
         <p className="wb-empty" role="alert">
-          Failed to load map: {viewer.message}
+          This map can't be loaded: {viewer.message}
         </p>
       ) : viewer.status === "loading" || !decoded ? (
         <p className="wb-empty">Loading map…</p>
       ) : !decoded.ok ? (
         <p className="wb-empty" role="alert">
-          Map decode error: {decoded.error}
+          This map can't be drawn: {decoded.error}
         </p>
       ) : (
         <div className="crt-map-body">
@@ -290,7 +291,7 @@ export function MapViewer({
               <dl className="crt-map-meta crt-voice-counts">
                 <dt>Script</dt>
                 <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
-                <dt>Linked Entity</dt>
+                <dt>Linked record</dt>
                 <dd>
                   {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
                 </dd>

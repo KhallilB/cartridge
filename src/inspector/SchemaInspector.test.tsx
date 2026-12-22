@@ -381,13 +381,13 @@ describe("SchemaInspector", () => {
 
     fireEvent.change(ptrInput, { target: { value: "not-hex" } });
     expect(ptrInput.value).toBe("not-hex");
-    expect(screen.getByText(/Invalid hex/i)).toBeTruthy();
+    expect(screen.getByText(/Not a hex number/i)).toBeTruthy();
     expect(discardBtn.disabled).toBe(false);
     expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 
     fireEvent.click(discardBtn);
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
-    expect(screen.queryByText(/Invalid hex/i)).toBeNull();
+    expect(screen.queryByText(/Not a hex number/i)).toBeNull();
     expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
     expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(
       true,
@@ -423,7 +423,7 @@ describe("SchemaInspector", () => {
     );
 
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
-    expect(screen.queryByText(/Invalid hex/i)).toBeNull();
+    expect(screen.queryByText(/Not a hex number/i)).toBeNull();
   });
 
   it("reports a staged edit without an id instead of committing a guessed one", async () => {

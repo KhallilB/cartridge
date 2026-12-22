@@ -1,10 +1,29 @@
-import { Status, type StatusTone } from "@kb.ui/react";
+import type { StatusTone } from "@kb.ui/react";
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
+import { formatVersionLabel } from "../ui/versionLabel";
 
 export interface ActivityStripProps {
   readonly state: StudioState;
 }
+
+const EVENT_NAMES: Readonly<Record<string, string>> = {
+  "project.created": "Project added",
+  "project.opened": "Project opened",
+  "project.renamed": "Project renamed",
+  "project.deleted": "Project removed",
+  "proposal.created": "Suggestion",
+  "proposal.rejected": "Rejected",
+  "revision.committed": "Saved",
+  "checkpoint.pinned": "Checkpoint",
+  "emu.reloaded": "Game loaded",
+  "agent.prompt": "You",
+  "agent.message": "Agent",
+  "agent.tool_call": "Agent tool",
+  "agent.focus": "Agent opened",
+  "agent.error": "Agent error",
+  "agent.chat_cleared": "New chat",
+};
 
 function formatSeq(seq: number): string {
   return `#${String(seq).padStart(4, "0")}`;
@@ -24,7 +43,7 @@ function summarizeEvent(event: StudioEvent): string {
       return rec.title;
     }
     if (typeof rec.rev === "number") {
-      return `Revision ${rec.rev}`;
+      return formatVersionLabel(rec.rev);
     }
     if (typeof rec.id === "string" && rec.id.trim().length > 0) {
       return `ID ${rec.id}`;
@@ -35,40 +54,38 @@ function summarizeEvent(event: StudioEvent): string {
 
 export function streamStatusLabel(state: StudioState): { text: string; tone: StatusTone } {
   if (state.streamError) {
-    return { text: `ERR: ${state.streamError.code}`, tone: "blocked" };
+    return { text: "Not up to date", tone: "blocked" };
   }
   if (state.connection.status === "ready" && state.connection.resyncing) {
-    return { text: "SYNCING", tone: "running" };
+    return { text: "Refreshing", tone: "running" };
   }
   if (state.connection.status === "ready") {
-    return { text: state.mode === "tauri" ? "LIVE" : "PREVIEW", tone: "success" };
+    return { text: state.mode === "tauri" ? "Connected" : "Preview", tone: "success" };
   }
   if (state.connection.status === "error") {
-    return { text: "OFFLINE", tone: "blocked" };
+    return { text: "Not connected", tone: "blocked" };
   }
-  return { text: "IDLE", tone: "warning" };
+  return {
+    text: state.connection.status === "loading" ? "Opening" : "No project",
+    tone: "warning",
+  };
 }
 
 export function ActivityStrip({ state }: ActivityStripProps) {
-  const status = streamStatusLabel(state);
   const ordered = [...state.activity].reverse();
 
   return (
-    <section className="wb-activity-well" aria-label="Activity Strip">
-      <div className="wb-pane-header crt-voice-names">
-        <span>Activity</span>
-        <Status tone={status.tone} appearance="chip" compact live>
-          {status.text} · seq {state.lastSeq}
-        </Status>
-      </div>
+    <section className="wb-activity-well" aria-label="Activity">
       {ordered.length === 0 ? (
-        <p className="wb-empty wb-empty--padded">No studio events yet.</p>
+        <p className="wb-empty wb-empty--padded">Nothing has happened yet.</p>
       ) : (
-        <ol className="wb-activity-list" aria-label="Studio events">
+        <ol className="wb-activity-list" aria-label="Activity, newest first">
           {ordered.map((event) => (
             <li key={event.seq} className="wb-activity-item">
               <span className="wb-seq crt-voice-counts">{formatSeq(event.seq)}</span>
-              <span className="wb-kind crt-voice-counts">{event.kind}</span>
+              <span className="wb-kind crt-voice-counts">
+                {EVENT_NAMES[event.kind] ?? event.kind}
+              </span>
               <span className="wb-summary">{summarizeEvent(event)}</span>
             </li>
           ))}

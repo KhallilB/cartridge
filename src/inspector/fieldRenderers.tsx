@@ -120,7 +120,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       error={error}
       readOnly={readOnly || field.constraints.readonly}
       description={
-        field.field_type.kind === "text" ? `Max ${field.field_type.max_len} chars` : undefined
+        field.field_type.kind === "text" ? `Max ${field.field_type.max_len} characters` : undefined
       }
       onChange={(e) => onChange({ kind: "text", value: e.currentTarget.value })}
     />

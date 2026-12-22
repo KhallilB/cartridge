@@ -16,7 +16,7 @@ export function AgentSetupDialog({ agent, open, onClose }: AgentSetupDialogProps
   const [busy, setBusy] = useState(false);
   return (
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
-      <Dialog.Content title="AI setup" data-theme="dark" className="crt-voice-reads">
+      <Dialog.Content title="Agent settings" data-theme="dark" className="crt-voice-reads">
         <Dialog.Body>
           {open ? <SavedSetup agent={agent} onClose={onClose} onBusyChange={setBusy} /> : null}
         </Dialog.Body>

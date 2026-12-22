@@ -10,8 +10,8 @@ export interface CoreSampleProps {
 export function CoreSample({ side, ridges, showFineDetail }: CoreSampleProps) {
   const label =
     ridges.length === 0
-      ? "Core sample: no revisions yet"
-      : `Core sample (${side}): ${ridges.length} revisions (${describeProvenance(ridges)})`;
+      ? "Version history: nothing yet"
+      : `Version history (${side}): ${ridges.length} ${ridges.length === 1 ? "version" : "versions"} (${describeProvenance(ridges)})`;
 
   return (
     <fieldset

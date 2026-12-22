@@ -44,7 +44,7 @@ export function createMomentsController(
   function lookInside(open: boolean) {
     if (inside === open) return;
     inside = open;
-    if (open) start("Look inside", "settle", "Looking inside the cartridge.");
+    if (open) start("Look inside", "settle", "Cartridge opened.");
     else start("Look inside", "press", "Cartridge closed.", 0);
   }
 
@@ -79,17 +79,17 @@ export function createMomentsController(
         if (typeof id !== "string" || !id.trim()) return;
         if (event.kind === "proposal.created") {
           pending.add(id);
-          start("Offer", "arrive", "New proposal ready for review.");
+          start("Offer", "arrive", "New suggestion to review.");
         } else if (pending.delete(id) && pending.size === 0) {
-          start("Offer", "press", "Proposal rejected.", 0);
+          start("Offer", "press", "Suggestion rejected.", 0);
         } else {
-          announce("Proposal rejected.");
+          announce("Suggestion rejected.");
         }
         break;
       }
       case "revision.committed":
         seated = false;
-        start("Take in", "settle", "Revision saved. Reload to play it.");
+        start("Take in", "settle", "New version saved. Reload to play it.");
         break;
       case "emu.reloaded":
         seated = true;

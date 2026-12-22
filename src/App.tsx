@@ -285,6 +285,7 @@ export function App({
     },
   });
 
+  const escapeCloses = layout.canCloseTop || (atLibrary && ready !== null);
   const schema = ready?.schemas.find((s) => s.id === selection?.schemaId);
   const inspector =
     ready &&
@@ -367,6 +368,7 @@ export function App({
                   scheme={scheme}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
+                  escapeCloses={escapeCloses}
                   links={links}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   {...commits}
@@ -423,7 +425,7 @@ export function App({
             scheme={scheme}
             reloadRef={reloadRef}
             onLookInside={() => setOverlay("inside")}
-            escapeCloses={layout.canCloseTop || (atLibrary && ready !== null)}
+            escapeCloses={escapeCloses}
             onLoadedRevChange={setLoadedRev}
             agentKeys={state.emuAgentKeys}
             onNotify={notify}

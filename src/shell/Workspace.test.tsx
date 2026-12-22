@@ -257,6 +257,27 @@ describe("keyboard", () => {
     expect(cancelInFlight).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a panel on Escape from the message box before it stops the agent's reply", async () => {
+    const { client } = createFakeStudio();
+    const cancelTurn = vi.fn(async () => true);
+    const sendMessage = () => new Promise<never>(() => {});
+    const agent = client.agent && { ...client.agent, sendMessage, cancelTurn };
+    render(<App client={{ ...client, agent }} initialProjectId="fake-dungeon" />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    fireEvent.change(message(), { target: { value: "Make it fair" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await within(chat()).findByRole("button", { name: /^Stop/ });
+    act(() => message().focus());
+    press("b");
+    expect(drawer()).toBeTruthy();
+
+    press("Escape", {});
+    expect(drawer()).toBeNull();
+    expect(cancelTurn).not.toHaveBeenCalled();
+    press("Escape", {});
+    expect(cancelTurn).toHaveBeenCalledTimes(1);
+  });
+
   it("closes a panel on Escape after a list was used, and with a tooltip showing", async () => {
     const { client } = createFakeStudio();
     const cancelInFlight = vi.fn(async () => {});

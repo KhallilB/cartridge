@@ -40,13 +40,13 @@ export const parsePointerText = (raw: string): ParseResult<FieldValue> => {
   const m = PTR_RE.exec(raw.trim());
   return m?.[1]
     ? { ok: true, value: { kind: "pointer", value: Number.parseInt(m[1], 16) } }
-    : { ok: false, error: "Invalid hex" };
+    : { ok: false, error: "Not a hex number" };
 };
 
 export const parseBytesText = (raw: string, len: number): ParseResult<FieldValue> => {
   const h = raw.replace(/[\s,]+/g, "");
   if (!HEX_RE.test(h)) return { ok: false, error: "Hex digits only" };
-  if (h.length !== len * 2) return { ok: false, error: `Requires ${len} bytes` };
+  if (h.length !== len * 2) return { ok: false, error: `Needs ${len} bytes` };
   const value = Array.from({ length: len }, (_, i) =>
     Number.parseInt(h.slice(i * 2, i * 2 + 2), 16),
   );
@@ -111,20 +111,21 @@ export function validateFieldValue(
   const ft = f.field_type;
   if (!v || v.kind !== ft.kind) return `Expected ${ft.kind}`;
   if (f.constraints.readonly && base)
-    return fieldValuesEqual(base, v) ? null : "Field is read-only";
+    return fieldValuesEqual(base, v) ? null : "This field is read only";
   if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
     const b = resolveIntBounds(f);
-    if (typeof v.value !== "number" || !Number.isSafeInteger(v.value)) return "Must be an integer";
+    if (typeof v.value !== "number" || !Number.isSafeInteger(v.value))
+      return "Must be a whole number";
     if (b && (v.value < b.min || v.value > b.max)) return `Must be between ${b.min} and ${b.max}`;
   } else if (ft.kind === "text" && v.kind === "text" && v.value.length > ft.max_len) {
     return `Must be at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
-    return "Select a valid option";
+    return "Pick an option from the list";
   } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
-    return "Pointer must be 32-bit unsigned";
+    return "Must be a 32-bit address";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
     if (v.value.length !== ft.len) return `Must contain ${ft.len} bytes`;
-    if (v.value.some((x) => !inRange(x, 255))) return "Bytes must be in 0..255";
+    if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";
   }
   return null;
 }
@@ -180,7 +181,7 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
   const cap = caps.find((c) => c.kind === "entity_edit");
   return cap?.available
     ? { editable: true, reason: null }
-    : { editable: false, reason: cap?.reason ?? "Entity editing is unavailable." };
+    : { editable: false, reason: cap?.reason ?? "Records can't be edited here." };
 };
 
 export function parseWireField(raw: unknown): ParseResult<FieldValue> {

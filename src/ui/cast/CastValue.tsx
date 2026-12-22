@@ -11,8 +11,8 @@ const STATUS_TO_MATERIAL: Readonly<Record<CastValueStatus, CastMaterialState>> =
 };
 const STATUS_LABEL: Readonly<Record<CastValueStatus, string>> = {
   suggested: "Suggested",
-  approved: "Decided",
-  sealed: "Sealed",
+  approved: "Current",
+  sealed: "Locked",
 };
 const NUMBER_FIELD_CLASSES = {
   label: "crt-voice-names crt-cast-value-label",

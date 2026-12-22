@@ -119,8 +119,8 @@ export function NewProjectFlow({
     <div className="lib-root">
       <div className="lib-header">
         <p className="lib-lead">
-          Choose an existing base ROM or import a new .gba file. Cartridge verifies it before
-          creating rev 0.
+          Choose an existing base ROM or import a new .gba file. Cartridge checks it before creating
+          the project.
         </p>
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handlePickFile()}>
           Choose .gba file
@@ -191,14 +191,12 @@ export function NewProjectFlow({
                 {probe.result.header.sha256.slice(0, 8)}
               </span>
               <Badge tone={probe.result.layer === 2 ? "success" : "warning"} appearance="chip">
-                {probe.result.layer === 2 && probe.result.profile_id
-                  ? `Layer 2 · ${probe.result.profile_id}`
-                  : "Layer 1 · Generic"}
+                {probe.result.layer === 2 ? "Game recognised" : "Game not recognised"}
               </Badge>
             </div>
           </div>
           {probe.result.layer === 1 && probe.result.downgrade_reason && (
-            <Callout tone="warning" icon="!" title="Running in Layer 1 generic mode">
+            <Callout tone="warning" icon="!" title="You can play it and read its bytes">
               {probe.result.downgrade_reason}
             </Callout>
           )}

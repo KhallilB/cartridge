@@ -65,7 +65,7 @@ Five moments, each tied to something the app already reports:
 | Look inside | The user presses it | It opens into its parts | Settle |
 
 - `proposal.rejected`: the clear sheet lifts away and fades (Press).
-- `agent.focus`: the cartridge does not react. It can fire too often. Follow Agent handles it in the editor.
+- `agent.focus`: the cartridge does not react. It can fire too often. Follow agent handles it in the editor.
 - A failed build: the cartridge stays up. Words say why. No shake, no red glow.
 
 **Look inside is a map of the project.** Each part is a button.
@@ -74,8 +74,8 @@ Five moments, each tied to something the app already reports:
 | --- | --- |
 | Project (the shell) | Name and colour |
 | Suggested (clear sheet, only when one is waiting) | The suggestions to review |
-| Running now (the art) | The build in the emulator |
-| Revisions (the stack) | Spreads into single layers: the last six, with older ones kept together |
+| Loaded now (the art) | The build in the emulator |
+| Versions (the stack) | Spreads into single layers: the last six, with older ones kept together |
 | Original game (the board and its chip) | The untouched ROM and its bytes |
 
 Pointing at a part raises everything above it, so you can see it.
@@ -283,7 +283,7 @@ Worth adding to kbui itself: the cast material, filled and clear, a token for a 
 
 ## Direct Action Naming & Tooltip Standard
 
-Start actions with a verb. Write “Resync workspace”, “Jump to entity” or “Reduce motion”. Give every icon-only button an `aria-label` that names the action.
+Start actions with a verb. Write “Refresh”, “Find record” or “Reduce motion”. Use the plain word on screen: record, version, suggestion, restore, load. Names such as Seat, Offer and Core sample stay in this document and the code. Give every icon-only button an `aria-label` that names the action.
 
 Use `ActionTooltip` (kbui’s `Tooltip`) for icons, shortcuts and reasons a feature is unavailable. Skip hints that repeat a clear label. Keep essential instructions visible. Check keyboard focus and hover, and avoid native `title` hints.
 

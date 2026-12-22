@@ -172,7 +172,7 @@ describe("inspector model", () => {
     expect(validateFieldValue(byName("sig"), { kind: "bytes", value: [1, 2, 256] })).not.toBeNull();
     expect(
       validateFieldValue(byName("rom_id"), { kind: "u16", value: 8 }, { kind: "u16", value: 7 }),
-    ).toContain("read-only");
+    ).toContain("read only");
     // Schemas declare map data as 0 bytes because its size varies by map.
     const grid = { kind: "bytes", value: [1, 2, 3, 4] } as const;
     const mapData = {

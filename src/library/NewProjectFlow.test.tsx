@@ -105,7 +105,7 @@ describe("NewProjectFlow", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /Use CLEAN_HB_A/i }));
-    expect(await screen.findByText(/Layer 2 · clean-hb-a/i)).toBeTruthy();
+    expect(await screen.findByText("Game recognised")).toBeTruthy();
 
     const titleInput = screen.getByRole("textbox", { name: /Project name/i }) as HTMLInputElement;
     expect(titleInput.value).toBe("CLEAN_HB_A — Hack 2");
@@ -135,7 +135,7 @@ describe("NewProjectFlow", () => {
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /Choose \.gba file/i }));
-    expect(await screen.findByText(/Layer 1 · Generic/i)).toBeTruthy();
+    expect(await screen.findByText("Game not recognised")).toBeTruthy();
     expect(screen.getByText(/no profile matched checksum/i)).toBeTruthy();
 
     const titleInput = screen.getByRole("textbox", { name: /Project name/i });

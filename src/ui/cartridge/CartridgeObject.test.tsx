@@ -36,7 +36,7 @@ describe("CoreSample", () => {
         })}
       />,
     );
-    expect(screen.getByText(/2 visible revisions \(2 author not recorded\)/)).toBeTruthy();
+    expect(screen.getByText(/2 versions \(2 author not recorded\)/)).toBeTruthy();
     expect(container.querySelectorAll(".crt-ridge")).toHaveLength(4);
     expect(container.querySelector(".crt-ridge-cuts, .crt-ridge-split")).toBeNull();
   });
@@ -44,7 +44,7 @@ describe("CoreSample", () => {
   it("renders symmetric non-pressable ridges with non-color provenance cues and aria summary", () => {
     const ridges = computeCoreSampleRidges(SAMPLE_REVS, "cobalt");
     const { container } = render(<CoreSample side="left" ridges={ridges} showFineDetail />);
-    const group = screen.getByRole("group", { name: /3 revisions/i });
+    const group = screen.getByRole("group", { name: /3 versions/i });
     expect(group).toBeTruthy();
     expect(container.querySelectorAll("button")).toHaveLength(0);
     expect(container.querySelectorAll('[data-provenance="user"]')).toHaveLength(2);
@@ -53,7 +53,7 @@ describe("CoreSample", () => {
 });
 
 describe("CartridgeObject", () => {
-  it("renders Smoke empty state when artSrc is null and local art when provided", () => {
+  it("says there is no art when artSrc is null and local art when provided", () => {
     const { rerender, container } = render(
       <CartridgeObject
         name="Empty Project"
@@ -63,7 +63,7 @@ describe("CartridgeObject", () => {
       />,
     );
     expect(container.querySelector('[data-scheme="smoke"]')).toBeTruthy();
-    expect(screen.getByText(/no art loaded/i)).toBeTruthy();
+    expect(screen.getByText("No art")).toBeTruthy();
     expect(container.querySelectorAll(".crt-cartridge-contact")).toHaveLength(26);
 
     rerender(
@@ -107,9 +107,7 @@ describe("CartridgeObject", () => {
 
     expect(container.querySelector('[data-render-mode="webgl2"]')).toBeTruthy();
     expect(
-      screen.getByText(
-        /Homebrew Demo cartridge — Smoke empty state, seated, 3 visible revisions \(2 user, 1 agent\)/i,
-      ),
+      screen.getByText(/Homebrew Demo cartridge, no art, loaded, 3 versions \(2 user, 1 agent\)/i),
     ).toBeTruthy();
     expect(renderedShots.length).toBeGreaterThanOrEqual(1);
     expect(renderedShots[0]?.ribs).toHaveLength(3);

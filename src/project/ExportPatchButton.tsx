@@ -2,6 +2,7 @@ import { Button, type ToastManager, Tooltip } from "@kb.ui/react";
 import { useId, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { ProjectSnapshot, ProjectSummary } from "../ipc/contracts";
+import { formatVersionLabel } from "../ui/versionLabel";
 import {
   type PickPatchDestination,
   exportPatch,
@@ -73,7 +74,7 @@ export function useExportPatch({
       type: "info",
       priority: "low",
       timeout: 0,
-      title: `Exporting revision ${summary.head_rev}…`,
+      title: `Exporting ${formatVersionLabel(summary.head_rev)}…`,
       description: `Writing and checking ${name}.`,
     });
     try {
@@ -84,7 +85,7 @@ export function useExportPatch({
         priority: "low",
         timeout: 6000,
         title: "Patch exported",
-        description: `Revision ${exported.target_rev} is saved as ${fileName(exported.path)}.`,
+        description: `${formatVersionLabel(exported.target_rev)} is saved as ${fileName(exported.path)}.`,
       });
     } catch (err) {
       fail(`${name} wasn't exported`, err);
@@ -120,7 +121,7 @@ export function ExportPatchButton(props: ExportPatchButtonProps) {
 
   return (
     <>
-      <Tooltip content={blocked ?? "Export the latest saved revision as a .bps file"}>
+      <Tooltip content={blocked ?? "Export the latest version as a .bps file"}>
         <Button
           variant="secondary"
           size="sm"

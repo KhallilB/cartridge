@@ -33,9 +33,6 @@ type LoadState =
     }
   | { readonly status: "failed"; readonly message: string };
 
-const layerLabel = (layer: number, profileId: string | null) =>
-  layer === 2 && profileId ? `Layer 2 · ${profileId}` : "Layer 1 · Generic";
-
 export function ProjectLibrary(props: ProjectLibraryProps) {
   const {
     client,
@@ -199,7 +196,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                 appearance="chip"
                 title={g.downgradeReason ?? undefined}
               >
-                {layerLabel(g.layer, g.profileId)}
+                {g.layer === 2 ? "Game recognised" : "Game not recognised"}
               </Badge>
             </div>
           </div>
@@ -316,7 +313,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
           )}
           {onOpenAiSetup && (
             <Button variant="ghost" size="sm" onClick={onOpenAiSetup}>
-              AI setup…
+              Agent settings…
             </Button>
           )}
         </div>
@@ -329,7 +326,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
         <Dialog.Content title="Delete project" data-theme="dark" className="crt-voice-reads">
           <Dialog.Body>
             <p className="lib-lead">
-              Delete <strong>{deleteTarget?.title}</strong>? Its revisions and metadata will be
+              Delete <strong>{deleteTarget?.title}</strong>? Its versions and checkpoints will be
               removed. The shared base ROM and sibling projects stay untouched.
             </p>
           </Dialog.Body>

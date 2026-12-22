@@ -23,10 +23,10 @@ afterEach(() => vi.unstubAllGlobals());
 describe("Cartridge moments", () => {
   it.each([
     ["project.opened", "Open", ["settle", "land"], /opened/i],
-    ["proposal.created", "Offer", ["arrive"], /proposal/i],
+    ["proposal.created", "Offer", ["arrive"], /suggestion/i],
     ["revision.committed", "Take in", ["settle", "land"], /saved/i],
     ["emu.reloaded", "Seat", ["land"], /loaded/i],
-    ["look-inside", "Look inside", ["settle"], /inside/i],
+    ["look-inside", "Look inside", ["settle"], /opened/i],
   ] as const)("plays %s one phase at a time", (kind, moment, phases, message) => {
     const { controller, words } = setup();
     controller.consume(event(kind));

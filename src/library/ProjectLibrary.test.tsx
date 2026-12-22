@@ -184,7 +184,7 @@ describe("ProjectLibrary", () => {
     fireEvent.click(screen.getByRole("button", { name: /Connect MCP/i }));
     expect(onOpenMcp).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: /AI setup/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Agent settings/ }));
     expect(onOpenAiSetup).toHaveBeenCalledTimes(1);
   });
 
@@ -193,14 +193,14 @@ describe("ProjectLibrary", () => {
 
     const groupA = await screen.findByRole("region", { name: /CLEAN_HB_A/i });
     expect(within(groupA).getByText(SHA_A.slice(0, 8))).toBeTruthy();
-    expect(within(groupA).getByText(/Layer 2/i)).toBeTruthy();
+    expect(within(groupA).getByText("Game recognised")).toBeTruthy();
     expect(within(groupA).getByText("Balanced Run")).toBeTruthy();
     expect(within(groupA).getByText("Hard Mode")).toBeTruthy();
     expect(within(groupA).getByText(/v3/)).toBeTruthy();
 
     const groupB = screen.getByRole("region", { name: /CLEAN_HB_B/i });
     expect(within(groupB).getByText(SHA_B.slice(0, 8))).toBeTruthy();
-    expect(within(groupB).getByText(/Layer 1/i)).toBeTruthy();
+    expect(within(groupB).getByText("Game not recognised")).toBeTruthy();
     expect(within(groupB).getByText("Generic Probe")).toBeTruthy();
   });
 

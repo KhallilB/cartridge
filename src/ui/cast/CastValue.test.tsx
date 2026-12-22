@@ -69,13 +69,13 @@ describe("CastValue", () => {
     expect(container.querySelector("[data-cast-state]")?.getAttribute("data-cast-state")).toBe(
       "filled",
     );
-    expect(screen.getByText("Decided")).toBeTruthy();
+    expect(screen.getByText("Current")).toBeTruthy();
 
     rerender(<CastValue label="Speed" value={80} onValueChange={onValueChange} status="sealed" />);
     expect(container.querySelector("[data-cast-state]")?.getAttribute("data-cast-state")).toBe(
       "sealed",
     );
-    expect(screen.getByText("Sealed")).toBeTruthy();
+    expect(screen.getByText("Locked")).toBeTruthy();
 
     const input = screen.getByLabelText("Speed") as HTMLInputElement;
     expect(input.readOnly).toBe(true);

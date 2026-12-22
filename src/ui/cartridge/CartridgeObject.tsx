@@ -249,7 +249,7 @@ export function CartridgeObject({
     seated,
   ]);
 
-  const a11ySummary = `${name} cartridge — ${artSrc ? "art loaded" : "Smoke empty state"}, ${seated ? "seated" : "unseated"}, ${ridges.length} visible revisions (${describeProvenance(ridges)})`;
+  const a11ySummary = `${name} cartridge, ${artSrc ? "with art" : "no art"}, ${seated ? "loaded" : "not loaded"}, ${ridges.length} ${ridges.length === 1 ? "version" : "versions"} (${describeProvenance(ridges)})`;
 
   const vars: CSSProperties = {
     ...schemeToCssVars(effectiveScheme),
@@ -323,7 +323,7 @@ export function CartridgeObject({
               {artSrc ? (
                 <img src={artSrc} alt={`${name} cartridge art`} className="crt-cartridge-art" />
               ) : (
-                <span className="crt-cartridge-empty crt-voice-reads">No art loaded</span>
+                <span className="crt-cartridge-empty crt-voice-reads">No art</span>
               )}
             </div>
             <CoreSample side="right" ridges={ridges} showFineDetail={detail.fineCuts > 0} />

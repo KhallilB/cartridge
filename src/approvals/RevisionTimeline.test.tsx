@@ -37,7 +37,7 @@ describe("RevisionTimeline", () => {
       />,
     );
 
-    expect(screen.getByRole("group", { name: /Core sample/i })).toBeTruthy();
+    expect(screen.getByRole("group", { name: /Version history/i })).toBeTruthy();
     expect(screen.getByText("v3 · current")).toBeTruthy();
     expect(screen.getByText("Original")).toBeTruthy();
 

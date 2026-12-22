@@ -63,11 +63,11 @@ describe("ExportPatchButton", () => {
     const item = await openProjectMenu();
     fireEvent.click(item);
 
-    expect(await within(notifications()).findByText(/Exporting revision 3/)).toBeTruthy();
+    expect(await within(notifications()).findByText(/Exporting v3/)).toBeTruthy();
     const busyItem = await openProjectMenu();
     expect(busyItem.getAttribute("aria-busy")).toBe("true");
     fireEvent.keyDown(busyItem, { key: "Escape" });
-    expect(pick).toHaveBeenCalledWith("My Hack r3.bps");
+    expect(pick).toHaveBeenCalledWith("My Hack v3.bps");
     expect(calls()).toEqual([
       {
         project_id: "p-1",
@@ -81,7 +81,7 @@ describe("ExportPatchButton", () => {
 
     await act(async () => finish());
     expect(await within(notifications()).findByText("Patch exported")).toBeTruthy();
-    expect(notifications().textContent).toContain("Revision 3 is saved as v1.bps");
+    expect(notifications().textContent).toContain("v3 is saved as v1.bps");
     expect(notifications().textContent).not.toContain("Exporting");
     expect(isDisabled(await openProjectMenu())).toBe(false);
   });
@@ -165,7 +165,7 @@ describe("ExportPatchButton", () => {
     const pick = vi.fn(async () => null);
     await openApp(pick, undefined, "..A/B: C?");
     fireEvent.click(await openProjectMenu());
-    await waitFor(() => expect(pick).toHaveBeenCalledWith("A-B- C- r3.bps"));
+    await waitFor(() => expect(pick).toHaveBeenCalledWith("A-B- C- v3.bps"));
   });
 
   it("stays reachable and explains why it can't export", async () => {

@@ -228,15 +228,15 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByText(/Load error/)).toBeNull());
   });
 
-  it("opens AI setup from the welcome screen, with no project", async () => {
+  it("opens agent settings from the welcome screen, with no project", async () => {
     const saved = { configured: true, provider: "gemini", model: "gemini-x", has_key: true };
     const status = vi.fn(async () => ({ ...saved, base_url: null }));
     const configure = vi.fn(async () => ({ ...saved, base_url: null }));
     const { client } = desktopApp();
     render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
 
-    fireEvent.click(await screen.findByRole("button", { name: /AI setup/ }));
-    const setup = await screen.findByRole("dialog", { name: "AI setup" });
+    fireEvent.click(await screen.findByRole("button", { name: /Agent settings/ }));
+    const setup = await screen.findByRole("dialog", { name: "Agent settings" });
     const model = await within(setup).findByRole("textbox", { name: "Model" });
     expect((model as HTMLInputElement).value).toBe("gemini-x");
 
@@ -245,7 +245,7 @@ describe("App", () => {
     expect(configure).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps AI setup open while it saves, so a failure is seen", async () => {
+  it("keeps agent settings open while it saves, so a failure is seen", async () => {
     const saved = { configured: true, provider: "gemini", model: "gemini-x", has_key: true };
     const status = async () => ({ ...saved, base_url: null });
     let fail = () => {};
@@ -255,7 +255,7 @@ describe("App", () => {
       });
     const { client } = desktopApp();
     render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
-    fireEvent.click(await screen.findByRole("button", { name: /AI setup/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Agent settings/ }));
     const connect = await screen.findByRole("button", { name: "Connect" });
     fireEvent.click(connect);
     fireEvent.keyDown(connect, { key: "Escape" });

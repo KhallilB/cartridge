@@ -18,7 +18,7 @@ export function suggestPatchName({ title, head_rev }: ProjectSummary): string {
     .replace(/[\\/:*?"<>|\p{Cc}]/gu, "-")
     .replace(/^[.\s]+/, "")
     .trim();
-  return `${stem || "patch"} r${head_rev}.bps`;
+  return `${stem || "patch"} v${head_rev}.bps`;
 }
 
 export interface PatchDestination {

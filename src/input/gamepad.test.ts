@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { GamepadInputSource, InputManager, KeyboardInputSource } from "./gamepad";
 import { DEFAULT_GLOBAL_PROFILE, XBOX_AB_BUTTONS, createEmptyProfileStore } from "./profiles";
-import { GBA_KEY_BITS } from "./types";
+import { GBA_KEY_BITS, type GamepadAxisBindings } from "./types";
 
 function mockGamepad(overrides: Partial<Gamepad> = {}): Gamepad {
   const buttons = Array.from({ length: 16 }, () => ({
@@ -74,16 +74,17 @@ describe("GamepadInputSource", () => {
     expect(maskAt([0.34, -0.34])).toBe(0);
   });
 
-  it("stops the stick moving the D-pad only in the direction another action took", () => {
-    const profile = {
-      ...DEFAULT_GLOBAL_PROFILE,
-      gamepadAxes: { A: { axis: 1, dir: -1 as const }, Up: null },
-    };
-    const maskAt = (y: number) =>
-      new GamepadInputSource({ getGamepads: () => [mockGamepad({ axes: [0, y] })] }).poll(profile)
-        .mask;
-    expect(maskAt(-0.8)).toBe(GBA_KEY_BITS.A);
-    expect(maskAt(0.8)).toBe(GBA_KEY_BITS.Down);
+  it("moves the D-pad with the stick, except in a direction another action took", () => {
+    const maskAt = (y: number, gamepadAxes: GamepadAxisBindings) =>
+      new GamepadInputSource({ getGamepads: () => [mockGamepad({ axes: [0, y] })] }).poll({
+        ...DEFAULT_GLOBAL_PROFILE,
+        gamepadAxes,
+      }).mask;
+    const taken = { A: { axis: 1, dir: -1 as const } };
+    expect(maskAt(-0.8, taken)).toBe(GBA_KEY_BITS.A);
+    expect(maskAt(0.8, taken)).toBe(GBA_KEY_BITS.Down);
+    // Up once had its own stick binding, then moved to a button.
+    expect(maskAt(-0.8, { Up: null })).toBe(GBA_KEY_BITS.Up);
   });
 
   it("immediately clears held bits when a gamepad disconnects", () => {

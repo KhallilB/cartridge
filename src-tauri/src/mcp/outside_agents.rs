@@ -131,16 +131,18 @@ struct CodexSettings {
     servers: Servers,
 }
 
-fn is_same_helper(places: &AgentPlaces, command: &str, shim: &str) -> bool {
+/// Without a helper beside the app, any other one will do if it is there to start.
+fn starts_helper(places: &AgentPlaces, command: &str, shim: Option<&str>) -> bool {
     let is_bare_name = Path::new(command).components().count() == 1;
     let program = if is_bare_name {
         places.find_program(command)
     } else {
         Some(command.into())
     };
-    program.is_some_and(|program| {
-        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-        real(&program) == real(Path::new(shim))
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    program.is_some_and(|program| match shim {
+        Some(shim) => real(&program) == real(Path::new(shim)),
+        None => is_program(&program),
     })
 }
 
@@ -176,12 +178,8 @@ fn registration(
     if entry.enabled == Some(false) {
         return Registration::Disabled;
     }
-    // Without a helper beside the app, any helper that reads this session's file will do.
-    let same_helper = connection
-        .shim_path
-        .as_ref()
-        .is_none_or(|shim| is_same_helper(places, &entry.command, shim));
-    if same_helper && reads_session(&entry, &connection.manifest_path) {
+    let starts = starts_helper(places, &entry.command, connection.shim_path.as_deref());
+    if starts && reads_session(&entry, &connection.manifest_path) {
         Registration::Current
     } else {
         Registration::Outdated

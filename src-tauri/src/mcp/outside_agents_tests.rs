@@ -23,14 +23,14 @@ impl Home {
     }
 
     fn found(&self) -> Vec<(&'static str, bool, Option<Registration>)> {
-        self.found_beside(SHIM)
+        self.found_beside(Some(SHIM))
     }
 
-    fn found_beside(&self, shim: &str) -> Vec<(&'static str, bool, Option<Registration>)> {
+    fn found_beside(&self, shim: Option<&str>) -> Vec<(&'static str, bool, Option<Registration>)> {
         let connection = McpConnection {
             url: "http://127.0.0.1:4242/mcp".into(),
             manifest_path: MANIFEST.into(),
-            shim_path: Some(shim.into()),
+            shim_path: shim.map(Into::into),
         };
         let agents = outside_agents(&self.places(), &connection);
         let row = |a: OutsideAgent| (a.id, a.installed, a.registration);
@@ -154,7 +154,7 @@ fn knows_this_helper_however_it_is_started() {
         let entry = serde_json::json!({ "command": command, "args": args });
         let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
         fs::write(home.places().claude_config, claude.to_string()).expect("claude");
-        assert_eq!(home.found_beside(helper)[0].2, expected, "{entry}");
+        assert_eq!(home.found_beside(Some(helper))[0].2, expected, "{entry}");
     }
 
     // A path in the environment counts only when the arguments give none.
@@ -172,6 +172,14 @@ fn knows_this_helper_however_it_is_started() {
         let entry = serde_json::json!({ "command": helper, "args": args, "env": env });
         let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
         fs::write(home.places().claude_config, claude.to_string()).expect("claude");
-        assert_eq!(home.found_beside(helper)[0].2, expected, "{entry}");
+        assert_eq!(home.found_beside(Some(helper))[0].2, expected, "{entry}");
+    }
+
+    // With no helper beside the app, any other one will do if it is there to start.
+    for (command, expected) in [(helper, current), ("/Gone/mcp-stdio-shim", outdated)] {
+        let entry = serde_json::json!({ "command": command, "args": ["--manifest", MANIFEST] });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(None)[0].2, expected, "{entry}");
     }
 }

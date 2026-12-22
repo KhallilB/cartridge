@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Dialog } from "@kb.ui/react";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
@@ -101,6 +102,7 @@ function setup(
     onOpenAiSetup?: () => void;
     onNewProject?: () => void;
     activeProjectId?: string | null;
+    onDialogChange?: (open: boolean) => void;
   } = {},
 ) {
   let projects = overrides.projects ?? sampleProjects();
@@ -143,7 +145,7 @@ function setup(
     subscribeStudioEvents: () => () => {},
   };
   const onOpened = vi.fn();
-  render(
+  const view = (
     <ProjectLibrary
       client={client}
       activeProjectId={overrides.activeProjectId ?? null}
@@ -151,7 +153,17 @@ function setup(
       onNewProject={overrides.onNewProject}
       onOpenMcp={overrides.onOpenMcp}
       onOpenAiSetup={overrides.onOpenAiSetup}
-    />,
+    />
+  );
+  const { onDialogChange } = overrides;
+  render(
+    onDialogChange ? (
+      <Dialog open onOpenChange={onDialogChange}>
+        <Dialog.Content title="Project library">{view}</Dialog.Content>
+      </Dialog>
+    ) : (
+      view
+    ),
   );
   return { invokeCommand, onOpened };
 }
@@ -229,11 +241,25 @@ describe("ProjectLibrary", () => {
     expect(document.activeElement).toBe(editor());
 
     fireEvent.keyDown(editor(), { key: "Escape" });
-    expect(document.activeElement).toBe(await rename());
+    const afterCancel = await rename();
+    expect(document.activeElement).toBe(afterCancel);
 
     fireEvent.click(await rename());
     fireEvent.keyDown(editor(), { key: "Enter" });
-    await waitFor(async () => expect(document.activeElement).toBe(await rename()));
+    const afterSave = await rename();
+    await waitFor(() => expect(document.activeElement).toBe(afterSave));
+  });
+
+  it("cancels a rename on Escape without closing the dialog around it", async () => {
+    const onDialogChange = vi.fn();
+    setup({ onDialogChange });
+    fireEvent.click(await screen.findByRole("button", { name: "Rename Balanced Run" }));
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Project name/i }), { key: "Escape" });
+
+    expect(onDialogChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Rename Balanced Run" }),
+    );
   });
 
   it("requires confirmation before deleting and states shared base ROM stays intact", async () => {

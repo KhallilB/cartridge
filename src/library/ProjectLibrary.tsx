@@ -224,7 +224,11 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === "Enter") void handleSaveRename();
-                                if (e.key === "Escape") cancelRename();
+                                if (e.key === "Escape") {
+                                  // Only the rename ends, not the dialog around the library.
+                                  e.stopPropagation();
+                                  cancelRename();
+                                }
                               }}
                             />
                             <Button

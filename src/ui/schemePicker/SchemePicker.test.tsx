@@ -55,3 +55,24 @@ it("ignores bad data and reports unsaved changes when storage fails", () => {
   fireEvent.click(screen.getByRole("button", { name: "Smoke" }));
   expect(screen.getByRole("status").textContent).toMatch(/couldn’t save/i);
 });
+
+it("publishes the effective scheme on restore and follows automatic changes until overridden", () => {
+  const received: string[] = [];
+  const view = (projectId: string, automatic: "pine" | "violet") => (
+    <SchemePicker
+      projectId={projectId}
+      automatic={automatic}
+      onSchemeChange={(id) => received.push(`${projectId}:${id}`)}
+    />
+  );
+  const { rerender } = render(view("a", "pine"));
+  expect(received).toEqual(["a:pine"]);
+  rerender(view("a", "pine"));
+  rerender(view("a", "violet"));
+  fireEvent.click(screen.getByRole("button", { name: "Amber" }));
+  rerender(view("a", "pine"));
+  rerender(view("b", "pine"));
+  rerender(view("a", "pine"));
+  fireEvent.click(screen.getByRole("button", { name: "Automatic (Pine)" }));
+  expect(received).toEqual(["a:pine", "a:violet", "a:amber", "b:pine", "a:amber", "a:pine"]);
+});

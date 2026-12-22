@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SCHEMES, SCHEME_IDS, type SchemeId, computeSchemePalette, formatOklch } from "../schemes";
 
 interface SchemePickerProps {
@@ -25,6 +25,19 @@ function ProjectPicker({ projectId, automatic, onSchemeChange }: SchemePickerPro
   const key = `cartridge.ui.scheme.${projectId}`;
   const [override, setOverride] = useState(() => readOverride(key));
   const [unsaved, setUnsaved] = useState(false);
+  const effective = override ?? automatic;
+  const lastReported = useRef<SchemeId | undefined>(undefined);
+
+  useEffect(() => {
+    if (!onSchemeChange) {
+      lastReported.current = undefined;
+      return;
+    }
+    if (lastReported.current === effective) return;
+    lastReported.current = effective;
+    onSchemeChange(effective);
+  }, [effective, onSchemeChange]);
+
   function choose(choice: SchemeId | null) {
     setOverride(choice);
     try {
@@ -34,7 +47,6 @@ function ProjectPicker({ projectId, automatic, onSchemeChange }: SchemePickerPro
     } catch {
       setUnsaved(true);
     }
-    onSchemeChange?.(choice ?? automatic);
   }
   return (
     <fieldset>

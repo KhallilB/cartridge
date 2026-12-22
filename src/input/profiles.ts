@@ -81,11 +81,15 @@ const STICK_DPAD: GamepadAxisBindings = {
   Down: { axis: 1, dir: 1 },
 };
 
-/** The stick direction that presses `action`: its own binding, else the D-pad default. */
+/** The stick direction that presses `action`: its own, else the D-pad default if still free. */
 export function stickBinding(profile: ControlProfile, action: GbaAction): AxisBinding | null {
-  const fallback = profile.analogToDpad === false ? undefined : STICK_DPAD[action];
   const own = profile.gamepadAxes?.[action];
-  return (own === undefined ? fallback : own) ?? null;
+  const spare = profile.analogToDpad === false ? null : STICK_DPAD[action];
+  if (own || !spare) return own ?? null;
+  const taken = Object.values(profile.gamepadAxes ?? {}).some(
+    (axis) => axis?.axis === spare.axis && axis.dir === spare.dir,
+  );
+  return taken ? null : spare;
 }
 
 export function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {

@@ -52,7 +52,7 @@ export type CapturedInput =
 
 export type KeyboardBindings = Readonly<Record<GbaAction, string>>;
 export type GamepadButtonBindings = Readonly<Record<GbaAction, number>>;
-/** Null takes an action off the stick, even if a lower scope or the D-pad default puts it there. */
+/** Null cancels a stick binding made in a lower scope. */
 export type GamepadAxisBindings = Readonly<Partial<Record<GbaAction, AxisBinding | null>>>;
 export type WorkbenchHotkeyBindings = Readonly<Partial<Record<WorkbenchAction, number>>>;
 

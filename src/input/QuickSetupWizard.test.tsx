@@ -70,6 +70,19 @@ describe("QuickSetupWizard", () => {
     expect(onAssign).not.toHaveBeenCalled();
   });
 
+  it("moves back on Shift+Tab, but still binds Shift pressed alone", () => {
+    const { onAssign } = setup();
+    const target = document.activeElement ?? window;
+    fireEvent.keyDown(target, { code: "ShiftLeft" });
+    fireEvent.keyDown(target, { code: "Tab", shiftKey: true });
+    fireEvent.keyUp(target, { code: "ShiftLeft" });
+    expect(onAssign).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(target, { code: "ShiftLeft" });
+    fireEvent.keyUp(target, { code: "ShiftLeft" });
+    expect(onAssign.mock.calls).toEqual([["Up", { kind: "key", code: "ShiftLeft" }]]);
+  });
+
   it("can still bind Enter after a wizard button was used", () => {
     const { onAssign } = setup();
     const skip = screen.getByRole("button", { name: "Skip" });

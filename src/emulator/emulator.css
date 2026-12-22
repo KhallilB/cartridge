@@ -1,10 +1,12 @@
 .emu-pane {
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
 }
 
-.emu-stage {
+.emu-stage--empty,
+.emu-game {
   aspect-ratio: 3 / 2;
 }
 
@@ -17,7 +19,6 @@
 
 .emu-game {
   position: relative;
-  height: 100%;
   border-radius: var(--crt-radius-mark);
 }
 
@@ -62,7 +63,12 @@
   background: #000;
 }
 
-.emu-controls {
+.emu-controls.kb-toolbar {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

@@ -1,7 +1,7 @@
-import { Button, Callout, Select, ToggleButton, ToggleGroup, Toolbar, Tooltip } from "@kb.ui/react";
+import { Button, Select, ToggleButton, ToggleGroup, Toolbar, Tooltip } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ControlsModal,
   GamepadInputSource,
@@ -15,9 +15,10 @@ import {
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
+import { SlimAlert } from "../ui/SlimAlert";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DIALOG, inDialog } from "../ui/inDialog";
-import { DEFAULT_SCHEME_ID } from "../ui/schemes";
+import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentInputOverlay } from "./AgentInputOverlay";
 import { EmulatorStage } from "./EmulatorStage";
@@ -33,7 +34,7 @@ import {
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
 import "./emulator.css";
 
-const DOCK_WIDTH_PX = 72;
+const DOCK_WIDTH_PX = 88;
 const SPEEDS = ["1", "2", "4"] as const;
 // Numbered from 0 so the pane and MCP clients name the same slot.
 const SLOTS = Array.from({ length: 10 }, (_, i) => ({ value: `${i}`, label: `Slot ${i}` }));
@@ -50,6 +51,12 @@ export interface EmulatorPaneProps {
   readonly onNotify?: (notice: EmulatorNotice) => void;
   readonly onLoadedRevChange?: (rev: number | null) => void;
   readonly fetchFrame?: FetchFrame;
+  readonly scheme?: SchemeId;
+  /** Filled with the loader Cmd+R uses, so other panes load a build the same way. */
+  readonly reloadRef?: RefObject<(() => Promise<void>) | null>;
+  readonly onLookInside?: () => void;
+  /** Escape has a panel to close first, so it shouldn't stop the agent yet. */
+  readonly escapeCloses?: boolean;
   /** Supplied by App so studioStore remains the sole studio-event subscriber. */
   readonly agentKeys?: number;
 }
@@ -74,6 +81,10 @@ export function EmulatorPane({
   onNotify,
   onLoadedRevChange,
   fetchFrame = fetchTauriFrame,
+  scheme = DEFAULT_SCHEME_ID,
+  reloadRef,
+  onLookInside,
+  escapeCloses = false,
   agentKeys = 0,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
@@ -222,6 +233,14 @@ export function EmulatorPane({
   }, [canPlay, control, firstPlay, projectId, report, takePicture]);
 
   useEffect(() => {
+    if (!reloadRef) return;
+    reloadRef.current = reload;
+    return () => {
+      reloadRef.current = null;
+    };
+  }, [reload, reloadRef]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
       if (e.key.toLowerCase() === "r") {
@@ -255,7 +274,7 @@ export function EmulatorPane({
     };
     // An open tooltip swallows Escape, and must not cost the player the stop.
     const onKeyWithTooltip = (e: KeyboardEvent) => {
-      if (isStop(e) && document.querySelector(".kb-tooltip")) stopAgent();
+      if (isStop(e) && !escapeCloses && document.querySelector(".kb-tooltip")) stopAgent();
     };
     window.addEventListener("keydown", onKey);
     window.addEventListener("keydown", onKeyWithTooltip, { capture: true });
@@ -263,7 +282,7 @@ export function EmulatorPane({
       window.removeEventListener("keydown", onKey);
       window.removeEventListener("keydown", onKeyWithTooltip, { capture: true });
     };
-  }, [stopAgent]);
+  }, [escapeCloses, stopAgent]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -327,7 +346,7 @@ export function EmulatorPane({
       takePicture();
       onNotify?.({
         title: `Saved to slot ${slot}`,
-        description: `Works with r${status?.rev} until Cartridge closes.`,
+        description: `Works with ${formatVersionLabel(status?.rev ?? 0)} until Cartridge closes.`,
         type: "success",
       });
     }
@@ -356,11 +375,11 @@ export function EmulatorPane({
 
   const shown =
     issue ??
-    (pollError ? problem("Emulator not answering", { code: "", message: pollError }) : null);
+    (pollError ? problem("The emulator isn't responding", { code: "", message: pollError }) : null);
   const alert = shown && (
-    <Callout role="alert" tone={shown.tone} title={shown.title}>
+    <SlimAlert role="alert" tone={shown.tone} title={`${shown.title}.`}>
       {shown.message}
-    </Callout>
+    </SlimAlert>
   );
 
   if (project === null || !canPlay) {
@@ -403,8 +422,8 @@ export function EmulatorPane({
       : status.paused
         ? `Paused · ${formatVersionLabel(status.rev)} (frame ${status.frame})`
         : `Playing · ${formatVersionLabel(status.rev)}`;
-  const waiting = seated ? null : "New changes ready.";
-  const restartLabel = seated ? "Restart game" : "Reload with changes";
+  const waiting = seated ? null : status === null ? "Not loaded yet." : "A newer version is ready.";
+  const restartLabel = seated ? "Restart game" : "Load latest version";
   return (
     <div className="emu-pane">
       {status === null ? (
@@ -468,14 +487,17 @@ export function EmulatorPane({
               </svg>
             </Button>
           </Tooltip>
-          <Tooltip content="Step frame">
+          <Tooltip content="Next frame">
             <Button
               variant="ghost"
               size="icon"
-              aria-label="Step frame"
+              aria-label="Next frame"
               disabled={status === null}
               onClick={async () =>
-                report("Step failed", await control("emu_step_frames", { frames: 1 }))
+                report(
+                  "Couldn't move to the next frame",
+                  await control("emu_step_frames", { frames: 1 }),
+                )
               }
             >
               <svg
@@ -606,19 +628,21 @@ export function EmulatorPane({
           <CartridgeDock
             name={project.project.title}
             artSrc={art?.projectId === projectId ? art.src : null}
-            scheme={DEFAULT_SCHEME_ID}
+            scheme={scheme}
             revisions={revisions}
             seated={seated}
             widthPx={DOCK_WIDTH_PX}
-            onActivate={() => {
-              if (!seated) void reload();
-            }}
+            onActivate={onLookInside}
           />
           <div className="emu-dock-meta">
             <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
             <p className="emu-hint">
               <kbd className="wb-kbd crt-voice-counts">⌘R</kbd>{" "}
-              {seated ? "restarts" : "loads latest changes"}
+              {status === null
+                ? "loads the game"
+                : seated
+                  ? "restarts"
+                  : "loads the latest version"}
             </p>
           </div>
         </div>

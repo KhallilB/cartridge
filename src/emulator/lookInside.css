@@ -1,0 +1,37 @@
+.crt-look-inside {
+  width: min(560px, calc(100vw - 32px));
+}
+.crt-part {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: var(--crt-space-3);
+  padding: var(--crt-space-3) 0;
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-part h3,
+.crt-part p {
+  margin: 0;
+  font-size: var(--crt-text-sm);
+}
+.crt-part fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.crt-part-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
+}
+.crt-layers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

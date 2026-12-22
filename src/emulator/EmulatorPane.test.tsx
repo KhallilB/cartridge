@@ -127,7 +127,7 @@ const fetchFrame = async () => {
 const FRAME_MS = 16;
 const advance = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
 const game = () => screen.getByRole("application", { name: /Game screen/ });
-const dock = () => screen.getByRole("button", { name: /cartridge/ });
+const dock = () => screen.getByRole("button", { name: /^Look inside/ });
 const press = (name: RegExp | string) => {
   fireEvent.click(screen.getByRole("button", { name }));
   return advance(FRAME_MS);
@@ -324,14 +324,14 @@ describe("EmulatorPane focus", () => {
 });
 
 describe("EmulatorPane reload", () => {
-  it("raises the cartridge for a newer revision and seats it again on Cmd+R", async () => {
+  it("says when a newer version is ready and loads it on Cmd+R", async () => {
     const { emu, calls, show } = await playing();
     expect(dock().getAttribute("data-seated")).toBe("true");
 
     emu.headRev = 2;
     show(projectAt(2));
     expect(dock().getAttribute("data-seated")).toBe("false");
-    expect(screen.getByRole("status").textContent).toContain("New changes ready");
+    expect(screen.getByRole("status").textContent).toContain("A newer version is ready");
 
     expect(reloadShortcut()).toBe(false);
     await advance(FRAME_MS);
@@ -340,16 +340,23 @@ describe("EmulatorPane reload", () => {
     expect(screen.getByRole("status").textContent).toContain("Playing · v2");
   });
 
-  it("loads the waiting revision from the raised cartridge, and ignores a seated one", async () => {
-    const { emu, calls, show } = await playing();
+  it("opens Look Inside from the cartridge, and leaves the running game alone", async () => {
+    const backend = fakeBackend();
+    const onLookInside = vi.fn();
+    render(
+      <EmulatorPane
+        client={backend.client}
+        project={projectAt(1)}
+        fetchFrame={fetchFrame}
+        onLookInside={onLookInside}
+      />,
+    );
+    await advance(FRAME_MS);
+    backend.calls.length = 0;
     fireEvent.click(dock());
     await advance(FRAME_MS);
-    expect(calls).toEqual([]);
-    emu.headRev = 2;
-    show(projectAt(2));
-    fireEvent.click(dock());
-    await advance(FRAME_MS);
-    expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
+    expect(onLookInside).toHaveBeenCalledTimes(1);
+    expect(backend.calls).toEqual([]);
   });
 
   it("keeps Cmd+R from reloading the WebView with no project or no emulator", async () => {
@@ -411,7 +418,7 @@ describe("EmulatorPane controls", () => {
     const { calls } = await playing();
     await press("Pause");
     await press("Resume");
-    await press("Step frame");
+    await press("Next frame");
     await press("2x");
     await press("4x");
     expect(calls).toEqual([
@@ -552,7 +559,7 @@ describe("EmulatorPane controls", () => {
 
   it("packs Step/Screenshot as icon buttons and unifies dock + save states in one compact deck", async () => {
     await playing();
-    const stepBtn = screen.getByRole("button", { name: "Step frame" });
+    const stepBtn = screen.getByRole("button", { name: "Next frame" });
     const shotBtn = screen.getByRole("button", { name: "Copy screenshot" });
     expect(stepBtn.textContent?.trim()).toBe("");
     expect(shotBtn.textContent?.trim()).toBe("");

@@ -184,7 +184,8 @@ export function CartridgeDock({
     }
   };
 
-  const statusText = seated ? "Seated and running" : "Unseated, newer build waiting";
+  const statusText = seated ? "Latest version loaded" : "Latest version not loaded";
+  const versions = `${revisions.length} saved ${revisions.length === 1 ? "version" : "versions"}`;
   const vars: CSSProperties = {
     ...schemeToCssVars(effectiveScheme),
     width: `${stageW}px`,
@@ -197,8 +198,8 @@ export function CartridgeDock({
       className={className ? `crt-dock-btn ${className}` : "crt-dock-btn"}
       data-seated={seated ? "true" : "false"}
       data-render-mode={mode}
-      aria-pressed={seated}
-      aria-label={`${name} cartridge — ${statusText}, ${revisions.length} revisions`}
+      aria-haspopup="dialog"
+      aria-label={`Look inside ${name}. ${statusText}, ${versions}`}
       style={vars}
       onClick={onActivate}
       onKeyDown={handleKeyDown}

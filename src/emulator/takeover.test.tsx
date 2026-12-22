@@ -317,10 +317,10 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     const h = await boot();
     fireEvent.click(screen.getByRole("button", { name: "Agent" }));
     await act(async () => {
-      screen.getByRole("button", { name: "Step frame" }).focus();
+      screen.getByRole("button", { name: "Next frame" }).focus();
       await vi.advanceTimersByTimeAsync(1000);
     });
-    expect(screen.getByText("Step frame", { selector: ".kb-tooltip" })).toBeTruthy();
+    expect(screen.getByText("Next frame", { selector: ".kb-tooltip" })).toBeTruthy();
 
     fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
     await act(async () => {

@@ -81,8 +81,10 @@ describe("CartridgeDock", () => {
     );
 
     expect(container.querySelector('[data-render-mode="flat"]')).toBeTruthy();
-    const btn = screen.getByRole("button", { name: /Homebrew Demo.*newer build waiting/i });
-    expect(btn.getAttribute("aria-pressed")).toBe("false");
+    const btn = screen.getByRole("button", {
+      name: /^Look inside Homebrew Demo.*Latest version not loaded/,
+    });
+    expect(btn.getAttribute("aria-haspopup")).toBe("dialog");
 
     fireEvent.keyDown(btn, { key: "Enter" });
     fireEvent.keyDown(btn, { key: " " });

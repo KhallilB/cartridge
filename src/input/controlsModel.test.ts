@@ -108,6 +108,26 @@ describe("controlsModel", () => {
     expect(resolved.gamepadButtons.B).toBe(NINTENDO_AB_BUTTONS.B);
   });
 
+  it("swaps stick bindings, keeping the ones set in a lower scope", () => {
+    const base = updateScopeProfile(createEmptyProfileStore(), "global", null, null, {
+      gamepadAxes: { A: { axis: 2, dir: 1 }, B: { axis: 3, dir: 1 }, L: { axis: 4, dir: 1 } },
+    });
+    const swapped = applyBinding(
+      base,
+      "controller",
+      "Pad 1",
+      null,
+      "A",
+      { kind: "axis", axis: 3, dir: 1 },
+      "swap",
+    );
+    expect(resolveProfile(swapped, "Pad 1", null).gamepadAxes).toEqual({
+      A: { axis: 3, dir: 1 },
+      B: { axis: 2, dir: 1 },
+      L: { axis: 4, dir: 1 },
+    });
+  });
+
   it("swaps against the edited scope, not a higher-priority override", () => {
     const base = updateScopeProfile(createEmptyProfileStore(), "project", null, "proj-1", {
       keyboard: { B: "KeyC" },

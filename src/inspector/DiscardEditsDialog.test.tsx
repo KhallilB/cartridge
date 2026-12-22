@@ -174,10 +174,10 @@ describe("leaving unsaved inspector edits", () => {
       },
     };
     render(<App client={client} />);
-    await screen.findByRole("tab", { name: "Inspector" });
+    await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
-    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
-    const changes = await screen.findByRole("tabpanel", { name: "Changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Changes" }));
+    const changes = screen.getByLabelText("Changes panel");
     fireEvent.click(await within(changes).findByRole("button", { name: /^Open .*hdr-entry/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     expect(await screen.findByRole("heading", { name: /hdr-entry/ })).toBeTruthy();

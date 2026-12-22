@@ -107,3 +107,41 @@ it("doesn't claim nothing else changed when no edited field differs", async () =
   );
   expect(await screen.findByText(/Other changes may exist/)).toBeTruthy();
 });
+
+it("skips an edited field missing from both versions but shows one that appeared", async () => {
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (_name, params) => ({
+      project_id: "p",
+      rev: params?.rev,
+      records: [
+        {
+          schema_id: "enemies",
+          id: "0",
+          fields: params?.rev === 0 ? {} : { hp: { kind: "u8", value: 40 } },
+        },
+      ],
+    }),
+  };
+  render(
+    <FieldChanges
+      client={client}
+      projectId="p"
+      fromRev={0}
+      toRev={2}
+      edited={editedFields([committed])}
+      schemas={schemas}
+      onOpenEntity={() => {}}
+    />,
+  );
+  await screen.findByRole("table");
+  const [, row, ...others] = screen.getAllByRole("row");
+  expect(others).toHaveLength(0);
+  expect([...(row?.children ?? [])].slice(1).map((cell) => cell.textContent)).toEqual([
+    "Hit points",
+    "—",
+    "40",
+  ]);
+});

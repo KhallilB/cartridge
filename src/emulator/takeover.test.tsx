@@ -242,6 +242,27 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     }
   });
 
+  it("leaves the agent running when Escape was used by something else", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    render(
+      <>
+        <input aria-label="elsewhere" onKeyDown={(e) => e.preventDefault()} />
+        <dialog open>
+          <input aria-label="in a dialog" />
+        </dialog>
+      </>,
+    );
+    for (const name of ["elsewhere", "in a dialog"]) {
+      fireEvent.keyDown(screen.getByRole("textbox", { name }), { key: "Escape" });
+    }
+    expect(h.cancelInFlight).not.toHaveBeenCalled();
+    expect(h.getOwner()).toBe("agent");
+  });
+
   it("cancels in-flight MCP calls on Stop Agent button and Escape key", async () => {
     const h = await boot();
     fireEvent.click(screen.getByRole("button", { name: "Agent" }));

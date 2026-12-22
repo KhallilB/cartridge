@@ -66,7 +66,8 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
 
 const KEY_PROBLEM = "Button press not sent";
 
-const inDialog = () => document.activeElement?.closest("dialog, [role='dialog']") != null;
+const DIALOG = "dialog, [role='dialog']";
+const inDialog = () => document.activeElement?.closest(DIALOG) != null;
 
 export function EmulatorPane({
   client,
@@ -145,7 +146,7 @@ export function EmulatorPane({
         if (!parsed.ok) return;
         inputOwnerRef.current = parsed.value.owner;
         setInputOwner(parsed.value.owner);
-        if (parsed.value.owner === "human") setAgentKeys(0);
+        setAgentKeys(0);
       }
     });
   }, [client, externalEvents]);
@@ -238,10 +239,6 @@ export function EmulatorPane({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented && !inDialog()) {
-        stopAgent();
-        return;
-      }
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "r") {
         return;
       }
@@ -250,7 +247,19 @@ export function EmulatorPane({
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [reload, stopAgent]);
+  }, [reload]);
+
+  useEffect(() => {
+    // Not captured, so whatever has focus gets to use Escape first.
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      // Asks the target, since the dialog may have closed by now.
+      if (e.target instanceof Element && e.target.closest(DIALOG)) return;
+      stopAgent();
+    };
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, [stopAgent]);
 
   useEffect(() => {
     if (!isTauri()) return;

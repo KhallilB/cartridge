@@ -70,7 +70,7 @@ impl AgentPlaces {
     }
 
     /// Looks for the file only; running an outside program needs its own decision (ADR-0001).
-    fn has_program(&self, name: &str) -> bool {
+    fn find_program(&self, name: &str) -> Option<PathBuf> {
         let endings: &[&str] = if cfg!(windows) {
             &[".exe", ".cmd"]
         } else {
@@ -81,7 +81,7 @@ impl AgentPlaces {
                 .iter()
                 .map(move |ending| dir.join(format!("{name}{ending}")))
         });
-        files.any(|file| is_program(&file))
+        files.find(|file| is_program(file))
     }
 }
 
@@ -123,7 +123,32 @@ struct CodexSettings {
     servers: Servers,
 }
 
+fn is_same_helper(places: &AgentPlaces, command: &str, shim: &str) -> bool {
+    let is_bare_name = Path::new(command).components().count() == 1;
+    let program = if is_bare_name {
+        places.find_program(command)
+    } else {
+        Some(command.into())
+    };
+    program.is_some_and(|program| {
+        let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        real(&program) == real(Path::new(shim))
+    })
+}
+
+/// The last path wins, as in the helper; without one it reads the place the app writes to.
+fn reads_session(args: &[String], manifest: &str) -> bool {
+    let path_at = |(at, arg): (usize, &String)| match arg.strip_prefix("--manifest=") {
+        Some(path) => Some(path.to_owned()),
+        None if arg == "--manifest" => args.get(at + 1).cloned(),
+        None => None,
+    };
+    let path = args.iter().enumerate().rev().find_map(path_at);
+    path.is_none_or(|path| path == manifest)
+}
+
 fn registration(
+    places: &AgentPlaces,
     config: &Path,
     connection: &McpConnection,
     parse: impl FnOnce(&str) -> Option<Servers>,
@@ -146,8 +171,8 @@ fn registration(
     let same_helper = connection
         .shim_path
         .as_ref()
-        .is_none_or(|shim| *shim == entry.command);
-    if same_helper && entry.args.contains(&connection.manifest_path) {
+        .is_none_or(|shim| is_same_helper(places, &entry.command, shim));
+    if same_helper && reads_session(&entry.args, &connection.manifest_path) {
         Registration::Current
     } else {
         Registration::Outdated
@@ -155,12 +180,12 @@ fn registration(
 }
 
 pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<OutsideAgent> {
-    let claude = registration(&places.claude_config, connection, |text| {
+    let claude = registration(places, &places.claude_config, connection, |text| {
         serde_json::from_str::<ClaudeSettings>(text)
             .ok()
             .map(|s| s.servers)
     });
-    let codex = registration(&places.codex_config, connection, |text| {
+    let codex = registration(places, &places.codex_config, connection, |text| {
         toml::from_str::<CodexSettings>(text)
             .ok()
             .map(|s| s.servers)
@@ -172,7 +197,7 @@ pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<O
     ]
     .map(|(id, registration)| OutsideAgent {
         id,
-        installed: places.has_program(id),
+        installed: places.find_program(id).is_some(),
         registration,
     })
     .into()

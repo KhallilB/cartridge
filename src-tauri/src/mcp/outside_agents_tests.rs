@@ -23,10 +23,14 @@ impl Home {
     }
 
     fn found(&self) -> Vec<(&'static str, bool, Option<Registration>)> {
+        self.found_beside(SHIM)
+    }
+
+    fn found_beside(&self, shim: &str) -> Vec<(&'static str, bool, Option<Registration>)> {
         let connection = McpConnection {
             url: "http://127.0.0.1:4242/mcp".into(),
             manifest_path: MANIFEST.into(),
-            shim_path: Some(SHIM.into()),
+            shim_path: Some(shim.into()),
         };
         let agents = outside_agents(&self.places(), &connection);
         let row = |a: OutsideAgent| (a.id, a.installed, a.registration);
@@ -114,4 +118,42 @@ fn tells_a_current_connection_from_an_old_or_unreadable_one() {
             Some(Registration::Unreadable)
         )
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn knows_this_helper_however_it_is_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("started");
+    let helper = home.0.join("app-helper");
+    fs::write(&helper, "").expect("helper");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).expect("mode");
+    let linked = home.0.join("bin/mcp-stdio-shim");
+    std::os::unix::fs::symlink(&helper, &linked).expect("link");
+    let helper = helper.to_str().expect("path");
+    let linked = linked.to_str().expect("path");
+
+    let joined = format!("--manifest={MANIFEST}");
+    let current = Some(Registration::Current);
+    let outdated = Some(Registration::Outdated);
+    for (command, args, expected) in [
+        (helper, vec![joined.as_str()], current),
+        // The helper then reads the standard place, where the app always writes.
+        (helper, vec![], current),
+        (linked, vec!["--manifest", MANIFEST], current),
+        ("mcp-stdio-shim", vec!["--manifest", MANIFEST], current),
+        ("another-helper", vec!["--manifest", MANIFEST], outdated),
+        (helper, vec!["--manifest=/Old/mcp-session.json"], outdated),
+        // The helper uses the last one.
+        (
+            helper,
+            vec!["--manifest", "/Old/mcp-session.json", &joined],
+            current,
+        ),
+    ] {
+        let entry = serde_json::json!({ "command": command, "args": args });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(helper)[0].2, expected, "{entry}");
+    }
 }

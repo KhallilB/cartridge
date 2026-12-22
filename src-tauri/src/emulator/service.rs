@@ -1508,9 +1508,13 @@ mod tests {
         service.agent_set_keys(GBA_KEY_A).expect("agent holds A");
         thread::scope(|scope| {
             let running = scope.spawn(|| service.run_script(hold(0, MAX_SCRIPT_FRAMES), &live()));
-            while service.shared.session.try_lock().is_ok() {
+            // Other threads hold the session only briefly; a running script keeps it.
+            let mut held_ms = 0;
+            while held_ms < 20 {
                 assert!(!running.is_finished(), "script never seen running");
-                thread::yield_now();
+                let held = service.shared.session.try_lock().is_err();
+                held_ms = if held { held_ms + 1 } else { 0 };
+                thread::sleep(Duration::from_millis(1));
             }
             service.set_input_owner(InputOwner::Human);
             assert_eq!(service.status().keys, 0, "the agent's A stays held");

@@ -29,3 +29,4 @@ export {
   type RevisionProvenance,
   type RidgePattern,
 } from "./geometry";
+export { createMomentsController } from "./momentsController";

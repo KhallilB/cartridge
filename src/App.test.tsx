@@ -86,7 +86,8 @@ function desktopApp({ unreadable = false } = {}) {
       const layer = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
       if (name === "project_list") {
         const item = { ...project, created_at: 1, header, ...layer };
-        return { items: deleted ? [] : [item], next_offset: null };
+        const other = { ...item, id: "other", title: "Other" };
+        return { items: deleted ? [] : [item, other], next_offset: null };
       }
       if (name === "rom_library_list") return { items: [], next_offset: null };
       if (name === "workspace_state_sync") {
@@ -99,7 +100,9 @@ function desktopApp({ unreadable = false } = {}) {
         return { deleted_project_id: project.id, base_blob_sha256: project.base_blob_sha256 };
       }
       if (name.startsWith("project_") && deleted) throw { code: "NOT_FOUND", message: "gone" };
-      if (name === "project_open") return snapshot;
+      if (name === "project_open" || name === "project_get") {
+        return { ...snapshot, project: { ...project, id: params.project_id } };
+      }
       return preview.invokeCommand(name, params);
     },
   };
@@ -186,6 +189,14 @@ describe("App", () => {
         entity_id: expect.any(String),
       }),
     );
+
+    // The first project's selection must never be reported as the next one's.
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
+    const inOther = () => synced.filter((s) => s.active_project_id === "other");
+    await waitFor(() => expect(inOther()).not.toEqual([]));
+    expect(inOther().map((s) => s.selected_entity)).toEqual(inOther().map(() => null));
   });
 
   it("clears a project that failed to load once it is deleted from the welcome screen", async () => {

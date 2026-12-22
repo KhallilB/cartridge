@@ -196,6 +196,8 @@ export function App({
     };
   }, [store, targetProjectId]);
 
+  const ready = state.connection.status === "ready" ? state.connection : null;
+  const readyProjectId = ready?.project.project.id;
   const { selection } = state;
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
@@ -205,14 +207,14 @@ export function App({
         active_project_id: activeProjectId,
         active_pane: workspaceTab,
         selected_entity:
-          activeProjectId && selection
+          activeProjectId && activeProjectId === readyProjectId && selection
             ? { schema_id: selection.schemaId, entity_id: selection.entityId }
             : null,
         emulator_status: null,
         human_takeover: false,
       }).catch(() => {});
     },
-    [client, selection, workspaceTab],
+    [client, readyProjectId, selection, workspaceTab],
   );
   useEffect(() => {
     if (targetProjectId) syncWorkspace(targetProjectId);
@@ -256,14 +258,12 @@ export function App({
     showProject(projectId);
   };
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
   const exportPatchAction = useExportPatch({
     client,
     project: ready?.project ?? null,
     toasts: toastManager,
     pickDestination: pickPatchDestination,
   });
-  const readyProjectId = ready?.project.project.id;
   const focusSeq = state.agentFocus?.seq ?? 0;
 
   useEffect(() => {

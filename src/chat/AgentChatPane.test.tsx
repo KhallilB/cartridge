@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { APPROVED_WITH_EDITS } from "../approvals/ProposalCard";
 import type { AgentAccess, StudioClient } from "../ipc/client";
 import type { AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
 import { AgentChatPane } from "./AgentChatPane";
@@ -512,5 +513,32 @@ describe("AgentChatPane", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
     expect(await screen.findByRole("heading", { name: "Connect an agent" })).toBeTruthy();
+  });
+
+  it("says a suggestion was approved with edits, and keeps the card of a saved one", async () => {
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={2}
+        loadedRev={2}
+        schemas={[]}
+        activity={[
+          ev(1, "proposal.created", { proposal_id: "prop-1" }),
+          ev(2, "proposal.created", { proposal_id: "prop-2" }),
+        ]}
+        proposals={[
+          {
+            ...makeProp("prop-1", "e1", 9),
+            status: "rejected",
+            reject_reason: APPROVED_WITH_EDITS,
+          },
+          { ...makeProp("prop-2", "e1", 12), status: "committed" },
+        ]}
+        onCommitted={() => {}}
+      />,
+    );
+    expect(await screen.findByText(/approved with your edits/)).toBeTruthy();
+    expect(screen.getByRole("article", { name: /stats e1/ }).textContent).toContain("Approved");
   });
 });

@@ -13,6 +13,7 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
+import { parseErrorPayload } from "./ipc/contracts";
 import type { AgentStatus } from "./ipc/types";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibrary } from "./library/ProjectLibrary";
@@ -201,6 +202,18 @@ export function App({
       ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
       : null;
 
+  const canPlay = ready?.project.capabilities.some((c) => c.kind === "playtest" && c.available);
+  const loadLatest = async () => {
+    try {
+      await client.invokeCommand("emu_reload_latest", { project_id: readyProjectId });
+    } catch (err) {
+      toastManager.add({
+        title: "The game could not be loaded",
+        description: parseErrorPayload(err).message,
+      });
+    }
+  };
+
   const inspector =
     ready && state.selection && selectedSchema ? (
       <SelectedRecord
@@ -316,6 +329,7 @@ export function App({
                   onCommitted={() => store.refresh()}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
+                  onLoadLatest={canPlay ? loadLatest : undefined}
                   onBeforeCommit={leaveEntity}
                   onNotify={(notice) => toastManager.add(notice)}
                 />

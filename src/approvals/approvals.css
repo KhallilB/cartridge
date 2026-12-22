@@ -1,6 +1,6 @@
 .crt-proposal-list,
 .crt-proposal-card,
-.crt-diff-row {
+.crt-proposal-diff {
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
@@ -11,25 +11,48 @@
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-value);
 }
-.crt-proposal-diff {
+.crt-proposal-title,
+.crt-proposal-summary {
+  margin: 0;
+  font-size: var(--crt-text-sm);
+}
+.crt-diff-row {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  grid-template-columns: minmax(0, 1fr) auto 16px 200px;
+  align-items: center;
   gap: var(--crt-space-3);
+}
+.crt-diff-now .crt-cast-content {
+  padding: var(--crt-space-3) var(--crt-space-4);
+}
+/* The row and the card already show both words; the casting keeps them for screen readers. */
+.crt-diff-row :is(.crt-cast-value-head, .crt-cast-value-label) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.crt-diff-was,
+.crt-diff-arrow {
+  color: var(--kb-color-muted, #96a0b5);
+}
+.crt-proposal-foot,
+.crt-proposal-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+}
+.crt-proposal-links {
+  flex: 1;
 }
 .crt-reject-btn {
   border-color: var(--kb-color-danger, #e5534b);
   color: var(--kb-color-danger, #e5534b);
 }
-.crt-agent-badge {
-  animation: crt-agent-pulse 1.8s ease-in-out infinite;
-}
-@keyframes crt-agent-pulse {
-  50% {
-    opacity: 0.62;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .crt-agent-badge {
-    animation: none;
-  }
+.crt-diff-row .kb-numberfield-group:has(input[readonly]) button {
+  visibility: hidden;
 }

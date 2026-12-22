@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import { ProposalCard } from "./ProposalCard";
 import { ProposalReviewBar } from "./ProposalReviewBar";
 
 afterEach(cleanup);
@@ -70,7 +71,7 @@ function makeProposal(overrides: Partial<ProposalSummary> = {}): ProposalSummary
 }
 
 describe("ProposalReviewBar", () => {
-  it("renders Before/After field diffs with clear CastValue and fills on Approve & Materialize", async () => {
+  it("renders Before/After field diffs with clear CastValue and fills on Approve", async () => {
     const invokeCommand = vi.fn().mockResolvedValue({ rev: 4 });
     const onCommitted = vi.fn();
     const { container } = render(
@@ -92,7 +93,7 @@ describe("ProposalReviewBar", () => {
     const clearSurface = container.querySelector('[data-cast-state="clear"]');
     expect(clearSurface).not.toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve & Materialize" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
 
     await waitFor(() => {
       expect(invokeCommand).toHaveBeenCalledWith("changes_commit", {
@@ -152,9 +153,9 @@ describe("ProposalReviewBar", () => {
       />,
     );
 
-    expect(screen.getByText(/Out of date \(for r3, current is r5\)/)).toBeTruthy();
-    expect(screen.getByText(/Expired — request a fresh proposal/)).toBeTruthy();
-    const approveButtons = screen.getAllByRole("button", { name: "Approve & Materialize" });
+    expect(screen.getByText(/made for v3, the game is/)).toBeTruthy();
+    expect(screen.getByText(/^Expired\b.+/)).toBeTruthy();
+    const approveButtons = screen.getAllByRole("button", { name: "Approve" });
     expect(approveButtons.length).toBe(2);
     for (const btn of approveButtons) {
       expect((btn as HTMLButtonElement).disabled).toBe(true);
@@ -176,11 +177,10 @@ describe("ProposalReviewBar", () => {
     });
 
     render(
-      <ProposalReviewBar
-        scope="project"
+      <ProposalCard
         projectId="proj-1"
         headRev={3}
-        proposals={[replaceProp]}
+        proposal={replaceProp}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}
       />,
@@ -190,11 +190,11 @@ describe("ProposalReviewBar", () => {
     expect(screen.getByText(/entity_edit, map_view/)).toBeTruthy();
 
     const approveBtn = screen.getByRole("button", {
-      name: "Approve & Materialize",
+      name: "Approve",
     }) as HTMLButtonElement;
     expect(approveBtn.disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole("switch", { name: /Acknowledge ROM replacement/i }));
+    fireEvent.click(screen.getByRole("switch", { name: /replaces the whole game/ }));
     expect(approveBtn.disabled).toBe(false);
 
     fireEvent.click(approveBtn);
@@ -204,5 +204,129 @@ describe("ProposalReviewBar", () => {
         proposal_id: "prop-bps",
       });
     });
+  });
+
+  it("stages and approves the edited value, then retires the original suggestion", async () => {
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name === "entity_propose") return { id: "prop-edited" };
+      return name === "changes_commit" ? { rev: 4 } : { id: params.proposal_id };
+    });
+    const onCommitted = vi.fn();
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        schema={SCHEMA}
+        record={RECORD}
+        proposal={makeProposal()}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+        onCommitted={onCommitted}
+      />,
+    );
+    const offset = screen.getByLabelText("Offset");
+    fireEvent.change(offset, { target: { value: "200" } });
+    fireEvent.blur(offset);
+    fireEvent.click(screen.getByRole("button", { name: "Approve with edits" }));
+
+    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(4));
+    expect(invokeCommand.mock.calls.map(([name, params]) => [name, params.proposal_id])).toEqual([
+      ["entity_propose", undefined],
+      ["changes_commit", "prop-edited"],
+      ["changes_reject", "prop-1"],
+    ]);
+    expect(invokeCommand.mock.calls[0]?.[1]).toMatchObject({
+      entity_id: "hdr-title",
+      expected_revision: 3,
+      fields: { offset: { kind: "u32", value: 200 }, title: { kind: "text", value: "NEW_NAME" } },
+    });
+  });
+
+  it("withdraws the edited copy when it can't be saved", async () => {
+    const invokeCommand = vi.fn(async (name: string, _params: Record<string, unknown>) => {
+      if (name === "entity_propose") return { id: "prop-edited" };
+      if (name === "changes_commit") throw { code: "INTERNAL", message: "disk is full" };
+      return {};
+    });
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        schema={SCHEMA}
+        record={RECORD}
+        proposal={makeProposal()}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+      />,
+    );
+    const offset = screen.getByLabelText("Offset");
+    fireEvent.change(offset, { target: { value: "200" } });
+    fireEvent.blur(offset);
+    fireEvent.click(screen.getByRole("button", { name: "Approve with edits" }));
+
+    expect(await screen.findByText("disk is full")).toBeTruthy();
+    expect(
+      invokeCommand.mock.calls
+        .filter(([name]) => name === "changes_reject")
+        .map(([, params]) => params.proposal_id),
+    ).toEqual(["prop-edited"]);
+  });
+
+  it("keeps Enter in a suggestion's number box from saving the record around it", () => {
+    render(
+      <ProposalReviewBar
+        projectId="proj-1"
+        headRev={3}
+        schema={SCHEMA}
+        record={RECORD}
+        proposals={[makeProposal()]}
+        client={makeClient()}
+        nowMs={1_900_000}
+      />,
+    );
+    const enter = (target: HTMLElement) => fireEvent.keyDown(target, { key: "Enter" });
+    expect(enter(screen.getByLabelText("Offset"))).toBe(false);
+    expect(enter(screen.getByRole("button", { name: "Approve" }))).toBe(true);
+  });
+
+  it("says why it expired if that happens while the card is open", () => {
+    const card = (nowMs?: number) => (
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        schema={SCHEMA}
+        record={RECORD}
+        proposal={makeProposal()}
+        client={makeClient()}
+        nowMs={nowMs}
+      />
+    );
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_900_000);
+    render(card());
+    clock.mockReturnValue(2_100_000);
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.queryByText("Waiting for you")).toBeNull();
+    clock.mockRestore();
+  });
+
+  it("names the checkpoint it would restore", () => {
+    const proposal = makeProposal({
+      patch_json: JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "chk-7" }),
+    });
+    const checkpoint = {
+      id: "chk-7",
+      project_id: "proj-1",
+      rev: 2,
+      label: "Before the boss",
+      kind: "manual" as const,
+      summary: "",
+      blob_sha256: "sha",
+      created_at: 1,
+    };
+    const props = { projectId: "proj-1", headRev: 3, proposal, nowMs: 1_900_000 };
+    const { rerender } = render(<ProposalCard {...props} />);
+    expect(screen.getByText(/checkpoint chk-7/)).toBeTruthy();
+    rerender(<ProposalCard {...props} checkpoints={[checkpoint]} />);
+    expect(screen.getByText(/"Before the boss" \(v2\)/)).toBeTruthy();
   });
 });

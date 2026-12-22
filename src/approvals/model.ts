@@ -1,5 +1,6 @@
 import { type FieldValue, formatBytes, formatPointer, parseWireField } from "../inspector/model";
 import type { ParseResult, ProposalSummary } from "../ipc/types";
+import { formatVersionLabel } from "../ui/versionLabel";
 
 export interface AgentFocus {
   readonly schemaId: string;
@@ -126,6 +127,17 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   return { ok: false, error: `unknown proposal kind: ${raw.kind}` };
 }
 
+/** Where a proposal's first byte lands, or null when it is not a byte-level change. */
+export function firstPatchOffset(patchJson: string): number | null {
+  try {
+    const raw: unknown = JSON.parse(patchJson);
+    const first = isObj(raw) && Array.isArray(raw.patches) ? raw.patches[0] : null;
+    return isObj(first) && isNonNegInt(first.offset) ? first.offset : null;
+  } catch {
+    return null;
+  }
+}
+
 export function evaluateProposal(
   proposal: ProposalSummary,
   headRev: number,
@@ -134,17 +146,17 @@ export function evaluateProposal(
   if (proposal.status !== "pending")
     return { eligible: false, reason: "consumed", label: `Already ${proposal.status}` };
   if (proposal.expires_at > 0 && Math.floor(nowMs / 1000) >= proposal.expires_at)
-    return { eligible: false, reason: "expired", label: "Expired — request a fresh proposal" };
+    return { eligible: false, reason: "expired", label: "Expired. Ask the agent for a new one" };
   if (proposal.expected_revision !== headRev) {
     return {
       eligible: false,
       reason: "stale",
-      label: `Out of date (for r${proposal.expected_revision}, current is r${headRev})`,
+      label: `Out of date: made for ${formatVersionLabel(proposal.expected_revision)}, the game is now ${formatVersionLabel(headRev)}`,
     };
   }
   if (!parseProposalPayload(proposal.patch_json).ok)
-    return { eligible: false, reason: "invalid", label: "Unreadable proposal payload" };
-  return { eligible: true, reason: null, label: "Pending review" };
+    return { eligible: false, reason: "invalid", label: "This suggestion can't be read" };
+  return { eligible: true, reason: null, label: "Waiting for you" };
 }
 
 export function parseAgentFocusPayload(

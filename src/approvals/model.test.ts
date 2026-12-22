@@ -143,7 +143,7 @@ describe("parseProposalPayload", () => {
 describe("evaluateProposal", () => {
   it("accepts pending, unexpired proposal matching head_rev", () => {
     const res = evaluateProposal(baseProposal(), 3, 1_900_000);
-    expect(res).toEqual({ eligible: true, reason: null, label: "Pending review" });
+    expect(res).toEqual({ eligible: true, reason: null, label: "Waiting for you" });
   });
 
   it("rejects already-consumed proposals", () => {
@@ -162,8 +162,8 @@ describe("evaluateProposal", () => {
     const res = evaluateProposal(baseProposal({ expected_revision: 2 }), 3, 1_900_000);
     expect(res.eligible).toBe(false);
     expect(res.reason).toBe("stale");
-    expect(res.label).toContain("r2");
-    expect(res.label).toContain("r3");
+    expect(res.label).toContain("v2");
+    expect(res.label).toContain("v3");
   });
 
   it("rejects proposals with unreadable patch_json", () => {

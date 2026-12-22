@@ -111,7 +111,7 @@ describe("Follow Agent mode", () => {
     });
     expect(screen.getByText("Agent")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve & Materialize" }));
+    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith("changes_commit", {
         project_id: PREVIEW_PROJECT_ID,
@@ -228,10 +228,8 @@ describe("Follow Agent mode", () => {
       },
     };
     render(<App client={client} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Approve & Materialize" }));
-    await waitFor(() =>
-      expect(screen.queryByRole("button", { name: "Approve & Materialize" })).toBeNull(),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Approve" })).toBeNull());
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Still working"));
     expect(await screen.findByText(/· seq 1$/)).toBeTruthy();

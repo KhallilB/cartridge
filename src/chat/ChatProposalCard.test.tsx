@@ -51,9 +51,8 @@ function makeClient(invoke: StudioClient["invokeCommand"]): StudioClient {
 }
 
 describe("ChatProposalCard", () => {
-  it("loads entity context at expected_revision, filters to proposalId, and handles approve/reject", async () => {
+  it("loads entity context at expected_revision and handles approve/reject", async () => {
     const p1 = makeProp("prop-1", "e1", 42);
-    const p2 = makeProp("prop-2", "e2", 99);
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
       if (name === "entity_get") {
         return {
@@ -73,7 +72,6 @@ describe("ChatProposalCard", () => {
         projectId="proj-1"
         headRev={2}
         proposal={p1}
-        proposals={[p1, p2]}
         schemas={[SCHEMA]}
         onCommitted={onCommitted}
       />,
@@ -88,8 +86,7 @@ describe("ChatProposalCard", () => {
       }),
     );
     expect(await screen.findByText("30")).toBeTruthy();
-    expect(screen.getByText("Hit Points")).toBeTruthy();
-    expect(screen.queryByRole("article", { name: "Proposal prop-2" })).toBeNull();
+    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Reject/i }));
     await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(2));
@@ -119,14 +116,13 @@ describe("ChatProposalCard", () => {
         projectId="proj-1"
         headRev={2}
         proposal={p1}
-        proposals={[p1]}
         schemas={[SCHEMA]}
       />,
     );
 
     await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("article", { name: "Proposal prop-1" })).toBeTruthy();
-    expect(screen.getByText("Hit Points")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Suggestion for Stats e1" })).toBeTruthy();
+    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
   });
 
   it("guards approval through onBeforeApprove before calling changes_commit", async () => {
@@ -140,7 +136,6 @@ describe("ChatProposalCard", () => {
         projectId="proj-1"
         headRev={2}
         proposal={p1}
-        proposals={[p1]}
         schemas={[SCHEMA]}
         onBeforeApprove={guard}
       />,
@@ -158,5 +153,26 @@ describe("ChatProposalCard", () => {
         proposal_id: "prop-1",
       }),
     );
+  });
+
+  it("offers no comparison for a saved checkpoint, which makes no new version", () => {
+    const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
+    const patch = { kind: "checkpoint_pin", rev: 2, label: "Start" };
+    render(
+      <ChatProposalCard
+        client={makeClient(vi.fn())}
+        projectId="proj-1"
+        headRev={2}
+        proposal={{
+          ...makeProp("prop-1", "e1", 1),
+          patch_json: JSON.stringify(patch),
+          status: "committed",
+        }}
+        schemas={[SCHEMA]}
+        links={links}
+      />,
+    );
+    expect(screen.getByText(/checkpoint "Start"/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
   });
 });

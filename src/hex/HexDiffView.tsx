@@ -7,8 +7,9 @@ import {
   useRef,
   useState,
 } from "react";
-import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
+import { ProposalCard } from "../approvals/ProposalCard";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
+import { parseProposalPayload } from "../approvals/model";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, CapabilityKind, ProposalSummary } from "../ipc/contracts";
@@ -77,6 +78,13 @@ export function HexDiffView({
     );
   };
 
+  // Record edits are reviewed on their own record; everything else has no better home here.
+  const gameWide = (proposals ?? []).filter(({ status, patch_json }) => {
+    if (status !== "pending") return false;
+    const parsed = parseProposalPayload(patch_json);
+    return !parsed.ok || parsed.value.kind !== "entity_fields";
+  });
+
   return (
     <Tabs value={tab} onValueChange={(value) => isTab(value) && onTabChange(value)} size="sm">
       {/* Focus returning here when the palette closes must not switch tabs. */}
@@ -93,18 +101,18 @@ export function HexDiffView({
       </Tabs.List>
       {/* Mounted while hidden, or switching tabs would drop unsaved edits. */}
       <Tabs.Panel value="inspector" keepMounted>
-        {proposals && proposals.length > 0 && (
-          <ProposalReviewBar
-            scope="project"
+        {gameWide.map((proposal) => (
+          <ProposalCard
+            key={proposal.id}
             projectId={projectId}
             headRev={headRev}
-            proposals={proposals}
+            proposal={proposal}
             client={client}
             onCommitted={onCommitted}
             onBeforeApprove={onBeforeCommit}
             onRejected={() => onCommitted?.(headRev)}
           />
-        )}
+        ))}
         {inspector}
       </Tabs.Panel>
       <Tabs.Panel value="bytes">

@@ -189,14 +189,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         </Callout>
       );
     if (item.kind === "proposal")
-      return item.proposal?.status === "pending" ? (
+      return item.proposal ? (
         <ChatProposalCard
           key={item.id}
           client={client}
           projectId={projectId}
           headRev={headRev}
           proposal={item.proposal}
-          proposals={proposals}
           schemas={schemas}
           scheme={scheme}
           onCommitted={onCommitted}
@@ -205,7 +204,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       ) : (
         <div key={item.id} className="crt-chat-row">
           <span className="wb-palette-meta crt-voice-counts">
-            Proposal {item.proposalId} · {item.proposal?.status ?? "loading"}
+            Proposal {item.proposalId} · loading
           </span>
         </div>
       );

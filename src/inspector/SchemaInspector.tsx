@@ -215,7 +215,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
               appearance="chip"
               mono
               preserveCase
-              className="crt-agent-badge"
+              className="crt-arrive"
               aria-description={p.agentFocus?.summary || undefined}
               tabIndex={0}
             >

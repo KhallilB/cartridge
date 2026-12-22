@@ -26,6 +26,8 @@ export interface EmulatorStageProps {
   readonly onPicture: (src: string) => void;
   readonly input?: InputManager;
   readonly projectId?: string | null;
+  /** Releases everything and ignores the controls, such as while they are being set up. */
+  readonly inputSuspended?: boolean;
 }
 
 export function EmulatorStage({
@@ -38,6 +40,7 @@ export function EmulatorStage({
   onPicture,
   input,
   projectId = null,
+  inputSuspended = false,
 }: EmulatorStageProps) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const heldRef = useRef(0);
@@ -58,9 +61,13 @@ export function EmulatorStage({
     [onKeys],
   );
 
+  const pollInput = useCallback(
+    () => (input && !inputSuspended ? input.poll(projectId) : 0),
+    [input, inputSuspended, projectId],
+  );
   const syncInput = useCallback(() => {
-    if (input && focusedRef.current) hold(input.poll(projectId));
-  }, [hold, input, projectId]);
+    if (input && focusedRef.current) hold(pollInput());
+  }, [hold, input, pollInput]);
 
   const paint = useCallback(
     async (isActive: () => boolean): Promise<boolean> => {
@@ -158,7 +165,7 @@ export function EmulatorStage({
     // macOS sends no keyup for keys released while Cmd is down.
     if (e.metaKey || e.ctrlKey || e.altKey) {
       input?.keyboard.clear();
-      return hold(input ? input.poll(projectId) : 0);
+      return hold(pollInput());
     }
     if (input) {
       if (!input.isBoundKey(projectId, e.code)) return;
@@ -193,7 +200,7 @@ export function EmulatorStage({
         onKeyUp={onKeyUp}
         onBlur={() => {
           input?.keyboard.clear();
-          hold(input ? input.poll(projectId) : 0);
+          hold(pollInput());
         }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />

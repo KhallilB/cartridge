@@ -361,6 +361,7 @@ export function EmulatorPane({
           onPicture={onPicture}
           input={input}
           projectId={projectId}
+          inputSuspended={controlsOpen}
         />
       )}
 

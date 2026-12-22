@@ -435,6 +435,36 @@ describe("EmulatorPane controls", () => {
     ]);
   });
 
+  it("keeps the controller out of the game while Controls is open", async () => {
+    const pressed = new Set<number>();
+    vi.stubGlobal("navigator", {
+      getGamepads: () => [
+        {
+          id: "Pad",
+          connected: true,
+          axes: [0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.has(i) })),
+        },
+      ],
+    });
+    const { calls } = await playing();
+    pressed.add(1);
+    await advance(FRAME_MS * 2);
+    expect(calls).toEqual([["emu_input", { keys: 1 }]]);
+
+    await press(/^Controls/);
+    await advance(FRAME_MS * 2);
+    pressed.add(0);
+    await advance(FRAME_MS * 2);
+    expect(calls.slice(1)).toEqual([["emu_input", { keys: 0 }]]);
+
+    pressed.clear();
+    await press("Done");
+    pressed.add(0);
+    await advance(FRAME_MS * 2);
+    expect(calls.slice(2)).toEqual([["emu_input", { keys: 2 }]]);
+  });
+
   it("shows the game on the cartridge, as it looked at the last save or reload", async () => {
     const picture = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL");
     const shown = () => document.querySelector(".crt-cartridge-art")?.getAttribute("src");

@@ -67,6 +67,8 @@ describe("ChatMarkdown", () => {
     ["a heading with a long gap", `# a${" ".repeat(2000)}b`],
     ["a fence that isn't one", `${"~".repeat(2000)}\u2028\``],
     ["marks that never close", "*a ".repeat(60_000)],
+    ["marks that close too deep", "*a ".repeat(30_000) + "b* ".repeat(30_000)],
+    ["closing marks of another kind", "_a ".repeat(30_000) + "b* ".repeat(30_000)],
     [
       "code ticks that never close",
       Array.from({ length: 300 }, (_, n) => "`".repeat(n + 1)).join(" *a "),
@@ -83,6 +85,30 @@ describe("ChatMarkdown", () => {
       "Notes",
       "Track in C#",
     ]);
+  });
+
+  it("closes inline code only at a run of the same length", () => {
+    const root = show("Use `` ``` `` to open a fence, not `a``b`.");
+    expect([...root.querySelectorAll("code")].map((c) => c.textContent)).toEqual(["```", "a``b"]);
+    expect(root.textContent).toBe("Use ``` to open a fence, not a``b.");
+  });
+
+  it.each([
+    ["**bold and *italic***", "<strong>bold and <em>italic</em></strong>"],
+    ["*italic and **bold***", "<em>italic and <strong>bold</strong></em>"],
+    ["***both***", "<em><strong>both</strong></em>"],
+    ["***bold** then italic*", "<em><strong>bold</strong> then italic</em>"],
+    ["*one (*two*)*", "<em>one (<em>two</em>)</em>"],
+    ["**5*3** and *x**2*", "<strong>5*3</strong> and <em>x**2</em>"],
+    ["**HP:**10 ~~old~~", "<strong>HP:</strong>10 <s>old</s>"],
+  ])("pairs nested emphasis marks: %s", (text, html) => {
+    expect(show(text).querySelector("p")?.innerHTML).toBe(html);
+  });
+
+  it("stops nesting emphasis at a safe depth", () => {
+    const root = show(`${"*a ".repeat(5000)}${"b* ".repeat(5000)}`);
+    expect(root.querySelectorAll("em em").length).toBeGreaterThan(0);
+    expect(root.querySelectorAll("em").length).toBeLessThan(10);
   });
 
   it.each([

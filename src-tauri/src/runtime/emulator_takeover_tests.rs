@@ -147,6 +147,26 @@ async fn an_agent_cannot_step_the_game_while_the_player_owns_it() {
 }
 
 #[tokio::test]
+async fn dropping_the_call_cuts_an_agents_step_short() {
+    let (service, reg, ui) = setup("step-drop").await;
+    service.set_input_owner(InputOwner::Agent);
+    let agent = agent_ctx(&ui);
+    // One drop can land before the step starts, so allow a few tries.
+    let mut cut_short = false;
+    for _ in 0..10 {
+        let step = reg.dispatch(
+            "emu_step_frames",
+            json!({"frames": MAX_STEP_FRAMES}),
+            &agent,
+        );
+        let _ = tokio::time::timeout(Duration::from_millis(10), step).await;
+        let frame = service.status().frame;
+        cut_short |= !frame.is_multiple_of(u64::from(MAX_STEP_FRAMES));
+    }
+    assert!(cut_short, "every cancelled step ran to its end");
+}
+
+#[tokio::test]
 async fn stop_agent_cancels_in_flight_mcp_without_corrupting_revisions() {
     let (_service, reg, ui) = setup("cancel-mcp").await;
     let rev_before = ui

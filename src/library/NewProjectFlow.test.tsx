@@ -21,12 +21,14 @@ const HEADER_A = {
 
 function setup(options: {
   library?: unknown[];
+  unlistable?: boolean;
   probe?: (params: Record<string, unknown>) => unknown;
   pickRom?: () => Promise<string | null>;
 }) {
   const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
     switch (name) {
       case "rom_library_list":
+        if (options.unlistable) throw { code: "INTERNAL", message: "disk is full" };
         return { items: options.library ?? [], next_offset: null };
       case "rom_probe":
         if (options.probe) return options.probe(params);
@@ -167,5 +169,13 @@ describe("NewProjectFlow", () => {
     expect(invokeCommand).not.toHaveBeenCalledWith("project_import", expect.anything());
     expect(invokeCommand).not.toHaveBeenCalledWith("project_create_from_base", expect.anything());
     expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("says when imported ROMs can't be listed, and still takes a file", async () => {
+    setup({ unlistable: true });
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+    fireEvent.click(screen.getByRole("button", { name: /Choose .gba file/i }));
+    expect(await screen.findByRole("button", { name: "Create project" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

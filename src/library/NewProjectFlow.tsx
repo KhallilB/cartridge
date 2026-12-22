@@ -36,6 +36,7 @@ export function NewProjectFlow({
   onBusyChange,
 }: NewProjectFlowProps) {
   const [library, setLibrary] = useState<readonly RomLibraryEntry[]>([]);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeState>({ status: "idle" });
   const [title, setTitle] = useState("");
   const [titleError, setTitleError] = useState<string | null>(null);
@@ -49,7 +50,9 @@ export function NewProjectFlow({
       .then((items) => {
         if (mountedRef.current) setLibrary(items);
       })
-      .catch(() => {});
+      .catch((err) => {
+        if (mountedRef.current) setLibraryError(failureReason(err));
+      });
     return () => {
       mountedRef.current = false;
     };
@@ -124,6 +127,11 @@ export function NewProjectFlow({
         </Button>
       </div>
 
+      {libraryError && probe.status === "idle" && (
+        <Callout role="alert" tone="danger" icon="!" title="Imported ROMs can't be listed">
+          {libraryError}
+        </Callout>
+      )}
       {library.length > 0 && probe.status !== "ready" && (
         <section aria-label="Imported base ROMs" className="lib-group">
           <h3 className="lib-group-title crt-voice-names">Use an existing base ROM</h3>

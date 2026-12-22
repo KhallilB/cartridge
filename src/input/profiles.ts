@@ -3,7 +3,9 @@ import {
   type AxisBinding,
   type ControlProfile,
   GBA_ACTIONS,
+  type GamepadAxisBindings,
   type GamepadButtonBindings,
+  type GbaAction,
   type InputPreset,
   type KeyboardBindings,
   type ProfileOverride,
@@ -72,6 +74,20 @@ export function resolveProfile(
   return mergeOverride(mergeOverride(store.global, controller), project);
 }
 
+const STICK_DPAD: GamepadAxisBindings = {
+  Left: { axis: 0, dir: -1 },
+  Right: { axis: 0, dir: 1 },
+  Up: { axis: 1, dir: -1 },
+  Down: { axis: 1, dir: 1 },
+};
+
+/** The stick direction that presses `action`: its own binding, else the D-pad default. */
+export function stickBinding(profile: ControlProfile, action: GbaAction): AxisBinding | null {
+  const fallback = profile.analogToDpad === false ? undefined : STICK_DPAD[action];
+  const own = profile.gamepadAxes?.[action];
+  return (own === undefined ? fallback : own) ?? null;
+}
+
 function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {
   if (!override) return base;
   return {
@@ -101,8 +117,8 @@ const isDeadzone = (v: unknown): v is number =>
 const isButtonIndex = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isKeyCode = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-const isAxisBinding = (v: unknown): v is AxisBinding =>
-  isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1);
+const isAxisBinding = (v: unknown): v is AxisBinding | null =>
+  v === null || (isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1));
 
 function parseActionMap<K extends string, V>(
   raw: unknown,

@@ -106,7 +106,7 @@ describe("input profiles", () => {
           gamepadButtons: XBOX_AB_BUTTONS,
           deadzone: 0.3,
           analogToDpad: false,
-          gamepadAxes: { A: { axis: 2, dir: -1 as const } },
+          gamepadAxes: { A: { axis: 2, dir: -1 as const }, B: null },
         },
       },
     };

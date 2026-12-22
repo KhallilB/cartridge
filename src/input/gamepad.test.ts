@@ -74,6 +74,18 @@ describe("GamepadInputSource", () => {
     expect(maskAt([0.34, -0.34])).toBe(0);
   });
 
+  it("stops the stick moving the D-pad only in the direction another action took", () => {
+    const profile = {
+      ...DEFAULT_GLOBAL_PROFILE,
+      gamepadAxes: { A: { axis: 1, dir: -1 as const }, Up: null },
+    };
+    const maskAt = (y: number) =>
+      new GamepadInputSource({ getGamepads: () => [mockGamepad({ axes: [0, y] })] }).poll(profile)
+        .mask;
+    expect(maskAt(-0.8)).toBe(GBA_KEY_BITS.A);
+    expect(maskAt(0.8)).toBe(GBA_KEY_BITS.Down);
+  });
+
   it("immediately clears held bits when a gamepad disconnects", () => {
     let pads: (Gamepad | null)[] = [setButtons(mockGamepad(), [0, 14])];
     const source = new GamepadInputSource({ getGamepads: () => pads });

@@ -1,4 +1,4 @@
-import { DEFAULT_GLOBAL_PROFILE, resolveProfile } from "./profiles";
+import { DEFAULT_GLOBAL_PROFILE, resolveProfile, stickBinding } from "./profiles";
 import {
   type AxisBinding,
   type CapturedInput,
@@ -48,7 +48,7 @@ export function findConflict(
     if (input.kind === "key" && profile.keyboard[action] === input.code) return action;
     if (input.kind === "button" && profile.gamepadButtons[action] === input.index) return action;
     if (input.kind === "axis") {
-      const bound = profile.gamepadAxes?.[action];
+      const bound = stickBinding(profile, action);
       if (bound && bound.axis === input.axis && bound.dir === input.dir) return action;
     }
   }
@@ -170,13 +170,17 @@ export function applyBinding(
   if (input.kind === "button") {
     const gamepadButtons: Partial<Record<GbaAction, number>> = { [target]: input.index };
     if (mode === "swap" && conflict) gamepadButtons[conflict] = active.gamepadButtons[target];
-    return updateScopeProfile(store, scope, controllerId, projectId, { gamepadButtons });
+    return updateScopeProfile(store, scope, controllerId, projectId, {
+      gamepadButtons,
+      ...(active.gamepadAxes?.[target] ? { gamepadAxes: { [target]: null } } : {}),
+    });
   }
-  const axis: AxisBinding = { axis: input.axis, dir: input.dir };
-  const gamepadAxes: Partial<Record<GbaAction, AxisBinding>> = { [target]: axis };
-  if (mode === "swap" && conflict && active.gamepadAxes?.[target]) {
-    gamepadAxes[conflict] = active.gamepadAxes[target];
-  }
+  const current = stickBinding(active, target);
+  if (current?.axis === input.axis && current.dir === input.dir) return store;
+  const gamepadAxes: Partial<Record<GbaAction, AxisBinding | null>> = {
+    [target]: { axis: input.axis, dir: input.dir },
+  };
+  if (mode === "swap" && conflict) gamepadAxes[conflict] = current;
   return updateScopeProfile(store, scope, controllerId, projectId, { gamepadAxes });
 }
 

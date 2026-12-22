@@ -130,6 +130,17 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   };
 
   const busy = busyId !== null;
+  const editingId = editing?.id ?? null;
+  const renameButtons = useRef(new Map<string, HTMLButtonElement>());
+  const renamedIdRef = useRef<string | null>(null);
+  // The editor replaces the Rename button, so closing it would drop keyboard focus.
+  useEffect(() => {
+    if (editingId !== null) renamedIdRef.current = editingId;
+    else if (!busy && renamedIdRef.current !== null) {
+      renameButtons.current.get(renamedIdRef.current)?.focus();
+      renamedIdRef.current = null;
+    }
+  }, [busy, editingId]);
   const empty = load.status === "ready" && groups.length === 0;
 
   return (
@@ -204,6 +215,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                             <Input
                               label="Project name"
                               visuallyHidden
+                              autoFocus
                               value={editing.title}
                               disabled={busy}
                               onChange={(e) => {
@@ -263,6 +275,10 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                               Open
                             </Button>
                             <Button
+                              ref={(el) => {
+                                if (el) renameButtons.current.set(p.id, el);
+                                else renameButtons.current.delete(p.id);
+                              }}
                               variant="ghost"
                               size="sm"
                               aria-label={`Rename ${p.title}`}

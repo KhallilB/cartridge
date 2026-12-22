@@ -25,3 +25,21 @@
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-control);
 }
+
+.crt-checkpoints {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+
+.crt-checkpoint-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--crt-space-2);
+}
+
+.crt-checkpoint-form > :first-child {
+  flex: 1;
+  min-width: 160px;
+}

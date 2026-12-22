@@ -141,13 +141,15 @@ pub fn register_emulator_commands(
             let emu = Arc::clone(&emu_step);
             async move {
                 let r: StepParams = parse(p)?;
+                let call = CancelOnDrop::default();
+                let cancel = Arc::clone(&call.0);
                 let agent_id = agent_source_id(&c.caller).map(str::to_owned);
                 let is_agent = agent_id.is_some();
                 let takeover = player_takeover(&emu, RiskLevel::Control, &c);
                 let status = blocking(move || {
                     let _takeover = takeover;
                     if is_agent {
-                        emu.agent_step_frames(r.frames)
+                        emu.agent_step_frames(r.frames, &cancel)
                     } else {
                         emu.step_frames(r.frames)
                     }

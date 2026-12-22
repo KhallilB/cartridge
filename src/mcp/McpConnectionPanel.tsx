@@ -38,6 +38,8 @@ function describeAgent({ id, installed, registration }: OutsideAgent): string {
       return `${name} is connected.`;
     case "outdated":
       return `${name} is set up for another copy of Cartridge.`;
+    case "disabled":
+      return `Cartridge is turned off in ${name}'s settings.`;
     case "unreadable":
       return `${name} is installed, but its settings can't be read.`;
     default:

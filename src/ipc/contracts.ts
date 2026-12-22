@@ -159,7 +159,7 @@ export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
 const isOutsideAgentId = (v: unknown): v is OutsideAgent["id"] =>
   v === "claude" || v === "codex" || v === "agy";
 const isRegistration = (v: unknown): v is AgentRegistration =>
-  v === "none" || v === "current" || v === "outdated" || v === "unreadable";
+  v === "none" || v === "current" || v === "outdated" || v === "disabled" || v === "unreadable";
 
 export function parseOutsideAgents(raw: unknown): ParseResult<readonly OutsideAgent[]> {
   return parseArray(raw, "outside agents", (item) =>

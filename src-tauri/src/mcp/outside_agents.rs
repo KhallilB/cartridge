@@ -17,6 +17,8 @@ pub enum Registration {
     Current,
     /// Points at another copy of Cartridge, such as an old install.
     Outdated,
+    /// Codex keeps the entry but does not start it.
+    Disabled,
     Unreadable,
 }
 
@@ -100,6 +102,8 @@ struct ServerEntry {
     command: String,
     #[serde(default)]
     args: Vec<String>,
+    /// Codex only; absent means on.
+    enabled: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -135,6 +139,9 @@ fn registration(
     let Some(entry) = servers.cartridge else {
         return Registration::None;
     };
+    if entry.enabled == Some(false) {
+        return Registration::Disabled;
+    }
     // Without a helper beside the app, any helper that reads this session's file will do.
     let same_helper = connection
         .shim_path
@@ -287,6 +294,11 @@ mod tests {
             states(),
             (Some(Registration::Outdated), Some(Registration::Outdated))
         );
+
+        write(SHIM, MANIFEST);
+        let codex = fs::read_to_string(&places.codex_config).expect("codex");
+        fs::write(&places.codex_config, codex + "enabled = false\n").expect("codex");
+        assert_eq!(states().1, Some(Registration::Disabled));
 
         fs::write(&places.claude_config, "{ not json").expect("claude");
         fs::write(&places.codex_config, "not = = toml").expect("codex");

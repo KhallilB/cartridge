@@ -190,6 +190,15 @@ describe("MCP connection panel", () => {
     expect(screen.getByText("agy was not found on this computer.")).toBeTruthy();
   });
 
+  it("says when Cartridge is turned off in an agent's settings", async () => {
+    await openPanel({
+      mcp_outside_agents: () => [{ id: "codex", installed: true, registration: "disabled" }],
+    });
+    expect(
+      await screen.findByText("Cartridge is turned off in Codex CLI's settings."),
+    ).toBeTruthy();
+  });
+
   it("still offers the commands when agents can't be checked", async () => {
     await openPanel({
       mcp_outside_agents: () => {

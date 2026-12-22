@@ -59,7 +59,7 @@ export interface McpConnection {
 }
 
 /** `outdated` points at another copy of Cartridge. */
-export type AgentRegistration = "none" | "current" | "outdated" | "unreadable";
+export type AgentRegistration = "none" | "current" | "outdated" | "disabled" | "unreadable";
 
 export interface OutsideAgent {
   readonly id: "claude" | "codex" | "agy";

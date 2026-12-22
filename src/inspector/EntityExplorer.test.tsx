@@ -45,7 +45,7 @@ it("never shows one kind's rows under another while the new list loads", async (
   expect(screen.queryByRole("button", { name: /Moss Guard/ })).toBeNull();
 });
 
-it("starts from the first page again when a new version is saved", async () => {
+it("starts from the first page again after a new version or another search", async () => {
   const offsets: unknown[] = [];
   const client: StudioClient = {
     mode: "preview",
@@ -64,13 +64,13 @@ it("starts from the first page again when a new version is saved", async () => {
       };
     },
   };
-  const at = (headRev: number) => (
+  const at = (headRev: number, query = "") => (
     <EntityExplorer
       client={client}
       projectId="p"
       headRev={headRev}
       schemas={schemas}
-      view={{ schemaId: "enemies", query: "" }}
+      view={{ schemaId: "enemies", query }}
       onViewChange={() => {}}
       onSelect={() => {}}
     />
@@ -87,4 +87,13 @@ it("starts from the first page again when a new version is saved", async () => {
     [0, 1],
     [1, 0],
   ]);
+
+  fireEvent.click(screen.getByRole("button", { name: /Show more/ }));
+  await screen.findByRole("button", { name: /Tide Priest v1/ });
+  rerender(at(1, "moss"));
+  await waitFor(() => expect(screen.queryByText(/Tide Priest/)).toBeNull());
+  rerender(at(1));
+  await waitFor(() => expect(offsets).toHaveLength(6));
+  expect(offsets.at(-1)).toEqual([1, 0]);
+  expect(await screen.findByRole("button", { name: /Moss Guard v1/ })).toBeTruthy();
 });

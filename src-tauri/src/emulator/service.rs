@@ -759,12 +759,18 @@ impl EmulatorService {
             )));
         }
         let mut session = self.shared.lock();
-        if caller == InputOwner::Agent && self.input_owner() != InputOwner::Agent {
-            return Err(ServiceError::HumanTakeover);
-        }
+        let check_lease = || {
+            if caller == InputOwner::Agent && self.input_owner() != InputOwner::Agent {
+                return Err(ServiceError::HumanTakeover);
+            }
+            Ok(())
+        };
+        check_lease()?;
         session.loaded()?;
         session.paused = true;
         for _ in 0..frames {
+            // The player may take over mid-step, and waits for this lock to do it.
+            check_lease()?;
             session.step()?;
         }
         Ok(session.status(self.input_owner()))
@@ -1535,6 +1541,26 @@ mod tests {
                 Err(ServiceError::TakeoverActive)
             );
         });
+    }
+
+    #[test]
+    fn taking_back_the_controls_cuts_an_agents_step_short() {
+        // One handback can land between two steps, so allow a few tries.
+        let cut_short = (0..10).any(|_| {
+            let service = paused_service(image("p1", 0, build_homebrew_rom()));
+            service.set_input_owner(InputOwner::Agent);
+            thread::scope(|scope| {
+                let steps = scope.spawn(|| {
+                    (0..20).find_map(|_| service.agent_step_frames(MAX_STEP_FRAMES).err())
+                });
+                thread::sleep(Duration::from_millis(10));
+                service.set_input_owner(InputOwner::Human);
+                let refused = steps.join().expect("join");
+                assert_eq!(refused, Some(ServiceError::HumanTakeover));
+            });
+            service.status().frame % u64::from(MAX_STEP_FRAMES) != 0
+        });
+        assert!(cut_short, "every step ran to its end after the handback");
     }
 
     #[test]

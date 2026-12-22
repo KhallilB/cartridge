@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { ProjectSnapshot } from "../ipc/types";
@@ -338,6 +339,33 @@ describe("EmulatorPane reload", () => {
     expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
     expect(dock().getAttribute("data-seated")).toBe("true");
     expect(screen.getByRole("status").textContent).toContain("Playing · v2");
+  });
+
+  it("lets another pane load the latest version of the open project, until it unmounts", async () => {
+    const { emu, calls, client } = fakeBackend();
+    const reloadRef: RefObject<(() => Promise<void>) | null> = { current: null };
+    const pane = (project: ProjectSnapshot) => (
+      <EmulatorPane
+        client={client}
+        project={project}
+        fetchFrame={fetchFrame}
+        reloadRef={reloadRef}
+      />
+    );
+    const view = render(pane(projectAt(1)));
+    await act(async () => reloadRef.current?.());
+    expect(emu).toMatchObject({ loaded: { project: "p1", rev: 1 }, paused: false });
+    expect(game()).toBeTruthy();
+
+    view.rerender(pane(projectAt(1, "p2")));
+    await advance(FRAME_MS);
+    calls.length = 0;
+    await act(async () => reloadRef.current?.());
+    expect(calls[0]).toEqual(["emu_reload_latest", { project_id: "p2" }]);
+    expect(emu.loaded).toEqual({ project: "p2", rev: 1 });
+
+    view.unmount();
+    expect(reloadRef.current).toBeNull();
   });
 
   it("opens Look Inside from the cartridge, and leaves the running game alone", async () => {

@@ -1,7 +1,9 @@
 import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
-import { type EntitySchema, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
+import type { EntitySchema } from "../ipc/contracts";
 import type { EntitySelection, StudioState } from "../state/studioStore";
+import { useExit } from "../ui/useExit";
+import { type EntityHit, useEntitySearch } from "./useEntitySearch";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
 
@@ -16,19 +18,6 @@ export interface CommandPaletteProps {
   readonly debounceMs?: number;
 }
 
-interface PaletteHit {
-  readonly schemaId: string;
-  readonly schemaLabel: string;
-  readonly entityId: string;
-  readonly label: string;
-}
-
-type SearchState =
-  | { readonly status: "idle" }
-  | { readonly status: "searching" }
-  | { readonly status: "ready"; readonly hits: readonly PaletteHit[] }
-  | { readonly status: "error"; readonly message: string };
-
 export function CommandPalette({
   open,
   client,
@@ -40,7 +29,8 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [searchState, setSearchState] = useState<SearchState>({ status: "idle" });
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const present = useExit(open, backdropRef);
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const priorFocusRef = useRef<HTMLElement | null>(null);
@@ -66,59 +56,13 @@ export function CommandPalette({
     }
   }, [open, fallbackFocusRef]);
 
-  useEffect(() => {
-    if (!open) return;
-    if (!projectId || schemas.length === 0) {
-      setSearchState({ status: "ready", hits: [] });
-      return;
-    }
-
-    let cancelled = false;
-    setSearchState({ status: "searching" });
-
-    const timer = setTimeout(() => {
-      void (async () => {
-        try {
-          const hits: PaletteHit[] = [];
-          for (const schema of schemas) {
-            const raw = await client.invokeCommand("entity_search", {
-              project_id: projectId,
-              schema_id: schema.id,
-              query,
-              limit: 20,
-            });
-            if (cancelled) return;
-            const parsed = parseEntitySearchResponse(raw);
-            if (!parsed.ok) {
-              setSearchState({ status: "error", message: parsed.error });
-              return;
-            }
-            for (const item of parsed.value.items) {
-              hits.push({
-                schemaId: schema.id,
-                schemaLabel: schema.label,
-                entityId: item.id,
-                label: item.label,
-              });
-            }
-          }
-          if (!cancelled) {
-            setSearchState({ status: "ready", hits });
-            setActiveIndex(0);
-          }
-        } catch (err) {
-          if (!cancelled) {
-            setSearchState({ status: "error", message: parseErrorPayload(err).message });
-          }
-        }
-      })();
-    }, debounceMs);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [open, projectId, schemas, query, client, debounceMs]);
+  const searchState = useEntitySearch({
+    client,
+    projectId: present ? projectId : null,
+    schemas,
+    query,
+    debounceMs,
+  });
 
   const hits = searchState.status === "ready" ? searchState.hits : [];
   const activeHit = hits[activeIndex];
@@ -132,9 +76,9 @@ export function CommandPalette({
     }
   }, [open, activeOptionId]);
 
-  if (!open) return null;
+  if (!present) return null;
 
-  const chooseHit = (hit: PaletteHit) => {
+  const chooseHit = (hit: EntityHit) => {
     onSelect({ schemaId: hit.schemaId, entityId: hit.entityId, label: hit.label });
     onClose();
   };
@@ -186,7 +130,9 @@ export function CommandPalette({
 
   return (
     <div
+      ref={backdropRef}
       className="wb-palette-backdrop"
+      inert={!open}
       role="presentation"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -197,24 +143,27 @@ export function CommandPalette({
         open
         className="wb-palette"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label="Find a record"
         onKeyDown={handleDialogKeyDown}
       >
         <input
           ref={inputRef}
           type="search"
           role="combobox"
-          aria-label="Search entities"
+          aria-label="Search records"
           aria-expanded="true"
           aria-controls={listboxId}
           aria-activedescendant={activeOptionId}
           className="wb-palette-input"
-          placeholder="Jump to entity by label or ID..."
+          placeholder="Find a record by name or ID…"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setActiveIndex(0);
+          }}
           onKeyDown={handleInputKeyDown}
         />
-        <ul id={listboxId} aria-label="Matching entities" className="wb-palette-list">
+        <ul id={listboxId} aria-label="Matching records" className="wb-palette-list">
           {searchState.status === "searching" && (
             <li className="wb-empty" aria-live="polite">
               Searching…
@@ -227,9 +176,11 @@ export function CommandPalette({
           )}
           {searchState.status === "ready" && hits.length === 0 && (
             <li className="wb-empty">
-              {schemas.length === 0
-                ? "No entity schemas available (Layer 1 mode)."
-                : "No matching entities."}
+              {ready === null
+                ? "Open a game to search its records."
+                : schemas.length === 0
+                  ? "Cartridge doesn't know this game's data yet, so there are no records to find."
+                  : "No matching records."}
             </li>
           )}
           {hits.map((hit, idx) => (

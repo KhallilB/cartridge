@@ -12,7 +12,7 @@ const prompt = () => screen.queryByRole("dialog", { name: "Discard unsaved edits
 
 async function pick(name: RegExp) {
   fireEvent.keyDown(window, { key: "k", metaKey: true });
-  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  const palette = await screen.findByRole("dialog", { name: "Find a record" });
   fireEvent.click(await within(palette).findByRole("button", { name }));
 }
 

@@ -132,10 +132,11 @@ describe("App", () => {
   it("keeps Cmd+K from opening the palette over another dialog", async () => {
     const { client } = playableApp();
     render(<App client={client} />);
+    await screen.findByRole("complementary", { name: "Emulator" });
     fireEvent.click(await emulator().findByRole("button", { name: "Controls" }));
     const controls = await screen.findByRole("dialog", { name: "Controls" });
     await waitFor(() => expect(controls.contains(document.activeElement)).toBe(true));
-    const palette = () => screen.queryByRole("dialog", { name: "Command palette" });
+    const palette = () => screen.queryByRole("dialog", { name: "Find a record" });
     fireEvent.keyDown(controls, { key: "k", metaKey: true });
     expect(palette()).toBeNull();
 
@@ -199,7 +200,7 @@ describe("App", () => {
     expect(synced.at(-1)).toMatchObject({ selected_entity: null, human_takeover: false });
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    const entities = await screen.findByRole("list", { name: "Matching entities" });
+    const entities = await screen.findByRole("list", { name: "Matching records" });
     fireEvent.click((await within(entities).findAllByRole("button"))[0] as HTMLElement);
     await waitFor(() =>
       expect(synced.at(-1)?.selected_entity).toEqual({

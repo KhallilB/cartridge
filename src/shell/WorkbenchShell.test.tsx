@@ -84,9 +84,9 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       </div>,
     );
 
-    const dialog = screen.getByRole("dialog", { name: "Command palette" });
+    const dialog = screen.getByRole("dialog", { name: "Find a record" });
     expect(dialog.getAttribute("aria-modal")).toBe("true");
-    const input = screen.getByRole("combobox", { name: "Search entities" });
+    const input = screen.getByRole("combobox", { name: "Search records" });
     expect(document.activeElement).toBe(input);
 
     fireEvent.change(input, { target: { value: "Title" } });
@@ -404,8 +404,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       />,
     );
 
-    expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
-    expect(screen.getByText(/No entity schemas available/i)).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "Find a record" })).toBeTruthy();
+    expect(screen.getByText(/Open a game to search its records/i)).toBeTruthy();
   });
 
   it("traps Tab and Shift+Tab focus inside the open CommandPalette", async () => {
@@ -426,7 +426,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       </div>,
     );
 
-    const input = screen.getByRole("combobox", { name: "Search entities" });
+    const input = screen.getByRole("combobox", { name: "Search records" });
     await waitFor(() => {
       expect(screen.getByText("Header Complement Check")).toBeTruthy();
     });

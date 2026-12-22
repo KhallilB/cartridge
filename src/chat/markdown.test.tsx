@@ -67,6 +67,10 @@ describe("ChatMarkdown", () => {
     ["a heading with a long gap", `# a${" ".repeat(2000)}b`],
     ["a fence that isn't one", `${"~".repeat(2000)}\u2028\``],
     ["marks that never close", "*a ".repeat(60_000)],
+    [
+      "code ticks that never close",
+      Array.from({ length: 300 }, (_, n) => "`".repeat(n + 1)).join(" *a "),
+    ],
   ])("reads one long line quickly: %s", (_, line) => {
     const started = performance.now();
     parseMarkdown(line);
@@ -79,5 +83,15 @@ describe("ChatMarkdown", () => {
       "Notes",
       "Track in C#",
     ]);
+  });
+
+  it.each([
+    ["**outer `**` end**", "outer ** end"],
+    ["*see `a*b` here*", "see a*b here"],
+    ["*2\\* 3*", "2* 3"],
+  ])("ends emphasis outside code and escapes: %s", (text, bold) => {
+    const root = show(text);
+    expect(root.querySelector("strong, em")?.textContent).toBe(bold);
+    expect(root.textContent).toBe(bold);
   });
 });

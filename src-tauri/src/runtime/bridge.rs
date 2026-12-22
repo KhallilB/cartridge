@@ -126,6 +126,58 @@ pub fn agent_cancel_turn(agent: State<'_, Arc<AgentHost>>) -> bool {
     agent.cancel_turn()
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct LocalModelOption {
+    pub runtime: String,
+    pub base_url: String,
+    pub model: String,
+}
+
+#[tauri::command]
+pub async fn agent_discover_local() -> Vec<LocalModelOption> {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(800))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+
+    if let Ok(resp) = client.get("http://127.0.0.1:11434/api/tags").send().await {
+        if let Ok(body) = resp.json::<Value>().await {
+            if let Some(models) = body.get("models").and_then(|v| v.as_array()) {
+                for item in models {
+                    if let Some(name) = item.get("name").and_then(|v| v.as_str()) {
+                        found.push(LocalModelOption {
+                            runtime: "Ollama".into(),
+                            base_url: "http://127.0.0.1:11434/v1".into(),
+                            model: name.into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(resp) = client.get("http://127.0.0.1:1234/v1/models").send().await {
+        if let Ok(body) = resp.json::<Value>().await {
+            if let Some(data) = body.get("data").and_then(|v| v.as_array()) {
+                for item in data {
+                    if let Some(id) = item.get("id").and_then(|v| v.as_str()) {
+                        found.push(LocalModelOption {
+                            runtime: "LM Studio".into(),
+                            base_url: "http://127.0.0.1:1234/v1".into(),
+                            model: id.into(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    found
+}
+
 #[tauri::command]
 pub fn agent_new_chat(project_id: String, agent: State<'_, Arc<AgentHost>>) {
     agent.new_chat(&project_id)

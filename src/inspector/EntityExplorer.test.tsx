@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/types";
@@ -43,4 +43,48 @@ it("never shows one kind's rows under another while the new list loads", async (
   expect(await screen.findByRole("button", { name: /Moss Guard/ })).toBeTruthy();
   rerender(list("items"));
   expect(screen.queryByRole("button", { name: /Moss Guard/ })).toBeNull();
+});
+
+it("starts from the first page again when a new version is saved", async () => {
+  const offsets: unknown[] = [];
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (_name, params) => {
+      offsets.push([params?.rev, params?.offset]);
+      const first = params?.offset === 0;
+      const label = `${first ? "Moss Guard" : "Tide Priest"} v${params?.rev}`;
+      return {
+        ...params,
+        items: [{ id: first ? "0" : "1", label }],
+        total: 2,
+        truncated: first,
+        next_offset: first ? 1 : null,
+      };
+    },
+  };
+  const at = (headRev: number) => (
+    <EntityExplorer
+      client={client}
+      projectId="p"
+      headRev={headRev}
+      schemas={schemas}
+      view={{ schemaId: "enemies", query: "" }}
+      onViewChange={() => {}}
+      onSelect={() => {}}
+    />
+  );
+  const { rerender } = render(at(0));
+  fireEvent.click(await screen.findByRole("button", { name: /Show more/ }));
+  expect(await screen.findByRole("button", { name: /Tide Priest v0/ })).toBeTruthy();
+
+  rerender(at(1));
+  expect(await screen.findByRole("button", { name: /Moss Guard v1/ })).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText(/v0/)).toBeNull());
+  expect(offsets).toEqual([
+    [0, 0],
+    [0, 1],
+    [1, 0],
+  ]);
 });

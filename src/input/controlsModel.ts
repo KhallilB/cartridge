@@ -1,4 +1,4 @@
-import { DEFAULT_GLOBAL_PROFILE, resolveProfile, stickBinding } from "./profiles";
+import { DEFAULT_GLOBAL_PROFILE, mergeOverride, resolveProfile, stickBinding } from "./profiles";
 import {
   type AxisBinding,
   type CapturedInput,
@@ -66,24 +66,7 @@ export function updateScopeProfile(
   projectId: string | null,
   patch: ProfileOverride,
 ): ProfileStore {
-  if (scope === "global") {
-    return {
-      ...store,
-      global: {
-        ...store.global,
-        ...patch,
-        keyboard: patch.keyboard
-          ? { ...store.global.keyboard, ...patch.keyboard }
-          : store.global.keyboard,
-        gamepadButtons: patch.gamepadButtons
-          ? { ...store.global.gamepadButtons, ...patch.gamepadButtons }
-          : store.global.gamepadButtons,
-        ...(patch.gamepadAxes || store.global.gamepadAxes
-          ? { gamepadAxes: { ...store.global.gamepadAxes, ...patch.gamepadAxes } }
-          : {}),
-      },
-    };
-  }
+  if (scope === "global") return { ...store, global: mergeOverride(store.global, patch) };
   if (scope === "controller" && controllerId) {
     const prev = store.controllers[controllerId] ?? {};
     return {

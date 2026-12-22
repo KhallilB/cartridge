@@ -88,7 +88,7 @@ export function stickBinding(profile: ControlProfile, action: GbaAction): AxisBi
   return (own === undefined ? fallback : own) ?? null;
 }
 
-function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {
+export function mergeOverride(base: ControlProfile, override?: ProfileOverride): ControlProfile {
   if (!override) return base;
   return {
     preset: override.preset ?? base.preset,

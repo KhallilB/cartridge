@@ -12,11 +12,13 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function makeInput(pads: (Gamepad | null)[] = []) {
+function makeInput(pads: (Gamepad | null)[] = [], onHotkeyDown?: () => void) {
+  const store = createEmptyProfileStore();
   return new InputManager({
     keyboard: new KeyboardInputSource(),
     gamepad: new GamepadInputSource({ getGamepads: () => pads }),
-    store: createEmptyProfileStore(),
+    store: { ...store, global: { ...store.global, workbenchHotkeys: { QuickLoad: 1 } } },
+    onHotkeyDown,
   });
 }
 
@@ -24,14 +26,16 @@ function Harness({
   controllerId = null,
   projectId = "proj-1",
   pads = [],
+  onHotkeyDown,
 }: {
   controllerId?: string | null;
   projectId?: string | null;
   pads?: (Gamepad | null)[];
+  onHotkeyDown?: () => void;
 }) {
   const [open, setOpen] = useState(true);
   const [store, setStore] = useState<ProfileStore>(() => createEmptyProfileStore());
-  const [input] = useState(() => makeInput(pads));
+  const [input] = useState(() => makeInput(pads, onHotkeyDown));
 
   return (
     <>
@@ -85,6 +89,21 @@ describe("ControlsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Swap" }));
     expect(screen.getByTestId("resolved-a").textContent).toBe("KeyZ");
     expect(screen.getByTestId("resolved-b").textContent).toBe("KeyX");
+  });
+
+  it("checks conflicts in the scope being edited", () => {
+    render(<Harness />);
+    const bindA = (code: string) => {
+      fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+      fireEvent.keyDown(window, { code });
+    };
+    fireEvent.click(screen.getByRole("button", { name: "This Project" }));
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard B" }));
+    fireEvent.keyDown(window, { code: "KeyC" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Global" }));
+    bindA("KeyZ");
+    expect(screen.getByRole("alert").textContent).toContain("B");
   });
 
   it("toggles presets, analog deadzone, scope, and resets to defaults", () => {
@@ -152,15 +171,31 @@ describe("ControlsModal", () => {
     });
     vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
 
-    render(<Harness controllerId="Test Pad" pads={[pad]} />);
-    act(() => {
-      const cb = rafCallbacks.shift();
-      cb?.(16);
-    });
+    const onHotkeyDown = vi.fn();
+    render(<Harness controllerId="Test Pad" pads={[pad]} onHotkeyDown={onHotkeyDown} />);
+    const frame = () =>
+      act(() => {
+        for (const cb of rafCallbacks.splice(0)) cb(16);
+      });
+    frame();
 
     const chipA = screen.getByTestId("tester-A");
     expect(chipA.getAttribute("data-pressed")).toBe("true");
     const chipB = screen.getByTestId("tester-B");
+    expect(chipB.getAttribute("data-pressed")).toBe("false");
+    expect(onHotkeyDown).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.keyDown(dialog, { code: "KeyZ", key: "z" });
+    frame();
+    expect(chipB.getAttribute("data-pressed")).toBe("true");
+    fireEvent.keyUp(dialog, { code: "KeyZ", key: "z" });
+    frame();
+    expect(chipB.getAttribute("data-pressed")).toBe("false");
+
+    fireEvent.keyDown(dialog, { code: "KeyZ", key: "z" });
+    fireEvent.blur(window);
+    frame();
     expect(chipB.getAttribute("data-pressed")).toBe("false");
   });
 });

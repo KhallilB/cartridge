@@ -8,7 +8,9 @@ export type KnownStudioEventKind =
   | "proposal.rejected"
   | "revision.committed"
   | "project.opened"
-  | "checkpoint.pinned";
+  | "checkpoint.pinned"
+  | "emu.input"
+  | "emu.takeover";
 
 export type StudioEventKind = KnownStudioEventKind | (string & {});
 

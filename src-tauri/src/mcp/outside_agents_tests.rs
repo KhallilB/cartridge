@@ -156,4 +156,22 @@ fn knows_this_helper_however_it_is_started() {
         fs::write(home.places().claude_config, claude.to_string()).expect("claude");
         assert_eq!(home.found_beside(helper)[0].2, expected, "{entry}");
     }
+
+    // A path in the environment counts only when the arguments give none.
+    for (manifest, args, expected) in [
+        ("/Old/mcp-session.json", vec![], outdated),
+        (
+            "/Old/mcp-session.json",
+            vec!["--manifest", MANIFEST],
+            current,
+        ),
+        (MANIFEST, vec![], current),
+        ("", vec![], current),
+    ] {
+        let env = serde_json::json!({ "CARTRIDGE_MCP_MANIFEST": manifest, "OTHER": "1" });
+        let entry = serde_json::json!({ "command": helper, "args": args, "env": env });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(helper)[0].2, expected, "{entry}");
+    }
 }

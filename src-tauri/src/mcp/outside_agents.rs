@@ -97,11 +97,19 @@ fn is_program(path: &Path) -> bool {
 }
 
 #[derive(Default, Deserialize)]
+struct HelperEnv {
+    #[serde(default, rename = "CARTRIDGE_MCP_MANIFEST")]
+    manifest: String,
+}
+
+#[derive(Default, Deserialize)]
 struct ServerEntry {
     #[serde(default)]
     command: String,
     #[serde(default)]
     args: Vec<String>,
+    #[serde(default)]
+    env: HelperEnv,
     /// Codex only; absent means on.
     enabled: Option<bool>,
 }
@@ -136,15 +144,16 @@ fn is_same_helper(places: &AgentPlaces, command: &str, shim: &str) -> bool {
     })
 }
 
-/// The last path wins, as in the helper; without one it reads the place the app writes to.
-fn reads_session(args: &[String], manifest: &str) -> bool {
+/// Same order as the helper: last argument, environment, then the place the app writes to.
+fn reads_session(ServerEntry { args, env, .. }: &ServerEntry, manifest: &str) -> bool {
     let path_at = |(at, arg): (usize, &String)| match arg.strip_prefix("--manifest=") {
         Some(path) => Some(path.to_owned()),
         None if arg == "--manifest" => args.get(at + 1).cloned(),
         None => None,
     };
     let path = args.iter().enumerate().rev().find_map(path_at);
-    path.is_none_or(|path| path == manifest)
+    let path = path.unwrap_or_else(|| env.manifest.clone());
+    path.is_empty() || path == manifest
 }
 
 fn registration(
@@ -172,7 +181,7 @@ fn registration(
         .shim_path
         .as_ref()
         .is_none_or(|shim| is_same_helper(places, &entry.command, shim));
-    if same_helper && reads_session(&entry.args, &connection.manifest_path) {
+    if same_helper && reads_session(&entry, &connection.manifest_path) {
         Registration::Current
     } else {
         Registration::Outdated

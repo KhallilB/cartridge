@@ -23,8 +23,6 @@ import {
   type InputOwner,
   describeStateError,
   isRunningHead,
-  parseEmuInputEvent,
-  parseEmuTakeoverEvent,
   parseFrameCapture,
 } from "./model";
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
@@ -49,7 +47,6 @@ export interface EmulatorPaneProps {
   readonly fetchFrame?: FetchFrame;
   /** Supplied by App so studioStore remains the sole studio-event subscriber. */
   readonly agentKeys?: number;
-  readonly leaseOwner?: InputOwner | null;
 }
 
 interface Problem {
@@ -75,22 +72,18 @@ export function EmulatorPane({
   onNotify,
   onLoadedRevChange,
   fetchFrame = fetchTauriFrame,
-  agentKeys: controlledAgentKeys,
-  leaseOwner: controlledLeaseOwner,
+  agentKeys = 0,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
   const headRev = project?.project.head_rev ?? 0;
   const playtest = project?.capabilities.find((c) => c.kind === "playtest");
   const canPlay = playtest?.available === true;
 
-  const { view, pollError, run, read, control } = useEmulatorSession(client, canPlay);
+  const { view, pollError, run, read, control, handOver } = useEmulatorSession(client, canPlay);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState("0");
   const [art, setArt] = useState<{ projectId: string; src: string } | null>(null);
-  const [inputOwner, setInputOwner] = useState<InputOwner>("human");
-  const [agentKeys, setAgentKeys] = useState(0);
-  const inputOwnerRef = useRef<InputOwner>("human");
   const gameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const focusGameRef = useRef(false);
@@ -115,56 +108,24 @@ export function EmulatorPane({
   useEffect(() => {
     onLoadedRevChange?.(loadedRev);
   }, [loadedRev, onLoadedRevChange]);
-  const reportedOwner = status?.inputOwner;
+  const inputOwner = status?.inputOwner ?? "human";
+  // A ref keeps the callback below stable; a new one makes the stage release the player's keys.
+  const inputOwnerRef = useRef(inputOwner);
   useEffect(() => {
-    if (reportedOwner === undefined) return;
-    inputOwnerRef.current = reportedOwner;
-    setInputOwner(reportedOwner);
-    if (reportedOwner === "human") setAgentKeys(0);
-  }, [reportedOwner]);
-
-  useEffect(() => {
-    if (controlledLeaseOwner == null) return;
-    inputOwnerRef.current = controlledLeaseOwner;
-    setInputOwner(controlledLeaseOwner);
-    if (controlledLeaseOwner === "human") setAgentKeys(0);
-  }, [controlledLeaseOwner]);
-
-  useEffect(() => {
-    if (controlledAgentKeys !== undefined) setAgentKeys(controlledAgentKeys);
-  }, [controlledAgentKeys]);
-
-  const externalEvents = controlledAgentKeys !== undefined || controlledLeaseOwner !== undefined;
-  useEffect(() => {
-    if (externalEvents) return;
-    return client.subscribeStudioEvents((event) => {
-      if (event.kind === "emu.input") {
-        const parsed = parseEmuInputEvent(event.payload);
-        if (parsed.ok && parsed.value.source === "agent") setAgentKeys(parsed.value.keys);
-      } else if (event.kind === "emu.takeover") {
-        const parsed = parseEmuTakeoverEvent(event.payload);
-        if (!parsed.ok) return;
-        inputOwnerRef.current = parsed.value.owner;
-        setInputOwner(parsed.value.owner);
-        setAgentKeys(0);
-      }
-    });
-  }, [client, externalEvents]);
+    inputOwnerRef.current = inputOwner;
+  }, [inputOwner]);
 
   const changeInputOwner = useCallback(
     async (owner: InputOwner) => {
       const previous = inputOwnerRef.current;
+      // One key press asks twice before React renders; only the first may hand over.
       inputOwnerRef.current = owner;
-      setInputOwner(owner);
-      if (owner === "human") setAgentKeys(0);
-      const res = await run("emu_set_input_owner", { owner });
-      if (!res.ok) {
-        inputOwnerRef.current = previous;
-        setInputOwner(previous);
-        setIssue(problem("Controller handoff failed", res.error));
-      }
+      const res = await handOver(owner);
+      if (res.ok) return;
+      inputOwnerRef.current = previous;
+      setIssue(problem("Controller handoff failed", res.error));
     },
-    [run],
+    [handOver],
   );
 
   const revokeAgentLease = useCallback(() => {

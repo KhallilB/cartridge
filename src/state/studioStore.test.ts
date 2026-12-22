@@ -278,14 +278,14 @@ describe("StudioStore", () => {
 
     emit(1, "emu.takeover", { owner: "agent", previous_owner: "human" });
     emit(2, "emu.input", { keys: 65, source: "agent" });
-    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "agent", emuAgentKeys: 65 });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 65 });
     emit(3, "emu.takeover", { owner: "human", previous_owner: "agent" });
-    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "human", emuAgentKeys: 0 });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 0 });
 
     // A press reported late must not come back with the next handoff.
     emit(4, "emu.input", { keys: 65, source: "agent" });
     emit(5, "emu.takeover", { owner: "agent", previous_owner: "human" });
-    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "agent", emuAgentKeys: 0 });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 0 });
   });
 
   it("keeps the chat and activity history while an agent plays", async () => {

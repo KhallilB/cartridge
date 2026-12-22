@@ -115,22 +115,11 @@ export interface EmuInputEvent {
   readonly source: string;
 }
 
-export interface EmuTakeoverEvent {
-  readonly owner: InputOwner;
-}
-
 export function parseEmuInputEvent(payload: unknown): ParseResult<EmuInputEvent> {
   if (!isRecord(payload) || !isCount(payload.keys) || typeof payload.source !== "string") {
     return { ok: false, error: "invalid emu.input event" };
   }
   return { ok: true, value: { keys: payload.keys, source: payload.source } };
-}
-
-export function parseEmuTakeoverEvent(payload: unknown): ParseResult<EmuTakeoverEvent> {
-  if (!isRecord(payload) || (payload.owner !== "human" && payload.owner !== "agent")) {
-    return { ok: false, error: "invalid emu.takeover event" };
-  }
-  return { ok: true, value: { owner: payload.owner } };
 }
 
 export function describeStateError(error: ErrorPayload, slot: number): string {

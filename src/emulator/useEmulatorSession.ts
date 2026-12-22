@@ -2,7 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { ErrorPayload } from "../ipc/types";
-import { type EmulatorView, parseEmulatorStatus, parseFrameCapture } from "./model";
+import {
+  type EmulatorView,
+  type InputOwner,
+  parseEmulatorStatus,
+  parseFrameCapture,
+} from "./model";
 
 const STATUS_POLL_MS = 500;
 
@@ -19,6 +24,8 @@ export interface EmulatorSession {
   readonly read: EmulatorSession["run"];
   /** Like `run`, for commands that answer with the new emulator status. */
   readonly control: (name: string, params: Record<string, unknown>) => Promise<CommandResult>;
+  /** Hands over the controls. Shows the new owner at once, and the old one again if refused. */
+  readonly handOver: (owner: InputOwner) => Promise<CommandResult>;
 }
 
 // The frame counter moves constantly while running; ignoring it keeps React idle.
@@ -81,6 +88,18 @@ export function useEmulatorSession(client: StudioClient, enabled: boolean): Emul
     [run],
   );
 
+  const handOver = useCallback<EmulatorSession["handOver"]>(
+    async (owner) => {
+      const show = (inputOwner: InputOwner) =>
+        setView((prev) => prev && { ...prev, status: { ...prev.status, inputOwner } });
+      show(owner);
+      const result = await run("emu_set_input_owner", { owner });
+      if (!result.ok) show(owner === "human" ? "agent" : "human");
+      return result;
+    },
+    [run],
+  );
+
   // MCP clients drive the same session and the backend sends no emulator events, so ask.
   useEffect(() => {
     if (!enabled) return;
@@ -116,5 +135,5 @@ export function useEmulatorSession(client: StudioClient, enabled: boolean): Emul
     };
   }, [client, enabled]);
 
-  return { view, pollError, run, read, control };
+  return { view, pollError, run, read, control, handOver };
 }

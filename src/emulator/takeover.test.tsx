@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { ProjectSnapshot, StudioEvent } from "../ipc/types";
+import { createStudioStore } from "../state/studioStore";
 import { resetActiveCartridgeCountForTests } from "../ui/cartridge";
 import { EmulatorPane } from "./EmulatorPane";
 import { FRAME_RGBA_BYTES } from "./model";
@@ -50,9 +52,11 @@ function makeHarness() {
     input_owner: inputOwner,
   });
 
+  let seq = 0;
   const emit = (kind: StudioEvent["kind"], payload: unknown) => {
+    seq += 1;
     const event: StudioEvent = {
-      seq: 1,
+      seq,
       project_id: "p1",
       kind,
       payload,
@@ -121,9 +125,30 @@ function makeHarness() {
   };
 }
 
+/** Passes the agent's buttons to the pane the way the app does. */
+function LivePane({
+  client,
+  fetchFrame,
+}: Pick<ReturnType<typeof makeHarness>, "client" | "fetchFrame">) {
+  const [store] = useState(() => createStudioStore(client));
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  useEffect(() => {
+    void store.connect("p1");
+    return () => store.disconnect();
+  }, [store]);
+  return (
+    <EmulatorPane
+      client={client}
+      project={projectAt()}
+      fetchFrame={fetchFrame}
+      agentKeys={state.emuAgentKeys}
+    />
+  );
+}
+
 async function boot() {
   const h = makeHarness();
-  render(<EmulatorPane client={h.client} project={projectAt()} fetchFrame={h.fetchFrame} />);
+  render(<LivePane client={h.client} fetchFrame={h.fetchFrame} />);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     await Promise.resolve();
@@ -203,6 +228,24 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     });
     h.emit("emu.input", { keys: 1, source: "agent", frame: 10 });
     expect(screen.queryByTestId("agent-input-overlay")).toBeNull();
+  });
+
+  it("keeps holding the key that took over", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    fireEvent.keyDown(screen.getByRole("application"), { code: "KeyZ", key: "z" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(600);
+    });
+    const sent = h.calls.filter(([name]) => name === "emu_set_input_owner" || name === "emu_input");
+    expect(sent.slice(1)).toEqual([
+      ["emu_set_input_owner", { owner: "human" }],
+      ["emu_input", { keys: expect.any(Number) }],
+    ]);
+    expect(sent.at(-1)?.[1].keys).not.toBe(0);
   });
 
   it("learns the owner from polling when the takeover event was missed", async () => {

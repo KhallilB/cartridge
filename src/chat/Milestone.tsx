@@ -3,6 +3,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 export interface MilestoneProps {
   readonly label: string;
+  /** Reports its own failure; the button only has to come back for another try. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly restore?: { readonly label: string; readonly run: () => void };
   /** Saves this version under a name; resolves false when it could not. */
@@ -28,6 +29,16 @@ export function Milestone({
     setNaming(false);
     setName("");
   };
+  const load = async () => {
+    setLoading(true);
+    try {
+      await onLoadLatest?.();
+    } catch {
+      // Already reported by the loader.
+    } finally {
+      setLoading(false);
+    }
+  };
   const quiet = (text: string, run: () => void, ariaLabel?: string): ReactNode => (
     <Button variant="ghost" size="sm" aria-label={ariaLabel} disabled={busy} onClick={run}>
       {text}
@@ -39,16 +50,7 @@ export function Milestone({
       <div className="crt-milestone-line">
         <span className="crt-voice-counts">{label}</span>
         {onLoadLatest && (
-          <Button
-            variant="primary"
-            size="sm"
-            loading={loading}
-            onClick={async () => {
-              setLoading(true);
-              await onLoadLatest();
-              setLoading(false);
-            }}
-          >
+          <Button variant="primary" size="sm" loading={loading} onClick={() => void load()}>
             Load this version
           </Button>
         )}

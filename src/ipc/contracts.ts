@@ -8,6 +8,8 @@ import type {
   CheckpointListResponse,
   CheckpointPinnedEvent,
   CheckpointRecord,
+  CliAgentCheck,
+  CliHealthStatus,
   CommandMeta,
   EntitySchema,
   EntitySchemasResponse,
@@ -18,6 +20,8 @@ import type {
   FieldDescriptor,
   FieldType,
   LayerSummary,
+  LocalModelOption,
+  McpClientStatus,
   McpConnection,
   ParseResult,
   ProjectListItem,
@@ -151,6 +155,96 @@ export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
     return fail("invalid McpConnection");
   }
   return ok({ url: raw.url, manifestPath: raw.manifest_path, shimPath: raw.shim_path });
+}
+
+const CLI_HEALTH_STATUSES: ReadonlySet<string> = new Set<CliHealthStatus>([
+  "ready",
+  "needs_mcp",
+  "not_installed",
+  "permission_denied",
+  "not_executable",
+]);
+const isCliHealthStatus = (v: unknown): v is CliHealthStatus =>
+  typeof v === "string" && CLI_HEALTH_STATUSES.has(v);
+
+export function parseMcpClientStatus(raw: unknown): ParseResult<McpClientStatus> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.id) ||
+    !isNonEmpty(raw.label) ||
+    typeof raw.config_path !== "string" ||
+    typeof raw.detected !== "boolean" ||
+    typeof raw.registered !== "boolean" ||
+    typeof raw.shim_ready !== "boolean" ||
+    typeof raw.entry_preview !== "string"
+  ) {
+    return fail("invalid McpClientStatus");
+  }
+  return ok({
+    id: raw.id,
+    label: raw.label,
+    configPath: raw.config_path,
+    detected: raw.detected,
+    registered: raw.registered,
+    shimReady: raw.shim_ready,
+    entryPreview: raw.entry_preview,
+  });
+}
+
+export function parseMcpClientStatusList(raw: unknown): ParseResult<readonly McpClientStatus[]> {
+  return parseArray(raw, "mcp_clients", parseMcpClientStatus);
+}
+
+function parseCliAgentCheck(raw: unknown): ParseResult<CliAgentCheck> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.id) ||
+    !isNonEmpty(raw.label) ||
+    !isNonEmpty(raw.executable) ||
+    !isNullableStr(raw.executable_path) ||
+    !isNullableStr(raw.version) ||
+    typeof raw.installed !== "boolean" ||
+    typeof raw.can_invoke !== "boolean" ||
+    (raw.mcp_registered !== null && typeof raw.mcp_registered !== "boolean") ||
+    !isCliHealthStatus(raw.status) ||
+    typeof raw.detail !== "string" ||
+    !isNullableStr(raw.recommended_fix)
+  ) {
+    return fail("invalid CliAgentCheck");
+  }
+  return ok({
+    id: raw.id,
+    label: raw.label,
+    executable: raw.executable,
+    executablePath: raw.executable_path,
+    version: raw.version,
+    installed: raw.installed,
+    canInvoke: raw.can_invoke,
+    mcpRegistered: raw.mcp_registered,
+    status: raw.status,
+    detail: raw.detail,
+    recommendedFix: raw.recommended_fix,
+  });
+}
+
+export function parseCliAgentCheckList(raw: unknown): ParseResult<readonly CliAgentCheck[]> {
+  return parseArray(raw, "cli_agents", parseCliAgentCheck);
+}
+
+function parseLocalModelOption(raw: unknown): ParseResult<LocalModelOption> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.runtime) ||
+    !isNonEmpty(raw.base_url) ||
+    !isNonEmpty(raw.model)
+  ) {
+    return fail("invalid LocalModelOption");
+  }
+  return ok({ runtime: raw.runtime, baseUrl: raw.base_url, model: raw.model });
+}
+
+export function parseLocalModelList(raw: unknown): ParseResult<readonly LocalModelOption[]> {
+  return parseArray(raw, "local_models", parseLocalModelOption);
 }
 
 export interface ProjectListPage {

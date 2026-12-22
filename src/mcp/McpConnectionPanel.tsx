@@ -1,7 +1,13 @@
-import { Button, Callout, CodeBlock, CopyableText, Dialog, Popover, Status } from "@kb.ui/react";
-import { useEffect, useRef, useState } from "react";
+import { Badge, Button, CodeBlock, CopyableText, Dialog, Popover, Status } from "@kb.ui/react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
-import { type McpConnection, parseErrorPayload } from "../ipc/contracts";
+import {
+  type CliAgentCheck,
+  type McpClientStatus,
+  type McpConnection,
+  parseErrorPayload,
+} from "../ipc/contracts";
+import { SlimAlert } from "../ui/SlimAlert";
 import "./mcp.css";
 
 const TOKEN_MASK = "••••••••";
@@ -27,6 +33,24 @@ function stdioCommands({ shimPath, manifestPath }: McpConnection) {
 const agyCommand = ({ url }: McpConnection, token: string) =>
   `agy mcp add --header "Authorization: Bearer ${token}" cartridge ${url}`;
 
+function healthBadge(check: CliAgentCheck): {
+  tone: "success" | "warning" | "danger" | "neutral";
+  label: string;
+} {
+  switch (check.status) {
+    case "ready":
+      return { tone: "success", label: check.version ? `Ready · ${check.version}` : "Ready" };
+    case "needs_mcp":
+      return { tone: "warning", label: "Needs setup" };
+    case "permission_denied":
+      return { tone: "danger", label: "Permission blocked" };
+    case "not_executable":
+      return { tone: "danger", label: "Can't run" };
+    case "not_installed":
+      return { tone: "neutral", label: "Not installed" };
+  }
+}
+
 export interface McpConnectionPanelProps {
   readonly access: McpAccess;
 }
@@ -37,7 +61,7 @@ export function McpConnectionPanel({ access }: McpConnectionPanelProps) {
       <Popover.Trigger render={<Button variant="ghost" size="sm" />}>Connect MCP…</Popover.Trigger>
       <Popover.Content
         title="Connect an MCP client"
-        description="Run one command in a terminal to let that agent work in Cartridge."
+        description="Connect a local coding agent directly or copy its setup command."
         align="end"
         data-theme="dark"
         className="mcp-popover crt-voice-reads"
@@ -64,7 +88,7 @@ export function McpConnectionDialog({ access, open, onClose }: McpConnectionDial
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <Dialog.Content
         title="Connect an MCP client"
-        description="Run one command in a terminal to let that agent work in Cartridge."
+        description="Connect a local coding agent directly or copy its setup command."
         data-theme="dark"
         className="mcp-popover crt-voice-reads"
       >
@@ -77,58 +101,243 @@ export function McpConnectionDialog({ access, open, onClose }: McpConnectionDial
   );
 }
 
-/** Mounted only while the popover is open, so closing it forgets a shown token. */
+/** Mounted only while the popover/dialog is open, so closing it forgets a shown token. */
 function ConnectionDetails({ access }: McpConnectionPanelProps) {
   const [connection, setConnection] = useState<McpConnection | null>(null);
+  const [clients, setClients] = useState<readonly McpClientStatus[]>([]);
+  const [checks, setChecks] = useState<readonly CliAgentCheck[]>([]);
+  const [checking, setChecking] = useState(false);
+  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [writingId, setWritingId] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   const [error, setError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadProbes = useCallback(async () => {
+    setChecking(true);
+    try {
+      const [nextClients, nextChecks] = await Promise.all([
+        access.detectClients?.().catch(() => []) ?? Promise.resolve([]),
+        access.checkCliAgents?.().catch(() => []) ?? Promise.resolve([]),
+      ]);
+      setClients(nextClients);
+      setChecks(nextChecks);
+    } finally {
+      setChecking(false);
+    }
+  }, [access]);
 
   useEffect(() => {
     let active = true;
     access
       .connection()
-      .then((value) => active && setConnection(value))
-      .catch((err) => active && setError(parseErrorPayload(err).message));
+      .then((value) => {
+        if (active) setConnection(value);
+      })
+      .catch((err) => {
+        if (active) setError(parseErrorPayload(err).message);
+      });
+    void loadProbes();
     return () => {
       active = false;
     };
-  }, [access]);
+  }, [access, loadProbes]);
+
+  const toggleDetails = (id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleRegister = async (client: McpClientStatus) => {
+    if (!access.registerClient) return;
+    setActionError(null);
+    setNotice(null);
+    setWritingId(client.id);
+    try {
+      const updated = await access.registerClient(client.id);
+      setClients((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setConfirmId(null);
+      setNotice(`Connected ${updated.label}. Restart it to pick up Cartridge.`);
+      void loadProbes();
+    } catch (err) {
+      setActionError(parseErrorPayload(err).message);
+    } finally {
+      setWritingId(null);
+    }
+  };
 
   if (error) return <Failure title="The MCP server can't be reached" message={error} />;
   if (!connection) return null;
+
   const stdio = stdioCommands(connection);
+  const clientById = new Map(clients.map((c) => [c.id, c]));
+  const checkById = new Map(checks.map((c) => [c.id, c]));
+
+  const rows: readonly {
+    id: string;
+    label: string;
+    command: string | null;
+    client: McpClientStatus | undefined;
+    check: CliAgentCheck | undefined;
+  }[] = [
+    {
+      id: "claude",
+      label: "Claude Code",
+      command: stdio.claude,
+      client: clientById.get("claude"),
+      check: checkById.get("claude"),
+    },
+    {
+      id: "codex",
+      label: "Codex CLI",
+      command: stdio.codex,
+      client: clientById.get("codex"),
+      check: checkById.get("codex"),
+    },
+    {
+      id: "agy",
+      label: "agy",
+      command: null,
+      client: clientById.get("agy"),
+      check: checkById.get("agy"),
+    },
+  ];
+
   return (
     <div className="mcp-panel">
-      <Status tone="success" icon="●">
-        Listening on this computer only
-      </Status>
+      <div className="mcp-client-row">
+        <Status tone="success" icon="●">
+          Listening on this computer only
+        </Status>
+        {(access.detectClients || access.checkCliAgents) && (
+          <Button variant="ghost" size="sm" loading={checking} onClick={() => void loadProbes()}>
+            Check again
+          </Button>
+        )}
+      </div>
+
+      {actionError && (
+        <SlimAlert
+          tone="danger"
+          title="Could not update client config"
+          onDismiss={() => setActionError(null)}
+        >
+          {actionError}
+        </SlimAlert>
+      )}
+      {notice && <SlimAlert tone="success" title={notice} onDismiss={() => setNotice(null)} />}
+      {connection.shimPath === null && (
+        <SlimAlert tone="warning" title="Helper missing">
+          Build <code>mcp-stdio-shim</code> with <code>cargo build -p mcp-stdio-shim</code> or put
+          it on PATH.
+        </SlimAlert>
+      )}
+
+      <div className="mcp-client-list">
+        {rows.map(({ id, label, command, client, check }) => {
+          const isExpanded = expanded.has(id);
+          const isConfirming = confirmId === id && client !== undefined;
+          const badge = check ? healthBadge(check) : null;
+          const registered = client?.registered ?? check?.mcpRegistered ?? false;
+          const canRegister = Boolean(
+            access.registerClient && client && client.shimReady && !registered,
+          );
+
+          return (
+            <section key={id} className="mcp-client-card" aria-label={label}>
+              <div className="mcp-client-row">
+                <div className="mcp-client-info">
+                  <div className="mcp-client-title-row">
+                    <span className="mcp-client-name">{label}</span>
+                    {registered ? (
+                      <Badge tone="success">Connected</Badge>
+                    ) : badge ? (
+                      <Badge tone={badge.tone}>{badge.label}</Badge>
+                    ) : null}
+                  </div>
+                  {check?.recommendedFix && !registered && (
+                    <span className="mcp-client-sub">{check.recommendedFix}</span>
+                  )}
+                </div>
+                <div className="mcp-client-actions">
+                  {canRegister && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setActionError(null);
+                        setConfirmId(isConfirming ? null : id);
+                      }}
+                    >
+                      Connect
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-expanded={isExpanded}
+                    onClick={() => toggleDetails(id)}
+                  >
+                    Details
+                  </Button>
+                </div>
+              </div>
+
+              {isConfirming && client && (
+                <div className="mcp-confirm-strip">
+                  <span className="mcp-client-sub">Writes to {client.configPath}:</span>
+                  <CodeBlock copyable={false} className="mcp-command">
+                    {client.entryPreview}
+                  </CodeBlock>
+                  <div className="mcp-actions">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={writingId === client.id}
+                      onClick={() => void handleRegister(client)}
+                    >
+                      Write config
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={writingId === client.id}
+                      onClick={() => setConfirmId(null)}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              {isExpanded &&
+                (command !== null ? (
+                  <CopyableText
+                    label={`${label} command`}
+                    value={command}
+                    format="text"
+                    truncate
+                    copyLabel={`Copy ${label} command`}
+                  />
+                ) : (
+                  <AgyCommand access={access} connection={connection} />
+                ))}
+            </section>
+          );
+        })}
+      </div>
+
       <CopyableText
         label="Endpoint"
         value={connection.url}
         linkify={false}
         copyLabel="Copy endpoint"
       />
-      <CopyableText
-        label="Claude Code"
-        value={stdio.claude}
-        format="text"
-        truncate
-        copyLabel="Copy Claude Code command"
-      />
-      <CopyableText
-        label="Codex CLI"
-        value={stdio.codex}
-        format="text"
-        truncate
-        copyLabel="Copy Codex CLI command"
-      />
-      {connection.shimPath === null && (
-        <Callout tone="warning" icon="!" title="Claude Code and Codex CLI need a helper">
-          mcp-stdio-shim is not beside the app. Build it with{" "}
-          <code>cargo build -p mcp-stdio-shim</code> (add <code>--release</code> for a release app),
-          or put it on your PATH.
-        </Callout>
-      )}
-      <AgyCommand access={access} connection={connection} />
     </div>
   );
 }
@@ -175,8 +384,7 @@ function AgyCommand({
     });
 
   return (
-    <section className="mcp-client" aria-label="agy">
-      <span>agy</span>
+    <div className="mcp-client">
       <CodeBlock copyable={false} className="mcp-command">
         {agyCommand(connection, token ?? TOKEN_MASK)}
       </CodeBlock>
@@ -193,12 +401,12 @@ function AgyCommand({
       <p className="mcp-note">
         Run this one again each time Cartridge restarts: its port and token change.
       </p>
-    </section>
+    </div>
   );
 }
 
 const Failure = ({ title, message }: { title: string; message: string }) => (
-  <Callout role="alert" tone="danger" icon="!" title={title}>
+  <SlimAlert role="alert" tone="danger" title={title}>
     {message}
-  </Callout>
+  </SlimAlert>
 );

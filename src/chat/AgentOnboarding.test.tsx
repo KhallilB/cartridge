@@ -258,4 +258,37 @@ describe("AgentOnboarding", () => {
       api_key: null,
     });
   });
+
+  it("discovers loopback local models and prefills model and endpoint", async () => {
+    const discoverLocal = vi.fn(async () => [
+      { runtime: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b" },
+    ]);
+    const agent = makeAgent({ discoverLocal });
+    render(
+      <AgentOnboarding
+        agent={agent}
+        initialStatus={{
+          configured: false,
+          provider: "open_ai_compatible",
+          model: null,
+          base_url: null,
+          has_key: false,
+        }}
+        onConfigured={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(discoverLocal).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("qwen2.5-coder:7b"),
+    );
+    expect((screen.getByLabelText("Endpoint URL (optional)") as HTMLInputElement).value).toBe(
+      "http://127.0.0.1:11434/v1",
+    );
+    expect(screen.getByRole("combobox", { name: "Detected model" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+    await waitFor(() => expect(discoverLocal).toHaveBeenCalledTimes(2));
+  });
 });

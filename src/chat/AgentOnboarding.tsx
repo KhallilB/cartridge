@@ -1,8 +1,14 @@
-import { Button, Callout, Input, Select } from "@kb.ui/react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { Button, Input, Select } from "@kb.ui/react";
+import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentConfigureInput, AgentStatus, ProviderKind } from "../ipc/types";
+import type {
+  AgentConfigureInput,
+  AgentStatus,
+  LocalModelOption,
+  ProviderKind,
+} from "../ipc/types";
+import { SlimAlert } from "../ui/SlimAlert";
 import "./chat.css";
 
 const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
@@ -57,10 +63,41 @@ export function AgentOnboarding({
   const [provider, setProvider] = useState<ProviderKind>(initialStatus?.provider ?? "anthropic");
   const [model, setModel] = useState(initialStatus?.model ?? "");
   const [baseUrl, setBaseUrl] = useState(initialStatus?.base_url ?? "");
+  const [localModels, setLocalModels] = useState<readonly LocalModelOption[]>([]);
+  const [scanningLocal, setScanningLocal] = useState(false);
   const [busy, setBusy] = useState<"idle" | "saving" | "testing">("idle");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
+
+  const modelRef = useRef(model);
+  const baseUrlRef = useRef(baseUrl);
+  modelRef.current = model;
+  baseUrlRef.current = baseUrl;
+
+  const scanLocal = useCallback(async () => {
+    if (!agent.discoverLocal) return;
+    setScanningLocal(true);
+    try {
+      const found = await agent.discoverLocal();
+      setLocalModels(found);
+      const first = found[0];
+      if (first && !modelRef.current.trim() && !baseUrlRef.current.trim()) {
+        setModel(first.model);
+        setBaseUrl(first.baseUrl);
+      }
+    } catch {
+      setLocalModels([]);
+    } finally {
+      setScanningLocal(false);
+    }
+  }, [agent]);
+
+  useEffect(() => {
+    if (provider === "open_ai_compatible") {
+      void scanLocal();
+    }
+  }, [provider, scanLocal]);
 
   useEffect(() => {
     onBusyChange?.(busy !== "idle");
@@ -137,14 +174,14 @@ export function AgentOnboarding({
         Keys are saved in the OS keychain and never stored in browser storage.
       </p>
       {error && (
-        <Callout tone="danger" role="alert" title="Could not connect" icon="ERR">
+        <SlimAlert tone="danger" role="alert" title="Could not connect">
           {error}
-        </Callout>
+        </SlimAlert>
       )}
       {notice && (
-        <Callout tone="success" title="Connection ready" icon="OK">
+        <SlimAlert tone="success" title="Connection ready">
           {notice}
-        </Callout>
+        </SlimAlert>
       )}
       <form className="crt-agent-onboarding-form" onSubmit={(e) => void handleSubmit(e)}>
         <Select
@@ -160,6 +197,36 @@ export function AgentOnboarding({
             clearSecretInput();
           }}
         />
+        {provider === "open_ai_compatible" && agent.discoverLocal && (
+          <div className="crt-agent-actions">
+            {localModels.length > 0 && (
+              <Select
+                label="Detected model"
+                value={`${baseUrl}::${model}`}
+                options={localModels.map((opt) => ({
+                  value: `${opt.baseUrl}::${opt.model}`,
+                  label: `${opt.model} (${opt.runtime})`,
+                }))}
+                onValueChange={(next) => {
+                  const chosen = localModels.find((opt) => `${opt.baseUrl}::${opt.model}` === next);
+                  if (!chosen) return;
+                  setModel(chosen.model);
+                  setBaseUrl(chosen.baseUrl);
+                  setNotice(null);
+                }}
+              />
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              loading={scanningLocal}
+              onClick={() => void scanLocal()}
+            >
+              Scan again
+            </Button>
+          </div>
+        )}
         <Input
           label="Model"
           size="sm"

@@ -6,10 +6,13 @@ import {
   type AgentStatus,
   type AgentTestResult,
   type AgentTurnReply,
+  type CliAgentCheck,
   type CommandMeta,
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
+  type LocalModelOption,
+  type McpClientStatus,
   type McpConnection,
   type ProjectSnapshot,
   type ProposalSummary,
@@ -18,8 +21,12 @@ import {
   parseAgentStatus,
   parseAgentTestResult,
   parseAgentTurnReply,
+  parseCliAgentCheckList,
   parseCommandMetaList,
   parseErrorPayload,
+  parseLocalModelList,
+  parseMcpClientStatus,
+  parseMcpClientStatusList,
   parseMcpConnection,
   parseStudioEvent,
 } from "./contracts";
@@ -31,6 +38,9 @@ export interface McpAccess {
   connection(): Promise<McpConnection>;
   sessionToken(): Promise<string>;
   cancelInFlight?(): Promise<void>;
+  detectClients?(): Promise<readonly McpClientStatus[]>;
+  registerClient?(clientId: string): Promise<McpClientStatus>;
+  checkCliAgents?(): Promise<readonly CliAgentCheck[]>;
 }
 
 /** Desktop only. Credentials stay in the OS keychain and Rust memory. */
@@ -43,6 +53,8 @@ export interface AgentAccess {
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */
   newChat(projectId: string): Promise<void>;
+  /** Probes loopback Ollama / LM Studio servers for installed models. */
+  discoverLocal?(): Promise<readonly LocalModelOption[]>;
 }
 
 export interface StudioClient {
@@ -119,6 +131,41 @@ export function createTauriStudioClient(
           throw parseErrorPayload(err);
         }
       },
+      async detectClients() {
+        try {
+          const parsed = parseMcpClientStatusList(await transport.invoke("mcp_detect_clients"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async registerClient(clientId) {
+        try {
+          const parsed = parseMcpClientStatus(
+            await transport.invoke("mcp_register_client", { clientId }),
+          );
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async checkCliAgents() {
+        try {
+          const parsed = parseCliAgentCheckList(await transport.invoke("mcp_check_cli_agents"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
     },
     agent: {
       async configure(input) {
@@ -179,6 +226,17 @@ export function createTauriStudioClient(
       async newChat(projectId) {
         try {
           await transport.invoke("agent_new_chat", { projectId });
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async discoverLocal() {
+        try {
+          const parsed = parseLocalModelList(await transport.invoke("agent_discover_local"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
         } catch (err) {
           throw parseErrorPayload(err);
         }

@@ -4,10 +4,13 @@ import {
   parseCheckpointListResponse,
   parseCheckpointPinnedEvent,
   parseCheckpointRecord,
+  parseCliAgentCheckList,
   parseCommandMetaList,
   parseEntitySchemasResponse,
   parseEntitySearchResponse,
   parseErrorPayload,
+  parseLocalModelList,
+  parseMcpClientStatusList,
   parseProjectSnapshot,
   parseProposalList,
   parseStudioEvent,
@@ -274,6 +277,73 @@ describe("IPC boundary parsers (fail-closed)", () => {
         timestamp_ms: 1000,
       }).ok,
     ).toBe(false);
+  });
+
+  it("parses MCP client statuses, CLI agent checks, and local models fail-closed", () => {
+    const clients = parseMcpClientStatusList([
+      {
+        id: "claude",
+        label: "Claude Code",
+        config_path: "/Users/dev/.claude.json",
+        detected: true,
+        registered: false,
+        shim_ready: true,
+        entry_preview: '{"mcpServers":{}}',
+      },
+    ]);
+    expect(clients.ok).toBe(true);
+    if (clients.ok) {
+      expect(clients.value[0]?.configPath).toBe("/Users/dev/.claude.json");
+      expect(clients.value[0]?.shimReady).toBe(true);
+    }
+    expect(parseMcpClientStatusList([{ id: "", label: "bad" }]).ok).toBe(false);
+    expect(parseMcpClientStatusList("not-an-array").ok).toBe(false);
+
+    const checks = parseCliAgentCheckList([
+      {
+        id: "codex",
+        label: "Codex CLI",
+        executable: "codex",
+        executable_path: "/usr/local/bin/codex",
+        version: "0.42.0",
+        installed: true,
+        can_invoke: true,
+        mcp_registered: false,
+        status: "needs_mcp",
+        detail: "missing mcp entry",
+        recommended_fix: "Connect Codex CLI below.",
+      },
+    ]);
+    expect(checks.ok).toBe(true);
+    if (checks.ok) {
+      expect(checks.value[0]?.recommendedFix).toBe("Connect Codex CLI below.");
+    }
+    expect(
+      parseCliAgentCheckList([
+        {
+          id: "codex",
+          label: "Codex CLI",
+          executable: "codex",
+          executable_path: null,
+          version: null,
+          installed: false,
+          can_invoke: false,
+          mcp_registered: null,
+          status: "unknown_status",
+          detail: "",
+          recommended_fix: null,
+        },
+      ]).ok,
+    ).toBe(false);
+
+    const models = parseLocalModelList([
+      { runtime: "Ollama", base_url: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b" },
+    ]);
+    expect(models.ok).toBe(true);
+    if (models.ok) {
+      expect(models.value[0]?.baseUrl).toBe("http://127.0.0.1:11434/v1");
+    }
+    expect(parseLocalModelList([{ runtime: "Ollama", base_url: "", model: "x" }]).ok).toBe(false);
   });
 });
 

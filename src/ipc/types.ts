@@ -58,6 +58,43 @@ export interface McpConnection {
   readonly shimPath: string | null;
 }
 
+export interface McpClientStatus {
+  readonly id: string;
+  readonly label: string;
+  readonly configPath: string;
+  readonly detected: boolean;
+  readonly registered: boolean;
+  readonly shimReady: boolean;
+  readonly entryPreview: string;
+}
+
+export type CliHealthStatus =
+  | "ready"
+  | "needs_mcp"
+  | "not_installed"
+  | "permission_denied"
+  | "not_executable";
+
+export interface CliAgentCheck {
+  readonly id: string;
+  readonly label: string;
+  readonly executable: string;
+  readonly executablePath: string | null;
+  readonly version: string | null;
+  readonly installed: boolean;
+  readonly canInvoke: boolean;
+  readonly mcpRegistered: boolean | null;
+  readonly status: CliHealthStatus;
+  readonly detail: string;
+  readonly recommendedFix: string | null;
+}
+
+export interface LocalModelOption {
+  readonly runtime: string;
+  readonly baseUrl: string;
+  readonly model: string;
+}
+
 export interface ProjectSummary {
   readonly id: string;
   readonly title: string;

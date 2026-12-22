@@ -70,10 +70,22 @@ async function openPanel(overrides: Record<string, () => unknown> = {}) {
 const page = () => document.body.textContent ?? "";
 const press = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
 
+async function expandDetails(clientLabel: string) {
+  const section = await screen.findByRole("region", { name: clientLabel });
+  const btn = Array.from(section.querySelectorAll("button")).find(
+    (b) => b.textContent === "Details",
+  );
+  if (!btn) throw new Error(`Details button not found for ${clientLabel}`);
+  fireEvent.click(btn);
+}
+
 describe("MCP connection panel", () => {
   it("shows the endpoint and a command per client without reading the token", async () => {
     const { tokenReads } = await openPanel();
     await waitFor(() => expect(page()).toContain(CONNECTION.url));
+    await expandDetails("Claude Code");
+    await expandDetails("Codex CLI");
+    await expandDetails("agy");
     expect(page()).toContain(`claude mcp add --scope user cartridge ${STDIO_ARGS}`);
     expect(page()).toContain(`codex mcp add cartridge ${STDIO_ARGS}`);
     expect(page()).toContain(agyCommand("••••••••"));
@@ -84,6 +96,7 @@ describe("MCP connection panel", () => {
 
   it("shows the token on request, hides it again, and forgets it on close", async () => {
     await openPanel();
+    await expandDetails("agy");
     fireEvent.click(await screen.findByRole("button", { name: "Show token" }));
     await waitFor(() => expect(page()).toContain(agyCommand(TOKEN)));
     press("Hide token");
@@ -95,6 +108,7 @@ describe("MCP connection panel", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Connect MCP…" }));
+    await expandDetails("agy");
     expect(await screen.findByRole("button", { name: "Show token" })).toBeTruthy();
     expect(page()).not.toContain(TOKEN);
   });
@@ -104,6 +118,7 @@ describe("MCP connection panel", () => {
     await openPanel({
       mcp_session_token: () => new Promise((resolve) => finish.push(() => resolve(TOKEN))),
     });
+    await expandDetails("agy");
     fireEvent.click(await screen.findByRole("button", { name: "Show token" }));
     press("Show token");
     finish[0]?.();
@@ -115,6 +130,7 @@ describe("MCP connection panel", () => {
 
   it("starts the copy inside the click, before the token arrives", async () => {
     await openPanel({ mcp_session_token: () => new Promise(() => {}) });
+    await expandDetails("agy");
     const write = vi.spyOn(navigator.clipboard, "write");
     fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
     expect(write).toHaveBeenCalledTimes(1);
@@ -133,12 +149,14 @@ describe("MCP connection panel", () => {
         shim_path: `${dir}\\mcp-stdio-shim.exe`,
       }),
     });
+    await expandDetails("Codex CLI");
     const command = `codex mcp add cartridge "--" "${quoted}\\mcp-stdio-shim.exe" --manifest "${quoted}\\mcp-session.json"`;
     await waitFor(() => expect(page()).toContain(command));
   });
 
   it("copies the working agy command while the screen stays masked", async () => {
     await openPanel();
+    await expandDetails("agy");
     fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
     await waitFor(() => expect(copied).toEqual([agyCommand(TOKEN)]));
     expect(await screen.findByText("Copied, token included.")).toBeTruthy();
@@ -150,6 +168,7 @@ describe("MCP connection panel", () => {
       throw { code: "INTERNAL", message: "no session" };
     };
     await openPanel({ mcp_session_token: broken });
+    await expandDetails("agy");
     fireEvent.click(await screen.findByRole("button", { name: "Copy agy command" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no session");
     expect(copied).toEqual([]);
@@ -162,7 +181,60 @@ describe("MCP connection panel", () => {
   it("falls back to the PATH and says how to get the helper when it is missing", async () => {
     await openPanel({ mcp_connection: () => ({ ...CONNECTION, shim_path: null }) });
     await waitFor(() => expect(page()).toContain("cargo build -p mcp-stdio-shim"));
+    await expandDetails("Codex CLI");
     expect(page()).toContain("codex mcp add cartridge -- mcp-stdio-shim --manifest");
+  });
+
+  it("shows CLI health badges, recommended fix, and one-click Connect confirmation", async () => {
+    let registered = false;
+    await openPanel({
+      mcp_detect_clients: () => [
+        {
+          id: "claude",
+          label: "Claude Code",
+          config_path: "/Users/dev/.claude.json",
+          detected: true,
+          registered,
+          shim_ready: true,
+          entry_preview: '{"mcpServers":{"cartridge":{}}}',
+        },
+      ],
+      mcp_check_cli_agents: () => [
+        {
+          id: "claude",
+          label: "Claude Code",
+          executable: "claude",
+          executable_path: "/usr/local/bin/claude",
+          version: "1.2.3",
+          installed: true,
+          can_invoke: true,
+          mcp_registered: registered,
+          status: registered ? "ready" : "needs_mcp",
+          detail: "checked",
+          recommended_fix: registered ? null : "Click Connect to register Cartridge.",
+        },
+      ],
+      mcp_register_client: () => {
+        registered = true;
+        return {
+          id: "claude",
+          label: "Claude Code",
+          config_path: "/Users/dev/.claude.json",
+          detected: true,
+          registered: true,
+          shim_ready: true,
+          entry_preview: '{"mcpServers":{"cartridge":{}}}',
+        };
+      },
+    });
+
+    expect(await screen.findByText("Needs setup")).toBeTruthy();
+    expect(screen.getByText("Click Connect to register Cartridge.")).toBeTruthy();
+    press("Connect");
+    expect(await screen.findByText(/Writes to \/Users\/dev\/\.claude\.json/)).toBeTruthy();
+    expect(page()).toContain('{"mcpServers":{"cartridge":{}}}');
+    press("Write config");
+    expect(await screen.findByText("Connected")).toBeTruthy();
   });
 
   it("is absent in the browser preview, which has no server", () => {

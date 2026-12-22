@@ -1,0 +1,134 @@
+import { Button, Input, Select } from "@kb.ui/react";
+import { useEffect, useState } from "react";
+import type { StudioClient } from "../ipc/client";
+import {
+  type EntitySchema,
+  type EntitySummary,
+  parseEntitySearchResponse,
+  parseErrorPayload,
+} from "../ipc/contracts";
+import type { EntitySelection } from "../state/studioStore";
+import { SlimAlert } from "../ui/SlimAlert";
+
+const PAGE = 50;
+
+export interface ExplorerView {
+  readonly schemaId: string | null;
+  readonly query: string;
+}
+
+export interface EntityExplorerProps {
+  readonly client: StudioClient;
+  readonly projectId: string;
+  readonly headRev: number;
+  readonly schemas: readonly EntitySchema[];
+  /** Held by the owner, so opening a record and coming back keeps the search. */
+  readonly view: ExplorerView;
+  readonly onViewChange: (view: ExplorerView) => void;
+  readonly onSelect: (selection: EntitySelection) => void;
+}
+
+interface Listing {
+  readonly schemaId: string;
+  readonly items: readonly EntitySummary[];
+  readonly total: number;
+  readonly next: number | null;
+}
+
+/** Browses one kind of record at a time, from the schemas the runtime reports. */
+export function EntityExplorer(props: EntityExplorerProps) {
+  const { client, projectId, headRev, schemas, view, onViewChange, onSelect } = props;
+  const [loaded, setListing] = useState<Listing | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [offset, setOffset] = useState(0);
+  const schema = schemas.find((s) => s.id === view.schemaId) ?? schemas[0];
+  const schemaId = schema?.id;
+  const { query } = view;
+  // Another kind's rows would open the wrong record.
+  const listing = loaded?.schemaId === schemaId ? loaded : null;
+
+  useEffect(() => {
+    if (!schemaId) return;
+    let active = true;
+    const request = { project_id: projectId, schema_id: schemaId, query, rev: headRev };
+    client
+      .invokeCommand("entity_search", { ...request, offset, limit: PAGE })
+      .then((raw) => {
+        if (!active) return;
+        const parsed = parseEntitySearchResponse(raw);
+        if (!parsed.ok) return setError(parsed.error);
+        const { items, total, next_offset } = parsed.value;
+        setError(null);
+        setListing((prev) => ({
+          schemaId,
+          items: offset > 0 && prev ? [...prev.items.slice(0, offset), ...items] : items,
+          total,
+          next: next_offset,
+        }));
+      })
+      .catch((err) => active && setError(parseErrorPayload(err).message));
+    return () => {
+      active = false;
+    };
+  }, [client, headRev, offset, projectId, query, schemaId]);
+
+  if (!schema) {
+    return (
+      <p className="wb-empty">
+        Cartridge doesn't know this game's data yet. You can still play it and read its bytes.
+      </p>
+    );
+  }
+  const change = (next: Partial<ExplorerView>) => {
+    setOffset(0);
+    onViewChange({ ...view, ...next });
+  };
+
+  return (
+    <div className="ws-explorer">
+      {schemas.length > 1 && (
+        <Select
+          label="Kind"
+          options={schemas.map((s) => ({ value: s.id, label: s.label }))}
+          value={schema.id}
+          onValueChange={(next) => change({ schemaId: next })}
+        />
+      )}
+      <Input
+        label="Find"
+        size="sm"
+        type="search"
+        placeholder={`Search ${schema.label}`}
+        value={query}
+        onChange={(e) => change({ query: e.target.value })}
+      />
+      {error && (
+        <SlimAlert tone="danger" title="These records can't be read.">
+          {error}
+        </SlimAlert>
+      )}
+      {listing?.items.length === 0 && <p className="wb-empty">Nothing matches.</p>}
+      {listing && listing.items.length > 0 && (
+        <ul className="ws-entity-list" aria-label={schema.label}>
+          {listing.items.map(({ id, label }) => (
+            <li key={id}>
+              <button
+                type="button"
+                className="ws-entity-row"
+                onClick={() => onSelect({ schemaId: schema.id, entityId: id, label })}
+              >
+                <span>{label}</span>
+                <span className="wb-palette-meta crt-voice-counts">{id}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {listing?.next != null && (
+        <Button variant="secondary" size="sm" onClick={() => setOffset(listing.next ?? 0)}>
+          Show more ({listing.items.length} of {listing.total})
+        </Button>
+      )}
+    </div>
+  );
+}

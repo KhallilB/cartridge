@@ -196,16 +196,23 @@ export function App({
     };
   }, [store, targetProjectId]);
 
+  /** Tells MCP clients what is open here. */
+  const syncWorkspace = useCallback(
+    (activeProjectId: string | null) => {
+      if (client.mode !== "tauri") return;
+      void syncWorkspaceState(client, {
+        active_project_id: activeProjectId,
+        active_pane: workspaceTab,
+        selected_entity: null,
+        emulator_status: null,
+        human_takeover: true,
+      }).catch(() => {});
+    },
+    [client, workspaceTab],
+  );
   useEffect(() => {
-    if (!targetProjectId || client.mode !== "tauri") return;
-    void syncWorkspaceState(client, {
-      active_project_id: targetProjectId,
-      active_pane: workspaceTab,
-      selected_entity: null,
-      emulator_status: null,
-      human_takeover: true,
-    }).catch(() => {});
-  }, [client, targetProjectId, workspaceTab]);
+    if (targetProjectId) syncWorkspace(targetProjectId);
+  }, [syncWorkspace, targetProjectId]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -236,6 +243,7 @@ export function App({
   const closeDeleted = (projectId: string) => {
     if (projectId !== targetProjectId) return;
     setTargetProjectId(null);
+    syncWorkspace(null);
     setOpenDialogShown(false);
   };
 
@@ -300,6 +308,7 @@ export function App({
         <ProjectLibrary
           client={client}
           onOpened={openFromWelcome}
+          onDeleted={closeDeleted}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
           onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}

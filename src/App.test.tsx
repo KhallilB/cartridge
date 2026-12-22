@@ -73,9 +73,10 @@ function playableApp() {
 }
 
 /** A desktop app whose library holds the preview project until it is deleted. */
-function desktopApp() {
+function desktopApp({ unreadable = false } = {}) {
   const preview = createPreviewStudioClient();
   let deleted = false;
+  const synced: Record<string, unknown>[] = [];
   const client: StudioClient = {
     ...preview,
     mode: "tauri",
@@ -88,7 +89,11 @@ function desktopApp() {
         return { items: deleted ? [] : [item], next_offset: null };
       }
       if (name === "rom_library_list") return { items: [], next_offset: null };
-      if (name === "workspace_state_sync") return { ok: true };
+      if (name === "workspace_state_sync") {
+        synced.push(params);
+        return { ok: true };
+      }
+      if (name === "project_get" && unreadable) throw { code: "INTERNAL", message: "unreadable" };
       if (name === "project_delete") {
         deleted = true;
         return { deleted_project_id: project.id, base_blob_sha256: project.base_blob_sha256 };
@@ -98,7 +103,7 @@ function desktopApp() {
       return preview.invokeCommand(name, params);
     },
   };
-  return { client };
+  return { client, synced };
 }
 
 describe("App", () => {
@@ -131,7 +136,7 @@ describe("App", () => {
   });
 
   it("returns to the welcome screen when the open project is deleted", async () => {
-    const { client } = desktopApp();
+    const { client, synced } = desktopApp();
     render(<App client={client} />);
     fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
     await waitFor(() => expect(screen.queryByText("Open a game to start")).toBeNull());
@@ -145,6 +150,19 @@ describe("App", () => {
     expect(await screen.findByText("Open a game to start")).toBeTruthy();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByText(/No project open/i)).toBeTruthy();
+    // MCP clients read the active project from here.
+    expect(synced.at(-1)?.active_project_id).toBeNull();
+  });
+
+  it("clears a project that failed to load once it is deleted from the welcome screen", async () => {
+    const { client } = desktopApp({ unreadable: true });
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
+    expect(await screen.findByText(/Load error/)).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+    await waitFor(() => expect(screen.queryByText(/Load error/)).toBeNull());
   });
 
   it("opens AI setup from the welcome screen, with no project", async () => {

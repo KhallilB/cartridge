@@ -91,6 +91,8 @@ describe("QuickSetupWizard", () => {
     fireEvent.keyDown(target, { code: "ControlLeft", ctrlKey: true });
     fireEvent.keyDown(target, { code: "AltLeft", altKey: true });
     fireEvent.keyDown(target, { code: "" });
+    fireEvent.keyDown(target, { code: "ShiftLeft", metaKey: true, shiftKey: true });
+    fireEvent.keyUp(target, { code: "ShiftLeft", metaKey: true });
     expect(onAssign).not.toHaveBeenCalled();
   });
 

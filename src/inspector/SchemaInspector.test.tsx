@@ -176,7 +176,10 @@ describe("SchemaInspector", () => {
     expect(nameInput.value).toBe("CHAMP");
     expect(invoke).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    save.focus();
+    expect(await screen.findByText("Save changes")).toBeTruthy();
+    fireEvent.click(save);
 
     await waitFor(() => {
       expect(invoke).toHaveBeenCalledTimes(2);

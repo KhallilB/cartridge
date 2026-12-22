@@ -1,10 +1,25 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SchemaOperation {
+    Read,
+    Update,
+    Create,
+    Delete,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntitySchema {
     pub id: String,
     pub label: String,
     pub fields: Vec<FieldDescriptor>,
+    #[serde(default)]
+    pub operations: Vec<SchemaOperation>,
+    #[serde(default)]
+    pub creation_template: Option<BTreeMap<String, FieldValue>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,6 +41,7 @@ pub enum FieldType {
     Pointer,
     Enum { variants: Vec<String> },
     Bytes { len: usize },
+    EntityRef { target_schema: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +55,7 @@ pub enum FieldValue {
     Pointer(u32),
     Enum(String),
     Bytes(Vec<u8>),
+    EntityRef(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,9 +72,35 @@ pub enum CapabilityKind {
     ByteDiff,
     EntityRead,
     EntityEdit,
+    EntityCreate,
+    EntityDelete,
+    ScriptEdit,
+    AssetImport,
     MapView,
+    MapAuthor,
     PatchExport,
     Playtest,
+    SourceBuild,
+}
+
+impl CapabilityKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::HexInspect => "hex_inspect",
+            Self::ByteDiff => "byte_diff",
+            Self::EntityRead => "entity_read",
+            Self::EntityEdit => "entity_edit",
+            Self::EntityCreate => "entity_create",
+            Self::EntityDelete => "entity_delete",
+            Self::ScriptEdit => "script_edit",
+            Self::AssetImport => "asset_import",
+            Self::MapView => "map_view",
+            Self::MapAuthor => "map_author",
+            Self::PatchExport => "patch_export",
+            Self::Playtest => "playtest",
+            Self::SourceBuild => "source_build",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

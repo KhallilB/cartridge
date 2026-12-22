@@ -269,6 +269,45 @@ describe("StudioStore", () => {
     unsubStore();
   });
 
+  it("tracks the agent's buttons until the player takes over", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    const emit = (seq: number, kind: StudioEvent["kind"], payload: unknown) =>
+      fake.emit({ seq, project_id: "proj-1", kind, payload, timestamp_ms: seq });
+
+    emit(1, "emu.takeover", { owner: "agent", previous_owner: "human" });
+    emit(2, "emu.input", { keys: 65, source: "agent" });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 65 });
+    emit(3, "emu.takeover", { owner: "human", previous_owner: "agent" });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 0 });
+
+    // A press reported late must not come back with the next handoff.
+    emit(4, "emu.input", { keys: 65, source: "agent" });
+    emit(5, "emu.takeover", { owner: "agent", previous_owner: "human" });
+    expect(store.getSnapshot()).toMatchObject({ emuAgentKeys: 0 });
+  });
+
+  it("keeps the chat and activity history while an agent plays", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client, { maxActivity: 3 });
+    await store.connect("proj-1");
+    const prompt = { turn_id: "t1", text: "beat the first gym" };
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "agent.prompt",
+      payload: prompt,
+      timestamp_ms: 1,
+    });
+    for (let seq = 2; seq < 12; seq += 1) {
+      const payload = { keys: seq, source: "agent" };
+      fake.emit({ seq, project_id: "proj-1", kind: "emu.input", payload, timestamp_ms: seq });
+    }
+    expect(store.getSnapshot().activity.map((e) => e.kind)).toEqual(["agent.prompt"]);
+    expect(store.getSnapshot().lastSeq).toBe(11);
+  });
+
   it("refreshes project state on contiguous mutation events without requiring a seq gap", async () => {
     const fake = createFakeClient();
     const store = createStudioStore(fake.client);
@@ -291,6 +330,16 @@ describe("StudioStore", () => {
         expect(snap.connection.project.project.head_rev).toBe(1);
       }
     });
+  });
+
+  it("refreshes the open project's title when it is renamed", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    fake.invokeCommand.mockClear();
+    const kind = "project.renamed";
+    fake.emit({ seq: 1, project_id: "proj-1", kind, payload: {}, timestamp_ms: 200 });
+    expect(fake.invokeCommand).toHaveBeenCalledWith("project_get", { project_id: "proj-1" });
   });
 
   it("retains streamError after transport failure even when snapshot resync succeeds until reconnect", async () => {

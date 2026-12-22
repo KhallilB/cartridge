@@ -1,0 +1,41 @@
+import { useState, useSyncExternalStore } from "react";
+
+const key = "cartridge.ui.motion";
+type Preference = "auto" | "reduced";
+
+function readPreference(): Preference {
+  try {
+    return localStorage.getItem(key) === "reduced" ? "reduced" : "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+const query = "(prefers-reduced-motion: reduce)";
+function systemReduced() {
+  return window.matchMedia?.(query).matches ?? false;
+}
+function subscribe(listener: () => void) {
+  const media = window.matchMedia?.(query);
+  media?.addEventListener("change", listener);
+  return () => media?.removeEventListener("change", listener);
+}
+
+export function prefersReducedMotion() {
+  return readPreference() === "reduced" || systemReduced();
+}
+
+export function useMotionPreference() {
+  const [preference, setPreference] = useState(readPreference);
+  const system = useSyncExternalStore(subscribe, systemReduced);
+  function toggle() {
+    const next = preference === "auto" ? "reduced" : "auto";
+    setPreference(next);
+    try {
+      localStorage.setItem(key, next);
+    } catch {
+      // Keep the override for this session when storage is unavailable.
+    }
+  }
+  return { reduced: system || preference === "reduced", system, toggle };
+}

@@ -35,3 +35,8 @@ pub fn mcp_connection(server: State<'_, McpServerHandle>) -> McpConnection {
 pub fn mcp_session_token(server: State<'_, McpServerHandle>) -> String {
     server.session_token().to_owned()
 }
+
+#[tauri::command]
+pub fn mcp_cancel(server: State<'_, McpServerHandle>) {
+    server.cancel_in_flight();
+}

@@ -179,10 +179,31 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     render(<App client={tauriClient} />);
 
-    // The welcome panel may list projects, but nothing may be opened on the user's behalf.
-    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["project_list"]);
+    // The welcome panel may list projects and base ROMs, but nothing may be opened on the user's behalf.
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual([
+      "project_list",
+      "rom_library_list",
+    ]);
     expect(screen.getByText(/No project open/i)).toBeTruthy();
   });
+
+  const testProbe = {
+    header: {
+      platform_id: "gba",
+      title: "CARTRIDGE_HB",
+      game_code: "CHB0",
+      maker_code: "00",
+      version: 0,
+      header_checksum_valid: true,
+      rom_size: 256,
+      sha256: "00".repeat(32),
+    },
+    layer: 1,
+    profile_id: null,
+    profile_title: null,
+    downgrade_reason: "no profile",
+    capabilities: [],
+  };
 
   it("connects the desktop App to an imported ROM and keeps it when a later import fails", async () => {
     const preview = createPreviewStudioClient();
@@ -191,7 +212,11 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       ...preview,
       mode: "tauri",
       invokeCommand: async (name, params) => {
-        if (name === "project_list") return [];
+        if (name === "project_list" || name === "rom_library_list") {
+          return { items: [], next_offset: null };
+        }
+        if (name === "rom_probe") return testProbe;
+        if (name === "workspace_state_sync") return { ok: true };
         if (name !== "project_import") return preview.invokeCommand(name, params);
         if (rejectImport) throw { code: "INVALID_PARAMS", message: "ROM too small" };
         return preview.invokeCommand("project_get", {});
@@ -199,26 +224,35 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     };
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Open a ROM" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
     expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
 
     rejectImport = true;
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Open a project" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
-    expect((await within(dialog).findByRole("alert")).textContent).toContain("ROM too small");
+    const libDialog = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(within(libDialog).getByRole("button", { name: "+ New Project" }));
+    const newDialog = await screen.findByRole("dialog", { name: "New project" });
+    fireEvent.click(within(newDialog).getByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await within(newDialog).findByRole("button", { name: "Create project" }));
+    expect((await within(newDialog).findByRole("alert")).textContent).toContain("ROM too small");
     expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 
-  it("keeps the Open dialog up until a running import finishes, with no palette behind it", async () => {
+  it("keeps the New project dialog up until a running import finishes, with no palette behind it", async () => {
     const preview = createPreviewStudioClient();
     let finishImport: () => void = () => {};
     const client: StudioClient = {
       ...preview,
       mode: "tauri",
       invokeCommand: async (name, params) => {
-        if (name === "project_list") return [];
+        if (name === "project_list" || name === "rom_library_list") {
+          return { items: [], next_offset: null };
+        }
+        if (name === "rom_probe") return testProbe;
+        if (name === "workspace_state_sync") return { ok: true };
         if (name !== "project_import") return preview.invokeCommand(name, params);
         await new Promise<void>((resolve) => {
           finishImport = resolve;
@@ -229,29 +263,36 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
-    const dialog = await screen.findByRole("dialog", { name: "Open a project" });
+    const libDialog = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(within(libDialog).getByRole("button", { name: "+ New Project" }));
+    const dialog = await screen.findByRole("dialog", { name: "New project" });
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
 
-    fireEvent.click(within(dialog).getByRole("button", { name: "Open a ROM" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Create project" }));
     await act(async () => {});
     fireEvent.keyDown(dialog, { key: "Escape" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    expect(screen.getByRole("dialog", { name: "Open a project" })).toBeTruthy();
+    expect(screen.getByRole("dialog", { name: "New project" })).toBeTruthy();
 
     finishImport();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(screen.getByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 
-  it("closes the Open dialog from its Cancel button", async () => {
+  it("closes the Project library dialog from its Close button", async () => {
     const preview = createPreviewStudioClient();
-    const client: StudioClient = { ...preview, mode: "tauri", invokeCommand: async () => [] };
+    const client: StudioClient = {
+      ...preview,
+      mode: "tauri",
+      invokeCommand: async () => ({ items: [], next_offset: null }),
+    };
     render(<App client={client} />);
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
@@ -299,14 +340,20 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       ...preview,
       mode: "tauri",
       invokeCommand: async (name, params) => {
-        if (name === "project_list") return [];
+        if (name === "project_list" || name === "rom_library_list") {
+          return { items: [], next_offset: null };
+        }
+        if (name === "rom_probe") return testProbe;
+        if (name === "workspace_state_sync") return { ok: true };
         return preview.invokeCommand(name === "project_import" ? "project_get" : name, params);
       },
     };
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
-    const openRom = screen.getByRole("button", { name: "Open a ROM" });
-    openRom.focus();
-    fireEvent.click(openRom);
+    fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
+    const createBtn = await screen.findByRole("button", { name: "Create project" });
+    createBtn.focus();
+    fireEvent.click(createBtn);
     const inspectorTab = await screen.findByRole("tab", { name: "Inspector" });
     await waitFor(() => expect(document.activeElement).toBe(inspectorTab));
   });
@@ -318,18 +365,26 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       ...preview,
       mode: "tauri",
       invokeCommand: async (name, params) => {
-        if (name === "project_list") return [];
+        if (name === "project_list" || name === "rom_library_list") {
+          return { items: [], next_offset: null };
+        }
+        if (name === "rom_probe") return testProbe;
+        if (name === "workspace_state_sync") return { ok: true };
         if (name === "project_import") return preview.invokeCommand("project_get", {});
         if (name === "project_get" && broken) throw { code: "INTERNAL", message: "db: locked" };
         return preview.invokeCommand(name, params);
       },
     };
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
-    fireEvent.click(screen.getByRole("button", { name: "Open a ROM" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
     expect(await screen.findByText(/Load error: db: locked/)).toBeTruthy();
 
     broken = false;
-    fireEvent.click(await screen.findByRole("button", { name: "Open a ROM" }));
+    fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
     expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
   });
 

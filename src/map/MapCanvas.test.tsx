@@ -82,7 +82,8 @@ describe("MapCanvas keyboard navigation", () => {
     fireEvent.keyDown(canvas, { key: "ArrowUp" });
     expect(onSelectEvent).toHaveBeenLastCalledWith(EVENTS[0]);
 
-    fireEvent.keyDown(canvas, { key: "Escape" });
+    // Used here, so it must not also stop the agent.
+    expect(fireEvent.keyDown(canvas, { key: "Escape" })).toBe(false);
     expect(onSelectEvent).toHaveBeenLastCalledWith(null);
   });
 });

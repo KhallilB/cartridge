@@ -74,8 +74,29 @@ describe("leaving unsaved inspector edits", () => {
       ...preview,
       mode: "tauri",
       invokeCommand: async (name, params) => {
-        if (name === "project_list") return [];
+        if (name === "project_list" || name === "rom_library_list")
+          return { items: [], next_offset: null };
+        if (name === "rom_probe") {
+          return {
+            header: {
+              platform_id: "gba",
+              title: "HB",
+              game_code: "HB00",
+              maker_code: "00",
+              version: 0,
+              header_checksum_valid: true,
+              rom_size: 256,
+              sha256: "00".repeat(32),
+            },
+            layer: 1,
+            profile_id: null,
+            profile_title: null,
+            downgrade_reason: "no profile",
+            capabilities: [],
+          };
+        }
         if (name === "project_import") return snapshot("p-2");
+        if (name === "workspace_state_sync") return { ok: true };
         if (name === "project_get" && params.project_id === "p-2") {
           opened();
           return snapshot("p-2");
@@ -92,7 +113,9 @@ describe("leaving unsaved inspector edits", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
     fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Open a ROM" }));
+    fireEvent.click(await screen.findByRole("button", { name: "+ New Project" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
     const discard = await screen.findByRole("button", { name: "Discard edits" });
     expect(opened).not.toHaveBeenCalled();
     fireEvent.click(discard);

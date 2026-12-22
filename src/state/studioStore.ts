@@ -1,4 +1,5 @@
 import { type AgentFocus, parseAgentFocusPayload } from "../approvals/model";
+import { parseEmuInputEvent } from "../emulator/model";
 import type { StudioClient, Unsubscribe } from "../ipc/client";
 import {
   type EntitySchema,
@@ -19,6 +20,7 @@ const STATE_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "proposal.created",
   "proposal.rejected",
   "project.opened",
+  "project.renamed",
 ]);
 
 export interface EntitySelection {
@@ -48,6 +50,7 @@ export interface StudioState {
   readonly selection: EntitySelection | null;
   readonly followAgent: boolean;
   readonly agentFocus: AgentFocus | null;
+  readonly emuAgentKeys: number;
   readonly streamError: ErrorPayload | null;
 }
 
@@ -114,6 +117,7 @@ export function createStudioStore(
     selection: null,
     followAgent: false,
     agentFocus: null,
+    emuAgentKeys: 0,
     streamError: null,
   };
 
@@ -251,10 +255,15 @@ export function createStudioStore(
         if (event.seq <= state.lastSeq) return;
 
         const hasGap = state.lastSeq > 0 && event.seq > state.lastSeq + 1;
-        const nextActivity = appendActivity(state.activity, event, maxActivity);
+        // Button presses arrive too fast to log; they would push the chat out of history.
+        const nextActivity =
+          event.kind === "emu.input"
+            ? state.activity
+            : appendActivity(state.activity, event, maxActivity);
 
         let nextAgentFocus = state.agentFocus;
         let nextSelection = state.selection;
+        let nextEmuAgentKeys = state.emuAgentKeys;
         if (event.kind === "agent.focus") {
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
           if (parsedFocus.ok) {
@@ -267,6 +276,11 @@ export function createStudioStore(
               };
             }
           }
+        } else if (event.kind === "emu.input") {
+          const press = parseEmuInputEvent(event.payload);
+          if (press.ok && press.value.source === "agent") nextEmuAgentKeys = press.value.keys;
+        } else if (event.kind === "emu.takeover") {
+          nextEmuAgentKeys = 0;
         }
 
         setState({
@@ -275,6 +289,7 @@ export function createStudioStore(
           activity: nextActivity,
           agentFocus: nextAgentFocus,
           selection: nextSelection,
+          emuAgentKeys: nextEmuAgentKeys,
           streamError: null,
         });
 
@@ -318,6 +333,7 @@ export function createStudioStore(
         selection: null,
         followAgent: state.followAgent,
         agentFocus: null,
+        emuAgentKeys: 0,
         streamError: null,
       });
 
@@ -345,6 +361,7 @@ export function createStudioStore(
         selection: null,
         followAgent: false,
         agentFocus: null,
+        emuAgentKeys: 0,
         streamError: null,
       });
     },

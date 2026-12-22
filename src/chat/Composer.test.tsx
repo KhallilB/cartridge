@@ -54,6 +54,23 @@ it("attaches the bytes named after @ instead of sending", async () => {
   expect(onSend).toHaveBeenCalledTimes(1);
 });
 
+it("takes back only the attachment that is removed, and returns to the message", async () => {
+  render(<Host />);
+  for (const bytes of ["0x100-0x10F", "0x200-0x20F"]) {
+    type(`@${bytes}`);
+    await screen.findByRole("option");
+    fireEvent.keyDown(screen.getByRole("textbox", { name: "Message" }), { key: "Enter" });
+  }
+  const attached = screen.getByRole("list", { name: "Attached" });
+  expect(attached.children).toHaveLength(2);
+  const remove = screen.getAllByRole("button", { name: /^Remove/ })[0] as HTMLElement;
+  remove.focus();
+  fireEvent.click(remove);
+  expect(attached.children).toHaveLength(1);
+  expect(attached.textContent).toContain("0x00000200");
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }));
+});
+
 it("does not send on the Enter that accepts a word in an input method", () => {
   render(<Host />);
   const box = type("てき");

@@ -47,8 +47,9 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
-  const [editing, setEditing] = useState<{ id: string; title: string } | null>(null);
-  const [renameError, setRenameError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; title: string; error?: string } | null>(
+    null,
+  );
   const [deleteTarget, setDeleteTarget] = useState<ProjectListItem | null>(null);
   const mountedRef = useRef(false);
 
@@ -97,18 +98,17 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
       if (mountedRef.current) onOpened(openedId);
     });
 
-  const cancelRename = () => {
-    setEditing(null);
-    setRenameError(null);
+  const editName = (next: typeof editing) => {
+    setEditing(next);
+    setError(null);
   };
 
   const handleSaveRename = async () => {
     if (!editing) return;
     if (!editing.title.trim()) {
-      setRenameError("Enter a project name before saving.");
+      setEditing({ ...editing, error: "Enter a project name before saving." });
       return;
     }
-    setRenameError(null);
     await runAction(editing.id, async () => {
       await renameProject(client, editing.id, editing.title);
       if (mountedRef.current) {
@@ -121,11 +121,13 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   const handleConfirmDelete = async () => {
     if (!deleteTarget) return;
     await runAction(deleteTarget.id, async () => {
-      await deleteProject(client, deleteTarget.id);
-      if (mountedRef.current) {
-        setDeleteTarget(null);
-        await refresh();
+      try {
+        await deleteProject(client, deleteTarget.id);
+      } finally {
+        // A failure shows in the library, which this dialog covers.
+        if (mountedRef.current) setDeleteTarget(null);
       }
+      if (mountedRef.current) await refresh();
     });
   };
 
@@ -179,141 +181,126 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
         </Callout>
       )}
 
-      {load.status === "ready" && groups.length > 0 && (
-        <div className="lib-groups">
-          {groups.map((g) => (
-            <section
-              key={g.baseSha}
-              className="lib-group"
-              aria-label={`${g.title} (${g.shortSha})`}
-            >
-              <div className="lib-group-header">
-                <h3 className="lib-group-title crt-voice-names">{g.title}</h3>
-                <div className="lib-meta">
-                  <span className="crt-voice-counts" title={g.baseSha}>
-                    {g.shortSha}
-                  </span>
-                  <Badge
-                    tone={g.layer === 2 ? "success" : "warning"}
-                    appearance="chip"
-                    title={g.downgradeReason ?? undefined}
-                  >
-                    {layerLabel(g.layer, g.profileId)}
-                  </Badge>
-                </div>
-              </div>
-              <CollectionList density="dense" dividers>
-                {g.projects.map((p) => {
-                  const isEditing = editing?.id === p.id;
-                  const isActive = p.id === activeProjectId;
-                  return (
-                    <CollectionRow
-                      key={p.id}
-                      title={
-                        isEditing ? (
-                          <div className="lib-rename-form">
-                            <Input
-                              label="Project name"
-                              visuallyHidden
-                              autoFocus
-                              value={editing.title}
-                              disabled={busy}
-                              onChange={(e) => {
-                                setRenameError(null);
-                                setEditing({ id: p.id, title: e.target.value });
-                              }}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter") void handleSaveRename();
-                                if (e.key === "Escape") {
-                                  // Only the rename ends, not the dialog around the library.
-                                  e.stopPropagation();
-                                  cancelRename();
-                                }
-                              }}
-                            />
-                            <Button
-                              variant="primary"
-                              size="sm"
-                              disabled={busy}
-                              onClick={() => void handleSaveRename()}
-                            >
-                              Save
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={busy}
-                              onClick={cancelRename}
-                            >
-                              Cancel
-                            </Button>
-                            {renameError && (
-                              <span role="alert" className="lib-meta">
-                                {renameError}
-                              </span>
-                            )}
-                          </div>
-                        ) : (
-                          p.title
-                        )
-                      }
-                      description={
-                        <span className="crt-voice-counts">
-                          {formatVersionLabel(p.head_rev)} ·{" "}
-                          {new Date(p.created_at * 1000).toLocaleDateString()}
-                          {isActive ? " · open" : ""}
-                        </span>
-                      }
-                      actions={
-                        isEditing ? undefined : (
-                          <div className="lib-row-actions">
-                            <Button
-                              variant={isActive ? "ghost" : "secondary"}
-                              size="sm"
-                              aria-label={`Open ${p.title}`}
-                              loading={busyId === p.id}
-                              disabled={busy}
-                              focusableWhenDisabled
-                              onClick={() => handleOpen(p.id)}
-                            >
-                              Open
-                            </Button>
-                            <Button
-                              ref={(el) => {
-                                if (el) renameButtons.current.set(p.id, el);
-                                else renameButtons.current.delete(p.id);
-                              }}
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Rename ${p.title}`}
-                              disabled={busy}
-                              onClick={() => {
-                                setRenameError(null);
-                                setEditing({ id: p.id, title: p.title });
-                              }}
-                            >
-                              Rename
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              aria-label={`Delete ${p.title}`}
-                              disabled={busy}
-                              onClick={() => setDeleteTarget(p)}
-                            >
-                              Delete
-                            </Button>
-                          </div>
-                        )
-                      }
-                    />
-                  );
-                })}
-              </CollectionList>
-            </section>
-          ))}
-        </div>
-      )}
+      {groups.map((g) => (
+        <section key={g.baseSha} className="lib-group" aria-label={`${g.title} (${g.shortSha})`}>
+          <div className="lib-group-header">
+            <h3 className="lib-group-title crt-voice-names">{g.title}</h3>
+            <div className="lib-meta">
+              <span className="crt-voice-counts" title={g.baseSha}>
+                {g.shortSha}
+              </span>
+              <Badge
+                tone={g.layer === 2 ? "success" : "warning"}
+                appearance="chip"
+                title={g.downgradeReason ?? undefined}
+              >
+                {layerLabel(g.layer, g.profileId)}
+              </Badge>
+            </div>
+          </div>
+          <CollectionList density="dense" dividers>
+            {g.projects.map((p) => {
+              const isEditing = editing?.id === p.id;
+              const isActive = p.id === activeProjectId;
+              return (
+                <CollectionRow
+                  key={p.id}
+                  title={
+                    isEditing ? (
+                      <form
+                        className="lib-rename-form"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSaveRename();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Escape" || busy) return;
+                          // Only the rename ends, not the dialog around the library.
+                          e.stopPropagation();
+                          editName(null);
+                        }}
+                      >
+                        <Input
+                          label="Project name"
+                          visuallyHidden
+                          autoFocus
+                          value={editing.title}
+                          disabled={busy}
+                          onChange={(e) => editName({ id: p.id, title: e.target.value })}
+                        />
+                        <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                          Save
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => editName(null)}
+                        >
+                          Cancel
+                        </Button>
+                        {editing.error && (
+                          <span role="alert" className="lib-meta">
+                            {editing.error}
+                          </span>
+                        )}
+                      </form>
+                    ) : (
+                      p.title
+                    )
+                  }
+                  description={
+                    <span className="crt-voice-counts">
+                      {formatVersionLabel(p.head_rev)} ·{" "}
+                      {new Date(p.created_at * 1000).toLocaleDateString()}
+                      {isActive ? " · open" : ""}
+                    </span>
+                  }
+                  actions={
+                    isEditing ? undefined : (
+                      <div className="lib-row-actions">
+                        <Button
+                          variant={isActive ? "ghost" : "secondary"}
+                          size="sm"
+                          aria-label={`Open ${p.title}`}
+                          loading={busyId === p.id}
+                          disabled={busy}
+                          focusableWhenDisabled
+                          onClick={() => handleOpen(p.id)}
+                        >
+                          Open
+                        </Button>
+                        <Button
+                          ref={(el) => {
+                            if (el) renameButtons.current.set(p.id, el);
+                            else renameButtons.current.delete(p.id);
+                          }}
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Rename ${p.title}`}
+                          disabled={busy}
+                          onClick={() => editName({ id: p.id, title: p.title })}
+                        >
+                          Rename
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          aria-label={`Delete ${p.title}`}
+                          disabled={busy}
+                          onClick={() => setDeleteTarget(p)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    )
+                  }
+                />
+              );
+            })}
+          </CollectionList>
+        </section>
+      ))}
 
       {(onOpenMcp || onOpenAiSetup) && (
         <div className="lib-footer-links">

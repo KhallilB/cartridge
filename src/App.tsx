@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
+import { AgentSetupDialog } from "./chat/AgentSetupDialog";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -160,12 +161,12 @@ export function App({
     () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
-  const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
   const [openDialogShown, setOpenDialogShown] = useState(false);
   const [newProjectOpen, setNewProjectOpen] = useState(false);
   const canOpen = client.mode === "tauri";
-  const targetProjectId =
-    openedProjectId ?? initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
+  const [targetProjectId, setTargetProjectId] = useState<string | null>(
+    () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
+  );
   const unsavedEdits = useRef(false);
   const store = useMemo(
     () => createStudioStore(client, { canFollow: () => !unsavedEdits.current }),
@@ -183,6 +184,7 @@ export function App({
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+  const [agentSetupOpen, setAgentSetupOpen] = useState(false);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -209,14 +211,15 @@ export function App({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!openDialogShown && !newProjectOpen && !mcpDialogOpen) setPaletteOpen((prev) => !prev);
+        const dialogOpen = openDialogShown || newProjectOpen || mcpDialogOpen || agentSetupOpen;
+        if (!dialogOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openDialogShown, newProjectOpen, mcpDialogOpen]);
+  }, [openDialogShown, newProjectOpen, mcpDialogOpen, agentSetupOpen]);
 
   /** Runs an action that replaces the open entity, asking first if edits would be lost. */
   const leaveEntity = (run: () => void) => {
@@ -227,7 +230,13 @@ export function App({
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (projectId: string) => {
     if (projectId === targetProjectId) void store.reconnect();
-    else leaveEntity(() => setOpenedProjectId(projectId));
+    else leaveEntity(() => setTargetProjectId(projectId));
+  };
+
+  const closeDeleted = (projectId: string) => {
+    if (projectId !== targetProjectId) return;
+    setTargetProjectId(null);
+    setOpenDialogShown(false);
   };
 
   const openFromWelcome = (projectId: string) => {
@@ -293,7 +302,7 @@ export function App({
           onOpened={openFromWelcome}
           onNewProject={() => setNewProjectOpen(true)}
           onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
-          onOpenAiSetup={() => setWorkspaceTab("agent")}
+          onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
         />
       </section>
     ) : (
@@ -448,15 +457,23 @@ export function App({
           onClose={() => setMcpDialogOpen(false)}
         />
       )}
+      {client.agent && (
+        <AgentSetupDialog
+          agent={client.agent}
+          open={agentSetupOpen}
+          onClose={() => setAgentSetupOpen(false)}
+        />
+      )}
       <ProjectLibraryDialog
         open={openDialogShown}
         onClose={() => setOpenDialogShown(false)}
         client={client}
         activeProjectId={readyProjectId ?? null}
         onOpened={showProject}
+        onDeleted={closeDeleted}
         onNewProject={() => setNewProjectOpen(true)}
         onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
-        onOpenAiSetup={() => setWorkspaceTab("agent")}
+        onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
       />
       <NewProjectDialog
         open={newProjectOpen}

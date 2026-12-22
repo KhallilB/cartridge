@@ -17,6 +17,7 @@ export interface ProjectLibraryProps {
   readonly client: StudioClient;
   readonly activeProjectId?: string | null;
   readonly onOpened: (projectId: string) => void;
+  readonly onDeleted?: (projectId: string) => void;
   readonly onNewProject?: () => void;
   readonly onOpenMcp?: () => void;
   readonly onOpenAiSetup?: () => void;
@@ -40,6 +41,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     client,
     activeProjectId = null,
     onOpened,
+    onDeleted,
     onNewProject,
     onOpenMcp,
     onOpenAiSetup,
@@ -124,6 +126,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
       await deleteProject(client, deleteTarget.id);
       if (mountedRef.current) {
         setDeleteTarget(null);
+        onDeleted?.(deleteTarget.id);
         await refresh();
       }
     });

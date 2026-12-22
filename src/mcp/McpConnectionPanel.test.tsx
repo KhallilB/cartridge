@@ -54,6 +54,7 @@ async function openPanel(overrides: Record<string, () => unknown> = {}) {
   const replies: Record<string, () => unknown> = {
     mcp_connection: () => CONNECTION,
     mcp_session_token: () => TOKEN,
+    mcp_outside_agents: () => [],
     command_invoke: () => [],
     ...overrides,
   };
@@ -174,5 +175,28 @@ describe("MCP connection panel", () => {
     await openPanel();
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     expect(document.querySelector('[aria-label="Find a record"]')).toBeNull();
+  });
+
+  it("says which agents are installed and connected", async () => {
+    await openPanel({
+      mcp_outside_agents: () => [
+        { id: "claude", installed: true, registration: "current" },
+        { id: "codex", installed: true, registration: "outdated" },
+        { id: "agy", installed: false, registration: null },
+      ],
+    });
+    expect(await screen.findByText("Claude Code is connected.")).toBeTruthy();
+    expect(screen.getByText("Codex CLI is set up for another copy of Cartridge.")).toBeTruthy();
+    expect(screen.getByText("agy was not found on this computer.")).toBeTruthy();
+  });
+
+  it("still offers the commands when agents can't be checked", async () => {
+    await openPanel({
+      mcp_outside_agents: () => {
+        throw { code: "IO_ERROR", message: "no home folder" };
+      },
+    });
+    expect(await screen.findByRole("button", { name: "Copy Claude Code command" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 });

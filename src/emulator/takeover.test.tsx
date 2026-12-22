@@ -104,6 +104,7 @@ function makeHarness() {
         shimPath: null,
       }),
       sessionToken: async () => "tok",
+      outsideAgents: async () => [],
       cancelInFlight,
     },
   };

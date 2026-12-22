@@ -1,7 +1,7 @@
 import { Button, CodeBlock, CopyableText, Popover, Status } from "@kb.ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
-import { type McpConnection, parseErrorPayload } from "../ipc/contracts";
+import { type McpConnection, type OutsideAgent, parseErrorPayload } from "../ipc/contracts";
 import { SlimAlert } from "../ui/SlimAlert";
 import "./mcp.css";
 
@@ -27,6 +27,23 @@ function stdioCommands({ shimPath, manifestPath }: McpConnection) {
 
 const agyCommand = ({ url }: McpConnection, token: string) =>
   `agy mcp add --header "Authorization: Bearer ${token}" cartridge ${url}`;
+
+const AGENT_NAMES = { claude: "Claude Code", codex: "Codex CLI", agy: "agy" } as const;
+
+function describeAgent({ id, installed, registration }: OutsideAgent): string {
+  const name = AGENT_NAMES[id];
+  if (!installed) return `${name} was not found on this computer.`;
+  switch (registration) {
+    case "current":
+      return `${name} is connected.`;
+    case "outdated":
+      return `${name} is set up for another copy of Cartridge.`;
+    case "unreadable":
+      return `${name} is installed, but its settings can't be read.`;
+    default:
+      return `${name} is installed.`;
+  }
+}
 
 export interface McpConnectionPanelProps {
   readonly access: McpAccess;
@@ -57,10 +74,16 @@ export function McpConnectionPanel({ access }: McpConnectionPanelProps) {
 /** Mount only while it is on screen, so closing it forgets a shown token. */
 export function McpConnectionDetails({ access }: McpConnectionPanelProps) {
   const [connection, setConnection] = useState<McpConnection | null>(null);
+  const [agents, setAgents] = useState<readonly OutsideAgent[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+    // Only a hint: the commands below work without it.
+    access.outsideAgents().then(
+      (value) => active && setAgents(value),
+      () => {},
+    );
     access
       .connection()
       .then((value) => active && setConnection(value))
@@ -84,6 +107,13 @@ export function McpConnectionDetails({ access }: McpConnectionPanelProps) {
         linkify={false}
         copyLabel="Copy address"
       />
+      {agents.length > 0 && (
+        <ul className="mcp-agents" aria-label="Agents on this computer">
+          {agents.map((found) => (
+            <li key={found.id}>{describeAgent(found)}</li>
+          ))}
+        </ul>
+      )}
       <CopyableText
         label="Claude Code"
         value={stdio.claude}

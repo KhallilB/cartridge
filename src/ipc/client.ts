@@ -12,6 +12,7 @@ import {
   type ErrorPayload,
   type LocalModel,
   type McpConnection,
+  type OutsideAgent,
   type ProjectSnapshot,
   type ProposalSummary,
   STUDIO_EVENT_CHANNEL,
@@ -23,6 +24,7 @@ import {
   parseErrorPayload,
   parseLocalModels,
   parseMcpConnection,
+  parseOutsideAgents,
   parseStudioEvent,
 } from "./contracts";
 
@@ -32,6 +34,8 @@ export type Unsubscribe = () => void;
 export interface McpAccess {
   connection(): Promise<McpConnection>;
   sessionToken(): Promise<string>;
+  /** Which outside agents are installed here, and whether they already point at this app. */
+  outsideAgents(): Promise<readonly OutsideAgent[]>;
   cancelInFlight?(): Promise<void>;
 }
 
@@ -98,6 +102,17 @@ export function createTauriStudioClient(
       }
     },
     mcp: {
+      async outsideAgents() {
+        try {
+          const parsed = parseOutsideAgents(await transport.invoke("mcp_outside_agents"));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
       async connection() {
         try {
           const parsed = parseMcpConnection(await transport.invoke("mcp_connection"));

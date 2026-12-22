@@ -24,11 +24,15 @@ impl McpServerHandle {
     }
 }
 
+pub(crate) fn current_connection(server: &McpServerHandle) -> McpConnection {
+    let exe = std::env::current_exe().unwrap_or_default();
+    server.connection(exe.parent().unwrap_or(Path::new("")))
+}
+
 // Tauri-only on purpose: registry commands are also callable by MCP clients.
 #[tauri::command]
 pub fn mcp_connection(server: State<'_, McpServerHandle>) -> McpConnection {
-    let exe = std::env::current_exe().unwrap_or_default();
-    server.connection(exe.parent().unwrap_or(Path::new("")))
+    current_connection(&server)
 }
 
 #[tauri::command]

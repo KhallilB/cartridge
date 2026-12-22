@@ -2,9 +2,21 @@
 
 **Cartridge** is a local-first, AI-piloted workbench for retro game ROM modification—packaged as a single **Tauri v2 + Rust** desktop app with an embedded **mGBA** emulator.
 
-You import a ROM you are authorized to use, inspect and edit it in a clean visual workspace, let an AI agent (`agy`, `Claude Code`, or `Codex CLI`) propose changes over MCP while you watch, reload the updated ROM in-memory in milliseconds, and export verified `.bps` patches.
+You open a ROM you are authorized to use, ask the built-in agent for a change, check its suggestion as a before and after, and approve it. Then load the new version into the game beside the chat, and export your work as a verified `.bps` patch.
 
 > **Legal & asset policy:** Cartridge does not bundle or distribute proprietary ROMs, BIOS images, or copyrighted game assets. All repository tests use original clean-room homebrew fixtures.
+
+## Product direction
+
+**The conversation is the workspace.** You ask, decide and go back in one place, and everything else supports that.
+
+- **Agent chat in the centre.** Suggestions, approvals and saved versions appear in the conversation.
+- **One side panel for tools.** Records, map, bytes, changes and checkpoints open when you need them.
+- **The game beside it.** The emulator stays docked, so each approved change can be played straight away.
+- **You decide.** The agent suggests; nothing changes the game until you approve it. Every version can be restored.
+- **It works without an agent.** Browsing, editing, playing and exporting need no account or key.
+
+New screens should fit this shape before adding another pane or window. The reasons are in [ADR-0007](docs/adrs/ADR-0007-in-app-agent-chat-and-onboarding.md), and the look and wording are in the [design language](docs/design-language.md).
 
 ## How it works
 
@@ -13,7 +25,7 @@ You import a ROM you are authorized to use, inspect and edit it in a clean visua
    - **Layer 1 (`PlatformAdapter`):** Any `.gba` ROM opens immediately with header/SHA-256 identity, embedded playback, hex/diff views, and `.bps` patching.
    - **Layer 2 (`Gen3Adapter` + `.toml` profiles):** One shared Pokémon Gen 3 binary engine driven by declarative `.toml` profile manifests (starting with English Emerald). Modified/repointed hacks that fail structural signatures fail closed to Layer 1.
    - **Layer 3 (`GameAdapter` + schemas):** The React UI and MCP gateway render forms and validate tools from adapter-emitted schemas, so non-Pokémon GBA games plug in without touching the core shell or database.
-3. **Watch the AI drive:** Connect `agy` (Streamable HTTP) or `Claude Code` / `Codex CLI` (`mcp-stdio-shim`) to the running app. Toggle **Follow Agent** to watch it navigate entities, review inline Before/After diffs, watch it playtest in the docked emulator, or press any key to take the controller back immediately.
+3. **Bring your own agent:** Add an Anthropic, OpenAI or Gemini key, or use a local OpenAI-compatible server. Keys stay in the OS keychain. You can also connect an agent you already run (`agy` over HTTP, `Claude Code` and `Codex CLI` through `mcp-stdio-shim`). Turn on **Follow agent** to see what it opens, watch it play in the emulator, or press any game key to take the controls back.
 
 ## Documentation
 
@@ -23,12 +35,12 @@ You import a ROM you are authorized to use, inspect and edit it in a clean visua
 
 ## Roadmap
 
-Work is tracked locally with **Waveboard** in [`.waveboard/tasks/`](.waveboard/tasks/):
-- **M0 (`CRT-1`..`CRT-3`):** `libmgba` Rust FFI spike, pure-Rust BPS round-trip, and first Emerald `.toml` trainer edit + reload.
-- **M1 (`CRT-4`..`CRT-7`):** Runtime command registry, 4-table `rusqlite` store, `Gen3Adapter`, and MCP HTTP + `mcp-stdio-shim`.
-- **M2 (`CRT-8`..`CRT-11`):** 3-pane React UI, schema inspector, Canvas 2D map viewer, inline approval bar, and `Follow Agent` mode.
-- **M3 (`CRT-12`..`CRT-15`):** Embedded emulator controls (`Reload Latest`, save states, human takeover), scenario runner, generic unknown-ROM mode, and macOS/Windows builds.
+Work is tracked with **Waveboard** in [`.waveboard/tasks/`](.waveboard/tasks/).
+
+- **Done:** the emulator, patching, storage and Pokémon Gen 3 editing; the agent connection for outside tools; the built-in agent, project library, checkpoints and controller setup.
+- **Next, finish the first release:** the unknown-game path from start to finish (`CRT-015`), macOS and Windows builds (`CRT-026`), motion and frame-rate checks (`CRT-031`), the version stack (`CRT-037`), the input icon (`CRT-046`) and an end-to-end walkthrough (`CRT-032`).
+- **Later, author more than values:** scripts, maps, sprites, music and source-code projects (`CRT-050` to `CRT-058` and `CRT-060` to `CRT-071`).
 
 ## Status
 
-Pre-M0 planning and specification. No retail ROMs are committed to this repository.
+In development, with no release yet. No retail ROMs are committed to this repository.

@@ -38,6 +38,10 @@ export function detectGamepadCapture(pad: Gamepad | null): CapturedInput | null 
   return null;
 }
 
+/** Shortcuts are not the player's, and a key with no code can't be saved. */
+export const isBindableKey = (e: KeyboardEvent) =>
+  e.code !== "" && !e.metaKey && !e.ctrlKey && !e.altKey;
+
 export function findConflict(
   profile: ReturnType<typeof resolveProfile>,
   target: GbaAction,

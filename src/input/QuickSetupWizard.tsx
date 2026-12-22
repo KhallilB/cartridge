@@ -1,6 +1,6 @@
 import { Button } from "@kb.ui/react";
 import { useEffect, useRef, useState } from "react";
-import { WIZARD_SEQUENCE, detectGamepadCapture } from "./controlsModel";
+import { WIZARD_SEQUENCE, detectGamepadCapture, isBindableKey } from "./controlsModel";
 import type { GamepadInputSource } from "./gamepad";
 import type { CapturedInput, GbaAction } from "./types";
 
@@ -48,7 +48,7 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
     const onKeyDown = (e: KeyboardEvent) => {
       const isShift = e.code === "ShiftLeft" || e.code === "ShiftRight";
       shift = isShift ? e.code : null;
-      if (isShift || e.code === "Tab" || isButtonPress(e)) return;
+      if (isShift || e.code === "Tab" || isButtonPress(e) || !isBindableKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.code === "Escape") {

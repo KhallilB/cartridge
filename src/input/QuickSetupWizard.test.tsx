@@ -83,6 +83,17 @@ describe("QuickSetupWizard", () => {
     expect(onAssign.mock.calls).toEqual([["Up", { kind: "key", code: "ShiftLeft" }]]);
   });
 
+  it("ignores shortcuts and keys it could not save", () => {
+    const { onAssign } = setup();
+    const target = document.activeElement ?? window;
+    expect(fireEvent.keyDown(target, { code: "MetaLeft", metaKey: true })).toBe(true);
+    expect(fireEvent.keyDown(target, { code: "KeyR", metaKey: true })).toBe(true);
+    fireEvent.keyDown(target, { code: "ControlLeft", ctrlKey: true });
+    fireEvent.keyDown(target, { code: "AltLeft", altKey: true });
+    fireEvent.keyDown(target, { code: "" });
+    expect(onAssign).not.toHaveBeenCalled();
+  });
+
   it("can still bind Enter after a wizard button was used", () => {
     const { onAssign } = setup();
     const skip = screen.getByRole("button", { name: "Skip" });

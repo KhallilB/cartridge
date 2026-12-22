@@ -38,6 +38,7 @@ function makeHarness() {
   const cancelInFlight = vi.fn(async () => {});
   let inputOwner: "human" | "agent" = "human";
   let loaded = false;
+  let paused = true;
   let refuseHandoff = false;
 
   const status = () => ({
@@ -46,7 +47,7 @@ function makeHarness() {
     loaded_artifact_sha256: loaded ? shaOf("p1", 1) : null,
     core_version: loaded ? "mgba" : null,
     frame: 0,
-    paused: true,
+    paused,
     speed: 1,
     keys: 0,
     input_owner: inputOwner,
@@ -119,6 +120,9 @@ function makeHarness() {
     missHandoff: (owner: "human" | "agent") => {
       inputOwner = owner;
     },
+    resume: () => {
+      paused = false;
+    },
     refuseHandoffs: () => {
       refuseHandoff = true;
     },
@@ -163,6 +167,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
@@ -322,6 +327,52 @@ describe("EmulatorPane agent overlay and human takeover", () => {
       await Promise.resolve();
     });
     expect(h.cancelInFlight).toHaveBeenCalledTimes(1);
+    expect(h.getOwner()).toBe("human");
+  });
+
+  it.each(["metaKey", "ctrlKey"])("does not take over for a %s shortcut", async (modifier) => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    const game = screen.getByRole("application");
+    game.focus();
+    fireEvent.keyDown(game, { key: ",", code: "Comma", [modifier]: true });
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+    expect(h.getOwner()).toBe("agent");
+  });
+
+  it("leaves the agent playing while the player sets up Controls", async () => {
+    const pressed = new Set<number>();
+    vi.stubGlobal("navigator", {
+      getGamepads: () => [
+        {
+          id: "Pad",
+          connected: true,
+          axes: [0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.has(i) })),
+        },
+      ],
+    });
+    const wait = () => act(() => vi.advanceTimersByTimeAsync(600));
+    const h = await boot();
+    h.resume();
+    screen.getByRole("application").focus();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Controls" }));
+    await wait();
+    pressed.add(0);
+    await wait();
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    pressed.clear();
+    await wait();
+    expect(screen.queryByRole("dialog", { name: "Controls" })).toBeNull();
+    expect(h.cancelInFlight).not.toHaveBeenCalled();
+    expect(h.getOwner()).toBe("agent");
+
+    screen.getByRole("application").focus();
+    pressed.add(0);
+    await wait();
     expect(h.getOwner()).toBe("human");
   });
 

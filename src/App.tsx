@@ -32,6 +32,7 @@ import { WorkbenchShell } from "./shell/WorkbenchShell";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
 import { type ConnectionState, createStudioStore } from "./state/studioStore";
+import { inDialog } from "./ui/inDialog";
 
 export const APP_TITLE = "Cartridge";
 
@@ -225,7 +226,7 @@ export function App({
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         const dialogOpen = openDialogShown || newProjectOpen || mcpDialogOpen || agentSetupOpen;
-        if (!dialogOpen) setPaletteOpen((prev) => !prev);
+        if (!dialogOpen) setPaletteOpen((prev) => !prev && !inDialog());
       }
     };
     window.addEventListener("keydown", onKeyDown);

@@ -27,6 +27,8 @@ export interface EmulatorStageProps {
   readonly onPicture: (src: string) => void;
   readonly input?: InputManager;
   readonly projectId?: string | null;
+  /** Releases everything and ignores the controls, such as while they are being set up. */
+  readonly inputSuspended?: boolean;
   readonly onHumanInput?: () => void;
   readonly overlay?: ReactNode;
 }
@@ -41,6 +43,7 @@ export function EmulatorStage({
   onPicture,
   input,
   projectId = null,
+  inputSuspended = false,
   onHumanInput,
   overlay,
 }: EmulatorStageProps) {
@@ -63,12 +66,16 @@ export function EmulatorStage({
     [onKeys],
   );
 
+  const pollInput = useCallback(
+    () => (input && !inputSuspended ? input.poll(projectId) : 0),
+    [input, inputSuspended, projectId],
+  );
   const syncInput = useCallback(() => {
     if (!input || !focusedRef.current) return;
-    const mask = input.poll(projectId);
+    const mask = pollInput();
     if (mask !== 0) onHumanInput?.();
     hold(mask);
-  }, [hold, input, onHumanInput, projectId]);
+  }, [hold, input, onHumanInput, pollInput]);
 
   const paint = useCallback(
     async (isActive: () => boolean): Promise<boolean> => {
@@ -163,12 +170,12 @@ export function EmulatorStage({
   }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") onHumanInput?.();
     // macOS sends no keyup for keys released while Cmd is down.
     if (e.metaKey || e.ctrlKey || e.altKey) {
       input?.keyboard.clear();
-      return hold(input ? input.poll(projectId) : 0);
+      return hold(pollInput());
     }
+    if (e.key !== "Escape") onHumanInput?.();
     if (input) {
       if (!input.isBoundKey(projectId, e.code)) return;
       e.preventDefault();
@@ -203,7 +210,7 @@ export function EmulatorStage({
         onKeyUp={onKeyUp}
         onBlur={() => {
           input?.keyboard.clear();
-          hold(input ? input.poll(projectId) : 0);
+          hold(pollInput());
         }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />

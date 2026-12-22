@@ -435,6 +435,36 @@ describe("EmulatorPane controls", () => {
     ]);
   });
 
+  it("keeps the controller out of the game while Controls is open", async () => {
+    const pressed = new Set<number>();
+    vi.stubGlobal("navigator", {
+      getGamepads: () => [
+        {
+          id: "Pad",
+          connected: true,
+          axes: [0, 0],
+          buttons: Array.from({ length: 16 }, (_, i) => ({ pressed: pressed.has(i) })),
+        },
+      ],
+    });
+    const { calls } = await playing();
+    pressed.add(1);
+    await advance(FRAME_MS * 2);
+    expect(calls).toEqual([["emu_input", { keys: 1 }]]);
+
+    await press(/^Controls/);
+    await advance(FRAME_MS * 2);
+    pressed.add(0);
+    await advance(FRAME_MS * 2);
+    expect(calls.slice(1)).toEqual([["emu_input", { keys: 0 }]]);
+
+    pressed.clear();
+    await press("Done");
+    pressed.add(0);
+    await advance(FRAME_MS * 2);
+    expect(calls.slice(2)).toEqual([["emu_input", { keys: 2 }]]);
+  });
+
   it("shows the game on the cartridge, as it looked at the last save or reload", async () => {
     const picture = vi.spyOn(HTMLCanvasElement.prototype, "toDataURL");
     const shown = () => document.querySelector(".crt-cartridge-art")?.getAttribute("src");
@@ -603,6 +633,86 @@ describe("EmulatorPane controls", () => {
       tauriMocks.isTauri.mockReturnValue(false);
       tauriMocks.listen.mockReset();
       tauriMocks.listen.mockImplementation(async () => () => {});
+    }
+  });
+
+  it("returns focus to the game when Controls was opened from it", async () => {
+    await playing();
+    game().focus();
+    fireEvent.keyDown(game(), { key: ",", metaKey: true });
+    await advance(FRAME_MS);
+    await press("Done");
+    expect(document.activeElement).toBe(game());
+
+    await press("Controls");
+    await press("Done");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Controls" }));
+  });
+
+  it("returns focus to the game when what opened Controls has gone", async () => {
+    render(
+      <EmulatorPane client={fakeBackend().client} project={projectAt(0)} fetchFrame={fetchFrame} />,
+    );
+    await advance(FRAME_MS);
+    screen.getByRole("button", { name: "Play" }).focus();
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await advance(FRAME_MS);
+    reloadShortcut();
+    await advance(FRAME_MS * 2);
+    await press("Done");
+    expect(document.activeElement).toBe(game());
+  });
+
+  it("never opens Controls later for a shortcut or project that is gone", async () => {
+    const { show } = await playing();
+    const controls = () => screen.queryByRole("dialog", { name: "Controls" });
+    show(null);
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    show(projectAt(0));
+    await advance(FRAME_MS);
+    expect(controls()).toBeNull();
+
+    await press("Controls");
+    expect(controls()).toBeTruthy();
+    show(null);
+    show(projectAt(0));
+    await advance(FRAME_MS);
+    expect(controls()).toBeNull();
+  });
+
+  it("shows controller status badge and opens Controls dialog via button or Cmd+,", async () => {
+    const origGetGamepads = navigator.getGamepads;
+    Object.defineProperty(navigator, "getGamepads", {
+      configurable: true,
+      value: () => [],
+    });
+    try {
+      await playing();
+      expect(screen.getByText("Keyboard only")).toBeTruthy();
+
+      const trigger = screen.getByRole("button", { name: "Controls" });
+      fireEvent.click(trigger);
+      expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      expect(screen.queryByRole("dialog", { name: "Controls" })).toBeNull();
+
+      fireEvent.keyDown(window, { key: ",", metaKey: true });
+      expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+
+      Object.defineProperty(navigator, "getGamepads", {
+        configurable: true,
+        value: () => [{ id: "Pro Controller", index: 0, connected: true, buttons: [], axes: [] }],
+      });
+      act(() => {
+        window.dispatchEvent(new Event("gamepadconnected"));
+      });
+      expect(screen.getByText("Gamepad: Pro Controller")).toBeTruthy();
+    } finally {
+      Object.defineProperty(navigator, "getGamepads", {
+        configurable: true,
+        value: origGetGamepads,
+      });
     }
   });
 });

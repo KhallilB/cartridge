@@ -1,3 +1,4 @@
+pub mod cli_probe;
 pub mod connection;
 pub mod gateway;
 pub mod http;

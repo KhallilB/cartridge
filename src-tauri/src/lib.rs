@@ -143,10 +143,14 @@ pub fn run() {
             runtime::bridge::agent_send_message,
             runtime::bridge::agent_cancel_turn,
             runtime::bridge::agent_new_chat,
+            runtime::bridge::agent_discover_local,
             runtime::emulator::emu_frame,
             mcp::connection::mcp_connection,
             mcp::connection::mcp_session_token,
             mcp::connection::mcp_cancel,
+            mcp::connection::mcp_detect_clients,
+            mcp::connection::mcp_register_client,
+            mcp::cli_probe::mcp_check_cli_agents,
         ])
         .build(tauri::generate_context!())
         .expect("error while building cartridge application")

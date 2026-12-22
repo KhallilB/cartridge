@@ -269,6 +269,20 @@ describe("StudioStore", () => {
     unsubStore();
   });
 
+  it("tracks the agent's buttons until the player takes over", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    const emit = (seq: number, kind: StudioEvent["kind"], payload: unknown) =>
+      fake.emit({ seq, project_id: "proj-1", kind, payload, timestamp_ms: seq });
+
+    emit(1, "emu.takeover", { owner: "agent", previous_owner: "human" });
+    emit(2, "emu.input", { keys: 65, source: "agent" });
+    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "agent", emuAgentKeys: 65 });
+    emit(3, "emu.takeover", { owner: "human", previous_owner: "agent" });
+    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "human", emuAgentKeys: 0 });
+  });
+
   it("refreshes project state on contiguous mutation events without requiring a seq gap", async () => {
     const fake = createFakeClient();
     const store = createStudioStore(fake.client);

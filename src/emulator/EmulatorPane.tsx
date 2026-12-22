@@ -413,11 +413,7 @@ export function EmulatorPane({
           input={input}
           projectId={projectId}
           onHumanInput={revokeAgentLease}
-          overlay={
-            inputOwner === "agent" || agentKeys !== 0 ? (
-              <AgentInputOverlay keys={agentKeys} />
-            ) : null
-          }
+          overlay={inputOwner === "agent" ? <AgentInputOverlay keys={agentKeys} /> : null}
         />
       )}
 

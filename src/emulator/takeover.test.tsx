@@ -190,6 +190,20 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     expect(h.getOwner()).toBe("human");
   });
 
+  it("hides the agent's buttons after a takeover, even if its last press is reported late", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    fireEvent.pointerDown(screen.getByRole("application"));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    h.emit("emu.input", { keys: 1, source: "agent", frame: 10 });
+    expect(screen.queryByTestId("agent-input-overlay")).toBeNull();
+  });
+
   it("learns the owner from polling when the takeover event was missed", async () => {
     const h = await boot();
     await act(async () => {

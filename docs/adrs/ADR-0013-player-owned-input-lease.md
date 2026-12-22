@@ -1,7 +1,7 @@
 # ADR-0013: The Player Owns the Game's Controls and Lends Them to Agents
 
 ## Status
-Proposed (2026-12-22).
+Accepted (2026-12-22).
 
 ## Context
 Agents can press buttons and step the game the player is playing ([ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md), [ADR-0007](ADR-0007-in-app-agent-chat-and-onboarding.md)). Until now nothing said whose turn it was, so an agent could act on the player's game at any time. The existing approval gate covers ROM changes, not play. The premise that could fail: one owner at a time is enough, because the player and an agent never need to play together.

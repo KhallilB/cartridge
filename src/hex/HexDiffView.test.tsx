@@ -45,6 +45,8 @@ function setup(options: {
       headRev={headRev}
       romSize={options.romSize ?? 2500}
       capabilities={options.capabilities ?? CAPABILITIES}
+      schemas={[]}
+      onOpenEntity={() => {}}
       tab={tab}
       onTabChange={onTabChange}
       inspector={<input aria-label="Unsaved field" />}
@@ -126,9 +128,9 @@ describe("Bytes tab", () => {
       headRev: 4,
       respond: (_name, p) => (p.rev === 4 ? region(p) : new Promise(() => {})),
     });
-    expect(await screen.findByText(/^r4, 1024 bytes/)).toBeTruthy();
+    expect(await screen.findByText(/^v4, 1024 bytes/)).toBeTruthy();
     show("bytes", 5);
-    expect(screen.getByText(/^r4, 1024 bytes/)).toBeTruthy();
+    expect(screen.getByText(/^v4, 1024 bytes/)).toBeTruthy();
   });
 
   it("shows why bytes can't be read", async () => {

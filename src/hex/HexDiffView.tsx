@@ -12,8 +12,14 @@ import { RevisionTimeline } from "../approvals/RevisionTimeline";
 import { parseProposalPayload } from "../approvals/model";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
-import type { CapabilityDescriptor, CapabilityKind, ProposalSummary } from "../ipc/contracts";
+import type {
+  CapabilityDescriptor,
+  CapabilityKind,
+  EntitySchema,
+  ProposalSummary,
+} from "../ipc/contracts";
 import { FIRST_MAP_VIEW, type MapView } from "../map/mapModel";
+import type { EntitySelection } from "../state/studioStore";
 import { BytesPanel } from "./BytesPanel";
 import { ChangesPanel, FIRST_COMPARISON } from "./ChangesPanel";
 import { rowStart } from "./hexModel";
@@ -35,6 +41,8 @@ export interface HexDiffViewProps {
   readonly romSize: number;
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly proposals?: readonly ProposalSummary[];
+  readonly schemas: readonly EntitySchema[];
+  readonly onOpenEntity: (selection: EntitySelection) => void;
   readonly tab: WorkspaceTab;
   readonly onTabChange: (tab: WorkspaceTab) => void;
   readonly inspector: ReactNode;
@@ -55,6 +63,8 @@ export function HexDiffView({
   romSize,
   capabilities,
   proposals,
+  schemas,
+  onOpenEntity,
   tab,
   onTabChange,
   inspector,
@@ -115,7 +125,7 @@ export function HexDiffView({
         ))}
         {inspector}
       </Tabs.Panel>
-      <Tabs.Panel value="bytes">
+      <Tabs.Panel value="bytes" data-tool-panel="bytes">
         {gated(
           "hex_inspect",
           <BytesPanel
@@ -128,7 +138,7 @@ export function HexDiffView({
           />,
         )}
       </Tabs.Panel>
-      <Tabs.Panel value="changes">
+      <Tabs.Panel value="changes" data-tool-panel="changes">
         {headRev > 0 && (
           <RevisionTimeline
             projectId={projectId}
@@ -156,6 +166,9 @@ export function HexDiffView({
               // The pressed button unmounts with its panel, which would drop keyboard focus.
               bytesTab.current?.focus();
             }}
+            schemas={schemas}
+            proposals={proposals ?? []}
+            onOpenEntity={onOpenEntity}
           />,
         )}
       </Tabs.Panel>

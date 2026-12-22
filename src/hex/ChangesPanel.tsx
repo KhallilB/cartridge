@@ -1,5 +1,10 @@
-import { Button, Select, Table } from "@kb.ui/react";
+import { Button, Select, Switch, Table } from "@kb.ui/react";
+import { useMemo, useState } from "react";
 import type { StudioClient } from "../ipc/client";
+import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import type { EntitySelection } from "../state/studioStore";
+import { formatVersionLabel } from "../ui/versionLabel";
+import { FieldChanges, editedFields } from "./FieldChanges";
 import { ReadFailure } from "./ReadFailure";
 import { formatBytes, formatOffset, parseRomDiff } from "./hexModel";
 import { useRuntimeRead } from "./useRuntimeRead";
@@ -26,6 +31,9 @@ export interface ChangesPanelProps {
   readonly comparison: Comparison;
   readonly onCompare: (comparison: Comparison) => void;
   readonly onShowBytes: (offset: number) => void;
+  readonly schemas: readonly EntitySchema[];
+  readonly proposals: readonly ProposalSummary[];
+  readonly onOpenEntity: (selection: EntitySelection) => void;
 }
 
 const preview = (bytes: readonly number[]) =>
@@ -40,17 +48,25 @@ export function ChangesPanel({
   comparison,
   onCompare,
   onShowBytes,
+  schemas,
+  proposals,
+  onOpenEntity,
 }: ChangesPanelProps) {
+  const [rawChosen, setRawChosen] = useState<boolean | null>(null);
+  const edited = useMemo(() => editedFields(proposals), [proposals]);
   const { fromRev, pinnedTo } = comparison;
   const toRev = pinnedTo ?? headRev;
 
+  // With no named edits to list, the bytes are all there is to show.
+  const raw = rawChosen ?? edited.size === 0;
+
   if (headRev === 0) {
-    return <p className="wb-empty">Nothing has changed yet. r0 is the original game.</p>;
+    return <p className="wb-empty">Nothing has changed yet. This is the original game.</p>;
   }
 
   const options = Array.from({ length: headRev + 1 }, (_, rev) => ({
     value: String(rev),
-    label: rev === 0 ? "r0, original" : `r${rev}`,
+    label: formatVersionLabel(rev),
   }));
 
   return (
@@ -77,16 +93,33 @@ export function ChangesPanel({
           }
         />
       </div>
-      <ChangeList
-        key={`${fromRev}:${toRev}`}
-        client={client}
-        projectId={projectId}
-        fromRev={fromRev}
-        toRev={toRev}
-        pages={comparison.pagedTo === toRev ? comparison.pages : [0]}
-        onPage={(pages) => onCompare({ ...comparison, pages, pagedTo: toRev })}
-        onShowBytes={onShowBytes}
-      />
+      {edited.size > 0 && (
+        <Switch size="sm" label="Raw bytes" checked={raw} onCheckedChange={setRawChosen} />
+      )}
+      {!raw && (
+        <FieldChanges
+          key={`fields-${fromRev}:${toRev}`}
+          client={client}
+          projectId={projectId}
+          fromRev={fromRev}
+          toRev={toRev}
+          edited={edited}
+          schemas={schemas}
+          onOpenEntity={onOpenEntity}
+        />
+      )}
+      {raw && (
+        <ChangeList
+          key={`${fromRev}:${toRev}`}
+          client={client}
+          projectId={projectId}
+          fromRev={fromRev}
+          toRev={toRev}
+          pages={comparison.pagedTo === toRev ? comparison.pages : [0]}
+          onPage={(pages) => onCompare({ ...comparison, pages, pagedTo: toRev })}
+          onShowBytes={onShowBytes}
+        />
+      )}
     </div>
   );
 }
@@ -130,23 +163,25 @@ function ChangeList({
 
   if (!diff && !error) return null;
   if (diff?.total === 0) {
-    return <p className="wb-empty">{`r${fromRev} and r${toRev} are identical.`}</p>;
+    return (
+      <p className="wb-empty">{`${formatVersionLabel(fromRev)} and ${formatVersionLabel(toRev)} are identical.`}</p>
+    );
   }
   return (
     <>
       {error && (
-        <ReadFailure title="These revisions can't be compared" message={error} onRetry={retry} />
+        <ReadFailure title="These versions can't be compared" message={error} onRetry={retry} />
       )}
       {diff && (
         <Table density="dense" className="hex-table crt-voice-counts">
           <Table.Caption>
-            {`${diff.total} changed ${diff.total === 1 ? "range" : "ranges"} from r${fromRev} to r${toRev}`}
+            {`${diff.total} ${diff.total === 1 ? "place" : "places"} changed from ${formatVersionLabel(fromRev)} to ${formatVersionLabel(toRev)}`}
           </Table.Caption>
           <Table.Head>
             <Table.Row>
               <Table.ColumnHeader>Offset</Table.ColumnHeader>
-              <Table.ColumnHeader>{`r${fromRev}`}</Table.ColumnHeader>
-              <Table.ColumnHeader>{`r${toRev}`}</Table.ColumnHeader>
+              <Table.ColumnHeader>{formatVersionLabel(fromRev)}</Table.ColumnHeader>
+              <Table.ColumnHeader>{formatVersionLabel(toRev)}</Table.ColumnHeader>
             </Table.Row>
           </Table.Head>
           <Table.Body>
@@ -156,7 +191,7 @@ function ChangeList({
                   <Button
                     variant="ghost"
                     size="sm"
-                    aria-label={`Show ${formatOffset(hunk.offset)} in Bytes, latest revision`}
+                    aria-label={`Show ${formatOffset(hunk.offset)} in Bytes, latest version`}
                     onClick={() => onShowBytes(hunk.offset)}
                   >
                     {formatOffset(hunk.offset)}

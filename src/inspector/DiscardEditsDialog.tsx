@@ -26,14 +26,14 @@ export function DiscardEditsDialog({
     <Dialog open={open} onOpenChange={(next) => !next && close(false)}>
       <Dialog.Content
         title="Discard unsaved edits?"
-        description="Your changes in the Inspector haven't been saved. Leaving now loses them."
+        description="Your changes to this record haven't been saved. Leaving now loses them."
         data-theme="dark"
         className="crt-voice-reads"
         finalFocus={() => (discarded.current ? discardFocusRef.current : null)}
       >
         <Dialog.Actions>
           <Dialog.Close render={<Button variant="secondary" />}>Keep editing</Dialog.Close>
-          <Button variant="danger" onClick={() => close(true)}>
+          <Button variant="secondary" className="crt-reject-btn" onClick={() => close(true)}>
             Discard edits
           </Button>
         </Dialog.Actions>

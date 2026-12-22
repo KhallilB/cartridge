@@ -273,7 +273,7 @@ describe("SchemaInspector", () => {
     );
 
     const banner = screen.getByRole("status");
-    expect(banner.textContent).toContain("Read-only");
+    expect(banner.textContent).toContain("Read only");
     expect(banner.textContent).toContain("Unverified ROM: Layer 1 read-only mode");
 
     expect(container.querySelector("[data-cast-state]")?.getAttribute("data-cast-state")).toBe(
@@ -441,7 +441,7 @@ describe("SchemaInspector", () => {
     fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "MIRA" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Save failed");
+    expect((await screen.findByRole("alert")).textContent).toContain("Not saved");
     expect(invoke.mock.calls.map(([name]) => name)).toEqual(["entity_propose"]);
   });
 
@@ -494,6 +494,7 @@ describe("SchemaInspector", () => {
   });
 
   it("initializes and refreshes the Inspector only with records from the matching revision", async () => {
+    const form = () => screen.getByRole("form", { name: / record$/ });
     let headRev = 2;
     let resolveGet!: (v: unknown) => void;
     const invoke = vi.fn().mockImplementation((name: string) => {
@@ -556,9 +557,7 @@ describe("SchemaInspector", () => {
     });
 
     render(<App client={makeClient(invoke)} initialProjectId="p1" />);
-    await waitFor(() => {
-      expect(screen.getByText("Trainers")).toBeTruthy();
-    });
+    await screen.findByText("Trainers");
 
     fireEvent.click(screen.getByRole("button", { name: /Jump to Entity/i }));
     await waitFor(() => {
@@ -582,7 +581,7 @@ describe("SchemaInspector", () => {
     const refreshingInput = screen.getByLabelText("Display Name") as HTMLInputElement;
     expect(refreshingInput.value).toBe("CHAMP");
     expect(refreshingInput.readOnly).toBe(true);
-    expect(screen.getByText("trainers#trainer-1 · r2")).toBeTruthy();
+    expect(form().textContent).toContain("v2");
 
     resolveGet({
       project_id: "p1",
@@ -600,12 +599,12 @@ describe("SchemaInspector", () => {
       expect((screen.getByLabelText("Lead Level") as HTMLInputElement).value).toBe("17");
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).value).toBe("CHAMP");
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(false);
-      expect(screen.getByText("trainers#trainer-1 · r3")).toBeTruthy();
+      expect(form().textContent).toContain("v3");
     });
     expect(screen.getByText("No unsaved edits")).toBeTruthy();
   });
 
-  it("emits a transient Toast on save instead of an inline Callout", async () => {
+  it("emits a transient Toast on save instead of an inline alert", async () => {
     const invoke = vi
       .fn()
       .mockResolvedValueOnce({ id: "prop-toast" })
@@ -629,11 +628,11 @@ describe("SchemaInspector", () => {
 
     await waitFor(() => {
       expect(onNotify).toHaveBeenCalledWith({
-        title: "Revision committed",
-        description: "Saved 1 field.",
+        title: "Saved as v3",
+        description: "Changed 1 field.",
         type: "success",
       });
     });
-    expect(screen.queryByText("Revision committed")).toBeNull();
+    expect(screen.queryByText("Saved as v3")).toBeNull();
   });
 });

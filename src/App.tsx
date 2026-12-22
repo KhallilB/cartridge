@@ -1,22 +1,18 @@
 import { Button, Toast, Tooltip, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import type { AgentFocus } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentSetupDialog } from "./chat/AgentSetupDialog";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
-import { type InspectorNotice, SchemaInspector } from "./inspector/SchemaInspector";
-import { type EntityRecord, parseEntityGetResponse } from "./inspector/model";
+import { SelectedRecord } from "./inspector/SelectedRecord";
 import {
   PREVIEW_PROJECT_ID,
   type StudioClient,
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import { parseErrorPayload } from "./ipc/contracts";
-import type { EntitySchema } from "./ipc/types";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibrary } from "./library/ProjectLibrary";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
@@ -31,119 +27,11 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { type ConnectionState, createStudioStore } from "./state/studioStore";
+import { createStudioStore } from "./state/studioStore";
 import { inDialog } from "./ui/inDialog";
+import { DEFAULT_SCHEME_ID } from "./ui/schemes";
 
 export const APP_TITLE = "Cartridge";
-
-type LoadState =
-  | { readonly status: "loading"; readonly entityKey: string }
-  | { readonly status: "error"; readonly entityKey: string; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly entityKey: string;
-      readonly rev: number;
-      readonly record: EntityRecord;
-    };
-
-function EntityInspectorSlot({
-  ready,
-  schema,
-  entityId,
-  client,
-  onReload,
-  onBeforeCommit,
-  onNotify,
-  onUnsavedChange,
-  agentFocus,
-  followAgent,
-}: {
-  readonly ready: Extract<ConnectionState, { status: "ready" }>;
-  readonly schema: EntitySchema;
-  readonly entityId: string;
-  readonly client: StudioClient;
-  readonly onReload: () => Promise<void>;
-  readonly onBeforeCommit: (run: () => void) => void;
-  readonly onNotify: (notice: InspectorNotice) => void;
-  readonly onUnsavedChange: (unsaved: boolean) => void;
-  readonly agentFocus: AgentFocus | null;
-  readonly followAgent: boolean;
-}) {
-  const { id: projectId, head_rev: rev } = ready.project.project;
-  const entityKey = `${projectId}:${schema.id}:${entityId}`;
-  const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
-  useEffect(() => {
-    let active = true;
-    // Keep the loaded inspector mounted while refreshing a new revision of the same entity.
-    setLoad((prev) =>
-      prev.status === "ready" && prev.entityKey === entityKey
-        ? prev
-        : { status: "loading", entityKey },
-    );
-    void client
-      .invokeCommand("entity_get", {
-        project_id: projectId,
-        schema_id: schema.id,
-        entity_id: entityId,
-        rev,
-      })
-      .then((raw) => {
-        if (!active) return;
-        const parsed = parseEntityGetResponse(raw);
-        if (!parsed.ok) {
-          setLoad({ status: "error", entityKey, message: parsed.error });
-          return;
-        }
-        const { project_id, rev: loadedRev, record } = parsed.value;
-        if (
-          project_id !== projectId ||
-          loadedRev !== rev ||
-          record.schema_id !== schema.id ||
-          record.id !== entityId
-        ) {
-          setLoad({
-            status: "error",
-            entityKey,
-            message: "Entity response does not match request",
-          });
-          return;
-        }
-        setLoad({ status: "ready", entityKey, rev: loadedRev, record });
-      })
-      .catch(
-        (e) =>
-          active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
-      );
-    return () => {
-      active = false;
-    };
-  }, [client, entityId, entityKey, projectId, rev, schema.id]);
-  if (load.entityKey !== entityKey || load.status === "loading")
-    return <p className="wb-empty">Loading entity…</p>;
-  if (load.status === "error")
-    return <p className="wb-empty">Failed to load entity: {load.message}</p>;
-  return (
-    <SchemaInspector
-      projectId={projectId}
-      rev={load.rev}
-      refreshing={load.rev !== rev}
-      schema={schema}
-      record={load.record}
-      capabilities={ready.project.capabilities}
-      client={client}
-      proposals={ready.proposals}
-      agentFocus={agentFocus}
-      followAgent={followAgent}
-      onCommitted={onReload}
-      onBeforeCommit={onBeforeCommit}
-      onReload={() => {
-        void onReload();
-      }}
-      onNotify={onNotify}
-      onUnsavedChange={onUnsavedChange}
-    />
-  );
-}
 
 export interface AppProps {
   readonly client?: StudioClient;
@@ -284,10 +172,12 @@ export function App({
 
   const inspector =
     ready && state.selection && selectedSchema ? (
-      <EntityInspectorSlot
+      <SelectedRecord
         ready={ready}
         schema={selectedSchema}
         entityId={state.selection.entityId}
+        title={state.selection.label}
+        scheme={DEFAULT_SCHEME_ID}
         client={client}
         onReload={() => store.refresh()}
         onBeforeCommit={leaveEntity}

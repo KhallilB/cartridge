@@ -291,4 +291,49 @@ describe("AgentOnboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
     await waitFor(() => expect(discoverLocal).toHaveBeenCalledTimes(2));
   });
+
+  it("ignores pending local discovery results after switching to a cloud provider", async () => {
+    let resolveDiscovery:
+      | ((models: { runtime: string; baseUrl: string; model: string }[]) => void)
+      | undefined;
+    const discoverLocal = vi.fn(
+      () =>
+        new Promise<{ runtime: string; baseUrl: string; model: string }[]>((resolve) => {
+          resolveDiscovery = resolve;
+        }),
+    );
+    const agent = makeAgent({ discoverLocal });
+    render(
+      <AgentOnboarding
+        agent={agent}
+        initialStatus={{
+          configured: false,
+          provider: "open_ai_compatible",
+          model: null,
+          base_url: null,
+          has_key: false,
+        }}
+        onConfigured={vi.fn()}
+        onSkip={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => expect(discoverLocal).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    const option = await screen.findByRole("option", { name: "Anthropic" });
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option, { detail: 1 });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toContain("Anthropic"),
+    );
+
+    resolveDiscovery?.([
+      { runtime: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen2.5-coder:7b" },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Endpoint URL (optional)") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("combobox", { name: "Detected model" })).toBeNull();
+  });
 });

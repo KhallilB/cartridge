@@ -244,6 +244,11 @@ function ConnectionDetails({ access }: McpConnectionPanelProps) {
           const isConfirming = confirmId === id && client !== undefined;
           const badge = check ? healthBadge(check) : null;
           const registered = client?.registered ?? check?.mcpRegistered ?? false;
+          const unhealthy =
+            check !== undefined &&
+            (check.status === "permission_denied" ||
+              check.status === "not_executable" ||
+              check.status === "not_installed");
           const canRegister = Boolean(
             access.registerClient && client && client.shimReady && !registered,
           );
@@ -254,13 +259,18 @@ function ConnectionDetails({ access }: McpConnectionPanelProps) {
                 <div className="mcp-client-info">
                   <div className="mcp-client-title-row">
                     <span className="mcp-client-name">{label}</span>
-                    {registered ? (
+                    {unhealthy && badge ? (
+                      <>
+                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                        {registered && <Badge tone="neutral">Configured</Badge>}
+                      </>
+                    ) : registered ? (
                       <Badge tone="success">Connected</Badge>
                     ) : badge ? (
                       <Badge tone={badge.tone}>{badge.label}</Badge>
                     ) : null}
                   </div>
-                  {check?.recommendedFix && !registered && (
+                  {check?.recommendedFix && (!registered || unhealthy) && (
                     <span className="mcp-client-sub">{check.recommendedFix}</span>
                   )}
                 </div>

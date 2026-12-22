@@ -72,14 +72,19 @@ export function AgentOnboarding({
 
   const modelRef = useRef(model);
   const baseUrlRef = useRef(baseUrl);
+  const providerRef = useRef(provider);
+  const scanSeqRef = useRef(0);
   modelRef.current = model;
   baseUrlRef.current = baseUrl;
+  providerRef.current = provider;
 
   const scanLocal = useCallback(async () => {
     if (!agent.discoverLocal) return;
+    const seq = ++scanSeqRef.current;
     setScanningLocal(true);
     try {
       const found = await agent.discoverLocal();
+      if (seq !== scanSeqRef.current || providerRef.current !== "open_ai_compatible") return;
       setLocalModels(found);
       const first = found[0];
       if (first && !modelRef.current.trim() && !baseUrlRef.current.trim()) {
@@ -87,9 +92,10 @@ export function AgentOnboarding({
         setBaseUrl(first.baseUrl);
       }
     } catch {
+      if (seq !== scanSeqRef.current) return;
       setLocalModels([]);
     } finally {
-      setScanningLocal(false);
+      if (seq === scanSeqRef.current) setScanningLocal(false);
     }
   }, [agent]);
 
@@ -97,6 +103,9 @@ export function AgentOnboarding({
     if (provider === "open_ai_compatible") {
       void scanLocal();
     }
+    return () => {
+      scanSeqRef.current += 1;
+    };
   }, [provider, scanLocal]);
 
   useEffect(() => {
@@ -191,6 +200,9 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
+            scanSeqRef.current += 1;
+            setScanningLocal(false);
+            setLocalModels([]);
             setNotice(null);
             // The old endpoint would otherwise receive the new provider's key, and vice versa.
             setBaseUrl("");

@@ -237,6 +237,42 @@ describe("MCP connection panel", () => {
     expect(await screen.findByText("Connected")).toBeTruthy();
   });
 
+  it("preserves unhealthy CLI status and recommended fix for already-registered clients", async () => {
+    await openPanel({
+      mcp_detect_clients: () => [
+        {
+          id: "claude",
+          label: "Claude Code",
+          config_path: "/Users/dev/.claude.json",
+          detected: true,
+          registered: true,
+          shim_ready: true,
+          entry_preview: '{"mcpServers":{"cartridge":{}}}',
+        },
+      ],
+      mcp_check_cli_agents: () => [
+        {
+          id: "claude",
+          label: "Claude Code",
+          executable: "claude",
+          executable_path: "/usr/local/bin/claude",
+          version: null,
+          installed: true,
+          can_invoke: false,
+          mcp_registered: true,
+          status: "permission_denied",
+          detail: "EACCES",
+          recommended_fix: "chmod +x /usr/local/bin/claude",
+        },
+      ],
+    });
+
+    expect(await screen.findByText("Permission blocked")).toBeTruthy();
+    expect(screen.getByText("Configured")).toBeTruthy();
+    expect(screen.getByText("chmod +x /usr/local/bin/claude")).toBeTruthy();
+    expect(screen.queryByText("Connected")).toBeNull();
+  });
+
   it("is absent in the browser preview, which has no server", () => {
     render(<App client={createPreviewStudioClient()} />);
     expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();

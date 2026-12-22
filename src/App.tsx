@@ -2,7 +2,7 @@ import { Button, Toast, Tooltip, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentChatPane } from "./chat/AgentChatPane";
-import { AgentSetupDialog } from "./chat/AgentSetupDialog";
+import { AgentsDialog } from "./chat/AgentsDialog";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -13,12 +13,12 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
+import type { AgentStatus } from "./ipc/types";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibrary } from "./library/ProjectLibrary";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
-import { McpConnectionDialog } from "./mcp/McpConnectionPanel";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -72,8 +72,8 @@ export function App({
   const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
-  const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
-  const [agentSetupOpen, setAgentSetupOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -113,7 +113,7 @@ export function App({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        const dialogOpen = openDialogShown || newProjectOpen || mcpDialogOpen || agentSetupOpen;
+        const dialogOpen = openDialogShown || newProjectOpen || agentsOpen;
         if (!dialogOpen) setPaletteOpen((prev) => !prev && !inDialog());
       }
     };
@@ -121,7 +121,7 @@ export function App({
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openDialogShown, newProjectOpen, mcpDialogOpen, agentSetupOpen]);
+  }, [openDialogShown, newProjectOpen, agentsOpen]);
 
   /** Runs an action that replaces the open entity, asking first if edits would be lost. */
   const leaveEntity = (run: () => void) => {
@@ -135,6 +135,30 @@ export function App({
       setWorkspaceTab("inspector");
       inspectorTabRef.current?.focus();
     });
+
+  const { agent } = client;
+  const isReady = state.connection.status === "ready";
+  useEffect(() => {
+    if (!agent || !isReady) return;
+    let active = true;
+    // Unreadable settings leave the status unknown; opening Agent settings is where they get fixed.
+    agent.status().then(
+      (status) => active && setAgentStatus(status),
+      () => {},
+    );
+    return () => {
+      active = false;
+    };
+  }, [agent, isReady]);
+
+  const openAgents = () => {
+    // Setup is where unreadable settings get repaired, so open it either way.
+    void agent
+      ?.status()
+      .then(setAgentStatus, () => {})
+      .finally(() => setAgentsOpen(true));
+    if (!agent) setAgentsOpen(true);
+  };
 
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (projectId: string) => {
@@ -214,8 +238,8 @@ export function App({
           onOpened={openFromWelcome}
           onDeleted={closeDeleted}
           onNewProject={() => setNewProjectOpen(true)}
-          onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
-          onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
+          onOpenMcp={client.mcp ? openAgents : undefined}
+          onOpenAiSetup={client.agent ? openAgents : undefined}
         />
       </section>
     ) : (
@@ -284,12 +308,15 @@ export function App({
                   client={client}
                   projectId={ready.project.project.id}
                   headRev={ready.project.project.head_rev}
+                  romSize={ready.project.header.rom_size}
                   loadedRev={loadedRev}
                   schemas={ready.schemas}
                   activity={state.activity}
                   proposals={ready.proposals}
                   onCommitted={() => store.refresh()}
-                  onBeforeRewind={leaveEntity}
+                  agentStatus={agentStatus}
+                  onSetUpAgent={openAgents}
+                  onBeforeCommit={leaveEntity}
                   onNotify={(notice) => toastManager.add(notice)}
                 />
               }
@@ -303,7 +330,7 @@ export function App({
           )
         }
         exportPatchAction={exportPatchAction}
-        onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
+        onOpenMcp={client.mcp ? openAgents : undefined}
         followAgentControl={
           <Tooltip
             content={
@@ -360,18 +387,14 @@ export function App({
         }
         activity={<ActivityStrip state={state} />}
       />
-      {client.mcp && (
-        <McpConnectionDialog
-          access={client.mcp}
-          open={mcpDialogOpen}
-          onClose={() => setMcpDialogOpen(false)}
-        />
-      )}
-      {client.agent && (
-        <AgentSetupDialog
-          agent={client.agent}
-          open={agentSetupOpen}
-          onClose={() => setAgentSetupOpen(false)}
+      {(agent || client.mcp) && (
+        <AgentsDialog
+          open={agentsOpen}
+          onClose={() => setAgentsOpen(false)}
+          agent={agent}
+          mcp={client.mcp}
+          status={agentStatus}
+          onStatus={setAgentStatus}
         />
       )}
       <ProjectLibraryDialog
@@ -382,8 +405,8 @@ export function App({
         onOpened={showProject}
         onDeleted={closeDeleted}
         onNewProject={() => setNewProjectOpen(true)}
-        onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
-        onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
+        onOpenMcp={client.mcp ? openAgents : undefined}
+        onOpenAiSetup={client.agent ? openAgents : undefined}
       />
       <NewProjectDialog
         open={newProjectOpen}

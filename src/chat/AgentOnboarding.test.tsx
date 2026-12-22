@@ -48,7 +48,7 @@ describe("AgentOnboarding", () => {
   it("submits provider config via agent_configure, clears secret immediately, and writes no storage", async () => {
     const agent = makeAgent();
     const onConfigured = vi.fn();
-    render(<AgentOnboarding agent={agent} onConfigured={onConfigured} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={onConfigured} />);
 
     const modelInput = screen.getByLabelText("Model") as HTMLInputElement;
     const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
@@ -73,7 +73,7 @@ describe("AgentOnboarding", () => {
 
   it("fails closed when model is empty and forwards null api_key so backend can reuse saved keys", async () => {
     const agent = makeAgent();
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
 
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "   " } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
@@ -96,7 +96,7 @@ describe("AgentOnboarding", () => {
 
   it("keeps a typed key when another field needs fixing first", async () => {
     const agent = makeAgent();
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-new" } });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await screen.findByRole("alert");
@@ -121,7 +121,6 @@ describe("AgentOnboarding", () => {
           has_key: true,
         }}
         onConfigured={vi.fn()}
-        onSkip={vi.fn()}
       />,
     );
     fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
@@ -149,7 +148,7 @@ describe("AgentOnboarding", () => {
         throw { code: "INVALID_PARAMS", message: "invalid api key" };
       }),
     });
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
 
     const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
@@ -162,13 +161,12 @@ describe("AgentOnboarding", () => {
 
   it("tests the entered settings without saving them, and keeps the typed key for Connect", async () => {
     const agent = makeAgent();
-    const onSkip = vi.fn();
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={onSkip} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
 
     const keyInput = screen.getByLabelText("API key") as HTMLInputElement;
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-sonnet-4" } });
     fireEvent.change(keyInput, { target: { value: "sk-test-key" } });
-    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
 
     await waitFor(() =>
       expect(agent.testConnection).toHaveBeenCalledWith({
@@ -181,17 +179,14 @@ describe("AgentOnboarding", () => {
     expect(await screen.findByText(/connected.*press connect to save/i)).toBeTruthy();
     expect(agent.configure).not.toHaveBeenCalled();
     expect(keyInput.value).toBe("sk-test-key");
-
-    fireEvent.click(screen.getByRole("button", { name: /Skip/i }));
-    expect(onSkip).toHaveBeenCalledTimes(1);
   });
 
   it("forgets a typed key when the provider changes, so it is never sent to the new one", async () => {
     const agent = makeAgent();
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-x" } });
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-ant-KEY" } });
-    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await screen.findByText(/press connect to save/i);
 
     fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
@@ -209,15 +204,15 @@ describe("AgentOnboarding", () => {
 
   it("hides the connection-ready notice once a field changes", async () => {
     const agent = makeAgent();
-    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} onSkip={vi.fn()} />);
+    render(<AgentOnboarding agent={agent} onConfigured={vi.fn()} />);
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-x" } });
-    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await screen.findByText(/press connect to save/i);
 
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "claude-y" } });
     expect(screen.queryByText(/press connect to save/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Test Connection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Test connection" }));
     await screen.findByText(/press connect to save/i);
     fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-other" } });
     expect(screen.queryByText(/press connect to save/i)).toBeNull();
@@ -236,7 +231,6 @@ describe("AgentOnboarding", () => {
           has_key: false,
         }}
         onConfigured={vi.fn()}
-        onSkip={vi.fn()}
       />,
     );
 

@@ -167,12 +167,12 @@ describe("MCP connection panel", () => {
 
   it("is absent in the browser preview, which has no server", () => {
     render(<App client={createPreviewStudioClient()} />);
-    expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Agent settings…" })).toBeNull();
   });
 
   it("suppresses Cmd+K command palette while the MCP dialog is open", async () => {
     await openPanel();
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Find a record"]')).toBeNull();
   });
 });

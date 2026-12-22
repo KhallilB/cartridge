@@ -1,13 +1,14 @@
-import { Button, Callout } from "@kb.ui/react";
+import { Button } from "@kb.ui/react";
 import { useState } from "react";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
+import { SlimAlert } from "../ui/SlimAlert";
 import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { buildRevertProposePayload } from "./model";
+import { restoreRevision } from "./versionActions";
 import "./timeline.css";
 
 const MAX_TIMELINE_ROWS = 12;
@@ -19,11 +20,9 @@ export interface RevisionTimelineProps {
   readonly scheme?: SchemeId;
   readonly onCompareRevision: (rev: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeUndo?: (run: () => void) => void;
+  readonly onBeforeRestore?: (run: () => void) => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
 }
-
-let revertSeq = 1;
 
 export function RevisionTimeline({
   projectId,
@@ -32,10 +31,10 @@ export function RevisionTimeline({
   scheme = DEFAULT_SCHEME_ID,
   onCompareRevision,
   onCommitted,
-  onBeforeUndo = (run) => run(),
+  onBeforeRestore = (run) => run(),
   onNotify,
 }: RevisionTimelineProps) {
-  const [undoingRev, setUndoingRev] = useState<number | null>(null);
+  const [restoringRev, setRestoringRev] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (headRev === 0) {
@@ -53,54 +52,31 @@ export function RevisionTimeline({
   const visibleRevs = Array.from({ length: headRev - startRev + 1 }, (_, i) => headRev - i);
   if (startRev > 0) visibleRevs.push(0);
 
-  const handleUndo = async (targetRev: number) => {
-    if (undoingRev !== null) return;
+  const restore = async (targetRev: number) => {
+    if (restoringRev !== null) return;
     setError(null);
-    setUndoingRev(targetRev);
-    const reqId = `undo-${Date.now()}-${revertSeq++}`;
+    setRestoringRev(targetRev);
     try {
-      const staged = await client.invokeCommand(
-        "changes_revert_propose",
-        buildRevertProposePayload(projectId, reqId, targetRev, headRev),
-      );
-      const proposalId =
-        typeof staged === "object" &&
-        staged !== null &&
-        "id" in staged &&
-        typeof staged.id === "string" &&
-        staged.id.trim()
-          ? staged.id
-          : `prop-revert-${reqId}`;
-      const committed = await client.invokeCommand("changes_commit", {
-        project_id: projectId,
-        proposal_id: proposalId,
-      });
-      const nextRev =
-        typeof committed === "object" &&
-        committed !== null &&
-        "rev" in committed &&
-        typeof committed.rev === "number"
-          ? committed.rev
-          : headRev + 1;
+      const nextRev = await restoreRevision(client, projectId, targetRev, headRev);
       await onCommitted?.(nextRev);
       onNotify?.({
         title: "Version restored",
-        description: `Back to ${formatVersionLabel(targetRev)}, saved as ${formatVersionLabel(nextRev)}`,
+        description: `${formatVersionLabel(targetRev)} is now saved as ${formatVersionLabel(nextRev)}.`,
         type: "success",
       });
     } catch (err) {
       setError(parseErrorPayload(err).message);
     } finally {
-      setUndoingRev(null);
+      setRestoringRev(null);
     }
   };
 
   return (
-    <section aria-label="Revision timeline">
+    <section aria-label="Versions">
       {error && (
-        <Callout tone="danger" role="alert" title="Restore failed" icon="ERR">
+        <SlimAlert tone="danger" title="Not restored.">
           {error}
-        </Callout>
+        </SlimAlert>
       )}
       <div className="crt-timeline">
         <CoreSample side="left" ridges={ridges} showFineDetail />
@@ -126,12 +102,12 @@ export function RevisionTimeline({
                       type="button"
                       variant="secondary"
                       size="sm"
-                      aria-label={`Revert to ${ver}`}
-                      disabled={undoingRev !== null}
-                      loading={undoingRev === rev}
-                      onClick={() => onBeforeUndo(() => void handleUndo(rev))}
+                      aria-label={`Restore ${ver}`}
+                      disabled={restoringRev !== null}
+                      loading={restoringRev === rev}
+                      onClick={() => onBeforeRestore(() => void restore(rev))}
                     >
-                      Revert to {ver}
+                      Restore {ver}
                     </Button>
                   </div>
                 )}

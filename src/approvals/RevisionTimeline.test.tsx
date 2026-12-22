@@ -16,7 +16,7 @@ function makeClient(invokeCommand = vi.fn()): StudioClient {
 }
 
 describe("RevisionTimeline", () => {
-  it("renders CoreSample ridges and revision rows with Compare and forward-only Undo", async () => {
+  it("renders CoreSample ridges and revision rows with Compare and forward-only Restore", async () => {
     const invokeCommand = vi.fn().mockImplementation(async (name: string) => {
       if (name === "changes_revert_propose") return { id: "prop-revert-1" };
       if (name === "changes_commit") return { rev: 4 };
@@ -44,7 +44,7 @@ describe("RevisionTimeline", () => {
     fireEvent.click(screen.getByRole("button", { name: "Compare v1" }));
     expect(onCompareRevision).toHaveBeenCalledWith(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Revert to v1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Restore v1" }));
 
     await waitFor(() => {
       expect(invokeCommand).toHaveBeenCalledWith(
@@ -63,7 +63,7 @@ describe("RevisionTimeline", () => {
 
     expect(onCommitted).toHaveBeenCalledWith(4);
     expect(onNotify).toHaveBeenCalledWith(
-      expect.objectContaining({ description: "Back to v1, saved as v4" }),
+      expect.objectContaining({ description: "v1 is now saved as v4." }),
     );
   });
 

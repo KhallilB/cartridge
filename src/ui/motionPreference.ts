@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 const key = "cartridge.ui.motion";
 type Preference = "auto" | "reduced";
@@ -37,5 +37,9 @@ export function useMotionPreference() {
       // Keep the override for this session when storage is unavailable.
     }
   }
-  return { reduced: system || preference === "reduced", system, toggle };
+  const reduced = system || preference === "reduced";
+  useLayoutEffect(() => {
+    document.documentElement.dataset.motion = reduced ? "reduced" : "auto";
+  }, [reduced]);
+  return { reduced, system, toggle };
 }

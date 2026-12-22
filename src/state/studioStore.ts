@@ -259,7 +259,11 @@ export function createStudioStore(
         if (event.seq <= state.lastSeq) return;
 
         const hasGap = state.lastSeq > 0 && event.seq > state.lastSeq + 1;
-        const nextActivity = appendActivity(state.activity, event, maxActivity);
+        // Button presses arrive too fast to log; they would push the chat out of history.
+        const nextActivity =
+          event.kind === "emu.input"
+            ? state.activity
+            : appendActivity(state.activity, event, maxActivity);
 
         let nextAgentFocus = state.agentFocus;
         let nextSelection = state.selection;
@@ -284,7 +288,7 @@ export function createStudioStore(
         } else if (event.kind === "emu.takeover" && isRecord(event.payload)) {
           if (event.payload.owner === "human" || event.payload.owner === "agent") {
             nextEmuOwner = event.payload.owner;
-            if (event.payload.owner === "human") nextEmuAgentKeys = 0;
+            nextEmuAgentKeys = 0;
           }
         }
 

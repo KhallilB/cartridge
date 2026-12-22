@@ -281,6 +281,31 @@ describe("StudioStore", () => {
     expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "agent", emuAgentKeys: 65 });
     emit(3, "emu.takeover", { owner: "human", previous_owner: "agent" });
     expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "human", emuAgentKeys: 0 });
+
+    // A press reported late must not come back with the next handoff.
+    emit(4, "emu.input", { keys: 65, source: "agent" });
+    emit(5, "emu.takeover", { owner: "agent", previous_owner: "human" });
+    expect(store.getSnapshot()).toMatchObject({ emuInputOwner: "agent", emuAgentKeys: 0 });
+  });
+
+  it("keeps the chat and activity history while an agent plays", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client, { maxActivity: 3 });
+    await store.connect("proj-1");
+    const prompt = { turn_id: "t1", text: "beat the first gym" };
+    fake.emit({
+      seq: 1,
+      project_id: "proj-1",
+      kind: "agent.prompt",
+      payload: prompt,
+      timestamp_ms: 1,
+    });
+    for (let seq = 2; seq < 12; seq += 1) {
+      const payload = { keys: seq, source: "agent" };
+      fake.emit({ seq, project_id: "proj-1", kind: "emu.input", payload, timestamp_ms: seq });
+    }
+    expect(store.getSnapshot().activity.map((e) => e.kind)).toEqual(["agent.prompt"]);
+    expect(store.getSnapshot().lastSeq).toBe(11);
   });
 
   it("refreshes project state on contiguous mutation events without requiring a seq gap", async () => {

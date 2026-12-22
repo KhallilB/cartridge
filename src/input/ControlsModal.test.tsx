@@ -106,6 +106,30 @@ describe("ControlsModal", () => {
     expect(screen.getByRole("alert").textContent).toContain("B");
   });
 
+  it("shows the values of the scope being edited, not the ones that override it", () => {
+    render(<Harness />);
+    const deadzone = () => screen.getByLabelText<HTMLInputElement>(/Analog deadzone/i);
+    fireEvent.click(screen.getByRole("button", { name: "This Project" }));
+    fireEvent.change(deadzone(), { target: { value: "0.5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    fireEvent.keyDown(window, { code: "KeyC" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Global" }));
+    fireEvent.change(deadzone(), { target: { value: "0.2" } });
+    expect(deadzone().value).toBe("0.2");
+    expect(screen.getByRole("button", { name: "Bind keyboard A" }).textContent).toBe("X");
+    expect(screen.getByTestId("resolved-deadzone").textContent).toBe("0.5");
+  });
+
+  it("keeps waiting for a key when a shortcut is pressed", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    expect(fireEvent.keyDown(window, { code: "MetaLeft", metaKey: true })).toBe(true);
+    fireEvent.keyDown(window, { code: "ControlLeft", ctrlKey: true });
+    expect(screen.getByText(/Press any button or move stick/i)).toBeTruthy();
+    expect(screen.getByTestId("resolved-a").textContent).toBe("KeyX");
+  });
+
   it("drops a pending conflict when the scope changes", () => {
     render(<Harness />);
     fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));

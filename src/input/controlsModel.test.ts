@@ -108,6 +108,54 @@ describe("controlsModel", () => {
     expect(resolved.gamepadButtons.B).toBe(NINTENDO_AB_BUTTONS.B);
   });
 
+  it("swaps stick bindings, keeping the ones set in a lower scope", () => {
+    const base = updateScopeProfile(createEmptyProfileStore(), "global", null, null, {
+      gamepadAxes: { A: { axis: 2, dir: 1 }, B: { axis: 3, dir: 1 }, L: { axis: 4, dir: 1 } },
+    });
+    const swapped = applyBinding(
+      base,
+      "controller",
+      "Pad 1",
+      null,
+      "A",
+      { kind: "axis", axis: 3, dir: 1 },
+      "swap",
+    );
+    expect(resolveProfile(swapped, "Pad 1", null).gamepadAxes).toEqual({
+      A: { axis: 3, dir: 1 },
+      B: { axis: 2, dir: 1 },
+      L: { axis: 4, dir: 1 },
+    });
+  });
+
+  it("moves an action from a stick to a button, even when a lower scope set the stick", () => {
+    const base = updateScopeProfile(createEmptyProfileStore(), "global", null, null, {
+      gamepadAxes: { A: { axis: 3, dir: -1 } },
+    });
+    const button = { kind: "button", index: 3 } as const;
+    const next = applyBinding(base, "controller", "Pad 1", null, "A", button, "replace");
+    const resolved = resolveProfile(next, "Pad 1", null);
+    expect(resolved.gamepadButtons.A).toBe(3);
+    expect(resolved.gamepadAxes?.A).toBeNull();
+    expect(resolveProfile(next, null, null).gamepadAxes?.A).toEqual({ axis: 3, dir: -1 });
+  });
+
+  it("warns about the stick's D-pad default, and a swap takes the direction from it", () => {
+    const base = createEmptyProfileStore();
+    const up = { kind: "axis", axis: 1, dir: -1 } as const;
+    expect(findConflict(base.global, "A", up)).toBe("Up");
+    expect(findConflict({ ...base.global, analogToDpad: false }, "A", up)).toBeNull();
+
+    const swapped = applyBinding(base, "global", null, null, "A", up, "swap");
+    expect(swapped.global.gamepadAxes).toEqual({ A: { axis: 1, dir: -1 }, Up: null });
+  });
+
+  it("stores nothing for a D-pad direction bound to the stick that already moves it", () => {
+    const base = createEmptyProfileStore();
+    const up = { kind: "axis", axis: 1, dir: -1 } as const;
+    expect(applyBinding(base, "global", null, null, "Up", up, "replace")).toBe(base);
+  });
+
   it("swaps against the edited scope, not a higher-priority override", () => {
     const base = updateScopeProfile(createEmptyProfileStore(), "project", null, "proj-1", {
       keyboard: { B: "KeyC" },

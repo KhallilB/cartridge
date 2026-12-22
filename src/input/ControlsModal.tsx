@@ -7,6 +7,7 @@ import {
   findConflict,
   formatAxisBinding,
   formatKeyCode,
+  isBindableKey,
   resetScope,
   resolveScopeProfile,
   updateScopeProfile,
@@ -68,7 +69,7 @@ export function ControlsModal({
       : scope === "project" && !projectId
         ? "global"
         : scope;
-  const profile = resolveProfile(store, controllerId, projectId);
+  const profile = resolveScopeProfile(store, activeScope, controllerId, projectId);
 
   const commitCaptured = useCallback(
     (action: GbaAction, captured: CapturedInput, mode: "replace" | "swap") => {
@@ -123,6 +124,7 @@ export function ControlsModal({
       else commitCaptured(capturing, captured, "replace");
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (!isBindableKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.code === "Escape") {

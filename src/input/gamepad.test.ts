@@ -61,6 +61,31 @@ describe("GamepadInputSource", () => {
     expect(source2.poll(DEFAULT_GLOBAL_PROFILE).mask).toBe(GBA_KEY_BITS.Right | GBA_KEY_BITS.Up);
   });
 
+  it("presses a stick-bound action past the deadzone, without the D-pad when that is off", () => {
+    const profile = {
+      ...DEFAULT_GLOBAL_PROFILE,
+      analogToDpad: false,
+      gamepadAxes: { A: { axis: 0, dir: 1 as const }, B: { axis: 1, dir: -1 as const } },
+    };
+    const maskAt = (axes: number[]) =>
+      new GamepadInputSource({ getGamepads: () => [mockGamepad({ axes })] }).poll(profile).mask;
+    expect(maskAt([0.8, -0.8])).toBe(GBA_KEY_BITS.A | GBA_KEY_BITS.B);
+    expect(maskAt([-0.8, 0.8])).toBe(0);
+    expect(maskAt([0.34, -0.34])).toBe(0);
+  });
+
+  it("stops the stick moving the D-pad only in the direction another action took", () => {
+    const profile = {
+      ...DEFAULT_GLOBAL_PROFILE,
+      gamepadAxes: { A: { axis: 1, dir: -1 as const }, Up: null },
+    };
+    const maskAt = (y: number) =>
+      new GamepadInputSource({ getGamepads: () => [mockGamepad({ axes: [0, y] })] }).poll(profile)
+        .mask;
+    expect(maskAt(-0.8)).toBe(GBA_KEY_BITS.A);
+    expect(maskAt(0.8)).toBe(GBA_KEY_BITS.Down);
+  });
+
   it("immediately clears held bits when a gamepad disconnects", () => {
     let pads: (Gamepad | null)[] = [setButtons(mockGamepad(), [0, 14])];
     const source = new GamepadInputSource({ getGamepads: () => pads });

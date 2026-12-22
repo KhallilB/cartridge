@@ -14,6 +14,7 @@ import {
 } from "../input";
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DIALOG, inDialog } from "../ui/inDialog";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
@@ -518,7 +519,7 @@ export function EmulatorPane({
               </svg>
             </Button>
           </Tooltip>
-          <Tooltip content="Controls (⌘,)">
+          <ActionTooltip label="Configure controls" shortcut="⌘,">
             <Button
               ref={controlsTriggerRef}
               variant="ghost"
@@ -530,7 +531,7 @@ export function EmulatorPane({
             >
               Controls
             </Button>
-          </Tooltip>
+          </ActionTooltip>
         </div>
         <span
           className="emu-pad-status crt-voice-counts"

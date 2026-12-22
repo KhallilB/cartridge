@@ -15,6 +15,7 @@ import {
 import type { StudioClient } from "../ipc/client";
 import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
+import { inDialog } from "../ui/inDialog";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { EmulatorStage } from "./EmulatorStage";
@@ -61,8 +62,6 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
 });
 
 const KEY_PROBLEM = "Button press not sent";
-
-const inDialog = () => document.activeElement?.closest("dialog, [role='dialog']") != null;
 
 export function EmulatorPane({
   client,
@@ -561,7 +560,13 @@ export function EmulatorPane({
 
       <ControlsModal
         open={controlsOpen}
-        onOpenChange={setControlsOpen}
+        onOpenChange={(next) => {
+          // Loading a game replaces the button that may have opened this.
+          if (!controlsReturnRef.current?.isConnected) {
+            controlsReturnRef.current = gameRef.current ?? controlsTriggerRef.current;
+          }
+          setControlsOpen(next);
+        }}
         input={input}
         store={store}
         controllerId={controllerId}

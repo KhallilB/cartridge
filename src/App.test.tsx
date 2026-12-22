@@ -87,6 +87,24 @@ describe("App", () => {
     expect(running()).toBe(1);
   });
 
+  it("keeps Cmd+K from opening the palette over another dialog", async () => {
+    const { client } = playableApp();
+    render(<App client={client} />);
+    fireEvent.click(await emulator().findByRole("button", { name: "Controls" }));
+    const controls = await screen.findByRole("dialog", { name: "Controls" });
+    await waitFor(() => expect(controls.contains(document.activeElement)).toBe(true));
+    const palette = () => screen.queryByRole("dialog", { name: "Command palette" });
+    fireEvent.keyDown(controls, { key: "k", metaKey: true });
+    expect(palette()).toBeNull();
+
+    fireEvent.click(within(controls).getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(controls.isConnected).toBe(false));
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(palette()).toBeTruthy();
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(palette()).toBeNull();
+  });
+
   it("shows emulator notices as toasts", async () => {
     const { client } = playableApp();
     render(<App client={client} />);

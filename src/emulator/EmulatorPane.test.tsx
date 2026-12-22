@@ -649,6 +649,20 @@ describe("EmulatorPane controls", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Controls" }));
   });
 
+  it("returns focus to the game when what opened Controls has gone", async () => {
+    render(
+      <EmulatorPane client={fakeBackend().client} project={projectAt(0)} fetchFrame={fetchFrame} />,
+    );
+    await advance(FRAME_MS);
+    screen.getByRole("button", { name: "Play" }).focus();
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await advance(FRAME_MS);
+    reloadShortcut();
+    await advance(FRAME_MS * 2);
+    await press("Done");
+    expect(document.activeElement).toBe(game());
+  });
+
   it("never opens Controls later for a shortcut or project that is gone", async () => {
     const { show } = await playing();
     const controls = () => screen.queryByRole("dialog", { name: "Controls" });

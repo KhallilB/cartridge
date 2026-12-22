@@ -67,6 +67,28 @@ describe("RevisionTimeline", () => {
     );
   });
 
+  it("says why a restore failed, and lets it be tried again", async () => {
+    const invokeCommand = vi.fn().mockImplementation(async (name: string) => {
+      if (name === "changes_revert_propose") throw { code: "INTERNAL", message: "disk is full" };
+      return {};
+    });
+    const onNotify = vi.fn();
+    render(
+      <RevisionTimeline
+        projectId="proj-1"
+        headRev={3}
+        client={makeClient(invokeCommand)}
+        onCompareRevision={vi.fn()}
+        onNotify={onNotify}
+      />,
+    );
+    const restore = screen.getByRole("button", { name: "Restore v1" });
+    fireEvent.click(restore);
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+    await waitFor(() => expect(restore.hasAttribute("disabled")).toBe(false));
+    expect(onNotify).not.toHaveBeenCalled();
+  });
+
   it("shows original-game message when headRev is 0", () => {
     render(
       <RevisionTimeline

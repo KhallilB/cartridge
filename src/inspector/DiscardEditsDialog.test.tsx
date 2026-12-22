@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
-import type { ProposalSummary } from "../ipc/types";
+import type { ProjectSnapshot, ProposalSummary } from "../ipc/types";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -135,6 +135,52 @@ describe("leaving unsaved inspector edits", () => {
     reject_reason: null,
     expires_at: Math.floor(Date.now() / 1000) + 300,
     created_at: Math.floor(Date.now() / 1000),
+  });
+
+  it("asks before a record opened from its saved edit in Changes replaces them", async () => {
+    const preview = createPreviewStudioClient();
+    const edit = pending("p-saved", {
+      kind: "byte_patches",
+      schema_id: "rom_sections",
+      entity_id: "hdr-entry",
+      fields: { offset: { kind: "u32", value: 4 } },
+      patches: [{ offset: 0, bytes: [4] }],
+    });
+    const entry = (rev: number) => ({
+      schema_id: "rom_sections",
+      id: "hdr-entry",
+      fields: { offset: { kind: "u32", value: rev === 0 ? 0 : 4 } },
+    });
+    const client: StudioClient = {
+      ...preview,
+      invokeCommand: async (name, params) => {
+        if (name === "project_get") {
+          const base = (await preview.invokeCommand(name, params)) as ProjectSnapshot;
+          const capabilities = base.capabilities.map((c) =>
+            c.kind === "byte_diff" ? { ...c, available: true } : c,
+          );
+          return { ...base, capabilities, project: { ...base.project, head_rev: 1 } };
+        }
+        if (name === "entity_get") {
+          const base = (await preview.invokeCommand(name, { ...params, rev: 0 })) as object;
+          return { ...base, rev: 1 };
+        }
+        if (name === "proposal_list") return [{ ...edit, status: "committed" }];
+        if (name === "entity_get_batch") {
+          const rev = Number(params.rev);
+          return { project_id: params.project_id, rev, records: [entry(rev)] };
+        }
+        return preview.invokeCommand(name, params);
+      },
+    };
+    render(<App client={client} />);
+    await screen.findByRole("tab", { name: "Inspector" });
+    await editTitleBlock();
+    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
+    const changes = await screen.findByRole("tabpanel", { name: "Changes" });
+    fireEvent.click(await within(changes).findByRole("button", { name: /^Open .*hdr-entry/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    expect(await screen.findByRole("heading", { name: /hdr-entry/ })).toBeTruthy();
   });
 
   it.each([

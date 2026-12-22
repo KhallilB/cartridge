@@ -133,7 +133,8 @@ function makeHarness() {
 function LivePane({
   client,
   fetchFrame,
-}: Pick<ReturnType<typeof makeHarness>, "client" | "fetchFrame">) {
+  escapeCloses,
+}: Pick<ReturnType<typeof makeHarness>, "client" | "fetchFrame"> & { escapeCloses: boolean }) {
   const [store] = useState(() => createStudioStore(client));
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
   useEffect(() => {
@@ -146,13 +147,14 @@ function LivePane({
       project={projectAt()}
       fetchFrame={fetchFrame}
       agentKeys={state.emuAgentKeys}
+      escapeCloses={escapeCloses}
     />
   );
 }
 
-async function boot() {
+async function boot({ escapeCloses = false } = {}) {
   const h = makeHarness();
-  render(<LivePane client={h.client} fetchFrame={h.fetchFrame} />);
+  render(<LivePane client={h.client} fetchFrame={h.fetchFrame} escapeCloses={escapeCloses} />);
   await act(async () => {
     fireEvent.click(screen.getByRole("button", { name: "Play" }));
     await Promise.resolve();
@@ -313,8 +315,11 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     expect(h.getOwner()).toBe("agent");
   });
 
-  it("stops the agent on the first Escape, even with a tooltip open", async () => {
-    const h = await boot();
+  it.each([
+    { escapeCloses: false, does: "stops the agent", stops: 1, owner: "human" },
+    { escapeCloses: true, does: "leaves the agent for a panel to close", stops: 0, owner: "agent" },
+  ])("$does on the first Escape with a tooltip open", async ({ escapeCloses, stops, owner }) => {
+    const h = await boot({ escapeCloses });
     fireEvent.click(screen.getByRole("button", { name: "Agent" }));
     await act(async () => {
       screen.getByRole("button", { name: "Next frame" }).focus();
@@ -326,8 +331,8 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     await act(async () => {
       await Promise.resolve();
     });
-    expect(h.cancelInFlight).toHaveBeenCalledTimes(1);
-    expect(h.getOwner()).toBe("human");
+    expect(h.cancelInFlight).toHaveBeenCalledTimes(stops);
+    expect(h.getOwner()).toBe(owner);
   });
 
   it.each(["metaKey", "ctrlKey"])("does not take over for a %s shortcut", async (modifier) => {

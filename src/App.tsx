@@ -183,8 +183,6 @@ export function App({
   }, []);
   const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
-  const [explorerOpen, setExplorerOpen] = useState(true);
-  const [emulatorOpen, setEmulatorOpen] = useState(true);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
   const [agentSetupOpen, setAgentSetupOpen] = useState(false);
@@ -229,14 +227,6 @@ export function App({
         e.preventDefault();
         const dialogOpen = openDialogShown || newProjectOpen || mcpDialogOpen || agentSetupOpen;
         if (!dialogOpen) setPaletteOpen((prev) => !prev && !inDialog());
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b" && !inDialog()) {
-        e.preventDefault();
-        setExplorerOpen((prev) => !prev);
-      }
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "e" && !inDialog()) {
-        e.preventDefault();
-        setEmulatorOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -341,10 +331,6 @@ export function App({
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
         state={state}
-        explorerOpen={explorerOpen}
-        onToggleExplorer={() => setExplorerOpen((prev) => !prev)}
-        emulatorOpen={emulatorOpen}
-        onToggleEmulator={() => setEmulatorOpen((prev) => !prev)}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenProject={canOpen ? () => setOpenDialogShown(true) : undefined}
         onReconnect={() => {

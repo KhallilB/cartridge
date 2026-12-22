@@ -103,31 +103,3 @@
 .kb-button-label {
   font-weight: var(--crt-weight-semibold);
 }
-
-/* Explicit overlay stacking layers so workbench canvases never bleed above popups. */
-:root {
-  --crt-z-base: 0;
-  --crt-z-overlay: 100;
-  --crt-z-dialog: 200;
-  --crt-z-popover: 300;
-  --crt-z-tooltip: 400;
-}
-
-.kb-dialog-backdrop {
-  z-index: var(--crt-z-dialog);
-}
-
-.kb-dialog-positioner,
-.kb-dialog-popup {
-  z-index: var(--crt-z-dialog);
-}
-
-.kb-popover-positioner,
-.kb-menu-positioner,
-.kb-select-positioner {
-  z-index: var(--crt-z-popover);
-}
-
-.kb-tooltip-positioner {
-  z-index: var(--crt-z-tooltip);
-}

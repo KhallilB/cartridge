@@ -78,12 +78,7 @@ export function HexDiffView({
   };
 
   return (
-    <Tabs
-      className="wb-workspace-tabs"
-      value={tab}
-      onValueChange={(value) => isTab(value) && onTabChange(value)}
-      size="sm"
-    >
+    <Tabs value={tab} onValueChange={(value) => isTab(value) && onTabChange(value)} size="sm">
       {/* Focus returning here when the palette closes must not switch tabs. */}
       <Tabs.List aria-label="Workspace views" activateOnFocus={false}>
         <Tabs.Tab value="inspector" ref={inspectorTabRef}>
@@ -160,7 +155,7 @@ export function HexDiffView({
         <Tabs.Panel value="map">{gated("map_view", map(mapView, setMapView))}</Tabs.Panel>
       )}
       {agent && (
-        <Tabs.Panel value="agent" className="wb-chat-panel" keepMounted>
+        <Tabs.Panel value="agent" keepMounted>
           {agent}
         </Tabs.Panel>
       )}

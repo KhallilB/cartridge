@@ -1,7 +1,5 @@
 .crt-dock-btn {
   position: relative;
-  isolation: isolate;
-  z-index: 0;
   display: inline-block;
   padding: 0;
   margin: 0;

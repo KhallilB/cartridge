@@ -23,32 +23,3 @@
 .hex-table {
   white-space: pre;
 }
-
-/* Full-height flex container so Agent Chat fills the pane with a sticky composer. */
-.wb-workspace-tabs {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-}
-
-.wb-workspace-tabs > .kb-tabs-list {
-  flex-shrink: 0;
-}
-
-.wb-workspace-tabs > .kb-tabs-panel {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-
-.wb-workspace-tabs > .wb-chat-panel {
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  padding-top: var(--crt-space-2);
-}
-
-.wb-workspace-tabs > .wb-chat-panel[hidden] {
-  display: none;
-}

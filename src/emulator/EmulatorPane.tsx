@@ -14,11 +14,13 @@ import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DEFAULT_SCHEME_ID } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { AgentInputOverlay } from "./AgentInputOverlay";
 import { EmulatorStage } from "./EmulatorStage";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
 import {
   GBA_HEIGHT,
   GBA_WIDTH,
+  type InputOwner,
   describeStateError,
   isRunningHead,
   parseFrameCapture,
@@ -43,6 +45,8 @@ export interface EmulatorPaneProps {
   readonly onNotify?: (notice: EmulatorNotice) => void;
   readonly onLoadedRevChange?: (rev: number | null) => void;
   readonly fetchFrame?: FetchFrame;
+  /** Supplied by App so studioStore remains the sole studio-event subscriber. */
+  readonly agentKeys?: number;
 }
 
 interface Problem {
@@ -59,7 +63,8 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
 
 const KEY_PROBLEM = "Button press not sent";
 
-const inDialog = () => document.activeElement?.closest("dialog, [role='dialog']") != null;
+const DIALOG = "dialog, [role='dialog']";
+const inDialog = () => document.activeElement?.closest(DIALOG) != null;
 
 export function EmulatorPane({
   client,
@@ -67,13 +72,14 @@ export function EmulatorPane({
   onNotify,
   onLoadedRevChange,
   fetchFrame = fetchTauriFrame,
+  agentKeys = 0,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
   const headRev = project?.project.head_rev ?? 0;
   const playtest = project?.capabilities.find((c) => c.kind === "playtest");
   const canPlay = playtest?.available === true;
 
-  const { view, pollError, run, read, control } = useEmulatorSession(client, canPlay);
+  const { view, pollError, run, read, control, handOver } = useEmulatorSession(client, canPlay);
   const [issue, setIssue] = useState<Problem | null>(null);
   const [loading, setLoading] = useState(false);
   const [slot, setSlot] = useState("0");
@@ -102,6 +108,35 @@ export function EmulatorPane({
   useEffect(() => {
     onLoadedRevChange?.(loadedRev);
   }, [loadedRev, onLoadedRevChange]);
+  const inputOwner = status?.inputOwner ?? "human";
+  // A ref keeps the callback below stable; a new one makes the stage release the player's keys.
+  const inputOwnerRef = useRef(inputOwner);
+  useEffect(() => {
+    inputOwnerRef.current = inputOwner;
+  }, [inputOwner]);
+
+  const changeInputOwner = useCallback(
+    async (owner: InputOwner) => {
+      const previous = inputOwnerRef.current;
+      // One key press asks twice before React renders; only the first may hand over.
+      inputOwnerRef.current = owner;
+      const res = await handOver(owner);
+      if (res.ok) return;
+      inputOwnerRef.current = previous;
+      setIssue(problem("Controller handoff failed", res.error));
+    },
+    [handOver],
+  );
+
+  const revokeAgentLease = useCallback(() => {
+    if (inputOwnerRef.current !== "agent") return;
+    void changeInputOwner("human");
+  }, [changeInputOwner]);
+
+  const stopAgent = useCallback(() => {
+    void client.mcp?.cancelInFlight?.();
+    revokeAgentLease();
+  }, [client, revokeAgentLease]);
   const seated =
     status !== null &&
     project !== null &&
@@ -174,6 +209,26 @@ export function EmulatorPane({
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
   }, [reload]);
+
+  useEffect(() => {
+    // Asks the target, since the dialog may have closed by the time the key arrives.
+    const isStop = (e: KeyboardEvent) =>
+      e.key === "Escape" && !(e.target instanceof Element && e.target.closest(DIALOG));
+    // Not captured, so whatever has focus gets to use Escape first.
+    const onKey = (e: KeyboardEvent) => {
+      if (isStop(e) && !e.defaultPrevented) stopAgent();
+    };
+    // An open tooltip swallows Escape, and must not cost the player the stop.
+    const onKeyWithTooltip = (e: KeyboardEvent) => {
+      if (isStop(e) && document.querySelector(".kb-tooltip")) stopAgent();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKeyWithTooltip, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKeyWithTooltip, { capture: true });
+    };
+  }, [stopAgent]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -335,6 +390,8 @@ export function EmulatorPane({
           onPicture={onPicture}
           input={input}
           projectId={projectId}
+          onHumanInput={revokeAgentLease}
+          overlay={inputOwner === "agent" ? <AgentInputOverlay keys={agentKeys} /> : null}
         />
       )}
 
@@ -427,6 +484,32 @@ export function EmulatorPane({
             </Button>
           </Tooltip>
         </div>
+        <ToggleGroup
+          aria-label="Controller owner"
+          className="emu-handoff"
+          disabled={status === null}
+          value={[inputOwner]}
+          onValueChange={(next) => {
+            const picked = next.find((v) => v !== inputOwner);
+            if (picked === "human" || picked === "agent") void changeInputOwner(picked);
+          }}
+        >
+          <ToggleButton value="human" size="sm">
+            Human
+          </ToggleButton>
+          <ToggleButton value="agent" size="sm">
+            Agent
+          </ToggleButton>
+        </ToggleGroup>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="emu-stop-agent"
+          disabled={status === null}
+          onClick={stopAgent}
+        >
+          Stop Agent
+        </Button>
         <ToggleGroup
           aria-label="Speed"
           className="emu-speed"

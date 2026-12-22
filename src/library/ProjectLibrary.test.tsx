@@ -103,11 +103,13 @@ function setup(
     onNewProject?: () => void;
     activeProjectId?: string | null;
     onDialogChange?: (open: boolean) => void;
+    failing?: string;
   } = {},
 ) {
   let projects = overrides.projects ?? sampleProjects();
   const library = overrides.library ?? sampleLibrary();
   const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    if (name === overrides.failing) throw { code: "INTERNAL", message: "disk is full" };
     switch (name) {
       case "project_list":
         return { items: projects, next_offset: null };
@@ -245,7 +247,7 @@ describe("ProjectLibrary", () => {
     expect(document.activeElement).toBe(afterCancel);
 
     fireEvent.click(await rename());
-    fireEvent.keyDown(editor(), { key: "Enter" });
+    fireEvent.submit(editor());
     const afterSave = await rename();
     await waitFor(() => expect(document.activeElement).toBe(afterSave));
   });
@@ -253,13 +255,38 @@ describe("ProjectLibrary", () => {
   it("cancels a rename on Escape without closing the dialog around it", async () => {
     const onDialogChange = vi.fn();
     setup({ onDialogChange });
-    fireEvent.click(await screen.findByRole("button", { name: "Rename Balanced Run" }));
-    fireEvent.keyDown(screen.getByRole("textbox", { name: /Project name/i }), { key: "Escape" });
+    for (const [role, name] of [
+      ["textbox", /Project name/i],
+      ["button", "Save"],
+    ] as const) {
+      fireEvent.click(await screen.findByRole("button", { name: "Rename Balanced Run" }));
+      fireEvent.keyDown(screen.getByRole(role, { name }), { key: "Escape" });
 
-    expect(onDialogChange).not.toHaveBeenCalled();
-    expect(document.activeElement).toBe(
-      screen.getByRole("button", { name: "Rename Balanced Run" }),
-    );
+      expect(onDialogChange).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(
+        screen.getByRole("button", { name: "Rename Balanced Run" }),
+      );
+    }
+  });
+
+  it("drops a failed rename's error once the rename is cancelled", async () => {
+    setup({ failing: "project_rename" });
+    fireEvent.click(await screen.findByRole("button", { name: "Rename Balanced Run" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("closes the confirmation when a delete fails, so its error can be read", async () => {
+    setup({ failing: "project_delete" });
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is full");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByText("Hard Mode")).toBeTruthy();
   });
 
   it("requires confirmation before deleting and states shared base ROM stays intact", async () => {

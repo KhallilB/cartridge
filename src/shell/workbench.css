@@ -19,6 +19,9 @@ body,
 }
 
 .wb-shell {
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
   display: grid;
   grid-template-rows: 50px minmax(0, 1fr) auto 38px;
   height: 100vh;
@@ -119,6 +122,27 @@ body,
   overflow: hidden;
 }
 
+.wb-shell[data-explorer-open="false"][data-emulator-open="true"] .wb-panes {
+  grid-template-columns: minmax(360px, 1fr) minmax(380px, 44%);
+}
+
+.wb-shell[data-explorer-open="true"][data-emulator-open="false"] .wb-panes {
+  grid-template-columns: 220px minmax(360px, 1fr);
+}
+
+.wb-shell[data-explorer-open="false"][data-emulator-open="false"] .wb-panes {
+  grid-template-columns: 1fr;
+}
+
+.wb-shell[data-explorer-open="false"] .wb-pane-explorer,
+.wb-shell[data-emulator-open="false"] .wb-pane-emulator {
+  display: none;
+}
+
+.wb-shell[data-emulator-open="false"] .wb-pane-main {
+  border-right: none;
+}
+
 .wb-pane {
   display: flex;
   flex-direction: column;
@@ -154,6 +178,9 @@ body,
 }
 
 .wb-emulator-well {
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
   flex: 1;
   min-height: 0;
   overflow: auto;

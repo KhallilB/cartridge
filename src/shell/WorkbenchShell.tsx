@@ -20,6 +20,10 @@ export interface WorkbenchShellProps {
   readonly onOpenMcp?: () => void;
   /** Toolbar toggle for following agent.focus events. */
   readonly followAgentControl?: ReactNode;
+  readonly explorerOpen?: boolean;
+  readonly onToggleExplorer?: () => void;
+  readonly emulatorOpen?: boolean;
+  readonly onToggleEmulator?: () => void;
   readonly schemeId?: SchemeId;
   readonly explorer?: ReactNode;
   readonly workspace?: ReactNode;
@@ -35,6 +39,10 @@ export function WorkbenchShell({
   exportPatchAction,
   onOpenMcp,
   followAgentControl,
+  explorerOpen = true,
+  onToggleExplorer,
+  emulatorOpen = true,
+  onToggleEmulator,
   schemeId,
   explorer,
   workspace,
@@ -64,6 +72,8 @@ export function WorkbenchShell({
       data-motion={motion.reduced ? "reduced" : "auto"}
       data-kb-surface="flat"
       data-scheme={activeScheme}
+      data-explorer-open={explorerOpen ? "true" : "false"}
+      data-emulator-open={emulatorOpen ? "true" : "false"}
       style={schemeVars}
     >
       <header className="wb-topbar">
@@ -128,6 +138,58 @@ export function WorkbenchShell({
         </div>
 
         <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
+          {onToggleExplorer && (
+            <ActionTooltip label={explorerOpen ? "Hide explorer" : "Show explorer"} shortcut="⌘B">
+              <Button
+                variant={explorerOpen ? "ghost" : "secondary"}
+                size="icon"
+                aria-label="Toggle explorer"
+                aria-pressed={explorerOpen}
+                onClick={onToggleExplorer}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                  <path d="M6 2.5v11" />
+                </svg>
+              </Button>
+            </ActionTooltip>
+          )}
+          {onToggleEmulator && (
+            <ActionTooltip label={emulatorOpen ? "Hide emulator" : "Show emulator"} shortcut="⌘E">
+              <Button
+                variant={emulatorOpen ? "ghost" : "secondary"}
+                size="icon"
+                aria-label="Toggle emulator"
+                aria-pressed={emulatorOpen}
+                onClick={onToggleEmulator}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect x="2" y="2.5" width="12" height="11" rx="2" />
+                  <path d="M10 2.5v11" />
+                </svg>
+              </Button>
+            </ActionTooltip>
+          )}
           <ActionTooltip label="Resync workspace">
             <Button
               variant="ghost"
@@ -182,7 +244,7 @@ export function WorkbenchShell({
       </header>
 
       <div className="wb-panes">
-        <nav className="wb-pane" aria-label="Explorer">
+        <nav className="wb-pane wb-pane-explorer" aria-label="Explorer">
           <div className="wb-pane-header crt-voice-names">
             <span>Explorer</span>
             <span className="crt-voice-counts">
@@ -192,7 +254,7 @@ export function WorkbenchShell({
           <div className="wb-pane-body">{explorer}</div>
         </nav>
 
-        <main className="wb-pane" aria-label="Workspace">
+        <main className="wb-pane wb-pane-main" aria-label="Workspace">
           <div className="wb-pane-header crt-voice-names">
             <span>Inspector / Map</span>
             <span className="crt-voice-counts">
@@ -204,7 +266,7 @@ export function WorkbenchShell({
           <div className="wb-pane-body">{workspace}</div>
         </main>
 
-        <aside className="wb-pane" aria-label="Emulator">
+        <aside className="wb-pane wb-pane-emulator" aria-label="Emulator">
           <div className="wb-emulator-well" data-kb-surface="recessed">
             {emulator}
           </div>

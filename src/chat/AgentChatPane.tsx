@@ -1,4 +1,4 @@
-import { Badge, Button, Callout, Input, Textarea } from "@kb.ui/react";
+import { Badge, Button, Input, Textarea } from "@kb.ui/react";
 import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseCheckpointListResponse, parseErrorPayload } from "../ipc/contracts";
@@ -9,8 +9,10 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
+import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
 import { AgentOnboarding } from "./AgentOnboarding";
+import { ChatMarkdown } from "./ChatMarkdown";
 import { ChatProposalCard } from "./ChatProposalCard";
 import { type ChatItem, TURN_CANCELLED, buildChatTimeline } from "./model";
 import "./chat.css";
@@ -22,6 +24,12 @@ const TOOL_TONE = {
   started: "info",
   stopped: "neutral",
 } as const;
+const STARTER_PROMPTS = [
+  "Summarize this ROM and what can be edited",
+  "List the available schemas and sample records",
+  "Suggest a safe change I can review",
+] as const;
+
 const revOf = (res: unknown, fb: number) =>
   typeof res === "object" && res !== null && "rev" in res && typeof res.rev === "number"
     ? res.rev
@@ -45,12 +53,15 @@ export interface AgentChatPaneProps {
   }) => void;
 }
 
-/** Interactive agent chat docked inside <main> so the right-column emulator stays visible. */
+/** Full-height agent chat workspace with Markdown formatting, code highlighting, and sticky composer. */
 export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
-  const { schemas = EMPTY_SCHEMAS, onCommitted, onBeforeRewind, onNotify } = props;
+  const { schemas = EMPTY_SCHEMAS } = props;
+  const { onCommitted, onBeforeRewind, onNotify } = props;
   const [prompt, setPrompt] = useState("");
   const promptRef = useRef<HTMLTextAreaElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
   const [streaming, setStreaming] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [status, setStatus] = useState<AgentStatus | null>(null);
@@ -60,11 +71,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [error, setError] = useState<string | null>(null);
   const [savedPins, setSavedPins] = useState<readonly CheckpointRecord[]>([]);
   const agent = client.agent;
+
   // Closing the project takes the Stop button away, so stop its turn and forget the chat too.
   useEffect(() => {
     if (!agent) return;
     return () => void agent.newChat(projectId).catch(() => {});
   }, [agent, projectId]);
+
   useEffect(() => {
     let active = true;
     void client
@@ -78,6 +91,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       active = false;
     };
   }, [client, projectId]);
+
   const items = useMemo(() => {
     const live = buildChatTimeline(activity, proposals);
     const seenPins = new Set(
@@ -97,11 +111,38 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       }));
     return [...pins, ...pending, ...live];
   }, [activity, proposals, savedPins]);
+
   const behind = loadedRev !== null && headRev > loadedRev;
+
+  // Track bottom proximity before updates arrive so tall cards or replies keep auto-scrolling.
+  const handleScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickToBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+  };
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el || items.length === 0 || !stickToBottomRef.current) return;
+    el.scrollTop = el.scrollHeight;
+  }, [items]);
+
+  const resizeComposer = () => {
+    const el = promptRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  };
+
+  const handlePromptChange = (next: string) => {
+    setPrompt(next);
+    resizeComposer();
+  };
 
   const cancel = () => agent && streaming && void agent.cancelTurn();
   const notify = (title: string, description: string) =>
     onNotify?.({ title, description, type: "success" });
+
   const run = async (key: string, fn: () => Promise<void>) => {
     setError(null);
     setBusyKey(key);
@@ -113,12 +154,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       setBusyKey(null);
     }
   };
-  const send = async (e: FormEvent) => {
-    e.preventDefault();
+
+  const submitPrompt = async () => {
     const text = prompt.trim();
     if (!agent || !text || streaming) return;
     setError(null);
     setPrompt("");
+    if (promptRef.current) promptRef.current.style.height = "auto";
     setStreaming(true);
     // Send is disabled while streaming, which would drop focus and leave Esc unheard.
     promptRef.current?.focus();
@@ -132,6 +174,19 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       setStreaming(false);
     }
   };
+
+  const send = (e: FormEvent) => {
+    e.preventDefault();
+    void submitPrompt();
+  };
+
+  const onComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void submitPrompt();
+    }
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape" && streaming) {
       e.preventDefault();
@@ -157,7 +212,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       return (
         <div key={item.id} className="crt-chat-prompt">
           <span className="wb-palette-meta crt-voice-names">You</span>
-          <p className="crt-voice-reads">{item.text}</p>
+          <p className="crt-chat-prompt-bubble crt-voice-reads">{item.text}</p>
         </div>
       );
     if (item.kind === "stopped")
@@ -168,9 +223,13 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       );
     if (item.kind === "assistant")
       return (
-        <p key={item.id} className="crt-chat-prose crt-voice-reads">
-          {item.text || (item.done ? "" : "…")}
-        </p>
+        <div key={item.id} className="crt-chat-assistant">
+          {item.text ? (
+            <ChatMarkdown content={item.text} />
+          ) : item.done ? null : (
+            <p className="crt-chat-streaming-dot">…</p>
+          )}
+        </div>
       );
     if (item.kind === "tool")
       return (
@@ -184,9 +243,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       );
     if (item.kind === "error")
       return (
-        <Callout key={item.id} tone="danger" role="alert" title={item.code} icon="ERR">
+        <SlimAlert key={item.id} tone="danger" title={item.code}>
           {item.message}
-        </Callout>
+        </SlimAlert>
       );
     if (item.kind === "proposal")
       return item.proposal?.status === "pending" ? (
@@ -322,80 +381,116 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {status.model}
           </Badge>
         )}
-        {agent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="crt-agent-actions-end"
-            disabled={streaming}
-            onClick={() =>
-              void run("new-chat", async () => {
-                await agent.newChat(projectId);
-                promptRef.current?.focus();
-              })
-            }
-          >
-            New chat
-          </Button>
-        )}
-        {agent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              void run("config", async () => {
-                try {
-                  setStatus(await agent.status());
-                } finally {
-                  // Setup is where unreadable settings get repaired, so open it either way.
-                  setSetupOpen(true);
-                }
-              })
-            }
-          >
-            Configure agent
-          </Button>
-        )}
-      </div>
-      {error && (
-        <Callout tone="danger" role="alert" title="Agent error" icon="ERR">
-          {error}
-        </Callout>
-      )}
-      <div className="crt-chat-feed" aria-live="polite">
-        {items.length === 0 && (
-          <p className="wb-empty crt-voice-reads">
-            {agent
-              ? "Ask the agent to inspect or suggest changes. Suggestions arrive as clear glass."
-              : "In-app agent is available in the desktop app."}
-          </p>
-        )}
-        {items.map(renderItem)}
-      </div>
-      <form className="crt-chat-composer" onSubmit={(e) => void send(e)}>
-        <Textarea
-          ref={promptRef}
-          label="Message"
-          rows={2}
-          resize="vertical"
-          value={prompt}
-          onValueChange={setPrompt}
-          disabled={!agent}
-          placeholder="Ask the agent to inspect entities or propose edits…"
-        />
-        <div className="crt-agent-actions">
-          <Button type="submit" variant="primary" size="sm" disabled={!agent || streaming}>
-            Send
-          </Button>
-          {streaming && (
-            <Button type="button" variant="secondary" size="sm" onClick={cancel}>
-              Stop (Esc)
+        <div className="crt-chat-row crt-agent-actions-end">
+          {agent && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={streaming}
+              onClick={() =>
+                void run("new-chat", async () => {
+                  await agent.newChat(projectId);
+                  promptRef.current?.focus();
+                })
+              }
+            >
+              New chat
+            </Button>
+          )}
+          {agent && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() =>
+                void run("config", async () => {
+                  try {
+                    setStatus(await agent.status());
+                  } finally {
+                    // Setup is where unreadable settings get repaired, so open it either way.
+                    setSetupOpen(true);
+                  }
+                })
+              }
+            >
+              Configure agent
             </Button>
           )}
         </div>
-      </form>
+      </div>
+
+      {error && (
+        <SlimAlert tone="danger" title="Agent error" onDismiss={() => setError(null)}>
+          {error}
+        </SlimAlert>
+      )}
+
+      <div ref={scrollRef} className="crt-chat-scroll" aria-live="polite" onScroll={handleScroll}>
+        <div className="crt-chat-column">
+          {items.length === 0 ? (
+            <div className="crt-chat-empty">
+              <h2 className="crt-chat-empty-title crt-voice-names">What should we change?</h2>
+              <p className="crt-chat-empty-sub">
+                {agent
+                  ? "Ask to inspect data, explain bytes, or suggest edits. Every change waits for your approval."
+                  : "In-app chat runs in the desktop app."}
+              </p>
+              {agent && (
+                <div className="crt-chat-starters">
+                  {STARTER_PROMPTS.map((starter) => (
+                    <Button
+                      key={starter}
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setPrompt(starter);
+                        promptRef.current?.focus();
+                      }}
+                    >
+                      {starter}
+                    </Button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : (
+            items.map(renderItem)
+          )}
+        </div>
+      </div>
+
+      <div className="crt-chat-composer-wrap">
+        <form className="crt-chat-composer" onSubmit={send}>
+          <Textarea
+            ref={promptRef}
+            label="Message"
+            visuallyHidden
+            className="crt-chat-textarea"
+            rows={1}
+            resize="none"
+            value={prompt}
+            onValueChange={handlePromptChange}
+            onKeyDown={onComposerKeyDown}
+            disabled={!agent}
+            placeholder="Message the agent…"
+          />
+          <div className="crt-chat-composer-bar">
+            <span className="crt-chat-composer-hint">Enter to send · Shift+Enter newline</span>
+            <div className="crt-agent-actions">
+              {streaming && (
+                <Button type="button" variant="secondary" size="sm" onClick={cancel}>
+                  Stop (Esc)
+                </Button>
+              )}
+              <Button type="submit" variant="primary" size="sm" disabled={!agent || streaming}>
+                Send
+              </Button>
+            </div>
+          </div>
+        </form>
+      </div>
     </section>
   );
 }

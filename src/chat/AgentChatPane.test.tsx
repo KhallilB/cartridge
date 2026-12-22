@@ -513,4 +513,63 @@ describe("AgentChatPane", () => {
     fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
     expect(await screen.findByRole("heading", { name: "Connect an agent" })).toBeTruthy();
   });
+
+  it("follows tall output when previously near the bottom and preserves viewport after scrolling up", () => {
+    const client = makeClient(makeAgent());
+    const { container, rerender } = render(
+      <AgentChatPane
+        client={client}
+        projectId="proj-1"
+        headRev={1}
+        activity={[ev(1, "agent.message", { turn_id: "t1", delta: "hi", done: true })]}
+        proposals={[]}
+      />,
+    );
+    const scroller = container.querySelector(".crt-chat-scroll") as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+
+    let scrollHeight = 400;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 300 });
+    Object.defineProperty(scroller, "scrollHeight", {
+      configurable: true,
+      get: () => scrollHeight,
+    });
+
+    // User is near the bottom before a tall (+500px) update lands.
+    scroller.scrollTop = 100;
+    fireEvent.scroll(scroller);
+    scrollHeight = 900;
+    rerender(
+      <AgentChatPane
+        client={client}
+        projectId="proj-1"
+        headRev={1}
+        activity={[
+          ev(1, "agent.message", { turn_id: "t1", delta: "hi", done: true }),
+          ev(2, "agent.message", { turn_id: "t2", delta: "tall reply", done: true }),
+        ]}
+        proposals={[]}
+      />,
+    );
+    expect(scroller.scrollTop).toBe(900);
+
+    // User scrolls well above the bottom threshold; next update must not yank scrollTop.
+    scroller.scrollTop = 50;
+    fireEvent.scroll(scroller);
+    scrollHeight = 1400;
+    rerender(
+      <AgentChatPane
+        client={client}
+        projectId="proj-1"
+        headRev={1}
+        activity={[
+          ev(1, "agent.message", { turn_id: "t1", delta: "hi", done: true }),
+          ev(2, "agent.message", { turn_id: "t2", delta: "tall reply", done: true }),
+          ev(3, "agent.message", { turn_id: "t3", delta: "another reply", done: true }),
+        ]}
+        proposals={[]}
+      />,
+    );
+    expect(scroller.scrollTop).toBe(50);
+  });
 });

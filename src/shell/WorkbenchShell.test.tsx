@@ -646,4 +646,43 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(mcpItem).toBeTruthy();
     expect(resyncItem).toBeTruthy();
   });
+
+  it("toggles explorer and emulator panes via toolbar, Cmd/Ctrl+B, and Cmd/Ctrl+E, suppressed in dialogs", async () => {
+    const { container } = render(<App client={createPreviewStudioClient()} />);
+    await waitFor(() => expect(container.querySelector(".wb-shell")).not.toBeNull());
+    const shell = container.querySelector(".wb-shell") as HTMLElement;
+    const explorerBtn = screen.getByRole("button", { name: "Toggle explorer" });
+    const emulatorBtn = screen.getByRole("button", { name: "Toggle emulator" });
+
+    expect(shell.getAttribute("data-explorer-open")).toBe("true");
+    expect(shell.getAttribute("data-emulator-open")).toBe("true");
+    expect(explorerBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(emulatorBtn.getAttribute("aria-pressed")).toBe("true");
+
+    // Toolbar clicks toggle visibility state.
+    fireEvent.click(explorerBtn);
+    expect(shell.getAttribute("data-explorer-open")).toBe("false");
+    expect(explorerBtn.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(emulatorBtn);
+    expect(shell.getAttribute("data-emulator-open")).toBe("false");
+    expect(emulatorBtn.getAttribute("aria-pressed")).toBe("false");
+
+    // Cmd/Ctrl+B and Cmd/Ctrl+E restore and toggle again.
+    fireEvent.keyDown(window, { key: "b", metaKey: true });
+    expect(shell.getAttribute("data-explorer-open")).toBe("true");
+    fireEvent.keyDown(window, { key: "e", ctrlKey: true });
+    expect(shell.getAttribute("data-emulator-open")).toBe("true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(shell.getAttribute("data-explorer-open")).toBe("false");
+    fireEvent.keyDown(window, { key: "e", metaKey: true });
+    expect(shell.getAttribute("data-emulator-open")).toBe("false");
+
+    // Shortcuts are suppressed while a dialog (CommandPalette) is open.
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const paletteInput = await screen.findByRole("combobox", { name: "Search entities" });
+    fireEvent.keyDown(paletteInput, { key: "b", metaKey: true });
+    fireEvent.keyDown(paletteInput, { key: "e", ctrlKey: true });
+    expect(shell.getAttribute("data-explorer-open")).toBe("false");
+    expect(shell.getAttribute("data-emulator-open")).toBe("false");
+  });
 });

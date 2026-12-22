@@ -147,6 +147,7 @@ pub fn run() {
             runtime::emulator::emu_frame,
             mcp::connection::mcp_connection,
             mcp::outside_agents::mcp_outside_agents,
+            mcp::connect_agent::mcp_connect_agent,
             mcp::connection::mcp_session_token,
             mcp::connection::mcp_cancel,
         ])

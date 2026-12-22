@@ -35,3 +35,4 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0011](ADR-0011-optional-source-backed-gba-workspaces.md) | Optional source-backed GBA workspaces and sandboxed external build boundary | Proposed |
 | [ADR-0012](ADR-0012-profile-declared-fixed-opponent-battle-types.md) | Profiles declare which trainer battle types have a fixed opponent | Accepted |
 | [ADR-0013](ADR-0013-player-owned-input-lease.md) | The player owns the game's controls and lends them to agents | Accepted |
+| [ADR-0014](ADR-0014-connect-agents-by-editing-their-settings.md) | Connect outside agents by editing their settings file | Accepted |

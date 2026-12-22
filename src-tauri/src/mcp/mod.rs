@@ -1,3 +1,4 @@
+pub mod connect_agent;
 pub mod connection;
 pub mod gateway;
 pub mod http;

@@ -183,7 +183,8 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     });
     expect(h.getOwner()).toBe("agent");
 
-    fireEvent.keyDown(screen.getByRole("application"), { code: "KeyZ", key: "z" });
+    // Any key counts, not just the game's buttons.
+    fireEvent.keyDown(screen.getByRole("application"), { code: "KeyP", key: "p" });
     await act(async () => {
       await Promise.resolve();
     });
@@ -261,6 +262,23 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     }
     expect(h.cancelInFlight).not.toHaveBeenCalled();
     expect(h.getOwner()).toBe("agent");
+  });
+
+  it("stops the agent on the first Escape, even with a tooltip open", async () => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(async () => {
+      screen.getByRole("button", { name: "Step frame" }).focus();
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(screen.getByText("Step frame", { selector: ".kb-tooltip" })).toBeTruthy();
+
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(h.cancelInFlight).toHaveBeenCalledTimes(1);
+    expect(h.getOwner()).toBe("human");
   });
 
   it("cancels in-flight MCP calls on Stop Agent button and Escape key", async () => {

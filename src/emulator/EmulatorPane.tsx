@@ -250,15 +250,23 @@ export function EmulatorPane({
   }, [reload]);
 
   useEffect(() => {
+    // Asks the target, since the dialog may have closed by the time the key arrives.
+    const isStop = (e: KeyboardEvent) =>
+      e.key === "Escape" && !(e.target instanceof Element && e.target.closest(DIALOG));
     // Not captured, so whatever has focus gets to use Escape first.
-    const onEscape = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      // Asks the target, since the dialog may have closed by now.
-      if (e.target instanceof Element && e.target.closest(DIALOG)) return;
-      stopAgent();
+    const onKey = (e: KeyboardEvent) => {
+      if (isStop(e) && !e.defaultPrevented) stopAgent();
     };
-    window.addEventListener("keydown", onEscape);
-    return () => window.removeEventListener("keydown", onEscape);
+    // An open tooltip swallows Escape, and must not cost the player the stop.
+    const onKeyWithTooltip = (e: KeyboardEvent) => {
+      if (isStop(e) && document.querySelector(".kb-tooltip")) stopAgent();
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKeyWithTooltip, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKeyWithTooltip, { capture: true });
+    };
   }, [stopAgent]);
 
   useEffect(() => {

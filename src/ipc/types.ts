@@ -64,6 +64,37 @@ export interface ProjectSummary {
   readonly created_at: number;
 }
 
+export interface LayerSummary {
+  readonly layer: number;
+  readonly profile_id: string | null;
+  readonly profile_title: string | null;
+  readonly downgrade_reason: string | null;
+}
+
+export interface ProjectListItem extends ProjectSummary, LayerSummary {
+  readonly header: RomHeader | null;
+}
+
+export interface RomLibraryEntry extends LayerSummary {
+  readonly base_blob_sha256: string;
+  readonly project_count: number;
+  readonly latest_created_at: number;
+  readonly header: RomHeader | null;
+}
+
+export interface RomProbeResult extends LayerSummary {
+  readonly header: RomHeader;
+  readonly capabilities: readonly CapabilityDescriptor[];
+}
+
+export interface WorkspaceSyncInput {
+  readonly active_project_id: string | null;
+  readonly active_pane: string | null;
+  readonly selected_entity: { readonly schema_id: string; readonly entity_id: string } | null;
+  readonly emulator_status: string | null;
+  readonly human_takeover: boolean;
+}
+
 export interface RomHeader {
   readonly platform_id: string;
   readonly title: string;

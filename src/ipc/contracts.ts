@@ -17,13 +17,18 @@ import type {
   ExportedPatch,
   FieldDescriptor,
   FieldType,
+  LayerSummary,
   McpConnection,
   ParseResult,
+  ProjectListItem,
   ProjectSnapshot,
   ProjectSummary,
   ProposalSummary,
   ProviderKind,
   RiskLevel,
+  RomHeader,
+  RomLibraryEntry,
+  RomProbeResult,
   StudioEvent,
 } from "./types";
 
@@ -173,38 +178,136 @@ export function parseProjectList(raw: unknown): ParseResult<readonly ProjectSumm
   return page.ok ? ok(page.value.items) : page;
 }
 
+function parseRomHeader(raw: unknown): ParseResult<RomHeader> {
+  if (
+    !isRecord(raw) ||
+    typeof raw.platform_id !== "string" ||
+    typeof raw.title !== "string" ||
+    typeof raw.game_code !== "string" ||
+    typeof raw.maker_code !== "string" ||
+    !isNonNegInt(raw.version) ||
+    typeof raw.header_checksum_valid !== "boolean" ||
+    !isNonNegInt(raw.rom_size) ||
+    typeof raw.sha256 !== "string"
+  ) {
+    return fail("invalid RomHeader");
+  }
+  return ok({
+    platform_id: raw.platform_id,
+    title: raw.title,
+    game_code: raw.game_code,
+    maker_code: raw.maker_code,
+    version: raw.version,
+    header_checksum_valid: raw.header_checksum_valid,
+    rom_size: raw.rom_size,
+    sha256: raw.sha256,
+  });
+}
+
+function parseLayerSummary(raw: Record<string, unknown>): ParseResult<LayerSummary> {
+  const layer = raw.layer;
+  if (layer !== 1 && layer !== 2) return fail("layer must be 1 or 2");
+  if (!isNullableStr(raw.profile_id) || !isNullableStr(raw.profile_title)) {
+    return fail("invalid LayerSummary profile fields");
+  }
+  if (!isNullableStr(raw.downgrade_reason)) return fail("invalid LayerSummary downgrade_reason");
+  return ok({
+    layer,
+    profile_id: raw.profile_id,
+    profile_title: raw.profile_title,
+    downgrade_reason: raw.downgrade_reason,
+  });
+}
+
+function parseProjectListItem(raw: unknown): ParseResult<ProjectListItem> {
+  const base = parseProjectSummary(raw);
+  if (!base.ok || !isRecord(raw)) return base.ok ? fail("invalid ProjectListItem") : base;
+  const header = raw.header == null ? ok(null) : parseRomHeader(raw.header);
+  if (!header.ok) return header;
+  const summary = parseLayerSummary(raw);
+  if (!summary.ok) return summary;
+  return ok({ ...base.value, header: header.value, ...summary.value });
+}
+
+function parseRomLibraryEntry(raw: unknown): ParseResult<RomLibraryEntry> {
+  if (
+    !isRecord(raw) ||
+    !isNonEmpty(raw.base_blob_sha256) ||
+    !isNonNegInt(raw.project_count) ||
+    !isSafeInt(raw.latest_created_at)
+  ) {
+    return fail("invalid RomLibraryEntry");
+  }
+  const header = raw.header == null ? ok(null) : parseRomHeader(raw.header);
+  if (!header.ok) return header;
+  const summary = parseLayerSummary(raw);
+  if (!summary.ok) return summary;
+  return ok({
+    base_blob_sha256: raw.base_blob_sha256,
+    project_count: raw.project_count,
+    latest_created_at: raw.latest_created_at,
+    header: header.value,
+    ...summary.value,
+  });
+}
+
+export interface PagedResult<T> {
+  readonly items: readonly T[];
+  readonly nextOffset: number | null;
+}
+
+function parsePaged<T>(
+  raw: unknown,
+  label: string,
+  itemParser: (item: unknown) => ParseResult<T>,
+): ParseResult<PagedResult<T>> {
+  if (Array.isArray(raw)) {
+    const items = parseArray(raw, label, itemParser);
+    return items.ok ? ok({ items: items.value, nextOffset: null }) : items;
+  }
+  if (!isRecord(raw)) return fail(`${label} must be an array or paginated object`);
+  const items = parseArray(raw.items, label, itemParser);
+  if (!items.ok) return items;
+  const next = raw.next_offset;
+  if (next !== undefined && next !== null && !isNonNegInt(next)) {
+    return fail(`${label}.next_offset must be a non-negative integer or null`);
+  }
+  return ok({ items: items.value, nextOffset: next ?? null });
+}
+
+export function parseLibraryProjectListPage(
+  raw: unknown,
+): ParseResult<PagedResult<ProjectListItem>> {
+  return parsePaged(raw, "projects", parseProjectListItem);
+}
+
+export function parseRomLibraryPage(raw: unknown): ParseResult<PagedResult<RomLibraryEntry>> {
+  return parsePaged(raw, "rom_library", parseRomLibraryEntry);
+}
+
+export function parseRomProbeResult(raw: unknown): ParseResult<RomProbeResult> {
+  if (!isRecord(raw)) return fail("invalid RomProbeResult");
+  const header = parseRomHeader(raw.header);
+  if (!header.ok) return header;
+  const summary = parseLayerSummary(raw);
+  if (!summary.ok) return summary;
+  const caps = parseArray(raw.capabilities, "capabilities", parseCapability);
+  if (!caps.ok) return caps;
+  return ok({ header: header.value, ...summary.value, capabilities: caps.value });
+}
+
 export function parseProjectSnapshot(raw: unknown): ParseResult<ProjectSnapshot> {
-  if (!isRecord(raw) || !isRecord(raw.header)) return fail("invalid ProjectSnapshot");
+  if (!isRecord(raw)) return fail("invalid ProjectSnapshot");
   const project = parseProjectSummary(raw.project);
   if (!project.ok) return project;
-  const h = raw.header;
-  if (
-    typeof h.platform_id !== "string" ||
-    typeof h.title !== "string" ||
-    typeof h.game_code !== "string" ||
-    typeof h.maker_code !== "string" ||
-    !isNonNegInt(h.version) ||
-    typeof h.header_checksum_valid !== "boolean" ||
-    !isNonNegInt(h.rom_size) ||
-    typeof h.sha256 !== "string" ||
-    typeof raw.head_blob_sha256 !== "string"
-  ) {
-    return fail("invalid ProjectSnapshot fields");
-  }
+  const header = parseRomHeader(raw.header);
+  if (!header.ok) return header;
+  if (typeof raw.head_blob_sha256 !== "string") return fail("invalid ProjectSnapshot fields");
   const caps = parseArray(raw.capabilities, "capabilities", parseCapability);
   if (!caps.ok) return caps;
   return ok({
     project: project.value,
-    header: {
-      platform_id: h.platform_id,
-      title: h.title,
-      game_code: h.game_code,
-      maker_code: h.maker_code,
-      version: h.version,
-      header_checksum_valid: h.header_checksum_valid,
-      rom_size: h.rom_size,
-      sha256: h.sha256,
-    },
+    header: header.value,
     head_blob_sha256: raw.head_blob_sha256,
     capabilities: caps.value,
   });

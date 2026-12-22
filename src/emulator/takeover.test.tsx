@@ -330,6 +330,18 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     expect(h.getOwner()).toBe("human");
   });
 
+  it.each(["metaKey", "ctrlKey"])("does not take over for a %s shortcut", async (modifier) => {
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    const game = screen.getByRole("application");
+    game.focus();
+    fireEvent.keyDown(game, { key: ",", code: "Comma", [modifier]: true });
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    expect(screen.getByRole("dialog", { name: "Controls" })).toBeTruthy();
+    expect(h.getOwner()).toBe("agent");
+  });
+
   it("leaves the agent playing while the player sets up Controls", async () => {
     const pressed = new Set<number>();
     vi.stubGlobal("navigator", {

@@ -170,12 +170,12 @@ export function EmulatorStage({
   }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape") onHumanInput?.();
     // macOS sends no keyup for keys released while Cmd is down.
     if (e.metaKey || e.ctrlKey || e.altKey) {
       input?.keyboard.clear();
       return hold(pollInput());
     }
+    if (e.key !== "Escape") onHumanInput?.();
     if (input) {
       if (!input.isBoundKey(projectId, e.code)) return;
       e.preventDefault();

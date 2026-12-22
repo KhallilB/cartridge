@@ -32,6 +32,11 @@ const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
 /** Older checkpoints stay in their own panel, so the chat opens on the conversation. */
 const SAVED_SHOWN = 3;
 const STICK_PX = 64;
+const STARTERS = [
+  "What can I change in this game?",
+  "Show me some of its records",
+  "Suggest one small change I can review",
+];
 
 export interface AgentChatPaneProps {
   readonly client: StudioClient;
@@ -337,6 +342,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   };
 
   const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
+  // Hidden once anything is typed, so a starter never replaces the user's words.
+  const showStarters = agent && agentStatus?.configured && !streaming && draft.text === "";
   return (
     <main className="crt-chat-pane" aria-label="Agent chat" tabIndex={-1} onKeyDown={onKeyDown}>
       <div ref={scroller} className="crt-chat-scroll" onScroll={onScroll}>
@@ -364,6 +371,23 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                   Set up an agent
                 </Button>
               )}
+              {showStarters && (
+                <div className="crt-chat-starters">
+                  {STARTERS.map((text) => (
+                    <Button
+                      key={text}
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => {
+                        setDraft((now) => ({ ...now, text }));
+                        inputRef.current?.focus();
+                      }}
+                    >
+                      {text}
+                    </Button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
           {rows.map((row, i) => (
@@ -388,7 +412,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           </Button>
         )}
         {error && (
-          <SlimAlert tone="danger" title="That didn't work.">
+          <SlimAlert
+            tone="danger"
+            title="That didn't work."
+            actions={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setError(null);
+                  inputRef.current?.focus();
+                }}
+              >
+                Dismiss
+              </Button>
+            }
+          >
             {error}
           </SlimAlert>
         )}

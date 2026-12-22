@@ -11,17 +11,12 @@ interface StatusBarProps {
 }
 
 export function StatusBar({ profileId, capabilities, motion }: StatusBarProps) {
-  const action = motion.system
-    ? "Motion reduced by system"
-    : motion.reduced
-      ? "Enable motion"
-      : "Reduce motion";
+  const toggleLabel = motion.reduced ? "Enable motion" : "Reduce motion";
+  const action = motion.system ? "Motion reduced by system" : toggleLabel;
+  const layerHint = profileId ? "Use profile-specific tools" : "Inspect generic ROM data";
   return (
     <footer className="wb-statusbar crt-voice-counts" aria-label="Capabilities and profile status">
-      <ActionTooltip
-        label={profileId ? "Use profile-specific tools" : "Inspect generic ROM data"}
-        detail={profileId}
-      >
+      <ActionTooltip label={layerHint} detail={profileId}>
         <Badge appearance="plain" preserveCase className="wb-layer" tabIndex={0}>
           {profileId ? `Layer 2 · ${profileId}` : "Layer 1 · Generic"}
         </Badge>
@@ -54,17 +49,7 @@ export function StatusBar({ profileId, capabilities, motion }: StatusBarProps) {
           aria-disabled={motion.system}
           onClick={motion.system ? undefined : motion.toggle}
         >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 16 16"
-            aria-hidden="true"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
-          >
-            <path d="M1 8h3l2-5 4 10 2-5h3" />
-          </svg>
+          <span aria-hidden="true">≋</span>
           Motion: {motion.reduced ? "Reduced" : "On"}
         </Button>
       </ActionTooltip>

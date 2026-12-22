@@ -10,18 +10,15 @@ interface ActionTooltipProps {
 }
 
 export function ActionTooltip({ label, detail, shortcut, side, children }: ActionTooltipProps) {
+  const content = (
+    <>
+      {label}
+      {shortcut && <kbd>{` ${shortcut}`}</kbd>}
+      {detail && <div>{detail}</div>}
+    </>
+  );
   return (
-    <Tooltip
-      delay={400}
-      side={side}
-      content={
-        <>
-          {label}
-          {shortcut && <kbd>{` ${shortcut}`}</kbd>}
-          {detail && <div>{detail}</div>}
-        </>
-      }
-    >
+    <Tooltip delay={400} side={side} content={content}>
       {children}
     </Tooltip>
   );

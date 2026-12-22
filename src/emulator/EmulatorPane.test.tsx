@@ -636,6 +636,36 @@ describe("EmulatorPane controls", () => {
     }
   });
 
+  it("returns focus to the game when Controls was opened from it", async () => {
+    await playing();
+    game().focus();
+    fireEvent.keyDown(game(), { key: ",", metaKey: true });
+    await advance(FRAME_MS);
+    await press("Done");
+    expect(document.activeElement).toBe(game());
+
+    await press("Controls");
+    await press("Done");
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Controls" }));
+  });
+
+  it("never opens Controls later for a shortcut or project that is gone", async () => {
+    const { show } = await playing();
+    const controls = () => screen.queryByRole("dialog", { name: "Controls" });
+    show(null);
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    show(projectAt(0));
+    await advance(FRAME_MS);
+    expect(controls()).toBeNull();
+
+    await press("Controls");
+    expect(controls()).toBeTruthy();
+    show(null);
+    show(projectAt(0));
+    await advance(FRAME_MS);
+    expect(controls()).toBeNull();
+  });
+
   it("shows controller status badge and opens Controls dialog via button or Cmd+,", async () => {
     const origGetGamepads = navigator.getGamepads;
     Object.defineProperty(navigator, "getGamepads", {

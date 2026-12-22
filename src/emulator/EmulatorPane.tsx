@@ -87,6 +87,7 @@ export function EmulatorPane({
   const gameRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controlsTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const controlsReturnRef = useRef<HTMLElement | null>(null);
   const focusGameRef = useRef(false);
   const shownProjectRef = useRef(projectId);
   const replacedLastGameRef = useRef(false);
@@ -192,14 +193,23 @@ export function EmulatorPane({
       if (e.key.toLowerCase() === "r") {
         e.preventDefault();
         if (!e.repeat) void reload();
-      } else if (e.key === ",") {
+      } else if (e.key === "," && canPlay) {
         e.preventDefault();
-        if (!e.repeat) setControlsOpen(true);
+        if (e.repeat || inDialog()) return;
+        const from = document.activeElement;
+        controlsReturnRef.current =
+          from instanceof HTMLElement && from !== document.body ? from : controlsTriggerRef.current;
+        setControlsOpen(true);
       }
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
     return () => window.removeEventListener("keydown", onKeyDown, { capture: true });
-  }, [reload]);
+  }, [canPlay, reload]);
+
+  // Else Controls would open by itself with the next project.
+  useEffect(() => {
+    if (!canPlay) setControlsOpen(false);
+  }, [canPlay]);
 
   useEffect(() => {
     if (!isTauri()) return;
@@ -458,7 +468,10 @@ export function EmulatorPane({
               ref={controlsTriggerRef}
               variant="ghost"
               size="sm"
-              onClick={() => setControlsOpen(true)}
+              onClick={() => {
+                controlsReturnRef.current = controlsTriggerRef.current;
+                setControlsOpen(true);
+              }}
             >
               Controls
             </Button>
@@ -554,7 +567,7 @@ export function EmulatorPane({
         controllerId={controllerId}
         projectId={projectId}
         onStoreChange={updateStore}
-        triggerRef={controlsTriggerRef}
+        triggerRef={controlsReturnRef}
       />
     </div>
   );

@@ -283,6 +283,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(attempts()).toBe(expected);
+      expect(screen.getByTestId("agent-input-overlay")).toBeTruthy();
     }
   });
 

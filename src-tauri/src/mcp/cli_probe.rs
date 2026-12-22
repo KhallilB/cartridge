@@ -370,9 +370,31 @@ mod tests {
 
     #[test]
     fn drains_excess_pipe_bytes_without_sigpipe() {
-        let payload = vec![b'x'; 24 * 1024];
-        let rx = spawn_pipe_reader(Some(std::io::Cursor::new(payload)));
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        struct CountingReader {
+            remaining: usize,
+            read_total: Arc<AtomicUsize>,
+        }
+        impl Read for CountingReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.remaining.min(buf.len());
+                buf[..n].fill(b'x');
+                self.remaining -= n;
+                self.read_total.fetch_add(n, Ordering::SeqCst);
+                Ok(n)
+            }
+        }
+
+        let total = 24 * 1024;
+        let read_total = Arc::new(AtomicUsize::new(0));
+        let rx = spawn_pipe_reader(Some(CountingReader {
+            remaining: total,
+            read_total: Arc::clone(&read_total),
+        }));
         let captured = rx.recv_timeout(Duration::from_secs(1)).unwrap();
         assert_eq!(captured.len(), MAX_CAPTURE_BYTES as usize);
+        assert_eq!(read_total.load(Ordering::SeqCst), total);
     }
 }

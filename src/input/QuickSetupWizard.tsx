@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { WIZARD_SEQUENCE, detectGamepadCapture } from "./controlsModel";
 import type { GamepadInputSource } from "./gamepad";
 import type { CapturedInput, GbaAction } from "./types";
@@ -11,9 +11,23 @@ export interface QuickSetupWizardProps {
   readonly onCancel: () => void;
 }
 
+const isButtonPress = (e: KeyboardEvent) =>
+  (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") &&
+  e.target instanceof Element &&
+  e.target.closest("button") !== null;
+
 export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: QuickSetupWizardProps) {
   const [step, setStep] = useState(0);
   const action = WIZARD_SEQUENCE[step];
+  const rootRef = useRef<HTMLElement>(null);
+  /** False until the controller is seen at rest, so one held press cannot bind two actions. */
+  const releasedRef = useRef(false);
+
+  // Off the buttons, so Enter and Space can be bound again at each step.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: step is the refocus trigger.
+  useEffect(() => {
+    rootRef.current?.focus();
+  }, [step]);
 
   useEffect(() => {
     if (!action) {
@@ -21,11 +35,13 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
       return;
     }
     const advance = (captured: CapturedInput) => {
+      releasedRef.current = false;
       onAssign(action, captured);
       if (step + 1 >= WIZARD_SEQUENCE.length) onFinish();
       else setStep((prev) => prev + 1);
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === "Tab" || isButtonPress(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.code === "Escape") {
@@ -39,7 +55,8 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
     const poll = () => {
       if (!active) return;
       const captured = detectGamepadCapture(gamepad.currentGamepad());
-      if (captured) {
+      if (!captured) releasedRef.current = true;
+      else if (releasedRef.current) {
         active = false;
         advance(captured);
         return;
@@ -58,7 +75,7 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
   if (!action) return null;
 
   return (
-    <section className="ctr-wizard" aria-label="Quick Setup Wizard">
+    <section ref={rootRef} tabIndex={-1} className="ctr-wizard" aria-label="Quick Setup Wizard">
       <p className="ctr-wizard-step crt-voice-counts">
         Step {step + 1} of {WIZARD_SEQUENCE.length}
       </p>

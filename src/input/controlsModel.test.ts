@@ -108,6 +108,23 @@ describe("controlsModel", () => {
     expect(resolved.gamepadButtons.B).toBe(NINTENDO_AB_BUTTONS.B);
   });
 
+  it("swaps against the edited scope, not a higher-priority override", () => {
+    const base = updateScopeProfile(createEmptyProfileStore(), "project", null, "proj-1", {
+      keyboard: { B: "KeyC" },
+    });
+    const swapped = applyBinding(
+      base,
+      "global",
+      null,
+      "proj-1",
+      "A",
+      { kind: "key", code: "KeyZ" },
+      "swap",
+    );
+    expect(swapped.global.keyboard.A).toBe("KeyZ");
+    expect(swapped.global.keyboard.B).toBe("KeyX");
+  });
+
   it("updates preset, deadzone, and analogToDpad per scope and resets cleanly", () => {
     const base = createEmptyProfileStore();
     const next = updateScopeProfile(base, "project", null, "proj-1", {

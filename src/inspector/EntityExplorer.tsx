@@ -47,7 +47,9 @@ export function EntityExplorer(props: EntityExplorerProps) {
   const schemaId = schema?.id;
   const { query } = view;
   const search = JSON.stringify([projectId, headRev, schemaId, query]);
-  const offset = page.search === search ? page.offset : 0;
+  // Reset rather than ignored, or returning to a search would skip its first page.
+  if (page.search !== search) setPage({ search, offset: 0 });
+  const { offset } = page;
   // Another kind's rows would open the wrong record.
   const listing = loaded?.schemaId === schemaId ? loaded : null;
 

@@ -3,7 +3,13 @@ import type { StudioEvent } from "../../ipc/types";
 import { createMomentsController } from "./index";
 
 function event(kind: string, seq = 1, project_id = "demo"): StudioEvent {
-  return { kind, seq, project_id, payload: {}, timestamp_ms: 1 };
+  return {
+    kind,
+    seq,
+    project_id,
+    payload: kind.startsWith("proposal.") ? { id: "A" } : {},
+    timestamp_ms: 1,
+  };
 }
 
 function setup() {
@@ -41,6 +47,7 @@ describe("Cartridge moments", () => {
     const { controller, words } = setup();
     controller.consume(event("proposal.created"));
     controller.consume(event("revision.committed", 2));
+    controller.reconcileProposals(2, []);
     controller.consume(event("emu.reloaded", 3));
     controller.consume(event("proposal.created", 2));
     controller.consume(event("project.opened", 4, "other"));
@@ -52,6 +59,38 @@ describe("Cartridge moments", () => {
       offered: false,
     });
     expect(controller.advance(0.016).value).toBeGreaterThan(0);
+  });
+
+  it("keeps the sheet open until the last pending proposal is rejected", () => {
+    const { controller, words } = setup();
+    controller.consume(event("proposal.created"));
+    controller.consume({ ...event("proposal.created", 2), payload: { id: "B" } });
+    const slide = controller.advance(0.04);
+    controller.consume(event("proposal.rejected", 3));
+    expect(controller.advance(0)).toEqual(slide);
+    expect(words[2]).toMatch(/rejected/i);
+    controller.consume({ ...event("proposal.rejected", 4), payload: {} });
+    expect(controller.advance(0).offered).toBe(true);
+    controller.consume({ ...event("proposal.rejected", 5), payload: { id: "B" } });
+    expect(controller.advance(0)).toMatchObject({ offered: false, target: 0 });
+  });
+
+  it("keeps offers across a revision until a current proposal snapshot resolves them", () => {
+    const { controller } = setup();
+    controller.consume(event("proposal.created"));
+    controller.consume({ ...event("proposal.created", 2), payload: { id: "B" } });
+    controller.consume({ ...event("revision.committed", 3), payload: { rev: 2 } });
+    expect(controller.advance(0)).toMatchObject({ offered: true, moment: "Take in" });
+    controller.reconcileProposals(2, []);
+    expect(controller.advance(0).offered).toBe(true);
+    controller.reconcileProposals(3, [
+      { id: "A", project_id: "demo", status: "committed" },
+      { id: "B", project_id: "demo", status: "pending" },
+      { id: "C", project_id: "other", status: "pending" },
+    ]);
+    expect(controller.advance(0).offered).toBe(true);
+    controller.consume({ ...event("proposal.rejected", 4), payload: { id: "B" } });
+    expect(controller.advance(0).offered).toBe(false);
   });
 
   it("coalesces another offer during arrival without rewinding it", () => {

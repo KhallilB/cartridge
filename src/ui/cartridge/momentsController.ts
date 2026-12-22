@@ -1,4 +1,4 @@
-import type { StudioEvent } from "../../ipc/types";
+import type { ProposalSummary, StudioEvent } from "../../ipc/types";
 import { SPRINGS, type SpringName, type SpringState, stepSpring } from "../springs";
 
 type Moment = "Open" | "Offer" | "Take in" | "Seat" | "Look inside";
@@ -17,7 +17,7 @@ export function createMomentsController(
 ) {
   let lastSeq = -1;
   let seated = false;
-  let offered = false;
+  const pending = new Set<string>();
   let inside = false;
   let moment: Moment | null = null;
   let spring: SpringName = "settle";
@@ -48,26 +48,46 @@ export function createMomentsController(
     else start("Look inside", "press", "Cartridge closed.", 0);
   }
 
+  // Revision events also cover undo and carry no proposal ID. Refresh from the current project snapshot.
+  function reconcileProposals(
+    seq: number,
+    proposals: readonly Pick<ProposalSummary, "id" | "project_id" | "status">[],
+  ) {
+    if (seq !== lastSeq) return;
+    pending.clear();
+    for (const proposal of proposals) {
+      if (proposal.project_id === projectId && proposal.status === "pending")
+        pending.add(proposal.id);
+    }
+  }
+
   function consume(event: StudioEvent) {
     if (event.project_id !== projectId || event.seq <= lastSeq) return;
     lastSeq = event.seq;
     switch (event.kind) {
       case "project.opened":
         seated = true;
-        offered = false;
+        pending.clear();
         inside = false;
         start("Open", "settle", "Project opened.");
         break;
       case "proposal.created":
-        offered = true;
-        start("Offer", "arrive", "New proposal ready for review.");
+      case "proposal.rejected": {
+        const { payload } = event;
+        if (!payload || typeof payload !== "object" || !("id" in payload)) return;
+        const { id } = payload;
+        if (typeof id !== "string" || !id.trim()) return;
+        if (event.kind === "proposal.created") {
+          pending.add(id);
+          start("Offer", "arrive", "New proposal ready for review.");
+        } else if (pending.delete(id) && pending.size === 0) {
+          start("Offer", "press", "Proposal rejected.", 0);
+        } else {
+          announce("Proposal rejected.");
+        }
         break;
-      case "proposal.rejected":
-        offered = false;
-        start("Offer", "press", "Proposal rejected.", 0);
-        break;
+      }
       case "revision.committed":
-        offered = false;
         seated = false;
         start("Take in", "settle", "Revision saved. Reload to play it.");
         break;
@@ -95,7 +115,7 @@ export function createMomentsController(
       moment,
       spring,
       seated,
-      offered,
+      offered: pending.size > 0,
       inside,
       target,
       value: state.value,
@@ -104,5 +124,5 @@ export function createMomentsController(
     };
   }
 
-  return { consume, lookInside, advance };
+  return { consume, reconcileProposals, lookInside, advance };
 }

@@ -161,15 +161,20 @@ const isOutsideAgentId = (v: unknown): v is OutsideAgent["id"] =>
 const isRegistration = (v: unknown): v is AgentRegistration =>
   v === "none" || v === "current" || v === "outdated" || v === "disabled" || v === "unreadable";
 
+export function parseOutsideAgent(raw: unknown): ParseResult<OutsideAgent> {
+  if (
+    !isRecord(raw) ||
+    !isOutsideAgentId(raw.id) ||
+    typeof raw.installed !== "boolean" ||
+    !(raw.registration === null || isRegistration(raw.registration))
+  ) {
+    return fail("invalid OutsideAgent");
+  }
+  return ok({ id: raw.id, installed: raw.installed, registration: raw.registration });
+}
+
 export function parseOutsideAgents(raw: unknown): ParseResult<readonly OutsideAgent[]> {
-  return parseArray(raw, "outside agents", (item) =>
-    isRecord(item) &&
-    isOutsideAgentId(item.id) &&
-    typeof item.installed === "boolean" &&
-    (item.registration === null || isRegistration(item.registration))
-      ? ok({ id: item.id, installed: item.installed, registration: item.registration })
-      : fail("invalid OutsideAgent"),
-  );
+  return parseArray(raw, "outside agents", parseOutsideAgent);
 }
 
 export interface ProjectListPage {

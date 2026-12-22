@@ -61,8 +61,11 @@ export interface McpConnection {
 /** `outdated` points at another copy of Cartridge. */
 export type AgentRegistration = "none" | "current" | "outdated" | "disabled" | "unreadable";
 
+/** Agents Cartridge can add itself to. */
+export type ConnectableAgentId = "claude" | "codex";
+
 export interface OutsideAgent {
-  readonly id: "claude" | "codex" | "agy";
+  readonly id: ConnectableAgentId | "agy";
   readonly installed: boolean;
   /** Null for an agent that has to be connected again at each launch. */
   readonly registration: AgentRegistration | null;

@@ -7,6 +7,7 @@ import {
   type AgentTestResult,
   type AgentTurnReply,
   type CommandMeta,
+  type ConnectableAgentId,
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
@@ -24,6 +25,7 @@ import {
   parseErrorPayload,
   parseLocalModels,
   parseMcpConnection,
+  parseOutsideAgent,
   parseOutsideAgents,
   parseStudioEvent,
 } from "./contracts";
@@ -36,6 +38,8 @@ export interface McpAccess {
   sessionToken(): Promise<string>;
   /** Which outside agents are installed here, and whether they already point at this app. */
   outsideAgents(): Promise<readonly OutsideAgent[]>;
+  /** Adds Cartridge to that agent's own settings file. */
+  connectAgent(agent: ConnectableAgentId): Promise<OutsideAgent>;
   cancelInFlight?(): Promise<void>;
 }
 
@@ -102,6 +106,17 @@ export function createTauriStudioClient(
       }
     },
     mcp: {
+      async connectAgent(agent) {
+        try {
+          const parsed = parseOutsideAgent(await transport.invoke("mcp_connect_agent", { agent }));
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
       async outsideAgents() {
         try {
           const parsed = parseOutsideAgents(await transport.invoke("mcp_outside_agents"));

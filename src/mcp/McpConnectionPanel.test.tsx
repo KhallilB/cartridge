@@ -208,4 +208,50 @@ describe("MCP connection panel", () => {
     expect(await screen.findByRole("button", { name: "Copy Claude Code command" })).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
   });
+
+  const INSTALLED = [
+    { id: "claude", installed: true, registration: "none" },
+    { id: "codex", installed: true, registration: "outdated" },
+    { id: "agy", installed: true, registration: null },
+  ];
+
+  it("connects an installed agent on a click, and only that one", async () => {
+    const connect = vi.fn(() => ({ id: "claude", installed: true, registration: "current" }));
+    await openPanel({ mcp_outside_agents: () => INSTALLED, mcp_connect_agent: connect });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Claude Code" }));
+
+    expect(await screen.findByText(/Claude Code is connected/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect Claude Code" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Connect Codex CLI" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect agy" })).toBeNull();
+    expect(connect).toHaveBeenCalledTimes(1);
+  });
+
+  it("offers Connect for an agent that has Cartridge turned off", async () => {
+    await openPanel({
+      mcp_outside_agents: () => [{ id: "codex", installed: true, registration: "disabled" }],
+    });
+    expect(await screen.findByRole("button", { name: "Connect Codex CLI" })).toBeTruthy();
+  });
+
+  it("says why connecting failed and lets the user try again", async () => {
+    await openPanel({
+      mcp_outside_agents: () => INSTALLED,
+      mcp_connect_agent: () => {
+        throw { code: "CONFIG_CHANGED", message: "The settings changed while saving." };
+      },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "Connect Codex CLI" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("changed while saving");
+    expect(screen.getByRole("button", { name: "Connect Codex CLI" })).toBeTruthy();
+  });
+
+  it("offers no Connect button without the helper it needs", async () => {
+    await openPanel({
+      mcp_connection: () => ({ ...CONNECTION, shim_path: null }),
+      mcp_outside_agents: () => INSTALLED,
+    });
+    expect(await screen.findByText("Claude Code is installed.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Connect C/ })).toBeNull();
+  });
 });

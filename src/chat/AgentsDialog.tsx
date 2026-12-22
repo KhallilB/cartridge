@@ -42,9 +42,7 @@ export function AgentsDialog({ open, onClose, agent, mcp, status, onStatus }: Ag
               <h2 id="outside-agents" className="crt-agent-onboarding-title crt-voice-names">
                 Use an agent you already run
               </h2>
-              <p className="wb-palette-meta">
-                Run one command in a terminal to let that agent work in Cartridge.
-              </p>
+              <p className="wb-palette-meta">Connect it here, or run its command in a terminal.</p>
               <McpConnectionDetails access={mcp} />
             </section>
           )}

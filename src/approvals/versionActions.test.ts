@@ -1,0 +1,40 @@
+import { describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import { restoreRevision } from "./versionActions";
+
+const diskFull = { code: "INTERNAL", message: "disk is full" };
+
+function setup(answers: { commit?: object; reject?: object } = {}) {
+  const calls: [string, unknown][] = [];
+  const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    calls.push([name, params.proposal_id]);
+    if (name === "changes_revert_propose") return { id: "staged-1" };
+    const failure = name === "changes_commit" ? answers.commit : answers.reject;
+    if (failure) throw failure;
+    return { rev: 7 };
+  });
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    invokeCommand,
+    subscribeStudioEvents: () => () => {},
+  };
+  return { calls, restore: () => restoreRevision(client, "p", 2, 4) };
+}
+
+describe("restoreRevision", () => {
+  it("commits what it staged and withdraws nothing", async () => {
+    const { calls, restore } = setup();
+    await expect(restore()).resolves.toBe(7);
+    expect(calls.slice(1)).toEqual([["changes_commit", "staged-1"]]);
+  });
+
+  it.each([
+    ["", undefined],
+    [", even if that fails too", { code: "INTERNAL", message: "still full" }],
+  ])("withdraws a restore it couldn't save, and reports why%s", async (_, reject) => {
+    const { calls, restore } = setup({ commit: diskFull, reject });
+    await expect(restore()).rejects.toBe(diskFull);
+    expect(calls.at(-1)).toEqual(["changes_reject", "staged-1"]);
+  });
+});

@@ -211,8 +211,10 @@ export function Composer(props: ComposerProps) {
           {draft.attachments.map((item) => (
             <li key={attachmentKey(item)} className="crt-attachment crt-arrive">
               <span>{attachmentLabel(item)}</span>
-              <button
+              <Button
                 type="button"
+                variant="ghost"
+                size="sm"
                 aria-label={`Remove ${attachmentLabel(item)}`}
                 onClick={() => {
                   const attachments = draft.attachments.filter((p) => p !== item);
@@ -221,7 +223,7 @@ export function Composer(props: ComposerProps) {
                 }}
               >
                 ×
-              </button>
+              </Button>
             </li>
           ))}
         </ul>

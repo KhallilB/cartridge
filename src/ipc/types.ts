@@ -233,6 +233,13 @@ export interface AgentStatus {
   readonly has_key: boolean;
 }
 
+/** A model served by an app on this computer. */
+export interface LocalModel {
+  readonly server: string;
+  readonly baseUrl: string;
+  readonly model: string;
+}
+
 export interface AgentTestResult {
   readonly ok: boolean;
   readonly provider: ProviderKind;

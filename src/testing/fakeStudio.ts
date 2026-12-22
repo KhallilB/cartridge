@@ -380,6 +380,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     },
     status: async () => agentStatus,
     testConnection: async (input) => ({ ok: true, provider: input.provider, model: input.model }),
+    findLocalModels: async () => [],
     cancelTurn: async () => {
       cancelled = true;
       return true;

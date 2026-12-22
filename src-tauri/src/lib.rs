@@ -140,6 +140,7 @@ pub fn run() {
             runtime::bridge::agent_configure,
             runtime::bridge::agent_status,
             runtime::bridge::agent_test_connection,
+            runtime::bridge::agent_find_local_models,
             runtime::bridge::agent_send_message,
             runtime::bridge::agent_cancel_turn,
             runtime::bridge::agent_new_chat,

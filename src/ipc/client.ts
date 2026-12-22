@@ -10,6 +10,7 @@ import {
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
+  type LocalModel,
   type McpConnection,
   type ProjectSnapshot,
   type ProposalSummary,
@@ -20,6 +21,7 @@ import {
   parseAgentTurnReply,
   parseCommandMetaList,
   parseErrorPayload,
+  parseLocalModels,
   parseMcpConnection,
   parseStudioEvent,
 } from "./contracts";
@@ -39,6 +41,8 @@ export interface AgentAccess {
   status(): Promise<AgentStatus>;
   /** Checks these settings without saving them. */
   testConnection(input: AgentConfigureInput): Promise<AgentTestResult>;
+  /** Models served by Ollama or LM Studio on this computer. */
+  findLocalModels(): Promise<readonly LocalModel[]>;
   sendMessage(input: AgentSendInput): Promise<AgentTurnReply>;
   cancelTurn(): Promise<boolean>;
   /** Forgets this project's chat and stops its running turn. */
@@ -148,6 +152,17 @@ export function createTauriStudioClient(
           const parsed = parseAgentTestResult(
             await transport.invoke("agent_test_connection", { input }),
           );
+          if (!parsed.ok) {
+            throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
+          }
+          return parsed.value;
+        } catch (err) {
+          throw parseErrorPayload(err);
+        }
+      },
+      async findLocalModels() {
+        try {
+          const parsed = parseLocalModels(await transport.invoke("agent_find_local_models"));
           if (!parsed.ok) {
             throw { code: "INVALID_RESPONSE", message: parsed.error } satisfies ErrorPayload;
           }

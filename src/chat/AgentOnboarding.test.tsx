@@ -40,6 +40,7 @@ function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
     sendMessage: vi.fn(async () => ({ turn_id: "turn-1", content: "ok", tool_calls: 0 })),
     cancelTurn: vi.fn(async () => false),
     newChat: vi.fn(async () => {}),
+    findLocalModels: vi.fn(async () => []),
     ...overrides,
   };
 }
@@ -251,5 +252,54 @@ describe("AgentOnboarding", () => {
       base_url: "http://127.0.0.1:11434/v1",
       api_key: null,
     });
+  });
+
+  const localSetup = {
+    configured: false,
+    provider: "open_ai_compatible" as const,
+    model: null,
+    base_url: null,
+    has_key: false,
+  };
+
+  it("fills in a model found on this computer, and drops a key typed for another endpoint", async () => {
+    const agent = makeAgent({
+      findLocalModels: vi.fn(async () => [
+        { server: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" },
+        { server: "LM Studio", baseUrl: "http://127.0.0.1:1234/v1", model: "gemma-3" },
+      ]),
+    });
+    render(<AgentOnboarding agent={agent} initialStatus={localSetup} onConfigured={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText("API key"), { target: { value: "sk-remote" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use gemma-3 from LM Studio" }));
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    await waitFor(() =>
+      expect(agent.configure).toHaveBeenCalledWith({
+        provider: "open_ai_compatible",
+        model: "gemma-3",
+        base_url: "http://127.0.0.1:1234/v1",
+        api_key: null,
+      }),
+    );
+  });
+
+  it("says what to do when no local model is found, and shows why a search failed", async () => {
+    const findLocalModels = vi.fn(async () => []);
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ findLocalModels })}
+        initialStatus={localSetup}
+        onConfigured={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
+    expect(await screen.findByText(/start ollama or lm studio/i)).toBeTruthy();
+
+    findLocalModels.mockRejectedValueOnce({ code: "INTERNAL", message: "no network client" });
+    fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("no network client");
   });
 });

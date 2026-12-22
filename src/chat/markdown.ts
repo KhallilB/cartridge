@@ -68,13 +68,39 @@ function headingText(raw: string): string {
   return isSpace(text[end - 1]) ? text.slice(0, end).trim() : text;
 }
 
+const isEscape = (text: string, at: number) =>
+  text[at] === "\\" && /[\\`*_~[\]()#+\-.!|>]/.test(text[at + 1] ?? "");
+
+/** Reads the code span at `from`; `unclosed` keeps ticks with no closer from being searched twice. */
+function codeAt(text: string, from: number, unclosed: Set<string>) {
+  const ticks = /^`+/.exec(text.slice(from))?.[0] ?? "`";
+  const inner = from + ticks.length;
+  const close = unclosed.has(ticks) ? -1 : text.indexOf(ticks, inner);
+  if (close >= 0) return { code: text.slice(inner, close).trim(), end: close + ticks.length };
+  unclosed.add(ticks);
+  return { code: null, end: inner };
+}
+
 /** Finds the closing mark, or -1: a mark still streaming in stays plain text. */
-function closingMark(text: string, mark: string, from: number): number {
-  for (let at = text.indexOf(mark, from + 1); at >= 0; at = text.indexOf(mark, at + 1)) {
-    if (isSpace(text[at - 1])) continue;
-    if (mark.length === 1 && (text[at + 1] === mark || text[at - 1] === mark)) continue;
-    if (mark.startsWith("_") && isWord(text[at + mark.length])) continue;
-    return at;
+function closingMark(text: string, mark: string, from: number, unclosed: Set<string>): number {
+  let at = from;
+  while (at < text.length) {
+    if (isEscape(text, at)) {
+      at += 2;
+      continue;
+    }
+    if (text[at] === "`") {
+      at = codeAt(text, at, unclosed).end;
+      continue;
+    }
+    const closes =
+      at > from &&
+      text.startsWith(mark, at) &&
+      !isSpace(text[at - 1]) &&
+      !(mark.length === 1 && (text[at + 1] === mark || text[at - 1] === mark)) &&
+      !(mark.startsWith("_") && isWord(text[at + mark.length]));
+    if (closes) return at;
+    at += 1;
   }
   return -1;
 }
@@ -89,7 +115,7 @@ function linkAt(text: string, from: number) {
 
 function parseInline(text: string, depth = 0): readonly Inline[] {
   const out: Inline[] = [];
-  // A mark with no closer here has none further on either.
+  // A mark or run of ticks with no closer here has none further on either.
   const unclosed = new Set<string>();
   let plain = "";
   const flush = () => {
@@ -99,22 +125,19 @@ function parseInline(text: string, depth = 0): readonly Inline[] {
   let at = 0;
   while (at < text.length) {
     const char = text[at] ?? "";
-    if (char === "\\" && /[\\`*_~[\]()#+\-.!|>]/.test(text[at + 1] ?? "")) {
+    if (isEscape(text, at)) {
       plain += text[at + 1];
       at += 2;
       continue;
     }
     if (char === "`") {
-      const ticks = /^`+/.exec(text.slice(at))?.[0] ?? "`";
-      const end = text.indexOf(ticks, at + ticks.length);
-      if (end > 0) {
+      const { code, end } = codeAt(text, at, unclosed);
+      if (code === null) plain += text.slice(at, end);
+      else {
         flush();
-        out.push({ kind: "code", text: text.slice(at + ticks.length, end).trim() });
-        at = end + ticks.length;
-      } else {
-        plain += ticks;
-        at += ticks.length;
+        out.push({ kind: "code", text: code });
       }
+      at = end;
       continue;
     }
     const link = char === "[" && depth < MAX_DEPTH ? linkAt(text, at) : null;
@@ -130,7 +153,7 @@ function parseInline(text: string, depth = 0): readonly Inline[] {
     if (mark && !(mark[0].startsWith("_") && isWord(text[at - 1]))) {
       const [token, kind] = mark;
       const opens = !isSpace(text[at + token.length]) && !unclosed.has(token);
-      const end = opens ? closingMark(text, token, at + token.length) : -1;
+      const end = opens ? closingMark(text, token, at + token.length, unclosed) : -1;
       if (opens && end < 0) unclosed.add(token);
       if (end > 0) {
         flush();

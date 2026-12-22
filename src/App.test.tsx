@@ -2,7 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_TITLE, App } from "./App";
-import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "./ipc/client";
+import {
+  type AgentAccess,
+  PREVIEW_PROJECT_ID,
+  type StudioClient,
+  createPreviewStudioClient,
+} from "./ipc/client";
 import type { ProjectSnapshot } from "./ipc/types";
 
 beforeEach(() => {
@@ -67,6 +72,43 @@ function playableApp() {
   return { client, commit, running: () => loaded };
 }
 
+/** A desktop app whose library holds the preview project until it is deleted. */
+function desktopApp({ unreadable = false } = {}) {
+  const preview = createPreviewStudioClient();
+  let deleted = false;
+  const synced: Record<string, unknown>[] = [];
+  const client: StudioClient = {
+    ...preview,
+    mode: "tauri",
+    invokeCommand: async (name, params) => {
+      const snapshot = (await preview.invokeCommand("project_get", {})) as ProjectSnapshot;
+      const { project, header } = snapshot;
+      const layer = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+      if (name === "project_list") {
+        const item = { ...project, created_at: 1, header, ...layer };
+        const other = { ...item, id: "other", title: "Other" };
+        return { items: deleted ? [] : [item, other], next_offset: null };
+      }
+      if (name === "rom_library_list") return { items: [], next_offset: null };
+      if (name === "workspace_state_sync") {
+        synced.push(params);
+        return { ok: true };
+      }
+      if (name === "project_get" && unreadable) throw { code: "INTERNAL", message: "unreadable" };
+      if (name === "project_delete") {
+        deleted = true;
+        return { deleted_project_id: project.id, base_blob_sha256: project.base_blob_sha256 };
+      }
+      if (name.startsWith("project_") && deleted) throw { code: "NOT_FOUND", message: "gone" };
+      if (name === "project_open" || name === "project_get") {
+        return { ...snapshot, project: { ...project, id: params.project_id } };
+      }
+      return preview.invokeCommand(name, params);
+    },
+  };
+  return { client, synced };
+}
+
 describe("App", () => {
   it("exports the Cartridge application title", () => {
     expect(APP_TITLE).toBe("Cartridge");
@@ -112,6 +154,116 @@ describe("App", () => {
     await waitFor(() => expect(emulator().getByText("Playing · Original")).toBeTruthy());
     fireEvent.click(emulator().getByRole("button", { name: "Save state" }));
     expect(await screen.findByText("Saved to slot 0")).toBeTruthy();
+  });
+
+  it("returns to the welcome screen when the open project is deleted", async () => {
+    const { client, synced } = desktopApp();
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
+    await waitFor(() => expect(screen.queryByText("Open a game to start")).toBeNull());
+
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+
+    expect(await screen.findByText("Open a game to start")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(screen.getByText(/No project open/i)).toBeTruthy();
+    // MCP clients read the active project from here.
+    expect(synced.at(-1)?.active_project_id).toBeNull();
+  });
+
+  it("reloads the welcome library after a change made in the library dialog", async () => {
+    const { client } = desktopApp();
+    render(<App client={client} />);
+    await screen.findByRole("button", { name: /^Delete CARTRIDGE_HB/ });
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    const library = await screen.findByRole("dialog", { name: "Project library" });
+    fireEvent.click(await within(library).findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+    await within(library).findByText(/No projects yet/);
+    fireEvent.click(within(library).getByRole("button", { name: "Close" }));
+
+    expect(await screen.findByText(/No projects yet/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Open CARTRIDGE_HB/ })).toBeNull();
+  });
+
+  it("tells agents which entity is selected, and claims no takeover", async () => {
+    const { client, synced } = desktopApp();
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
+    await waitFor(() => expect(screen.queryByText("Open a game to start")).toBeNull());
+    expect(synced.at(-1)).toMatchObject({ selected_entity: null, human_takeover: false });
+
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const entities = await screen.findByRole("list", { name: "Matching entities" });
+    fireEvent.click((await within(entities).findAllByRole("button"))[0] as HTMLElement);
+    await waitFor(() =>
+      expect(synced.at(-1)?.selected_entity).toEqual({
+        schema_id: expect.any(String),
+        entity_id: expect.any(String),
+      }),
+    );
+
+    // The first project's selection must never be reported as the next one's.
+    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
+    const inOther = () => synced.filter((s) => s.active_project_id === "other");
+    await waitFor(() => expect(inOther()).not.toEqual([]));
+    expect(inOther().map((s) => s.selected_entity)).toEqual(inOther().map(() => null));
+  });
+
+  it("clears a project that failed to load once it is deleted from the welcome screen", async () => {
+    const { client } = desktopApp({ unreadable: true });
+    render(<App client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
+    expect(await screen.findByText(/Load error/)).toBeTruthy();
+
+    fireEvent.click(await screen.findByRole("button", { name: /^Delete CARTRIDGE_HB/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+    await waitFor(() => expect(screen.queryByText(/Load error/)).toBeNull());
+  });
+
+  it("opens AI setup from the welcome screen, with no project", async () => {
+    const saved = { configured: true, provider: "gemini", model: "gemini-x", has_key: true };
+    const status = vi.fn(async () => ({ ...saved, base_url: null }));
+    const configure = vi.fn(async () => ({ ...saved, base_url: null }));
+    const { client } = desktopApp();
+    render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /AI setup/ }));
+    const setup = await screen.findByRole("dialog", { name: "AI setup" });
+    const model = await within(setup).findByRole("textbox", { name: "Model" });
+    expect((model as HTMLInputElement).value).toBe("gemini-x");
+
+    fireEvent.click(within(setup).getByRole("button", { name: "Connect" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(configure).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps AI setup open while it saves, so a failure is seen", async () => {
+    const saved = { configured: true, provider: "gemini", model: "gemini-x", has_key: true };
+    const status = async () => ({ ...saved, base_url: null });
+    let fail = () => {};
+    const configure = () =>
+      new Promise((_, reject) => {
+        fail = () => reject({ code: "INTERNAL", message: "keychain locked" });
+      });
+    const { client } = desktopApp();
+    render(<App client={{ ...client, agent: { status, configure } as unknown as AgentAccess }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /AI setup/ }));
+    const connect = await screen.findByRole("button", { name: "Connect" });
+    fireEvent.click(connect);
+    fireEvent.keyDown(connect, { key: "Escape" });
+    fail();
+    expect((await screen.findByRole("alert")).textContent).toContain("keychain locked");
+
+    fireEvent.keyDown(connect, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
   it("keeps Cmd+R from reloading the window with no project open", () => {

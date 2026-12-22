@@ -20,6 +20,8 @@ pub enum StudioEventKind {
     ProjectRenamed,
     ProjectDeleted,
     CheckpointPinned,
+    EmuInput,
+    EmuTakeover,
     UiNavigate,
     Custom(String),
 }
@@ -40,6 +42,8 @@ impl StudioEventKind {
             Self::ProjectRenamed => "project.renamed",
             Self::ProjectDeleted => "project.deleted",
             Self::CheckpointPinned => "checkpoint.pinned",
+            Self::EmuInput => "emu.input",
+            Self::EmuTakeover => "emu.takeover",
             Self::UiNavigate => "ui.navigate",
             Self::Custom(s) => s.as_str(),
         }
@@ -69,6 +73,8 @@ impl<'de> Deserialize<'de> for StudioEventKind {
             "project.renamed" => Self::ProjectRenamed,
             "project.deleted" => Self::ProjectDeleted,
             "checkpoint.pinned" => Self::CheckpointPinned,
+            "emu.input" => Self::EmuInput,
+            "emu.takeover" => Self::EmuTakeover,
             "ui.navigate" => Self::UiNavigate,
             _ => Self::Custom(s),
         })

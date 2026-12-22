@@ -5,6 +5,7 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import type { SchemeId } from "../ui/schemes";
 import { FIELD_RENDERERS } from "./fieldRenderers";
 import "./inspector.css";
@@ -181,9 +182,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         icon={saveState.kind === "conflict" ? "WARN" : "ERR"}
         actions={
           saveState.kind === "conflict" && p.onReload ? (
-            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
-              Reload
-            </Button>
+            <ActionTooltip label="Reload entity">
+              <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+                Reload
+              </Button>
+            </ActionTooltip>
           ) : undefined
         }
       >
@@ -206,16 +209,19 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
         </div>
         {isAgentFocused && (
-          <Badge
-            tone="info"
-            appearance="chip"
-            mono
-            preserveCase
-            className="crt-agent-badge"
-            title={p.agentFocus?.summary || undefined}
-          >
-            Agent
-          </Badge>
+          <ActionTooltip label="Agent focus" detail={p.agentFocus?.summary}>
+            <Badge
+              tone="info"
+              appearance="chip"
+              mono
+              preserveCase
+              className="crt-agent-badge"
+              aria-description={p.agentFocus?.summary || undefined}
+              tabIndex={0}
+            >
+              Agent
+            </Badge>
+          </ActionTooltip>
         )}
         {dirty > 0 && (
           <Badge tone="info" appearance="chip" mono preserveCase>
@@ -272,29 +278,33 @@ export function SchemaInspector(p: SchemaInspectorProps) {
               : "No unsaved edits"}
         </span>
         <div className="crt-inspector-buttons">
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || locked}
-            onClick={() => {
-              setDraft((prev) => discardDraft(prev));
-              setRawErrs({});
-              setDiscardEpoch((n) => n + 1);
-              setSaveState({ kind: "idle" });
-            }}
-          >
-            Discard
-          </Button>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            loading={saving}
-            disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || locked}
-          >
-            Save
-          </Button>
+          <ActionTooltip label="Discard unsaved changes">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || locked}
+              onClick={() => {
+                setDraft((prev) => discardDraft(prev));
+                setRawErrs({});
+                setDiscardEpoch((n) => n + 1);
+                setSaveState({ kind: "idle" });
+              }}
+            >
+              Discard
+            </Button>
+          </ActionTooltip>
+          <ActionTooltip label="Save changes">
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              loading={saving}
+              disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || locked}
+            >
+              Save
+            </Button>
+          </ActionTooltip>
         </div>
       </div>
     </form>

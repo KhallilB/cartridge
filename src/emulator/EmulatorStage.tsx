@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -28,6 +29,8 @@ export interface EmulatorStageProps {
   readonly projectId?: string | null;
   /** Releases everything and ignores the controls, such as while they are being set up. */
   readonly inputSuspended?: boolean;
+  readonly onHumanInput?: () => void;
+  readonly overlay?: ReactNode;
 }
 
 export function EmulatorStage({
@@ -41,6 +44,8 @@ export function EmulatorStage({
   input,
   projectId = null,
   inputSuspended = false,
+  onHumanInput,
+  overlay,
 }: EmulatorStageProps) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const heldRef = useRef(0);
@@ -66,8 +71,11 @@ export function EmulatorStage({
     [input, inputSuspended, projectId],
   );
   const syncInput = useCallback(() => {
-    if (input && focusedRef.current) hold(pollInput());
-  }, [hold, input, pollInput]);
+    if (!input || !focusedRef.current) return;
+    const mask = pollInput();
+    if (mask !== 0) onHumanInput?.();
+    hold(mask);
+  }, [hold, input, onHumanInput, pollInput]);
 
   const paint = useCallback(
     async (isActive: () => boolean): Promise<boolean> => {
@@ -162,6 +170,7 @@ export function EmulatorStage({
   }, [hold, input, syncInput]);
 
   const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape") onHumanInput?.();
     // macOS sends no keyup for keys released while Cmd is down.
     if (e.metaKey || e.ctrlKey || e.altKey) {
       input?.keyboard.clear();
@@ -196,6 +205,7 @@ export function EmulatorStage({
         aria-label={`Game screen. ${KEY_HELP}`}
         // biome-ignore lint/a11y/noNoninteractiveTabindex: the game takes the keyboard while focused.
         tabIndex={0}
+        onPointerDown={() => onHumanInput?.()}
         onKeyDown={onKeyDown}
         onKeyUp={onKeyUp}
         onBlur={() => {
@@ -204,6 +214,7 @@ export function EmulatorStage({
         }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />
+        {overlay}
       </div>
       {frameError && (
         <p role="alert" className="emu-note">

@@ -74,7 +74,10 @@ export function MapCanvas({
     onSelectEvent(hitTestMapEvent(events, x, y, scale));
   };
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
-    if (e.key === "Escape") return onSelectEvent(null);
+    if (e.key === "Escape") {
+      if (selectedEventId !== null) e.preventDefault();
+      return onSelectEvent(null);
+    }
     const delta = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key] ?? 0;
     if (!delta || events.length === 0) return;
     e.preventDefault();

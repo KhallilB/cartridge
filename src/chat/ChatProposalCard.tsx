@@ -1,49 +1,51 @@
+import { Button } from "@kb.ui/react";
 import { useEffect, useMemo, useState } from "react";
-import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
-import { parseProposalPayload } from "../approvals/model";
-import { type EntityRecord, parseEntityGetResponse } from "../inspector/model";
+import { APPROVED_WITH_EDITS, ProposalCard } from "../approvals/ProposalCard";
+import { firstPatchOffset, parseProposalPayload } from "../approvals/model";
+import { type EntityRecord, parseEntityGetResponse, recordLabel } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
-import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
+import type { EntitySelection } from "../state/studioStore";
 import type { SchemeId } from "../ui/schemes";
+
+/** Jumps from the chat into the drawer. */
+export interface ChatLinks {
+  readonly openEntity: (selection: EntitySelection) => void;
+  readonly openBytes: (offset: number) => void;
+  readonly openChanges: (fromRev: number, toRev: number) => void;
+}
 
 export interface ChatProposalCardProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
   readonly proposal: ProposalSummary;
-  readonly proposals: readonly ProposalSummary[];
   readonly schemas: readonly EntitySchema[];
+  readonly checkpoints?: readonly CheckpointRecord[];
   readonly scheme?: SchemeId;
+  readonly links?: ChatLinks;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
 }
 
-/** Inline proposal card that loads entity record context at expected_revision before diffing. */
-export function ChatProposalCard({
-  client,
-  projectId,
-  headRev,
-  proposal,
-  proposals,
-  schemas,
-  scheme,
-  onCommitted,
-  onBeforeApprove,
-}: ChatProposalCardProps) {
+/** A suggestion in the conversation, read against the version it was made for. */
+export function ChatProposalCard(props: ChatProposalCardProps) {
+  const { client, projectId, headRev, proposal, schemas, links, onCommitted } = props;
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
-  const ep = parsed.ok && parsed.value.kind === "entity_fields" ? parsed.value : null;
-  const schema = ep ? schemas.find((s) => s.id === ep.schemaId) : undefined;
+  const target = parsed.ok && parsed.value.kind === "entity_fields" ? parsed.value : null;
+  const schema = target ? schemas.find((s) => s.id === target.schemaId) : undefined;
   const [record, setRecord] = useState<EntityRecord | undefined>();
+  const madeFor = proposal.expected_revision;
 
   useEffect(() => {
-    if (!ep) return;
+    if (!target) return;
     let active = true;
     void client
       .invokeCommand("entity_get", {
         project_id: projectId,
-        schema_id: ep.schemaId,
-        entity_id: ep.entityId,
-        rev: proposal.expected_revision,
+        schema_id: target.schemaId,
+        entity_id: target.entityId,
+        rev: madeFor,
       })
       .then((raw) => {
         const res = parseEntityGetResponse(raw);
@@ -53,20 +55,72 @@ export function ChatProposalCard({
     return () => {
       active = false;
     };
-  }, [client, ep, projectId, proposal.expected_revision]);
+  }, [client, target, projectId, madeFor]);
 
+  const subject = record
+    ? recordLabel(schema, record)
+    : target
+      ? `${schema?.label ?? target.schemaId} ${target.entityId}`
+      : undefined;
+
+  if (proposal.status !== "pending" && proposal.status !== "committed") {
+    const replaced = proposal.reject_reason === APPROVED_WITH_EDITS;
+    const outcome = replaced ? "approved with your edits" : proposal.status;
+    return (
+      <p className="crt-chat-aside">
+        Suggestion{subject ? ` for ${subject}` : ""} {outcome}
+      </p>
+    );
+  }
+
+  const offset = firstPatchOffset(proposal.patch_json);
+  const committed = proposal.status === "committed";
+  const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";
   return (
-    <ProposalReviewBar
-      proposalId={proposal.id}
+    <ProposalCard
       projectId={projectId}
       headRev={headRev}
-      proposals={proposals}
+      proposal={proposal}
       schema={schema}
       record={record}
+      subject={subject}
       client={client}
-      scheme={scheme}
+      checkpoints={props.checkpoints}
+      scheme={props.scheme}
+      links={
+        links && (
+          <>
+            {target && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  links.openEntity({
+                    schemaId: target.schemaId,
+                    entityId: target.entityId,
+                    label: subject ?? target.entityId,
+                  })
+                }
+              >
+                Open record
+              </Button>
+            )}
+            {(committed ? makesVersion : offset !== null) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() =>
+                  committed ? links.openChanges(madeFor, madeFor + 1) : links.openBytes(offset ?? 0)
+                }
+              >
+                {committed ? "View changes" : "View bytes"}
+              </Button>
+            )}
+          </>
+        )
+      }
       onCommitted={onCommitted}
-      onBeforeApprove={onBeforeApprove}
+      onBeforeApprove={props.onBeforeApprove}
       onRejected={() => onCommitted?.(headRev)}
     />
   );

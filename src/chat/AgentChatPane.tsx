@@ -196,7 +196,6 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           projectId={projectId}
           headRev={headRev}
           proposal={item.proposal}
-          proposals={proposals}
           schemas={schemas}
           scheme={scheme}
           onCommitted={onCommitted}

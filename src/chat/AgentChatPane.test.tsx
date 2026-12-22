@@ -275,7 +275,7 @@ describe("AgentChatPane", () => {
       }),
     );
     expect(await screen.findByText("30")).toBeTruthy();
-    expect(screen.getByText("Hit Points")).toBeTruthy();
+    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
   });
 
   it("guards rewind through onBeforeRewind and hydrates saved checkpoints via checkpoint_list", async () => {
@@ -351,7 +351,7 @@ describe("AgentChatPane", () => {
       />,
     );
 
-    expect(screen.getByRole("article", { name: "Proposal prop-evicted" })).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Suggestion for stats e1" })).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
     await waitFor(() => expect(agent.status).toHaveBeenCalledTimes(1));

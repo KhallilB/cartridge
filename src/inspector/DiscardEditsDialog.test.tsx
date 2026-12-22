@@ -145,13 +145,13 @@ describe("leaving unsaved inspector edits", () => {
         patches: [{ offset: 160, bytes: [192, 0, 0, 0] }],
       }),
       tab: "Inspector",
-      button: "Approve & Materialize",
+      button: "Approve",
     },
     {
       action: "approving a project-wide suggestion",
       proposal: pending("p-project", { kind: "revert_to_revision", target_revision: 0 }),
       tab: "Inspector",
-      button: "Approve & Materialize",
+      button: "Approve",
     },
     {
       action: "undoing a revision",

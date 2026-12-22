@@ -103,6 +103,14 @@ export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
   dirtyFields: new Set(),
 });
 
+/** A record's own name when its schema has a text field for one. */
+export function recordLabel(schema: EntitySchema | undefined, record: EntityRecord): string {
+  const named = schema?.fields.find((f) => f.field_type.kind === "text");
+  const value = named && record.fields[named.name];
+  const name = value?.kind === "text" ? value.value.trim() : "";
+  return name || `${schema?.label ?? record.schema_id} ${record.id}`;
+}
+
 export function validateFieldValue(
   f: FieldDescriptor,
   v?: FieldValue,

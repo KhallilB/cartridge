@@ -59,10 +59,13 @@ it("persists a motion override and returns to system settings", async () => {
   const { container, unmount } = await mount();
   fireEvent.click(screen.getByRole("button", { name: "Reduce motion" }));
   expect(container.firstElementChild?.getAttribute("data-motion")).toBe("reduced");
+  // Dialogs, menus and toasts mount on body, outside the shell.
+  expect(document.documentElement.getAttribute("data-motion")).toBe("reduced");
   unmount();
   await mount();
   fireEvent.click(screen.getByRole("button", { name: "Enable motion", pressed: true }));
   expect(localStorage.getItem("cartridge.ui.motion")).toBe("auto");
+  expect(document.documentElement.getAttribute("data-motion")).toBe("auto");
 });
 
 it("follows live system changes if the stored override is invalid", async () => {

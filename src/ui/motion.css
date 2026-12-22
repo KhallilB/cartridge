@@ -1,0 +1,40 @@
+/* The four springs from docs/design-language.md. Every transition uses one of these. */
+:root {
+  --crt-press: var(--kb-motion-duration-spring-press) var(--kb-motion-easing-spring-press);
+  --crt-arrive: var(--kb-motion-duration-spring-engage) var(--kb-motion-easing-spring-engage);
+  --crt-land: var(--kb-motion-duration-spring-snap) var(--kb-motion-easing-spring-snap);
+  --crt-settle: var(--kb-motion-duration-spring-exhale) var(--kb-motion-easing-spring-exhale);
+}
+
+/* useMotionPreference sets this for the system setting and the in-app switch alike.
+   It is on the root element because dialogs, menus and toasts mount outside the shell. */
+:root[data-motion="reduced"] {
+  --kb-motion-duration-fast: 0s;
+  --kb-motion-duration-base: 0s;
+  --kb-motion-duration-slow: 0s;
+  --kb-motion-duration-theme: 0s;
+  --kb-motion-duration-spring-press: 0s;
+  --kb-motion-duration-spring-engage: 0s;
+  --kb-motion-duration-spring-snap: 0s;
+  --kb-motion-duration-spring-exhale: 0s;
+  --kb-dialog-motion-duration: 0s;
+  --kb-toast-motion-duration: 0s;
+}
+
+/* Keeps a pane drawn until it has left. Linear, as a spring passes its end and comes back. */
+:root {
+  --crt-leave: var(--kb-motion-duration-spring-press) linear allow-discrete;
+  --crt-stay: var(--kb-motion-duration-spring-engage) linear allow-discrete;
+}
+
+/* For anything that appears because something happened. */
+.crt-arrive {
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
+}
+
+@starting-style {
+  .crt-arrive {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}

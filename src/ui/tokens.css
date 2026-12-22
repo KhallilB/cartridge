@@ -1,5 +1,28 @@
 @import "@kb.ui/react/styles.css";
 @import "@fontsource-variable/recursive/full.css";
+@import "./motion.css";
+
+/* Typed, so a change of project colour can flow instead of jumping. */
+@property --crt-lead-film {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(0.8 0.11127 248);
+}
+@property --crt-lead-body {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(0.46 0.1736 262);
+}
+@property --crt-lead-deep {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(0.27 0.0952 275);
+}
+@property --crt-metal {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: oklch(0.76 0.095 80);
+}
 
 /* Cartridge design language tokens (docs/design-language.md, ADR-0006). */
 :root,

@@ -130,7 +130,7 @@ export function HexDiffView({
               setComparison({ fromRev: rev, pinnedTo: null, pages: [0], pagedTo: headRev })
             }
             onCommitted={onCommitted}
-            onBeforeUndo={onBeforeCommit}
+            onBeforeRestore={onBeforeCommit}
             onNotify={onNotify}
           />
         )}

@@ -157,7 +157,7 @@ describe("leaving unsaved inspector edits", () => {
       action: "undoing a revision",
       proposal: null,
       tab: "Changes",
-      button: "Revert to Original",
+      button: "Restore Original",
     },
   ])("asks before $action replaces them", async ({ proposal, tab, button }) => {
     const preview = createPreviewStudioClient();

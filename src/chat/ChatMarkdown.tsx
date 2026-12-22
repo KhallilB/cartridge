@@ -167,41 +167,107 @@ export function parseMarkdownBlocks(source: string): readonly Block[] {
   return blocks;
 }
 
-const INLINE_PATTERN =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\((?:[^()\s]+|\([^()\s]*\))+\))/g;
-
+/** Linear-time inline scanner avoids regex backtracking on partial streamed links. */
 function renderInline(text: string): ReactNode[] {
-  const parts = text.split(INLINE_PATTERN);
-  return parts.map((part, idx) => {
-    const key = `${idx}-${part.slice(0, 8)}`;
-    if (part.startsWith("`") && part.endsWith("`") && part.length >= 2) {
-      return (
-        <code key={key} className="crt-md-code crt-voice-counts">
-          {part.slice(1, -1)}
-        </code>
-      );
+  const nodes: ReactNode[] = [];
+  let plain = "";
+  let i = 0;
+
+  const flushPlain = () => {
+    if (plain) {
+      nodes.push(<Fragment key={`p-${i}-${plain.length}`}>{plain}</Fragment>);
+      plain = "";
     }
-    if (part.startsWith("**") && part.endsWith("**") && part.length >= 4) {
-      return <strong key={key}>{part.slice(2, -2)}</strong>;
-    }
-    if (part.startsWith("*") && part.endsWith("*") && part.length >= 2) {
-      return <em key={key}>{part.slice(1, -1)}</em>;
-    }
-    const link = /^\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+)\)$/.exec(part);
-    if (link) {
-      const label = link[1] ?? "";
-      const href = link[2] ?? "";
-      if (SAFE_LINK.test(href)) {
-        return (
-          <a key={key} href={href} target="_blank" rel="noreferrer" className="crt-md-link">
-            {label}
-          </a>
+  };
+
+  while (i < text.length) {
+    const ch = text[i];
+
+    if (ch === "`") {
+      const end = text.indexOf("`", i + 1);
+      if (end > i + 1 && !text.slice(i + 1, end).includes("\n")) {
+        flushPlain();
+        nodes.push(
+          <code key={`c-${i}`} className="crt-md-code crt-voice-counts">
+            {text.slice(i + 1, end)}
+          </code>,
         );
+        i = end + 1;
+        continue;
       }
-      return <Fragment key={key}>{label}</Fragment>;
     }
-    return <Fragment key={key}>{part}</Fragment>;
-  });
+
+    if (ch === "*" && text[i + 1] === "*") {
+      const end = text.indexOf("**", i + 2);
+      if (end > i + 2 && !text.slice(i + 2, end).includes("\n")) {
+        flushPlain();
+        nodes.push(<strong key={`b-${i}`}>{text.slice(i + 2, end)}</strong>);
+        i = end + 2;
+        continue;
+      }
+    }
+
+    if (ch === "*") {
+      const end = text.indexOf("*", i + 1);
+      if (end > i + 1 && !text.slice(i + 1, end).includes("\n")) {
+        flushPlain();
+        nodes.push(<em key={`e-${i}`}>{text.slice(i + 1, end)}</em>);
+        i = end + 1;
+        continue;
+      }
+    }
+
+    if (ch === "[") {
+      const closeBracket = text.indexOf("]", i + 1);
+      if (
+        closeBracket > i + 1 &&
+        text[closeBracket + 1] === "(" &&
+        !text.slice(i + 1, closeBracket).includes("\n")
+      ) {
+        let depth = 1;
+        let j = closeBracket + 2;
+        let valid = true;
+        while (j < text.length && depth > 0) {
+          const c = text[j];
+          if (c === "\n" || c === " " || c === "\t") {
+            valid = false;
+            break;
+          }
+          if (c === "(") depth += 1;
+          else if (c === ")") depth -= 1;
+          j += 1;
+        }
+        if (valid && depth === 0) {
+          const label = text.slice(i + 1, closeBracket);
+          const href = text.slice(closeBracket + 2, j - 1);
+          flushPlain();
+          if (SAFE_LINK.test(href)) {
+            nodes.push(
+              <a
+                key={`l-${i}`}
+                href={href}
+                target="_blank"
+                rel="noreferrer"
+                className="crt-md-link"
+              >
+                {label}
+              </a>,
+            );
+          } else {
+            nodes.push(<Fragment key={`u-${i}`}>{label}</Fragment>);
+          }
+          i = j;
+          continue;
+        }
+      }
+    }
+
+    plain += ch ?? "";
+    i += 1;
+  }
+
+  flushPlain();
+  return nodes;
 }
 
 export interface ChatMarkdownProps {

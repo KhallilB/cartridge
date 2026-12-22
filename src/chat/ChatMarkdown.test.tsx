@@ -51,4 +51,10 @@ describe("ChatMarkdown", () => {
     const safe = screen.getByRole("link", { name: "Safe" });
     expect(safe.getAttribute("href")).toBe("https://example.com");
   });
+
+  it("handles long unclosed streamed links in linear time", () => {
+    const partial = `[docs](https://${"a".repeat(2000)}`;
+    render(<ChatMarkdown content={partial} />);
+    expect(document.body.textContent).toContain("[docs](https://");
+  });
 });

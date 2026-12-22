@@ -47,7 +47,7 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
     };
     const onKeyDown = (e: KeyboardEvent) => {
       const isShift = e.code === "ShiftLeft" || e.code === "ShiftRight";
-      shift = isShift ? e.code : null;
+      shift = isShift && isBindableKey(e) ? e.code : null;
       if (isShift || e.code === "Tab" || isButtonPress(e) || !isBindableKey(e)) return;
       e.preventDefault();
       e.stopPropagation();

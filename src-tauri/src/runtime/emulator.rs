@@ -141,13 +141,19 @@ pub fn register_emulator_commands(
             let emu = Arc::clone(&emu_step);
             async move {
                 let r: StepParams = parse(p)?;
+                let agent_id = agent_source_id(&c.caller).map(str::to_owned);
+                let is_agent = agent_id.is_some();
                 let takeover = player_takeover(&emu, RiskLevel::Control, &c);
                 let status = blocking(move || {
                     let _takeover = takeover;
-                    emu.step_frames(r.frames)
+                    if is_agent {
+                        emu.agent_step_frames(r.frames)
+                    } else {
+                        emu.step_frames(r.frames)
+                    }
                 })
                 .await?;
-                if let Some(client_id) = agent_source_id(&c.caller) {
+                if let Some(client_id) = agent_id {
                     c.events.publish(
                         status.project_id.clone().unwrap_or_default(),
                         StudioEventKind::EmuInput,

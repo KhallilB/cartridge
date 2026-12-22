@@ -744,12 +744,24 @@ impl EmulatorService {
 
     /// Pauses, then advances exactly `frames` frames.
     pub fn step_frames(&self, frames: u32) -> Result<EmulatorStatus, ServiceError> {
+        self.step_as(InputOwner::Human, frames)
+    }
+
+    /// [`Self::step_frames`], refused while the player owns the controls.
+    pub fn agent_step_frames(&self, frames: u32) -> Result<EmulatorStatus, ServiceError> {
+        self.step_as(InputOwner::Agent, frames)
+    }
+
+    fn step_as(&self, caller: InputOwner, frames: u32) -> Result<EmulatorStatus, ServiceError> {
         if !(1..=MAX_STEP_FRAMES).contains(&frames) {
             return Err(ServiceError::InvalidRequest(format!(
                 "frames must be in 1..={MAX_STEP_FRAMES}"
             )));
         }
         let mut session = self.shared.lock();
+        if caller == InputOwner::Agent && self.input_owner() != InputOwner::Agent {
+            return Err(ServiceError::HumanTakeover);
+        }
         session.loaded()?;
         session.paused = true;
         for _ in 0..frames {

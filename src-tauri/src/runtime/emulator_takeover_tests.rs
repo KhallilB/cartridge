@@ -125,6 +125,28 @@ async fn agent_input_emits_event_and_rejects_after_human_takeover() {
 }
 
 #[tokio::test]
+async fn an_agent_cannot_step_the_game_while_the_player_owns_it() {
+    let (service, reg, ui) = setup("step-lease").await;
+    reg.dispatch("emu_pause", json!({"paused": false}), &ui)
+        .await
+        .expect("play");
+    let mut rx = ui.events.subscribe();
+
+    let step = json!({"frames": 2});
+    let err = reg
+        .dispatch("emu_step_frames", step.clone(), &agent_ctx(&ui))
+        .await
+        .expect_err("player owns the game");
+    assert_eq!(err.code(), "HUMAN_TAKEOVER");
+    assert!(!service.status().paused, "the player's game was paused");
+    assert!(rx.try_recv().is_err(), "a refused step was shown as input");
+
+    reg.dispatch("emu_step_frames", step, &ui)
+        .await
+        .expect("the player can always step");
+}
+
+#[tokio::test]
 async fn stop_agent_cancels_in_flight_mcp_without_corrupting_revisions() {
     let (_service, reg, ui) = setup("cancel-mcp").await;
     let rev_before = ui

@@ -40,8 +40,15 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
       if (step + 1 >= WIZARD_SEQUENCE.length) onFinish();
       else setStep((prev) => prev + 1);
     };
+    // Shift may be the start of Shift+Tab, so it binds only when released on its own.
+    let shift: string | null = null;
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (shift === e.code) advance({ kind: "key", code: e.code });
+    };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === "Tab" || isButtonPress(e)) return;
+      const isShift = e.code === "ShiftLeft" || e.code === "ShiftRight";
+      shift = isShift ? e.code : null;
+      if (isShift || e.code === "Tab" || isButtonPress(e)) return;
       e.preventDefault();
       e.stopPropagation();
       if (e.code === "Escape") {
@@ -64,11 +71,13 @@ export function QuickSetupWizard({ gamepad, onAssign, onFinish, onCancel }: Quic
       raf = requestAnimationFrame(poll);
     };
     window.addEventListener("keydown", onKeyDown, { capture: true });
+    window.addEventListener("keyup", onKeyUp, { capture: true });
     raf = requestAnimationFrame(poll);
     return () => {
       active = false;
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKeyDown, { capture: true });
+      window.removeEventListener("keyup", onKeyUp, { capture: true });
     };
   }, [action, gamepad, onAssign, onCancel, onFinish, step]);
 

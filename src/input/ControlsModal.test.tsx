@@ -106,6 +106,25 @@ describe("ControlsModal", () => {
     expect(screen.getByRole("alert").textContent).toContain("B");
   });
 
+  it("drops a pending conflict when the scope changes", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    fireEvent.keyDown(window, { code: "KeyZ" });
+    expect(screen.getByRole("alert")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "This Project" }));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("returns focus to Quick Setup when the wizard closes", () => {
+    render(<Harness />);
+    const quickSetup = screen.getByRole("button", { name: "Quick Setup" });
+    fireEvent.click(quickSetup);
+    fireEvent.keyDown(document.activeElement ?? window, { code: "Escape", key: "Escape" });
+    expect(screen.queryByText(/Step 1 of 10/i)).toBeNull();
+    expect(document.activeElement).toBe(quickSetup);
+  });
+
   it("toggles presets, analog deadzone, scope, and resets to defaults", () => {
     render(<Harness controllerId="Xbox Pad" projectId="proj-1" />);
 

@@ -1,5 +1,5 @@
 import { Button, Callout, Dialog, Switch, ToggleButton, ToggleGroup } from "@kb.ui/react";
-import { type RefObject, useCallback, useEffect, useState } from "react";
+import { type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { QuickSetupWizard } from "./QuickSetupWizard";
 import {
   applyBinding,
@@ -152,6 +152,13 @@ export function ControlsModal({
     };
   }, [activeScope, capturing, commitCaptured, controllerId, input.gamepad, open, projectId, store]);
 
+  const quickSetupRef = useRef<HTMLButtonElement>(null);
+  const closeWizard = () => {
+    setWizardOpen(false);
+    // The wizard held focus and is about to unmount.
+    quickSetupRef.current?.focus();
+  };
+
   const handleOpenChange = (next: boolean) => {
     if (!next) {
       setCapturing(null);
@@ -177,7 +184,9 @@ export function ControlsModal({
               value={[activeScope]}
               onValueChange={(next) => {
                 const picked = next.find((v) => v !== activeScope) as ProfileScope | undefined;
-                if (picked) setScope(picked);
+                if (!picked) return;
+                setConflict(null);
+                setScope(picked);
               }}
             >
               {SCOPE_LABELS.map(({ value, label }) => (
@@ -194,6 +203,7 @@ export function ControlsModal({
               ))}
             </ToggleGroup>
             <Button
+              ref={quickSetupRef}
               variant="secondary"
               size="sm"
               onClick={() => {
@@ -210,8 +220,8 @@ export function ControlsModal({
             <QuickSetupWizard
               gamepad={input.gamepad}
               onAssign={(action, captured) => commitCaptured(action, captured, "replace")}
-              onFinish={() => setWizardOpen(false)}
-              onCancel={() => setWizardOpen(false)}
+              onFinish={closeWizard}
+              onCancel={closeWizard}
             />
           ) : (
             <>

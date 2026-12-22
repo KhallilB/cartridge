@@ -332,6 +332,16 @@ describe("StudioStore", () => {
     });
   });
 
+  it("refreshes the open project's title when it is renamed", async () => {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client);
+    await store.connect("proj-1");
+    fake.invokeCommand.mockClear();
+    const kind = "project.renamed";
+    fake.emit({ seq: 1, project_id: "proj-1", kind, payload: {}, timestamp_ms: 200 });
+    expect(fake.invokeCommand).toHaveBeenCalledWith("project_get", { project_id: "proj-1" });
+  });
+
   it("retains streamError after transport failure even when snapshot resync succeeds until reconnect", async () => {
     const fake = createFakeClient();
     const store = createStudioStore(fake.client);

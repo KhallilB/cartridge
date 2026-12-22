@@ -20,6 +20,7 @@ const STATE_CHANGING_EVENTS: ReadonlySet<string> = new Set([
   "proposal.created",
   "proposal.rejected",
   "project.opened",
+  "project.renamed",
 ]);
 
 export interface EntitySelection {

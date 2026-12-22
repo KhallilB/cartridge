@@ -3,6 +3,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { AgentFocus } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
+import { AgentSetupDialog } from "./chat/AgentSetupDialog";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
@@ -16,11 +17,13 @@ import {
 } from "./ipc/client";
 import { parseErrorPayload } from "./ipc/contracts";
 import type { EntitySchema } from "./ipc/types";
+import { NewProjectDialog } from "./library/NewProjectFlow";
+import { ProjectLibrary } from "./library/ProjectLibrary";
+import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
+import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
 import { McpConnectionDialog } from "./mcp/McpConnectionPanel";
 import { useExportPatch } from "./project/ExportPatchButton";
-import { ProjectOpenDialog } from "./project/ProjectOpenDialog";
-import { ProjectOpenPanel } from "./project/ProjectOpenPanel";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
 import { ActivityStrip } from "./shell/ActivityStrip";
@@ -158,11 +161,12 @@ export function App({
     () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
-  const [openedProjectId, setOpenedProjectId] = useState<string | null>(null);
   const [openDialogShown, setOpenDialogShown] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const canOpen = client.mode === "tauri";
-  const targetProjectId =
-    openedProjectId ?? initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null);
+  const [targetProjectId, setTargetProjectId] = useState<string | null>(
+    () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
+  );
   const unsavedEdits = useRef(false);
   const store = useMemo(
     () => createStudioStore(client, { canFollow: () => !unsavedEdits.current }),
@@ -180,6 +184,7 @@ export function App({
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [mcpDialogOpen, setMcpDialogOpen] = useState(false);
+  const [agentSetupOpen, setAgentSetupOpen] = useState(false);
 
   useEffect(() => {
     if (!targetProjectId) {
@@ -191,18 +196,43 @@ export function App({
     };
   }, [store, targetProjectId]);
 
+  const ready = state.connection.status === "ready" ? state.connection : null;
+  const readyProjectId = ready?.project.project.id;
+  const { selection } = state;
+  /** Tells MCP clients what is open here. */
+  const syncWorkspace = useCallback(
+    (activeProjectId: string | null) => {
+      if (client.mode !== "tauri") return;
+      void syncWorkspaceState(client, {
+        active_project_id: activeProjectId,
+        active_pane: workspaceTab,
+        selected_entity:
+          activeProjectId && activeProjectId === readyProjectId && selection
+            ? { schema_id: selection.schemaId, entity_id: selection.entityId }
+            : null,
+        emulator_status: null,
+        human_takeover: false,
+      }).catch(() => {});
+    },
+    [client, readyProjectId, selection, workspaceTab],
+  );
+  useEffect(() => {
+    if (targetProjectId) syncWorkspace(targetProjectId);
+  }, [syncWorkspace, targetProjectId]);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (!openDialogShown && !mcpDialogOpen) setPaletteOpen((prev) => !prev);
+        const dialogOpen = openDialogShown || newProjectOpen || mcpDialogOpen || agentSetupOpen;
+        if (!dialogOpen) setPaletteOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [openDialogShown, mcpDialogOpen]);
+  }, [openDialogShown, newProjectOpen, mcpDialogOpen, agentSetupOpen]);
 
   /** Runs an action that replaces the open entity, asking first if edits would be lost. */
   const leaveEntity = (run: () => void) => {
@@ -213,7 +243,14 @@ export function App({
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (projectId: string) => {
     if (projectId === targetProjectId) void store.reconnect();
-    else leaveEntity(() => setOpenedProjectId(projectId));
+    else leaveEntity(() => setTargetProjectId(projectId));
+  };
+
+  const closeDeleted = (projectId: string) => {
+    if (projectId !== targetProjectId) return;
+    setTargetProjectId(null);
+    syncWorkspace(null);
+    setOpenDialogShown(false);
   };
 
   const openFromWelcome = (projectId: string) => {
@@ -221,14 +258,12 @@ export function App({
     showProject(projectId);
   };
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
   const exportPatchAction = useExportPatch({
     client,
     project: ready?.project ?? null,
     toasts: toastManager,
     pickDestination: pickPatchDestination,
   });
-  const readyProjectId = ready?.project.project.id;
   const focusSeq = state.agentFocus?.seq ?? 0;
 
   useEffect(() => {
@@ -274,7 +309,16 @@ export function App({
         <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
           Open a game to start
         </h2>
-        <ProjectOpenPanel client={client} pickRom={pickRom} onOpened={openFromWelcome} />
+        <ProjectLibrary
+          // Reloads after the library dialog, which can rename or delete what this lists.
+          key={String(openDialogShown)}
+          client={client}
+          onOpened={openFromWelcome}
+          onDeleted={closeDeleted}
+          onNewProject={() => setNewProjectOpen(true)}
+          onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
+          onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
+        />
       </section>
     ) : (
       <p className="wb-empty">
@@ -429,12 +473,30 @@ export function App({
           onClose={() => setMcpDialogOpen(false)}
         />
       )}
-      <ProjectOpenDialog
+      {client.agent && (
+        <AgentSetupDialog
+          agent={client.agent}
+          open={agentSetupOpen}
+          onClose={() => setAgentSetupOpen(false)}
+        />
+      )}
+      <ProjectLibraryDialog
         open={openDialogShown}
         onClose={() => setOpenDialogShown(false)}
         client={client}
-        pickRom={pickRom}
+        activeProjectId={readyProjectId ?? null}
         onOpened={showProject}
+        onDeleted={closeDeleted}
+        onNewProject={() => setNewProjectOpen(true)}
+        onOpenMcp={client.mcp ? () => setMcpDialogOpen(true) : undefined}
+        onOpenAiSetup={client.agent ? () => setAgentSetupOpen(true) : undefined}
+      />
+      <NewProjectDialog
+        open={newProjectOpen}
+        onClose={() => setNewProjectOpen(false)}
+        client={client}
+        pickRom={pickRom}
+        onCreated={openFromWelcome}
       />
       <DiscardEditsDialog
         open={heldAction !== null}

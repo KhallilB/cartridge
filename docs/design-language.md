@@ -281,6 +281,12 @@ With reduced motion, everything goes straight to its end state.
 
 Worth adding to kbui itself: the cast material, filled and clear, a token for a softer dark shadow, and single choice in ToggleGroup. Keep them in Cartridge until they have proved themselves here.
 
+## Direct Action Naming & Tooltip Standard
+
+Start actions with a verb. Write “Resync workspace”, “Jump to entity” or “Reduce motion”. Give every icon-only button an `aria-label` that names the action.
+
+Use `ActionTooltip` (kbui’s `Tooltip`) for icons, shortcuts and reasons a feature is unavailable. Skip hints that repeat a clear label. Keep essential instructions visible. Check keyboard focus and hover, and avoid native `title` hints.
+
 ## Making something new
 
 This document can't cover everything. Answer five questions in order.

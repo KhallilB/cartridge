@@ -8,14 +8,15 @@ use tauri::ipc::Response;
 use tauri::State;
 
 use crate::emulator::service::{
-    EmulatorService, RomImage, SaveStore, ScriptRequest, ServiceError, Takeover, KEY_MASK,
-    MAX_SCRIPT_FRAMES, MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES,
+    EmulatorService, InputOwner, RomImage, SaveStore, ScriptRequest, ServiceError, Takeover,
+    KEY_MASK, MAX_SCRIPT_FRAMES, MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES,
     MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
 use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
 use crate::persistence::blobs::{replace_file, sha256_hex};
 use crate::persistence::store::{PersistenceError, StoreResult};
+use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{
     add, parse, to_json, CallerKind, CancelOnDrop, CommandContext, CommandRegistry, ErrorPayload,
     RiskLevel, RuntimeError,
@@ -49,6 +50,12 @@ struct StepParams {
 #[serde(deny_unknown_fields)]
 struct InputParams {
     keys: u16,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InputOwnerParams {
+    owner: InputOwner,
 }
 
 #[derive(Deserialize)]
@@ -123,24 +130,117 @@ pub fn register_emulator_commands(
         json!({"multiplier": {"type": "integer", "enum": [1, 2, 4]}}),
         |emu, r: SpeedParams| to_json(&emu.set_speed(r.multiplier)?),
     )?;
-    add_service(
+    let emu_step = Arc::clone(&service);
+    add(
         reg,
-        &service,
         "emu_step_frames",
         "Pause, then advance an exact number of frames",
         RiskLevel::Control,
-        json!({"frames": {"type": "integer", "minimum": 1, "maximum": MAX_STEP_FRAMES}}),
-        |emu, r: StepParams| to_json(&emu.step_frames(r.frames)?),
+        schema(json!({"frames": {"type": "integer", "minimum": 1, "maximum": MAX_STEP_FRAMES}})),
+        move |p, c| {
+            let emu = Arc::clone(&emu_step);
+            async move {
+                let r: StepParams = parse(p)?;
+                let call = CancelOnDrop::default();
+                let cancel = Arc::clone(&call.0);
+                let agent_id = agent_source_id(&c.caller).map(str::to_owned);
+                let is_agent = agent_id.is_some();
+                let takeover = player_takeover(&emu, RiskLevel::Control, &c);
+                let status = blocking(move || {
+                    let _takeover = takeover;
+                    if is_agent {
+                        emu.agent_step_frames(r.frames, &cancel)
+                    } else {
+                        emu.step_frames(r.frames)
+                    }
+                })
+                .await?;
+                if let Some(client_id) = agent_id {
+                    c.events.publish(
+                        status.project_id.clone().unwrap_or_default(),
+                        StudioEventKind::EmuInput,
+                        json!({
+                            "keys": status.keys,
+                            "source": "agent",
+                            "client_id": client_id,
+                            "frame": status.frame,
+                            "frames": r.frames,
+                        }),
+                    );
+                }
+                to_json(&status)
+            }
+        },
     )?;
-    add_service(
+    let emu_input = Arc::clone(&service);
+    add(
         reg,
-        &service,
         "emu_input",
         "Hold exactly these buttons until the next emu_input. Bit mask: A=1, B=2, Select=4, \
          Start=8, Right=16, Left=32, Up=64, Down=128, R=256, L=512; 0 releases all",
         RiskLevel::Control,
-        json!({"keys": {"type": "integer", "minimum": 0, "maximum": KEY_MASK}}),
-        |emu, r: InputParams| to_json(&emu.set_keys(r.keys)?),
+        schema(json!({"keys": {"type": "integer", "minimum": 0, "maximum": KEY_MASK}})),
+        move |p, c| {
+            let emu = Arc::clone(&emu_input);
+            async move {
+                let r: InputParams = parse(p)?;
+                let agent_id = agent_source_id(&c.caller).map(str::to_owned);
+                let is_agent = agent_id.is_some();
+                let takeover = player_takeover(&emu, RiskLevel::Control, &c);
+                let status = blocking(move || {
+                    let _takeover = takeover;
+                    if is_agent {
+                        emu.agent_set_keys(r.keys)
+                    } else {
+                        emu.set_keys(r.keys)
+                    }
+                })
+                .await?;
+                if let Some(client_id) = agent_id {
+                    c.events.publish(
+                        status.project_id.clone().unwrap_or_default(),
+                        StudioEventKind::EmuInput,
+                        json!({
+                            "keys": status.keys,
+                            "source": "agent",
+                            "client_id": client_id,
+                            "frame": status.frame,
+                        }),
+                    );
+                }
+                to_json(&status)
+            }
+        },
+    )?;
+    let emu_lease = Arc::clone(&service);
+    add(
+        reg,
+        "emu_set_input_owner",
+        "UI-only handoff of the emulator input lease between human and agent",
+        RiskLevel::CommitMutation,
+        schema(json!({"owner": {"type": "string", "enum": ["human", "agent"]}})),
+        move |p, c| {
+            let emu = Arc::clone(&emu_lease);
+            async move {
+                let r: InputOwnerParams = parse(p)?;
+                let (prev, project_id) = blocking(move || {
+                    let prev = emu.set_input_owner(r.owner);
+                    Ok::<_, ServiceError>((prev, emu.status().project_id))
+                })
+                .await?;
+                if prev != r.owner {
+                    c.events.publish(
+                        project_id.unwrap_or_default(),
+                        StudioEventKind::EmuTakeover,
+                        json!({
+                            "owner": r.owner,
+                            "previous_owner": prev,
+                        }),
+                    );
+                }
+                Ok(json!({ "owner": r.owner, "previous_owner": prev }))
+            }
+        },
     )?;
     add_service(
         reg,
@@ -204,8 +304,8 @@ pub fn register_emulator_commands(
             let emu = Arc::clone(&emu_status);
             async move {
                 let _: StatusParams = parse(p)?;
-                let (status, takeover_owner) = blocking(move || {
-                    Ok::<_, ServiceError>((emu.status(), emu.takeover_owner()))
+                let (status, takeover_owner, input_owner) = blocking(move || {
+                    Ok::<_, ServiceError>((emu.status(), emu.takeover_owner(), emu.input_owner()))
                 })
                 .await?;
                 let is_stale_vs_head =
@@ -224,6 +324,7 @@ pub fn register_emulator_commands(
                     "is_stale_vs_head": is_stale_vs_head,
                     "speed_multiplier": status.speed,
                     "takeover_owner": takeover_owner,
+                    "input_owner": input_owner,
                     "project_id": status.project_id,
                     "loaded_rev": status.loaded_rev,
                     "core_version": status.core_version,
@@ -441,6 +542,14 @@ fn player_takeover(emu: &EmulatorService, risk: RiskLevel, c: &CommandContext) -
     (risk == RiskLevel::Control && c.caller == CallerKind::Ui).then(|| emu.take_over())
 }
 
+fn agent_source_id(caller: &CallerKind) -> Option<&str> {
+    match caller {
+        CallerKind::Ui => None,
+        CallerKind::McpAgent { client_id } => Some(client_id.as_str()),
+        CallerKind::EmbeddedAgent { provider } => Some(provider.as_str()),
+    }
+}
+
 fn slot_schema() -> Value {
     json!({"slot": {"type": "integer", "minimum": 0, "maximum": SAVE_STATE_SLOTS - 1}})
 }
@@ -637,7 +746,8 @@ mod tests {
             json!({
                 "project_id": "p1", "loaded_rev": 1, "loaded_artifact_sha256": head,
                 "core_version": status["core_version"], "frame": 3,
-                "paused": true, "speed": 4, "keys": GBA_KEY_A, "save_problem": null
+                "paused": true, "speed": 4, "keys": GBA_KEY_A,
+                "input_owner": "human", "save_problem": null
             })
         );
 
@@ -964,3 +1074,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "emulator_takeover_tests.rs"]
+mod takeover;

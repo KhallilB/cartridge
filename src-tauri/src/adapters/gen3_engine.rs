@@ -1021,6 +1021,8 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                 id: id.clone(),
                 label: table.label.clone(),
                 fields,
+                operations: Vec::new(),
+                creation_template: None,
             }
         })
         .collect();

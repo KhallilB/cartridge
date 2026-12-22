@@ -1,5 +1,5 @@
 import { Button, Callout, Input, Select } from "@kb.ui/react";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentConfigureInput, AgentStatus, ProviderKind } from "../ipc/types";
@@ -43,6 +43,7 @@ export interface AgentOnboardingProps {
   readonly initialStatus?: AgentStatus | null;
   readonly onConfigured: (status: AgentStatus) => void;
   readonly onSkip: () => void;
+  readonly onBusyChange?: (busy: boolean) => void;
 }
 
 /** Provider setup on matte stone; API keys stay out of React state and browser storage. */
@@ -51,6 +52,7 @@ export function AgentOnboarding({
   initialStatus,
   onConfigured,
   onSkip,
+  onBusyChange,
 }: AgentOnboardingProps) {
   const [provider, setProvider] = useState<ProviderKind>(initialStatus?.provider ?? "anthropic");
   const [model, setModel] = useState(initialStatus?.model ?? "");
@@ -59,6 +61,11 @@ export function AgentOnboarding({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    onBusyChange?.(busy !== "idle");
+    return () => onBusyChange?.(false);
+  }, [busy, onBusyChange]);
 
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";

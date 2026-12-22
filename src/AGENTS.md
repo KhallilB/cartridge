@@ -24,3 +24,6 @@ These rules extend the root `AGENTS.md`, `docs/review-guidelines.md`, and `docs/
 - **Keyboard-first accessibility (P1/P2):**
   - **Flag:** Click-only `div`/`span` controls, missing labels on inspector inputs, broken `Cmd+K` focus return, modal dialogs that let `Tab`/`Shift+Tab` escape to background elements, arrow-navigated lists that do not scroll active items into view, WebGL2 canvas components that drop their accessible textual summary when hardware rendering is active, or status conveyed by color alone.
   - **Safe path:** Use semantic HTML (`button`, `input`, `label`, `dialog`), trap `Tab`/`Shift+Tab` inside open modals, restore prior focus on close, call `scrollIntoView({ block: "nearest" })` on arrow-selected items, keep a mode-independent `.crt-sr-only` / `aria-label` summary alongside WebGL2 canvases, preserve unified rounded focus indicators, and verify keyboard navigation across all 3 workbench panes.
+- **Direct Action Naming & Tooltip Standard (P2)**
+  - **Flag** native `title` hints, vague labels and icon-only controls without an `aria-label`.
+  - **Safe path** Lead with a verb (“Reduce motion”). Use `ActionTooltip` over kbui’s `Tooltip` for icons, shortcuts or extra context on hover and focus. Skip redundant hints.

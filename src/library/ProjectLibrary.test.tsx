@@ -221,6 +221,21 @@ describe("ProjectLibrary", () => {
     expect(await screen.findByText("Rebalanced v2")).toBeTruthy();
   });
 
+  it("moves focus into the rename editor and back to Rename when it closes", async () => {
+    setup();
+    const rename = () => screen.findByRole("button", { name: "Rename Balanced Run" });
+    const editor = () => screen.getByRole("textbox", { name: /Project name/i });
+    fireEvent.click(await rename());
+    expect(document.activeElement).toBe(editor());
+
+    fireEvent.keyDown(editor(), { key: "Escape" });
+    expect(document.activeElement).toBe(await rename());
+
+    fireEvent.click(await rename());
+    fireEvent.keyDown(editor(), { key: "Enter" });
+    await waitFor(async () => expect(document.activeElement).toBe(await rename()));
+  });
+
   it("requires confirmation before deleting and states shared base ROM stays intact", async () => {
     const { invokeCommand } = setup();
     fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));

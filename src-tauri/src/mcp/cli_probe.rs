@@ -71,11 +71,23 @@ fn spawn_pipe_reader<R: Read + Send + 'static>(
     pipe: Option<R>,
 ) -> std::sync::mpsc::Receiver<String> {
     let (tx, rx) = std::sync::mpsc::channel();
-    if let Some(stream) = pipe {
+    if let Some(mut stream) = pipe {
         std::thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = stream.take(MAX_CAPTURE_BYTES).read_to_end(&mut buf);
-            let _ = tx.send(String::from_utf8_lossy(&buf).into_owned());
+            let mut captured = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Keep draining after MAX_CAPTURE_BYTES so noisy CLIs don't hit SIGPIPE.
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let room = (MAX_CAPTURE_BYTES as usize).saturating_sub(captured.len());
+                        if room > 0 {
+                            captured.extend_from_slice(&chunk[..n.min(room)]);
+                        }
+                    }
+                }
+            }
+            let _ = tx.send(String::from_utf8_lossy(&captured).into_owned());
         });
     } else {
         let _ = tx.send(String::new());
@@ -354,5 +366,13 @@ mod tests {
         assert_eq!(denied.status, CliHealthStatus::PermissionDenied);
         assert!(!denied.can_invoke);
         assert!(denied.recommended_fix.unwrap().contains("chmod +x"));
+    }
+
+    #[test]
+    fn drains_excess_pipe_bytes_without_sigpipe() {
+        let payload = vec![b'x'; 24 * 1024];
+        let rx = spawn_pipe_reader(Some(std::io::Cursor::new(payload)));
+        let captured = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(captured.len(), MAX_CAPTURE_BYTES as usize);
     }
 }

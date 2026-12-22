@@ -4,7 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use super::platform::RomHeader;
-use super::schema::{CapabilityDescriptor, EntitySchema, FieldValue};
+use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -74,6 +74,89 @@ pub struct StagedEdit {
     pub changes: BTreeMap<String, FieldValue>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum AuthoringMutation {
+    Create {
+        schema_id: String,
+        #[serde(default)]
+        id: Option<EntityId>,
+        fields: BTreeMap<String, FieldValue>,
+    },
+    Update {
+        schema_id: String,
+        id: EntityId,
+        changes: BTreeMap<String, FieldValue>,
+    },
+    Upsert {
+        schema_id: String,
+        match_key: BTreeMap<String, FieldValue>,
+        fields: BTreeMap<String, FieldValue>,
+    },
+    Delete {
+        schema_id: String,
+        id: EntityId,
+    },
+}
+
+impl AuthoringMutation {
+    pub fn schema_id(&self) -> &str {
+        match self {
+            Self::Create { schema_id, .. }
+            | Self::Update { schema_id, .. }
+            | Self::Upsert { schema_id, .. }
+            | Self::Delete { schema_id, .. } => schema_id,
+        }
+    }
+
+    pub fn required_capability(&self) -> CapabilityKind {
+        match self {
+            Self::Create { .. } | Self::Upsert { .. } => CapabilityKind::EntityCreate,
+            Self::Update { .. } => CapabilityKind::EntityEdit,
+            Self::Delete { .. } => CapabilityKind::EntityDelete,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiagnosticSeverity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthoringDiagnostic {
+    pub code: String,
+    pub severity: DiagnosticSeverity,
+    pub resource_ref: Option<String>,
+    pub field_path: Option<String>,
+    pub message: String,
+    #[serde(default)]
+    pub constraints: BTreeMap<String, String>,
+    pub suggested_fix: Option<String>,
+}
+
+impl AuthoringDiagnostic {
+    pub fn unsupported_capability(capability: CapabilityKind, resource_ref: &str) -> Self {
+        Self {
+            code: "UNSUPPORTED_CAPABILITY".to_string(),
+            severity: DiagnosticSeverity::Error,
+            resource_ref: Some(resource_ref.to_string()),
+            field_path: None,
+            message: format!(
+                "adapter does not support capability '{}'",
+                capability.as_str()
+            ),
+            constraints: BTreeMap::new(),
+            suggested_fix: Some(
+                "Use an adapter or profile that advertises this capability.".to_string(),
+            ),
+        }
+    }
+}
+
 /// Pure byte-patch intent returned by GameAdapter; only runtime commits bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BytePatch {
@@ -107,6 +190,10 @@ pub enum AdapterError {
         rom_len: usize,
     },
     CodecError(String),
+    UnsupportedCapability {
+        capability: CapabilityKind,
+        diagnostic: Box<AuthoringDiagnostic>,
+    },
     /// A batch edit failed; names the record so the caller can find it.
     InRecord {
         schema_id: String,
@@ -122,6 +209,7 @@ impl AdapterError {
             Self::DowngradedToLayer1(_)
             | Self::UnknownSchema(_)
             | Self::UnknownEntity { .. }
+            | Self::UnsupportedCapability { .. }
             | Self::InRecord { .. } => self,
             other => Self::InRecord {
                 schema_id: edit.schema_id.clone(),
@@ -160,6 +248,9 @@ impl fmt::Display for AdapterError {
                 "adapter access out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
             ),
             Self::CodecError(msg) => write!(f, "codec error: {msg}"),
+            Self::UnsupportedCapability { diagnostic, .. } => {
+                write!(f, "{}: {}", diagnostic.code, diagnostic.message)
+            }
             Self::InRecord {
                 schema_id,
                 id,
@@ -233,5 +324,41 @@ pub trait GameAdapter: Send + Sync {
             );
         }
         Ok(patches)
+    }
+
+    /// Validate a typed authoring mutation; fails closed unless overridden.
+    fn validate_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<AuthoringDiagnostic>, AdapterError> {
+        let _ = (rom, base);
+        let capability = mutation.required_capability();
+        Err(AdapterError::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                capability,
+                mutation.schema_id(),
+            )),
+        })
+    }
+
+    /// Stage a typed authoring mutation; fails closed unless overridden.
+    fn stage_mutation(
+        &self,
+        rom: &[u8],
+        mutation: &AuthoringMutation,
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<BytePatch>, AdapterError> {
+        let _ = (rom, base);
+        let capability = mutation.required_capability();
+        Err(AdapterError::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(AuthoringDiagnostic::unsupported_capability(
+                capability,
+                mutation.schema_id(),
+            )),
+        })
     }
 }

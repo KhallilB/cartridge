@@ -126,6 +126,8 @@ pub fn map_schema(cfg: &MapTableConfig) -> EntitySchema {
             ro("object_event_count", "NPC Count", FieldType::U8),
             ro("events_ptr", "Events Pointer", FieldType::Pointer),
         ],
+        operations: Vec::new(),
+        creation_template: None,
     }
 }
 

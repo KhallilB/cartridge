@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import type { CheckpointRecord, StudioEvent } from "../ipc/types";
+import { CheckpointsPanel } from "./CheckpointsPanel";
+
+afterEach(cleanup);
+
+const saved = (id: string, rev: number, label: string): CheckpointRecord => ({
+  id,
+  project_id: "p",
+  rev,
+  label,
+  kind: "manual",
+  summary: "",
+  blob_sha256: "sha",
+  created_at: 1,
+});
+
+function setup(options: { fail?: string; ask?: boolean } = {}) {
+  const items = [saved("chk-1", 1, "Before the boss")];
+  const calls: [string, Record<string, unknown>][] = [];
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (name, params) => {
+      calls.push([name, params]);
+      if (name === options.fail) throw { code: "INTERNAL", message: "disk is full" };
+      if (name === "checkpoint_rewind") return { rev: 4 };
+      if (name !== "checkpoint_list") return {};
+      const page = { offset: 0, limit: 50, truncated: false, next_offset: null };
+      return { project_id: "p", items: [...items], total: items.length, ...page };
+    },
+  };
+  const held: (() => void)[] = [];
+  const on = { committed: vi.fn(), notify: vi.fn() };
+  const panel = (activity: readonly StudioEvent[]) => (
+    <CheckpointsPanel
+      client={client}
+      projectId="p"
+      headRev={3}
+      activity={activity}
+      onCommitted={on.committed}
+      onBeforeCommit={(run) => (options.ask ? held.push(run) : run())}
+      onNotify={on.notify}
+    />
+  );
+  const { rerender } = render(panel([]));
+  const pinned = (record: CheckpointRecord) => {
+    items.unshift(record);
+    const event = { seq: 9, project_id: "p", kind: "checkpoint.pinned", timestamp_ms: 1 };
+    rerender(panel([{ ...event, payload: record }]));
+  };
+  const sent = (name: string) => calls.filter(([n]) => n === name).map(([, params]) => params);
+  return { held, on, pinned, sent };
+}
+const restore = () => screen.findByRole("button", { name: "Restore Before the boss" });
+const save = () => fireEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+
+describe("CheckpointsPanel", () => {
+  it("saves this version under the typed name, and lists it once the runtime says so", async () => {
+    const { sent, pinned } = setup();
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name v3" });
+    fireEvent.change(name, { target: { value: " Fair fight " } });
+    save();
+    await waitFor(() => expect(name.value).toBe(""));
+    expect(sent("checkpoint_pin")).toEqual([{ project_id: "p", rev: 3, label: "Fair fight" }]);
+
+    pinned(saved("chk-2", 3, "Fair fight"));
+    expect(await screen.findByRole("button", { name: "Restore Fair fight" })).toBeTruthy();
+  });
+
+  it("restores only after unsaved edits were asked about", async () => {
+    const { held, on, sent } = setup({ ask: true });
+    fireEvent.click(await restore());
+    expect(sent("checkpoint_rewind")).toEqual([]);
+    held[0]?.();
+    await waitFor(() => expect(on.committed).toHaveBeenCalledWith(4));
+    expect(sent("checkpoint_rewind")).toEqual([{ project_id: "p", checkpoint_id: "chk-1" }]);
+  });
+
+  it("keeps the typed name when saving fails", async () => {
+    const { on } = setup({ fail: "checkpoint_pin" });
+    const name = screen.getByRole<HTMLInputElement>("textbox", { name: "Name v3" });
+    fireEvent.change(name, { target: { value: "Fair fight" } });
+    save();
+    expect(await screen.findByText("disk is full")).toBeTruthy();
+    expect(name.value).toBe("Fair fight");
+    expect(on.notify).not.toHaveBeenCalled();
+  });
+
+  it("says a restore failed, and lets it be tried again", async () => {
+    const { on } = setup({ fail: "checkpoint_rewind" });
+    fireEvent.click(await restore());
+    expect(await screen.findByText("disk is full")).toBeTruthy();
+    expect(on.committed).not.toHaveBeenCalled();
+    expect(((await restore()) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says the list can't be read instead of claiming there are none", async () => {
+    setup({ fail: "checkpoint_list" });
+    expect(await screen.findByText("disk is full")).toBeTruthy();
+    expect(screen.queryByText(/No checkpoints yet/)).toBeNull();
+  });
+});

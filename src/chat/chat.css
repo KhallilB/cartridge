@@ -195,15 +195,10 @@
   font-size: 12px;
 }
 
-.crt-attachment button {
+.crt-attachment > .kb-button[data-size] {
   min-width: 20px;
+  height: 20px;
   padding: 0;
-  border: 0;
-  border-radius: var(--crt-radius-mark);
-  background: none;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
 }
 
 .crt-mentions {

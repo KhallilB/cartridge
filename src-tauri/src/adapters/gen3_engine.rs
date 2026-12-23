@@ -28,6 +28,7 @@ const PUNCT: &[(char, u8)] = &[
     ('?', 0xAC),
     ('.', 0xAD),
     ('-', 0xAE),
+    ('&', 0x2D),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1699,6 +1700,8 @@ pub(crate) mod tests {
 
         let enc = encode_gen3_text("Brendan 1!", 12).expect("encode text");
         assert_eq!(decode_gen3_text(&enc), "Brendan 1!");
+        let pair = encode_gen3_text("Tim & Sue", 12).expect("encode a pair");
+        assert_eq!(decode_gen3_text(&pair), "Tim & Sue");
         assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
         assert!(encode_gen3_text("Bad@Name", 12).is_err());
     }

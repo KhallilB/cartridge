@@ -30,6 +30,26 @@ describe("ChatMarkdown", () => {
     expect(table.getByRole("cell", { name: "A | B" })).toBeTruthy();
   });
 
+  it.each([
+    ["a numbered item", "1. Run:\n\n   ```python\n   if a:\n     b()\n   ```", "if a:\n  b()"],
+    ["a two-digit item", "10. Run:\n    ```\n    a\n    ```", "a"],
+    ["the item's own line", "1. ```python\n   a\n     b\n   ```", "a\n  b"],
+    ["a fence indented further", "- Run:\n\n    ```\n    a\n   b\n    ```", "a\nb"],
+    ["blank lines in a row", "- Run:\n  ```\n  a\n\n\n  b\n  ```", "a\n\n\nb"],
+  ])("keeps a list's code block whole and unindented: %s", (_, text, code) => {
+    const [list, ...after] = parseMarkdown(text);
+    expect(after).toEqual([]);
+    const item = list?.kind === "list" ? list.items[0] : undefined;
+    expect(item?.at(-1)).toMatchObject({ kind: "code", text: code });
+  });
+
+  it("nests items indented by two under a numbered item, and ends the list at plain text", () => {
+    const root = show("1. one\n  - two\n    - three\n\n\n2. four\n\n\nAfter");
+    expect(root.querySelector("ol > li > ul > li > ul > li")?.textContent).toBe("three");
+    expect(root.querySelectorAll("ol")).toHaveLength(1);
+    expect(root.querySelector("ol")?.textContent).not.toContain("After");
+  });
+
   it("shows a fence that is still streaming as code, not prose", () => {
     const root = show('Try this:\n\n```json\n{ "hp": **40**');
     expect(root.querySelector("pre")?.textContent).toContain('{ "hp": **40**');
@@ -66,6 +86,7 @@ describe("ChatMarkdown", () => {
   it.each([
     ["a heading with a long gap", `# a${" ".repeat(2000)}b`],
     ["a fence that isn't one", `${"~".repeat(2000)}\u2028\``],
+    ["blank lines after an item", `- a${"\n".repeat(100_000)}  b`],
     ["marks that never close", "*a ".repeat(60_000)],
     ["marks that close too deep", "*a ".repeat(30_000) + "b* ".repeat(30_000)],
     ["closing marks of another kind", "_a ".repeat(30_000) + "b* ".repeat(30_000)],
@@ -73,7 +94,7 @@ describe("ChatMarkdown", () => {
       "code ticks that never close",
       Array.from({ length: 300 }, (_, n) => "`".repeat(n + 1)).join(" *a "),
     ],
-  ])("reads one long line quickly: %s", (_, line) => {
+  ])("reads long text quickly: %s", (_, line) => {
     const started = performance.now();
     parseMarkdown(line);
     expect(performance.now() - started).toBeLessThan(1000);

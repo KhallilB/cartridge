@@ -57,6 +57,11 @@ interface Opener {
 const isWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 const isSpace = (char: string | undefined) => char === undefined || /\s/.test(char);
 
+const indentOf = (line: string) => line.search(/\S|$/);
+
+/** Removes up to `size` leading spaces, never any text. */
+const outdent = (line: string, size: number) => line.slice(Math.min(size, indentOf(line)));
+
 function fenceAt(line: string) {
   const [, marks = "", rest = ""] = FENCE.exec(line) ?? [];
   if (!marks || (marks[0] === "`" && rest.includes("`"))) return null;
@@ -257,12 +262,14 @@ export function parseMarkdown(source: string, depth = 0): readonly Block[] {
     const fence = fenceAt(line());
     if (fence) {
       const { marks, language } = fence;
+      const indent = indentOf(line());
       const body: string[] = [];
       const closes = (text: string) => {
         const run = text.trim();
         return run.length >= marks.length && run === (marks[0] ?? "").repeat(run.length);
       };
-      for (at += 1; at < lines.length && !closes(line()); at += 1) body.push(line());
+      for (at += 1; at < lines.length && !closes(line()); at += 1)
+        body.push(outdent(line(), indent));
       at += 1;
       blocks.push({ kind: "code", language, text: body.join("\n") });
       continue;
@@ -297,19 +304,27 @@ export function parseMarkdown(source: string, depth = 0): readonly Block[] {
       const base = first[1]?.length ?? 0;
       const ordered = /\d/.test(first[2] ?? "");
       const items: string[][] = [];
+      let content = 0;
+      let strip: number | null = null;
       while (at < lines.length) {
         const item = ITEM.exec(line());
         const indent = item?.[1]?.length ?? 0;
         if (item && indent < base + 2) {
           if (indent < base || /\d/.test(item[2] ?? "") !== ordered) break;
           items.push([item[3] ?? ""]);
+          content = line().length - (item[3]?.length ?? 0);
+          strip = null;
         } else if (!line().trim()) {
-          // A blank line ends the list unless more of it follows.
-          const next = lines[at + 1] ?? "";
-          if (!ITEM.test(next) && !/^\s{2,}\S/.test(next)) break;
-          items.at(-1)?.push("");
+          // Blank lines end the list unless more of it follows.
+          let next = at + 1;
+          while (next < lines.length && !lines[next]?.trim()) next += 1;
+          if (!ITEM.test(lines[next] ?? "") && !/^\s{2,}\S/.test(lines[next] ?? "")) break;
+          for (; at < next; at += 1) items.at(-1)?.push("");
+          continue;
         } else if (item || /^\s{2,}\S/.test(line())) {
-          items.at(-1)?.push(line().slice(Math.min(base + 2, line().search(/\S/))));
+          // The first line under an item sets the indent, so shallower nesting still nests.
+          strip ??= Math.min(content, indentOf(line()));
+          items.at(-1)?.push(outdent(line(), strip));
         } else if (startsBlock(line())) break;
         else items.at(-1)?.push(line());
         at += 1;

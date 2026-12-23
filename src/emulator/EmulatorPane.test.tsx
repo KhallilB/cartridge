@@ -167,7 +167,10 @@ beforeEach(() => {
   );
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
     kind === "2d"
-      ? { putImageData, getImageData: () => ({ data: screenPixels }) }
+      ? // Any other drawing call, such as the controller's, does nothing.
+        new Proxy({ putImageData, getImageData: () => ({ data: screenPixels }) } as object, {
+          get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+        })
       : null) as never);
   screenPixels = new Uint8ClampedArray([1, 0, 0, 0, 2, 0, 0, 0]);
   vi.spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,AA==");
@@ -332,13 +335,13 @@ describe("EmulatorPane reload", () => {
     emu.headRev = 2;
     show(projectAt(2));
     expect(dock().getAttribute("data-seated")).toBe("false");
-    expect(screen.getByRole("status").textContent).toContain("A newer version is ready");
+    expect(screen.getByText(/A newer version is ready/)).toBeTruthy();
 
     expect(reloadShortcut()).toBe(false);
     await advance(FRAME_MS);
     expect(calls).toEqual([["emu_reload_latest", { project_id: "p1" }]]);
     expect(dock().getAttribute("data-seated")).toBe("true");
-    expect(screen.getByRole("status").textContent).toContain("Playing · v2");
+    expect(screen.getByText(/Playing · v2/)).toBeTruthy();
   });
 
   it("lets another pane load the latest version of the open project, until it unmounts", async () => {

@@ -175,31 +175,45 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("EmulatorPane agent overlay and human takeover", () => {
-  it("renders live agent button presses (A, B, D-pad, Start) from emu.input events", async () => {
+const controller = () => screen.getByRole("region", { name: "Controller" }).textContent;
+
+describe("EmulatorPane controller and human takeover", () => {
+  it("shows the agent's buttons as it presses them", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });
+    expect(controller()).toContain("Agent is playing");
 
-    // A=1 | Up=64 | Start=8
-    h.emit("emu.input", { keys: 1 | 64 | 8, source: "agent", frame: 10 });
-    const overlay = screen.getByTestId("agent-input-overlay");
-    expect(overlay.querySelector('[data-button="A"]')?.getAttribute("data-active")).toBe("true");
-    expect(overlay.querySelector('[data-button="Up"]')?.getAttribute("data-active")).toBe("true");
-    expect(overlay.querySelector('[data-button="Start"]')?.getAttribute("data-active")).toBe(
-      "true",
+    // A=1 | Select=4 | Up=64 | L=512
+    h.emit("emu.input", { keys: 1 | 4 | 64 | 512, source: "agent", frame: 10 });
+    expect(controller()).toContain("L + Up + Select + A");
+  });
+
+  it("presses the game's buttons from the picture, and takes the controls back", async () => {
+    vi.spyOn(HTMLCanvasElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, 400, 181),
     );
-    expect(overlay.querySelector('[data-button="B"]')?.getAttribute("data-active")).toBe("false");
-    expect(overlay.querySelector('[data-button="Down"]')?.getAttribute("data-active")).toBe(
-      "false",
-    );
+    const h = await boot();
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
+    await act(() => vi.advanceTimersByTimeAsync(600));
+    const picture = screen.getByTestId("controller-picture");
+    const onA = { pointerId: 1, clientX: 351, clientY: 100 };
+    fireEvent.pointerDown(picture, onA);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(h.getOwner()).toBe("human");
+    expect(h.calls.filter(([name]) => name === "emu_input").at(-1)?.[1]).toEqual({ keys: 1 });
+    expect(controller()).toContain("You're playing");
+
+    fireEvent.pointerUp(picture, onA);
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    expect(h.calls.filter(([name]) => name === "emu_input").at(-1)?.[1]).toEqual({ keys: 0 });
   });
 
   it("immediately revokes agent lease on emulator click or keydown", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -211,7 +225,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     });
     expect(h.getOwner()).toBe("human");
 
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -227,7 +241,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
 
   it("hides the agent's buttons after a takeover, even if its last press is reported late", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -236,12 +250,13 @@ describe("EmulatorPane agent overlay and human takeover", () => {
       await Promise.resolve();
     });
     h.emit("emu.input", { keys: 1, source: "agent", frame: 10 });
-    expect(screen.queryByTestId("agent-input-overlay")).toBeNull();
+    expect(controller()).toContain("You're playing");
+    expect(controller()).toContain("Nothing pressed");
   });
 
   it("keeps holding the key that took over", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(600);
     });
@@ -292,13 +307,13 @@ describe("EmulatorPane agent overlay and human takeover", () => {
         await vi.advanceTimersByTimeAsync(0);
       });
       expect(attempts()).toBe(expected);
-      expect(screen.getByTestId("agent-input-overlay")).toBeTruthy();
+      expect(controller()).toContain("Agent is playing");
     }
   });
 
   it("leaves the agent running when Escape was used by something else", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -322,7 +337,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     { escapeCloses: true, does: "leaves the agent for a panel to close", stops: 0, owner: "agent" },
   ])("$does on the first Escape with a tooltip open", async ({ escapeCloses, stops, owner }) => {
     const h = await boot({ escapeCloses });
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       screen.getByRole("button", { name: "Next frame" }).focus();
       await vi.advanceTimersByTimeAsync(1000);
@@ -339,7 +354,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
 
   it.each(["metaKey", "ctrlKey"])("does not take over for a %s shortcut", async (modifier) => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(() => vi.advanceTimersByTimeAsync(600));
     const game = screen.getByRole("application");
     game.focus();
@@ -365,7 +380,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
     const h = await boot();
     h.resume();
     screen.getByRole("application").focus();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     fireEvent.click(screen.getByRole("button", { name: "Controls" }));
     await wait();
     pressed.add(0);
@@ -385,7 +400,7 @@ describe("EmulatorPane agent overlay and human takeover", () => {
 
   it("cancels in-flight MCP calls on Stop Agent button and Escape key", async () => {
     const h = await boot();
-    fireEvent.click(screen.getByRole("button", { name: "Agent" }));
+    fireEvent.click(screen.getByRole("button", { name: "Let agent play" }));
     await act(async () => {
       await Promise.resolve();
     });

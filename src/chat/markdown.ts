@@ -57,6 +57,11 @@ interface Opener {
 const isWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}]/u.test(char);
 const isSpace = (char: string | undefined) => char === undefined || /\s/.test(char);
 
+const indentOf = (line: string) => line.search(/\S|$/);
+
+/** Removes up to `size` leading spaces, never any text. */
+const outdent = (line: string, size: number) => line.slice(Math.min(size, indentOf(line)));
+
 function fenceAt(line: string) {
   const [, marks = "", rest = ""] = FENCE.exec(line) ?? [];
   if (!marks || (marks[0] === "`" && rest.includes("`"))) return null;
@@ -87,18 +92,26 @@ function codeText(raw: string): string {
   return padded ? text.slice(1, -1) : text;
 }
 
-/** Reads the code span at `from`; `unclosed` keeps ticks with no closer from being searched twice. */
-function codeAt(text: string, from: number, unclosed: Set<number>) {
+/** Where each length of backtick run starts, last first. */
+function tickRuns(text: string): Map<number, number[]> {
+  const runs = new Map<number, number[]>();
+  for (const { 0: run, index } of [...text.matchAll(/`+/g)].reverse()) {
+    const starts = runs.get(run.length);
+    if (starts) starts.push(index);
+    else runs.set(run.length, [index]);
+  }
+  return runs;
+}
+
+/** Reads the code span at `from`. Call it left to right, because it drops the runs it has passed. */
+function codeAt(text: string, from: number, runs: Map<number, number[]>) {
   const size = runLength(text, from);
   const inner = from + size;
-  let close = unclosed.has(size) ? -1 : text.indexOf("`", inner);
-  while (close >= 0) {
-    const run = runLength(text, close);
-    if (run === size) return { code: codeText(text.slice(inner, close)), end: close + size };
-    close = text.indexOf("`", close + run);
-  }
-  unclosed.add(size);
-  return { code: null, end: inner };
+  const starts = runs.get(size) ?? [];
+  while ((starts.at(-1) ?? inner) < inner) starts.pop();
+  const close = starts.at(-1);
+  if (close === undefined) return { code: null, end: inner };
+  return { code: codeText(text.slice(inner, close)), end: close + size };
 }
 
 /** Whether the run of marks at `from` can start emphasis, end it, or both. */
@@ -132,7 +145,7 @@ function parseInline(text: string, depth = 0): readonly Inline[] {
   const openers: Opener[] = [];
   // Kinds of closer already known to have no opener before this place in the text.
   const searched = new Map<string, number>();
-  const unclosed = new Set<number>();
+  const runs = tickRuns(text);
   let plain = "";
   const flush = () => {
     if (plain) out.push({ kind: "text", text: plain });
@@ -181,7 +194,7 @@ function parseInline(text: string, depth = 0): readonly Inline[] {
       continue;
     }
     if (char === "`") {
-      const { code, end } = codeAt(text, at, unclosed);
+      const { code, end } = codeAt(text, at, runs);
       if (code === null) plain += text.slice(at, end);
       else {
         flush();
@@ -257,12 +270,14 @@ export function parseMarkdown(source: string, depth = 0): readonly Block[] {
     const fence = fenceAt(line());
     if (fence) {
       const { marks, language } = fence;
+      const indent = indentOf(line());
       const body: string[] = [];
       const closes = (text: string) => {
-        const run = text.trim();
-        return run.length >= marks.length && run === (marks[0] ?? "").repeat(run.length);
+        const end = fenceAt(text);
+        return end?.language === "" && end.marks.startsWith(marks);
       };
-      for (at += 1; at < lines.length && !closes(line()); at += 1) body.push(line());
+      for (at += 1; at < lines.length && !closes(line()); at += 1)
+        body.push(outdent(line(), indent));
       at += 1;
       blocks.push({ kind: "code", language, text: body.join("\n") });
       continue;
@@ -297,19 +312,27 @@ export function parseMarkdown(source: string, depth = 0): readonly Block[] {
       const base = first[1]?.length ?? 0;
       const ordered = /\d/.test(first[2] ?? "");
       const items: string[][] = [];
+      let content = 0;
+      let strip: number | null = null;
       while (at < lines.length) {
         const item = ITEM.exec(line());
         const indent = item?.[1]?.length ?? 0;
         if (item && indent < base + 2) {
           if (indent < base || /\d/.test(item[2] ?? "") !== ordered) break;
           items.push([item[3] ?? ""]);
+          content = line().length - (item[3]?.length ?? 0);
+          strip = null;
         } else if (!line().trim()) {
-          // A blank line ends the list unless more of it follows.
-          const next = lines[at + 1] ?? "";
-          if (!ITEM.test(next) && !/^\s{2,}\S/.test(next)) break;
-          items.at(-1)?.push("");
+          // Blank lines end the list unless more of it follows.
+          let next = at + 1;
+          while (next < lines.length && !lines[next]?.trim()) next += 1;
+          if (!ITEM.test(lines[next] ?? "") && !/^\s{2,}\S/.test(lines[next] ?? "")) break;
+          for (; at < next; at += 1) items.at(-1)?.push("");
+          continue;
         } else if (item || /^\s{2,}\S/.test(line())) {
-          items.at(-1)?.push(line().slice(Math.min(base + 2, line().search(/\S/))));
+          // The first line under an item sets the indent, so shallower nesting still nests.
+          strip ??= Math.min(content, indentOf(line()));
+          items.at(-1)?.push(outdent(line(), strip));
         } else if (startsBlock(line())) break;
         else items.at(-1)?.push(line());
         at += 1;

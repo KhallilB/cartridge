@@ -8,6 +8,7 @@ import {
   type NameEntry,
   type OutcomeNote,
   isOnlyChoice,
+  memberName,
   numberIn,
   shownValue,
 } from "./model";
@@ -74,8 +75,7 @@ function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): re
     if (p.only ? !p.only.has(field.name) : technical || field.constraints.readonly) continue;
     const member = members.size > 1 ? slot : null;
     const key = JSON.stringify([group, member]);
-    const title =
-      member === null ? group : (p.memberTitles[member] ?? `${group ?? "Member"} ${member + 1}`);
+    const title = member === null ? group : (p.memberTitles[member] ?? memberName(group, member));
     const found = groups.get(key) ?? { key, title, fixed: [], fields: [] };
     groups.set(key, found);
 

@@ -1,6 +1,17 @@
 /** Simple drawn shapes that stand in for a game's pictures. No game's art. */
 
-const SIDE = 64;
+/** Shapes are drawn for this height, and scaled to their set's size. */
+const DRAWN_FOR = 64;
+interface Size {
+  readonly width: number;
+  readonly height: number;
+}
+const SQUARE: Size = { width: 64, height: 64 };
+/** Not every game's pictures are square or large. */
+const SIZES: Readonly<Record<string, Size>> = {
+  figureheads: { width: 32, height: 48 },
+  goods: { width: 16, height: 16 },
+};
 type Ink = readonly [red: number, green: number, blue: number];
 /** What is at a dot, counted from the middle at the top. Null is clear. */
 type Shape = (x: number, y: number) => Ink | null;
@@ -45,15 +56,16 @@ const beast =
     return null;
   };
 
-function draw(shape: Shape): Uint8Array {
-  const rgba = new Uint8Array(SIDE * SIDE * 4);
-  for (let y = 0; y < SIDE; y++)
-    for (let column = 0; column < SIDE; column++) {
-      const x = column - SIDE / 2 + 0.5;
+function draw(shape: Shape, { width, height }: Size): Uint8Array {
+  const rgba = new Uint8Array(width * height * 4);
+  const dot = DRAWN_FOR / height;
+  for (let row = 0; row < height; row++)
+    for (let column = 0; column < width; column++) {
+      const [x, y] = [(column - width / 2 + 0.5) * dot, row * dot];
       const ink = shape(x, y);
       if (!ink) continue;
-      const atEdge = !shape(x - 1, y) || !shape(x + 1, y) || !shape(x, y - 1) || !shape(x, y + 1);
-      rgba.set([...(atEdge ? OUTLINE : ink), 255], (y * SIDE + column) * 4);
+      const beside = [shape(x - dot, y), shape(x + dot, y), shape(x, y - dot), shape(x, y + dot)];
+      rgba.set([...(beside.includes(null) ? OUTLINE : ink), 255], (row * width + column) * 4);
     }
   return rgba;
 }
@@ -65,8 +77,9 @@ const UNREADABLE_BADGE = 27;
 export function drawMadeUpPictures(set: string, ids: readonly number[]): ArrayBuffer {
   const pictures = ids.map((id) => {
     if (set === "badges" && id === UNREADABLE_BADGE) return new Uint8Array(4);
-    const side = [SIDE, 0];
-    return new Uint8Array([...side, ...side, ...draw(set === "badges" ? badge(id) : beast(id))]);
+    const size = SIZES[set] ?? SQUARE;
+    const shape = set === "badges" ? badge(id) : beast(id);
+    return new Uint8Array([size.width, 0, size.height, 0, ...draw(shape, size)]);
   });
   const reply = new Uint8Array(pictures.reduce((sum, { length }) => sum + length, 0));
   let at = 0;

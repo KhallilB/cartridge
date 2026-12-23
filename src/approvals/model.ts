@@ -254,7 +254,7 @@ export function formatFieldValue(v?: FieldValue): string {
   if (!v) return "—";
   if (v.kind === "pointer") return formatPointer(v.value);
   if (v.kind === "bytes") return formatBytes(v.value);
-  if (v.kind === "bool") return v.value ? "true" : "false";
+  if (v.kind === "bool") return v.value ? "On" : "Off";
   return String(v.value);
 }
 

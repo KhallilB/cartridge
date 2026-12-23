@@ -42,7 +42,7 @@ export const PATROL_NAMES: Readonly<Record<string, readonly string[]>> = {
   beasts: BEASTS,
 };
 
-const field = (
+export const field = (
   name: string,
   label: string,
   [min, max]: readonly [number, number],
@@ -108,7 +108,7 @@ export const PATROL_SCHEMA = patrolSchema("patrols", "Patrols", 2);
 /** The same with room for six beasts, to see a long result. */
 export const CARAVAN_SCHEMA = patrolSchema("caravans", "Caravans", 6);
 
-const u8 = (value: number) => ({ kind: "u8", value });
+export const u8 = (value: number) => ({ kind: "u8", value });
 
 export const PATROL: MadeUpRecord = {
   schema_id: PATROL_SCHEMA.id,
@@ -146,7 +146,7 @@ export const CARAVAN: MadeUpRecord = {
 /** What the made-up agent suggests for it. */
 export const PATROL_CHANGES: Fields = { rank: u8(3), beast_1: u8(15), level_1: u8(20) };
 
-const held = (value: unknown): unknown =>
+export const held = (value: unknown): unknown =>
   typeof value === "object" && value !== null && "value" in value ? value.value : undefined;
 const pictureOf = (set: string, names: readonly string[], fields: Fields, field: string) => {
   const id = Number(held(fields[field]));
@@ -228,7 +228,7 @@ export function patrolNotes({ fields: before }: MadeUpRecord, { fields: after }:
 }
 
 type Limit = Pick<FieldConstraints, "min" | "max">;
-interface MadeUpRules {
+export interface MadeUpRules {
   /** Its fields' limits are checked when it is given. */
   readonly schema?: EntitySchema;
   readonly view: (record: MadeUpRecord) => { readonly limits: Readonly<Record<string, Limit>> };
@@ -241,6 +241,7 @@ export function previewMadeUp(
   edits: unknown,
   find: (schemaId: string, entityId: string) => MadeUpRecord,
   rulesFor: (schemaId: string) => MadeUpRules,
+  nameOf: (schemaId: string, entityId: string) => string | null = () => null,
 ) {
   const asked = edits as readonly { schema_id: string; entity_id: string; fields: Fields }[];
   return asked.map(({ schema_id, entity_id, fields }) => {
@@ -252,6 +253,7 @@ export function previewMadeUp(
     return {
       schema_id,
       entity_id,
+      label: nameOf(schema_id, entity_id),
       before: view(before),
       after: error === null ? view(after) : null,
       notes: error === null ? (notes?.(before, after) ?? []) : [],

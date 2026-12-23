@@ -27,7 +27,7 @@
   --crt-result-member: 40px;
   --crt-result-member-narrow: 54px;
 }
-/* With a long party the large picture would leave its values no room. */
+/* With many members the large picture would leave its values no room. */
 .crt-record-change[data-many]:has(.crt-result-picture) {
   --crt-result-picture: 68px;
 }
@@ -50,7 +50,7 @@
 .crt-result[data-split] {
   grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr);
 }
-/* Too narrow for a name beside its level twice over, so each level goes under its name. */
+/* Too narrow for a name beside its details twice over, so they go under it. */
 .crt-result-block {
   container-type: inline-size;
 }
@@ -60,6 +60,15 @@
   }
   .crt-result .crt-result-member:not(:has(.crt-sprite)) {
     flex-direction: column;
+  }
+  .crt-result .crt-result-main:has(> :nth-child(2)) {
+    flex-direction: column;
+  }
+  .crt-result-main:has(> :nth-child(2)) > .crt-result-part {
+    flex: none;
+    min-height: 0;
+    padding-block: 1px;
+    -webkit-line-clamp: 1;
   }
   .crt-result:has(.crt-result-picture) {
     --crt-result-picture: 68px;
@@ -158,7 +167,7 @@
   align-items: center;
   gap: 6px;
 }
-/* A small picture has the name beside it and the level under the name. */
+/* A small picture has the name beside it and the details under the name. */
 .crt-result-member:has(.crt-sprite) {
   display: grid;
   grid-template-columns: 38px repeat(3, auto) minmax(0, 1fr);
@@ -195,7 +204,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* The name needs the whole width here, so its picture goes under it beside the level. */
+/* The name needs the whole width here, so its picture goes under it beside the details. */
 @container (width < 296px) {
   .crt-result .crt-result-member:has(.crt-sprite) {
     grid-template-rows: 20px 1fr;
@@ -216,7 +225,7 @@
   }
 }
 /*
- * A short party's pictures are full size where the longest names still fit beside them. It goes by
+ * Pictures of a few members are full size where the longest names still fit beside them. It goes by
  * the whole result, so nothing changes size when Now becomes Now and After.
  */
 @container (width >= 354px) {
@@ -227,8 +236,10 @@
   }
   .crt-record-change:not([data-many]) .crt-result-member .crt-sprite {
     --crt-sprite-size: 64px;
-    image-rendering: pixelated;
     border-radius: var(--crt-radius-control);
+  }
+  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite:not([data-dots="many"]) {
+    image-rendering: pixelated;
   }
   .crt-record-change:not([data-many]) .crt-result-member > .crt-result-part:has(> .crt-sprite) {
     gap: 4px;
@@ -310,7 +321,7 @@ button.crt-result-part:not([aria-disabled]) {
     scroll-margin-top: calc(var(--crt-result-height) + var(--crt-space-5));
   }
 }
-/* A long party needs a taller window for that. */
+/* Many members need a taller window for that. */
 @media (height < 860px) {
   .crt-inspector > .crt-record-change[data-many] > .crt-result-block,
   .crt-inspector

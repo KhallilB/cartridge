@@ -410,12 +410,8 @@ async fn a_refused_value_says_what_would_work() {
         assert_eq!(shown["after"], Value::Null, "{field}");
 
         let batch = studio.propose(0, edits).await.expect_err(field);
-        // Trainer 0 is a blank entry with no name.
-        let name = if id == "0" {
-            "record 0 in Trainers"
-        } else {
-            "MAY"
-        };
+        // Trainer 0 has no name, so the record list numbers it.
+        let name = if id == "0" { "#0" } else { "MAY" };
         assert_eq!(batch.to_string(), format!("{name}: {reason}"));
         let one = studio
             .call(

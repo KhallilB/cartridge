@@ -77,7 +77,9 @@ impl JsonRpcError {
             RuntimeError::UnknownCommand(_) => ERR_METHOD_NOT_FOUND,
             RuntimeError::InvalidParams(_) | RuntimeError::EditRefused(_) => ERR_INVALID_PARAMS,
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
-            RuntimeError::CapabilityDenied { .. } => ERR_CAPABILITY_DENIED,
+            RuntimeError::CapabilityDenied { .. } | RuntimeError::GameLacks(_) => {
+                ERR_CAPABILITY_DENIED
+            }
             RuntimeError::WriterUnavailable | RuntimeError::Internal(_) => ERR_INTERNAL,
             RuntimeError::Persistence(_) | RuntimeError::Emulator(_) => ERR_DOMAIN,
         };

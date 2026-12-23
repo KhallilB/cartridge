@@ -11,7 +11,7 @@ use super::{preview_records, RecordPreview};
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{has_own_moves, is_protected, retail_emerald, stored_in};
 use crate::adapters::gen3_engine::Gen3Adapter;
-use crate::runtime::edit_reasons::record_names;
+use crate::runtime::edit_reasons::{listed_names, record_names};
 use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, MatchedRevision};
 use crate::runtime::registry::RuntimeError;
 use crate::runtime::writer::apply_patches;
@@ -550,21 +550,23 @@ async fn a_retail_suggestion_for_100_trainers_keeps_and_saves_every_value() {
 async fn a_refusal_names_each_retail_trainer_apart_from_the_others() {
     let game = RetailGame::open();
     let all = game.trainers.iter();
+    let listed = listed_names(&*game.adapter, &game.rom, ["trainers"]);
     let names = record_names(
         game.adapter.schemas(),
+        &listed,
         all.map(|v| ("trainers", v.record.id.as_str(), Some(v))),
     );
     let numbered = names.iter().filter(|n| n.ends_with(" in Trainers)"));
     let numbered = numbered.count();
     let distinct: BTreeSet<&String> = names.iter().collect();
-    let nameless = names.iter().filter(|n| n.starts_with("record "));
+    let nameless = names.iter().filter(|n| n.starts_with('#'));
     let nameless = nameless.count();
     println!(
         "trainers, sharing a name, nameless: {:?}",
         (names.len(), numbered, nameless)
     );
     assert_eq!(distinct.len(), 855);
-    assert_eq!(names[0], "record 0 in Trainers");
+    assert_eq!(names[0], "#0");
     assert_eq!(nameless, 1);
 
     let (rom, adapter) = retail_emerald();

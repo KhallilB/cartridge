@@ -78,6 +78,8 @@ pub enum RuntimeError {
         command: String,
         missing: String,
     },
+    /// This game has no such records or can't change them. The text is for a person.
+    GameLacks(String),
     LocalApprovalRequired {
         command: String,
     },
@@ -94,7 +96,7 @@ impl RuntimeError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
-            Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
+            Self::CapabilityDenied { .. } | Self::GameLacks(_) => "CAPABILITY_DENIED",
             Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
             Self::InvalidParams(_)
             | Self::EditRefused(_)
@@ -116,6 +118,16 @@ impl RuntimeError {
             message: self.to_string(),
         }
     }
+
+    /// `to_payload`, with the tools an agent can use instead.
+    pub fn to_agent_payload(&self) -> ErrorPayload {
+        let mut payload = self.to_payload();
+        if matches!(self, Self::GameLacks(_)) {
+            payload.message +=
+                ". Read its bytes with rom_read_region and suggest changes with changes_propose.";
+        }
+        payload
+    }
 }
 
 impl fmt::Display for RuntimeError {
@@ -128,7 +140,7 @@ impl fmt::Display for RuntimeError {
             Self::LocalApprovalRequired { command } => {
                 write!(f, "command '{command}' requires local UI approval")
             }
-            Self::InvalidParams(m) | Self::EditRefused(m) => f.write_str(m),
+            Self::InvalidParams(m) | Self::EditRefused(m) | Self::GameLacks(m) => f.write_str(m),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
             Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
@@ -284,7 +296,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_propose",
-        "Stage typed byte patches for a project",
+        "Suggest new bytes at places in the game file. Use it only for bytes no record covers, and entity_propose for the rest. The suggestion waits for the person to approve it in Cartridge; proposal_get says what they decided.",
         RiskLevel::StageProposal,
         json!({
             "type": "object",

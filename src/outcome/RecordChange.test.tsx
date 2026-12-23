@@ -124,6 +124,24 @@ const row = (field: string) =>
   document.querySelector<HTMLElement>(`.crt-value-row[data-field="${field}"]`) as HTMLElement;
 
 describe("RecordChange", () => {
+  it("names a record and its members itself when the game leaves their titles blank", () => {
+    const blank = (fields: Values): RecordView => {
+      const seen = view(fields);
+      const untitled = { text: " ", field: null };
+      return {
+        ...seen,
+        record: { ...seen.record, label: "Tollgate" },
+        outcome: {
+          main: { picture: null, title: { text: "", field: "rank" }, details: [] },
+          members: [{ picture: null, title: untitled, details: [] }],
+        },
+      };
+    };
+    show({ before: blank(BASE), after: blank(BASE) });
+    expect(part(/^Tollgate, change rank$/)).toBeTruthy();
+    expect(result().getByText("Member 1")).toBeTruthy();
+  });
+
   it("shows one picture until something changes, then Now and After", () => {
     show();
     expect(result().getAllByRole("figure")).toHaveLength(1);

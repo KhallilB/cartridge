@@ -48,6 +48,10 @@ export interface AppProps {
   readonly pickPatchDestination?: PickPatchDestination;
 }
 
+/** In a browser, `?game=harbour` or `?game=unknown` opens another made-up game. */
+const openPreview = () =>
+  createPreviewStudioClient(new URLSearchParams(window.location.search).get("game"));
+
 export function App({
   client: injectedClient,
   initialProjectId,
@@ -55,7 +59,7 @@ export function App({
   pickPatchDestination,
 }: AppProps) {
   const client = useMemo<StudioClient>(
-    () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
+    () => injectedClient ?? (isTauri() ? createTauriStudioClient() : openPreview()),
     [injectedClient],
   );
   const canOpen = client.mode === "tauri";

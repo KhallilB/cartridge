@@ -35,6 +35,9 @@ impl fmt::Display for EntityId {
     }
 }
 
+/// The reason to give when a game isn't one this adapter reads.
+pub const UNKNOWN_GAME: &str = "Cartridge doesn't know this game yet";
+
 /// Fail-closed profile match result; unverified ROMs downgrade to Layer 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
@@ -231,9 +234,7 @@ impl AdapterError {
 impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DowngradedToLayer1(reason) => {
-                write!(f, "ROM downgraded to Layer 1 read-only mode: {reason}")
-            }
+            Self::DowngradedToLayer1(reason) => f.write_str(reason),
             Self::UnknownSchema(id) => write!(f, "unknown entity schema: {id}"),
             Self::UnknownEntity { schema_id, id } => {
                 write!(f, "There is no record {id} in {schema_id}")

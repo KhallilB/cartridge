@@ -97,3 +97,20 @@ it("starts from the first page again after a new version or another search", asy
   expect(offsets.at(-1)).toEqual([1, 0]);
   expect(await screen.findByRole("button", { name: /Moss Guard v1/ })).toBeTruthy();
 });
+
+it("says what still works for a game Cartridge doesn't know", () => {
+  render(
+    <EntityExplorer
+      client={{} as StudioClient}
+      projectId="p"
+      headRev={0}
+      schemas={[]}
+      view={{ schemaId: null, query: "" }}
+      onViewChange={() => {}}
+      onSelect={() => {}}
+    />,
+  );
+  const text =
+    "Cartridge doesn't know this game yet, so it has no records to show. You can play it, look at its bytes, or ask an agent to suggest changes to them.";
+  expect(screen.getByText(text)).toBeTruthy();
+});

@@ -157,10 +157,11 @@ impl McpGateway {
             // Agents show the model only tool results, so a refusal it should read has to be one.
             Err(
                 err @ (RuntimeError::EditRefused(_)
+                | RuntimeError::GameLacks(_)
                 | RuntimeError::InvalidParams(_)
                 | RuntimeError::Persistence(_)
                 | RuntimeError::Emulator(_)),
-            ) => CallToolResult::err(&err.to_payload())?,
+            ) => CallToolResult::err(&err.to_agent_payload())?,
             Err(err) => return Err(JsonRpcError::from_runtime(&err)),
         };
         serde_json::to_value(tool_result)

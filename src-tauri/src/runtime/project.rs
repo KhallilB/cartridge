@@ -20,6 +20,7 @@ pub use crate::runtime::writer::{
 };
 use crate::sdk::{
     BaseProvenance, ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader,
+    UNKNOWN_GAME,
 };
 
 /// Maximum bytes returned by a single `rom_read_region` JSON call.
@@ -127,13 +128,12 @@ struct DiffParams {
 
 /// Deterministic Layer 1 capability set; Layer 2 profile matching layers on top in CRT-018.
 pub fn layer1_capabilities() -> Vec<CapabilityDescriptor> {
-    const NO_PROFILE: &str = "no Layer 2 game profile matched";
     vec![
         cap(CapabilityKind::HexInspect, true, None),
         cap(CapabilityKind::ByteDiff, true, None),
-        cap(CapabilityKind::EntityRead, false, Some(NO_PROFILE)),
-        cap(CapabilityKind::EntityEdit, false, Some(NO_PROFILE)),
-        cap(CapabilityKind::MapView, false, Some(NO_PROFILE)),
+        cap(CapabilityKind::EntityRead, false, Some(UNKNOWN_GAME)),
+        cap(CapabilityKind::EntityEdit, false, Some(UNKNOWN_GAME)),
+        cap(CapabilityKind::MapView, false, Some(UNKNOWN_GAME)),
         cap(CapabilityKind::PatchExport, true, None),
         cap(CapabilityKind::Playtest, true, None),
     ]

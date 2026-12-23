@@ -85,7 +85,8 @@ export function EntityExplorer(props: EntityExplorerProps) {
   if (!schema) {
     return (
       <p className="wb-empty">
-        Cartridge doesn't know this game's data yet. You can still play it and read its bytes.
+        Cartridge doesn't know this game yet, so it has no records to show. You can play it, look at
+        its bytes, or ask an agent to suggest changes to them.
       </p>
     );
   }

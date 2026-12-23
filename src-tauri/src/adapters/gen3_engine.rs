@@ -20,7 +20,7 @@ use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
     FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, Picture, ProfileMatch, RecordView,
-    RomHeader, StagedEdit,
+    RomHeader, StagedEdit, UNKNOWN_GAME,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -156,10 +156,11 @@ impl fmt::Display for ProfileLoadError {
 impl std::error::Error for ProfileLoadError {}
 
 struct DecodedCheck {
-    name: String,
     offset: usize,
     expected: Vec<u8>,
 }
+
+const DAMAGED: &str = "This game file is damaged";
 
 /// Layer 2 data-driven Gen 3 adapter backed by a validated declarative TOML profile.
 pub struct Gen3Adapter {
@@ -234,32 +235,33 @@ impl Gen3Adapter {
         self.stage_edit_with_base(rom, edit, base)
     }
 
+    fn other_version(&self) -> String {
+        let title = &self.profile.title;
+        format!("This is a different version of {title} from the one Cartridge knows")
+    }
+
+    fn moved(&self) -> String {
+        let title = &self.profile.title;
+        format!("Something in this copy of {title} has moved, so Cartridge can't read its records")
+    }
+
     fn verify_rom_bytes(&self, rom: &[u8], base: Option<BaseProvenance<'_>>) -> Result<(), String> {
         #[cfg(test)]
         tests::ROM_VERIFICATIONS.with(|n| n.set(n.get() + 1));
         if rom.len() != self.profile.signatures.rom_size || rom.len() < GBA_HEADER_LEN {
-            return Err(format!(
-                "ROM size mismatch: expected {}, got {}",
-                self.profile.signatures.rom_size,
-                rom.len()
-            ));
+            return Err(self.other_version());
         }
-        let header_region = rom
-            .get(0xA0..=0xBC)
-            .ok_or_else(|| "truncated GBA header".to_owned())?;
+        let header_region = rom.get(0xA0..=0xBC).ok_or_else(|| self.other_version())?;
         let sum = header_region
             .iter()
             .fold(0u8, |acc, &b| acc.wrapping_add(b));
         let expected_chk = 0u8.wrapping_sub(sum.wrapping_add(0x19));
         if rom.get(0xBD).copied() != Some(expected_chk) {
-            return Err("invalid GBA header checksum".into());
+            return Err(DAMAGED.into());
         }
         let code_bytes = self.profile.game_code.as_bytes();
         if rom.get(0xAC..0xB0) != Some(code_bytes) {
-            return Err(format!(
-                "game code mismatch: expected {}",
-                self.profile.game_code
-            ));
+            return Err(UNKNOWN_GAME.into());
         }
         let base_rom = match base {
             Some(prov) => {
@@ -267,13 +269,13 @@ impl Gen3Adapter {
                     || prov.rom.len() != self.profile.signatures.rom_size
                     || !sha256_hex(prov.rom).eq_ignore_ascii_case(&self.profile.base_sha256)
                 {
-                    return Err("base ROM SHA-256 mismatch".into());
+                    return Err(self.other_version());
                 }
                 Some(prov.rom)
             }
             None => {
                 if !sha256_hex(rom).eq_ignore_ascii_case(&self.profile.base_sha256) {
-                    return Err("base ROM SHA-256 mismatch".into());
+                    return Err(self.other_version());
                 }
                 None
             }
@@ -284,14 +286,14 @@ impl Gen3Adapter {
                 .checked_add(check.expected.len())
                 .and_then(|end| rom.get(check.offset..end));
             if slice != Some(check.expected.as_slice()) {
-                return Err(format!("signature '{}' mismatch", check.name));
+                return Err(self.moved());
             }
         }
         for (table_id, table) in &self.profile.tables.records {
-            verify_table_integrity(rom, base_rom, table_id, table)?;
+            verify_table_integrity(rom, base_rom, table_id, table).map_err(|_| self.moved())?;
         }
         if let Some(ref maps) = self.profile.tables.maps {
-            verify_map_groups(rom, base_rom, maps)?;
+            verify_map_groups(rom, base_rom, maps).map_err(|_| self.moved())?;
         }
         Ok(())
     }
@@ -304,12 +306,12 @@ impl Gen3Adapter {
     ) -> ProfileMatch {
         if !header.header_checksum_valid {
             return ProfileMatch::DowngradedToLayer1 {
-                reason: "invalid GBA header checksum".into(),
+                reason: DAMAGED.into(),
             };
         }
         if header.game_code != self.profile.game_code {
             return ProfileMatch::DowngradedToLayer1 {
-                reason: format!("game code mismatch: expected {}", self.profile.game_code),
+                reason: UNKNOWN_GAME.into(),
             };
         }
         if let Err(reason) = self.verify_rom_bytes(rom, base) {
@@ -1006,7 +1008,6 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             )));
         }
         checks.push(DecodedCheck {
-            name: c.name.clone(),
             offset: c.offset,
             expected,
         });
@@ -1952,6 +1953,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn another_game_is_one_cartridge_does_not_know() {
+        let (_, adapter) = synthetic_emerald_fixture();
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+        assert_eq!(
+            adapter.match_rom(&header, &rom),
+            ProfileMatch::DowngradedToLayer1 {
+                reason: "Cartridge doesn't know this game yet".into()
+            }
+        );
+    }
+
+    #[test]
     fn fails_closed_on_signature_sha_or_party_ptr_corruption() {
         let (base, adapter) = synthetic_emerald_fixture();
         let platform = GbaPlatformAdapter::new();
@@ -1962,17 +1976,25 @@ pub(crate) mod tests {
             rom: &base,
         };
 
+        let refused = |reason: &str| ProfileMatch::DowngradedToLayer1 {
+            reason: reason.replace("{}", &adapter.profile.title),
+        };
+        let moved =
+            refused("Something in this copy of {} has moved, so Cartridge can't read its records");
+        let other_version =
+            refused("This is a different version of {} from the one Cartridge knows");
+
         // Corrupt a signature byte -> downgraded even with valid base provenance.
         let mut bad_sig = base.clone();
         bad_sig[0x0400] = 0xFF;
         let h_sig = platform.probe_header(&bad_sig).expect("probe");
-        assert!(matches!(
+        assert_eq!(
             adapter.match_rom_with_base(&h_sig, &bad_sig, Some(base_prov)),
-            ProfileMatch::DowngradedToLayer1 { .. }
-        ));
+            moved
+        );
 
         // Wrong base SHA-256 -> downgraded.
-        assert!(matches!(
+        assert_eq!(
             adapter.match_rom_with_base(
                 &h_sig,
                 &base,
@@ -1981,28 +2003,28 @@ pub(crate) mod tests {
                     rom: &base,
                 }),
             ),
-            ProfileMatch::DowngradedToLayer1 { .. }
-        ));
+            other_version
+        );
 
         // Corrupt party_ptr outside ROM bounds -> downgraded.
         let mut bad_ptr = base.clone();
         let t1 = 0x0400 + 40;
         bad_ptr[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x2000).to_le_bytes());
         let h_ptr = platform.probe_header(&bad_ptr).expect("probe");
-        assert!(matches!(
+        assert_eq!(
             adapter.match_rom_with_base(&h_ptr, &bad_ptr, Some(base_prov)),
-            ProfileMatch::DowngradedToLayer1 { .. }
-        ));
+            moved
+        );
 
         // Repointing trainer 1's party_ptr to another valid in-bounds party (trainer 2 at 0x0900)
         // on a descendant ROM must fail closed against the verified base layout, including in stage_edit.
         let mut repointed = base.clone();
         repointed[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0900).to_le_bytes());
         let h_repointed = platform.probe_header(&repointed).expect("probe");
-        assert!(matches!(
+        assert_eq!(
             adapter.match_rom_with_base(&h_repointed, &repointed, Some(base_prov)),
-            ProfileMatch::DowngradedToLayer1 { .. }
-        ));
+            moved
+        );
         let stage_edit = StagedEdit {
             schema_id: "trainers".into(),
             id: EntityId::from("1"),

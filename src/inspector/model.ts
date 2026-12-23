@@ -16,6 +16,8 @@ export type EntityRecord = {
   readonly schema_id: string;
   readonly id: string;
   readonly fields: Readonly<Record<string, FieldValue>>;
+  /** What the record list calls it, when the reply says. */
+  readonly label?: string;
 };
 /** One record with the names behind its numbers and the limits it adds to its schema's. */
 export type RecordDetail = {
@@ -113,8 +115,10 @@ export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
   dirtyFields: new Set(),
 });
 
-/** A record's own name when its schema has a text field for one. */
+/** Its name in the record list, or its first text, or its kind and number. */
 export function recordLabel(schema: EntitySchema | undefined, record: EntityRecord): string {
+  const listed = record.label?.trim();
+  if (listed) return listed;
   const named = schema?.fields.find((f) => f.field_type.kind === "text");
   const value = named && record.fields[named.name];
   const name = value?.kind === "text" ? value.value.trim() : "";
@@ -265,6 +269,9 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
 
+export const withListedName = (record: EntityRecord, label: unknown): EntityRecord =>
+  typeof label === "string" ? { ...record, label } : record;
+
 function parseFieldNames(raw: unknown): ParseResult<Readonly<Record<string, string>>> {
   if (!isObj(raw)) return { ok: false, error: "invalid record" };
   const names: Record<string, string> = {};
@@ -332,11 +339,13 @@ export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
   ) {
     return { ok: false, error: "invalid EntityGetBatchResponse" };
   }
+  const { labels = [] } = raw;
+  if (!Array.isArray(labels)) return { ok: false, error: "invalid labels" };
   const records: EntityRecord[] = [];
-  for (const item of raw.records) {
+  for (const [i, item] of raw.records.entries()) {
     const record = parseEntityRecord(item);
     if (!record.ok) return record;
-    records.push(record.value);
+    records.push(withListedName(record.value, labels[i]));
   }
   const { names: rawNames = [] } = raw;
   if (!Array.isArray(rawNames) || (rawNames.length > 0 && rawNames.length !== records.length))

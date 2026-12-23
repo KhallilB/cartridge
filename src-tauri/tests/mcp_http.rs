@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -27,11 +27,11 @@ use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
-use cartridge_lib::sdk::{
-    AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType,
-    FieldValue, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch, RomHeader, StagedEdit,
-};
+use cartridge_lib::sdk::{GameAdapter, PlatformAdapter};
+
+#[path = "made_up/lamps.rs"]
+mod lamps;
+use lamps::{lamp_rom, LampAdapter};
 
 struct TempDir(PathBuf);
 
@@ -1196,113 +1196,6 @@ async fn connection_details_reach_the_live_endpoint_without_carrying_the_token()
     );
 }
 
-const LAMPS_AT: usize = 0xC0;
-const LAMPS: [&str; 2] = ["Gate lamp", "Tower lamp"];
-const GLOWS: [&str; 4] = ["Dark", "Dim", "Warm", "Bright"];
-
-/// A made-up game of two lamps, each with one byte for how it glows.
-struct LampAdapter([EntitySchema; 1]);
-
-impl LampAdapter {
-    fn new() -> Self {
-        Self([EntitySchema {
-            id: "lamps".into(),
-            label: "Lamps".into(),
-            fields: vec![FieldDescriptor {
-                name: "glow".into(),
-                label: "Glow".into(),
-                field_type: FieldType::U8,
-                constraints: FieldConstraints {
-                    min: Some(0),
-                    max: Some(3),
-                    readonly: false,
-                },
-                display: FieldDisplay {
-                    names: Some("glows".into()),
-                    ..FieldDisplay::default()
-                },
-            }],
-            operations: Vec::new(),
-            creation_template: None,
-        }])
-    }
-
-    fn offset(schema_id: &str, id: &EntityId) -> Result<usize, AdapterError> {
-        let lamp = id.as_str().parse().ok().filter(|n| *n < LAMPS.len());
-        lamp.map(|n: usize| LAMPS_AT + n)
-            .ok_or_else(|| AdapterError::UnknownEntity {
-                schema_id: schema_id.into(),
-                id: id.clone(),
-            })
-    }
-}
-
-impl GameAdapter for LampAdapter {
-    fn match_rom(&self, _: &RomHeader, _: &[u8]) -> ProfileMatch {
-        let available = |kind| CapabilityDescriptor {
-            kind,
-            available: true,
-            reason: None,
-        };
-        ProfileMatch::Matched {
-            profile_id: "lamps".into(),
-            title: "Lamps".into(),
-            capabilities: vec![
-                available(CapabilityKind::EntityRead),
-                available(CapabilityKind::EntityEdit),
-            ],
-        }
-    }
-
-    fn schemas(&self) -> &[EntitySchema] {
-        &self.0
-    }
-
-    fn list_entities(&self, _: &[u8], _: &str) -> Result<Vec<EntitySummary>, AdapterError> {
-        let lamps = LAMPS.iter().enumerate().map(|(n, label)| EntitySummary {
-            id: EntityId(n.to_string()),
-            label: (*label).into(),
-        });
-        Ok(lamps.collect())
-    }
-
-    fn read_entity(
-        &self,
-        rom: &[u8],
-        schema_id: &str,
-        id: &EntityId,
-    ) -> Result<EntityRecord, AdapterError> {
-        let glow = rom[Self::offset(schema_id, id)?];
-        Ok(EntityRecord {
-            schema_id: schema_id.into(),
-            id: id.clone(),
-            fields: BTreeMap::from([("glow".into(), FieldValue::U8(glow))]),
-        })
-    }
-
-    fn name_list(&self, _: &[u8], _: &str) -> Result<Vec<NameEntry>, AdapterError> {
-        let names = (0..).zip(GLOWS).map(|(value, name)| NameEntry {
-            value,
-            name: name.into(),
-        });
-        Ok(names.collect())
-    }
-
-    fn stage_edit(&self, _: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
-        let offset = Self::offset(&edit.schema_id, &edit.id)?;
-        match edit.changes.get("glow") {
-            Some(FieldValue::U8(glow)) if *glow <= 3 => Ok(vec![BytePatch {
-                offset,
-                bytes: vec![*glow],
-            }]),
-            _ => Err(AdapterError::ConstraintViolation {
-                field: "glow".into(),
-                message: "must be 0 to 3".into(),
-            }),
-        }
-    }
-}
-
 /// The lamp game open in Cartridge, with an agent connected over HTTP.
 struct LampStudio {
     handle: McpServerHandle,
@@ -1314,11 +1207,13 @@ struct LampStudio {
 
 impl LampStudio {
     async fn open(tag: &str) -> Self {
+        Self::with_rom(tag, &lamp_rom()).await
+    }
+
+    async fn with_rom(tag: &str, rom: &[u8]) -> Self {
         let (rt, registry) = build_runtime_for(tag, Arc::new(LampAdapter::new()));
-        let mut rom = build_homebrew_rom();
-        rom[LAMPS_AT..LAMPS_AT + 2].copy_from_slice(&[1, 2]);
         rt.writer
-            .create_project("p1", "Lamps", &rom)
+            .create_project("p1", "Lamps", rom)
             .await
             .expect("create project");
         let registry = Arc::new(registry);
@@ -1407,6 +1302,11 @@ async fn an_agent_can_take_a_record_change_from_lookup_to_suggestion() {
         .await;
     let glow = |side: &str| &preview["records"][0][side]["record"]["fields"]["glow"]["value"];
     assert_eq!((glow("before"), glow("after")), (&json!(2), &json!(3)));
+    // It has no text field of its own to be named by.
+    assert_eq!(preview["records"][0]["label"], "Tower lamp");
+    let ids = json!({"project_id": "p1", "schema_id": schema["id"], "entity_ids": ["1", "0"]});
+    let batch = studio.read("entity_get_batch", ids).await;
+    assert_eq!(batch["labels"], json!(["Tower lamp", "Gate lamp"]));
 
     let suggestion = json!({
         "project_id": "p1", "request_id": "brighten", "expected_revision": record["rev"],
@@ -1463,6 +1363,15 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
             "There is no record 99 in Lamps",
         ),
         (
+            "entity_batch_propose",
+            json!({
+                "project_id": "p1", "request_id": "r1", "expected_revision": 0,
+                "edits": preview("0", 9)["edits"]
+            }),
+            "INVALID_PARAMS",
+            "Gate lamp: Glow: must be 0 to 3",
+        ),
+        (
             "entity_get",
             missing,
             "INVALID_PARAMS",
@@ -1490,6 +1399,54 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
         .read("project_get", json!({"project_id": "p1"}))
         .await;
     assert_eq!(project["project"]["head_rev"], 0);
+}
+
+#[tokio::test]
+async fn a_game_cartridge_does_not_know_says_what_still_works() {
+    let studio = LampStudio::with_rom("unknown-game", &build_homebrew_rom()).await;
+    let one = json!({"schema_id": "lamps", "entity_id": "0"});
+    let edit = json!({
+        "schema_id": "lamps", "entity_id": "0", "fields": {"glow": {"kind": "u8", "value": 3}}
+    });
+    let with = |more: Value| {
+        let mut all = json!({"project_id": "p1"});
+        for (key, value) in more.as_object().expect("object") {
+            all[key] = value.clone();
+        }
+        all
+    };
+    for (tool, arguments) in [
+        ("entity_schemas", json!({})),
+        ("entity_names", json!({"list": "glows"})),
+        (
+            "entity_search",
+            json!({"schema_id": "lamps", "query": "gate"}),
+        ),
+        ("entity_get", one),
+        ("change_preview", json!({"edits": [edit]})),
+        (
+            "entity_batch_propose",
+            json!({"request_id": "r1", "expected_revision": 0, "edits": [edit]}),
+        ),
+    ] {
+        let (failed, answer) = studio.call(tool, with(arguments)).await;
+        assert!(failed, "{tool}: {answer}");
+        assert_eq!(answer["code"], "CAPABILITY_DENIED", "{tool}");
+        assert_eq!(
+            answer["message"],
+            "Cartridge doesn't know this game yet. Read its bytes with rom_read_region and suggest changes with changes_propose.",
+            "{tool}"
+        );
+    }
+
+    let bytes = with(json!({"offset": 0xC0, "len": 2}));
+    studio.read("rom_read_region", bytes).await;
+    let change = json!({
+        "id": "b1", "request_id": "r2", "expected_revision": 0,
+        "patches": [{"offset": 0xC0, "bytes": [7, 8]}]
+    });
+    let suggestion = studio.read("changes_propose", with(change)).await;
+    assert_eq!(suggestion["status"], "pending");
 }
 
 #[tokio::test]
@@ -1541,6 +1498,10 @@ async fn tools_list_covers_every_record_control() {
             "{name}: {text}"
         );
     }
+    let bytes = tool("changes_propose")["description"].as_str();
+    let bytes = bytes.expect("description");
+    assert!(bytes.contains("no record covers"), "{bytes}");
+    assert!(bytes.contains("approve"), "{bytes}");
     for name in ["agent_focus", "ui_navigate"] {
         let text = tool(name)["description"].as_str().unwrap_or_default();
         for limit in [

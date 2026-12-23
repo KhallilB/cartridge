@@ -315,7 +315,9 @@ describe("App", () => {
 describe("the browser preview's suggestion", () => {
   it("is approved in the chat, where its before and after stay", async () => {
     render(<App client={createPreviewStudioClient()} />);
-    const card = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
     expect(card.getByRole("button", { name: "Use Key" })).toBeTruthy();
     const approve = card.getByRole<HTMLButtonElement>("button", { name: "Approve" });
     await waitFor(() => expect(approve.disabled).toBe(false));
@@ -330,7 +332,9 @@ describe("the browser preview's suggestion", () => {
 
   it("keeps the last After when a value is past its limit, as the app does", async () => {
     render(<App client={createPreviewStudioClient()} />);
-    const card = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
     fireEvent.change(card.getByRole("textbox", { name: "Level" }), { target: { value: "300" } });
     expect(await card.findByText("Must be between 1 and 100")).toBeTruthy();
     const after = card.getByRole("figure", { name: "After" });
@@ -340,7 +344,9 @@ describe("the browser preview's suggestion", () => {
 
   it("shows what was saved instead when it is approved with edits in Records", async () => {
     render(<App client={createPreviewStudioClient()} />);
-    const chat = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    const chat = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
     fireEvent.click(chat.getByRole("button", { name: "Open record" }));
     const card = within(await screen.findByRole("region", { name: "Waiting for you" }));
     fireEvent.change(await card.findByRole("textbox", { name: "Level" }), {
@@ -351,7 +357,9 @@ describe("the browser preview's suggestion", () => {
     fireEvent.click(approve);
 
     expect(await screen.findByText(/approved with your edits$/)).toBeTruthy();
-    const saved = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    const saved = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
     expect(saved.getByText("3 changes, saved")).toBeTruthy();
     expect(saved.getByRole("figure", { name: "After" }).textContent).toContain("Lv 33");
     // The card in Records is gone, so focus goes to what is left there.

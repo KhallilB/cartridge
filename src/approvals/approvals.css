@@ -33,10 +33,26 @@
     align-items: start;
   }
 }
-/* Room for a short party's pictures at full size. */
+/* Room for a few members' pictures at full size. */
 @container crt-card (width >= 640px) {
   .crt-record-change[data-result]:not([data-many]):has(.crt-result-member .crt-sprite) {
     grid-template-columns: 356px minmax(0, 1fr);
+  }
+}
+/* With no result above, the row is the only place to read before and after, so it gets the width. */
+@container crt-card (width < 296px) {
+  .crt-record-change:not([data-result]) .crt-value-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .crt-record-change:not([data-result]) .crt-value-label {
+    min-height: 0;
+    padding-bottom: 2px;
+  }
+  .crt-record-change:not([data-result]) .crt-value-note {
+    grid-column: 1;
+  }
+  .crt-record-change:not([data-result]) :is(.crt-value-control, .crt-value-undo) {
+    grid-area: 2 / 1;
   }
 }
 /* Stays in view while a long suggestion scrolls by. In Records it sits on the form's own footer. */

@@ -205,12 +205,19 @@ describe("ValueRows", () => {
     expect(marked()).toBe(false);
   });
 
-  it("opens a list outside the pane, which would scroll to it", async () => {
-    show([KIND], { kind: num(1) });
-    fireEvent.click(control("Kind"));
-    const option = await screen.findByRole("option", { name: "Guard (2)" });
-    expect(option.closest(".crt-values")).toBeNull();
-  });
+  it.each([
+    ["Kind", /Guard \(2\)/],
+    ["Spell", /Spell C/],
+  ])(
+    "opens %s's list outside the pane, which would scroll to it or hide it",
+    async (name, text) => {
+      show([KIND, SPELL], { kind: num(1), spell: num(1) });
+      fireEvent.click(control(name));
+      if (name === "Spell") fireEvent.click(screen.getByRole("button", { name: /Toggle Spell/ }));
+      const option = await screen.findByRole("option", { name: text });
+      expect(option.closest(".crt-values")).toBeNull();
+    },
+  );
 
   it("shows a row in full once Tab reaches it", () => {
     show([KIND], { kind: num(1) });

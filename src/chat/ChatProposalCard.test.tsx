@@ -641,7 +641,7 @@ describe("ChatProposalCard", () => {
       fireEvent.click(button("Reject"));
       await waitFor(() => expect(button("Reject").disabled).toBe(false));
       update({ ...proposal, status: "rejected" });
-      act(() => motion.resize());
+      act(motion.layout);
 
       expect(card()?.inert).toBe(true);
       expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
@@ -652,6 +652,19 @@ describe("ChatProposalCard", () => {
       ]);
       await finish();
       expect(card()).toBeNull();
+    });
+
+    it("turns milky only when it goes out of date in front of the person", async () => {
+      const { update } = show(suggest({ 0: LEVEL }));
+      await side("After");
+      expect(card()?.dataset.justOutdated).toBeUndefined();
+      update(suggest({ 0: LEVEL }), 1);
+      expect(card()?.dataset.justOutdated).toBe("true");
+      cleanup();
+
+      show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 1 });
+      expect(await screen.findByText("Out of date")).toBeTruthy();
+      expect(card()?.dataset.justOutdated).toBeUndefined();
     });
 
     it("moves nothing when it couldn't be saved", async () => {

@@ -320,16 +320,15 @@ describe("ProjectLibrary", () => {
     const remove = await screen.findByRole("button", { name: "Delete Hard Mode" });
     const row = (name: string) => screen.getByText(name).closest("li");
     const [stays, goes, below] = [row("Balanced Run"), row("Hard Mode"), row("Generic Probe")];
-    act(motion.resize);
+    act(motion.layout);
     expect(motion.running(below)).toEqual([]);
 
     fireEvent.click(remove);
     fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
-    await waitFor(() => expect(goes?.isConnected).toBe(false));
-    act(motion.resize);
+    await waitFor(() => expect(goes?.inert).toBe(true));
+    act(motion.layout);
     expect(motion.running(below)[0]?.frames[0]?.translate).toBe("0px 30px");
     expect(motion.running(stays)).toEqual([]);
-    expect(goes?.inert).toBe(true);
     motion.restore();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();

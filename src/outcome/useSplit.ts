@@ -1,25 +1,26 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
-import { type Place, clearLeaving, leave, mergeInto, placeIn, slide } from "../ui/slide";
+import { type Place, clearLeaving, join, leave, mergeInto, placeIn, slide } from "../ui/slide";
 
 /** Long enough to see the colour cross before After moves. */
 const COLOUR_FIRST_MS = 240;
 
 interface Shown {
   readonly split: boolean;
-  readonly version: number | undefined;
+  readonly savedAt: number | undefined;
   readonly now: HTMLElement | null;
+  /** Its place when After came out, and how wide both were together. */
   readonly nowAt: Place | null;
-  /** The middle of After, or of the only side, as a part of the whole width. */
-  readonly middle: number;
+  readonly whole: number;
 }
 
 const middleOf = ({ x, width }: Place) => x + width / 2;
 
 /**
- * After slides out of Now, and back in when nothing is changed. Once a new version is on screen,
- * After takes Now's place instead. The side the person works in stays the same element throughout.
+ * After slides out of Now, and back in when nothing is changed. Once the change is saved, which
+ * `savedAt` says, After takes Now's place instead. The side the person works in stays the same
+ * element throughout.
  */
-export function useSplit(split: boolean, version: number | undefined) {
+export function useSplit(split: boolean, savedAt: number | undefined) {
   const live: RefObject<HTMLElement | null> = useRef(null);
   const now: RefObject<HTMLElement | null> = useRef(null);
   const last = useRef<Shown | null>(null);
@@ -28,29 +29,38 @@ export function useSplit(split: boolean, version: number | undefined) {
     if (!el || !box) return;
     const before = last.current;
     if (before?.split === split) {
-      last.current = { ...before, version };
+      last.current = { ...before, savedAt };
       return;
     }
-    const whole = Math.max(1, box.offsetWidth);
+    const whole = box.offsetWidth;
     const at = placeIn(el, box);
-    const nowAt = now.current && placeIn(now.current, box);
-    last.current = { split, version, now: now.current, nowAt, middle: middleOf(at) / whole };
+    const cameTo = now.current && placeIn(now.current, box);
+    last.current = { split, savedAt, now: now.current, nowAt: cameTo, whole };
     if (!before) return;
 
-    const from = before.middle * whole;
     const wasLeaving = clearLeaving(box);
-    const isNew = !split && version !== before.version;
-    slide(el, { x: from - middleOf(at), y: 0 }, split ? "arrive" : isNew ? "settle" : "press", {
-      delayMs: isNew ? COLOUR_FIRST_MS : 0,
-    });
-    if (now.current && nowAt)
-      slide(now.current, { x: from - middleOf(nowAt), y: 0 }, "arrive", { insteadOf: wasLeaving });
-    if (!before.now || !before.nowAt || split) return;
-    if (isNew) leave(before.now, box, before.nowAt, "fade");
-    else {
-      const x = middleOf(at) - before.nowAt.width / 2;
-      mergeInto(before.now, box, before.nowAt, { x, y: at.y });
+    if (split) {
+      slide(el, { x: whole / 2 - middleOf(at), y: 0 }, "arrive");
+      if (now.current && cameTo)
+        slide(now.current, { x: whole / 2 - middleOf(cameTo), y: 0 }, "arrive", {
+          insteadOf: wasLeaving,
+        });
+      return;
     }
-  }, [split, version]);
+    if (!before.now || !before.nowAt) return;
+    // The pane may be wider or narrower since, and each side gets half of that.
+    const width = before.nowAt.width + (whole - before.whole) / 2;
+    const nowAt = { ...before.nowAt, width };
+    const saved = savedAt !== before.savedAt;
+    const delayMs = saved ? COLOUR_FIRST_MS : 0;
+    // The two sides mirror each other.
+    const from = whole - middleOf(nowAt);
+    slide(el, { x: from - middleOf(at), y: 0 }, saved ? "settle" : "press", { delayMs });
+    // Wider than what it replaces, so it would be cut off before it is back in the middle.
+    const caption = el.querySelector("figcaption");
+    if (caption) join(caption, delayMs);
+    if (saved) leave(before.now, box, nowAt, "fade");
+    else mergeInto(before.now, box, nowAt, { x: middleOf(at) - nowAt.width / 2, y: at.y });
+  }, [split, savedAt]);
   return { live, now };
 }

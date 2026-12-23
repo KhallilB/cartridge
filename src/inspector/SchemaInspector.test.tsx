@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import { stubMotion } from "../testing/fakeMotion";
 import { SchemaInspector } from "./SchemaInspector";
 import type { EntityRecord, FieldValue } from "./model";
 
@@ -416,6 +417,51 @@ describe("SchemaInspector", () => {
       expect(nameInput.readOnly).toBe(false);
     });
     expect(nameInput.value).toBe("FIRST");
+  });
+
+  it("shows the change going in only when this edit was saved, not when another version drops it", async () => {
+    const motion = stubMotion();
+    const title = { text: "RIVAL", field: null };
+    const at = (rev: number, level: number) => (
+      <SchemaInspector
+        projectId="p1"
+        rev={rev}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={{
+          ...TRAINER_LIKE_RECORD,
+          fields: { ...TRAINER_LIKE_RECORD.fields, party_0_lvl: { kind: "u8", value: level } },
+        }}
+        outcome={{ main: { picture: null, title, details: [] }, members: [] }}
+        capabilities={EDITABLE_CAPS}
+        client={client}
+      />
+    );
+    const client = makeClient(savesAs("prop-1"));
+    const raise = async () => {
+      fireEvent.keyDown(screen.getByLabelText("Lead Level"), { key: "ArrowUp" });
+      const after = await screen.findByRole("figure", { name: "After" });
+      for (const one of motion.running()) one.finish();
+      return after;
+    };
+    const { rerender } = render(at(2, 15));
+    const dropped = await raise();
+    rerender(at(3, 15));
+    expect(motion.running(dropped).map(({ delay }) => delay)).toEqual([0]);
+
+    const saved = await raise();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(client.invokeCommand).toHaveBeenCalledWith("changes_commit", expect.anything()),
+    );
+    rerender(at(4, 16));
+    expect(motion.running(saved)[0]?.delay).toBeGreaterThan(0);
+
+    // A later edit that is dropped isn't taken for the saved one.
+    const later = await raise();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard" }));
+    expect(motion.running(later).map(({ delay }) => delay)).toEqual([0]);
+    motion.restore();
+    vi.unstubAllGlobals();
   });
 
   it("treats invalid raw pointer text as unsaved and resets raw input buffer on Discard", () => {

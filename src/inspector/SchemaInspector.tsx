@@ -88,6 +88,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [discardEpoch, setDiscardEpoch] = useState(0);
   /** Saved, but not in the record shown until the new version is read. */
   const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
+  const [savedAt, setSavedAt] = useState<number>();
   const formRef = useRef<HTMLFormElement>(null);
   useMakeRoom(formRef, PARTS);
   const statusRef = useRef<HTMLOutputElement>(null);
@@ -108,6 +109,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setRawErrs({});
     setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });
+    if (Object.keys(savedFields).length > 0) setSavedAt(p.rev);
     setSavedFields({});
   }
 
@@ -344,6 +346,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         locked={!editCap.editable || locked}
         waiting={editCap.editable && locked}
         saved={false}
+        savedAt={savedAt}
         onChange={onFieldChange}
         onRawError={onRawError}
         epoch={discardEpoch}

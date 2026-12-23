@@ -42,11 +42,13 @@
   /* How much of the control the project's colour has yet to cross. */
   --crt-value-empty: 100%;
   --crt-value-face: transparent;
-  --crt-value-glass: none;
+  --crt-value-clear: 0;
   --crt-value-depth: none;
   --crt-value-ink: var(--kb-color-fg);
   /* Emptied by hand it goes at once. After a save it goes slowly, as it became what is saved. */
   --crt-value-flow: var(--crt-press);
+  /* The same for its glass, its face and its edges, which turn together. */
+  --crt-value-turn: var(--crt-arrive);
   position: relative;
   display: grid;
   grid-template-columns: clamp(80px, 28%, 88px) minmax(0, 1fr);
@@ -67,15 +69,15 @@
 /* Clear means the agent, so nothing tints it. */
 .crt-value-row[data-state="proposed"] {
   --crt-value-face: transparent;
-  --crt-value-glass: var(--crt-clear-face);
+  --crt-value-clear: 1;
   --crt-value-depth: var(--crt-clear-cut);
 }
 /* Out of date: the clear slab has gone milky. */
 [data-out-of-date] .crt-value-row[data-state="proposed"] {
   --crt-value-face: var(--crt-frosted-face);
-  --crt-value-glass: none;
+  --crt-value-clear: 0;
   --crt-value-depth: var(--crt-frosted-cut);
-  --crt-value-flow: var(--crt-settle);
+  --crt-value-turn: var(--crt-settle);
 }
 .crt-value-row[data-state="committed"] {
   --crt-value-empty: 0%;
@@ -113,15 +115,22 @@
   height: var(--crt-value-height);
   min-height: 0;
   padding: 0 7px 0 10px;
-  background: var(--crt-fill) var(--crt-value-empty) 0 / 250% 100% no-repeat, var(--crt-value-glass)
+  --crt-glass: var(--crt-value-clear);
+  background: var(--crt-fill) var(--crt-value-empty) 0 / 250% 100% no-repeat,
+    linear-gradient(
+      170deg,
+      color-mix(in srgb, var(--crt-clear-lit) calc(var(--crt-glass) * 100%), transparent),
+      color-mix(in srgb, var(--crt-clear-dim) calc(var(--crt-glass) * 100%), transparent) 60%
+    )
     var(--crt-value-face);
   border: 0;
   border-radius: var(--crt-radius-control);
   box-shadow: var(--crt-value-depth);
   color: var(--crt-value-ink);
   font-size: var(--crt-text-sm);
-  transition: background-position var(--crt-value-flow), background-color var(--crt-arrive),
-    box-shadow var(--crt-arrive), translate var(--crt-press);
+  transition: background-position var(--crt-value-flow), --crt-glass var(--crt-value-turn),
+    background-color var(--crt-value-turn), box-shadow var(--crt-value-turn), translate
+    var(--crt-press);
 }
 .crt-value-row[data-invalid]
   :is(
@@ -223,7 +232,7 @@
  * 1. it has no surfaceState, so the row's colours above stand in;
  * 2. its Clear button can't be turned off, and these values are always set;
  * 3. its text (set above) and its arrow don't match Select's;
- * 4. it ticks every option, not only the chosen one;
+ * 4. it ticks every option, not only the chosen one (its list opens on the page itself);
  * 5. it grows by its own gap while its list is open.
  */
 .crt-value-control .kb-combobox-clear,
@@ -256,7 +265,7 @@
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
 }
-.crt-value-control .kb-combobox-option-indicator:not([data-selected]) {
+.kb-combobox-popup .kb-combobox-option-indicator:not([data-selected]) {
   visibility: hidden;
 }
 .crt-value-control .kb-combobox {

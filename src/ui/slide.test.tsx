@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { useRef } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { stubMotion, stubPlaces } from "../testing/fakeMotion";
+import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { Glide } from "./Glide";
 import { Swap } from "./Swap";
 import { slide } from "./slide";
@@ -15,6 +15,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  delete document.documentElement.dataset.motion;
   motion.restore();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -45,6 +46,24 @@ it("keeps its place and its speed when it is sent back halfway", () => {
   const resting = document.createElement("div");
   slide(resting, { x: start, y: 0 }, "press");
   expect(next).toBeLessThan((xs(resting)[1] ?? 0) - 1);
+});
+
+it("starts afresh once the last movement has ended", () => {
+  const el = document.createElement("div");
+  slide(el, { x: 80, y: 0 }, "arrive");
+  motion.running(el)[0]?.finish();
+  slide(el, { x: 30, y: 0 }, "press");
+  expect(xs(el)[0]).toBeCloseTo(30, 0);
+});
+
+it("goes by the same switch as the stylesheets, even when it isn't stored", () => {
+  const el = document.createElement("div");
+  document.documentElement.dataset.motion = "reduced";
+  slide(el, { x: 80, y: 0 }, "arrive");
+  expect(motion.running(el)).toEqual([]);
+  document.documentElement.dataset.motion = "auto";
+  slide(el, { x: 80, y: 0 }, "arrive");
+  expect(motion.running(el)).toHaveLength(1);
 });
 
 it("goes straight to its place with reduced motion", () => {
@@ -98,16 +117,12 @@ function List({ items }: { readonly items: readonly string[] }) {
     </ul>
   );
 }
-const byOrder = (el: HTMLElement) => ({
-  top: el.tagName === "LI" ? [...(el.parentElement?.children ?? [])].indexOf(el) * 30 : 0,
-});
-
 it("moves the neighbours of what left, and lets the leaver be seen but not used", async () => {
-  stubPlaces(byOrder);
+  stubPlaces(placeInList);
   const view = render(<List items={["a", "b", "c"]} />);
   const c = screen.getByText("c").closest("li") as HTMLElement;
   view.rerender(<List items={["a", "c"]} />);
-  act(motion.resize);
+  act(motion.layout);
   expect(motion.running(c)[0]?.frames[0]?.translate).toBe("0px 30px");
   expect(motion.running(screen.getByText("a").closest("li"))).toEqual([]);
 
@@ -120,31 +135,78 @@ it("moves the neighbours of what left, and lets the leaver be seen but not used"
 });
 
 it("lets what joins a list arrive, but not what was there from the start", () => {
-  stubPlaces(byOrder);
+  stubPlaces(placeInList);
   const item = (name: string) => screen.getByText(name).closest("li");
   const view = render(<List items={[]} />);
   view.rerender(<List items={["b"]} />);
-  act(motion.resize);
+  act(motion.layout);
   expect(motion.running()).toEqual([]);
   view.rerender(<List items={["a", "b"]} />);
-  act(motion.resize);
+  act(motion.layout);
   expect(motion.running(item("a"))[0]?.frames.map(({ opacity }) => opacity)).toContain(0);
   expect(motion.running(item("a"))[0]?.frames.at(-1)?.opacity).toBe(1);
   expect(motion.running(item("b"))[0]?.frames[0]?.translate).toBe("0px -30px");
 });
 
+it("moves a full list when one joins and one leaves, though its size stays the same", () => {
+  stubPlaces(placeInList);
+  const item = (name: string) => screen.getByText(name).closest("li");
+  const view = render(<List items={["c", "b", "a"]} />);
+  act(motion.layout);
+  const oldest = item("a");
+  view.rerender(<List items={["d", "c", "b"]} />);
+  act(motion.layout);
+  expect(motion.running(item("c"))[0]?.frames[0]?.translate).toBe("0px -30px");
+  expect(motion.running(item("d"))).toHaveLength(1);
+  expect(oldest?.inert).toBe(true);
+});
+
+it("takes a row that was drawn anew in its place for the same row, then and later", () => {
+  stubPlaces(placeInList);
+  function Rows({ epoch, more = false }: { readonly epoch: number; readonly more?: boolean }) {
+    const box = useRef<HTMLUListElement>(null);
+    useMakeRoom(box);
+    return (
+      <ul ref={box}>
+        {more && <li>more</li>}
+        <li key={epoch} data-field="address">
+          {`text ${epoch}`}
+        </li>
+      </ul>
+    );
+  }
+  const view = render(<Rows epoch={0} />);
+  act(motion.layout);
+  view.rerender(<Rows epoch={1} />);
+  act(motion.layout);
+  expect(motion.running()).toEqual([]);
+  view.rerender(<Rows epoch={1} more />);
+  act(motion.layout);
+  expect(screen.queryByText("text 0")).toBeNull();
+  expect(motion.running(screen.getByText("text 1"))[0]?.frames[0]?.translate).toBe("0px -30px");
+});
+
+it("reads no places while a render leaves the same rows", () => {
+  stubPlaces(placeInList);
+  const view = render(<List items={["a", "b"]} />);
+  act(motion.layout);
+  const reads = vi.spyOn(HTMLElement.prototype, "offsetTop", "get");
+  view.rerender(<List items={["a", "b"]} />);
+  expect(reads).not.toHaveBeenCalled();
+});
+
 it("moves nothing when only the width changed, as while a pane is dragged", () => {
-  let row = 30;
-  stubPlaces((el) => ({ top: (byOrder(el).top / 30) * row }));
+  let [width, row] = [100, 30];
+  stubPlaces((el) => ({ width, top: (placeInList(el).top / 30) * row, height: 2 * row }));
   render(<List items={["a", "b"]} />);
-  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(200);
-  row = 50;
-  act(motion.resize);
+  act(motion.layout);
+  [width, row] = [200, 50];
+  act(motion.layout);
   expect(motion.running()).toEqual([]);
 });
 
 it("moves one mark from row to row, and hides it when there is none", () => {
-  stubPlaces(byOrder);
+  stubPlaces(placeInList);
   const Rows = ({ at }: { readonly at: string | null }) => (
     <ul>
       {["a", "b", "c"].map((id) => (

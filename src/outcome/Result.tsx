@@ -291,6 +291,8 @@ export interface ResultProps {
   readonly state: "proposed" | "committed";
   readonly outOfDate: boolean;
   readonly updating: boolean;
+  /** Changes once the change it showed was saved and is what Now shows. */
+  readonly savedAt?: number;
   /** Missing when nothing can be changed. */
   readonly links?: PartLinks;
 }
@@ -302,7 +304,7 @@ export function Result(p: ResultProps) {
   const pictured = useIsPictured(p.pictures, after?.main.picture ?? null);
   const news = split && after && links && !outOfDate ? `After: ${inWords(after, pictured)}` : "";
   const announced = useSettled(updating ? null : news);
-  const sides = useSplit(split, p.pictures?.rev);
+  const sides = useSplit(split, p.savedAt);
   return (
     <section
       className="crt-result"

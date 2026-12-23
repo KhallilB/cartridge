@@ -289,9 +289,9 @@ Each matches kbui's published curve to within 0.3%.
 | Buttons, switches, tabs | kbui's light follows | Sinks, Press | Selection slides, Land |
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
-| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Once saved it takes Now's place, Settle |
+| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Only once this edit is saved does it take Now's place, Settle |
 | A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
-| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle |
+| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle |
 | Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
 | A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |

@@ -10,10 +10,6 @@
   flex-direction: column;
   gap: var(--crt-space-3);
 }
-/* A list that opens here lies over the footer below it. */
-.crt-record-change:has([aria-expanded="true"]) {
-  z-index: 3;
-}
 :where(.crt-record-change) > * {
   --crt-result-line: 24px;
   --crt-result-picture: 0px;
@@ -268,23 +264,19 @@
   box-sizing: border-box;
   width: var(--crt-result-small);
   height: var(--crt-result-small);
-  padding: 2px;
+  padding: var(--crt-result-frame, 2px);
   border-radius: calc(var(--crt-radius-mark) + 2px);
 }
 .crt-result .crt-result-small .crt-sprite {
-  --crt-sprite-size: calc(var(--crt-result-small) - 4px);
+  --crt-sprite-size: calc(var(--crt-result-small) - 2 * var(--crt-result-frame, 2px));
 }
+/* Two lines fit beside a small picture, so what can be pressed is a little taller than its line. */
 .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
   z-index: 1;
   grid-row: 2;
   align-self: start;
-  min-height: 0;
-}
-/* Two lines fit beside a small picture, so what can be pressed is a little taller than its line. */
-.crt-result-part:has(.crt-result-small) ~ .crt-result-part::after {
-  content: "";
-  position: absolute;
-  inset: -2px 0;
+  min-height: 24px;
+  margin-block: -2px;
 }
 .crt-result-part:has(.crt-result-small) + .crt-result-part {
   grid-column: 2;
@@ -294,8 +286,10 @@
 }
 /* The name needs the whole width here, so its picture goes under it beside the details. */
 @container crt-record (width < 296px) {
+  /* No wider alone than in its half, so it is the same when After is back in Now's place. */
   .crt-result-member:has(.crt-result-small) {
     grid-template-rows: 20px 1fr;
+    min-width: min(100%, 108px);
   }
   .crt-result-member > .crt-result-part:has(.crt-result-small) {
     flex-direction: column-reverse;
@@ -325,6 +319,49 @@
     margin-top: 15px;
   }
 }
+/*
+ * For a finger the name keeps the picture and the line beside it, and the details get the rest. Both
+ * are at least the smallest a finger can hit.
+ */
+@media (pointer: coarse), (width <= 580px) {
+  .crt-record-change[data-pictured] > * {
+    --crt-result-member: calc(20px + var(--kb-control-touch-min));
+    --crt-result-small: var(--kb-control-touch-min);
+    --crt-result-frame: 6px;
+  }
+  .crt-result-member:has(.crt-result-small) {
+    grid-template-rows: 20px 1fr;
+  }
+  .crt-result-small {
+    align-self: flex-start;
+  }
+  .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
+    align-items: flex-start;
+    min-width: var(--kb-control-touch-min);
+    min-height: var(--kb-control-touch-min);
+    margin-block: 0;
+  }
+  @container crt-record (width < 296px) {
+    .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
+      align-items: center;
+    }
+  }
+  @container crt-record (width >= 354px) {
+    .crt-record-change[data-pictured]:not([data-many]) > * {
+      --crt-result-member: 68px;
+      --crt-result-small: 68px;
+      --crt-result-frame: 2px;
+    }
+    .crt-record-change:not([data-many]) .crt-result-member:has(.crt-result-small) {
+      grid-template-rows: 1fr 1fr;
+    }
+    /* Its words stay where they are, and it reaches up behind the name. */
+    .crt-record-change:not([data-many]) .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
+      margin-top: -10px;
+      padding-top: 10px;
+    }
+  }
+}
 .crt-record-change[data-many] .crt-result-picture .crt-sprite {
   --crt-sprite-size: 64px;
 }
@@ -341,15 +378,22 @@
 .crt-result-plate {
   --crt-plate-empty: 100%;
   --crt-plate-face: transparent;
-  --crt-plate-glass: none;
   --crt-plate-depth: none;
   --crt-plate-flow: var(--crt-press);
-  background: var(--crt-fill) var(--crt-plate-empty) 0 / 250% 100% no-repeat, var(--crt-plate-glass)
+  /* Its glass, its face and its edges turn together. */
+  --crt-plate-turn: var(--crt-arrive);
+  background: var(--crt-fill) var(--crt-plate-empty) 0 / 250% 100% no-repeat,
+    linear-gradient(
+      170deg,
+      color-mix(in srgb, var(--crt-clear-lit) calc(var(--crt-glass) * 100%), transparent),
+      color-mix(in srgb, var(--crt-clear-dim) calc(var(--crt-glass) * 100%), transparent) 60%
+    )
     var(--crt-plate-face);
   box-shadow: var(--crt-plate-depth);
   /* Text changes colour at once. Fading every part's words as well would drop frames. */
-  transition: background-position var(--crt-plate-flow), background-color var(--crt-arrive),
-    box-shadow var(--crt-arrive), translate var(--crt-press);
+  transition: background-position var(--crt-plate-flow), --crt-glass var(--crt-plate-turn),
+    background-color var(--crt-plate-turn), box-shadow var(--crt-plate-turn), translate
+    var(--crt-press);
 }
 .crt-record-change[data-fresh] .crt-result-plate {
   --crt-plate-flow: var(--crt-settle);
@@ -378,16 +422,28 @@
 }
 [data-state="proposed"] .crt-result-plate[data-changed] {
   --crt-plate-empty: 100%;
-  --crt-plate-glass: var(--crt-clear-face);
+  --crt-glass: 1;
   --crt-plate-depth: var(--crt-clear-cut);
   color: inherit;
 }
 [data-out-of-date] .crt-result-plate[data-changed] {
   --crt-plate-empty: 100%;
   --crt-plate-face: var(--crt-frosted-face);
-  --crt-plate-glass: none;
+  --crt-glass: 0;
   --crt-plate-depth: var(--crt-frosted-cut);
+  --crt-plate-turn: var(--crt-settle);
   color: var(--kb-color-fg);
+}
+/* Its parts can't be pressed any more, which draws them anew, so they start as they were. */
+[data-just-outdated] .crt-result-plate[data-changed] {
+  animation: crt-frost var(--crt-settle);
+}
+@keyframes crt-frost {
+  from {
+    --crt-glass: 1;
+    background-color: transparent;
+    box-shadow: var(--crt-clear-cut);
+  }
 }
 /* A changed plate keeps its material under the pointer, and stands a little higher. */
 .crt-result :is([data-pointed] > .crt-result-plate, .crt-result-plate[data-pointed])[data-changed] {
@@ -414,11 +470,18 @@ button.crt-result-part:not([aria-disabled]) {
 .crt-result-side[aria-busy]:not([data-out-of-date]) .crt-sprite {
   transition: opacity 0s 0.4s;
 }
+/* A long one scrolls, so that rows know how much of them the result can cover. */
 .crt-result-reason {
+  max-height: 64px;
   margin: var(--crt-space-1) 0 0;
   padding: 0 var(--crt-space-2);
+  overflow: auto;
   color: var(--kb-color-danger);
   font-size: 12px;
+  line-height: 16px;
+}
+.crt-record-change:has(> .crt-result-block > .crt-result-reason) {
+  --crt-result-reason: 68px;
 }
 
 /* In Records it stays in view while its values scroll by, unless that would leave them no room. */
@@ -432,7 +495,11 @@ button.crt-result-part:not([aria-disabled]) {
     background: var(--crt-stone-graphite);
   }
   .crt-inspector > .crt-record-change[data-result] .crt-value-row :is(button, input) {
-    scroll-margin-top: calc(var(--crt-result-height) + var(--crt-space-5));
+    scroll-margin-top: calc(
+      var(--crt-result-height) +
+      var(--crt-result-reason, 0px) +
+      var(--crt-space-5)
+    );
   }
 }
 /* A tall one needs a taller window for that. */

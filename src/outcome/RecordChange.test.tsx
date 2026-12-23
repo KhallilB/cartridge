@@ -560,15 +560,24 @@ describe("RecordChange", () => {
     let motion: ReturnType<typeof stubMotion>;
     beforeEach(() => {
       motion = stubMotion();
-      // Now is on the left half and After on the right. On its own, a side is in the middle.
+      whole = 400;
+      // Now is the left half and After the right. On its own, a side is all of it.
       stubPlaces((el) => {
-        const sides = [...(el.parentElement?.children ?? [])].filter(
-          (one) => one.tagName === "FIGURE" && !(one as HTMLElement).inert,
+        if (el.matches(".crt-result")) return { width: whole };
+        if (el.matches(".crt-record-change")) return { height: rowTop(null) };
+        if (!el.matches("figure")) return el.matches(".crt-value-row") ? { top: rowTop(el) } : {};
+        const sides = [...(el.parentElement?.children ?? [])].filter((one) =>
+          one.matches("figure:not([inert])"),
         );
-        if (el.tagName !== "FIGURE") return {};
-        return { left: sides.length === 1 ? 100 : sides.indexOf(el) * 200 };
+        const width = whole / sides.length;
+        return { left: sides.indexOf(el) * width, width };
       });
     });
+    let whole = 400;
+    const rowTop = (el: Element | null) => {
+      const rows = [...document.querySelectorAll(".crt-value-row")];
+      return (el ? rows.indexOf(el) : rows.length) * 30;
+    };
     afterEach(() => {
       motion.restore();
       vi.unstubAllGlobals();
@@ -629,15 +638,48 @@ describe("RecordChange", () => {
       const after = figure("After");
       update({ values: { level: num(9) }, pictures: at(4), locked: true, waiting: true });
       expect(motion.running(after)).toEqual([]);
-      const saved = view({ ...BASE, level: num(9) });
-      update({ before: saved, after: null, values: { level: num(9) }, pictures: at(5) });
+      const before = view({ ...BASE, level: num(9) });
+      update({ before, after: null, values: { level: num(9) }, pictures: at(5), savedAt: 5 });
       expect(figure("Select anything to change it")).toBe(after);
       expect(startOf(after)).toBe(100);
+      // The colour crosses first.
+      expect(motion.running(after)[0]?.delay).toBeGreaterThan(0);
       expect(isLevelShown("Lv 9")).toBe(true);
       await act(async () => {
         for (const one of motion.running()) one.finish();
       });
       expect(document.querySelectorAll("figure")).toHaveLength(1);
+    });
+
+    it("only goes back when another version drops the change", () => {
+      const at = (rev: number) => ({ client: undefined, projectId: "p1", rev });
+      const { update } = show({ values: { level: num(9) }, pictures: at(4), savedAt: 4 });
+      const [now, after] = [figure("Now"), figure("After")];
+      update({ after: null, pictures: at(5), savedAt: 4 });
+      expect(motion.running(after)[0]?.delay).toBe(0);
+      expect(startOf(now)).toBe(-100);
+      expect(document.querySelector("[data-fresh]")).toBeNull();
+    });
+
+    it("draws Now as wide as it would be here when it leaves after a resize", () => {
+      show();
+      change("9");
+      const now = figure("Now");
+      whole = 800;
+      undo();
+      expect([now.style.left, now.style.width]).toEqual(["200px", "400px"]);
+    });
+
+    it("moves no rows when Technical details closes", async () => {
+      show();
+      const toggle = screen.getByRole("button", { name: "Technical details" });
+      fireEvent.click(toggle);
+      expect(await screen.findByRole("textbox", { name: "Secret" })).toBeTruthy();
+      act(motion.layout);
+      fireEvent.click(toggle);
+      await waitFor(() => expect(row("secret")).toBeNull());
+      act(motion.layout);
+      expect(motion.running()).toEqual([]);
     });
     const isLevelShown = (text: string) => result().queryByText(text) !== null;
 

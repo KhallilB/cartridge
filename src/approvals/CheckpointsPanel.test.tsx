@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
-import { stubMotion, stubPlaces } from "../testing/fakeMotion";
+import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { CheckpointsPanel } from "./CheckpointsPanel";
 
 afterEach(cleanup);
@@ -19,8 +19,11 @@ const saved = (id: string, rev: number, label: string): CheckpointRecord => ({
   created_at: 1,
 });
 
-function setup(options: { fail?: string; ask?: boolean } = {}) {
-  const items = [saved("chk-1", 1, "Before the boss")];
+function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
+  const older = Array.from({ length: options.older ?? 0 }, (_, i) =>
+    saved(`old-${i}`, 0, `Old ${i}`),
+  );
+  const items = [saved("chk-1", 1, "Before the boss"), ...older];
   const calls: [string, Record<string, unknown>][] = [];
   const client: StudioClient = {
     mode: "tauri",
@@ -32,7 +35,7 @@ function setup(options: { fail?: string; ask?: boolean } = {}) {
       if (name === "checkpoint_rewind") return { rev: 4 };
       if (name !== "checkpoint_list") return {};
       const page = { offset: 0, limit: 50, truncated: false, next_offset: null };
-      return { project_id: "p", items: [...items], total: items.length, ...page };
+      return { project_id: "p", items: items.slice(0, 50), total: items.length, ...page };
     },
   };
   const held: (() => void)[] = [];
@@ -106,19 +109,20 @@ describe("CheckpointsPanel", () => {
     expect(screen.queryByText(/No checkpoints yet/)).toBeNull();
   });
 
-  it("makes room for a new checkpoint, and moves nothing while the list loads", async () => {
+  it.each([
+    ["makes room for a new checkpoint, and moves nothing while the list loads", 0],
+    ["makes room when a full page drops its oldest", 49],
+  ])("%s", async (_, older) => {
     const motion = stubMotion();
-    stubPlaces((el) => ({
-      top: el.tagName === "LI" ? [...(el.parentElement?.children ?? [])].indexOf(el) * 30 : 0,
-    }));
-    const { pinned } = setup();
+    stubPlaces(placeInList);
+    const { pinned } = setup({ older });
     const old = (await restore()).closest("li");
-    act(motion.resize);
+    act(motion.layout);
     expect(motion.running()).toEqual([]);
 
     pinned(saved("chk-2", 3, "After the boss"));
     const added = (await screen.findByText("After the boss")).closest("li");
-    act(motion.resize);
+    act(motion.layout);
     expect(motion.running(old)[0]?.frames[0]?.translate).toBe("0px -30px");
     expect(motion.running(added)).toHaveLength(1);
     motion.restore();

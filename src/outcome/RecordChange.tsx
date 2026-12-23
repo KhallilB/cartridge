@@ -36,13 +36,15 @@ export interface RecordChangeProps
   /** True when `locked` only lasts until a save or refresh finishes. */
   readonly waiting?: boolean;
   readonly saved: boolean;
+  /** The version these values were last saved as from here, once it is on screen. */
+  readonly savedAt?: number;
   readonly onChange: (field: string, value: FieldValue) => void;
 }
 
 /** More than this get a smaller picture above them. */
 const MANY_MEMBERS = 3;
 /** What slides when a member joins, or a reason appears under a value. */
-const ROWS = ".crt-value-row, .crt-value-heading, .crt-value-details";
+const ROWS = ".crt-value-row:not(.crt-value-details *), .crt-value-heading, .crt-value-details";
 
 /** The runtime starts a reason with the value's name, which its row already shows. */
 function withoutLabel(reason: string, label: string): string {
@@ -114,9 +116,8 @@ export function RecordChange(p: RecordChangeProps) {
   const pictured = pieces.some((o) => o?.members.some((member) => member.picture));
   // Only what is saved sets this, so that no change moves the values below.
   const details = now?.main.details.length ?? 0;
-  const rev = p.pictures?.rev;
-  const [editedAt, setEditedAt] = useState(rev);
-  if (changed && editedAt !== rev) setEditedAt(rev);
+  const [editedAt, setEditedAt] = useState(p.savedAt);
+  if (changed && editedAt !== p.savedAt) setEditedAt(p.savedAt);
   const root = useRef<HTMLDivElement>(null);
   useMakeRoom(root, ROWS);
 
@@ -129,7 +130,7 @@ export function RecordChange(p: RecordChangeProps) {
       data-tall={members > MANY_MEMBERS || (pictured && members === MANY_MEMBERS) || undefined}
       data-pictured={pictured || undefined}
       data-portrait={pieces.some((o) => o?.main.picture) || undefined}
-      data-fresh={(!changed && editedAt !== rev) || undefined}
+      data-fresh={(!changed && editedAt !== p.savedAt) || undefined}
       data-details={details}
       style={{ "--crt-result-members": members, "--crt-result-details": details } as CSSProperties}
     >
@@ -146,6 +147,7 @@ export function RecordChange(p: RecordChangeProps) {
               state={p.source === "agent" && !p.saved ? "proposed" : "committed"}
               outOfDate={error !== null && next !== null}
               updating={updating}
+              savedAt={p.savedAt}
               links={locked && !waiting ? undefined : links}
             />
           )}

@@ -131,8 +131,6 @@ export function mergeInto(el: HTMLElement, box: HTMLElement, was: Place, into: P
   if (!canMove(el)) return;
   putBackAt(el, box, { ...was, ...into });
   slide(el, { x: was.x - into.x, y: was.y - into.y }, "press");
-  // The two can differ in width, so its edges fade before they stop beside the other's.
-  play(el, "press", (left) => ({ opacity: visible(8 * left) }));
   removeAfter(el, flights.get(el)?.animation);
 }
 
@@ -153,13 +151,13 @@ const JOIN_TRAVEL = 6;
 const JOIN_MS = 100;
 
 /** Something new appears between its neighbours, once they have made room. */
-export function join(el: Element) {
+export function join(el: Element, delayMs = 0) {
   if (!canMove(el)) return;
   const frame = (left: number) => ({
     opacity: visible(1 - left),
     translate: move(0, -JOIN_TRAVEL * left),
   });
-  play(el, "arrive", frame, JOIN_MS);
+  play(el, "arrive", frame, delayMs + JOIN_MS);
 }
 
 const SWAP_TRAVEL = 4;

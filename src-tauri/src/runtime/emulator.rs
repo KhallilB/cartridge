@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use tauri::ipc::Response;
 use tauri::State;
 
@@ -274,7 +273,7 @@ pub fn register_emulator_commands(
                 "width": GBA_WIDTH,
                 "height": GBA_HEIGHT,
                 "frame_bytes": rgba.len(),
-                "frame_sha256": format!("{:x}", Sha256::digest(&rgba)),
+                "frame_sha256": sha256_hex(&rgba),
             }))
         },
     )?;
@@ -764,10 +763,7 @@ mod tests {
             panic!("frame must not be JSON");
         };
         assert_eq!(rgba.len(), FRAME_RGBA_BYTES);
-        assert_eq!(
-            capture["frame_sha256"],
-            format!("{:x}", Sha256::digest(&rgba))
-        );
+        assert_eq!(capture["frame_sha256"], sha256_hex(&rgba));
 
         let ram = h
             .call("emu_read_wram", json!({"address": EWRAM, "len": 8}))

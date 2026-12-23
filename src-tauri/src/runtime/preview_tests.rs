@@ -460,7 +460,7 @@ async fn a_wrong_kind_of_value_says_which_kind_is_needed() {
     for (field, needed) in [
         ("lit", "Lit: needs true or false"),
         ("sign", "Sign: needs text"),
-        ("map", "Map: needs an address in the game"),
+        ("map", "Map: needs an address"),
         ("light", "Light: needs one of: torch, sun"),
         ("mark", "Mark: needs 2 bytes"),
         ("owner", "Owner: needs another record"),

@@ -238,8 +238,8 @@ async fn import_only_stages_and_downgrades_when_the_profile_no_longer_matches() 
     let expanded = [s.rom.as_slice(), &[0xFF; 0x1000]].concat();
 
     for (req, candidate, reason, changed_bytes) in [
-        ("signature", &bad_signature, "has moved", 1),
-        ("expanded", &expanded, "a different version", 0x1000),
+        ("signature", &bad_signature, "A change moved something", 1),
+        ("expanded", &expanded, "A change moved something", 0x1000),
     ] {
         let staged = s
             .import(req, 0, &create_bps(&s.rom, candidate))

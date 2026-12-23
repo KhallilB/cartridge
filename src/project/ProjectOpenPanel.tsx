@@ -148,7 +148,7 @@ export function ProjectOpenPanel({
           focusableWhenDisabled
           onClick={() => void openRom()}
         >
-          Open a ROM
+          Open a game
         </Button>
       </div>
 

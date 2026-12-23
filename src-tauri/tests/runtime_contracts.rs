@@ -125,6 +125,68 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
         assert!(cmd.description.ends_with('.'), "{}", cmd.name);
     }
 
+    // The chat shows these words while a tool runs and after it.
+    let copy = include_str!("../../src/chat/toolSummary.ts");
+    let tools = reg.list_commands(&BTreeSet::new()).into_iter();
+    let wordless: Vec<String> = tools
+        .filter(|cmd| cmd.risk != RiskLevel::CommitMutation)
+        .map(|cmd| cmd.name)
+        .filter(|name| !copy.contains(&format!("\"{name}\"")))
+        .collect();
+    assert_eq!(wordless, Vec::<String>::new());
+
+    // A refused value is named, with what would work.
+    for (tool, args, reason) in [
+        (
+            "entity_search",
+            json!({"project_id": "p", "schema_id": "s", "limit": 0}),
+            "limit must be 1 to 100",
+        ),
+        (
+            "project_list",
+            json!({"limit": 0}),
+            "limit must be 1 to 200",
+        ),
+        (
+            "entity_search",
+            json!({"project_id": " ", "schema_id": "s"}),
+            "project_id can't be empty",
+        ),
+        (
+            "rom_read_region",
+            json!({"project_id": "p", "rev": -1, "offset": 0, "len": 1}),
+            "rev can't be below 0",
+        ),
+        (
+            "rom_diff",
+            json!({"project_id": "p", "from_rev": -1, "to_rev": 0}),
+            "from_rev can't be below 0",
+        ),
+        (
+            "events_poll",
+            json!({"after_seq": -1}),
+            "after_seq can't be below 0",
+        ),
+        (
+            "checkpoint_pin_propose",
+            json!({"project_id": "p", "request_id": "r", "expected_revision": 0, "rev": -1, "label": "x"}),
+            "rev can't be below 0",
+        ),
+        (
+            "checkpoint_pin_propose",
+            json!({"project_id": "p", "request_id": "r", "expected_revision": 0, "rev": 0, "label": "x".repeat(999)}),
+            "label can have at most 256 characters",
+        ),
+        (
+            "changes_commit",
+            json!({}),
+            "Only the person can do this, in Cartridge",
+        ),
+    ] {
+        let err = reg.dispatch(tool, args, &mcp_ctx).await;
+        assert_eq!(err.expect_err(tool).to_string(), reason, "{tool}");
+    }
+
     let forbidden_wire_fields = ["rom_bytes", "now", "expires_at"];
     let cmds = reg.list_commands(&BTreeSet::new());
     assert!(!cmds.is_empty());

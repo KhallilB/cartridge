@@ -161,6 +161,7 @@ struct DecodedCheck {
 }
 
 const DAMAGED: &str = "This game file is damaged";
+const MOVED: &str = "A change moved something Cartridge needs to read this game's records. Go back to an earlier version to see them again";
 
 /// Layer 2 data-driven Gen 3 adapter backed by a validated declarative TOML profile.
 pub struct Gen3Adapter {
@@ -237,12 +238,19 @@ impl Gen3Adapter {
 
     fn other_version(&self) -> String {
         let title = &self.profile.title;
-        format!("This is a different version of {title} from the one Cartridge knows")
+        format!("Cartridge knows a different version of {title}. Start a project from that version to see its records")
     }
 
-    fn moved(&self) -> String {
+    fn unreadable(&self) -> String {
         let title = &self.profile.title;
-        format!("Something in this copy of {title} has moved, so Cartridge can't read its records")
+        format!("Cartridge can't read the records in this copy of {title}")
+    }
+
+    /// Whether this is an edited copy of the version Cartridge knows, so going back would help.
+    fn was_edited(&self, rom: &[u8], base: Option<BaseProvenance<'_>>) -> bool {
+        base.is_some_and(|base| {
+            base.sha256.eq_ignore_ascii_case(&self.profile.base_sha256) && base.rom != rom
+        })
     }
 
     fn verify_rom_bytes(&self, rom: &[u8], base: Option<BaseProvenance<'_>>) -> Result<(), String> {
@@ -286,14 +294,15 @@ impl Gen3Adapter {
                 .checked_add(check.expected.len())
                 .and_then(|end| rom.get(check.offset..end));
             if slice != Some(check.expected.as_slice()) {
-                return Err(self.moved());
+                return Err(self.unreadable());
             }
         }
         for (table_id, table) in &self.profile.tables.records {
-            verify_table_integrity(rom, base_rom, table_id, table).map_err(|_| self.moved())?;
+            verify_table_integrity(rom, base_rom, table_id, table)
+                .map_err(|_| self.unreadable())?;
         }
         if let Some(ref maps) = self.profile.tables.maps {
-            verify_map_groups(rom, base_rom, maps).map_err(|_| self.moved())?;
+            verify_map_groups(rom, base_rom, maps).map_err(|_| self.unreadable())?;
         }
         Ok(())
     }
@@ -304,17 +313,16 @@ impl Gen3Adapter {
         rom: &[u8],
         base: Option<BaseProvenance<'_>>,
     ) -> ProfileMatch {
-        if !header.header_checksum_valid {
-            return ProfileMatch::DowngradedToLayer1 {
-                reason: DAMAGED.into(),
-            };
-        }
-        if header.game_code != self.profile.game_code {
-            return ProfileMatch::DowngradedToLayer1 {
-                reason: UNKNOWN_GAME.into(),
-            };
-        }
-        if let Err(reason) = self.verify_rom_bytes(rom, base) {
+        let found = if !header.header_checksum_valid {
+            Err(DAMAGED.into())
+        } else if header.game_code != self.profile.game_code {
+            Err(UNKNOWN_GAME.into())
+        } else {
+            self.verify_rom_bytes(rom, base)
+        };
+        if let Err(reason) = found {
+            let edited = self.was_edited(rom, base);
+            let reason = if edited { MOVED.into() } else { reason };
             return ProfileMatch::DowngradedToLayer1 { reason };
         }
         let cap = |kind| CapabilityDescriptor {
@@ -1966,6 +1974,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn says_what_to_do_when_a_known_game_no_longer_matches() {
+        let (base, mut adapter) = synthetic_emerald_fixture();
+        let platform = GbaPlatformAdapter::new();
+        let sha = platform.probe_header(&base).expect("probe").sha256;
+        let why = |adapter: &Gen3Adapter, rom: &[u8], base: &[u8], sha: &str| {
+            let header = platform.probe_header(rom).expect("probe");
+            let base = Some(BaseProvenance {
+                sha256: sha,
+                rom: base,
+            });
+            match adapter.match_rom_with_base(&header, rom, base) {
+                ProfileMatch::DowngradedToLayer1 { reason } => reason,
+                ProfileMatch::Matched { .. } => panic!("should not match"),
+            }
+        };
+
+        // An edit broke it, whichever check notices.
+        let mut longer = base.clone();
+        longer.push(0);
+        let mut renamed = base.clone();
+        renamed[0xAC] = b'X';
+        renamed[0xBD] = crate::homebrew_fixture::compute_header_checksum(&renamed);
+        for edited in [&longer, &renamed] {
+            let reason = why(&adapter, edited, &base, &sha);
+            assert!(reason.starts_with("A change moved something"), "{reason}");
+        }
+        // Another version was the starting point, so going back wouldn't help.
+        let reason = why(&adapter, &longer, &longer, &"0".repeat(64));
+        assert!(
+            reason.starts_with("Cartridge knows a different version of"),
+            "{reason}"
+        );
+
+        // Nothing was changed, so there is no earlier version to go back to.
+        let mut original = base.clone();
+        original[0x0400] = 0xFF;
+        let sha = platform.probe_header(&original).expect("probe").sha256;
+        adapter.profile.base_sha256.clone_from(&sha);
+        assert_eq!(
+            why(&adapter, &original, &original, &sha),
+            format!(
+                "Cartridge can't read the records in this copy of {}",
+                adapter.profile.title
+            )
+        );
+    }
+
+    #[test]
     fn fails_closed_on_signature_sha_or_party_ptr_corruption() {
         let (base, adapter) = synthetic_emerald_fixture();
         let platform = GbaPlatformAdapter::new();
@@ -1979,10 +2035,8 @@ pub(crate) mod tests {
         let refused = |reason: &str| ProfileMatch::DowngradedToLayer1 {
             reason: reason.replace("{}", &adapter.profile.title),
         };
-        let moved =
-            refused("Something in this copy of {} has moved, so Cartridge can't read its records");
-        let other_version =
-            refused("This is a different version of {} from the one Cartridge knows");
+        let moved = refused("A change moved something Cartridge needs to read this game's records. Go back to an earlier version to see them again");
+        let other_version = refused("Cartridge knows a different version of {}. Start a project from that version to see its records");
 
         // Corrupt a signature byte -> downgraded even with valid base provenance.
         let mut bad_sig = base.clone();

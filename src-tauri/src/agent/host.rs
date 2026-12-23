@@ -101,7 +101,7 @@ impl AgentHost {
         );
         if project_id.is_empty() || prompt.is_empty() {
             return Err(AgentError::InvalidParams(
-                "project_id and prompt must be non-empty".into(),
+                "project_id and prompt can't be empty".into(),
             ));
         }
         let ticket = self.conversation.ticket();

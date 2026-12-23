@@ -317,7 +317,7 @@ describe("ChatProposalCard", () => {
     expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
     expect(
       await screen.findByText(
-        /^It was made for Original, but the game is now v1. Ask the agent for a new one/,
+        /^It was made for the original game, but the game is now v1. Ask the agent for a new one/,
       ),
     ).toBeTruthy();
     expect(button("Approve with edits").disabled).toBe(true);
@@ -468,7 +468,9 @@ describe("ChatProposalCard", () => {
   it("can't be edited or approved when out of date, and says why", async () => {
     show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 2 });
     expect((await side("After")).getByText("Lv 20")).toBeTruthy();
-    expect(screen.getByText(/^It was made for Original, but the game is now v2/)).toBeTruthy();
+    expect(
+      screen.getByText(/^It was made for the original game, but the game is now v2/),
+    ).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Level" }).readOnly).toBe(true);
     expect(button("Put level back to 12").disabled).toBe(true);
     expect((await side("After")).queryAllByRole("button")).toEqual([]);

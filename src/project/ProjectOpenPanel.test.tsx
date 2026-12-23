@@ -42,7 +42,7 @@ function setup(handlers: Record<string, Handler>, pickRom: () => Promise<string 
   return { onOpened, calls };
 }
 
-const openRom = () => screen.getByRole("button", { name: "Open a ROM" });
+const openRom = () => screen.getByRole("button", { name: "Open a game" });
 
 describe("ProjectOpenPanel", () => {
   it("imports the picked ROM and hands over the project the runtime created", async () => {

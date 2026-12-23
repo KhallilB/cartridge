@@ -6,7 +6,7 @@ import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
-import { formatVersionLabel } from "../ui/versionLabel";
+import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { type BytePlace, isOutside, placesIn } from "./bytePlaces";
@@ -69,11 +69,11 @@ function summarize(
 ): string {
   switch (payload.kind) {
     case "replace_rom":
-      return `Replaces the whole game with a changed copy of ${formatVersionLabel(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
+      return `Replaces the whole game with a changed copy of ${versionInWords(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
-      return `Restores ${formatVersionLabel(payload.targetRevision)} as a new version`;
+      return `Restores ${versionInWords(payload.targetRevision)} as a new version`;
     case "checkpoint_pin":
-      return `Saves ${formatVersionLabel(payload.rev)} as the checkpoint "${payload.label}"`;
+      return `Saves ${versionInWords(payload.rev)} as the checkpoint "${payload.label}"`;
     case "checkpoint_rewind": {
       const saved = checkpoints.find((c) => c.id === payload.checkpointId);
       const name = saved

@@ -184,6 +184,10 @@ fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
     let err = blobs
         .read_verified(d1.as_str())
         .expect_err("must detect corruption");
+    assert_eq!(
+        err.to_string(),
+        "Cartridge's copy of this version of the game is damaged, so it can't be opened"
+    );
     assert!(matches!(
         err,
         PersistenceError::BlobIntegrityMismatch { .. }

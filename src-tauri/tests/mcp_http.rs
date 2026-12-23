@@ -27,7 +27,10 @@ use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
-use cartridge_lib::sdk::{GameAdapter, PlatformAdapter};
+use cartridge_lib::sdk::{
+    AdapterError, BytePatch, CapabilityKind, EntityId, EntityRecord, EntitySchema, EntitySummary,
+    GameAdapter, PlatformAdapter, ProfileMatch, RomHeader, StagedEdit,
+};
 
 #[path = "made_up/lamps.rs"]
 mod lamps;
@@ -1211,7 +1214,11 @@ impl LampStudio {
     }
 
     async fn with_rom(tag: &str, rom: &[u8]) -> Self {
-        let (rt, registry) = build_runtime_for(tag, Arc::new(LampAdapter::new()));
+        Self::with_game(tag, Arc::new(LampAdapter::new()), rom).await
+    }
+
+    async fn with_game(tag: &str, game: Arc<dyn GameAdapter>, rom: &[u8]) -> Self {
+        let (rt, registry) = build_runtime_for(tag, game);
         rt.writer
             .create_project("p1", "Lamps", rom)
             .await
@@ -1516,5 +1523,72 @@ async fn tools_list_covers_every_record_control() {
                 "{name} should mention {limit}: {text}"
             );
         }
+    }
+}
+
+/// The lamp game, with records to read but not to change.
+struct SealedLamps(LampAdapter);
+
+impl GameAdapter for SealedLamps {
+    fn match_rom(&self, header: &RomHeader, rom: &[u8]) -> ProfileMatch {
+        let mut found = self.0.match_rom(header, rom);
+        if let ProfileMatch::Matched { capabilities, .. } = &mut found {
+            for cap in capabilities {
+                if cap.kind == CapabilityKind::EntityEdit {
+                    cap.available = false;
+                    cap.reason = Some("the lamps are sealed".into());
+                }
+            }
+        }
+        found
+    }
+
+    fn schemas(&self) -> &[EntitySchema] {
+        self.0.schemas()
+    }
+
+    fn list_entities(&self, rom: &[u8], kind: &str) -> Result<Vec<EntitySummary>, AdapterError> {
+        self.0.list_entities(rom, kind)
+    }
+
+    fn read_entity(
+        &self,
+        rom: &[u8],
+        kind: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError> {
+        self.0.read_entity(rom, kind, id)
+    }
+
+    fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        self.0.stage_edit(rom, edit)
+    }
+}
+
+#[tokio::test]
+async fn an_agent_is_not_told_to_get_around_records_that_are_read_only() {
+    let game = Arc::new(SealedLamps(LampAdapter::new()));
+    let studio = LampStudio::with_game("sealed", game, &lamp_rom()).await;
+    let one = json!({"project_id": "p1", "schema_id": "lamps", "entity_id": "0"});
+    studio.read("entity_get", one).await;
+
+    let edit = json!({
+        "schema_id": "lamps", "entity_id": "0", "fields": {"glow": {"kind": "u8", "value": 3}}
+    });
+    let mut single = edit.clone();
+    single["project_id"] = json!("p1");
+    single["request_id"] = json!("r1");
+    single["expected_revision"] = json!(0);
+    let batch = json!({
+        "project_id": "p1", "request_id": "r2", "expected_revision": 0, "edits": [edit]
+    });
+    for (tool, arguments) in [("entity_propose", single), ("entity_batch_propose", batch)] {
+        let (failed, answer) = studio.call(tool, arguments).await;
+        assert!(failed, "{tool}: {answer}");
+        assert_eq!(answer["code"], "CAPABILITY_DENIED", "{tool}");
+        assert_eq!(
+            answer["message"], "These records can't be changed: the lamps are sealed",
+            "{tool}"
+        );
     }
 }

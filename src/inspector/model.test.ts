@@ -167,7 +167,9 @@ describe("inspector model", () => {
     expect(
       validateFieldValue(byName("ai_mode"), { kind: "enum", value: "unknown" }),
     ).not.toBeNull();
-    expect(validateFieldValue(byName("table_ptr"), { kind: "pointer", value: -1 })).not.toBeNull();
+    expect(validateFieldValue(byName("table_ptr"), { kind: "pointer", value: -1 })).toBe(
+      "Must be an address, such as 0x08000000",
+    );
     expect(validateFieldValue(byName("sig"), { kind: "bytes", value: [1, 2] })).toContain("3");
     expect(validateFieldValue(byName("sig"), { kind: "bytes", value: [1, 2, 256] })).not.toBeNull();
     expect(

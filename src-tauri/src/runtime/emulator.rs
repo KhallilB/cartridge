@@ -411,7 +411,7 @@ pub fn register_emulator_commands(
             let r: RomExportParams = parse(p)?;
             if r.project_id.trim().is_empty() || r.output_path.trim().is_empty() {
                 return Err(RuntimeError::InvalidParams(
-                    "project_id and output_path must be non-empty".into(),
+                    "project_id and output_path can't be empty".into(),
                 ));
             }
             let out_path = PathBuf::from(&r.output_path);

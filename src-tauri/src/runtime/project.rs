@@ -11,7 +11,8 @@ use crate::persistence::store::{
 };
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::registry::{
-    add, parse, to_json, CallerKind, CommandRegistry, RiskLevel, RuntimeError,
+    add, parse, require_between, require_non_empty, require_not_negative, to_json, CallerKind,
+    CommandRegistry, RiskLevel, RuntimeError,
 };
 use crate::runtime::writer::probe_rom_bytes;
 pub use crate::runtime::writer::{
@@ -449,17 +450,14 @@ pub fn register_project_commands_with_adapters(
                 require_non_empty(&r.project_id, "project_id")?;
                 if r.len > MAX_READ_REGION_BYTES {
                     return Err(RuntimeError::InvalidParams(format!(
-                        "len {} exceeds max {MAX_READ_REGION_BYTES} bytes",
-                        r.len
+                        "len can be at most {MAX_READ_REGION_BYTES}"
                     )));
                 }
                 if r.offset.checked_add(r.len).is_none() {
-                    return Err(RuntimeError::InvalidParams("offset + len overflow".into()));
+                    return Err(RuntimeError::InvalidParams("This goes past the end of the game file".into()));
                 }
                 if let Some(rev) = r.rev {
-                    if rev < 0 {
-                        return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
-                    }
+                    require_not_negative(rev, "rev")?;
                 }
                 let (rev, rom) = c.writer.read_revision_blob(&r.project_id, r.rev).await?;
                 let bytes = platform
@@ -499,23 +497,12 @@ pub fn register_project_commands_with_adapters(
             async move {
                 let r: DiffParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
-                if r.from_rev < 0 || r.to_rev < 0 {
-                    return Err(RuntimeError::InvalidParams(
-                        "from_rev and to_rev must be >= 0".into(),
-                    ));
-                }
+                require_not_negative(r.from_rev, "from_rev")?;
+                require_not_negative(r.to_rev, "to_rev")?;
                 let max_hunks = r.max_hunks.unwrap_or(MAX_DIFF_HUNKS);
-                if max_hunks == 0 || max_hunks > MAX_DIFF_HUNKS {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "max_hunks must be in 1..={MAX_DIFF_HUNKS}"
-                    )));
-                }
+                require_between(max_hunks, (1, MAX_DIFF_HUNKS), "max_hunks")?;
                 let max_bytes = r.max_bytes.unwrap_or(MAX_DIFF_BYTES);
-                if !(2..=MAX_DIFF_BYTES).contains(&max_bytes) {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "max_bytes must be in 2..={MAX_DIFF_BYTES}"
-                    )));
-                }
+                require_between(max_bytes, (2, MAX_DIFF_BYTES), "max_bytes")?;
                 let (from_rom, to_opt) = c
                     .writer
                     .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
@@ -594,11 +581,7 @@ fn page_schema() -> Value {
 fn parse_page(p: Value) -> Result<(usize, usize), RuntimeError> {
     let r: PageParams = parse(p)?;
     let lim = r.limit.unwrap_or(DEFAULT_PROJECT_LIST_LIMIT);
-    if lim == 0 || lim > MAX_PROJECT_LIST_LIMIT {
-        return Err(RuntimeError::InvalidParams(format!(
-            "limit must be in 1..={MAX_PROJECT_LIST_LIMIT}"
-        )));
-    }
+    require_between(lim, (1, MAX_PROJECT_LIST_LIMIT), "limit")?;
     Ok((r.offset.unwrap_or(0), lim))
 }
 
@@ -667,15 +650,6 @@ fn project_id_schema() -> Value {
             "project_id": {"type": "string", "minLength": 1}
         }
     })
-}
-
-fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
-    if val.trim().is_empty() {
-        return Err(RuntimeError::InvalidParams(format!(
-            "{field} must be non-empty"
-        )));
-    }
-    Ok(())
 }
 
 fn cap(kind: CapabilityKind, available: bool, reason: Option<&str>) -> CapabilityDescriptor {

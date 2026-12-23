@@ -111,7 +111,7 @@ fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
         FieldType::U32 => number("u32"),
         FieldType::Bool => "needs true or false".into(),
         FieldType::Text { .. } => "needs text".into(),
-        FieldType::Pointer => "needs an address in the game".into(),
+        FieldType::Pointer => "needs an address".into(),
         FieldType::Enum { variants } => format!("needs one of: {}", variants.join(", ")),
         FieldType::Bytes { len } => format!("needs {len} bytes"),
         FieldType::EntityRef { .. } => "needs another record".into(),

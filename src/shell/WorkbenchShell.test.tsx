@@ -415,6 +415,29 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText("Open a game to search its records.")).toBeTruthy();
   });
 
+  it("says why a game has no records to find, as the project reports it", async () => {
+    const client = createPreviewStudioClient("unknown");
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const state = store.getSnapshot();
+    if (state.connection.status !== "ready") throw new Error("not connected");
+    const reason =
+      "Cartridge knows a different version of Lantern Keep. Start a project from that version to see its records";
+    const capabilities = [{ kind: "entity_read" as const, available: false, reason }];
+    const project = { ...state.connection.project, capabilities };
+    render(
+      <CommandPalette
+        open={true}
+        client={client}
+        state={{ ...state, connection: { ...state.connection, project } }}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(new RegExp(`^${reason}. You can still play it`))).toBeTruthy();
+    expect(screen.queryByText(/doesn't know this game/)).toBeNull();
+  });
+
   it("traps Tab and Shift+Tab focus inside the open CommandPalette", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);

@@ -18,18 +18,17 @@ pub fn encode_verified(
     target: &[u8],
     target_sha256: &str,
 ) -> StoreResult<Vec<u8>> {
-    let actual_base = sha256_hex(base);
-    if actual_base != base_sha256 {
-        return Err(E::ArtifactMismatch(format!(
-            "Cartridge's copy of the original game is damaged (expected {base_sha256}, found {actual_base})"
-        )));
+    if sha256_hex(base) != base_sha256 {
+        return Err(E::ArtifactMismatch(
+            "Cartridge's copy of the original game is damaged".into(),
+        ));
     }
     let patch = create_bps(base, target);
-    let rebuilt = sha256_hex(&apply_to_source(base, &patch, target.len())?);
-    if rebuilt != target_sha256 {
-        return Err(E::ArtifactMismatch(format!(
-            "The patch didn't rebuild the game exactly (expected {target_sha256}, found {rebuilt})"
-        )));
+    let rebuilt = apply_to_source(base, &patch, target.len())?;
+    if sha256_hex(&rebuilt) != target_sha256 {
+        return Err(E::ArtifactMismatch(
+            "The patch didn't rebuild the game exactly".into(),
+        ));
     }
     Ok(patch)
 }
@@ -40,7 +39,11 @@ pub fn apply_to_source(source: &[u8], patch: &[u8], max_target: usize) -> StoreR
         BpsError::SourceSizeMismatch | BpsError::SourceCrcMismatch => {
             E::ArtifactMismatch("This patch was made for a different game file".into())
         }
-        other => E::InvalidInput(format!("This patch is damaged ({other})")),
+        BpsError::TargetTooLarge => {
+            E::InvalidInput("This patch would make the game too large".into())
+        }
+        BpsError::InvalidMagic => E::InvalidInput("This isn't a BPS patch".into()),
+        _ => E::InvalidInput("This patch is damaged".into()),
     })
 }
 

@@ -46,6 +46,18 @@ describe("summarizeTools", () => {
       [call("rom_read_region", {}), call("changes_propose", {}), call("proposal_get", {})],
       "Read bytes · Suggested a change · Checked a suggestion",
     ],
+    [
+      "playing and going back",
+      [
+        call("emu_reload_latest", {}),
+        call("emu_input", {}),
+        call("emu_capture_frame", {}),
+        call("scenario_run", {}),
+        call("changes_revert_propose", {}),
+        call("ui_navigate", {}),
+      ],
+      "Started the latest version · Pressed buttons · Looked at the game · Ran a scenario · Suggested going back · Showed a panel",
+    ],
     ["an unfamiliar command", [call("tile_paint", {})], "Tile paint"],
     [
       "a mix",

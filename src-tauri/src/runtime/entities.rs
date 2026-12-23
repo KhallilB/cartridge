@@ -10,7 +10,10 @@ use crate::runtime::edit_reasons::{
 };
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, require_between, require_non_empty, require_not_negative, to_json, CommandRegistry,
+    RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::{proposal_id, ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
@@ -318,11 +321,7 @@ pub fn register_entity_commands(
                 require_non_empty(&r.schema_id, "schema_id")?;
                 validate_rev(r.rev)?;
                 let limit = r.limit.unwrap_or(DEFAULT_ENTITY_SEARCH_LIMIT);
-                if limit == 0 || limit > MAX_ENTITY_SEARCH_LIMIT {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "limit must be in 1..={MAX_ENTITY_SEARCH_LIMIT}"
-                    )));
-                }
+                require_between(limit, (1, MAX_ENTITY_SEARCH_LIMIT), "limit")?;
                 let offset = r.offset.unwrap_or(0);
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
@@ -561,7 +560,7 @@ pub fn register_entity_commands(
                 validate_rev(Some(r.expected_revision))?;
                 if r.fields.is_empty() {
                     return Err(RuntimeError::InvalidParams(
-                        "fields must be non-empty".into(),
+                        "fields can't be empty".into(),
                     ));
                 }
                 let (proj, rev, rom, base_rom) =
@@ -774,7 +773,7 @@ pub(super) fn merge_edits(
         require_non_empty(&item.entity_id, "edits.entity_id")?;
         if item.fields.is_empty() && !allow_empty {
             return Err(RuntimeError::InvalidParams(
-                "edit fields must be non-empty".into(),
+                "edits.fields can't be empty".into(),
             ));
         }
         let Some(edit) = edits
@@ -801,10 +800,9 @@ pub(super) fn reject_overlapping_patches(patches: &[BytePatch]) -> Result<(), Ru
     let mut ranges = patches
         .iter()
         .map(|p| {
-            let end = p
-                .offset
-                .checked_add(p.bytes.len())
-                .ok_or_else(|| RuntimeError::InvalidParams("patch offset overflow".into()))?;
+            let end = p.offset.checked_add(p.bytes.len()).ok_or_else(|| {
+                RuntimeError::InvalidParams("This goes past the end of the game file".into())
+            })?;
             Ok((p.offset, end))
         })
         .collect::<Result<Vec<_>, RuntimeError>>()?;
@@ -875,7 +873,7 @@ pub(super) fn why_not_editable(capabilities: &[CapabilityDescriptor]) -> Option<
 }
 
 fn locked(why: &str) -> RuntimeError {
-    RuntimeError::GameLacks(format!("These records can't be changed: {why}"))
+    RuntimeError::ReadOnlyRecords(format!("These records can't be changed: {why}"))
 }
 
 type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);
@@ -907,22 +905,8 @@ pub(super) fn map_adapter_error(err: AdapterError) -> RuntimeError {
     }
 }
 
-pub(super) fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
-    if val.trim().is_empty() {
-        return Err(RuntimeError::InvalidParams(format!(
-            "{field} must be non-empty"
-        )));
-    }
-    Ok(())
-}
-
 pub(super) fn validate_rev(rev: Option<i64>) -> Result<(), RuntimeError> {
-    if let Some(r) = rev {
-        if r < 0 {
-            return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
-        }
-    }
-    Ok(())
+    rev.map_or(Ok(()), |rev| require_not_negative(rev, "rev"))
 }
 
 #[cfg(test)]

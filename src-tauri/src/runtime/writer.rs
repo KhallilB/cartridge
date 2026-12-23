@@ -656,9 +656,7 @@ impl ProjectWriter {
                 )
             };
             if draft.id.trim().is_empty() || draft.request_id.trim().is_empty() {
-                return Err(Pe::InvalidInput(
-                    "id and request_id must be non-empty".into(),
-                ));
+                return Err(Pe::InvalidInput("id and request_id can't be empty".into()));
             }
             let proj = s.get_project(&draft.project_id)?;
             let existing = s

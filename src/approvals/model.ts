@@ -6,7 +6,7 @@ import {
   parseWireField,
 } from "../inspector/model";
 import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
-import { formatVersionLabel } from "../ui/versionLabel";
+import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 
 export interface AgentFocus {
   readonly schemaId: string;
@@ -228,7 +228,7 @@ export function evaluateProposal(
     return {
       eligible: false,
       reason: "stale",
-      label: `It was made for ${formatVersionLabel(proposal.expected_revision)}, but the game is now ${formatVersionLabel(headRev)}. Ask the agent for a new one`,
+      label: `It was made for ${versionInWords(proposal.expected_revision)}, but the game is now ${formatVersionLabel(headRev)}. Ask the agent for a new one`,
     };
   }
   const parsed = parseProposalPayload(proposal.patch_json);

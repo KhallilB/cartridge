@@ -11,11 +11,12 @@ use crate::runtime::edit_reasons::{
 };
 use crate::runtime::entities::{
     collect_records, map_adapter_error, merge_edits, read_matched_revision,
-    reject_overlapping_patches, require_non_empty, validate_rev, why_not_editable, AdapterCatalog,
-    EntityEditItem, MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS,
-    VALUE_SHAPE,
+    reject_overlapping_patches, validate_rev, why_not_editable, AdapterCatalog, EntityEditItem,
+    MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS, VALUE_SHAPE,
 };
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, require_non_empty, to_json, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::{apply_patches, check_patches};
 use crate::sdk::{
     AdapterError, BytePatch, EntityId, EntitySchema, GameAdapter, OutcomeNote, PlatformAdapter,

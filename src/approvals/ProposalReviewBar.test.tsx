@@ -431,6 +431,14 @@ describe("ProposalReviewBar", () => {
     clock.mockRestore();
   });
 
+  it("calls version 0 the original game in a sentence", () => {
+    const proposal = makeProposal({
+      patch_json: JSON.stringify({ kind: "revert_to_revision", target_revision: 0 }),
+    });
+    render(<ProposalCard projectId="proj-1" headRev={3} proposal={proposal} nowMs={1_900_000} />);
+    expect(screen.getByText("Restores the original game as a new version")).toBeTruthy();
+  });
+
   it("names the checkpoint it would restore", () => {
     const proposal = makeProposal({
       patch_json: JSON.stringify({ kind: "checkpoint_rewind", checkpoint_id: "chk-7" }),

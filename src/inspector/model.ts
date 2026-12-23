@@ -161,7 +161,7 @@ export function validateFieldValue(
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
     return "Choose one from the list";
   } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
-    return "Must be an address in the game";
+    return "Must be an address, such as 0x08000000";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
     if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
     if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";

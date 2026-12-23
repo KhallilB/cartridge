@@ -7,6 +7,8 @@ import {
   parseEntitySearchResponse,
   parseErrorPayload,
 } from "../ipc/contracts";
+import type { CapabilityDescriptor } from "../ipc/types";
+import { whyNoRecords } from "../shell/capabilityCopy";
 import type { EntitySelection } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 
@@ -22,6 +24,7 @@ export interface EntityExplorerProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly schemas: readonly EntitySchema[];
+  readonly capabilities: readonly CapabilityDescriptor[];
   /** Held by the owner, so opening a record and coming back keeps the search. */
   readonly view: ExplorerView;
   readonly onViewChange: (view: ExplorerView) => void;
@@ -82,14 +85,7 @@ export function EntityExplorer(props: EntityExplorerProps) {
     };
   }, [client, headRev, offset, projectId, query, schemaId, search]);
 
-  if (!schema) {
-    return (
-      <p className="wb-empty">
-        Cartridge doesn't know this game yet, so it has no records to show. You can play it, look at
-        its bytes, or ask an agent to suggest changes to them.
-      </p>
-    );
-  }
+  if (!schema) return <p className="wb-empty">{whyNoRecords(props.capabilities)}</p>;
   const change = (next: Partial<ExplorerView>) => onViewChange({ ...view, ...next });
 
   return (

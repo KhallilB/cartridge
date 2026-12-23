@@ -90,10 +90,9 @@ impl fmt::Display for PersistenceError {
                 write!(f, "This game is already in the project '{title}'")
             }
             Self::InvalidInput(m) => f.write_str(m),
-            Self::BlobIntegrityMismatch {
-                expected: e,
-                actual: a,
-            } => write!(f, "Cartridge's copy of this game is damaged (expected {e}, found {a})"),
+            Self::BlobIntegrityMismatch { .. } => f.write_str(
+                "Cartridge's copy of this version of the game is damaged, so it can't be opened",
+            ),
             Self::ArtifactMismatch(m) => write!(f, "{m}"),
             Self::Io(m) => write!(f, "A file couldn't be read or saved: {m}"),
             Self::Db(m) => write!(f, "The library couldn't be read or saved: {m}"),
@@ -547,10 +546,12 @@ impl ProjectStore {
         max_bytes: usize,
     ) -> StoreResult<(Vec<StoredEvent>, bool)> {
         if after_seq < 0 || limit == 0 || limit > MAX_EVENTS_POLL_LIMIT || max_bytes == 0 {
-            return Err(E::InvalidInput("invalid events_poll bounds".into()));
+            return Err(E::InvalidInput(format!(
+                "after_seq can't be below 0, and limit must be 1 to {MAX_EVENTS_POLL_LIMIT}"
+            )));
         }
         let fetch = i64::try_from(limit.saturating_add(1))
-            .map_err(|_| E::InvalidInput("limit overflow".into()))?;
+            .map_err(|_| E::InvalidInput("limit is too large".into()))?;
         let mut st = self.conn.prepare(SEL_EVTS_PAGE)?;
         let budget = max_bytes.saturating_sub(128);
         let (mut items, mut used, mut truncated) = (Vec::new(), 0usize, false);
@@ -626,7 +627,8 @@ impl ProjectStore {
         if limit == 0 || limit > MAX_CHECKPOINT_LIST_LIMIT || max_bytes == 0 {
             return Err(E::InvalidInput("invalid checkpoint list bounds".into()));
         }
-        let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+        let off =
+            i64::try_from(offset).map_err(|_| E::InvalidInput("offset is too large".into()))?;
         let q = "SELECT COUNT(*) FROM checkpoints WHERE project_id=?1";
         let total: usize = self.conn.query_row(q, [pid], |r| r.get(0))?;
         let mut st = self.conn.prepare(SEL_CHKS)?;
@@ -719,19 +721,21 @@ fn validate_project_id_and_title<'a>(id: &str, title: &'a str) -> StoreResult<&'
     let trimmed = title.trim();
     if id.trim().is_empty() || trimmed.is_empty() || trimmed.chars().count() > MAX_PROJECT_TITLE_LEN
     {
-        return Err(E::InvalidInput(
-            "project id must be non-empty and title 1..=256 chars".into(),
-        ));
+        return Err(E::InvalidInput(format!(
+            "A project needs an id and a title of at most {MAX_PROJECT_TITLE_LEN} characters"
+        )));
     }
     Ok(trimmed)
 }
 
 fn validate_page(offset: usize, limit: usize) -> StoreResult<(i64, i64)> {
     if limit == 0 || limit > MAX_PROJECT_LIST_LIMIT {
-        return Err(E::InvalidInput("invalid list limit".into()));
+        return Err(E::InvalidInput(format!(
+            "limit must be 1 to {MAX_PROJECT_LIST_LIMIT}"
+        )));
     }
-    let lim = i64::try_from(limit).map_err(|_| E::InvalidInput("limit".into()))?;
-    let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+    let lim = i64::try_from(limit).map_err(|_| E::InvalidInput("limit is too large".into()))?;
+    let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset is too large".into()))?;
     Ok((lim, off))
 }
 
@@ -768,7 +772,7 @@ fn push_rev(
 ) -> StoreResult<Revision> {
     let rev = head
         .checked_add(1)
-        .ok_or_else(|| E::InvalidInput("rev overflow".into()))?;
+        .ok_or_else(|| E::InvalidInput("This project can't hold any more versions".into()))?;
     c.execute(INS_REV, (pid, rev, &sha, head, &summary, now))?;
     c.execute("UPDATE projects SET head_rev=?1 WHERE id=?2", (rev, pid))?;
     let ev = json!({"rev": rev, "blob_sha256": &sha, "summary": &summary}).to_string();

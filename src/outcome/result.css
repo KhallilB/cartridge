@@ -31,6 +31,13 @@
 .crt-record-change[data-many]:has(.crt-result-picture) {
   --crt-result-picture: 68px;
 }
+/* Two or more details have no room beside the title, so each gets a line under it if it needs one. */
+.crt-record-change:has(.crt-result-main > :nth-child(3)) {
+  --crt-result-title: 60px;
+}
+.crt-record-change:has(.crt-result-main > :nth-child(4)) {
+  --crt-result-title: 80px;
+}
 @media (pointer: coarse), (width <= 580px) {
   .crt-record-change.crt-record-change {
     --crt-result-title: var(--kb-control-touch-min);
@@ -61,7 +68,7 @@
   .crt-result .crt-result-member:not(:has(.crt-sprite)) {
     flex-direction: column;
   }
-  .crt-result .crt-result-main:has(> :nth-child(2)) {
+  .crt-result .crt-result-main:has(> :nth-child(2)):not(:has(> :nth-child(3))) {
     flex-direction: column;
   }
   .crt-result-main:has(> :nth-child(2)) > .crt-result-part {
@@ -161,6 +168,19 @@
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+}
+.crt-result-main:has(> :nth-child(3)) {
+  flex-flow: row wrap;
+  align-content: center;
+}
+.crt-result-main:has(> :nth-child(3)) > .crt-result-part {
+  min-height: 0;
+  padding-block: 1px;
+  -webkit-line-clamp: 1;
+}
+.crt-result-main:has(> :nth-child(3)) > .crt-result-title {
+  flex: none;
+  width: 100%;
 }
 .crt-result-part:has(> .crt-sprite) {
   display: inline-flex;

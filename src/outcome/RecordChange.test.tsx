@@ -35,7 +35,7 @@ const SCHEMA: EntitySchema = {
     u8("rank", "Patrol rank", { short_label: "Rank", names: "ranks" }),
     u8("badge", "Badge", { names: "badges", picture: "badges" }),
     u8("mood", "Mood"),
-    u8("level", "Beast 1 level", { short_label: "Level", member: 0 }),
+    u8("level", "Beast 1 level", { short_label: "Level", group: "Beasts", member: 0 }),
     u8("secret", "Secret", { technical: true }),
   ],
 };
@@ -139,7 +139,7 @@ describe("RecordChange", () => {
     };
     show({ before: blank(BASE), after: blank(BASE) });
     expect(part(/^Tollgate, change patrol rank$/)).toBeTruthy();
-    expect(result().getByText("Member 1")).toBeTruthy();
+    expect(result().getByText("Beasts 1")).toBeTruthy();
   });
 
   it("shows one picture until something changes, then Now and After", () => {

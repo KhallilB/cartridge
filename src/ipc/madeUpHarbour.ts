@@ -153,7 +153,7 @@ function outcomeOf({ schema_id, fields }: MadeUpRecord) {
         main: {
           picture: pictured("figureheads", FIGUREHEADS, fields.figurehead, "figurehead"),
           title: part("The Grey Heron"),
-          details: [count("speed", "knot")],
+          details: [count("speed", "knot"), count("crew_rowers", "rower")],
         },
         members: [],
       };

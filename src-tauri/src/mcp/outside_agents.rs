@@ -71,17 +71,23 @@ impl AgentPlaces {
 
     /// Looks for the file only; running an outside program needs its own decision (ADR-0001).
     fn find_program(&self, name: &str) -> Option<PathBuf> {
-        let endings: &[&str] = if cfg!(windows) {
-            &[".exe", ".cmd"]
-        } else {
-            &[""]
-        };
-        let mut files = self.bin_dirs.iter().flat_map(|dir| {
-            endings
-                .iter()
-                .map(move |ending| dir.join(format!("{name}{ending}")))
-        });
+        let names = file_names(name, cfg!(windows));
+        let mut files = self
+            .bin_dirs
+            .iter()
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
         files.find(|file| is_program(file))
+    }
+}
+
+/// Windows adds an ending only to a name that has none.
+fn file_names(name: &str, windows: bool) -> Vec<String> {
+    if windows && Path::new(name).extension().is_none() {
+        [".exe", ".cmd"]
+            .map(|ending| format!("{name}{ending}"))
+            .to_vec()
+    } else {
+        vec![name.to_owned()]
     }
 }
 

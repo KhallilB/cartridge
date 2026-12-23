@@ -70,6 +70,16 @@ fn finds_programs_on_disk_without_running_them() {
 }
 
 #[test]
+fn looks_for_the_files_a_program_name_can_mean() {
+    assert_eq!(file_names("codex", true), ["codex.exe", "codex.cmd"]);
+    assert_eq!(
+        file_names("mcp-stdio-shim.exe", true),
+        ["mcp-stdio-shim.exe"]
+    );
+    assert_eq!(file_names("codex", false), ["codex"]);
+}
+
+#[test]
 fn tells_a_current_connection_from_an_old_or_unreadable_one() {
     let home = Home::new("registered");
     let places = home.places();

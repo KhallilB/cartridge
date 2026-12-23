@@ -76,7 +76,7 @@ const ev = (seq: number, kind: string, payload: unknown): StudioEvent => ({
 });
 
 describe("AgentChatPane", () => {
-  it("renders streaming prose, tool status, and inline errors", () => {
+  it("renders streaming prose, one quiet tool line that opens, and inline errors", () => {
     const agent = makeAgent();
     const activity: StudioEvent[] = [
       ev(1, "agent.message", { turn_id: "t1", delta: "Checking ", done: false }),
@@ -105,8 +105,9 @@ describe("AgentChatPane", () => {
     );
 
     expect(screen.getByText("Checking stats.")).toBeTruthy();
-    expect(screen.getByText("entity_get")).toBeTruthy();
-    expect(screen.getByText("completed")).toBeTruthy();
+    expect(screen.queryByText(/entity_get/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Read/ }));
+    expect(screen.getByText(/entity_get · completed/)).toBeTruthy();
     expect(screen.getByText("Try again soon")).toBeTruthy();
   });
 
@@ -120,7 +121,7 @@ describe("AgentChatPane", () => {
         proposals={[]}
       />,
     );
-    expect(screen.getByText("Proposal prop-1 · loading")).toBeTruthy();
+    expect(screen.getByText("Loading a suggestion…")).toBeTruthy();
   });
 
   it("renders inline proposal cards and rejects only the targeted proposal", async () => {
@@ -161,27 +162,28 @@ describe("AgentChatPane", () => {
     expect(onReload).toHaveBeenCalledWith(1);
   });
 
-  it("shows Seat & Reload rN when emulator is behind headRev and triggers emu_reload_latest", async () => {
-    const invoke = vi.fn(async () => ({}));
-    const agent = makeAgent();
-    render(
+  it("offers to load the version while the emulator is behind, and loads through its owner", async () => {
+    const onLoadLatest = vi.fn(async () => {});
+    const client = makeClient(makeAgent());
+    const pane = (loadedRev: number) => (
       <AgentChatPane
-        client={makeClient(agent, invoke)}
+        client={client}
         projectId="proj-1"
         headRev={3}
-        loadedRev={1}
+        loadedRev={loadedRev}
         activity={[ev(1, "revision.committed", { rev: 3 })]}
         proposals={[]}
-      />,
+        onLoadLatest={onLoadLatest}
+      />
     );
-
-    fireEvent.click(screen.getByRole("button", { name: "Seat & Reload r3" }));
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("emu_reload_latest", { project_id: "proj-1" }),
-    );
+    const { rerender } = render(pane(1));
+    fireEvent.click(screen.getByRole("button", { name: "Load this version" }));
+    await waitFor(() => expect(onLoadLatest).toHaveBeenCalledTimes(1));
+    rerender(pane(3));
+    expect(screen.queryByRole("button", { name: "Load this version" })).toBeNull();
   });
 
-  it("pins a named checkpoint and rewinds to a pinned checkpoint", async () => {
+  it("saves a named checkpoint and restores it", async () => {
     const invoke = vi.fn(async () => ({ rev: 4 }));
     const agent = makeAgent();
     const activity: StudioEvent[] = [
@@ -207,9 +209,9 @@ describe("AgentChatPane", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Pin checkpoint" }));
-    fireEvent.change(screen.getByLabelText("Checkpoint label"), { target: { value: "Boss tune" } });
-    fireEvent.click(screen.getByRole("button", { name: "Save pin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save checkpoint" }));
+    fireEvent.change(screen.getByLabelText("Checkpoint name"), { target: { value: "Boss tune" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("checkpoint_pin", {
         project_id: "proj-1",
@@ -218,7 +220,7 @@ describe("AgentChatPane", () => {
       }),
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Rewind to r1" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Restore Baseline" }));
     await waitFor(() =>
       expect(invoke).toHaveBeenCalledWith("checkpoint_rewind", {
         project_id: "proj-1",
@@ -279,7 +281,7 @@ describe("AgentChatPane", () => {
     expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
   });
 
-  it("guards rewind through onBeforeRewind and hydrates saved checkpoints via checkpoint_list", async () => {
+  it("guards a restore through onBeforeCommit and hydrates saved checkpoints via checkpoint_list", async () => {
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
       if (name === "checkpoint_list") {
         return {
@@ -294,7 +296,7 @@ describe("AgentChatPane", () => {
               id: "chk-saved",
               project_id: "proj-1",
               rev: 1,
-              label: "Saved pin",
+              label: "Saved checkpoint",
               kind: "manual",
               summary: "",
               blob_sha256: "cd".repeat(32),
@@ -313,12 +315,12 @@ describe("AgentChatPane", () => {
         headRev={3}
         activity={[]}
         proposals={[]}
-        onBeforeRewind={guard}
+        onBeforeCommit={guard}
       />,
     );
 
-    expect(await screen.findByText("Saved pin")).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Rewind to r1" }));
+    expect(await screen.findByText("Saved checkpoint · v1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Restore Saved checkpoint" }));
     expect(guard).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls.filter(([n]) => n === "checkpoint_rewind")).toHaveLength(0);
 
@@ -332,33 +334,28 @@ describe("AgentChatPane", () => {
     );
   });
 
-  it("loads persisted agent.status before opening Configure agent and retains pending proposals", async () => {
-    const agent = makeAgent({
-      status: vi.fn(async () => ({
-        configured: true,
-        provider: "open_ai_compatible" as const,
-        model: "qwen2.5-coder",
-        base_url: "http://127.0.0.1:11434/v1",
-        has_key: false,
-      })),
-    });
+  it("keeps a pending suggestion whose event has aged out, and names the model in use", () => {
+    const onSetUpAgent = vi.fn();
     render(
       <AgentChatPane
-        client={makeClient(agent)}
+        client={makeClient(makeAgent())}
         projectId="proj-1"
         headRev={1}
         activity={[]}
         proposals={[makeProp("prop-evicted", "e1", 77)]}
+        agentStatus={{
+          configured: true,
+          provider: "open_ai_compatible",
+          model: "qwen2.5-coder",
+          base_url: null,
+          has_key: false,
+        }}
+        onSetUpAgent={onSetUpAgent}
       />,
     );
-
     expect(screen.getByRole("article", { name: "Suggestion for stats e1" })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
-    await waitFor(() => expect(agent.status).toHaveBeenCalledTimes(1));
-    expect(((await screen.findByLabelText("Model")) as HTMLInputElement).value).toBe(
-      "qwen2.5-coder",
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Agent settings: qwen2.5-coder" }));
+    expect(onSetUpAgent).toHaveBeenCalledTimes(1);
   });
 
   it("cancels a streaming agent turn when pressing Escape", async () => {
@@ -494,25 +491,6 @@ describe("AgentChatPane", () => {
     expect(document.activeElement).toBe(box);
     fireEvent.keyDown(box, { key: "Escape" });
     expect(agent.cancelTurn).toHaveBeenCalled();
-  });
-
-  it("opens setup even when the saved settings cannot be read", async () => {
-    const agent = makeAgent({
-      status: vi.fn(async () => {
-        throw { code: "KEYCHAIN_ERROR", message: "keychain denied" };
-      }),
-    });
-    render(
-      <AgentChatPane
-        client={makeClient(agent)}
-        projectId="proj-1"
-        headRev={1}
-        activity={[]}
-        proposals={[]}
-      />,
-    );
-    fireEvent.click(screen.getByRole("button", { name: "Configure agent" }));
-    expect(await screen.findByRole("heading", { name: "Connect an agent" })).toBeTruthy();
   });
 
   it("says a suggestion was approved with edits, and keeps the card of a saved one", async () => {

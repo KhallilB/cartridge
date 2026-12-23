@@ -1,8 +1,9 @@
-import { Button, Callout, Input, Select } from "@kb.ui/react";
+import { Button, Input, Select } from "@kb.ui/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentConfigureInput, AgentStatus, ProviderKind } from "../ipc/types";
+import { SlimAlert } from "../ui/SlimAlert";
 import "./chat.css";
 
 const PROVIDER_OPTIONS: readonly { value: ProviderKind; label: string }[] = [
@@ -42,7 +43,6 @@ export interface AgentOnboardingProps {
   readonly agent: AgentAccess;
   readonly initialStatus?: AgentStatus | null;
   readonly onConfigured: (status: AgentStatus) => void;
-  readonly onSkip: () => void;
   readonly onBusyChange?: (busy: boolean) => void;
 }
 
@@ -51,7 +51,6 @@ export function AgentOnboarding({
   agent,
   initialStatus,
   onConfigured,
-  onSkip,
   onBusyChange,
 }: AgentOnboardingProps) {
   const [provider, setProvider] = useState<ProviderKind>(initialStatus?.provider ?? "anthropic");
@@ -119,7 +118,7 @@ export function AgentOnboarding({
       setNotice(
         res.ok
           ? `Connected to ${res.provider} (${res.model}). Press Connect to save these settings.`
-          : `Connection check returned not ready for ${res.model}.`,
+          : `${res.model} isn't ready.`,
       );
     } catch (err) {
       setError(parseErrorPayload(err).message);
@@ -131,20 +130,20 @@ export function AgentOnboarding({
   return (
     <section className="crt-agent-onboarding" aria-labelledby="agent-onboarding-title">
       <h2 id="agent-onboarding-title" className="crt-agent-onboarding-title crt-voice-names">
-        Connect an agent
+        Set up an agent
       </h2>
       <p className="wb-palette-meta crt-voice-reads">
         Keys are saved in the OS keychain and never stored in browser storage.
       </p>
       {error && (
-        <Callout tone="danger" role="alert" title="Could not connect" icon="ERR">
+        <SlimAlert tone="danger" title="Not connected.">
           {error}
-        </Callout>
+        </SlimAlert>
       )}
       {notice && (
-        <Callout tone="success" title="Connection ready" icon="OK">
+        <SlimAlert tone="success" title="Connection works.">
           {notice}
-        </Callout>
+        </SlimAlert>
       )}
       <form className="crt-agent-onboarding-form" onSubmit={(e) => void handleSubmit(e)}>
         <Select
@@ -205,17 +204,7 @@ export function AgentOnboarding({
             disabled={busy === "saving"}
             onClick={() => void handleTest()}
           >
-            Test Connection
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="crt-agent-actions-end"
-            disabled={busy !== "idle"}
-            onClick={onSkip}
-          >
-            Skip — use manually
+            Test connection
           </Button>
         </div>
       </form>

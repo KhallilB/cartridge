@@ -1,43 +1,56 @@
-import { Badge, Button, Callout, Input, Textarea } from "@kb.ui/react";
-import { type FormEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@kb.ui/react";
+import {
+  type KeyboardEvent,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useCheckpoints } from "../approvals/useCheckpoints";
+import { restoreCheckpoint, restoreRevision } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
-import { parseCheckpointListResponse, parseErrorPayload } from "../ipc/contracts";
-import type {
-  AgentStatus,
-  CheckpointRecord,
-  EntitySchema,
-  ProposalSummary,
-  StudioEvent,
-} from "../ipc/types";
+import { parseErrorPayload } from "../ipc/contracts";
+import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
+import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
-import { AgentOnboarding } from "./AgentOnboarding";
-import { ChatProposalCard } from "./ChatProposalCard";
+import { formatVersionLabel } from "../ui/versionLabel";
+import { ChatMarkdown } from "./ChatMarkdown";
+import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
+import { Composer, type Draft } from "./Composer";
+import { Milestone } from "./Milestone";
+import { ToolStrip } from "./ToolStrip";
+import { splitPrompt, withContext } from "./context";
 import { type ChatItem, TURN_CANCELLED, buildChatTimeline } from "./model";
+import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
-const TOOL_TONE = {
-  error: "danger",
-  completed: "success",
-  started: "info",
-  stopped: "neutral",
-} as const;
-const revOf = (res: unknown, fb: number) =>
-  typeof res === "object" && res !== null && "rev" in res && typeof res.rev === "number"
-    ? res.rev
-    : fb;
+const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
+/** Older checkpoints stay in their own panel, so the chat opens on the conversation. */
+const SAVED_SHOWN = 3;
+const STICK_PX = 64;
 
 export interface AgentChatPaneProps {
   readonly client: StudioClient;
   readonly projectId: string;
+  readonly projectTitle?: string;
   readonly headRev: number;
+  readonly romSize?: number;
   readonly loadedRev?: number | null;
   readonly schemas?: readonly EntitySchema[];
   readonly activity: readonly StudioEvent[];
   readonly proposals: readonly ProposalSummary[];
   readonly scheme?: SchemeId;
+  readonly agentStatus?: AgentStatus | null;
+  readonly onSetUpAgent?: () => void;
+  readonly links?: ChatLinks;
+  /** Loads the latest version into the emulator; absent where the game can't be played. */
+  readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeRewind?: (run: () => void) => void;
+  readonly onBeforeCommit?: (run: () => void) => void;
   readonly onNotify?: (n: {
     title: string;
     description: string;
@@ -45,356 +58,362 @@ export interface AgentChatPaneProps {
   }) => void;
 }
 
-/** Interactive agent chat docked inside <main> so the right-column emulator stays visible. */
+type Row =
+  | { readonly kind: "tools"; readonly id: string; readonly tools: readonly ToolItem[] }
+  | Exclude<ChatItem, ToolItem>;
+
+function groupTools(items: readonly ChatItem[]): readonly Row[] {
+  const rows: Row[] = [];
+  for (const item of items) {
+    const last = rows.at(-1);
+    if (item.kind !== "tool") rows.push(item);
+    else if (last?.kind === "tools")
+      rows[rows.length - 1] = { ...last, tools: [...last.tools, item] };
+    else rows.push({ kind: "tools", id: item.id, tools: [item] });
+  }
+  return rows;
+}
+
+/** Keeps the newest text in view until the reader scrolls away from it. */
+function useStickToEnd(changed: unknown) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  const [atEnd, setAtEnd] = useState(true);
+  const stick = useRef(true);
+  const toEnd = useCallback(() => {
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: new content is the trigger.
+  useLayoutEffect(() => {
+    if (stick.current) toEnd();
+  }, [changed, toEnd]);
+  useEffect(() => {
+    // A card grows after its record loads, with no new item to announce it.
+    if (!content.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => stick.current && toEnd());
+    observer.observe(content.current);
+    return () => observer.disconnect();
+  }, [toEnd]);
+  const onScroll = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
+    setAtEnd(stick.current);
+  };
+  return { scroller, content, atEnd, toEnd, onScroll };
+}
+
+/** The conversation is the workspace: asking, deciding and going back all happen here. */
 export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
-  const { schemas = EMPTY_SCHEMAS, onCommitted, onBeforeRewind, onNotify } = props;
-  const [prompt, setPrompt] = useState("");
-  const promptRef = useRef<HTMLTextAreaElement>(null);
-  const [streaming, setStreaming] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [status, setStatus] = useState<AgentStatus | null>(null);
-  const [pinRev, setPinRev] = useState<number | null>(null);
-  const [pinLabel, setPinLabel] = useState("");
-  const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [savedPins, setSavedPins] = useState<readonly CheckpointRecord[]>([]);
+  const {
+    schemas = EMPTY_SCHEMAS,
+    onLoadLatest,
+    onCommitted,
+    onNotify,
+    agentStatus = null,
+  } = props;
+  const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
+  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const [streaming, setStreaming] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // Off for the first paint, so an earlier conversation is simply there and only news moves.
+  const [live, setLive] = useState(false);
+  useEffect(() => setLive(true), []);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const saved = useCheckpoints(client, projectId, activity);
+
   // Closing the project takes the Stop button away, so stop its turn and forget the chat too.
   useEffect(() => {
     if (!agent) return;
     return () => void agent.newChat(projectId).catch(() => {});
   }, [agent, projectId]);
-  useEffect(() => {
-    let active = true;
-    void client
-      .invokeCommand("checkpoint_list", { project_id: projectId, offset: 0, limit: 50 })
-      .then((raw) => {
-        const res = parseCheckpointListResponse(raw);
-        if (active && res.ok) setSavedPins(res.value.items);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [client, projectId]);
+
   const items = useMemo(() => {
     const live = buildChatTimeline(activity, proposals);
-    const seenPins = new Set(
-      live.flatMap((i) => (i.kind === "checkpoint" ? [i.checkpoint.id] : [])),
-    );
-    const seenProps = new Set(live.flatMap((i) => (i.kind === "proposal" ? [i.proposalId] : [])));
-    const pins: ChatItem[] = savedPins
-      .filter((c) => !seenPins.has(c.id))
-      .map((checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }));
-    const pending: ChatItem[] = proposals
-      .filter((p) => p.status === "pending" && !seenProps.has(p.id))
-      .map((proposal) => ({
-        kind: "proposal",
-        id: `prop-${proposal.id}`,
-        proposalId: proposal.id,
-        proposal,
-      }));
-    return [...pins, ...pending, ...live];
-  }, [activity, proposals, savedPins]);
-  const behind = loadedRev !== null && headRev > loadedRev;
+    const seen = new Set(live.map((item) => item.id));
+    const attachments = saved.items
+      .slice(0, SAVED_SHOWN)
+      .reverse()
+      .map(
+        (checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }) as const,
+      );
+    const waiting = proposals
+      .filter((p) => p.status === "pending")
+      .map(
+        (proposal) =>
+          ({
+            kind: "proposal",
+            id: `prop-${proposal.id}`,
+            proposalId: proposal.id,
+            proposal,
+          }) as const,
+      );
+    const earlier = [...attachments, ...waiting].filter((item) => !seen.has(item.id));
+    return [...earlier, ...live];
+  }, [activity, proposals, saved.items]);
+  const rows = useMemo(() => groupTools(items), [items]);
+  const talked = items.some((i) => i.kind === "prompt" || i.kind === "assistant");
+  const { scroller, content, atEnd, toEnd, onScroll } = useStickToEnd(items);
 
-  const cancel = () => agent && streaming && void agent.cancelTurn();
   const notify = (title: string, description: string) =>
     onNotify?.({ title, description, type: "success" });
-  const run = async (key: string, fn: () => Promise<void>) => {
+
+  const attempt = async (task: () => Promise<void>): Promise<boolean> => {
     setError(null);
-    setBusyKey(key);
+    setBusy(true);
     try {
-      await fn();
-    } catch (e) {
-      setError(parseErrorPayload(e).message);
+      await task();
+      return true;
+    } catch (err) {
+      setError(parseErrorPayload(err).message);
+      return false;
     } finally {
-      setBusyKey(null);
+      setBusy(false);
     }
   };
-  const send = async (e: FormEvent) => {
-    e.preventDefault();
-    const text = prompt.trim();
+
+  const send = async () => {
+    const text = draft.text.trim();
     if (!agent || !text || streaming) return;
+    const sent = draft;
     setError(null);
-    setPrompt("");
+    setDraft(EMPTY_DRAFT);
     setStreaming(true);
-    // Send is disabled while streaming, which would drop focus and leave Esc unheard.
-    promptRef.current?.focus();
+    toEnd();
+    // Send is replaced while streaming, which would drop focus and leave Esc unheard.
+    inputRef.current?.focus();
     try {
-      await agent.sendMessage({ project_id: projectId, prompt: text });
+      await agent.sendMessage({
+        project_id: projectId,
+        prompt: withContext(text, sent.attachments),
+      });
     } catch (err) {
-      setPrompt((cur) => (cur.trim() === "" ? text : cur));
+      setDraft((now) => (now.text.trim() === "" && now.attachments.length === 0 ? sent : now));
       const { code, message } = parseErrorPayload(err);
       if (code !== TURN_CANCELLED) setError(message);
     } finally {
       setStreaming(false);
     }
   };
+  const stop = () => {
+    if (streaming) void agent?.cancelTurn();
+  };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key === "Escape" && streaming) {
-      e.preventDefault();
-      cancel();
+    if (e.key !== "Escape" || !streaming || e.defaultPrevented) return;
+    e.preventDefault();
+    stop();
+  };
+
+  const restore = (label: string, task: () => Promise<number>) =>
+    onBeforeCommit(
+      () =>
+        void attempt(async () => {
+          const next = await task();
+          await onCommitted?.(next);
+          notify("Version restored", `${label} is now saved as ${formatVersionLabel(next)}.`);
+        }),
+    );
+
+  const saveCheckpoint = (rev: number) => (name: string) =>
+    attempt(async () => {
+      const label = name || formatVersionLabel(rev);
+      await client.invokeCommand("checkpoint_pin", { project_id: projectId, rev, label });
+      notify("Checkpoint saved", `${label} (${formatVersionLabel(rev)})`);
+    });
+
+  const lastSaved = rows.reduce((at, row, i) => (row.kind === "revision" ? i : at), -1);
+  const needsLoadLatest = onLoadLatest && (loadedRev === null || loadedRev < headRev);
+
+  // The desktop window has no way to open a browser page, so it hands over the address.
+  const copyLink = useCallback(
+    (href: string) => {
+      navigator.clipboard.writeText(href).then(
+        () => onNotify?.({ title: "Link copied", description: href, type: "info" }),
+        () => onNotify?.({ title: "Link not copied", description: href, type: "error" }),
+      );
+    },
+    [onNotify],
+  );
+
+  const renderRow = (row: Row, index: number): ReactNode => {
+    switch (row.kind) {
+      case "prompt": {
+        const { text, attachments } = splitPrompt(row.text);
+        return (
+          <div className="crt-chat-prompt">
+            <span className="crt-sr-only">You</span>
+            <p>{text}</p>
+            {attachments.length > 0 && (
+              <ul className="crt-attachments" aria-label="Attached">
+                {attachments.map((attachment) => (
+                  <li key={attachment} className="crt-attachment">
+                    {attachment}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        );
+      }
+      case "assistant":
+        return (
+          row.text && (
+            <ChatMarkdown text={row.text} onLink={client.mode === "tauri" ? copyLink : undefined} />
+          )
+        );
+      case "tools":
+        return <ToolStrip tools={row.tools} schemas={schemas} />;
+      case "stopped":
+        return <p className="crt-chat-aside">Stopped</p>;
+      case "error":
+        return (
+          <SlimAlert tone="danger" title="The agent couldn't finish.">
+            {row.message}
+          </SlimAlert>
+        );
+      case "proposal":
+        return row.proposal ? (
+          <ChatProposalCard
+            client={client}
+            projectId={projectId}
+            headRev={headRev}
+            proposal={row.proposal}
+            schemas={schemas}
+            checkpoints={saved.items}
+            scheme={scheme}
+            links={props.links}
+            onCommitted={onCommitted}
+            onBeforeApprove={onBeforeCommit}
+          />
+        ) : (
+          <p className="crt-chat-aside">Loading a suggestion…</p>
+        );
+      case "revision": {
+        const version = formatVersionLabel(row.rev);
+        const newest = index === lastSaved && row.rev === headRev;
+        return (
+          <Milestone
+            label={`Saved as ${version}`}
+            busy={busy}
+            onLoadLatest={newest && needsLoadLatest ? onLoadLatest : undefined}
+            restore={
+              row.rev < headRev
+                ? {
+                    label: `Restore ${version}`,
+                    run: () =>
+                      restore(version, () => restoreRevision(client, projectId, row.rev, headRev)),
+                  }
+                : undefined
+            }
+            onSaveCheckpoint={saveCheckpoint(row.rev)}
+          />
+        );
+      }
+      case "checkpoint": {
+        const { id, rev, label } = row.checkpoint;
+        return (
+          <Milestone
+            label={`${label} · ${formatVersionLabel(rev)}`}
+            busy={busy}
+            restore={
+              rev < headRev
+                ? {
+                    label: `Restore ${label}`,
+                    run: () =>
+                      restore(label, () => restoreCheckpoint(client, projectId, id, headRev)),
+                  }
+                : undefined
+            }
+          />
+        );
+      }
     }
   };
 
-  if (setupOpen && agent)
-    return (
-      <AgentOnboarding
-        agent={agent}
-        initialStatus={status}
-        onConfigured={(next) => {
-          setStatus(next);
-          setSetupOpen(false);
-        }}
-        onSkip={() => setSetupOpen(false)}
-      />
-    );
-
-  const renderItem = (item: ChatItem) => {
-    if (item.kind === "prompt")
-      return (
-        <div key={item.id} className="crt-chat-prompt">
-          <span className="wb-palette-meta crt-voice-names">You</span>
-          <p className="crt-voice-reads">{item.text}</p>
-        </div>
-      );
-    if (item.kind === "stopped")
-      return (
-        <p key={item.id} className="crt-chat-stopped wb-palette-meta crt-voice-reads">
-          Stopped
-        </p>
-      );
-    if (item.kind === "assistant")
-      return (
-        <p key={item.id} className="crt-chat-prose crt-voice-reads">
-          {item.text || (item.done ? "" : "…")}
-        </p>
-      );
-    if (item.kind === "tool")
-      return (
-        <div key={item.id} className="crt-chat-row">
-          <Badge tone={TOOL_TONE[item.status]} appearance="chip" mono preserveCase>
-            {item.tool}
-          </Badge>
-          <span className="wb-palette-meta crt-voice-counts">{item.status}</span>
-          {item.message && <span className="wb-palette-meta">{item.message}</span>}
-        </div>
-      );
-    if (item.kind === "error")
-      return (
-        <Callout key={item.id} tone="danger" role="alert" title={item.code} icon="ERR">
-          {item.message}
-        </Callout>
-      );
-    if (item.kind === "proposal")
-      return item.proposal ? (
-        <ChatProposalCard
-          key={item.id}
-          client={client}
-          projectId={projectId}
-          headRev={headRev}
-          proposal={item.proposal}
-          schemas={schemas}
-          scheme={scheme}
-          onCommitted={onCommitted}
-          onBeforeApprove={onBeforeRewind}
-        />
-      ) : (
-        <div key={item.id} className="crt-chat-row">
-          <span className="wb-palette-meta crt-voice-counts">
-            Proposal {item.proposalId} · loading
-          </span>
-        </div>
-      );
-    if (item.kind === "revision")
-      return (
-        <div key={item.id} className="crt-chat-milestone">
-          <div className="crt-chat-row">
-            <span className="crt-voice-counts">Committed r{item.rev}</span>
-            {behind && item.rev === headRev && (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                loading={busyKey === "reload"}
-                onClick={() =>
-                  void run("reload", async () => {
-                    await client.invokeCommand("emu_reload_latest", { project_id: projectId });
-                    notify("Reloaded", `Emulator seated at r${headRev}.`);
-                  })
-                }
-              >
-                Seat &amp; Reload r{headRev}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                setPinRev(item.rev);
-                setPinLabel(`r${item.rev} checkpoint`);
-              }}
-            >
-              Pin checkpoint
-            </Button>
-          </div>
-          {pinRev === item.rev && (
-            <div className="crt-chat-row">
-              <Input
-                label="Checkpoint label"
-                size="sm"
-                value={pinLabel}
-                onChange={(e) => setPinLabel(e.target.value)}
-              />
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                loading={busyKey === `pin-${item.rev}`}
-                onClick={() =>
-                  void run(`pin-${item.rev}`, async () => {
-                    const label = pinLabel.trim() || `r${item.rev} checkpoint`;
-                    await client.invokeCommand("checkpoint_pin", {
-                      project_id: projectId,
-                      rev: item.rev,
-                      label,
-                    });
-                    setPinRev(null);
-                    setPinLabel("");
-                    notify("Checkpoint pinned", `${label} (r${item.rev})`);
-                  })
-                }
-              >
-                Save pin
-              </Button>
+  const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
+  return (
+    <main className="crt-chat-pane" aria-label="Agent chat" tabIndex={-1} onKeyDown={onKeyDown}>
+      <div ref={scroller} className="crt-chat-scroll" onScroll={onScroll}>
+        <div
+          ref={content}
+          className="crt-chat-feed"
+          data-live={live}
+          role="log"
+          aria-label="Conversation"
+        >
+          {rows.length === 0 && (
+            <div className="crt-chat-empty">
+              <h2 className="crt-voice-names">
+                {props.projectTitle
+                  ? `What should change in ${props.projectTitle}?`
+                  : "What should change?"}
+              </h2>
+              <p>
+                {agent
+                  ? "Ask for it here. The agent suggests changes, and nothing is saved until you approve."
+                  : "Chat runs in the desktop app. The tools on the left still work here."}
+              </p>
+              {setUp && (
+                <Button variant="primary" onClick={setUp}>
+                  Set up an agent
+                </Button>
+              )}
             </div>
           )}
-        </div>
-      );
-    const { id: cid, rev, label } = item.checkpoint;
-    return (
-      <div key={item.id} className="crt-chat-milestone">
-        <div className="crt-chat-row">
-          <Badge tone="info" appearance="chip" mono preserveCase>
-            {label}
-          </Badge>
-          <span className="wb-palette-meta crt-voice-counts">r{rev}</span>
-          <Button
-            type="button"
-            variant="secondary"
-            size="sm"
-            aria-label={`Rewind to r${rev}`}
-            loading={busyKey === `rewind-${cid}`}
-            onClick={() => {
-              const go = () =>
-                void run(`rewind-${cid}`, async () => {
-                  const nextRev = revOf(
-                    await client.invokeCommand("checkpoint_rewind", {
-                      project_id: projectId,
-                      checkpoint_id: cid,
-                    }),
-                    headRev + 1,
-                  );
-                  await onCommitted?.(nextRev);
-                  notify("Rewound", `Back to r${rev}, saved as r${nextRev}.`);
-                });
-              if (onBeforeRewind) onBeforeRewind(go);
-              else go();
-            }}
-          >
-            Rewind
-          </Button>
-        </div>
-      </div>
-    );
-  };
-
-  return (
-    <section className="crt-chat-pane" aria-label="Agent chat" onKeyDown={onKeyDown}>
-      <div className="crt-chat-header">
-        <span className="crt-voice-names">Agent Chat</span>
-        {status?.model && (
-          <Badge tone="neutral" appearance="chip" mono preserveCase>
-            {status.model}
-          </Badge>
-        )}
-        {agent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            className="crt-agent-actions-end"
-            disabled={streaming}
-            onClick={() =>
-              void run("new-chat", async () => {
-                await agent.newChat(projectId);
-                promptRef.current?.focus();
-              })
-            }
-          >
-            New chat
-          </Button>
-        )}
-        {agent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() =>
-              void run("config", async () => {
-                try {
-                  setStatus(await agent.status());
-                } finally {
-                  // Setup is where unreadable settings get repaired, so open it either way.
-                  setSetupOpen(true);
-                }
-              })
-            }
-          >
-            Configure agent
-          </Button>
-        )}
-      </div>
-      {error && (
-        <Callout tone="danger" role="alert" title="Agent error" icon="ERR">
-          {error}
-        </Callout>
-      )}
-      <div className="crt-chat-feed" aria-live="polite">
-        {items.length === 0 && (
-          <p className="wb-empty crt-voice-reads">
-            {agent
-              ? "Ask the agent to inspect or suggest changes. Suggestions arrive as clear glass."
-              : "In-app agent is available in the desktop app."}
-          </p>
-        )}
-        {items.map(renderItem)}
-      </div>
-      <form className="crt-chat-composer" onSubmit={(e) => void send(e)}>
-        <Textarea
-          ref={promptRef}
-          label="Message"
-          rows={2}
-          resize="vertical"
-          value={prompt}
-          onValueChange={setPrompt}
-          disabled={!agent}
-          placeholder="Ask the agent to inspect entities or propose edits…"
-        />
-        <div className="crt-agent-actions">
-          <Button type="submit" variant="primary" size="sm" disabled={!agent || streaming}>
-            Send
-          </Button>
-          {streaming && (
-            <Button type="button" variant="secondary" size="sm" onClick={cancel}>
-              Stop (Esc)
-            </Button>
+          {rows.map((row, i) => (
+            <div key={row.id} className="crt-chat-row" data-kind={row.kind}>
+              {renderRow(row, i)}
+            </div>
+          ))}
+          {streaming && rows.at(-1)?.kind !== "assistant" && (
+            <p className="crt-chat-aside">Working…</p>
           )}
         </div>
-      </form>
-    </section>
+      </div>
+      <div className="crt-chat-foot">
+        {!atEnd && (
+          <Button
+            variant="secondary"
+            size="sm"
+            className="crt-chat-latest crt-arrive"
+            onClick={toEnd}
+          >
+            Go to latest
+          </Button>
+        )}
+        {error && (
+          <SlimAlert tone="danger" title="That didn't work.">
+            {error}
+          </SlimAlert>
+        )}
+        <Composer
+          client={client}
+          projectId={projectId}
+          romSize={props.romSize ?? 0}
+          schemas={schemas}
+          draft={draft}
+          onDraftChange={setDraft}
+          inputRef={inputRef}
+          streaming={streaming}
+          onSend={() => void send()}
+          onStop={stop}
+          agentStatus={agentStatus}
+          onSetUpAgent={agent && props.onSetUpAgent}
+          onNewChat={
+            agent && talked
+              ? () =>
+                  void attempt(async () => {
+                    await agent.newChat(projectId);
+                    inputRef.current?.focus();
+                  })
+              : undefined
+          }
+        />
+      </div>
+    </main>
   );
 }

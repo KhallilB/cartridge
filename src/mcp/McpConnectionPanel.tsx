@@ -1,7 +1,8 @@
-import { Button, Callout, CodeBlock, CopyableText, Dialog, Popover, Status } from "@kb.ui/react";
+import { Button, CodeBlock, CopyableText, Popover, Status } from "@kb.ui/react";
 import { useEffect, useRef, useState } from "react";
 import type { McpAccess } from "../ipc/client";
 import { type McpConnection, parseErrorPayload } from "../ipc/contracts";
+import { SlimAlert } from "../ui/SlimAlert";
 import "./mcp.css";
 
 const TOKEN_MASK = "••••••••";
@@ -43,7 +44,7 @@ export function McpConnectionPanel({ access }: McpConnectionPanelProps) {
         className="mcp-popover crt-voice-reads"
       >
         <Popover.Body>
-          <ConnectionDetails access={access} />
+          <McpConnectionDetails access={access} />
         </Popover.Body>
         <Popover.Footer>
           <Popover.Close render={<Button variant="ghost" size="sm" />}>Close</Popover.Close>
@@ -53,32 +54,8 @@ export function McpConnectionPanel({ access }: McpConnectionPanelProps) {
   );
 }
 
-export interface McpConnectionDialogProps extends McpConnectionPanelProps {
-  readonly open: boolean;
-  readonly onClose: () => void;
-}
-
-/** Controlled dialog variant for launching Connect MCP from the Project menu. */
-export function McpConnectionDialog({ access, open, onClose }: McpConnectionDialogProps) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <Dialog.Content
-        title="Connect an MCP client"
-        description="Run one command in a terminal to let that agent work in Cartridge."
-        data-theme="dark"
-        className="mcp-popover crt-voice-reads"
-      >
-        <Dialog.Body>{open ? <ConnectionDetails access={access} /> : null}</Dialog.Body>
-        <Dialog.Actions>
-          <Dialog.Close render={<Button variant="ghost" size="sm" />}>Close</Dialog.Close>
-        </Dialog.Actions>
-      </Dialog.Content>
-    </Dialog>
-  );
-}
-
-/** Mounted only while the popover is open, so closing it forgets a shown token. */
-function ConnectionDetails({ access }: McpConnectionPanelProps) {
+/** Mount only while it is on screen, so closing it forgets a shown token. */
+export function McpConnectionDetails({ access }: McpConnectionPanelProps) {
   const [connection, setConnection] = useState<McpConnection | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -102,10 +79,10 @@ function ConnectionDetails({ access }: McpConnectionPanelProps) {
         Listening on this computer only
       </Status>
       <CopyableText
-        label="Endpoint"
+        label="Address"
         value={connection.url}
         linkify={false}
-        copyLabel="Copy endpoint"
+        copyLabel="Copy address"
       />
       <CopyableText
         label="Claude Code"
@@ -122,11 +99,11 @@ function ConnectionDetails({ access }: McpConnectionPanelProps) {
         copyLabel="Copy Codex CLI command"
       />
       {connection.shimPath === null && (
-        <Callout tone="warning" icon="!" title="Claude Code and Codex CLI need a helper">
+        <SlimAlert tone="warning" title="Claude Code and Codex CLI need a helper.">
           mcp-stdio-shim is not beside the app. Build it with{" "}
           <code>cargo build -p mcp-stdio-shim</code> (add <code>--release</code> for a release app),
           or put it on your PATH.
-        </Callout>
+        </SlimAlert>
       )}
       <AgyCommand access={access} connection={connection} />
     </div>
@@ -198,7 +175,7 @@ function AgyCommand({
 }
 
 const Failure = ({ title, message }: { title: string; message: string }) => (
-  <Callout role="alert" tone="danger" icon="!" title={title}>
+  <SlimAlert tone="danger" title={`${title}.`}>
     {message}
-  </Callout>
+  </SlimAlert>
 );

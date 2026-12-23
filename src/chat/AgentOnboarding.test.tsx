@@ -302,4 +302,41 @@ describe("AgentOnboarding", () => {
     fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
     expect((await screen.findByRole("alert")).textContent).toContain("no network client");
   });
+
+  it("ignores pending local model search results after switching to a cloud provider", async () => {
+    let resolveSearch:
+      | ((models: { server: string; baseUrl: string; model: string }[]) => void)
+      | undefined;
+    const findLocalModels = vi.fn(
+      () =>
+        new Promise<{ server: string; baseUrl: string; model: string }[]>((resolve) => {
+          resolveSearch = resolve;
+        }),
+    );
+    render(
+      <AgentOnboarding
+        agent={makeAgent({ findLocalModels })}
+        initialStatus={localSetup}
+        onConfigured={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Find local models" }));
+    fireEvent.click(screen.getByRole("combobox", { name: "Provider" }));
+    const option = await screen.findByRole("option", { name: "Anthropic" });
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option, { detail: 1 });
+    await waitFor(() =>
+      expect(screen.getByRole("combobox", { name: "Provider" }).textContent).toContain("Anthropic"),
+    );
+
+    resolveSearch?.([
+      { server: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "qwen3:8b" },
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(screen.queryByRole("list", { name: "Local models" })).toBeNull();
+    expect((screen.getByLabelText("Model") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Endpoint URL (optional)") as HTMLInputElement).value).toBe("");
+  });
 });

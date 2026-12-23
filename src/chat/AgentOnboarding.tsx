@@ -61,11 +61,20 @@ export function AgentOnboarding({
   const [notice, setNotice] = useState<string | null>(null);
   const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
+  const providerRef = useRef(provider);
+  const searchSeqRef = useRef(0);
+  providerRef.current = provider;
 
   useEffect(() => {
     onBusyChange?.(busy !== "idle");
     return () => onBusyChange?.(false);
   }, [busy, onBusyChange]);
+
+  useEffect(() => {
+    return () => {
+      searchSeqRef.current += 1;
+    };
+  }, []);
 
   const clearSecretInput = () => {
     if (apiKeyRef.current) apiKeyRef.current.value = "";
@@ -130,16 +139,20 @@ export function AgentOnboarding({
 
   const handleFindLocal = async () => {
     if (busy !== "idle") return;
+    const seq = ++searchSeqRef.current;
     setBusy("searching");
     setError(null);
     setNotice(null);
     setLocalModels(null);
     try {
-      setLocalModels(await agent.findLocalModels());
+      const found = await agent.findLocalModels();
+      if (seq !== searchSeqRef.current || providerRef.current !== "open_ai_compatible") return;
+      setLocalModels(found);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       setError(parseErrorPayload(err).message);
     } finally {
-      setBusy("idle");
+      if (seq === searchSeqRef.current) setBusy("idle");
     }
   };
 
@@ -177,6 +190,9 @@ export function AgentOnboarding({
           onValueChange={(next) => {
             if (!isProviderKind(next) || next === provider) return;
             setProvider(next);
+            searchSeqRef.current += 1;
+            setLocalModels(null);
+            setBusy((prev) => (prev === "searching" ? "idle" : prev));
             setNotice(null);
             // The old endpoint would otherwise receive the new provider's key, and vice versa.
             setBaseUrl("");

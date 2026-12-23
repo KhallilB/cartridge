@@ -26,6 +26,8 @@ pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
+/// How an agent writes the values of an edit.
+pub(super) const VALUE_SHAPE: &str = r#"Field name to new value. Send each value as entity_get returns it, such as {"kind":"u8","value":30}."#;
 
 pub(super) const CHANGES_NOTHING: &str = "This changes nothing";
 pub(super) const OVERLAPS: &str =
@@ -566,7 +568,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
-                "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}
+                "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1, "description": VALUE_SHAPE}
             }
         }),
         move |p, c| {
@@ -653,7 +655,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1, "description": VALUE_SHAPE}}}}
             }
         }),
         move |p, c| {

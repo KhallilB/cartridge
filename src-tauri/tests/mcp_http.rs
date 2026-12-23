@@ -1364,7 +1364,8 @@ async fn an_agent_can_take_a_record_change_from_lookup_to_suggestion() {
     let record = studio.read("entity_get", get.clone()).await;
     assert_eq!(record["record"]["fields"]["glow"]["value"], 2);
 
-    let fields = json!({"glow": {"kind": "u8", "value": bright}});
+    let mut fields = json!({"glow": record["record"]["fields"]["glow"]});
+    fields["glow"]["value"] = bright.clone();
     let edit = json!({"schema_id": schema["id"], "entity_id": lamp, "fields": fields});
     let preview = studio
         .read(
@@ -1445,9 +1446,14 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
         let (failed, answer) = studio.call(tool, arguments).await;
         assert!(failed, "{tool}: {answer}");
         assert_eq!(answer["code"], code);
-        let message = answer["message"].as_str().expect("message");
-        assert!(message.contains(reason), "{message}");
+        assert_eq!(answer["message"], reason);
     }
+    studio.read("entity_propose", suggest("0", 3, 0)).await;
+    let (failed, answer) = studio.call("entity_propose", suggest("1", 3, 0)).await;
+    assert!(failed, "{answer}");
+    assert_eq!(answer["code"], "INVALID_PARAMS");
+    let reused = "request_id already names a different proposal";
+    assert_eq!(answer["message"], reused);
     let project = studio
         .read("project_get", json!({"project_id": "p1"}))
         .await;
@@ -1483,4 +1489,33 @@ async fn tools_list_covers_every_record_control() {
             .any(|word| name.contains(word))
     };
     assert_eq!(names.iter().find(decides), None);
+
+    let tool = |name: &str| tools.iter().find(|t| t["name"] == name).expect("listed");
+    let fields = |name: &str, path: &str| {
+        let schema = tool(name)["inputSchema"].pointer(path);
+        schema.expect("fields")["description"].clone()
+    };
+    let in_edits = "/properties/edits/items/properties/fields";
+    for (name, path) in [
+        ("change_preview", in_edits),
+        ("entity_propose", "/properties/fields"),
+        ("entity_batch_propose", in_edits),
+    ] {
+        let text = fields(name, path);
+        let text = text.as_str().unwrap_or_default();
+        assert!(text.contains("as entity_get returns"), "{name}: {text}");
+        assert!(
+            text.contains(r#"{"kind":"u8","value":30}"#),
+            "{name}: {text}"
+        );
+    }
+    for name in ["agent_focus", "ui_navigate"] {
+        let text = tool(name)["description"].as_str().unwrap_or_default();
+        for limit in ["Follow agent", "wide window", "unsaved edits", "keyboard"] {
+            assert!(
+                text.contains(limit),
+                "{name} should mention {limit}: {text}"
+            );
+        }
+    }
 }

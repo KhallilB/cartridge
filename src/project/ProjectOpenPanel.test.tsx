@@ -79,7 +79,7 @@ describe("ProjectOpenPanel", () => {
       {
         project_list: () => [],
         project_import: () => {
-          throw { code: "INVALID_PARAMS", message: "invalid params: header checksum mismatch" };
+          throw { code: "INVALID_PARAMS", message: "header checksum mismatch" };
         },
       },
       async () => "C:\\games\\notes.gba",

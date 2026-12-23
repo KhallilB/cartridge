@@ -86,7 +86,7 @@ impl fmt::Display for PersistenceError {
             Self::RomAlreadyImported { title } => {
                 write!(f, "this ROM is already in project '{title}'")
             }
-            Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Self::InvalidInput(m) => f.write_str(m),
             Self::BlobIntegrityMismatch {
                 expected: e,
                 actual: a,

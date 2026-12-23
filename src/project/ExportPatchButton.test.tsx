@@ -92,7 +92,7 @@ describe("ExportPatchButton", () => {
       () => {
         throw {
           code: "INVALID_PARAMS",
-          message: "invalid input: a different patch uses this name",
+          message: "a different patch uses this name",
         };
       },
     );
@@ -101,7 +101,6 @@ describe("ExportPatchButton", () => {
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("v1.bps wasn't exported");
     expect(alert.textContent).toContain("a different patch uses this name");
-    expect(alert.textContent).not.toContain("invalid input");
     expect(calls()[0]).toMatchObject({ dest_handle: "/out/v1.bps", replace_existing: false });
     expect(isDisabled(await openProjectMenu())).toBe(false);
   });

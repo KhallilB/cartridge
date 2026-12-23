@@ -157,7 +157,7 @@ describe("NewProjectFlow", () => {
   it("fails closed on corrupt rom_probe errors without calling import or create", async () => {
     const { invokeCommand, onCreated } = setup({
       probe: () => {
-        throw { code: "INVALID_PARAMS", message: "invalid params: bad header checksum" };
+        throw { code: "INVALID_PARAMS", message: "bad header checksum" };
       },
       pickRom: async () => "/games/corrupt.gba",
     });

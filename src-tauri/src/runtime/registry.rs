@@ -431,7 +431,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "agent_focus",
-        "Show the person the record you are working on, with a short summary of why, not the record's name. It opens in Records only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in that panel.",
+        "Show the person the record you are working on, with a short summary of why, not the record's name. It opens in Records only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in that panel. A text box they left the cursor in counts, even while they are in another window.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",

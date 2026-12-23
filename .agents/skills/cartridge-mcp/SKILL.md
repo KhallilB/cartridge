@@ -30,4 +30,4 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 | Show the person a pane | `ui_navigate` |
 | Approve or reject | No tool. Only the person can, in Cartridge |
 
-`agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. They never move it while the person has unsaved edits or is using the keyboard in the side panel. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.
+`agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. They never move it while the person has unsaved edits or is using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.

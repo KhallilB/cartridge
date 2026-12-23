@@ -1511,7 +1511,13 @@ async fn tools_list_covers_every_record_control() {
     }
     for name in ["agent_focus", "ui_navigate"] {
         let text = tool(name)["description"].as_str().unwrap_or_default();
-        for limit in ["Follow agent", "wide window", "unsaved edits", "keyboard"] {
+        for limit in [
+            "Follow agent",
+            "wide window",
+            "unsaved edits",
+            "keyboard",
+            "another window",
+        ] {
             assert!(
                 text.contains(limit),
                 "{name} should mention {limit}: {text}"

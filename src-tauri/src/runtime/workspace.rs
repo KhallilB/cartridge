@@ -234,7 +234,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "ui_navigate",
-        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in the side panel. With the records pane, entity_type and entity_id also open that record; use agent_focus instead to say why.",
+        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. With the records pane, entity_type and entity_id also open that record; use agent_focus instead to say why.",
         RiskLevel::Control,
         obj(
             &["project_id", "pane"],

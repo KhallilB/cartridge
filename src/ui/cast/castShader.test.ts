@@ -354,4 +354,21 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     compositor.release();
     expect(mock.counts.deletedTextures).toBe(1);
   });
+
+  it("mixes a frame into the last one only when asked", () => {
+    const glCanvas = document.createElement("canvas");
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(createMockWebGL2Context().gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const { canvas } = createTargetCanvas();
+    const alphas: number[] = [];
+    const clearRect = vi.fn();
+    const ctx = { globalAlpha: 1, clearRect, drawImage: () => alphas.push(ctx.globalAlpha) };
+    const target = ctx as unknown as CanvasRenderingContext2D;
+    compositor.acquire("cast");
+    compositor.draw("cast", canvas, target, () => {}, { blend: 0.25 });
+    expect(clearRect).not.toHaveBeenCalled();
+    compositor.draw("cast", canvas, target, () => {});
+    expect(clearRect).toHaveBeenCalledTimes(1);
+    expect(alphas).toEqual([0.25, 1]);
+  });
 });

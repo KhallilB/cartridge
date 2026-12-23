@@ -54,6 +54,14 @@ interface Press {
   readonly at: number;
 }
 
+/** One pointer holding the round key or the body. */
+interface Grip {
+  readonly pointerId: number;
+  readonly onRoundKey: boolean;
+  readonly startX: number;
+  dragged: boolean;
+}
+
 const forcedColors = () => window.matchMedia?.("(forced-colors: active)").matches ?? false;
 
 /** Draws only while something moves, then a few more frames to smooth the edges. */
@@ -168,7 +176,7 @@ export function PlayController({
   const sceneRef = useRef<HTMLDivElement | null>(null);
   const { canvasRef, dockRef } = usePicture(motion, scheme, widthPx);
   const presses = useRef(new Map<number, Press>());
-  const holding = useRef<{ onRoundKey: boolean; dragged: boolean; startX: number } | null>(null);
+  const holding = useRef<Grip | null>(null);
   const held = useSyncExternalStore(motion.subscribe, motion.held);
 
   useLayoutEffect(() => {
@@ -181,6 +189,8 @@ export function PlayController({
     return () => observer.disconnect();
   }, []);
 
+  // The motion outlives this view, so a drag must not stay open in it.
+  useEffect(() => () => void motion.letGo(), [motion]);
   // Only a change counts: a press takes over before the owner here catches up.
   useEffect(() => motion.setOwner(owner), [motion, owner]);
   useEffect(() => motion.holdKeys("agent", agentKeys), [agentKeys, motion]);
@@ -198,7 +208,8 @@ export function PlayController({
   };
 
   const onPointerDown = (e: PointerEvent<HTMLCanvasElement>) => {
-    if (disabled || e.button > 0) return;
+    // macOS opens a menu on Ctrl+click and may never report the release.
+    if (disabled || e.button > 0 || e.ctrlKey) return;
     const point = pointAt(e);
     const hit = hitTest(point);
     if (!hit) return;
@@ -209,7 +220,7 @@ export function PlayController({
     }
     if (holding.current) return;
     const onRoundKey = hit.kind === "key";
-    holding.current = { onRoundKey, dragged: false, startX: point.x };
+    holding.current = { pointerId: e.pointerId, onRoundKey, startX: point.x, dragged: false };
     if (onRoundKey) motion.pressOwnerKey(true);
   };
 
@@ -221,7 +232,7 @@ export function PlayController({
       e.currentTarget.style.cursor = !hit ? "" : hit.kind === "key" ? "pointer" : "grab";
       return;
     }
-    if (presses.current.has(e.pointerId)) return;
+    if (grip.pointerId !== e.pointerId) return;
     if (!grip.dragged) {
       if (Math.abs(point.x - grip.startX) < 0.06) return;
       grip.dragged = true;
@@ -245,7 +256,7 @@ export function PlayController({
       return;
     }
     const grip = holding.current;
-    if (!grip) return;
+    if (grip?.pointerId !== e.pointerId) return;
     holding.current = null;
     e.currentTarget.style.cursor = "";
     motion.pressOwnerKey(false);

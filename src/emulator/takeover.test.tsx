@@ -206,7 +206,9 @@ describe("EmulatorPane controller and human takeover", () => {
     expect(h.calls.filter(([name]) => name === "emu_input").at(-1)?.[1]).toEqual({ keys: 1 });
     expect(controller()).toContain("You're playing");
 
-    fireEvent.pointerUp(picture, onA);
+    // Leaving the app must not keep the button down.
+    fireEvent.blur(window);
+    fireEvent.focus(window);
     await act(() => vi.advanceTimersByTimeAsync(100));
     expect(h.calls.filter(([name]) => name === "emu_input").at(-1)?.[1]).toEqual({ keys: 0 });
   });

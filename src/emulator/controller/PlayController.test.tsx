@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GBA_KEY_BITS } from "../../input";
 import type { InputOwner } from "../model";
 import { PlayController, type PlayControllerProps } from "./PlayController";
+import * as shader from "./controllerShader";
 import { createControllerMotion } from "./motion";
 
 const { A, B, Right } = GBA_KEY_BITS;
@@ -37,9 +38,14 @@ const setup = (props: Partial<PlayControllerProps> = {}) => {
     show: (o: InputOwner, k = 0) => view.rerender(element(o, k)),
   };
 };
-const pointer = (type: "pointerDown" | "pointerMove" | "pointerUp", at: readonly number[]) =>
+const pointer = (
+  type: "pointerDown" | "pointerMove" | "pointerUp" | "pointerCancel",
+  at: readonly number[],
+  more: PointerEventInit = {},
+) =>
   fireEvent[type](screen.getByTestId("controller-picture"), {
     pointerId: 1,
+    ...more,
     clientX: (at[0] ?? 0) * WIDTH,
     clientY: (at[1] ?? 0) * HEIGHT,
   });
@@ -75,7 +81,7 @@ describe("PlayController", () => {
     const { motion } = setup({ owner: "agent" });
     act(() => motion.holdKeys("human", A));
     expect(motion.owner).toBe("human");
-    expect(words()).toContain("A");
+    expect(screen.getByText("A")).toBeTruthy();
   });
 
   it("holds a button long enough for the game to notice a quick tap", () => {
@@ -126,5 +132,69 @@ describe("PlayController", () => {
     expect(
       (screen.getByRole("button", { name: "Let agent play" }) as HTMLButtonElement).disabled,
     ).toBe(true);
+  });
+
+  it("lets go of a button when the touch is cancelled", () => {
+    const { onKeys } = setup();
+    pointer("pointerDown", AT.A);
+    act(() => void vi.advanceTimersByTime(200));
+    pointer("pointerCancel", AT.A);
+    expect(onKeys).toHaveBeenLastCalledWith(0);
+  });
+
+  it("leaves Ctrl+click to the system, which would hide the release", () => {
+    const { onKeys } = setup();
+    pointer("pointerDown", AT.A, { ctrlKey: true });
+    expect(onKeys).not.toHaveBeenCalled();
+  });
+
+  it("ignores a second finger while the first one holds the round key", () => {
+    const { onOwnerChange } = setup();
+    pointer("pointerDown", AT.round);
+    pointer("pointerDown", AT.body, { pointerId: 2 });
+    pointer("pointerUp", AT.body, { pointerId: 2 });
+    expect(onOwnerChange).not.toHaveBeenCalled();
+    pointer("pointerUp", AT.round);
+    expect(onOwnerChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops drawing at rest and starts again on a press", () => {
+    const { motion } = setup();
+    const settle = () => act(() => void vi.advanceTimersByTime(4000));
+    settle();
+    expect(vi.getTimerCount()).toBe(0);
+    act(() => motion.holdKeys("human", A));
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("comes to rest again after it is taken away in the middle of a drag", () => {
+    const { motion } = setup();
+    pointer("pointerDown", AT.body);
+    pointer("pointerMove", [0.6, 0.72]);
+    cleanup();
+    setup({ motion });
+    act(() => void vi.advanceTimersByTime(4000));
+    expect(vi.getTimerCount()).toBe(0);
+    expect(motion.pose().to).toBeGreaterThan(1.4);
+  });
+
+  it("falls back to the flat picture when the graphics context is lost, and frees it", () => {
+    const dispose = vi.fn();
+    let lose = () => {};
+    vi.spyOn(shader, "createControllerRenderer").mockImplementation((_canvas, onContextLost) => {
+      lose = onContextLost;
+      return { draw: () => {}, refreshGlyphs: () => {}, dispose };
+    });
+    setup();
+    const flat = () => screen.getByTestId("controller-picture").dataset.flat;
+    expect(flat()).toBe("false");
+    lose();
+    expect(flat()).toBe("true");
+    expect(dispose).toHaveBeenCalledTimes(1);
+
+    cleanup();
+    setup();
+    cleanup();
+    expect(dispose).toHaveBeenCalledTimes(2);
   });
 });

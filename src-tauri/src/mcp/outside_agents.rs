@@ -30,6 +30,23 @@ pub struct OutsideAgent {
     pub registration: Option<Registration>,
 }
 
+/// An agent whose settings file can point it at Cartridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectableAgent {
+    Claude,
+    Codex,
+}
+
+impl ConnectableAgent {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+}
+
 /// Where agents and their settings live on this computer.
 #[derive(Debug, Clone)]
 pub struct AgentPlaces {
@@ -39,13 +56,18 @@ pub struct AgentPlaces {
 }
 
 impl AgentPlaces {
-    pub fn on_this_computer() -> Option<Self> {
+    pub fn on_this_computer() -> Result<Self, ErrorPayload> {
         let folder = |name: &str| {
             env::var_os(name)
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
         };
-        let home = folder("HOME").or_else(|| folder("USERPROFILE"))?;
+        let home = folder("HOME")
+            .or_else(|| folder("USERPROFILE"))
+            .ok_or_else(|| ErrorPayload {
+                code: "IO_ERROR".into(),
+                message: "The home folder is not set.".into(),
+            })?;
         let path = env::var_os("PATH").unwrap_or_default();
         let mut bin_dirs: Vec<PathBuf> = env::split_paths(&path).collect();
         // An app opened from Finder gets a short PATH without these.
@@ -58,7 +80,7 @@ impl AgentPlaces {
             ".cargo/bin",
         ];
         bin_dirs.extend(in_home.map(|dir| home.join(dir)));
-        Some(Self {
+        Ok(Self {
             bin_dirs,
             claude_config: folder("CLAUDE_CONFIG_DIR")
                 .unwrap_or_else(|| home.clone())
@@ -221,10 +243,7 @@ pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<O
 pub fn mcp_outside_agents(
     server: State<'_, McpServerHandle>,
 ) -> Result<Vec<OutsideAgent>, ErrorPayload> {
-    let places = AgentPlaces::on_this_computer().ok_or_else(|| ErrorPayload {
-        code: "IO_ERROR".into(),
-        message: "The home folder is not set.".into(),
-    })?;
+    let places = AgentPlaces::on_this_computer()?;
     Ok(outside_agents(&places, &current_connection(&server)))
 }
 

@@ -179,7 +179,7 @@ export function CommandPalette({
               {ready === null
                 ? "Open a game to search its records."
                 : schemas.length === 0
-                  ? "Cartridge doesn't know this game's data yet, so there are no records to find."
+                  ? "Cartridge doesn't know this game yet, so there are no records to find."
                   : "No matching records."}
             </li>
           )}

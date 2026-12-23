@@ -39,7 +39,7 @@ function importFailure(err: unknown, path: string | null): Action {
     return {
       status: "failed",
       title: "You already have this game",
-      message: `Open it from the list instead: ${reason(err)}.`,
+      message: `${reason(err)}. Open it from the list.`,
     };
   }
   const title = path ? `${fileName(path)} can't be opened` : "The file picker didn't open";

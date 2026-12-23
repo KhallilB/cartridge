@@ -36,6 +36,7 @@ pub struct FieldDescriptor {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FieldDisplay {
+    /// Used under the group's heading. Everywhere else shows the full label.
     pub short_label: Option<String>,
     pub group: Option<String>,
     /// Which outcome member this value belongs to.

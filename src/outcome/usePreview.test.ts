@@ -182,7 +182,7 @@ describe("usePreview", () => {
     const p = start(edit({ level_0: u8(10) }));
     await p.wait(80);
     await p.answer(0, { nonsense: true });
-    expect(p.state()).toMatchObject({ status: "failed", message: "The reply couldn't be read" });
+    expect(p.state()).toMatchObject({ status: "failed", message: "The answer couldn't be read" });
   });
 
   it("asks once after a burst of changes", async () => {

@@ -128,7 +128,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "workspace_get",
-        "Return active workspace state and live pending proposal count",
+        "Read what the person has open in Cartridge, and how many suggestions are waiting for them.",
         RiskLevel::ReadOnly,
         obj(&[], json!({})),
         move |p, c| {
@@ -151,7 +151,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "workspace_state_sync",
-        "Update the in-memory UI workspace snapshot (UI only)",
+        "Record what the app has open. Only the app can do this.",
         // CommitMutation hides this from MCP tools/list and blocks agent callers.
         RiskLevel::CommitMutation,
         obj(
@@ -189,7 +189,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "events_poll",
-        "Poll persisted studio events after a sequence cursor with bounded limit",
+        "List what has happened in Cartridge since an earlier event (after_seq).",
         RiskLevel::ReadOnly,
         obj(
             &[],
@@ -217,7 +217,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "proposal_get",
-        "Check whether the person has approved (committed) or rejected a suggestion, and what it changes. If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
+        "Check whether the person has approved or rejected a suggestion, and what it changes. An approved one has the status \"committed\". If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
         RiskLevel::ReadOnly,
         obj(
             &["project_id", "proposal_id"],
@@ -269,7 +269,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "checkpoint_pin_propose",
-        "Stage a proposal to pin a committed revision as a manual checkpoint",
+        "Suggest saving a version as a checkpoint, with a name.",
         RiskLevel::StageProposal,
         obj(
             &[r[0], r[1], r[2], "rev", "label"],
@@ -289,7 +289,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "checkpoint_rewind_propose",
-        "Stage a proposal to rewind the project to a checkpoint",
+        "Suggest going back to a checkpoint. If the person approves, it is saved again as the newest version, so nothing is lost.",
         RiskLevel::StageProposal,
         obj(
             &[r[0], r[1], r[2], "checkpoint_id"],

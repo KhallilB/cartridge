@@ -138,7 +138,7 @@ describe("RecordChange", () => {
       };
     };
     show({ before: blank(BASE), after: blank(BASE) });
-    expect(part(/^Tollgate, change rank$/)).toBeTruthy();
+    expect(part(/^Tollgate, change patrol rank$/)).toBeTruthy();
     expect(result().getByText("Member 1")).toBeTruthy();
   });
 

@@ -448,7 +448,10 @@ async fn mcp_clients_cannot_replace_a_patch() {
     params["replace_existing"] = json!(true);
     let err = s.mcp("patch_export", params).await.expect_err("agent");
     assert_eq!(err.code(), "INVALID_PARAMS");
-    assert!(err.to_string().contains("only the local UI"), "{err}");
+    assert!(
+        err.to_string().contains("Only the person can replace"),
+        "{err}"
+    );
     assert_eq!(fs::read(path).expect("read"), b"old patch");
 }
 

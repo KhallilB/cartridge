@@ -254,8 +254,8 @@ fn changing_every_field_of_a_retail_trainer_at_once_also_matches() {
 
 fn level_reason(party_size: usize) -> String {
     match party_size {
-        0 => "Party 1 Level: there is no party to change".into(),
-        _ => "Party 1 Level: must be 1 to 100".into(),
+        0 => "Party 1 level: there is no party to change".into(),
+        _ => "Party 1 level: must be 1 to 100".into(),
     }
 }
 
@@ -296,16 +296,16 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
             "one more member",
             |n| ("party_size".into(), n + 1),
             |n| match n {
-                0 => "Party Size: there is no party to change".into(),
-                _ => format!("Party Size: can't grow past {n} yet"),
+                0 => "Party size: there is no party to change".into(),
+                _ => format!("Party size: can't grow past {n} yet"),
             },
         ),
         (
             "size 0",
             |_| ("party_size".into(), 0),
             |n| match n {
-                0 => "Party Size: there is no party to change".into(),
-                _ => "Party Size: must be at least 1".into(),
+                0 => "Party size: there is no party to change".into(),
+                _ => "Party size: must be at least 1".into(),
             },
         ),
         ("level 0", |_| ("party_0_lvl".into(), 0), level_reason),
@@ -314,9 +314,9 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
             "a member past the last",
             |n| (format!("party_{n}_lvl"), 50),
             |n| match n {
-                0 => "Party 1 Level: there is no party to change".into(),
-                6 => "This record has no field called 'party_6_lvl'".into(),
-                _ => format!("Party {} Level: the party has only {n}", n + 1),
+                0 => "Party 1 level: there is no party to change".into(),
+                6 => "This record has no value called 'party_6_lvl'".into(),
+                _ => format!("Party {} level: the party has only {n}", n + 1),
             },
         ),
         (
@@ -327,12 +327,12 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
         (
             "music 14",
             |_| ("encounter_music".into(), 14),
-            |_| "Encounter Music: must be 0 to 13".into(),
+            |_| "Encounter music: must be 0 to 13".into(),
         ),
         (
             "an unknown field",
             |_| ("shoe_size".into(), 1),
-            |_| "This record has no field called 'shoe_size'".into(),
+            |_| "This record has no value called 'shoe_size'".into(),
         ),
     ];
     let mut refused = 0;
@@ -584,7 +584,7 @@ async fn a_refusal_names_each_retail_trainer_apart_from_the_others() {
     println!("one bad level in {}: {:.1?}", edits.len(), start.elapsed());
     assert_eq!(
         refused.expect_err("level 101").to_string(),
-        "SAWYER: Party 1 Level: must be 1 to 100"
+        "SAWYER: Party 1 level: must be 1 to 100"
     );
 }
 

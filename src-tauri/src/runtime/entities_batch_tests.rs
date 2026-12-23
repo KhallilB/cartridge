@@ -287,7 +287,7 @@ async fn batch_errors_name_the_record_that_failed() {
         .expect_err("slot 1 on trainer 2");
     assert_eq!(
         err.to_string(),
-        "STEVEN: Party 2 Level: the party has only 1"
+        "STEVEN: Party 2 level: the party has only 1"
     );
 }
 

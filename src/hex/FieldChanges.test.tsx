@@ -105,7 +105,7 @@ it("doesn't claim nothing else changed when no edited field differs", async () =
       onOpenEntity={() => {}}
     />,
   );
-  expect(await screen.findByText(/Other changes may exist/)).toBeTruthy();
+  expect(await screen.findByText(/to see any other changes/)).toBeTruthy();
 });
 
 it("skips an edited field missing from both versions but shows one that appeared", async () => {
@@ -215,8 +215,8 @@ it("lists committed changes to several records by name", async () => {
   await screen.findByRole("table");
   const rows = screen.getAllByRole("row").slice(1);
   expect(rows.map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
-    ["Sawyer", "Job", "Hiker", "Rambler"],
-    ["May", "Job", "Guard", "7"],
+    ["Sawyer", "Trainer Job", "Hiker", "Rambler"],
+    ["May", "Trainer Job", "Guard", "7"],
     ["May", "Ally 2 Level", "20", "30"],
   ]);
 });

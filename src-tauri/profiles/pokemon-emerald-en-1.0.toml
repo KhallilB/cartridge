@@ -20,15 +20,15 @@ record_size = 40
 count = 855
 label_field = "trainer_name"
 fields = [
-  { name = "party_flags", label = "Party Flags", kind = "u8", offset = 0, length = 1, readonly = true, technical = true },
-  { name = "trainer_name", label = "Trainer Name", short_label = "Name", kind = "gen3_text", offset = 4, length = 12, group = "In battle" },
-  { name = "trainer_class", label = "Trainer Class", short_label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, group = "In battle" },
-  { name = "trainer_pic", label = "Trainer Sprite", short_label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, group = "In battle" },
-  { name = "encounter_music_gender", label = "Encounter Music / Gender", kind = "u8", offset = 2, length = 1, readonly = true, technical = true },
-  { name = "encounter_music", label = "Encounter Music", short_label = "Music", kind = "u8", offset = 2, length = 1, bits = [0, 7], max = 13, group = "When they spot you", names = "encounter_music" },
+  { name = "party_flags", label = "Party flags", kind = "u8", offset = 0, length = 1, readonly = true, technical = true },
+  { name = "trainer_name", label = "Name", kind = "gen3_text", offset = 4, length = 12, group = "In battle" },
+  { name = "trainer_class", label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, group = "In battle" },
+  { name = "trainer_pic", label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, group = "In battle" },
+  { name = "encounter_music_gender", label = "Music and gender", kind = "u8", offset = 2, length = 1, readonly = true, technical = true },
+  { name = "encounter_music", label = "Encounter music", short_label = "Music", kind = "u8", offset = 2, length = 1, bits = [0, 7], max = 13, group = "When they spot you", names = "encounter_music" },
   { name = "gender", label = "Gender", kind = "u8", offset = 2, length = 1, bits = [7, 1], max = 1, group = "When they spot you", names = "gender" },
-  { name = "party_size", label = "Party Size", kind = "u8", offset = 32, length = 1, min = 1, max = 6, group = "Party" },
-  { name = "party_ptr", label = "Party Pointer", kind = "gba_ptr", offset = 36, length = 4, readonly = true, technical = true },
+  { name = "party_size", label = "Party size", short_label = "Size", kind = "u8", offset = 32, length = 1, min = 1, max = 6, group = "Party" },
+  { name = "party_ptr", label = "Party pointer", kind = "gba_ptr", offset = 36, length = 4, readonly = true, technical = true },
 ]
 
 [tables.trainers.party]
@@ -70,7 +70,7 @@ tiles_per_primary = 512
 tiles_per_secondary = 512
 
 [tables.map_events]
-label = "Map Events"
+label = "Map events"
 trainerbattle_opcode = 0x5C
 linked_trainer_schema = "trainers"
 # Left out: rematches (5, 7), Battle Pyramid (9), two-trainer setup (10, 11), Trainer Hill (12).

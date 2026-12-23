@@ -11,7 +11,7 @@ async function readList(client: StudioClient, projectId: string, rev: number, li
   if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: parsed.error };
   const { project_id, rev: readRev, list: readList, names } = parsed.value;
   if (project_id !== projectId || readRev !== rev || readList !== list)
-    throw { code: "INVALID_RESPONSE", message: "The reply was for a different list" };
+    throw { code: "INVALID_RESPONSE", message: "The answer was for a different list" };
   return names;
 }
 

@@ -4,6 +4,7 @@ import { formatOffset } from "../hex/hexModel";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
+import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ByteChange } from "./ByteChange";
@@ -68,7 +69,7 @@ function summarize(
 ): string {
   switch (payload.kind) {
     case "replace_rom":
-      return `Replaces the whole game file, made from ${formatVersionLabel(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
+      return `Replaces the whole game with a changed copy of ${formatVersionLabel(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
       return `Restores ${formatVersionLabel(payload.targetRevision)} as a new version`;
     case "checkpoint_pin":
@@ -77,7 +78,7 @@ function summarize(
       const saved = checkpoints.find((c) => c.id === payload.checkpointId);
       const name = saved
         ? `the checkpoint "${saved.label}" (${formatVersionLabel(saved.rev)})`
-        : `checkpoint ${payload.checkpointId}`;
+        : "a checkpoint";
       return `Restores ${name} as a new version`;
     }
   }
@@ -103,6 +104,12 @@ function whyOutside(places: readonly BytePlace[]): string | null {
   return places.length === 1
     ? `The place at ${formatOffset(first.offset)} is outside the game`
     : `${count(places.length, "place")} are outside the game`;
+}
+
+/** "edit records", to follow "be able to". */
+function asAction(kind: string) {
+  const [name, action] = capabilityCopy(kind);
+  return (action ?? name).replace(/^./, (first) => first.toLowerCase());
 }
 
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
@@ -197,7 +204,8 @@ export function ProposalCard(p: ProposalCardProps) {
             })),
           });
     const id = proposalIdOf(staged);
-    if (!id) throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared" };
+    if (!id)
+      throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
     const answer = await commitStaged(client, projectId, id);
     // The edit is already saved; a leftover original only shows as out of date.
     await reject(client, APPROVED_WITH_EDITS).catch(() => {});
@@ -334,8 +342,8 @@ export function ProposalCard(p: ProposalCardProps) {
       {payload?.kind === "replace_rom" && open && (
         <>
           {payload.capabilitiesLost.length > 0 && (
-            <SlimAlert tone="warning" title="You would lose:">
-              {payload.capabilitiesLost.join(", ")}
+            <SlimAlert tone="warning" title="You would no longer be able to:">
+              {payload.capabilitiesLost.map(asAction).join(", ")}
             </SlimAlert>
           )}
           <Switch

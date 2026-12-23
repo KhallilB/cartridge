@@ -216,7 +216,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         typeof res === "object" && res !== null && "id" in res && typeof res.id === "string"
           ? res.id.trim()
           : "";
-      if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
+      if (!pid)
+        throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
       const commitRes = await client.invokeCommand("changes_commit", {
         project_id: p.projectId,
         proposal_id: pid,
@@ -243,7 +244,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       setSaveState({ kind: "idle" });
       p.onNotify?.({
         title: `Saved as ${formatVersionLabel(nextRev)}`,
-        description: `Changed ${count} ${count === 1 ? "field" : "fields"}.`,
+        description: `${count} ${count === 1 ? "change" : "changes"} to ${p.title ?? p.schema.label}.`,
         type: "success",
       });
     } catch (err) {
@@ -319,7 +320,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         )}
       </header>
       {!editCap.editable && (
-        <SlimAlert tone="warning" title="Read only.">
+        <SlimAlert tone="warning" title="Can't be changed.">
           {editCap.reason}
         </SlimAlert>
       )}
@@ -363,7 +364,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         <div className="crt-inspector-bar crt-inspector-foot">
           <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
             {p.refreshing
-              ? "Updating record…"
+              ? "Updating…"
               : unsaved
                 ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
                 : "No changes"}

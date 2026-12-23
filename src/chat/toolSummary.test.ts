@@ -17,14 +17,14 @@ const record = (id: string) => ({ record: { schema_id: "enemies", id, fields: {}
 
 describe("summarizeTools", () => {
   it.each([
-    ["one record", [call("entity_get", record("1"))], "Read 1 Enemies record"],
+    ["one record", [call("entity_get", record("1"))], "Read 1 record in Enemies"],
     [
       "records over several calls",
       [
         call("entity_get", record("1")),
         call("entity_get_batch", { records: [record("2").record, record("3").record] }),
       ],
-      "Read 3 Enemies records",
+      "Read 3 records in Enemies",
     ],
     [
       "a search",
@@ -41,6 +41,11 @@ describe("summarizeTools", () => {
       ],
       "Checked a change · Suggested a change",
     ],
+    [
+      "work without records",
+      [call("rom_read_region", {}), call("changes_propose", {}), call("proposal_get", {})],
+      "Read bytes · Suggested a change · Checked a suggestion",
+    ],
     ["an unfamiliar command", [call("tile_paint", {})], "Tile paint"],
     [
       "a mix",
@@ -48,7 +53,7 @@ describe("summarizeTools", () => {
         call("entity_search", { schema_id: "enemies", total: 5, items: [] }),
         call("entity_get", record("1")),
       ],
-      "Searched Enemies, 5 found · Read 1 Enemies record",
+      "Searched Enemies, 5 found · Read 1 record in Enemies",
     ],
   ])("describes %s", (_name, tools, want) => {
     expect(summarizeTools(tools, SCHEMAS)).toBe(want);
@@ -56,6 +61,6 @@ describe("summarizeTools", () => {
 
   it("says when part of the work failed", () => {
     const tools = [call("entity_get", record("1")), call("entity_get", undefined, "error")];
-    expect(summarizeTools(tools, SCHEMAS)).toBe("Read 1 Enemies record · 1 failed");
+    expect(summarizeTools(tools, SCHEMAS)).toBe("Read 1 record in Enemies · 1 failed");
   });
 });

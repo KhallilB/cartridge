@@ -316,7 +316,9 @@ describe("ChatProposalCard", () => {
     update(proposal, 1);
     expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
     expect(
-      await screen.findByText(/^Out of date: made for Original, the game is now v1/),
+      await screen.findByText(
+        /^It was made for Original, but the game is now v1. Ask the agent for a new one/,
+      ),
     ).toBeTruthy();
     expect(button("Approve with edits").disabled).toBe(true);
     expect(studio.sent()).toEqual([]);
@@ -466,7 +468,7 @@ describe("ChatProposalCard", () => {
   it("can't be edited or approved when out of date, and says why", async () => {
     show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 2 });
     expect((await side("After")).getByText("Lv 20")).toBeTruthy();
-    expect(screen.getByText(/^Out of date: made for Original, the game is now v2/)).toBeTruthy();
+    expect(screen.getByText(/^It was made for Original, but the game is now v2/)).toBeTruthy();
     expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Level" }).readOnly).toBe(true);
     expect(button("Put level back to 12").disabled).toBe(true);
     expect((await side("After")).queryAllByRole("button")).toEqual([]);
@@ -493,7 +495,7 @@ describe("ChatProposalCard", () => {
     show(suggest({ 0: LEVEL }));
     await side("After");
     type("Level", "200");
-    expect(await within(row("level_0")).findByText(/Must be between 1 and 100/)).toBeTruthy();
+    expect(await within(row("level_0")).findByText(/Must be 1 to 100/)).toBeTruthy();
     expect(button("Approve with edits").disabled).toBe(true);
   });
 
@@ -599,7 +601,7 @@ describe("ChatProposalCard", () => {
     const answer = (name: string, { rev, offset, len }: Record<string, unknown>) =>
       name === "rom_read_region" ? { rev, offset, len, bytes: [9] } : undefined;
     show(suggest({ 0: LEVEL }), makeStudio({ answer }), { schemas: [] });
-    const at = within(await screen.findByRole("group", { name: /^1 byte, starting 16 bytes/ }));
+    const at = within(await screen.findByRole("group", { name: /^Starts 16 bytes/ }));
     expect(await screen.findByText("Changes 1 byte in 1 place")).toBeTruthy();
     expect(at.getByRole("figure", { name: "Now" }).textContent).toBe("Now09");
     expect(at.getByRole("figure", { name: "After" }).textContent).toBe("After03");

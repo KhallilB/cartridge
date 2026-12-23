@@ -156,7 +156,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_import",
-        "Import a .gba ROM read-only into an immutable base blob and create rev 0",
+        "Add a .gba file as a new project. Cartridge works on its own copy and never changes the file.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -209,7 +209,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_list",
-        "List existing projects with bounded pagination and Layer 1/2 summary, newest first",
+        "List the projects, newest first, and whether Cartridge knows each game.",
         RiskLevel::ReadOnly,
         page_schema(),
         move |p, c| {
@@ -225,7 +225,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_library_list",
-        "List unique imported base ROMs with header info, matched layer/profile, and project count",
+        "List the game files in the library, whether Cartridge knows each one, and how many projects use it.",
         RiskLevel::ReadOnly,
         page_schema(),
         move |p, c| {
@@ -241,7 +241,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_probe",
-        "Dry-run probe a .gba file (UI-only) or stored base_blob_sha256 without mutating state",
+        "Check a game file in the library (base_blob_sha256) without changing anything. Only the app can check a file by path.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -290,7 +290,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_create_from_base",
-        "Create a new named project from an existing verified base_blob_sha256 (rev 0 + auto-checkpoint)",
+        "Start a new project from a game file in the library.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -321,7 +321,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_rename",
-        "Rename an existing project and publish project.renamed",
+        "Rename a project.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -343,7 +343,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_delete",
-        "Delete a project and its metadata while preserving shared base ROM blobs",
+        "Delete a project with its versions and checkpoints. The game file stays in the library.",
         RiskLevel::CommitMutation,
         project_id_schema(),
         |p, c| async move {
@@ -362,7 +362,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_open",
-        "Open an existing project, verify base/head blobs, and emit project.opened",
+        "Open a project, after checking that its game files are intact.",
         RiskLevel::Control,
         project_id_schema(),
         move |p, c| {
@@ -385,7 +385,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_get",
-        "Fetch project metadata, verified ROM header, and active capabilities",
+        "Read a project: its game, its latest version (head_rev), and what Cartridge can do with it.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         move |p, c| {
@@ -407,7 +407,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_capabilities",
-        "Return deterministic capability descriptors for a project",
+        "List what Cartridge can do with this game, and why it can't do the rest.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         move |p, c| {
@@ -429,7 +429,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_read_region",
-        "Read a bounded byte slice from a verified project revision blob",
+        "Read bytes from one version of the game. This works for every game, even one Cartridge doesn't know.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -479,7 +479,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_diff",
-        "Compute bounded, paginated byte diff hunks between two verified project revisions",
+        "List the bytes that differ between two versions of the game.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -553,7 +553,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "revision_list",
-        "List committed project revisions in ascending revision order",
+        "List the saved versions, oldest first. Version 0 is the original game.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         |p, c| async move {
@@ -567,7 +567,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "proposal_list",
-        "List project proposals ordered deterministically by created_at ASC, id ASC",
+        "List the suggestions, oldest first, and what the person decided about each.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         |p, c| async move {
@@ -605,14 +605,15 @@ fn parse_page(p: Value) -> Result<(usize, usize), RuntimeError> {
 fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
     // Reject non-regular files (e.g. FIFOs/directories) before open() can block.
     check_rom_metadata(
-        &fs::metadata(&path)
-            .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?,
+        &fs::metadata(&path).map_err(|e| {
+            RuntimeError::InvalidParams(format!("The game file can't be read: {e}"))
+        })?,
     )?;
     let file = File::open(&path)
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot open ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     let meta = file
         .metadata()
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     check_rom_metadata(&meta)?;
     let cap = usize::try_from(meta.len()).unwrap_or(0).min(MAX_ROM_BYTES);
     let mut bytes = Vec::with_capacity(cap);
@@ -620,10 +621,10 @@ fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
     let limit = (MAX_ROM_BYTES as u64).saturating_add(1);
     file.take(limit)
         .read_to_end(&mut bytes)
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot read ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     if bytes.len() > MAX_ROM_BYTES {
         return Err(RuntimeError::InvalidParams(format!(
-            "ROM size exceeds max {MAX_ROM_BYTES} bytes"
+            "The game file is larger than {MAX_ROM_BYTES} bytes"
         )));
     }
     Ok(bytes)
@@ -632,13 +633,12 @@ fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
 fn check_rom_metadata(meta: &fs::Metadata) -> Result<(), RuntimeError> {
     if !meta.is_file() {
         return Err(RuntimeError::InvalidParams(
-            "ROM path must reference a regular file".into(),
+            "Choose a file, not a folder".into(),
         ));
     }
     if meta.len() > MAX_ROM_BYTES as u64 {
         return Err(RuntimeError::InvalidParams(format!(
-            "ROM size {} exceeds max {MAX_ROM_BYTES} bytes",
-            meta.len()
+            "The game file is larger than {MAX_ROM_BYTES} bytes"
         )));
     }
     Ok(())

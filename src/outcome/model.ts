@@ -8,7 +8,7 @@ import {
   parseWireField,
   withListedName,
 } from "../inspector/model";
-import type { FieldDescriptor, ParseResult } from "../ipc/types";
+import type { ParseResult } from "../ipc/types";
 
 export interface NameEntry {
   readonly value: number;
@@ -111,10 +111,6 @@ export function withTitles(
   return { main: named(main, record), members: members.map((m, i) => named(m, memberAt(i))) };
 }
 
-/** A field's label where its group isn't shown, so a member's says which member it is. */
-export const labelWithoutGroup = ({ label, display }: FieldDescriptor): string =>
-  typeof display?.member === "number" ? label : (display?.short_label ?? label);
-
 const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
 
 function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
@@ -207,7 +203,7 @@ export function parseChangePreview(raw: unknown): ParseResult<{
 }> {
   const records = isObj(raw) ? each(raw.records, readPreviewRecord) : null;
   if (!isObj(raw) || !records || typeof raw.project_id !== "string" || !isCount(raw.rev))
-    return { ok: false, error: "The reply couldn't be read" };
+    return { ok: false, error: "The answer couldn't be read" };
   return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
 }
 

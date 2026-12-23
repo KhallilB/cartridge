@@ -1204,7 +1204,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                 for slot in 0..party.max_party_size {
                     fields.push(FieldDescriptor {
                         name: format!("party_{slot}_species"),
-                        label: format!("Party {} Species", slot + 1),
+                        label: format!("Party {} species", slot + 1),
                         field_type: FieldType::U16,
                         constraints: FieldConstraints {
                             min: Some(1),
@@ -1222,7 +1222,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                     });
                     fields.push(FieldDescriptor {
                         name: format!("party_{slot}_lvl"),
-                        label: format!("Party {} Level", slot + 1),
+                        label: format!("Party {} level", slot + 1),
                         field_type: FieldType::U8,
                         constraints: FieldConstraints {
                             min: Some(1),
@@ -2429,6 +2429,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn labels_are_short_and_never_repeat_their_group() {
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let schema = adapter.schemas().iter().find(|s| s.id == "trainers");
+        for field in &schema.expect("trainers").fields {
+            let shown = field.display.short_label.as_ref();
+            let shown = shown.unwrap_or(&field.label).to_lowercase();
+            for label in [&field.label.to_lowercase(), &shown] {
+                let words = label.split(' ').count();
+                assert!((1..=3).contains(&words), "{label}");
+            }
+            let group = field.display.group.as_deref().unwrap_or("Trainer");
+            let group = group.to_lowercase();
+            assert!(!shown.contains(&group), "'{shown}' repeats '{group}'");
+        }
+    }
+
+    #[test]
     fn trainer_values_say_how_to_show_them() {
         let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
         let schema = adapter.schemas().iter().find(|s| s.id == "trainers");
@@ -2452,19 +2469,9 @@ pub(crate) mod tests {
         assert_eq!(
             shown,
             [
-                ("trainer_name", Some("Name"), battle, None),
-                (
-                    "trainer_class",
-                    Some("Class"),
-                    battle,
-                    Some("trainer_classes")
-                ),
-                (
-                    "trainer_pic",
-                    Some("Picture"),
-                    battle,
-                    Some("trainer_pictures")
-                ),
+                ("trainer_name", None, battle, None),
+                ("trainer_class", None, battle, Some("trainer_classes")),
+                ("trainer_pic", None, battle, Some("trainer_pictures")),
                 (
                     "encounter_music",
                     Some("Music"),
@@ -2472,7 +2479,7 @@ pub(crate) mod tests {
                     Some("encounter_music")
                 ),
                 ("gender", None, spotted, Some("gender")),
-                ("party_size", None, "Party", None),
+                ("party_size", Some("Size"), "Party", None),
                 ("party_0_species", Some("Species"), "Party", Some("species")),
                 ("party_0_lvl", Some("Level"), "Party", None),
             ]

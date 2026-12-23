@@ -532,7 +532,7 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
         default:
           throw {
             code: "UNKNOWN_COMMAND",
-            message: `unknown command: ${name}`,
+            message: `The browser preview can't do this (${name})`,
           } satisfies ErrorPayload;
       }
     },

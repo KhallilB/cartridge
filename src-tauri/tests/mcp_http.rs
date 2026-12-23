@@ -1375,7 +1375,7 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
             "entity_get",
             missing,
             "INVALID_PARAMS",
-            "There is no record 99999 in lamps",
+            "There is no record 99999 in Lamps",
         ),
         (
             "entity_propose",
@@ -1393,7 +1393,7 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
     let (failed, answer) = studio.call("entity_propose", suggest("1", 3, 0)).await;
     assert!(failed, "{answer}");
     assert_eq!(answer["code"], "INVALID_PARAMS");
-    let reused = "request_id already names a different proposal";
+    let reused = "request_id was already used for another suggestion. Use a new one.";
     assert_eq!(answer["message"], reused);
     let project = studio
         .read("project_get", json!({"project_id": "p1"}))

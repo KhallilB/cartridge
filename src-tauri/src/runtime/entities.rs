@@ -25,7 +25,7 @@ pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
 /// How an agent writes the values of an edit.
-pub(super) const VALUE_SHAPE: &str = r#"Field name to new value. Send each value as entity_get returns it, such as {"kind":"u8","value":30}."#;
+pub(super) const VALUE_SHAPE: &str = r#"Each value to change, by name. Send each value as entity_get returns it, such as {"kind":"u8","value":30}."#;
 
 pub(super) const CHANGES_NOTHING: &str = "This changes nothing";
 pub(super) const OVERLAPS: &str =
@@ -258,7 +258,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_schemas",
-        "List entity schemas exposed by the matched Layer 2/3 game adapter",
+        "List the kinds of record this game has (schema_id), and the values each kind holds.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -294,7 +294,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_search",
-        "Search and paginate entities for a schema on a verified project revision",
+        "Find records of one kind by name or number. Leave query out to list them all.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -330,7 +330,7 @@ pub fn register_entity_commands(
                 let all = game
                     .adapter
                     .list_entities(&game.rom, &r.schema_id)
-                    .map_err(map_adapter_error)?;
+                    .map_err(|e| refuse(e, game.adapter.schemas(), &r.schema_id))?;
                 let needle = r
                     .query
                     .as_deref()
@@ -382,7 +382,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_get",
-        "Read one typed entity record from a verified project revision",
+        "Read one record: its values, the names behind its numbers, and any limits it adds.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -410,7 +410,7 @@ pub fn register_entity_commands(
                 let view = game
                     .adapter
                     .view_entity(&game.rom, &r.schema_id, &EntityId::from(r.entity_id))
-                    .map_err(map_adapter_error)?;
+                    .map_err(|e| refuse(e, game.adapter.schemas(), &r.schema_id))?;
                 to_json(&EntityGetResponse {
                     project_id: r.project_id,
                     rev: game.rev,
@@ -426,7 +426,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_get_batch",
-        "Read several typed entity records of one schema from a verified project revision",
+        "Read several records of one kind at once.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -460,9 +460,11 @@ pub fn register_entity_commands(
                         .await?;
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
                 let views = game.adapter.view_entities(&game.rom, &r.schema_id, &ids);
-                let named = collect_records(
-                    views.map(|view| view.map(|v| (v.record, v.names)).map_err(map_adapter_error)),
-                )?;
+                let schemas = game.adapter.schemas();
+                let named = collect_records(views.map(|view| {
+                    view.map(|v| (v.record, v.names))
+                        .map_err(|e| refuse(e, schemas, &r.schema_id))
+                }))?;
                 let (records, names) = named.into_iter().unzip();
                 let listed = listed_names(&*game.adapter, &game.rom, [&*r.schema_id]);
                 let listed = listed.get(&r.schema_id);
@@ -482,7 +484,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_names",
-        "List the names behind a field's numbers, using a list id from entity_schemas (display.names)",
+        "List the names behind a value's numbers. Use the list id that entity_schemas gives in display.names.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -868,7 +870,7 @@ pub(super) fn why_not_editable(capabilities: &[CapabilityDescriptor]) -> Option<
     }
     Some(
         edit.and_then(|c| c.reason.as_deref())
-            .unwrap_or("unavailable"),
+            .unwrap_or("no reason was given"),
     )
 }
 

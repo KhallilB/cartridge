@@ -61,7 +61,7 @@ pub(super) fn register_preview_command(
     add(
         reg,
         COMMAND,
-        "Show records before and after some edits, with notes and the reason for any edit that can't be made; leave fields empty to see a record as it is. This changes nothing, so use it before suggesting with entity_propose or entity_batch_propose.",
+        "Show records before and after some edits, with notes and the reason for any edit that can't be made. Give a record no edits to see it as it is. This changes nothing, so use it before suggesting with entity_propose or entity_batch_propose.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object", "additionalProperties": false,

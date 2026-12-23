@@ -120,7 +120,7 @@ describe("ByteChange", () => {
   it("shows bytes now and after for a game Cartridge doesn't know", async () => {
     const { studio } = show(suggest([{ offset: 0x200, bytes: [0x0c, 0x11, 0xff, 0x00, 0x05] }]));
     expect(screen.getByRole("heading", { name: "Bytes" })).toBeTruthy();
-    const at = await place(/^5 bytes, starting 512 bytes into the game/);
+    const at = await place(/^Starts 512 bytes into the game/);
     expect(at.getByText("0x00000200")).toBeTruthy();
     await waitFor(() =>
       expect(rows(at.getByRole("figure", { name: "Now" }))).toEqual(["11 11 11 11", "11"]),
@@ -135,7 +135,7 @@ describe("ByteChange", () => {
 
   it("stops at 64 bytes and counts the rest", async () => {
     show(suggest([{ offset: 0, bytes: Array(70).fill(0xab) }]));
-    const at = await place(/^70 bytes at the start of the game/);
+    const at = await place(/^At the start of the game/);
     await settled();
     for (const name of ["Now", "After"])
       expect(rows(at.getByRole("figure", { name })).join(" ").split(" ")).toHaveLength(64);
@@ -228,7 +228,7 @@ describe("ByteChange", () => {
       ]),
     );
     const words =
-      "4 bytes, starting 512 bytes into the game: byte 1 from 11 to 0C, bytes 3 through 4 from 11 11 to FF 00. 1 byte, starting 768 bytes into the game: nothing changes.";
+      "Starts 512 bytes into the game: byte 1 from 11 to 0C, bytes 3 through 4 from 11 11 to FF 00. Starts 768 bytes into the game: nothing changes.";
     await waitFor(() => expect(screen.getByRole("status").textContent).toBe(words));
   });
 
@@ -290,8 +290,8 @@ describe("ByteChange", () => {
   });
 
   it.each([
-    ["out of date", {}, 2, /^Out of date: made for/],
-    ["expired", { expires_at: 1 }, 1, /^Expired\. Ask/],
+    ["out of date", {}, 2, /^It was made for/],
+    ["expired", { expires_at: 1 }, 1, /^It has expired\. Ask/],
   ])("shows After alone when it is %s, and says why once", async (_, overrides, headRev, why) => {
     const { studio } = show(
       suggest([{ offset: 0x200, bytes: [1, 2] }], overrides),
@@ -313,12 +313,12 @@ describe("ByteChange", () => {
         { offset: 0x3ff0, bytes: [1] },
       ]),
     );
-    const outside = await place(/^3 bytes, outside the game/);
+    const outside = await place(/^Outside the game/);
     await settled();
     expect(screen.getByText("The place at 0x00003FFE is outside the game.")).toBeTruthy();
     expect(outside.getAllByRole("figure")).toHaveLength(1);
     expect(outside.queryByRole("button")).toBeNull();
-    const inside = await place(/^1 byte, starting/);
+    const inside = await place(/^Starts/);
     expect(rows(inside.getByRole("figure", { name: "Now" }))).toEqual(["11"]);
     expect(button("Approve").disabled).toBe(true);
     expect(openBytes).not.toHaveBeenCalled();
@@ -426,11 +426,11 @@ describe("ByteChange", () => {
       { offset: 0x300, bytes: [1] },
     ];
     show(suggest(patches, { status: "committed" }), undefined, 2, { romSize: 0x200 });
-    const gone = await place(/^1 byte, starting 768 bytes into the game/);
+    const gone = await place(/^Starts 768 bytes into the game/);
     expect(await screen.findByText("Changes 2 bytes in 2 places")).toBeTruthy();
     expect(rows(gone.getByRole("figure", { name: "Before" }))).toEqual(["11"]);
-    expect(screen.queryByText(/outside the game/)).toBeNull();
-    expect(screen.getByText(/starting 768 bytes into the game: byte 1 from 11 to 01/)).toBeTruthy();
+    expect(screen.queryByText(/outside the game/i)).toBeNull();
+    expect(screen.getByText(/Starts 768 bytes into the game: byte 1 from 11 to 01/)).toBeTruthy();
     // The Bytes panel shows the game as it is now, which no longer has that place.
     expect(gone.queryByRole("button")).toBeNull();
     expect(button("View bytes at 0x00000100")).toBeTruthy();

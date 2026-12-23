@@ -78,11 +78,10 @@ function changesInWords(was: Bytes, after: Bytes): string {
 }
 
 function whereIs(place: ShownPlace, romSize: number | undefined): string {
-  const size = count(place.length, "byte");
-  if (isOutside(place, romSize)) return `${size}, outside the game`;
+  if (isOutside(place, romSize)) return "Outside the game";
   return place.offset === 0
-    ? `${size} at the start of the game`
-    : `${size}, starting ${count(place.offset, "byte")} into the game`;
+    ? "At the start of the game"
+    : `Starts ${count(place.offset, "byte")} into the game`;
 }
 
 const inPlaces = (bytes: number, places: number) =>

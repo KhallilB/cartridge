@@ -276,8 +276,8 @@ describe("ProposalReviewBar", () => {
       />,
     );
 
-    expect(screen.getByText(/made for v3, the game is/)).toBeTruthy();
-    expect(screen.getByText(/^Expired\b.+/)).toBeTruthy();
+    expect(screen.getByText(/made for v3, but the game is/)).toBeTruthy();
+    expect(screen.getByText(/^It has expired\b.+/)).toBeTruthy();
     const approveButtons = screen.getAllByRole("button", { name: "Approve" });
     expect(approveButtons.length).toBe(2);
     for (const btn of approveButtons) {
@@ -310,7 +310,7 @@ describe("ProposalReviewBar", () => {
     );
 
     expect(screen.getByText(/2,048 bytes changed/)).toBeTruthy();
-    expect(screen.getByText(/entity_edit, map_view/)).toBeTruthy();
+    expect(screen.getByText(/^edit records, view maps$/)).toBeTruthy();
 
     const approveBtn = screen.getByRole("button", {
       name: "Approve",
@@ -426,7 +426,7 @@ describe("ProposalReviewBar", () => {
     await screen.findByLabelText("Offset");
     clock.mockReturnValue(2_100_000);
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-    expect(screen.getAllByText(/^Expired. Ask the agent for a new one/)).not.toHaveLength(0);
+    expect(screen.getAllByText(/^It has expired. Ask the agent for a new one/)).not.toHaveLength(0);
     expect(screen.queryByText("Waiting for you")).toBeNull();
     clock.mockRestore();
   });
@@ -447,7 +447,7 @@ describe("ProposalReviewBar", () => {
     };
     const props = { projectId: "proj-1", headRev: 3, proposal, nowMs: 1_900_000 };
     const { rerender } = render(<ProposalCard {...props} />);
-    expect(screen.getByText(/checkpoint chk-7/)).toBeTruthy();
+    expect(screen.getByText(/^Restores a checkpoint as a new version$/)).toBeTruthy();
     rerender(<ProposalCard {...props} checkpoints={[checkpoint]} />);
     expect(screen.getByText(/"Before the boss" \(v2\)/)).toBeTruthy();
   });

@@ -143,7 +143,7 @@ pub(super) fn plain_reason(
         AdapterError::UnknownEntity { schema_id, id } => {
             format!("There is no {}", record_in(schemas, schema_id, id.as_str()))
         }
-        AdapterError::UnknownSchema(id) => format!("There are no records called '{id}'"),
+        AdapterError::UnknownSchema(id) => format!("This game has no kind of record called '{id}'"),
         AdapterError::OutOfBounds { .. } => "This goes past the end of the game file".into(),
         AdapterError::CodecError(message) => message.clone(),
         AdapterError::UnsupportedCapability { diagnostic, .. } => diagnostic.message.clone(),
@@ -261,7 +261,7 @@ pub(super) fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Opt
 }
 
 fn no_such_field(field: &str) -> String {
-    format!("This record has no field called '{field}'")
+    format!("This record has no value called '{field}'")
 }
 
 fn find_field<'a>(

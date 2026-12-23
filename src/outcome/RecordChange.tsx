@@ -8,7 +8,6 @@ import {
   type PreviewRecord,
   isOnlyChoice,
   isStillThere,
-  labelWithoutGroup,
   memberName,
   withTitles,
 } from "./model";
@@ -105,7 +104,7 @@ export function RecordChange(p: RecordChangeProps) {
     labelOf: (name) => {
       const field = editable.find((f) => f.name === name);
       const fixed = isOnlyChoice(before.limits[name], base[name], values[name]);
-      return field && !fixed ? labelWithoutGroup(field) : null;
+      return field && !fixed ? field.label : null;
     },
   };
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);

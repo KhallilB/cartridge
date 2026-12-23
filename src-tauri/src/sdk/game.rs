@@ -235,18 +235,18 @@ impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::DowngradedToLayer1(reason) => f.write_str(reason),
-            Self::UnknownSchema(id) => write!(f, "unknown entity schema: {id}"),
+            Self::UnknownSchema(id) => write!(f, "This game has no kind of record called '{id}'"),
             Self::UnknownEntity { schema_id, id } => {
                 write!(f, "There is no record {id} in {schema_id}")
             }
             Self::UnknownField { schema_id, field } => {
-                write!(f, "unknown field {field} in schema {schema_id}")
+                write!(f, "A record in {schema_id} has no value called '{field}'")
             }
             Self::TypeMismatch { field, expected } => {
-                write!(f, "type mismatch for field {field}: expected {expected}")
+                write!(f, "{field}: needs {expected}")
             }
             Self::ConstraintViolation { field, message } => {
-                write!(f, "constraint violation on field {field}: {message}")
+                write!(f, "{field}: {message}")
             }
             Self::OutOfBounds {
                 offset,
@@ -254,9 +254,9 @@ impl fmt::Display for AdapterError {
                 rom_len,
             } => write!(
                 f,
-                "adapter access out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
+                "This goes past the end of the game file ({len} bytes at 0x{offset:X}, in a file of {rom_len})"
             ),
-            Self::CodecError(msg) => write!(f, "codec error: {msg}"),
+            Self::CodecError(msg) => write!(f, "{msg}"),
             Self::UnsupportedCapability { diagnostic, .. } => {
                 write!(f, "{}: {}", diagnostic.code, diagnostic.message)
             }
@@ -265,8 +265,8 @@ impl fmt::Display for AdapterError {
                 id,
                 source,
             } => write!(f, "{schema_id} {id}: {source}"),
-            Self::UnknownNameList(list) => write!(f, "unknown name list: {list}"),
-            Self::UnknownPicture { set, id } => write!(f, "unknown picture {id} in set {set}"),
+            Self::UnknownNameList(list) => write!(f, "This game has no list of names called '{list}'"),
+            Self::UnknownPicture { set, id } => write!(f, "This game has no picture {id} in {set}"),
         }
     }
 }

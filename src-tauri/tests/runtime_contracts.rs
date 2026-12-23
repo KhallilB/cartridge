@@ -85,6 +85,46 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
         events,
     };
 
+    // An agent repeats what it reads, so tools use the words the app does.
+    let not_plain = [
+        "blob",
+        "cas",
+        "commit",
+        "committed",
+        "entity",
+        "entities",
+        "field",
+        "fields",
+        "hunks",
+        "layer",
+        "lease",
+        "metadata",
+        "offset",
+        "paginated",
+        "payload",
+        "pagination",
+        "persisted",
+        "pin",
+        "proposal",
+        "proposals",
+        "revision",
+        "revisions",
+        "rewind",
+        "schema",
+        "schemas",
+        "stage",
+        "typed",
+    ];
+    for cmd in reg.list_commands(&BTreeSet::new()) {
+        let text = cmd.description.to_lowercase();
+        // Quoted words are values a tool returns, and an underscore marks a parameter or tool.
+        let text: String = text.split('"').step_by(2).collect();
+        let mut words = text.split(|c: char| !c.is_alphanumeric() && c != '_');
+        let found = words.find(|word| not_plain.contains(word));
+        assert_eq!(found, None, "{}: {}", cmd.name, cmd.description);
+        assert!(cmd.description.ends_with('.'), "{}", cmd.name);
+    }
+
     let forbidden_wire_fields = ["rom_bytes", "now", "expires_at"];
     let cmds = reg.list_commands(&BTreeSet::new());
     assert!(!cmds.is_empty());

@@ -336,7 +336,7 @@ describe("the browser preview's suggestion", () => {
       await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
     );
     fireEvent.change(card.getByRole("textbox", { name: "Level" }), { target: { value: "300" } });
-    expect(await card.findByText("Must be between 1 and 100")).toBeTruthy();
+    expect(await card.findByText("Must be 1 to 100")).toBeTruthy();
     const after = card.getByRole("figure", { name: "After" });
     await waitFor(() => expect(after.hasAttribute("data-out-of-date")).toBe(true));
     expect(after.textContent).toContain("Lv 20");

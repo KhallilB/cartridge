@@ -84,7 +84,7 @@ pub enum RuntimeError {
         command: String,
     },
     InvalidParams(String),
-    /// A value that can't be saved. The text is for the person who made the edit.
+    /// A value that can't be saved or a record that can't be read, in words for the person.
     EditRefused(String),
     Persistence(Pe),
     Emulator(ServiceError),
@@ -133,18 +133,23 @@ impl RuntimeError {
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownCommand(n) => write!(f, "unknown command: {n}"),
+            Self::UnknownCommand(n) => write!(f, "There is no command called '{n}'"),
             Self::CapabilityDenied { command, missing } => {
-                write!(f, "command '{command}' requires '{missing}'")
+                write!(
+                    f,
+                    "'{command}' needs '{missing}', which isn't available here"
+                )
             }
             Self::LocalApprovalRequired { command } => {
-                write!(f, "command '{command}' requires local UI approval")
+                write!(f, "Only the person can use '{command}', in Cartridge")
             }
             Self::InvalidParams(m) | Self::EditRefused(m) | Self::GameLacks(m) => f.write_str(m),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
-            Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
-            Self::Internal(m) => write!(f, "internal error: {m}"),
+            Self::WriterUnavailable => {
+                f.write_str("Cartridge can't save right now. Restart it, then try again.")
+            }
+            Self::Internal(m) => write!(f, "Something went wrong in Cartridge: {m}"),
         }
     }
 }
@@ -360,7 +365,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_commit",
-        "Materialize and commit a pending proposal with CAS check",
+        "Approve a suggestion and save it as a new version. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -383,7 +388,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_reject",
-        "Reject pending proposal",
+        "Reject a suggestion. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -407,7 +412,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_revert_propose",
-        "Stage a forward-only undo proposal targeting a prior revision",
+        "Suggest going back to an earlier version. If the person approves, that version is saved again as the newest one, so nothing is lost.",
         RiskLevel::StageProposal,
         json!({
             "type": "object",
@@ -486,7 +491,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_pin",
-        "Pin a committed revision as a named manual checkpoint",
+        "Save a version as a checkpoint, with a name. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         obj_schema(&["project_id", "rev", "label"], pin_p),
         |p, c| async move {
@@ -504,7 +509,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_list",
-        "List project checkpoints newest-first with bounded pagination",
+        "List the checkpoints, newest first. A checkpoint is a version with a name.",
         RiskLevel::ReadOnly,
         obj_schema(&["project_id"], list_p),
         |p, c| async move {
@@ -520,7 +525,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_rewind",
-        "Rewind a project to a checkpoint by committing a new forward revision",
+        "Go back to a checkpoint by saving it again as the newest version. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         obj_schema(
             &["project_id", "checkpoint_id"],

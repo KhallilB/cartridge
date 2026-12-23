@@ -1,6 +1,4 @@
-import type { CapabilityKind } from "../ipc/types";
-
-const descriptions: Record<CapabilityKind, readonly [string, string]> = {
+const descriptions: Readonly<Record<string, readonly [string, string]>> = {
   hex_inspect: ["bytes", "Read the game's bytes"],
   byte_diff: ["comparison", "See what changed between versions"],
   entity_read: ["records", "Browse records"],
@@ -10,7 +8,8 @@ const descriptions: Record<CapabilityKind, readonly [string, string]> = {
   playtest: ["emulator", "Play the game"],
 };
 
-export function capabilityCopy(kind: CapabilityKind) {
-  if (Object.hasOwn(descriptions, kind)) return descriptions[kind];
+export function capabilityCopy(kind: string) {
+  const known = Object.hasOwn(descriptions, kind) ? descriptions[kind] : undefined;
+  if (known) return known;
   return [kind.replace(/[_-]+/g, " ").trim() || "unknown feature", null] as const;
 }

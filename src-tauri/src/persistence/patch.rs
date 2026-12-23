@@ -21,14 +21,14 @@ pub fn encode_verified(
     let actual_base = sha256_hex(base);
     if actual_base != base_sha256 {
         return Err(E::ArtifactMismatch(format!(
-            "base is {actual_base}, expected {base_sha256}"
+            "Cartridge's copy of the original game is damaged (expected {base_sha256}, found {actual_base})"
         )));
     }
     let patch = create_bps(base, target);
     let rebuilt = sha256_hex(&apply_to_source(base, &patch, target.len())?);
     if rebuilt != target_sha256 {
         return Err(E::ArtifactMismatch(format!(
-            "patch rebuilds {rebuilt}, expected {target_sha256}"
+            "The patch didn't rebuild the game exactly (expected {target_sha256}, found {rebuilt})"
         )));
     }
     Ok(patch)
@@ -38,9 +38,9 @@ pub fn encode_verified(
 pub fn apply_to_source(source: &[u8], patch: &[u8], max_target: usize) -> StoreResult<Vec<u8>> {
     apply_bps_bounded(source, patch, max_target).map_err(|e| match e {
         BpsError::SourceSizeMismatch | BpsError::SourceCrcMismatch => {
-            E::ArtifactMismatch("patch was made for a different source ROM".into())
+            E::ArtifactMismatch("This patch was made for a different game file".into())
         }
-        other => E::InvalidInput(other.to_string()),
+        other => E::InvalidInput(format!("This patch is damaged ({other})")),
     })
 }
 
@@ -75,7 +75,7 @@ impl PatchFile {
             return Ok(Self(path.to_path_buf()));
         }
         Err(E::InvalidInput(
-            "patch handle must be a plain name like 'my-hack.bps'".into(),
+            "Give the patch a plain file name, such as 'my-hack.bps'".into(),
         ))
     }
 
@@ -85,10 +85,10 @@ impl PatchFile {
 
     pub fn read(&self) -> StoreResult<Vec<u8>> {
         let unreadable =
-            |e: io::Error| E::InvalidInput(format!("cannot read {}: {e}", self.0.display()));
+            |e: io::Error| E::InvalidInput(format!("{} can't be read: {e}", self.0.display()));
         // Check before open(): opening a FIFO would block.
         if !fs::metadata(&self.0).map_err(unreadable)?.is_file() {
-            return Err(E::InvalidInput("patch is not a regular file".into()));
+            return Err(E::InvalidInput("This patch isn't a file".into()));
         }
         let mut bytes = Vec::new();
         File::open(&self.0)
@@ -98,7 +98,7 @@ impl PatchFile {
             .map_err(unreadable)?;
         if bytes.len() > MAX_PATCH_BYTES {
             return Err(E::InvalidInput(format!(
-                "patch exceeds {MAX_PATCH_BYTES} bytes"
+                "This patch is larger than {MAX_PATCH_BYTES} bytes"
             )));
         }
         Ok(bytes)
@@ -143,8 +143,7 @@ impl PatchFile {
                     return Ok(());
                 }
                 Err(E::InvalidInput(
-                    "a different or unfinished patch already uses this name; delete it or pick another name"
-                        .into(),
+                    "Another patch already has this name. Delete it or pick another name.".into(),
                 ))
             }
             other => Ok(other?),

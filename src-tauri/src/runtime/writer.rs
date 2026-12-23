@@ -650,7 +650,11 @@ impl ProjectWriter {
     ) -> Result<StagedPatch, RuntimeError> {
         let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
         self.exec(move |s, events| {
-            let reused = || Pe::InvalidInput("request_id already names another proposal".into());
+            let reused = || {
+                Pe::InvalidInput(
+                    "request_id was already used for another suggestion. Use a new one.".into(),
+                )
+            };
             if draft.id.trim().is_empty() || draft.request_id.trim().is_empty() {
                 return Err(Pe::InvalidInput(
                     "id and request_id must be non-empty".into(),
@@ -672,7 +676,9 @@ impl ProjectWriter {
                 }
                 // Checked here because a failed insert would leave the candidate blob behind.
                 None if s.proposal_id_in_use(&draft.id)? => {
-                    return Err(Pe::InvalidInput("id already names another proposal".into()));
+                    return Err(Pe::InvalidInput(
+                        "id was already used for another suggestion. Use a new one.".into(),
+                    ));
                 }
                 _ => {}
             }
@@ -1045,7 +1051,7 @@ fn commit_staged(
         });
     }
     let payload: ProposalPayload = serde_json::from_str(&prop.patch_json)
-        .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
+        .map_err(|e| Pe::InvalidInput(format!("This suggestion can't be read: {e}")))?;
     if let ProposalPayload::CheckpointPin { rev, label } = payload {
         let (chk, row) = store.commit_checkpoint_pin_proposal(pid, prop_id, rev, &label, now)?;
         return Ok((row, Some(chk)));
@@ -1101,7 +1107,9 @@ fn capabilities_lost(
 pub(super) fn check_patches(rom_len: usize, patches: &[BytePatch]) -> StoreResult<()> {
     for BytePatch { offset, bytes } in patches {
         if bytes.is_empty() {
-            return Err(Pe::InvalidInput("patch bytes must be non-empty".into()));
+            return Err(Pe::InvalidInput(
+                "Each change needs at least one byte".into(),
+            ));
         }
         let end = offset.checked_add(bytes.len());
         if end.is_none_or(|end| end > rom_len) {
@@ -1115,7 +1123,7 @@ pub(super) fn check_patches(rom_len: usize, patches: &[BytePatch]) -> StoreResul
 
 pub(super) fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
     if patches.is_empty() {
-        return Err(Pe::InvalidInput("proposal contains no patches".into()));
+        return Err(Pe::InvalidInput("This suggestion changes nothing".into()));
     }
     check_patches(rom.len(), patches)?;
     for patch in patches {

@@ -148,22 +148,22 @@ export function validateFieldValue(
   base?: FieldValue,
 ): string | null {
   const ft = f.field_type;
-  if (!v || v.kind !== ft.kind) return `Expected ${ft.kind}`;
+  if (!v || v.kind !== ft.kind) return "This is the wrong kind of value";
   if (f.constraints.readonly && base)
-    return fieldValuesEqual(base, v) ? null : "This field is read only";
+    return fieldValuesEqual(base, v) ? null : "This can't be changed";
   if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
     const b = resolveIntBounds(f);
     if (typeof v.value !== "number" || !Number.isSafeInteger(v.value))
       return "Must be a whole number";
-    if (b && (v.value < b.min || v.value > b.max)) return `Must be between ${b.min} and ${b.max}`;
+    if (b && (v.value < b.min || v.value > b.max)) return `Must be ${b.min} to ${b.max}`;
   } else if (ft.kind === "text" && v.kind === "text" && v.value.length > ft.max_len) {
-    return `Must be at most ${ft.max_len} characters`;
+    return `Can have at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
-    return "Pick an option from the list";
+    return "Choose one from the list";
   } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
-    return "Must be a 32-bit address";
+    return "Must be an address in the game";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
-    if (v.value.length !== ft.len) return `Must contain ${ft.len} bytes`;
+    if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
     if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";
   }
   return null;
@@ -226,7 +226,7 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
   const cap = caps.find((c) => c.kind === "entity_edit");
   return cap?.available
     ? { editable: true, reason: null }
-    : { editable: false, reason: cap?.reason ?? "Records can't be edited here." };
+    : { editable: false, reason: cap?.reason ?? "Cartridge can only read this game's records" };
 };
 
 export function parseWireField(raw: unknown): ParseResult<FieldValue> {

@@ -13,7 +13,7 @@ interface ToolCopy {
 
 const COPY = new Map<string, ToolCopy>([
   ["project_get", { running: "Checking the project…", done: "Checked the project" }],
-  ["entity_schemas", { running: "Checking the data…", done: "Checked what can be edited" }],
+  ["entity_schemas", { running: "Checking the records…", done: "Checked what can be changed" }],
   ["entity_search", { running: "Searching…", done: "Searched" }],
   ["entity_get", { running: "Reading records…", done: "Read a record" }],
   ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
@@ -24,6 +24,22 @@ const COPY = new Map<string, ToolCopy>([
   ["rom_read_region", { running: "Reading bytes…", done: "Read bytes" }],
   ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],
   ["proposal_list", { running: "Checking suggestions…", done: "Checked suggestions" }],
+  ["proposal_get", { running: "Checking a suggestion…", done: "Checked a suggestion" }],
+  ["changes_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  ["changes_revert_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  [
+    "checkpoint_pin_propose",
+    { running: "Preparing a suggestion…", done: "Suggested a checkpoint" },
+  ],
+  ["checkpoint_rewind_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  ["patch_apply_propose", { running: "Preparing a suggestion…", done: "Suggested a patch" }],
+  ["patch_export", { running: "Exporting a patch…", done: "Exported a patch" }],
+  ["checkpoint_list", { running: "Checking checkpoints…", done: "Checked checkpoints" }],
+  ["revision_list", { running: "Checking versions…", done: "Checked versions" }],
+  ["project_capabilities", { running: "Checking the project…", done: "Checked the project" }],
+  ["workspace_get", { running: "Checking what is open…", done: "Checked what is open" }],
+  ["agent_focus", { running: "Opening a record…", done: "Pointed to a record" }],
+  ["ui_navigate", { running: "Opening a panel…", done: "Pointed to a panel" }],
 ]);
 
 const humanize = (tool: string) => {
@@ -62,7 +78,7 @@ export function summarizeTools(
         reads.set(id, (reads.get(id) ?? 0) + 1);
         phrases.set(`read:${id}`, () => {
           const n = reads.get(id) ?? 0;
-          return `Read ${n} ${labelOf(id)} record${n === 1 ? "" : "s"}`;
+          return `Read ${n} ${n === 1 ? "record" : "records"} in ${labelOf(id)}`;
         });
       }
       if (read.length > 0) continue;

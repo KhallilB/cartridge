@@ -197,7 +197,7 @@ export function NewProjectFlow({
           </div>
           {probe.result.layer === 1 && probe.result.downgrade_reason && (
             <Callout tone="warning" icon="!" title="You can play it and read its bytes">
-              {probe.result.downgrade_reason}
+              {probe.result.downgrade_reason}.
             </Callout>
           )}
           <Input

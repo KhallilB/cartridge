@@ -101,7 +101,7 @@ describe("ProjectOpenPanel", () => {
           listed = [EMERALD];
           throw {
             code: "ROM_ALREADY_IMPORTED",
-            message: "this ROM is already in project 'First Hack'",
+            message: "This game is already in the project 'First Hack'",
           };
         },
         project_open: (p) => snapshotFor(p.project_id),
@@ -112,7 +112,9 @@ describe("ProjectOpenPanel", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("You already have this game");
-    expect(alert.textContent).toContain("First Hack");
+    expect(alert.textContent).toContain(
+      "This game is already in the project 'First Hack'. Open it from the list.",
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Open First Hack" }));
     await waitFor(() => expect(onOpened).toHaveBeenCalledWith("p-1"));
     expect(calls("project_open")[0]?.[1]).toEqual({ project_id: "p-1" });

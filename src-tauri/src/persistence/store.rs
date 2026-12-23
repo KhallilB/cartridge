@@ -80,20 +80,23 @@ impl fmt::Display for PersistenceError {
                 f,
                 "Expected version {e}, but the current version is {o}. Read the project again, then retry."
             ),
-            Self::ProposalExpired => f.write_str("proposal expired"),
-            Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
-            Self::NotFound => f.write_str("not found"),
+            Self::ProposalExpired => f.write_str("This suggestion has expired. Ask for a new one."),
+            Self::ProposalAlreadyConsumed { status } => {
+                let status = if status == "committed" { "approved" } else { status };
+                write!(f, "This suggestion was already {status}")
+            }
+            Self::NotFound => f.write_str("Cartridge can't find that. It may have been deleted."),
             Self::RomAlreadyImported { title } => {
-                write!(f, "this ROM is already in project '{title}'")
+                write!(f, "This game is already in the project '{title}'")
             }
             Self::InvalidInput(m) => f.write_str(m),
             Self::BlobIntegrityMismatch {
                 expected: e,
                 actual: a,
-            } => write!(f, "blob {e}!={a}"),
-            Self::ArtifactMismatch(m) => write!(f, "artifact mismatch: {m}"),
-            Self::Io(m) => write!(f, "io: {m}"),
-            Self::Db(m) => write!(f, "db: {m}"),
+            } => write!(f, "Cartridge's copy of this game is damaged (expected {e}, found {a})"),
+            Self::ArtifactMismatch(m) => write!(f, "{m}"),
+            Self::Io(m) => write!(f, "A file couldn't be read or saved: {m}"),
+            Self::Db(m) => write!(f, "The library couldn't be read or saved: {m}"),
         }
     }
 }
@@ -330,7 +333,9 @@ impl ProjectStore {
     pub fn propose_or_get(&mut self, p: NewProposal) -> StoreResult<(Proposal, bool)> {
         let fields = [&p.id, &p.project_id, &p.request_id, &p.patch_json];
         if fields.iter().any(|s| s.trim().is_empty()) {
-            return Err(E::InvalidInput("empty proposal field".into()));
+            return Err(E::InvalidInput(
+                "A suggestion needs an id, project_id, request_id and changes".into(),
+            ));
         }
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
@@ -339,7 +344,7 @@ impl ProjectStore {
                 || existing.patch_json != p.patch_json
             {
                 return Err(E::InvalidInput(
-                    "request_id already names a different proposal".into(),
+                    "request_id was already used for another suggestion. Use a new one.".into(),
                 ));
             }
             return Ok((existing, false));
@@ -350,7 +355,9 @@ impl ProjectStore {
             |r| r.get(0),
         )?;
         if id_used {
-            return Err(E::InvalidInput("id already names another proposal".into()));
+            return Err(E::InvalidInput(
+                "id was already used for another suggestion. Use a new one.".into(),
+            ));
         }
         let _ = head_rev(&tx, &p.project_id)?;
         let now = unix_now();

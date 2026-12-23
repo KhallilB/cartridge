@@ -62,10 +62,10 @@
   .crt-result .crt-result-member:not(:has(.crt-sprite)) {
     flex-direction: column;
   }
-  .crt-result[data-split]:has(.crt-result-picture) {
+  .crt-result:has(.crt-result-picture) {
     --crt-result-picture: 68px;
   }
-  .crt-result[data-split] .crt-result-picture > .crt-sprite {
+  .crt-result .crt-result-picture > .crt-sprite {
     --crt-sprite-size: 64px;
   }
 }
@@ -216,6 +216,36 @@
     align-self: center;
   }
 }
+/*
+ * A short party's pictures are full size where the longest names still fit beside them. It goes by
+ * the whole result, so nothing changes size when Now becomes Now and After.
+ */
+@container (width >= 354px) {
+  .crt-record-change:not([data-many]) .crt-result-member:has(.crt-sprite) {
+    grid-template-columns: 68px repeat(3, auto) minmax(0, 1fr);
+    width: min(100%, 167px);
+    height: 68px;
+  }
+  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite {
+    --crt-sprite-size: 64px;
+    image-rendering: pixelated;
+    border-radius: var(--crt-radius-control);
+  }
+  .crt-record-change:not([data-many]) .crt-result-member > .crt-result-part:has(> .crt-sprite) {
+    gap: 4px;
+    padding-right: 2px;
+  }
+  .crt-record-change:not([data-many])
+    .crt-result-member
+    .crt-result-part:has(.crt-sprite)
+    ~ .crt-result-part {
+    align-self: start;
+    padding-bottom: 6px;
+  }
+  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite + span {
+    padding-top: 14px;
+  }
+}
 .crt-record-change[data-many] .crt-result-picture > .crt-sprite {
   --crt-sprite-size: 64px;
 }
@@ -283,7 +313,12 @@ button.crt-result-part:not([aria-disabled]) {
 }
 /* A long party needs a taller window for that. */
 @media (height < 860px) {
-  .crt-inspector > .crt-record-change[data-many] > .crt-result-block {
+  .crt-inspector > .crt-record-change[data-many] > .crt-result-block,
+  .crt-inspector
+    > .crt-record-change
+    > .crt-result-block:has(
+      .crt-result-member ~ .crt-result-member ~ .crt-result-member .crt-sprite
+    ) {
     position: static;
   }
 }

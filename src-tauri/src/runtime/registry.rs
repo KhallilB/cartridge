@@ -322,7 +322,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 ));
             }
             let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
-                patches: r.patches,
+                patches: r.patches.clone(),
                 schema_id: None,
                 entity_id: None,
                 fields: None,
@@ -331,13 +331,16 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
             .map_err(|e| RuntimeError::Internal(e.to_string()))?;
             let prop = c
                 .writer
-                .propose(ProposalDraft {
-                    id: r.id,
-                    project_id: r.project_id,
-                    request_id: r.request_id,
-                    expected_revision: r.expected_revision,
-                    patch_json,
-                })
+                .propose_patches(
+                    ProposalDraft {
+                        id: r.id,
+                        project_id: r.project_id,
+                        request_id: r.request_id,
+                        expected_revision: r.expected_revision,
+                        patch_json,
+                    },
+                    r.patches,
+                )
                 .await?;
             to_json(&prop)
         },

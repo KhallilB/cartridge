@@ -12,7 +12,7 @@ use crate::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
     RuntimeError,
 };
-use crate::runtime::writer::ProjectWriter;
+use crate::runtime::writer::{ProjectWriter, ProposalDraft};
 
 struct TempDir(PathBuf);
 
@@ -274,20 +274,18 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
     assert_eq!(expired.code(), "PROPOSAL_EXPIRED");
     assert!(rx.try_recv().is_err(), "expired commit emits zero events");
 
-    // Out-of-bounds patch fails closed without advancing head_rev or emitting events.
-    reg.dispatch(
-        "changes_propose",
-        json!({
-            "id": "prop-oob",
-            "project_id": "proj-1",
-            "request_id": "req-oob",
-            "expected_revision": 1,
-            "patches": [{"offset": 9999, "bytes": [0xFF]}]
-        }),
-        &ctx,
-    )
-    .await
-    .expect("propose oob");
+    // One stored before suggestions were checked still can't be saved.
+    ctx.writer
+        .propose(ProposalDraft {
+            id: "prop-oob".into(),
+            project_id: "proj-1".into(),
+            request_id: "req-oob".into(),
+            expected_revision: 1,
+            patch_json: r#"{"kind":"byte_patches","patches":[{"offset":9999,"bytes":[255]}]}"#
+                .into(),
+        })
+        .await
+        .expect("propose oob");
     let mut rx = ctx.events.subscribe();
     let oob = reg
         .dispatch(
@@ -310,6 +308,65 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
         rx.try_recv().is_err(),
         "failed oob commit emits zero events"
     );
+}
+
+#[tokio::test]
+async fn a_suggested_change_outside_the_game_is_refused() {
+    let (_dir, reg, ctx) = setup_runtime("outside-the-game").await;
+    let suggest = |id: &str, rev: i64, patches: Value| {
+        let params = json!({
+            "id": id, "project_id": "proj-1", "request_id": id, "expected_revision": rev,
+            "patches": patches
+        });
+        reg.dispatch("changes_propose", params, &ctx)
+    };
+    let mut rx = ctx.events.subscribe();
+    // The game is 16 bytes long. Version 7 doesn't exist, so the latest one's size counts.
+    for (id, rev, patches, place) in [
+        (
+            "past",
+            0,
+            json!([{"offset": 9999, "bytes": [1]}]),
+            "0x0000270F",
+        ),
+        (
+            "end",
+            0,
+            json!([{"offset": 16, "bytes": [1]}]),
+            "0x00000010",
+        ),
+        (
+            "over",
+            0,
+            json!([{"offset": 0, "bytes": [1]}, {"offset": 15, "bytes": [1, 2]}]),
+            "0x0000000F",
+        ),
+        (
+            "huge",
+            0,
+            json!([{"offset": u64::MAX, "bytes": [1]}]),
+            "0xFFFFFFFFFFFFFFFF",
+        ),
+        (
+            "ahead",
+            7,
+            json!([{"offset": 16, "bytes": [1]}]),
+            "0x00000010",
+        ),
+    ] {
+        let err = suggest(id, rev, patches).await.expect_err(id);
+        assert_eq!(err.code(), "INVALID_PARAMS", "{id}");
+        assert_eq!(
+            err.to_string(),
+            format!("The change at {place} goes past the end of the game, which is 16 bytes long")
+        );
+    }
+    let stored = ctx.writer.list_proposals("proj-1").await.expect("list");
+    assert!(stored.is_empty());
+    assert!(rx.try_recv().is_err(), "a refused suggestion emits nothing");
+
+    let last = suggest("last", 0, json!([{"offset": 14, "bytes": [1, 2]}])).await;
+    assert_eq!(last.expect("the last two bytes")["status"], "pending");
 }
 
 #[tokio::test]

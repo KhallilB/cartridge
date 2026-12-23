@@ -54,10 +54,7 @@ impl BlobStore {
         if !is_valid_hex(sha256) {
             return Err(E::InvalidInput("invalid sha256".into()));
         }
-        let bytes = fs::read(self.root.join(sha256)).map_err(|e| match e.kind() {
-            io::ErrorKind::NotFound => E::NotFound,
-            _ => e.into(),
-        })?;
+        let bytes = fs::read(self.root.join(sha256)).map_err(missing_is_not_found)?;
         let actual = sha256_hex(&bytes);
         if actual != sha256 {
             return Err(E::BlobIntegrityMismatch {
@@ -68,8 +65,24 @@ impl BlobStore {
         Ok(bytes)
     }
 
+    /// How many bytes it holds, without reading or checking them.
+    pub fn size(&self, sha256: &str) -> StoreResult<usize> {
+        if !is_valid_hex(sha256) {
+            return Err(E::InvalidInput("invalid sha256".into()));
+        }
+        let meta = fs::metadata(self.root.join(sha256)).map_err(missing_is_not_found)?;
+        usize::try_from(meta.len()).map_err(|e| E::InvalidInput(e.to_string()))
+    }
+
     pub fn exists(&self, sha256: &str) -> bool {
         is_valid_hex(sha256) && self.root.join(sha256).is_file()
+    }
+}
+
+fn missing_is_not_found(e: io::Error) -> E {
+    match e.kind() {
+        io::ErrorKind::NotFound => E::NotFound,
+        _ => e.into(),
     }
 }
 

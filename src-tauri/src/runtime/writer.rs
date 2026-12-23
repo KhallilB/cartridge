@@ -556,6 +556,25 @@ impl ProjectWriter {
         .await
     }
 
+    /// Refuses a change outside the game now, since saving it could only fail.
+    pub async fn propose_patches(
+        &self,
+        draft: ProposalDraft,
+        patches: Vec<BytePatch>,
+    ) -> Result<Proposal, RuntimeError> {
+        let made_for = draft.expected_revision;
+        self.propose_with_check(draft, move |s, pid| {
+            let revisions = s.list_revisions(pid)?;
+            // A version that doesn't exist yet will most likely be the latest one's size.
+            let version = revisions.iter().find(|r| r.rev == made_for);
+            match version.or(revisions.last()) {
+                Some(r) => check_patches(s.blobs().size(&r.blob_sha256)?, &patches),
+                None => Err(Pe::NotFound),
+            }
+        })
+        .await
+    }
+
     pub async fn propose_revert(
         &self,
         draft: ProposalDraft,
@@ -1080,18 +1099,14 @@ fn capabilities_lost(
 
 /// Refuses a patch that writes nothing or leaves the ROM.
 pub(super) fn check_patches(rom_len: usize, patches: &[BytePatch]) -> StoreResult<()> {
-    for patch in patches {
-        if patch.bytes.is_empty() {
+    for BytePatch { offset, bytes } in patches {
+        if bytes.is_empty() {
             return Err(Pe::InvalidInput("patch bytes must be non-empty".into()));
         }
-        let end = patch
-            .offset
-            .checked_add(patch.bytes.len())
-            .ok_or_else(|| Pe::InvalidInput("patch offset overflow".into()))?;
-        if end > rom_len {
+        let end = offset.checked_add(bytes.len());
+        if end.is_none_or(|end| end > rom_len) {
             return Err(Pe::InvalidInput(format!(
-                "patch 0x{:X}..0x{end:X} exceeds ROM size {rom_len}",
-                patch.offset
+                "The change at 0x{offset:08X} goes past the end of the game, which is {rom_len} bytes long"
             )));
         }
     }

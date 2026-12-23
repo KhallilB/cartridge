@@ -1,16 +1,15 @@
 use serde::Deserialize;
 
+pub(crate) use crate::adapters::gba_codec::{add_off, codec, rom_slice};
+use crate::adapters::gba_codec::{
+    decode_bgr555_palette, decompress_lz77, BYTES_PER_4BPP_TILE, BYTES_PER_PALETTE,
+};
 use crate::adapters::gen3_engine::gba_ptr_to_offset;
 use crate::sdk::*;
 
-const LZ77_MAGIC: u8 = 0x10;
-const MAX_LZ77_OUTPUT: usize = 256 * 1024;
 const MAX_MAP_DIM: u32 = 512;
 const MAX_MAP_TILES: usize = 65_536;
-const BYTES_PER_4BPP_TILE: usize = 32;
 const BYTES_PER_METATILE: usize = 16;
-const COLORS_PER_PALETTE: usize = 16;
-const BYTES_PER_PALETTE: usize = COLORS_PER_PALETTE * 2;
 pub(crate) const MAP_HEADER_SIZE: usize = 28;
 const MAP_LAYOUT_SIZE: usize = 24;
 const TILESET_SIZE: usize = 20;
@@ -28,80 +27,6 @@ pub struct MapTableConfig {
     pub total_palettes: usize,
     pub tiles_per_primary: usize,
     pub tiles_per_secondary: usize,
-}
-
-/// Decompresses a GBA BIOS LZ77 (0x10) stream, failing closed on malformed input.
-pub fn decompress_lz77(rom: &[u8], offset: usize) -> Result<Vec<u8>, AdapterError> {
-    let hdr = rom_slice(rom, offset, 4)?;
-    if hdr[0] != LZ77_MAGIC {
-        return Err(codec(format!(
-            "invalid LZ77 magic 0x{:02X} at 0x{offset:X}",
-            hdr[0]
-        )));
-    }
-    let out_len = usize::from(hdr[1]) | (usize::from(hdr[2]) << 8) | (usize::from(hdr[3]) << 16);
-    if out_len == 0 || out_len > MAX_LZ77_OUTPUT {
-        return Err(codec(format!("invalid LZ77 output length {out_len}")));
-    }
-    let mut out = Vec::with_capacity(out_len);
-    let mut pos = add_off(offset, 4)?;
-    while out.len() < out_len {
-        let flags = *rom
-            .get(pos)
-            .ok_or_else(|| codec("truncated LZ77 flag byte"))?;
-        pos = add_off(pos, 1)?;
-        for bit in 0..8 {
-            if out.len() >= out_len {
-                break;
-            }
-            if (flags & (0x80 >> bit)) == 0 {
-                let b = *rom
-                    .get(pos)
-                    .ok_or_else(|| codec("truncated LZ77 literal"))?;
-                pos = add_off(pos, 1)?;
-                out.push(b);
-            } else {
-                let end = add_off(pos, 2)?;
-                let pair = rom
-                    .get(pos..end)
-                    .ok_or_else(|| codec("truncated LZ77 back-ref"))?;
-                pos = end;
-                let len = usize::from(pair[0] >> 4) + 3;
-                let disp = ((usize::from(pair[0] & 0x0F) << 8) | usize::from(pair[1])) + 1;
-                if disp > out.len() {
-                    return Err(codec(format!("LZ77 back-ref disp {disp} exceeds output")));
-                }
-                if out.len().checked_add(len).is_none_or(|e| e > out_len) {
-                    return Err(codec("LZ77 back-ref overflows declared output length"));
-                }
-                for _ in 0..len {
-                    let b = *out.get(out.len() - disp).ok_or_else(|| codec("LZ77 OOB"))?;
-                    out.push(b);
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Converts packed 16-bit LE GBA BGR555 palettes to RGBA8888 (index 0 transparent).
-pub fn decode_bgr555_palette(raw: &[u8]) -> Result<Vec<u8>, AdapterError> {
-    if !raw.len().is_multiple_of(2) {
-        return Err(codec("BGR555 palette byte length must be even"));
-    }
-    let expand = |c: u16| -> u8 { ((c << 3) | (c >> 2)) as u8 };
-    let mut rgba = Vec::with_capacity(raw.len() * 2);
-    for (idx, &chunk) in raw.as_chunks::<2>().0.iter().enumerate() {
-        let c = u16::from_le_bytes(chunk);
-        let a = u8::from(idx % COLORS_PER_PALETTE != 0) * 255;
-        rgba.extend_from_slice(&[
-            expand(c & 0x1F),
-            expand((c >> 5) & 0x1F),
-            expand((c >> 10) & 0x1F),
-            a,
-        ]);
-    }
-    Ok(rgba)
 }
 
 pub fn map_schema(cfg: &MapTableConfig) -> EntitySchema {
@@ -361,17 +286,6 @@ pub(crate) fn ro(name: &str, label: &str, field_type: FieldType) -> FieldDescrip
     }
 }
 
-pub(crate) fn rom_slice(rom: &[u8], offset: usize, len: usize) -> Result<&[u8], AdapterError> {
-    offset
-        .checked_add(len)
-        .and_then(|end| rom.get(offset..end))
-        .ok_or(AdapterError::OutOfBounds {
-            offset,
-            len,
-            rom_len: rom.len(),
-        })
-}
-
 pub(crate) fn read_u32(rom: &[u8], offset: usize) -> Result<u32, AdapterError> {
     u32_at(rom_slice(rom, offset, 4)?, 0)
 }
@@ -390,15 +304,6 @@ pub(crate) fn u16_at(slice: &[u8], off: usize) -> Result<u16, AdapterError> {
         .and_then(|s| <[u8; 2]>::try_from(s).ok())
         .map(u16::from_le_bytes)
         .ok_or_else(|| codec("truncated u16 field"))
-}
-
-pub(crate) fn add_off(base: usize, delta: usize) -> Result<usize, AdapterError> {
-    base.checked_add(delta)
-        .ok_or_else(|| codec("offset overflow"))
-}
-
-pub(crate) fn codec(msg: impl Into<String>) -> AdapterError {
-    AdapterError::CodecError(msg.into())
 }
 
 #[cfg(test)]
@@ -464,41 +369,6 @@ mod tests {
             tiles_per_secondary: 1,
         };
         (rom, cfg)
-    }
-
-    #[test]
-    fn decompresses_valid_lz77_and_rejects_malformed_streams() {
-        let stream = [0x10u8, 0x08, 0x00, 0x00, 0x20, b'A', b'B', 0x30, 0x01];
-        assert_eq!(
-            decompress_lz77(&stream, 0).expect("valid LZ77"),
-            b"ABABABAB"
-        );
-
-        for bad in [
-            &[0x11u8, 0x04, 0x00, 0x00, 0x00, 1, 2, 3, 4][..],
-            &[0x10u8, 0x00, 0x00, 0x00][..],
-            &[0x10u8, 0x08, 0x00, 0x00, 0x00, b'A', b'B'][..],
-            &[0x10u8, 0x04, 0x00, 0x00, 0x80, 0x00, 0x05][..],
-            &[0x10u8, 0x04, 0x00, 0x00, 0x20, b'A', b'B', 0x30, 0x01][..],
-        ] {
-            assert!(matches!(
-                decompress_lz77(bad, 0),
-                Err(AdapterError::CodecError(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn decodes_bgr555_palette_with_transparent_index_zero() {
-        let mut raw = vec![0u8; 32];
-        raw[0..2].copy_from_slice(&0x001Fu16.to_le_bytes());
-        raw[2..4].copy_from_slice(&0x03E0u16.to_le_bytes());
-        raw[4..6].copy_from_slice(&0x7C00u16.to_le_bytes());
-        let rgba = decode_bgr555_palette(&raw).expect("decode palette");
-        assert_eq!(rgba.len(), 64);
-        assert_eq!(&rgba[0..4], &[255, 0, 0, 0]);
-        assert_eq!(&rgba[4..8], &[0, 255, 0, 255]);
-        assert_eq!(&rgba[8..12], &[0, 0, 255, 255]);
     }
 
     #[test]

@@ -35,7 +35,7 @@ const PLAYING: Readonly<Record<InputOwner, string>> = {
 
 export interface PlayControllerProps {
   readonly motion: ControllerMotion;
-  readonly projectId?: string | null;
+  readonly projectId: string | null;
   readonly owner: InputOwner;
   readonly agentKeys: number;
   /** Records the agent has read in this turn. */
@@ -169,7 +169,7 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
 
 export function PlayController({
   motion,
-  projectId = null,
+  projectId,
   owner,
   agentKeys,
   agentReads = 0,

@@ -20,6 +20,7 @@ const setup = (props: Partial<PlayControllerProps> = {}) => {
   const element = (owner: InputOwner, agentKeys = 0) => (
     <PlayController
       motion={motion}
+      projectId="p1"
       owner={owner}
       agentKeys={agentKeys}
       scheme="cobalt"

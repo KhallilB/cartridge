@@ -29,7 +29,7 @@ Defends against a player not noticing that an agent holds the controls. The leas
 
 ## Non-goals
 - Letting the built-in agent press buttons.
-- Showing what the agent reads or suggests on the controller.
+- Showing what the agent reads or suggests. CRT-079 adds that at the cartridge, with this shader and the design language's existing moments.
 - Remapping buttons by clicking the picture.
 
 ## Revisit if

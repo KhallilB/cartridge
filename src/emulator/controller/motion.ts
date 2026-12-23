@@ -1,12 +1,7 @@
-import {
-  SPRINGS,
-  type SpringConfig,
-  type SpringName,
-  type SpringState,
-  stepSpring,
-} from "../../ui/springs";
 import type { InputOwner } from "../model";
+import { Axis } from "./axis";
 import { GAME_KEYS, KEYS, OWNER_KEY, SLANT } from "./layout";
+import { type AgentWork, type SheetPose, createSheets } from "./sheets";
 
 /** Half the controller's slanted width: a colour edge parked here is out of sight. */
 const EDGE = 1.42;
@@ -20,6 +15,8 @@ export const LIGHT_SPEED = 6.5;
 const LONGEST_TRACE = 4.2;
 const LIGHT_AFTERGLOW = 0.5;
 export const PULSES_PER_KEY = 5;
+/** How hard a sheet pushes the dock as it goes in. */
+const SHEET_LANDS = 1.7;
 
 /** A press or release, as the light it sends towards the cartridge. */
 export interface Pulse {
@@ -42,6 +39,8 @@ export interface ControllerPose {
   readonly sink: readonly number[];
   readonly glow: readonly number[];
   readonly pulses: readonly (readonly Pulse[])[];
+  readonly sheets: readonly SheetPose[];
+  readonly sheetFade: number;
 }
 
 export interface ControllerMotion {
@@ -61,41 +60,13 @@ export interface ControllerMotion {
   letGo(): InputOwner;
   /** Ends a drag that was interrupted. Whoever had the controls keeps them. */
   cancelDrag(): void;
+  /** Moves the glass sheets to match what the agent has read and suggested. */
+  showWork(work: AgentWork): void;
+  /** How many approved sheets have gone into the cartridge. */
+  sheetsIn(): number;
   /** Moves everything on and says whether another frame is needed. */
   advance(dt: number, reduced: boolean): boolean;
   pose(): ControllerPose;
-}
-
-class Axis {
-  target: number;
-  state: SpringState;
-  private readonly config: SpringConfig;
-
-  constructor(value: number, spring: SpringName) {
-    this.target = value;
-    this.state = { value, velocity: 0, settled: true };
-    this.config = SPRINGS[spring];
-  }
-
-  get value(): number {
-    return this.state.value;
-  }
-
-  get moving(): boolean {
-    return !this.state.settled || this.state.value !== this.target;
-  }
-
-  place(value: number, velocity = 0): void {
-    this.state = { value, velocity, settled: false };
-  }
-
-  kick(velocity: number): void {
-    this.place(this.value, this.state.velocity + velocity);
-  }
-
-  step(dt: number, reduced: boolean): void {
-    if (this.moving) this.state = stepSpring(this.state, this.target, this.config, dt, reduced);
-  }
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -133,7 +104,14 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
   const dip = new Axis(0, "press");
   const dock = new Axis(0, "land");
   const sink = KEYS.map(() => new Axis(0, "press"));
-  const axes = [from, to, lift, pitch, yaw, dip, dock, ...sink];
+  const announce = () => {
+    for (const listener of listeners) listener();
+  };
+  const sheets = createSheets(() => {
+    dock.kick(SHEET_LANDS);
+    announce();
+  });
+  const axes = [from, to, lift, pitch, yaw, dip, dock, ...sink, ...sheets.axes];
   const glow: number[] = KEYS.map(() => 0);
   const pulses: Pulse[][] = GAME_KEYS.map(() => []);
 
@@ -159,14 +137,14 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
       const axis = sink[i];
       if (axis) axis.target = on ? 1 : 0;
     });
-    for (const listener of listeners) listener();
+    announce();
   };
 
   const changeOwner = (next: InputOwner) => {
     show(0);
     owner = next;
     show(keys[owner]);
-    for (const listener of listeners) listener();
+    announce();
   };
 
   const startCrossing = (next: InputOwner) => {
@@ -242,6 +220,7 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
     mustLand = false;
     from.target = -EDGE;
     if (!hold) to.target = parkedAt(owner);
+    sheets.finish();
     for (const axis of [lift, pitch, yaw, dip, dock]) axis.target = 0;
     for (const axis of axes) axis.step(1, true);
     sink.forEach((axis, i) => {
@@ -316,6 +295,11 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
       to.target = to.value;
       wake();
     },
+    showWork(work) {
+      sheets.show(work);
+      wake();
+    },
+    sheetsIn: sheets.count,
     advance(dt, reduced) {
       time += dt;
       if (reduced) {
@@ -327,6 +311,7 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
       const moving = crossing || hold !== null || axes.some((axis) => axis.moving);
       for (const axis of axes) axis.step(dt, false);
       land();
+      sheets.advance();
       const fading = fadeGlow(dt);
       const lastPulse = Math.max(...pulses.map((row) => row[0]?.at ?? Number.NEGATIVE_INFINITY));
       return moving || fading || time - lastPulse < LONGEST_TRACE / LIGHT_SPEED + LIGHT_AFTERGLOW;
@@ -347,6 +332,7 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
         ),
         glow,
         pulses,
+        ...sheets.pose(),
       };
     },
   };

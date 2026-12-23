@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import type { RefObject } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
-import type { ProjectSnapshot } from "../ipc/types";
+import type { ProjectSnapshot, ProposalSummary } from "../ipc/types";
 import { resetActiveCartridgeCountForTests } from "../ui/cartridge";
 import { EmulatorPane } from "./EmulatorPane";
 import { FRAME_RGBA_BYTES } from "./model";
@@ -205,6 +205,30 @@ describe("EmulatorPane projects", () => {
     expect(game()).toBeTruthy();
     expect(emu).toMatchObject({ loaded: { project: "p2", rev: 0 }, paused: false });
     expect(calls.map(([name]) => name)).toEqual(["emu_pause", "emu_reload_latest", "emu_pause"]);
+  });
+});
+
+describe("EmulatorPane suggestions", () => {
+  it("stops offering a suggestion when it expires, with nothing else happening", async () => {
+    const suggestion = (id: string, seconds: number): ProposalSummary => ({
+      id,
+      project_id: "p1",
+      request_id: id,
+      expected_revision: 1,
+      patch_json: JSON.stringify({ kind: "revert_to_revision", target_revision: 0 }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: Math.floor(Date.now() / 1000) + seconds,
+      created_at: 0,
+    });
+    const { client } = fakeBackend();
+    const proposals = [suggestion("a", 5), suggestion("b", 20)];
+    render(<EmulatorPane client={client} project={projectAt(1)} proposals={proposals} />);
+    expect(screen.getByText("2 suggestions waiting")).toBeTruthy();
+    await advance(10_000);
+    expect(screen.getByText("1 suggestion waiting")).toBeTruthy();
+    await advance(15_000);
+    expect(screen.queryByText(/waiting$/)).toBeNull();
   });
 });
 

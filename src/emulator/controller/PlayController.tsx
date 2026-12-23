@@ -17,6 +17,7 @@ import { FORCED_INK, drawFlatController, schemeInk } from "./flatController";
 import { GLYPH_FONT } from "./glyphs";
 import { OWNER_KEY, SCENE, describeKeys, hitTest, otherOwner, toScene } from "./layout";
 import type { ControllerMotion } from "./motion";
+import { createSharpness } from "./sharpness";
 import "./controller.css";
 
 const DEFAULT_WIDTH_PX = 394;
@@ -26,9 +27,6 @@ const DOCK_SHARE = 0.246;
 const SHORTEST_PRESS_MS = 80;
 const SMOOTHING_FRAMES = 12;
 const MOVING_BLEND = 0.5;
-const SLOW_FRAME_S = 0.024;
-const SLOW_FRAMES_ALLOWED = 10;
-const LOWEST_QUALITY = 0.45;
 
 const PLAYING: Readonly<Record<InputOwner, string>> = {
   human: "You're playing",
@@ -37,8 +35,17 @@ const PLAYING: Readonly<Record<InputOwner, string>> = {
 
 export interface PlayControllerProps {
   readonly motion: ControllerMotion;
+  readonly projectId: string | null;
   readonly owner: InputOwner;
   readonly agentKeys: number;
+  /** Records the agent has read in this turn. */
+  readonly agentReads?: number;
+  /** Suggestions the player could approve now. */
+  readonly suggestions?: number;
+  /** Approvals so far; one more sends a sheet into the cartridge. */
+  readonly taken?: number;
+  /** The cartridge stands higher in its dock while a newer version waits to be loaded. */
+  readonly raised?: boolean;
   readonly scheme: SchemeId;
   /** No game is loaded, so there is nothing to press or hand over. */
   readonly disabled?: boolean;
@@ -62,6 +69,8 @@ interface Grip {
   dragged: boolean;
 }
 
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
 const forcedColors = () => window.matchMedia?.("(forced-colors: active)").matches ?? false;
 
 /** Draws only while something moves, then a few more frames to smooth the edges. */
@@ -79,8 +88,7 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
     let raf = 0;
     let last: number | null = null;
     let still = 0;
-    let quality = 1;
-    let slow = 0;
+    const sharpness = createSharpness();
     /** The last picture is out of date, so none of it may show through the next one. */
     let stale = true;
 
@@ -114,14 +122,11 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
       const reduced = prefersReducedMotion();
       const moving = motion.advance(dt, reduced);
       still = moving ? 0 : still + 1;
-      slow = moving && dt > SLOW_FRAME_S ? slow + 1 : 0;
-      if (slow > SLOW_FRAMES_ALLOWED) {
-        quality = Math.max(LOWEST_QUALITY, quality * 0.82);
-        slow = 0;
-      }
+      if (moving) sharpness.frame(dt);
+      else sharpness.rest();
       const pose = motion.pose();
       const current = lookRef.current;
-      const resized = fit(moving ? quality : 1);
+      const resized = fit(moving ? sharpness.scale() : 1);
       if (resized || (reduced && still === 1)) stale = true;
       if (renderer) {
         const blend = stale ? 1 : moving ? MOVING_BLEND : 1 / (still + 1);
@@ -164,8 +169,13 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
 
 export function PlayController({
   motion,
+  projectId,
   owner,
   agentKeys,
+  agentReads = 0,
+  suggestions = 0,
+  taken = 0,
+  raised = false,
   scheme,
   disabled = false,
   onKeys,
@@ -194,6 +204,11 @@ export function PlayController({
   // Only a change counts: a press takes over before the owner here catches up.
   useEffect(() => motion.setOwner(owner), [motion, owner]);
   useEffect(() => motion.holdKeys("agent", agentKeys), [agentKeys, motion]);
+  const waiting = suggestions > 0;
+  useEffect(
+    () => motion.showWork({ projectId, reads: agentReads, waiting, taken, raised }),
+    [agentReads, motion, projectId, raised, taken, waiting],
+  );
 
   const sendPresses = useCallback(() => {
     let mask = 0;
@@ -267,6 +282,12 @@ export function PlayController({
     } else if (grip.onRoundKey) onOwnerChange(otherOwner(owner));
   };
 
+  const work = waiting
+    ? `${count(suggestions, "suggestion")} waiting`
+    : agentReads > 0
+      ? `Agent has read ${count(agentReads, "record")}`
+      : "";
+
   return (
     <section aria-label="Controller" className="emu-controller">
       <div ref={sceneRef} className="emu-controller-scene">
@@ -284,6 +305,7 @@ export function PlayController({
         <div ref={dockRef} className="emu-controller-dock">
           {children(Math.round(widthPx * DOCK_SHARE))}
         </div>
+        {work && <p className="emu-controller-work crt-voice-counts">{work}</p>}
       </div>
       <div className="emu-controller-words">
         <p>

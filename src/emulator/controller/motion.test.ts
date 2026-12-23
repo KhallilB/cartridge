@@ -92,6 +92,138 @@ describe("controller motion", () => {
     expect(sink[4]).toBe(1);
   });
 
+  describe("sheets", () => {
+    const outs = (motion: ReturnType<typeof createControllerMotion>) =>
+      motion.pose().sheets.map((s) => s.out);
+    const shown = (motion: ReturnType<typeof createControllerMotion>) =>
+      outs(motion).filter((out) => out > 0.05).length;
+
+    it("brings one out for each record read, and puts them away when nothing comes of it", () => {
+      const motion = createControllerMotion();
+      for (const [reads, sheets] of [
+        [1, 1],
+        [2, 2],
+        [3, 3],
+        [7, 3],
+        [0, 0],
+      ] as const) {
+        motion.showWork({ reads, waiting: false, taken: 0 });
+        expect(run(motion, 2).moving).toBe(false);
+        expect(shown(motion)).toBe(sheets);
+        // Spread sideways, so each one can be counted.
+        expect(new Set(motion.pose().sheets.map((s) => s.x)).size).toBe(Math.max(1, sheets));
+      }
+    });
+
+    it("closes them into one while a suggestion waits", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 2, waiting: false, taken: 0 });
+      run(motion, 2);
+      expect(new Set(outs(motion)).size).toBe(3);
+      motion.showWork({ reads: 0, waiting: true, taken: 0 });
+      run(motion, 2);
+      const [first, ...others] = motion.pose().sheets;
+      expect(first?.out).toBeGreaterThan(0.2);
+      expect(first?.fill).toBe(0);
+      for (const sheet of others) expect(sheet).toEqual(first);
+    });
+
+    it("stands just as far out of the cartridge when a newer version has lifted it", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 1, waiting: false, taken: 0 });
+      run(motion, 2);
+      const low = outs(motion)[0] ?? 0;
+      motion.showWork({ reads: 1, waiting: false, taken: 0, raised: true });
+      run(motion, 2);
+      expect((outs(motion)[0] ?? 0) - low).toBeCloseTo(0.095, 3);
+      motion.showWork({ reads: 0, waiting: false, taken: 0, raised: true });
+      run(motion, 2);
+      expect(shown(motion)).toBe(0);
+    });
+
+    it("fills an approved one before it goes in, then says it is in and nudges the dock", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 0, waiting: true, taken: 0 });
+      run(motion, 2);
+      motion.showWork({ reads: 0, waiting: false, taken: 1 });
+      let fillWhenLeaving = 0;
+      let dip = 0;
+      for (let t = 0; t < 3; t += FRAME) {
+        const moving = motion.advance(FRAME, false);
+        const { sheets, dockDip } = motion.pose();
+        if ((sheets[0]?.out ?? 0) > 0.3) fillWhenLeaving = sheets[0]?.fill ?? 0;
+        if (motion.sheetsIn() === 0) expect(dockDip).toBe(0);
+        dip = Math.max(dip, dockDip);
+        if (!moving) break;
+      }
+      expect(fillWhenLeaving).toBeGreaterThan(0.95);
+      expect(motion.sheetsIn()).toBe(1);
+      expect(dip).toBeGreaterThan(0.01);
+      expect(shown(motion)).toBe(0);
+      expect(motion.pose().sheets[0]?.fill).toBe(0);
+    });
+
+    it("lifts a rejected one away without it going in", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 0, waiting: true, taken: 0 });
+      run(motion, 2);
+      const before = outs(motion)[0] ?? 0;
+      motion.showWork({ reads: 0, waiting: false, taken: 0 });
+      let faded = 1;
+      for (let t = 0; t < 2; t += FRAME) {
+        motion.advance(FRAME, false);
+        const { sheets, sheetFade } = motion.pose();
+        if ((sheets[0]?.out ?? 0) < before - 0.02) break;
+        faded = Math.min(faded, sheetFade);
+      }
+      expect(faded).toBeLessThan(0.1);
+      run(motion, 2);
+      expect(shown(motion)).toBe(0);
+      expect(motion.pose().dockDip).toBe(0);
+      expect(motion.pose().sheetFade).toBe(1);
+    });
+
+    it("puts another project's sheets away at once, since nothing was rejected", () => {
+      const motion = createControllerMotion();
+      const work = { reads: 0, waiting: true, taken: 0 };
+      motion.showWork({ ...work, projectId: "a" });
+      run(motion, 2);
+      motion.showWork({ ...work, waiting: false, projectId: "b" });
+      expect(shown(motion)).toBe(0);
+      expect(run(motion, 0.1).moving).toBe(false);
+
+      // An approval still on its way in must not hold the next project's version back.
+      motion.showWork({ ...work, projectId: "b", taken: 1 });
+      motion.showWork({ ...work, projectId: "c", taken: 1 });
+      expect(motion.sheetsIn()).toBe(1);
+      run(motion, 2);
+      expect(shown(motion)).toBe(3);
+    });
+
+    it("brings the next suggestion out once the approved one is in", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 0, waiting: true, taken: 0 });
+      run(motion, 2);
+      motion.showWork({ reads: 0, waiting: true, taken: 1 });
+      run(motion, 3);
+      expect(motion.sheetsIn()).toBe(1);
+      expect(shown(motion)).toBe(3);
+      expect(motion.pose().sheets[0]?.fill).toBe(0);
+    });
+
+    it("jumps to the end with reduced motion", () => {
+      const motion = createControllerMotion();
+      motion.showWork({ reads: 0, waiting: true, taken: 0 });
+      motion.advance(FRAME, true);
+      expect(shown(motion)).toBe(3);
+      motion.showWork({ reads: 0, waiting: false, taken: 1 });
+      motion.advance(FRAME, true);
+      expect(motion.sheetsIn()).toBe(1);
+      expect(shown(motion)).toBe(0);
+      expect(motion.pose().dockDip).toBe(0);
+    });
+  });
+
   it("stops asking for frames after any mix of presses, handovers and drags", () => {
     // A fixed sequence, so a failure can be repeated.
     let seed = 7;
@@ -100,8 +232,9 @@ describe("controller motion", () => {
       return seed % n;
     };
     const motion = createControllerMotion();
+    let taken = 0;
     for (let i = 0; i < 300; i++) {
-      const what = next(5);
+      const what = next(6);
       if (what === 0) motion.setOwner(next(2) ? "human" : "agent");
       if (what === 1) motion.holdKeys("human", next(1024));
       if (what === 2) motion.holdKeys("agent", next(1024));
@@ -110,9 +243,14 @@ describe("controller motion", () => {
         motion.drag(0.8 + (next(200) - 100) / 50, i * 100 + 30);
         motion.letGo();
       }
+      if (what === 4) {
+        taken += next(4) === 0 ? 1 : 0;
+        motion.showWork({ reads: next(5), waiting: next(2) === 0, taken });
+      }
       run(motion, next(30) / 60);
     }
     motion.holdKeys("human", 0);
     expect(run(motion, 4).moving).toBe(false);
+    expect(motion.sheetsIn()).toBe(taken);
   });
 });

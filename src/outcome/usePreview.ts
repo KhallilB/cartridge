@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { RecordEdit } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -130,6 +130,8 @@ interface Answer {
   readonly subject: string;
   readonly question: string;
   readonly attempt: number;
+  /** What the project's kinds of record were when this was asked. */
+  readonly askedWith: readonly EntitySchema[];
   readonly records: readonly PreviewRecord[] | null;
   readonly failure: ErrorPayload | null;
 }
@@ -148,11 +150,14 @@ export function usePreview(
   const question = JSON.stringify([projectId, rev, edits]);
   const [held, setHeld] = useState<Answer | null>(null);
   if (held && held.subject !== subject) setHeld(null);
-  // Each project refresh brings a new array, and a preview that failed may work by then.
-  const [refresh, setRefresh] = useState({ schemas, attempt: 0 });
-  if (refresh.schemas !== schemas)
-    setRefresh({ schemas, attempt: refresh.attempt + (held?.failure ? 1 : 0) });
-  const { attempt } = refresh;
+  const [attempt, setAttempt] = useState(0);
+  const isAnswer = held?.question === question && held.attempt === attempt;
+  // Each project refresh brings a new array, and a preview that failed before it may work now.
+  if (isAnswer && held.failure && held.askedWith !== schemas) setAttempt(attempt + 1);
+  const latestSchemas = useRef(schemas);
+  useEffect(() => {
+    latestSchemas.current = schemas;
+  }, [schemas]);
   const asking = client !== undefined && edits.length > 0;
   // As text, because each project refresh brings the same kinds of record in a new array.
   const members = JSON.stringify(memberFields(schemas));
@@ -162,16 +167,17 @@ export function usePreview(
     // Read back from the text, so an equal set of edits in a new array isn't asked about again.
     const [project, version, asked] = JSON.parse(question) as [string, number, Edits];
     let active = true;
-    const settle = (
-      answer: (last: readonly PreviewRecord[] | null) => Pick<Answer, "records" | "failure">,
-    ) => {
-      if (!active) return;
-      setHeld((prev) => {
-        const last = prev?.subject === subject ? prev.records : null;
-        return { subject, question, attempt, ...answer(last) };
-      });
-    };
     const timer = setTimeout(() => {
+      const askedWith = latestSchemas.current;
+      const settle = (
+        answer: (last: readonly PreviewRecord[] | null) => Pick<Answer, "records" | "failure">,
+      ) => {
+        if (!active) return;
+        setHeld((prev) => {
+          const last = prev?.subject === subject ? prev.records : null;
+          return { subject, question, attempt, askedWith, ...answer(last) };
+        });
+      };
       previewEdits(client, project, version, asked, JSON.parse(members) as MemberFields).then(
         (records) =>
           settle((last) => ({ failure: null, records: keepLastGood(records, last ?? []) })),
@@ -187,7 +193,7 @@ export function usePreview(
   if (edits.length === 0) return NOTHING_CHANGED;
   if (!held || held.subject !== subject) return LOADING;
   const { records, failure } = held;
-  const updating = held.question !== question || held.attempt !== attempt;
+  const updating = !isAnswer;
   if (failure !== null) {
     const refused = failure.code === "INVALID_PARAMS";
     return { status: "failed", message: failure.message, refused, last: records, updating };

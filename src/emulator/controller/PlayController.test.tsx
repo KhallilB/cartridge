@@ -142,6 +142,17 @@ describe("PlayController", () => {
     expect(onKeys).toHaveBeenLastCalledWith(0);
   });
 
+  it("keeps the player when the system cancels a drag that had gone all the way across", () => {
+    const { motion, onOwnerChange } = setup();
+    pointer("pointerDown", AT.body);
+    pointer("pointerMove", [0.3, 0.72]);
+    pointer("pointerCancel", [0.3, 0.72]);
+    expect(onOwnerChange).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(4000));
+    expect(motion.owner).toBe("human");
+    expect(motion.pose().to).toBeGreaterThan(1.4);
+  });
+
   it("leaves Ctrl+click to the system, which would hide the release", () => {
     const { onKeys } = setup();
     pointer("pointerDown", AT.A, { ctrlKey: true });

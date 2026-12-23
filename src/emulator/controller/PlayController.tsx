@@ -190,7 +190,7 @@ export function PlayController({
   }, []);
 
   // The motion outlives this view, so a drag must not stay open in it.
-  useEffect(() => () => void motion.letGo(), [motion]);
+  useEffect(() => () => motion.cancelDrag(), [motion]);
   // Only a change counts: a press takes over before the owner here catches up.
   useEffect(() => motion.setOwner(owner), [motion, owner]);
   useEffect(() => motion.holdKeys("agent", agentKeys), [agentKeys, motion]);
@@ -260,10 +260,11 @@ export function PlayController({
     holding.current = null;
     e.currentTarget.style.cursor = "";
     motion.pressOwnerKey(false);
+    if (e.type === "pointercancel") return motion.cancelDrag();
     if (grip.dragged) {
       const next = motion.letGo();
       if (next !== owner) onOwnerChange(next);
-    } else if (grip.onRoundKey && e.type === "pointerup") onOwnerChange(otherOwner(owner));
+    } else if (grip.onRoundKey) onOwnerChange(otherOwner(owner));
   };
 
   return (

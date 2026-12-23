@@ -59,6 +59,8 @@ export interface ControllerMotion {
   drag(x: number, atMs: number): void;
   /** Ends a drag and says who has the controls now. */
   letGo(): InputOwner;
+  /** Ends a drag that was interrupted. Whoever had the controls keeps them. */
+  cancelDrag(): void;
   /** Moves everything on and says whether another frame is needed. */
   advance(dt: number, reduced: boolean): boolean;
   pose(): ControllerPose;
@@ -305,6 +307,14 @@ export function createControllerMotion(initial: InputOwner = "human"): Controlle
       to.target = clamp(to.value + speed * 0.05, -EDGE, EDGE);
       wake();
       return next;
+    },
+    cancelDrag() {
+      if (!hold) return;
+      hold = null;
+      crossing = true;
+      liftFirst = 0;
+      to.target = to.value;
+      wake();
     },
     advance(dt, reduced) {
       time += dt;

@@ -146,6 +146,7 @@ pub fn run() {
             runtime::bridge::agent_new_chat,
             runtime::emulator::emu_frame,
             mcp::connection::mcp_connection,
+            mcp::outside_agents::mcp_outside_agents,
             mcp::connection::mcp_session_token,
             mcp::connection::mcp_cancel,
         ])

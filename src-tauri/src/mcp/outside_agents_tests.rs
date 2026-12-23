@@ -1,0 +1,195 @@
+use super::*;
+use std::fs;
+
+const SHIM: &str = "/Apps/Cartridge/mcp-stdio-shim";
+const MANIFEST: &str = "/Data/Cartridge/mcp-session.json";
+
+struct Home(PathBuf);
+
+impl Home {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("crt-agents-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("bin")).expect("temp home");
+        Self(dir)
+    }
+
+    fn places(&self) -> AgentPlaces {
+        AgentPlaces {
+            bin_dirs: vec![self.0.join("missing"), self.0.join("bin")],
+            claude_config: self.0.join(".claude.json"),
+            codex_config: self.0.join("config.toml"),
+        }
+    }
+
+    fn found(&self) -> Vec<(&'static str, bool, Option<Registration>)> {
+        self.found_beside(Some(SHIM))
+    }
+
+    fn found_beside(&self, shim: Option<&str>) -> Vec<(&'static str, bool, Option<Registration>)> {
+        let connection = McpConnection {
+            url: "http://127.0.0.1:4242/mcp".into(),
+            manifest_path: MANIFEST.into(),
+            shim_path: shim.map(Into::into),
+        };
+        let agents = outside_agents(&self.places(), &connection);
+        let row = |a: OutsideAgent| (a.id, a.installed, a.registration);
+        agents.into_iter().map(row).collect()
+    }
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn finds_programs_on_disk_without_running_them() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("programs");
+    let ran = home.0.join("ran");
+    let program = |name: &str, mode: u32| {
+        let path = home.0.join("bin").join(name);
+        fs::write(&path, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).expect("program");
+        fs::set_permissions(&path, fs::Permissions::from_mode(mode)).expect("mode");
+    };
+    program("claude", 0o755);
+    program("codex", 0o644);
+
+    assert_eq!(
+        home.found(),
+        vec![
+            ("claude", true, Some(Registration::None)),
+            ("codex", false, Some(Registration::None)),
+            ("agy", false, None),
+        ]
+    );
+    assert!(!ran.exists());
+}
+
+#[test]
+fn looks_for_the_files_a_program_name_can_mean() {
+    assert_eq!(file_names("codex", true), ["codex.exe", "codex.cmd"]);
+    assert_eq!(
+        file_names("mcp-stdio-shim.exe", true),
+        ["mcp-stdio-shim.exe"]
+    );
+    assert_eq!(file_names("codex", false), ["codex"]);
+}
+
+#[test]
+fn tells_a_current_connection_from_an_old_or_unreadable_one() {
+    let home = Home::new("registered");
+    let places = home.places();
+    let states = || {
+        let found = home.found();
+        (found[0].2, found[1].2)
+    };
+    let write = |shim: &str, manifest: &str| {
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": {
+            "command": shim, "args": ["--manifest", manifest]
+        }}});
+        fs::write(&places.claude_config, claude.to_string()).expect("claude");
+        let codex = format!(
+            "[mcp_servers.cartridge]\ncommand = '{shim}'\nargs = ['--manifest', '{manifest}']\n"
+        );
+        fs::write(&places.codex_config, codex).expect("codex");
+    };
+
+    write(SHIM, MANIFEST);
+    assert_eq!(
+        states(),
+        (Some(Registration::Current), Some(Registration::Current))
+    );
+    write("/Old/mcp-stdio-shim", MANIFEST);
+    assert_eq!(
+        states(),
+        (Some(Registration::Outdated), Some(Registration::Outdated))
+    );
+    write(SHIM, "/Old/mcp-session.json");
+    assert_eq!(
+        states(),
+        (Some(Registration::Outdated), Some(Registration::Outdated))
+    );
+
+    write(SHIM, MANIFEST);
+    let codex = fs::read_to_string(&places.codex_config).expect("codex");
+    fs::write(&places.codex_config, codex + "enabled = false\n").expect("codex");
+    assert_eq!(states().1, Some(Registration::Disabled));
+
+    fs::write(&places.claude_config, "{ not json").expect("claude");
+    fs::write(&places.codex_config, "not = = toml").expect("codex");
+    assert_eq!(
+        states(),
+        (
+            Some(Registration::Unreadable),
+            Some(Registration::Unreadable)
+        )
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn knows_this_helper_however_it_is_started() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new("started");
+    let helper = home.0.join("app-helper");
+    fs::write(&helper, "").expect("helper");
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).expect("mode");
+    let linked = home.0.join("bin/mcp-stdio-shim");
+    std::os::unix::fs::symlink(&helper, &linked).expect("link");
+    let helper = helper.to_str().expect("path");
+    let linked = linked.to_str().expect("path");
+
+    let joined = format!("--manifest={MANIFEST}");
+    let current = Some(Registration::Current);
+    let outdated = Some(Registration::Outdated);
+    for (command, args, expected) in [
+        (helper, vec![joined.as_str()], current),
+        // The helper then reads the standard place, where the app always writes.
+        (helper, vec![], current),
+        (linked, vec!["--manifest", MANIFEST], current),
+        ("mcp-stdio-shim", vec!["--manifest", MANIFEST], current),
+        ("another-helper", vec!["--manifest", MANIFEST], outdated),
+        (helper, vec!["--manifest=/Old/mcp-session.json"], outdated),
+        // The helper uses the last one.
+        (
+            helper,
+            vec!["--manifest", "/Old/mcp-session.json", &joined],
+            current,
+        ),
+    ] {
+        let entry = serde_json::json!({ "command": command, "args": args });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(Some(helper))[0].2, expected, "{entry}");
+    }
+
+    // A path in the environment counts only when the arguments give none.
+    for (manifest, args, expected) in [
+        ("/Old/mcp-session.json", vec![], outdated),
+        (
+            "/Old/mcp-session.json",
+            vec!["--manifest", MANIFEST],
+            current,
+        ),
+        (MANIFEST, vec![], current),
+        ("", vec![], current),
+    ] {
+        let env = serde_json::json!({ "CARTRIDGE_MCP_MANIFEST": manifest, "OTHER": "1" });
+        let entry = serde_json::json!({ "command": helper, "args": args, "env": env });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(Some(helper))[0].2, expected, "{entry}");
+    }
+
+    // With no helper beside the app, any other one will do if it is there to start.
+    for (command, expected) in [(helper, current), ("/Gone/mcp-stdio-shim", outdated)] {
+        let entry = serde_json::json!({ "command": command, "args": ["--manifest", MANIFEST] });
+        let claude = serde_json::json!({ "mcpServers": { "cartridge": entry } });
+        fs::write(home.places().claude_config, claude.to_string()).expect("claude");
+        assert_eq!(home.found_beside(None)[0].2, expected, "{entry}");
+    }
+}

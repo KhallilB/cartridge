@@ -1,4 +1,5 @@
 import type {
+  AgentRegistration,
   AgentStatus,
   AgentTestResult,
   AgentTurnReply,
@@ -20,6 +21,7 @@ import type {
   LayerSummary,
   LocalModel,
   McpConnection,
+  OutsideAgent,
   ParseResult,
   ProjectListItem,
   ProjectSnapshot,
@@ -152,6 +154,22 @@ export function parseMcpConnection(raw: unknown): ParseResult<McpConnection> {
     return fail("invalid McpConnection");
   }
   return ok({ url: raw.url, manifestPath: raw.manifest_path, shimPath: raw.shim_path });
+}
+
+const isOutsideAgentId = (v: unknown): v is OutsideAgent["id"] =>
+  v === "claude" || v === "codex" || v === "agy";
+const isRegistration = (v: unknown): v is AgentRegistration =>
+  v === "none" || v === "current" || v === "outdated" || v === "disabled" || v === "unreadable";
+
+export function parseOutsideAgents(raw: unknown): ParseResult<readonly OutsideAgent[]> {
+  return parseArray(raw, "outside agents", (item) =>
+    isRecord(item) &&
+    isOutsideAgentId(item.id) &&
+    typeof item.installed === "boolean" &&
+    (item.registration === null || isRegistration(item.registration))
+      ? ok({ id: item.id, installed: item.installed, registration: item.registration })
+      : fail("invalid OutsideAgent"),
+  );
 }
 
 export interface ProjectListPage {

@@ -1,0 +1,233 @@
+use std::env;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+use crate::mcp::connection::{current_connection, McpConnection};
+use crate::mcp::McpServerHandle;
+use crate::runtime::registry::ErrorPayload;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Registration {
+    None,
+    Current,
+    /// Points at another copy of Cartridge, such as an old install.
+    Outdated,
+    /// Codex keeps the entry but does not start it.
+    Disabled,
+    Unreadable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OutsideAgent {
+    pub id: &'static str,
+    pub installed: bool,
+    /// Null for an agent that has to be connected again at each launch.
+    pub registration: Option<Registration>,
+}
+
+/// Where agents and their settings live on this computer.
+#[derive(Debug, Clone)]
+pub struct AgentPlaces {
+    pub bin_dirs: Vec<PathBuf>,
+    pub claude_config: PathBuf,
+    pub codex_config: PathBuf,
+}
+
+impl AgentPlaces {
+    pub fn on_this_computer() -> Option<Self> {
+        let folder = |name: &str| {
+            env::var_os(name)
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        };
+        let home = folder("HOME").or_else(|| folder("USERPROFILE"))?;
+        let path = env::var_os("PATH").unwrap_or_default();
+        let mut bin_dirs: Vec<PathBuf> = env::split_paths(&path).collect();
+        // An app opened from Finder gets a short PATH without these.
+        bin_dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        let in_home = [
+            ".local/bin",
+            ".claude/local",
+            ".npm-global/bin",
+            ".bun/bin",
+            ".cargo/bin",
+        ];
+        bin_dirs.extend(in_home.map(|dir| home.join(dir)));
+        Some(Self {
+            bin_dirs,
+            claude_config: folder("CLAUDE_CONFIG_DIR")
+                .unwrap_or_else(|| home.clone())
+                .join(".claude.json"),
+            codex_config: folder("CODEX_HOME")
+                .unwrap_or_else(|| home.join(".codex"))
+                .join("config.toml"),
+        })
+    }
+
+    /// Looks for the file only; running an outside program needs its own decision (ADR-0001).
+    fn find_program(&self, name: &str) -> Option<PathBuf> {
+        let names = file_names(name, cfg!(windows));
+        let mut files = self
+            .bin_dirs
+            .iter()
+            .flat_map(|dir| names.iter().map(move |name| dir.join(name)));
+        files.find(|file| is_program(file))
+    }
+}
+
+/// Windows adds an ending only to a name that has none.
+fn file_names(name: &str, windows: bool) -> Vec<String> {
+    if windows && Path::new(name).extension().is_none() {
+        [".exe", ".cmd"]
+            .map(|ending| format!("{name}{ending}"))
+            .to_vec()
+    } else {
+        vec![name.to_owned()]
+    }
+}
+
+#[cfg(unix)]
+fn is_program(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+#[cfg(not(unix))]
+fn is_program(path: &Path) -> bool {
+    path.is_file()
+}
+
+#[derive(Default, Deserialize)]
+struct HelperEnv {
+    #[serde(default, rename = "CARTRIDGE_MCP_MANIFEST")]
+    manifest: String,
+}
+
+#[derive(Default, Deserialize)]
+struct ServerEntry {
+    #[serde(default)]
+    command: String,
+    #[serde(default)]
+    args: Vec<String>,
+    #[serde(default)]
+    env: HelperEnv,
+    /// Codex only; absent means on.
+    enabled: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+struct Servers {
+    cartridge: Option<ServerEntry>,
+}
+
+#[derive(Deserialize)]
+struct ClaudeSettings {
+    #[serde(default, rename = "mcpServers")]
+    servers: Servers,
+}
+
+#[derive(Deserialize)]
+struct CodexSettings {
+    #[serde(default, rename = "mcp_servers")]
+    servers: Servers,
+}
+
+/// Without a helper beside the app, any other one will do if it is there to start.
+fn starts_helper(places: &AgentPlaces, command: &str, shim: Option<&str>) -> bool {
+    let is_bare_name = Path::new(command).components().count() == 1;
+    let program = if is_bare_name {
+        places.find_program(command)
+    } else {
+        Some(command.into())
+    };
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    program.is_some_and(|program| match shim {
+        Some(shim) => real(&program) == real(Path::new(shim)),
+        None => is_program(&program),
+    })
+}
+
+/// Same order as the helper: last argument, environment, then the place the app writes to.
+fn reads_session(ServerEntry { args, env, .. }: &ServerEntry, manifest: &str) -> bool {
+    let path_at = |(at, arg): (usize, &String)| match arg.strip_prefix("--manifest=") {
+        Some(path) => Some(path.to_owned()),
+        None if arg == "--manifest" => args.get(at + 1).cloned(),
+        None => None,
+    };
+    let path = args.iter().enumerate().rev().find_map(path_at);
+    let path = path.unwrap_or_else(|| env.manifest.clone());
+    path.is_empty() || path == manifest
+}
+
+fn registration(
+    places: &AgentPlaces,
+    config: &Path,
+    connection: &McpConnection,
+    parse: impl FnOnce(&str) -> Option<Servers>,
+) -> Registration {
+    let text = match fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Registration::None,
+        Err(_) => return Registration::Unreadable,
+    };
+    let Some(servers) = parse(&text) else {
+        return Registration::Unreadable;
+    };
+    let Some(entry) = servers.cartridge else {
+        return Registration::None;
+    };
+    if entry.enabled == Some(false) {
+        return Registration::Disabled;
+    }
+    let starts = starts_helper(places, &entry.command, connection.shim_path.as_deref());
+    if starts && reads_session(&entry, &connection.manifest_path) {
+        Registration::Current
+    } else {
+        Registration::Outdated
+    }
+}
+
+pub fn outside_agents(places: &AgentPlaces, connection: &McpConnection) -> Vec<OutsideAgent> {
+    let claude = registration(places, &places.claude_config, connection, |text| {
+        serde_json::from_str::<ClaudeSettings>(text)
+            .ok()
+            .map(|s| s.servers)
+    });
+    let codex = registration(places, &places.codex_config, connection, |text| {
+        toml::from_str::<CodexSettings>(text)
+            .ok()
+            .map(|s| s.servers)
+    });
+    [
+        ("claude", Some(claude)),
+        ("codex", Some(codex)),
+        ("agy", None),
+    ]
+    .map(|(id, registration)| OutsideAgent {
+        id,
+        installed: places.find_program(id).is_some(),
+        registration,
+    })
+    .into()
+}
+
+// Tauri-only on purpose: an MCP client has no need to know what else is installed.
+#[tauri::command(async)]
+pub fn mcp_outside_agents(
+    server: State<'_, McpServerHandle>,
+) -> Result<Vec<OutsideAgent>, ErrorPayload> {
+    let places = AgentPlaces::on_this_computer().ok_or_else(|| ErrorPayload {
+        code: "IO_ERROR".into(),
+        message: "The home folder is not set.".into(),
+    })?;
+    Ok(outside_agents(&places, &current_connection(&server)))
+}
+
+#[cfg(test)]
+#[path = "outside_agents_tests.rs"]
+mod tests;

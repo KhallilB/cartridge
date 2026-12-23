@@ -58,6 +58,16 @@ export interface McpConnection {
   readonly shimPath: string | null;
 }
 
+/** `outdated` points at another copy of Cartridge. */
+export type AgentRegistration = "none" | "current" | "outdated" | "disabled" | "unreadable";
+
+export interface OutsideAgent {
+  readonly id: "claude" | "codex" | "agy";
+  readonly installed: boolean;
+  /** Null for an agent that has to be connected again at each launch. */
+  readonly registration: AgentRegistration | null;
+}
+
 export interface ProjectSummary {
   readonly id: string;
   readonly title: string;

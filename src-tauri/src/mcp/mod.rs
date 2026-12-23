@@ -2,6 +2,7 @@ pub mod connection;
 pub mod gateway;
 pub mod http;
 pub mod manifest;
+pub mod outside_agents;
 pub mod protocol;
 
 use std::collections::BTreeSet;

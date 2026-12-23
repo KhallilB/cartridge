@@ -156,6 +156,15 @@ describe("Follow agent mode", () => {
     expect(activity.getByText(summary)).toBeTruthy();
   });
 
+  it("heads a record with the name the list shows when the record holds no name", async () => {
+    const { client, emit } = createFakeStudio();
+    render(<App client={client} initialProjectId="fake-dungeon" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Follow agent" }));
+    act(() => emit("agent.focus", { entity_type: "rooms", entity_id: "2", summary: "" }));
+    expect(await screen.findByRole("heading", { name: "Kiln" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Rooms 2" })).toBeNull();
+  });
+
   it("guards unsaved edits against Follow agent navigation and offers project-wide replace_rom in the chat", async () => {
     const base = createPreviewStudioClient();
     const replaceProp: ProposalSummary = {
@@ -205,7 +214,7 @@ describe("Follow agent mode", () => {
     // Incoming agent.focus while dirty must not discard the unsaved edit.
     client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checksum"));
     expect((screen.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
-    expect(drawer().getByRole("heading", { name: /hdr-title/ })).toBeTruthy();
+    expect(drawer().getByRole("heading", { name: "ROM Title Block" })).toBeTruthy();
 
     // Toggling Follow agent off then back on asks before discarding unsaved edits.
     fireEvent.click(followToggle);

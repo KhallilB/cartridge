@@ -49,6 +49,19 @@ async function editClayKnight() {
   return level;
 }
 
+/** Has the agent suggest a level for Clay Knight, then changes it in the Records panel. */
+async function editSuggestionInRecords() {
+  await askAgent();
+  fireEvent.click(tool("Records"));
+  fireEvent.click(await screen.findByRole("button", { name: /Clay Knight/ }));
+  const suggestion = await within(drawer() as HTMLElement).findByRole("article");
+  const card = within(suggestion);
+  const level = await card.findByLabelText<HTMLInputElement>("Level");
+  fireEvent.change(level, { target: { value: "20" } });
+  await card.findByRole("button", { name: "Approve with edits" });
+  return { card, level };
+}
+
 async function askAgent() {
   fireEvent.change(message(), { target: { value: "Make it fair" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -105,6 +118,16 @@ describe("landing", () => {
     await waitFor(() => expect(pane()).toBe("library"));
     press("Escape", {});
     expect(document.activeElement).toBe(message());
+  });
+
+  it("tells MCP clients which pane is open by the name ui_navigate takes", async () => {
+    const { calls } = await openWorkspace({ mode: "tauri" });
+    const pane = () =>
+      calls.filter(([name]) => name === "workspace_state_sync").at(-1)?.[1].active_pane;
+    fireEvent.click(tool("Records"));
+    await waitFor(() => expect(pane()).toBe("records"));
+    fireEvent.click(tool("Bytes"));
+    await waitFor(() => expect(pane()).toBe("bytes"));
   });
 
   it("puts focus in the chat of another project opened from the library", async () => {
@@ -304,6 +327,106 @@ describe("a pane the agent points to", () => {
     expect(shown()).toBe("Records panel");
     expect(screen.getByLabelText("Level")).toBe(level);
     expect(level.value).toBe("20");
+  });
+});
+
+describe("edits to a suggestion in the Records panel", () => {
+  const events = [
+    ["ui.navigate", { pane: "map", entity_type: null, entity_id: null }],
+    ["ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "1" }],
+    ["agent.focus", { entity_type: "enemies", entity_id: "1", summary: "" }],
+  ] as const;
+
+  it.each(events)("stay on screen through %s %o", async (kind, payload) => {
+    const { emit } = await openWorkspace();
+    const { level } = await editSuggestionInRecords();
+    fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
+    act(() => emit(kind, payload));
+    expect(drawer()?.getAttribute("aria-label")).toBe("Records panel");
+    expect(level.isConnected).toBe(true);
+    expect(level.value).toBe("20");
+  });
+
+  it("ask before the person leaves the record", async () => {
+    await openWorkspace();
+    const { level } = await editSuggestionInRecords();
+    fireEvent.click(screen.getByRole("button", { name: /All records/ }));
+    const question = within(await askingToDiscard());
+    expect(level.isConnected).toBe(true);
+    fireEvent.click(question.getByRole("button", { name: /Discard/ }));
+    await waitFor(() => expect(level.isConnected).toBe(false));
+  });
+
+  it("are saved without asking, and stop counting once they are", async () => {
+    const studio = await openWorkspace();
+    const { card } = await editSuggestionInRecords();
+    fireEvent.click(card.getByRole("button", { name: "Approve with edits" }));
+    await screen.findByText("Lantern Keep · v1");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(studio.headRev()).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: /All records/ }));
+    expect(await screen.findByRole("button", { name: /Moss Guard/ })).toBeTruthy();
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("don't keep approving it from asking about the record's own edits", async () => {
+    const studio = await openWorkspace();
+    const { card } = await editSuggestionInRecords();
+    const own = screen.getAllByLabelText("Hit points").at(-1) as HTMLElement;
+    fireEvent.change(own, { target: { value: "99" } });
+    await screen.findByText("1 change, not saved");
+    fireEvent.click(card.getByRole("button", { name: "Approve with edits" }));
+    expect(await askingToDiscard()).toBeTruthy();
+    expect(studio.headRev()).toBe(0);
+  });
+});
+
+describe("the keyboard inside the panel", () => {
+  const events = [
+    ["ui.navigate", { pane: "changes", entity_type: null, entity_id: null }],
+    ["agent.focus", { entity_type: "enemies", entity_id: "1", summary: "" }],
+  ] as const;
+
+  it.each(events)("keeps its place and its text through %s", async (kind, payload) => {
+    const { emit } = await openWorkspace();
+    fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
+    fireEvent.click(tool("Bytes"));
+    const offset = await screen.findByLabelText<HTMLInputElement>("Go to offset");
+    act(() => offset.focus());
+    fireEvent.change(offset, { target: { value: "0x1" } });
+    act(() => emit(kind, payload));
+    expect(document.activeElement).toBe(offset);
+    expect(offset.value).toBe("0x1");
+    expect(drawer()?.getAttribute("aria-label")).toBe("Bytes panel");
+
+    act(() => offset.blur());
+    act(() => emit(kind, payload));
+    expect(drawer()?.getAttribute("aria-label")).not.toBe("Bytes panel");
+  });
+
+  it("keeps the open record and its scroll position", async () => {
+    const { emit } = await openWorkspace();
+    fireEvent.click(tool("Records"));
+    fireEvent.click(await screen.findByRole("button", { name: /Clay Knight/ }));
+    const level = await screen.findByLabelText<HTMLInputElement>("Level");
+    fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
+    act(() => level.focus());
+    const pane = level.closest<HTMLElement>(".ws-pane-body");
+    if (!pane) throw new Error("the panel has no scrolling body");
+    pane.style.overflowY = "auto";
+    Object.defineProperty(pane, "scrollHeight", { value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { value: 400 });
+    pane.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+    screen.getByRole("form").getBoundingClientRect = () => new DOMRect(0, 128, 300, 900);
+    const show = (entity_id: string) =>
+      act(() => emit("agent.focus", { entity_type: "enemies", entity_id, summary: "" }));
+    show("1");
+    expect(level.isConnected).toBe(true);
+    show("2");
+    expect(pane.scrollTop).toBe(0);
+    act(() => level.blur());
+    show("2");
+    expect(pane.scrollTop).toBe(28);
   });
 });
 

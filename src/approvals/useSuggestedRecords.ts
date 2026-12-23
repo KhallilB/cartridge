@@ -46,6 +46,8 @@ export interface SuggestedRecords {
   readonly refused: string | null;
   /** True once the person changed what the agent suggested. */
   readonly edited: boolean;
+  /** Also true while a value they typed can't be read yet. */
+  readonly touched: boolean;
   /** What to save once it is edited: what After shows, or every edit if previewing failed. */
   readonly editsToSave: readonly RecordEdit[];
   readonly onChange: (record: SuggestedRecord, field: string, value: FieldValue) => void;
@@ -141,7 +143,9 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     schemas,
     shown.map(({ before }) => before.record),
   );
-  const edited = Object.values(changes).some((own) => Object.keys(own).length > 0);
+  const hasAny = (all: ByRecord<unknown>) =>
+    Object.values(all).some((own) => Object.keys(own).length > 0);
+  const edited = hasAny(changes);
 
   const records = suggested.map((edit, i): SuggestedRecord => {
     const key = keyOf(edit);
@@ -209,6 +213,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     failed: isFailed ? preview.message : null,
     refused: isFailed && preview.refused ? preview.message : refusal || null,
     edited,
+    touched: edited || hasAny(rawErrors),
     editsToSave: (isFailed
       ? asked
       : suggested.map((edit, i) => ({ ...edit, fields: shown[i]?.edits ?? {} }))

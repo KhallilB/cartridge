@@ -2,13 +2,12 @@ import { Button } from "@kb.ui/react";
 import { useState } from "react";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { restoreRevision } from "./versionActions";
+import { restoreRevision, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
 const MAX_TIMELINE_ROWS = 12;
@@ -65,7 +64,7 @@ export function RevisionTimeline({
         type: "success",
       });
     } catch (err) {
-      setError(parseErrorPayload(err).message);
+      setError(whyNotSaved(err));
     } finally {
       setRestoringRev(null);
     }

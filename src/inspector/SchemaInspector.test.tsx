@@ -284,7 +284,8 @@ describe("SchemaInspector", () => {
   it("surfaces REVISION_CONFLICT while preserving user input and offering Reload", async () => {
     const invoke = vi.fn().mockRejectedValue({
       code: "REVISION_CONFLICT",
-      message: "Expected rev 2, head is now 3",
+      message:
+        "Expected version 2, but the current version is 3. Read the project again, then retry.",
     });
     const onReload = vi.fn();
 
@@ -305,8 +306,11 @@ describe("SchemaInspector", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("Expected rev 2, head is now 3");
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Reload to see the latest version, then make your change again.",
+      );
     });
+    expect(screen.getByRole("alert").textContent).not.toContain("Read the project");
 
     // User input is preserved after conflict.
     expect(nameInput.value).toBe("KEPT");
@@ -1051,7 +1055,6 @@ describe("SchemaInspector", () => {
 
   it("scrolls the record the agent is on inside its own pane, not the drawer around it", () => {
     const scrollIntoView = vi.fn();
-    Element.prototype.scrollIntoView = scrollIntoView;
     const inspector = (seq: number) => (
       <div style={{ overflowY: "auto" }} data-testid="pane">
         <SchemaInspector
@@ -1076,7 +1079,9 @@ describe("SchemaInspector", () => {
     Object.defineProperty(pane, "scrollHeight", { value: 1000 });
     Object.defineProperty(pane, "clientHeight", { value: 400 });
     pane.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
-    screen.getByRole("form").getBoundingClientRect = () => new DOMRect(0, 128, 300, 900);
+    const form = screen.getByRole("form");
+    form.scrollIntoView = scrollIntoView;
+    form.getBoundingClientRect = () => new DOMRect(0, 128, 300, 900);
     rerender(inspector(1));
     expect(pane.scrollTop).toBe(28);
     expect(scrollIntoView).not.toHaveBeenCalled();

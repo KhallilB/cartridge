@@ -2,6 +2,8 @@ import type { StatusTone } from "@kb.ui/react";
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { TOOL_LABELS } from "./ActivityRail";
+import { toolOfPane } from "./agentPane";
 
 export interface ActivityStripProps {
   readonly state: StudioState;
@@ -44,7 +46,8 @@ function summarizeEvent(event: StudioEvent): string {
       return rec.title;
     }
     if (typeof rec.pane === "string") {
-      return rec.pane;
+      const tool = toolOfPane(rec.pane);
+      return tool ? TOOL_LABELS[tool] : rec.pane;
     }
     if (typeof rec.rev === "number") {
       return formatVersionLabel(rec.rev);

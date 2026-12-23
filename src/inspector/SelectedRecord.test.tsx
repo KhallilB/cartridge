@@ -67,6 +67,7 @@ function open(project: string, rev: number) {
         const fields = { kind: { kind: "u8", value: 1 } };
         return { project_id, rev, record: { schema_id: "enemies", id: "0", fields } };
       }
+      if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
       const names = await new Promise((resolve, reject) =>
         waiting.set(`${project_id}@${rev}`, { resolve, reject }),
       );

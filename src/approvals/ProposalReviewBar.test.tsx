@@ -186,6 +186,47 @@ describe("ProposalReviewBar", () => {
     expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["changes_reject"]);
   });
 
+  it("reports typed text that can't be read yet as unsaved, until it is put right", async () => {
+    const pointer = (value: number) => ({ kind: "pointer" as const, value });
+    const start = {
+      name: "start",
+      label: "Start",
+      field_type: { kind: "pointer" as const },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const patch_json = JSON.stringify({
+      kind: "byte_patches",
+      schema_id: "rom_sections",
+      entity_id: "hdr-title",
+      fields: { start: pointer(0x08000200) },
+      patches: [{ offset: 160, bytes: [0] }],
+    });
+    const record = { ...RECORD, fields: { start: pointer(0x08000100) } };
+    const onUnsavedChange = vi.fn();
+    const { unmount } = render(
+      <ProposalReviewBar
+        projectId="proj-1"
+        headRev={3}
+        schema={{ ...SCHEMA, fields: [start] }}
+        record={record}
+        proposals={[makeProposal({ patch_json })]}
+        client={makeClient(vi.fn(), [record])}
+        nowMs={1_900_000}
+        onUnsavedChange={onUnsavedChange}
+      />,
+    );
+    const box = await screen.findByRole("textbox", { name: "Start" });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+    fireEvent.change(box, { target: { value: "0x08zz" } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true);
+    fireEvent.change(box, { target: { value: "0x08000200" } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+    fireEvent.change(box, { target: { value: "0x08000300" } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true);
+    unmount();
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+  });
+
   it("rejects a proposal with outlined Reject action (icon + word)", async () => {
     const invokeCommand = vi.fn().mockResolvedValue({ id: "prop-1", status: "rejected" });
     const onRejected = vi.fn();

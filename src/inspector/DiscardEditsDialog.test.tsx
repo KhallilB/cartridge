@@ -180,7 +180,7 @@ describe("leaving unsaved inspector edits", () => {
     const changes = screen.getByLabelText("Changes panel");
     fireEvent.click(await within(changes).findByRole("button", { name: /^Open .*hdr-entry/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
-    expect(await screen.findByRole("heading", { name: /hdr-entry/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Header Entry Point" })).toBeTruthy();
   });
 
   it.each([

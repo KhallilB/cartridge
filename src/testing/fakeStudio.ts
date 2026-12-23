@@ -258,7 +258,8 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     entity_search: (p) => {
       const query = String(p.query ?? "").toLowerCase();
       const items = [...at(p.rev).values()]
-        .filter((r) => r.schema_id === p.schema_id && labelOf(r).toLowerCase().includes(query))
+        .filter((r) => r.schema_id === p.schema_id)
+        .filter((r) => [labelOf(r), r.id].some((text) => text.toLowerCase().includes(query)))
         .map((r) => ({ id: r.id, label: labelOf(r) }));
       return {
         project_id: FAKE_PROJECT_ID,

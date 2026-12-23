@@ -56,6 +56,10 @@ const focusedElement = () =>
     ? document.activeElement
     : null;
 
+/** True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count. */
+export const isKeyboardInDrawer = () =>
+  document.querySelector(`#${DRAWER_ID} :focus-visible`) !== null;
+
 /** Hiding a pane would drop the focus inside it or on its resize handle, so hand it back. */
 function returnFocus(paneId: string, opener: HTMLElement | null, fallbackId: string) {
   const losing = [paneId, handleId(paneId)].some((id) =>

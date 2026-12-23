@@ -1,14 +1,17 @@
 import type { ParseResult } from "../ipc/types";
-import type { ToolId } from "./layout";
+import { TOOL_IDS, type ToolId } from "./layout";
 
-/** The names agents use for each tool. */
-const TOOL_BY_PANE: ReadonlyMap<unknown, ToolId> = new Map([
-  ["records", "entities"],
-  ["map", "map"],
-  ["bytes", "bytes"],
-  ["changes", "changes"],
-  ["checkpoints", "checkpoints"],
-]);
+/** The name agents use for each tool. */
+export const PANE_NAMES: Readonly<Record<ToolId, string>> = {
+  entities: "records",
+  map: "map",
+  bytes: "bytes",
+  changes: "changes",
+  checkpoints: "checkpoints",
+};
+
+export const toolOfPane = (pane: unknown): ToolId | undefined =>
+  TOOL_IDS.find((tool) => PANE_NAMES[tool] === pane);
 
 /** Where an agent asked to go. */
 export interface AgentPane {
@@ -23,7 +26,7 @@ export function parseAgentPane(raw: unknown, seq: number): ParseResult<AgentPane
   const invalid = { ok: false, error: "invalid ui.navigate payload" } as const;
   if (typeof raw !== "object" || raw === null) return invalid;
   const { pane, entity_type, entity_id } = raw as Readonly<Record<string, unknown>>;
-  const tool = TOOL_BY_PANE.get(pane);
+  const tool = toolOfPane(pane);
   if (!tool) return invalid;
   if ((entity_type ?? null) === null && (entity_id ?? null) === null)
     return { ok: true, value: { tool, record: null, seq } };

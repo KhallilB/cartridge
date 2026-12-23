@@ -1,4 +1,5 @@
 import type { StudioClient } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
 import { buildRevertProposePayload } from "./model";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -9,6 +10,14 @@ export const revisionOf = (answer: unknown, fallback: number): number =>
 
 export const proposalIdOf = (answer: unknown): string | null =>
   isObj(answer) && typeof answer.id === "string" && answer.id.trim() ? answer.id : null;
+
+/** Why it couldn't be saved, for a person: a version conflict's own text is for agents. */
+export function whyNotSaved(error: unknown): string {
+  const { code, message } = parseErrorPayload(error);
+  return code === "REVISION_CONFLICT"
+    ? "The game changed in the meantime. Look at the latest version, then try again."
+    : message;
+}
 
 let requestSeq = 1;
 export const newRequestId = (prefix: string) => `${prefix}-${Date.now()}-${requestSeq++}`;

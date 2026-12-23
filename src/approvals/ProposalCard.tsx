@@ -2,7 +2,6 @@ import { Badge, Button, Switch } from "@kb.ui/react";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -16,7 +15,13 @@ import {
   recordEditsIn,
 } from "./model";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
-import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "./versionActions";
+import {
+  commitStaged,
+  newRequestId,
+  proposalIdOf,
+  revisionOf,
+  whyNotSaved,
+} from "./versionActions";
 import "./approvals.css";
 
 /** Stored with the original suggestion once an edited version of it was approved instead. */
@@ -42,6 +47,8 @@ export interface ProposalCardProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
+  /** Reports whether the card going away would lose the person's edits. */
+  readonly onUnsavedChange?: (proposalId: string, unsaved: boolean) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
@@ -141,6 +148,13 @@ export function ProposalCard(p: ProposalCardProps) {
     (!edited || (changes > 0 && editsToSave.length > 0)) &&
     (payload?.kind !== "replace_rom" || acked);
 
+  const { onUnsavedChange } = p;
+  const unsaved = open && eligibility.eligible && suggestion.touched;
+  useEffect(() => {
+    onUnsavedChange?.(proposal.id, unsaved);
+    return () => onUnsavedChange?.(proposal.id, false);
+  }, [onUnsavedChange, proposal.id, unsaved]);
+
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
   const approve = async (client: StudioClient) => {
@@ -191,7 +205,7 @@ export function ProposalCard(p: ProposalCardProps) {
       }
     } catch (err) {
       setPhase("idle");
-      setError(parseErrorPayload(err).message);
+      setError(whyNotSaved(err));
     }
   };
 

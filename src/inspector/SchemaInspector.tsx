@@ -1,5 +1,5 @@
 import { Badge, Button } from "@kb.ui/react";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
@@ -55,6 +55,8 @@ export interface SchemaInspectorProps {
   readonly proposals?: readonly ProposalSummary[];
   readonly agentFocus?: AgentFocus | null;
   readonly followAgent?: boolean;
+  /** Asked before the agent moves this pane; it may when this is missing. */
+  readonly canFollow?: () => boolean;
   readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   /** Wraps an approval here, since the new revision resets this draft. */
@@ -71,6 +73,8 @@ type SaveState =
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
 
 let seq = 1;
+const DRAFT = "draft";
+const CONFLICT = "Reload to see the latest version, then make your change again.";
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
@@ -83,15 +87,15 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
   const formRef = useRef<HTMLFormElement>(null);
   const statusRef = useRef<HTMLOutputElement>(null);
-  const { limits = {}, names = NO_NAMES } = p;
+  const { limits = {}, names = NO_NAMES, followAgent, canFollow } = p;
   const isAgentFocused =
     p.agentFocus?.schemaId === p.schema.id && p.agentFocus?.entityId === p.record.id;
   const focusSeq = p.agentFocus?.seq ?? 0;
 
   useEffect(() => {
-    if (p.followAgent && isAgentFocused && focusSeq > 0 && formRef.current)
-      scrollPaneTo(formRef.current);
-  }, [p.followAgent, isAgentFocused, focusSeq]);
+    if (!followAgent || !isAgentFocused || focusSeq === 0 || !formRef.current) return;
+    if (canFollow?.() ?? true) scrollPaneTo(formRef.current);
+  }, [followAgent, canFollow, isAgentFocused, focusSeq]);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
   if (prevKey !== idKey) {
@@ -142,14 +146,31 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const changes = allChanges.filter(isKept).length || allChanges.length;
   const saving = saveState.kind === "waiting" || saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
-  const { onUnsavedChange } = p;
+  const { onUnsavedChange, onBeforeCommit } = p;
   const unsaved = changes > 0;
   const canDecide = unsaved || saving;
 
+  /** What holds unsaved edits: this draft, and suggestions by id. */
+  const unsavedParts = useRef(new Set<string>());
+  const trackPart = useCallback(
+    (part: string, unsaved: boolean) => {
+      if (unsaved) unsavedParts.current.add(part);
+      else unsavedParts.current.delete(part);
+      onUnsavedChange?.(unsavedParts.current.size > 0);
+    },
+    [onUnsavedChange],
+  );
   useEffect(() => {
-    onUnsavedChange?.(unsaved);
-    return () => onUnsavedChange?.(false);
-  }, [onUnsavedChange, unsaved]);
+    trackPart(DRAFT, unsaved);
+    return () => trackPart(DRAFT, false);
+  }, [trackPart, unsaved]);
+
+  /** Approving a suggestion saves its own edits, so only the others are worth asking about. */
+  const beforeApprove = (id: string, run: () => void) => {
+    const others = [...unsavedParts.current].some((part) => part !== id);
+    if (others && onBeforeCommit) onBeforeCommit(run);
+    else run();
+  };
 
   // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
   useEffect(() => {
@@ -229,7 +250,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
         code === "REVISION_CONFLICT"
-          ? { kind: "conflict", title: "The game changed while you were editing.", message }
+          ? {
+              kind: "conflict",
+              title: "The game changed while you were editing.",
+              message: CONFLICT,
+            }
           : { kind: "error", title: "Not saved.", message },
       );
     }
@@ -311,7 +336,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={p.onBeforeCommit}
+          onBeforeApprove={beforeApprove}
+          onUnsavedChange={trackPart}
           focusAfter={statusRef}
           onRejected={() => p.onReload?.()}
         />

@@ -167,6 +167,26 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText("Inspecting header title")).toBeTruthy();
   });
 
+  it("names the pane an agent opened as the panel does", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    for (const [seq, pane] of [
+      [1, "bytes"],
+      [2, "records"],
+    ] as const)
+      client.emitPreviewEvent?.({
+        seq,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "ui.navigate",
+        payload: { pane, entity_type: null, entity_id: null },
+        timestamp_ms: 1,
+      });
+    render(<ActivityStrip state={store.getSnapshot()} />);
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual(["#0002Agent openedRecords", "#0001Agent openedBytes"]);
+  });
+
   it("keeps desktop Tauri App in idle unopened-project state instead of requesting preview-homebrew", () => {
     const invokeCommand = vi.fn(async (_name: string) => {
       throw { code: "NOT_FOUND", message: "not found" };

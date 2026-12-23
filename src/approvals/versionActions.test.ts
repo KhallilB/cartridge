@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
-import { restoreRevision } from "./versionActions";
+import { restoreRevision, whyNotSaved } from "./versionActions";
 
 const diskFull = { code: "INTERNAL", message: "disk is full" };
 
@@ -21,6 +21,16 @@ function setup(answers: { commit?: object; reject?: object } = {}) {
   };
   return { calls, restore: () => restoreRevision(client, "p", 2, 4) };
 }
+
+describe("whyNotSaved", () => {
+  it("tells a person what to do when the version moved on, and passes on any other reason", () => {
+    const forAgents = "Expected version 7, but the current version is 8. Read the project again";
+    expect(whyNotSaved({ code: "REVISION_CONFLICT", message: forAgents })).toBe(
+      "The game changed in the meantime. Look at the latest version, then try again.",
+    );
+    expect(whyNotSaved(diskFull)).toBe("disk is full");
+  });
+});
 
 describe("restoreRevision", () => {
   it("commits what it staged and withdraws nothing", async () => {

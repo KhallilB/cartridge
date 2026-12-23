@@ -11,8 +11,8 @@ use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
 use crate::sdk::{
     AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
     EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType,
-    FieldValue, GameAdapter, Outcome, OutcomeNote, OutcomePart, OutcomePiece, ProfileMatch,
-    RecordView, RomHeader, StagedEdit,
+    FieldValue, GameAdapter, Outcome, OutcomeNote, OutcomePart, OutcomePiece, Picture,
+    ProfileMatch, RecordView, RomHeader, StagedEdit,
 };
 
 pub(super) struct Studio {
@@ -1014,6 +1014,22 @@ impl GameAdapter for DungeonAdapter {
             text: format!("{doors} door leads here."),
             offer: None,
         }]
+    }
+
+    /// Two dots each: one of the monster's own colour, one clear. The dragon's is cut short.
+    fn picture(&self, _: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
+        let red = u8::try_from(id).ok().filter(|_| set == "monsters");
+        let red = red.filter(|&red| usize::from(red) < MONSTERS.len());
+        let red = red.ok_or_else(|| AdapterError::UnknownPicture {
+            set: set.into(),
+            id,
+        })?;
+        let dots = [red, 0, 0, 255, 0, 0, 0, 0];
+        Ok(Picture {
+            width: 2,
+            height: 1,
+            rgba: dots[..if red == 2 { 4 } else { 8 }].to_vec(),
+        })
     }
 
     fn stage_edit(&self, _: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {

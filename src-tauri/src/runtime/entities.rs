@@ -10,10 +10,8 @@ use crate::runtime::edit_reasons::{
 };
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
-use crate::runtime::registry::{
-    add, parse, to_json, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
-};
-use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
+use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::writer::{proposal_id, ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter,
@@ -283,7 +281,7 @@ pub fn register_entity_commands(
                 validate_rev(r.rev)?;
                 let game = read_matched_revision(
                     "entity_schemas",
-                    &c,
+                    &c.writer,
                     &*platform,
                     &catalog,
                     &r.project_id,
@@ -337,7 +335,7 @@ pub fn register_entity_commands(
                 let offset = r.offset.unwrap_or(0);
                 let game = read_matched_revision(
                     "entity_search",
-                    &c,
+                    &c.writer,
                     &*platform,
                     &catalog,
                     &r.project_id,
@@ -423,7 +421,7 @@ pub fn register_entity_commands(
                 validate_rev(r.rev)?;
                 let game = read_matched_revision(
                     "entity_get",
-                    &c,
+                    &c.writer,
                     &*platform,
                     &catalog,
                     &r.project_id,
@@ -480,7 +478,7 @@ pub fn register_entity_commands(
                 }
                 let game = read_matched_revision(
                     "entity_get_batch",
-                    &c,
+                    &c.writer,
                     &*platform,
                     &catalog,
                     &r.project_id,
@@ -530,7 +528,7 @@ pub fn register_entity_commands(
                 validate_rev(r.rev)?;
                 let game = read_matched_revision(
                     "entity_names",
-                    &c,
+                    &c.writer,
                     &*platform,
                     &catalog,
                     &r.project_id,
@@ -869,13 +867,13 @@ impl MatchedRevision {
 
 pub(super) async fn read_matched_revision(
     cmd: &str,
-    ctx: &CommandContext,
+    writer: &ProjectWriter,
     platform: &dyn PlatformAdapter,
     catalog: &AdapterCatalog,
     project_id: &str,
     rev: Option<i64>,
 ) -> Result<MatchedRevision, RuntimeError> {
-    let (project, rev, rom, base_rom) = ctx.writer.read_project_revision(project_id, rev).await?;
+    let (project, rev, rom, base_rom) = writer.read_project_revision(project_id, rev).await?;
     let base = BaseProvenance {
         sha256: &project.base_blob_sha256,
         rom: base_rom.as_deref().unwrap_or(&rom),

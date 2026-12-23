@@ -90,6 +90,11 @@ pub fn run() {
                 Arc::clone(&platform),
                 catalog.clone(),
             )?;
+            app.manage(runtime::pictures::PictureReader::new(
+                writer.clone(),
+                Arc::clone(&platform),
+                catalog.clone(),
+            ));
             runtime::patch::register_patch_commands(
                 &mut registry,
                 platform,
@@ -145,6 +150,7 @@ pub fn run() {
             runtime::bridge::agent_cancel_turn,
             runtime::bridge::agent_new_chat,
             runtime::emulator::emu_frame,
+            runtime::pictures::rom_pictures,
             mcp::connection::mcp_connection,
             mcp::outside_agents::mcp_outside_agents,
             mcp::connect_agent::mcp_connect_agent,

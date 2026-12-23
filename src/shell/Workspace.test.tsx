@@ -52,7 +52,14 @@ async function editClayKnight() {
 async function askAgent() {
   fireEvent.change(message(), { target: { value: "Make it fair" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
-  return within(await screen.findByRole("article", { name: /Clay Knight/ }));
+  // The agent looks things up and explains itself before it suggests anything.
+  return within(await screen.findByRole("article", { name: /Clay Knight/ }, { timeout: 4000 }));
+}
+
+async function approve(card: Awaited<ReturnType<typeof askAgent>>) {
+  const button = card.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
 }
 
 describe("landing", () => {
@@ -304,7 +311,7 @@ describe("keyboard", () => {
     await openWorkspace();
     await editClayKnight();
     const card = await askAgent();
-    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await approve(card);
     await askingToDiscard();
     press("k");
     await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
@@ -342,8 +349,9 @@ describe("tuning", () => {
 
     const talk = within(chat());
     const card = await askAgent();
-    expect(await card.findByText("14")).toBeTruthy();
-    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    expect((await card.findByLabelText<HTMLInputElement>("Level")).value).toBe("12");
+    expect(card.getByRole("button", { name: "Put level back to 14" })).toBeTruthy();
+    await approve(card);
 
     await screen.findByText("Lantern Keep · v1");
     expect(await talk.findByText("Saved as v1")).toBeTruthy();
@@ -359,7 +367,7 @@ describe("tuning", () => {
     await waitFor(() => expect(studio.runningRev()).toBe(0));
     press("e");
     const card = await askAgent();
-    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await approve(card);
     await screen.findByText("Lantern Keep · v1");
     expect(press("r")).toBe(false);
     await waitFor(() => expect(studio.runningRev()).toBe(1));
@@ -379,7 +387,7 @@ describe("tuning", () => {
     const studio = await openWorkspace();
     await editClayKnight();
     const card = await askAgent();
-    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await approve(card);
     expect(await askingToDiscard()).toBeTruthy();
     expect(studio.headRev()).toBe(0);
   });
@@ -405,7 +413,7 @@ describe("tuning", () => {
   it("shows the original game's bytes after edits, with a way back to the latest", async () => {
     const studio = await openWorkspace();
     const card = await askAgent();
-    fireEvent.click(card.getByRole("button", { name: "Approve" }));
+    await approve(card);
     await waitFor(() => expect(studio.headRev()).toBe(1));
     const preview = within(dock() as HTMLElement);
     fireEvent.click(await preview.findByRole("button", { name: /^Look inside Lantern Keep/ }));

@@ -1,12 +1,14 @@
 .crt-proposal-list,
 .crt-proposal-card,
-.crt-proposal-diff {
+.crt-suggested-record {
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
 }
 .crt-proposal-card {
-  padding: var(--crt-space-3);
+  --crt-card-pad: var(--crt-space-3);
+  container: crt-card / inline-size;
+  padding: var(--crt-card-pad);
   background: var(--crt-stone-well);
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-value);
@@ -16,43 +18,54 @@
   margin: 0;
   font-size: var(--crt-text-sm);
 }
-.crt-diff-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 16px 200px;
-  align-items: center;
-  gap: var(--crt-space-3);
+.crt-suggested-record + .crt-suggested-record {
+  padding-top: var(--crt-space-3);
+  border-top: 1px solid var(--crt-stone-border);
 }
-.crt-diff-now .crt-cast-content {
-  padding: var(--crt-space-3) var(--crt-space-4);
+@container crt-card (width >= 600px) {
+  .crt-record-change[data-result] {
+    display: grid;
+    grid-template-columns: 324px minmax(0, 1fr);
+    gap: var(--crt-space-5);
+    align-items: start;
+  }
 }
-/* The row and the card already show both words; the casting keeps them for screen readers. */
-.crt-diff-row :is(.crt-cast-value-head, .crt-cast-value-label) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
+/* Stays in view while a long suggestion scrolls by. In Records it sits on the form's own footer. */
+.crt-proposal-foot {
+  position: sticky;
+  /* A pixel over the edge, or rows show through under it at some zoom levels. */
+  bottom: -1px;
+  z-index: 2;
+  min-height: 52px;
+  box-sizing: border-box;
+  margin: 0 calc(-1 * var(--crt-card-pad)) calc(-1 * var(--crt-card-pad));
+  padding: var(--crt-space-1) var(--crt-card-pad);
+  background: inherit;
+  border-top: 1px solid var(--crt-stone-border);
+  border-radius: 0 0 var(--crt-radius-value) var(--crt-radius-value);
 }
-.crt-diff-was,
-.crt-diff-arrow {
-  color: var(--kb-color-muted, #96a0b5);
+.crt-inspector .crt-proposal-foot {
+  bottom: calc(52px - var(--crt-pane-pad));
 }
 .crt-proposal-foot,
-.crt-proposal-links {
+.crt-proposal-links,
+.crt-proposal-actions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--crt-space-2);
 }
+.crt-proposal-foot > .crt-slim-alert {
+  flex: 1 0 100%;
+  box-sizing: border-box;
+}
 .crt-proposal-links {
-  flex: 1;
+  flex: 1 1 auto;
+}
+.crt-proposal-actions {
+  margin-left: auto;
 }
 .crt-reject-btn {
   border-color: var(--kb-color-danger, #e5534b);
   color: var(--kb-color-danger, #e5534b);
-}
-.crt-diff-row .kb-numberfield-group:has(input[readonly]) button {
-  visibility: hidden;
 }

@@ -311,3 +311,20 @@ describe("App", () => {
     expect(pressReload()).toBe(false);
   });
 });
+
+describe("the browser preview's suggestion", () => {
+  it("is approved in the chat, where its before and after stay", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    expect(card.getByRole("button", { name: "Use Key" })).toBeTruthy();
+    const approve = card.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+
+    expect(await card.findByText("3 changes, saved")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /· v1$/ })).toBeTruthy();
+    const side = (name: string) => card.getByRole("figure", { name }).textContent;
+    await waitFor(() => expect(side("Before")).toContain("CAPTAIN MARA"));
+    expect(side("After")).toContain("WARDEN MARA");
+  });
+});

@@ -11,14 +11,22 @@ function paneOf(row: HTMLElement): HTMLElement | null {
   return null;
 }
 
+/** Where the result ends, while it stays put over the rows that scroll by. */
+function coveredTo(row: HTMLElement): number {
+  const result = row.closest(".crt-record-change")?.querySelector(".crt-result-block");
+  const stays = result && getComputedStyle(result).position === "sticky";
+  return stays ? result.getBoundingClientRect().bottom : Number.NEGATIVE_INFINITY;
+}
+
 /** Scrolls only when the pane, the result or the footer cuts the row off, and only that far. */
 export function showRow(row: HTMLElement) {
   const pane = paneOf(row);
   if (!pane) return;
-  const result = row.closest(".crt-record-change")?.querySelector(".crt-result-block");
-  const footer = row.closest("form")?.querySelector(".crt-inspector-foot");
+  const footer =
+    row.closest(".crt-proposal-card")?.querySelector(".crt-proposal-foot") ??
+    row.closest("form")?.querySelector(".crt-inspector-foot");
   const edges = pane.getBoundingClientRect();
-  const top = Math.max(edges.top, result?.getBoundingClientRect().bottom ?? edges.top);
+  const top = Math.max(edges.top, coveredTo(row));
   const bottom = Math.min(edges.bottom, footer?.getBoundingClientRect().top ?? edges.bottom);
   const { top: rowTop, bottom: rowBottom } = row.getBoundingClientRect();
   if (rowTop < top + CLEARANCE) pane.scrollTop += rowTop - top - CLEARANCE;

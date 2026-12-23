@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
@@ -803,9 +803,10 @@ describe("SchemaInspector", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Find record/i }));
     fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
 
-    const kind = await screen.findByRole("combobox", { name: "Kind" });
-    expect(kind.textContent).toBe("Text");
-    expect(screen.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
+    // The chat's suggestion has a value called Kind as well.
+    const record = within(await screen.findByRole("form", { name: "ROM Sections record" }));
+    expect((await record.findByRole("combobox", { name: "Kind" })).textContent).toBe("Text");
+    expect(record.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
   });
 
   describe("preview", () => {

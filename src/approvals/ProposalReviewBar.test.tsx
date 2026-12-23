@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
+import { type MadeUpRecord, previewMadeUp } from "../ipc/madeUpPatrols";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard } from "./ProposalCard";
 import { ProposalReviewBar } from "./ProposalReviewBar";
@@ -37,11 +38,22 @@ const RECORD: EntityRecord = {
   },
 };
 
-function makeClient(invokeCommand = vi.fn()): StudioClient {
+/** Answers `change_preview` from `others` and the open record; the rest goes to `invokeCommand`. */
+function makeClient(
+  invokeCommand: StudioClient["invokeCommand"] = vi.fn(),
+  others: readonly EntityRecord[] = [],
+): StudioClient {
+  const view = (record: MadeUpRecord) => ({ record, names: {}, limits: {}, outcome: null });
+  const find = (schemaId: string, id: string) =>
+    [...others, RECORD].find((r) => r.schema_id === schemaId && r.id === id) ?? RECORD;
   return {
     mode: "tauri",
     listCommands: vi.fn().mockResolvedValue([]),
-    invokeCommand,
+    invokeCommand: async (name, params) => {
+      if (name !== "change_preview") return invokeCommand(name, params);
+      const { project_id, rev, edits } = params;
+      return { project_id, rev, records: previewMadeUp(edits, find, () => ({ view })) };
+    },
     subscribeStudioEvents: () => () => {},
   };
 }
@@ -71,7 +83,7 @@ function makeProposal(overrides: Partial<ProposalSummary> = {}): ProposalSummary
 }
 
 describe("ProposalReviewBar", () => {
-  it("renders Before/After field diffs with clear CastValue and fills on Approve", async () => {
+  it("shows what each value was, and fills them with colour on Approve", async () => {
     const invokeCommand = vi.fn().mockResolvedValue({ rev: 4 });
     const onCommitted = vi.fn();
     const { container } = render(
@@ -86,105 +98,67 @@ describe("ProposalReviewBar", () => {
         onCommitted={onCommitted}
       />,
     );
-
-    expect(screen.getByText("160")).toBeTruthy();
-    expect(screen.getByText("OLD_NAME")).toBeTruthy();
-    expect(screen.getByText("NEW_NAME")).toBeTruthy();
-    const clearSurface = container.querySelector('[data-cast-state="clear"]');
-    expect(clearSurface).not.toBeNull();
+    const states = () =>
+      [...container.querySelectorAll<HTMLElement>(".crt-value-row")].map((r) => r.dataset.state);
+    expect(await screen.findByRole("button", { name: "Put offset back to 160" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Put title back to OLD_NAME" })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe("NEW_NAME");
+    expect(states()).toEqual(["proposed", "proposed"]);
 
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
-
-    await waitFor(() => {
-      expect(invokeCommand).toHaveBeenCalledWith("changes_commit", {
-        project_id: "proj-1",
-        proposal_id: "prop-1",
-      });
+    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(4));
+    expect(invokeCommand).toHaveBeenCalledWith("changes_commit", {
+      project_id: "proj-1",
+      proposal_id: "prop-1",
     });
-    expect(onCommitted).toHaveBeenCalledWith(4);
-    expect(container.querySelector('[data-cast-state="filled"]')).not.toBeNull();
+    expect(states()).toEqual(["committed", "committed"]);
+    expect(screen.getByText("was OLD_NAME")).toBeTruthy();
   });
 
-  it("shows a suggestion for several records, each under its own name", async () => {
+  it("puts the open record first when a suggestion covers others", async () => {
     const edit = (id: string, value: number) => ({
       schema_id: "rom_sections",
       id,
       changes: { offset: { kind: "u32", value } },
     });
-    const patches = [{ offset: 160, bytes: [192, 0, 0, 0] }];
     const several = (...edits: readonly object[]) =>
       makeProposal({
         id: `prop-${edits.length}`,
-        patch_json: JSON.stringify({ kind: "byte_patches", patches, edits }),
+        expected_revision: 2,
+        patch_json: JSON.stringify({ kind: "byte_patches", patches: [], edits }),
       });
-    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
-      if (name !== "entity_get_batch") return { rev: 4 };
-      const other = { ...RECORD.fields, title: { kind: "text", value: "INTRO" } };
-      const records = [{ schema_id: "rom_sections", id: "hdr-intro", fields: other }];
-      return { project_id: "proj-1", rev: params.rev, records };
-    });
+    const intro: EntityRecord = {
+      ...RECORD,
+      id: "hdr-intro",
+      fields: { ...RECORD.fields, title: { kind: "text", value: "INTRO" } },
+    };
+    const client = makeClient(vi.fn(), [intro]);
+    const asked = vi.spyOn(client, "invokeCommand");
     render(
       <ProposalReviewBar
         projectId="proj-1"
         headRev={3}
         schema={SCHEMA}
         record={RECORD}
-        subject="OLD_NAME"
         proposals={[
           several(edit("hdr-intro", 170), edit("hdr-title", 192)),
           several(edit("hdr-intro", 170)),
         ]}
-        client={makeClient(invokeCommand)}
+        client={client}
         nowMs={1_900_000}
       />,
     );
 
     // The second one doesn't touch the open record.
-    const card = screen.getByRole("article", { name: "Suggestion for 2 records" });
-    const intro = within(await within(card).findByRole("group", { name: "INTRO" }));
-    const title = within(within(card).getByRole("group", { name: "OLD_NAME" }));
-    expect(intro.getByText("160")).toBeTruthy();
-    expect((intro.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
-    expect((title.getByLabelText("Offset") as HTMLInputElement).value).toBe("192");
-    // Only one record can be edited here, and the edited copy would drop the others.
-    expect((title.getByLabelText("Offset") as HTMLInputElement).readOnly).toBe(true);
-
-    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
-    await waitFor(() =>
-      expect(invokeCommand).toHaveBeenCalledWith("changes_commit", {
-        project_id: "proj-1",
-        proposal_id: "prop-2",
-      }),
-    );
-  });
-
-  it("shows every record as it is now, even in an out-of-date suggestion", async () => {
-    const edit = (id: string) => ({ schema_id: "rom_sections", id, changes: {} });
-    const edits = [edit("hdr-title"), edit("hdr-intro")];
-    const invokeCommand = vi.fn(async (_name: string, params: Record<string, unknown>) => ({
-      project_id: "proj-1",
-      rev: params.rev,
-      records: [{ ...RECORD, id: "hdr-intro" }],
-    }));
-    render(
-      <ProposalReviewBar
-        projectId="proj-1"
-        headRev={5}
-        schema={SCHEMA}
-        record={RECORD}
-        proposals={[
-          makeProposal({
-            patch_json: JSON.stringify({ kind: "byte_patches", patches: [], edits }),
-          }),
-        ]}
-        client={makeClient(invokeCommand)}
-        nowMs={1_900_000}
-      />,
-    );
-    // Both have the same name, so each also gets its number.
-    const names = ["hdr-title", "hdr-intro"].map((id) => `OLD_NAME (record ${id} in ROM Sections)`);
-    for (const name of names) expect(await screen.findByRole("group", { name })).toBeTruthy();
-    expect(invokeCommand.mock.calls.map(([, params]) => params.rev)).toEqual([5]);
+    const card = within(screen.getByRole("article", { name: "Suggestion for 2 records" }));
+    await card.findByRole("group", { name: "INTRO" });
+    const names = card.getAllByRole("heading", { level: 5 }).map((h) => h.textContent);
+    expect(names).toEqual(["OLD_NAME", "INTRO"]);
+    const offset = (name: string) =>
+      within(card.getByRole("group", { name })).getByLabelText<HTMLInputElement>("Offset").value;
+    expect([offset("OLD_NAME"), offset("INTRO")]).toEqual(["192", "170"]);
+    // It is out of date, so it shows the version it was made for.
+    expect(asked.mock.calls.map(([, params]) => params.rev)).toEqual([2]);
   });
 
   it("won't approve a suggestion with damaged detail, but can reject it", async () => {
@@ -324,14 +298,13 @@ describe("ProposalReviewBar", () => {
         projectId="proj-1"
         headRev={3}
         schemas={[SCHEMA]}
-        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}
         onCommitted={onCommitted}
       />,
     );
-    const offset = screen.getByLabelText("Offset");
+    const offset = await screen.findByLabelText("Offset");
     fireEvent.change(offset, { target: { value: "200" } });
     fireEvent.blur(offset);
     fireEvent.click(screen.getByRole("button", { name: "Approve with edits" }));
@@ -360,13 +333,12 @@ describe("ProposalReviewBar", () => {
         projectId="proj-1"
         headRev={3}
         schemas={[SCHEMA]}
-        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}
       />,
     );
-    const offset = screen.getByLabelText("Offset");
+    const offset = await screen.findByLabelText("Offset");
     fireEvent.change(offset, { target: { value: "200" } });
     fireEvent.blur(offset);
     fireEvent.click(screen.getByRole("button", { name: "Approve with edits" }));
@@ -379,7 +351,7 @@ describe("ProposalReviewBar", () => {
     ).toEqual(["prop-edited"]);
   });
 
-  it("keeps Enter in a suggestion's number box from saving the record around it", () => {
+  it("keeps Enter in a suggestion's number box from saving the record around it", async () => {
     render(
       <ProposalReviewBar
         projectId="proj-1"
@@ -392,17 +364,16 @@ describe("ProposalReviewBar", () => {
       />,
     );
     const enter = (target: HTMLElement) => fireEvent.keyDown(target, { key: "Enter" });
-    expect(enter(screen.getByLabelText("Offset"))).toBe(false);
+    expect(enter(await screen.findByLabelText("Offset"))).toBe(false);
     expect(enter(screen.getByRole("button", { name: "Approve" }))).toBe(true);
   });
 
-  it("says why it expired if that happens while the card is open", () => {
+  it("says why it expired if that happens while the card is open", async () => {
     const card = (nowMs?: number) => (
       <ProposalCard
         projectId="proj-1"
         headRev={3}
         schemas={[SCHEMA]}
-        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient()}
         nowMs={nowMs}
@@ -410,8 +381,10 @@ describe("ProposalReviewBar", () => {
     );
     const clock = vi.spyOn(Date, "now").mockReturnValue(1_900_000);
     render(card());
+    await screen.findByLabelText("Offset");
     clock.mockReturnValue(2_100_000);
     fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    expect(screen.getAllByText(/^Expired. Ask the agent for a new one/)).not.toHaveLength(0);
     expect(screen.queryByText("Waiting for you")).toBeNull();
     clock.mockRestore();
   });

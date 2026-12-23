@@ -196,3 +196,19 @@ export function ValueRow(p: ValueRowProps) {
     </div>
   );
 }
+
+type SavedRowProps = Pick<ValueRowProps, "field" | "base" | "value" | "names">;
+
+/** A value once it is saved: a plain label, with what it was. */
+export function SavedRow({ field, base, value, names }: SavedRowProps) {
+  const changed = base !== undefined && !fieldValuesEqual(base, value);
+  return (
+    <div className="crt-value-row" data-field={field.name} data-state="committed">
+      <span className="crt-value-label">{field.label}</span>
+      <span className="crt-value-saved">
+        <span>{shownValue(value, names)}</span>
+        {changed && <span className="crt-value-was">was {shownValue(base, names)}</span>}
+      </span>
+    </div>
+  );
+}

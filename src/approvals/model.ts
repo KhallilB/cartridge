@@ -114,8 +114,8 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
       if (!edit.ok) return edit;
       return { ok: true, value: { kind: "record_edits", edits: [edit.value], totalBytes } };
     }
-    const hasDetail = raw.edits !== undefined && raw.edits !== null;
-    const edits = hasDetail ? parseRecordEdits(raw.edits) : null;
+    const hasDetail = [raw.edits, raw.fields].some((v) => v !== undefined && v !== null);
+    const edits = parseRecordEdits(raw.edits);
     if (edits) return { ok: true, value: { kind: "record_edits", edits, totalBytes } };
     return {
       ok: true,

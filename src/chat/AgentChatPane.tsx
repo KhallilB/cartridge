@@ -15,7 +15,6 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
@@ -48,7 +47,6 @@ export interface AgentChatPaneProps {
   readonly schemas?: readonly EntitySchema[];
   readonly activity: readonly StudioEvent[];
   readonly proposals: readonly ProposalSummary[];
-  readonly scheme?: SchemeId;
   readonly agentStatus?: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
@@ -113,7 +111,7 @@ function useStickToEnd(changed: unknown) {
 
 /** The conversation is the workspace: asking, deciding and going back all happen here. */
 export function AgentChatPane(props: AgentChatPaneProps) {
-  const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
+  const { client, projectId, headRev, loadedRev = null, activity, proposals } = props;
   const {
     schemas = EMPTY_SCHEMAS,
     onLoadLatest,
@@ -291,7 +289,6 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             proposal={row.proposal}
             schemas={schemas}
             checkpoints={saved.items}
-            scheme={scheme}
             links={props.links}
             onCommitted={onCommitted}
             onBeforeApprove={onBeforeCommit}

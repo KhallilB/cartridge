@@ -222,6 +222,34 @@
 .crt-value-row:not([data-state="default"]) .kb-input-control {
   padding-right: calc(var(--crt-value-old) + var(--crt-space-1));
 }
+/* Approving sends one straight line across, 10° off upright, with the colour behind it. */
+.crt-value-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-3);
+  min-width: 0;
+  min-height: var(--crt-value-height);
+  box-sizing: border-box;
+  padding: 3px 10px;
+  background: linear-gradient(100deg, var(--crt-value-fill) 50%, transparent 50%) 0 0 / 250% 100%;
+  border-radius: var(--crt-radius-control);
+  color: var(--crt-value-ink);
+  overflow-wrap: anywhere;
+}
+[data-just-saved] .crt-value-saved {
+  animation: crt-value-fill var(--crt-settle);
+}
+@keyframes crt-value-fill {
+  from {
+    background-position-x: 100%;
+    color: var(--kb-color-fg);
+  }
+}
+.crt-value-was {
+  font-size: 12px;
+  text-align: right;
+}
 .crt-value-note {
   grid-column: 2;
   padding: 0 0 var(--crt-space-1) 10px;

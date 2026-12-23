@@ -10,12 +10,16 @@ function scrolledBy(top: number, bottom: number) {
     <div id="pane" style="overflow-y: auto">
       <form>
         <div class="crt-record-change">
-          <div class="crt-result-block"></div>
+          <div class="crt-result-block" style="position: sticky"></div>
           <div id="row"></div>
         </div>
         <div class="crt-inspector-foot"></div>
       </form>
     </div>`;
+  return scrollBy("crt-inspector-foot", top, bottom);
+}
+
+function scrollBy(footer: string, top: number, bottom: number) {
   const place = (selector: string, from: number, to: number) => {
     const el = document.querySelector<HTMLElement>(selector) as HTMLElement;
     el.getBoundingClientRect = () => new DOMRect(0, from, 300, to - from);
@@ -25,10 +29,25 @@ function scrolledBy(top: number, bottom: number) {
   Object.defineProperty(pane, "scrollHeight", { value: 1000 });
   Object.defineProperty(pane, "clientHeight", { value: 400 });
   place(".crt-result-block", 100, 160);
-  place(".crt-inspector-foot", 450, 500);
+  place(`.${footer}`, 450, 500);
   pane.scrollTop = 200;
   showRow(place("#row", top, bottom));
   return pane.scrollTop - 200;
+}
+
+/** The same pane around a suggestion, whose result scrolls away and whose own footer stays. */
+function scrolledInCard(top: number, bottom: number) {
+  document.body.innerHTML = `
+    <div id="pane" style="overflow-y: auto">
+      <article class="crt-proposal-card">
+        <div class="crt-record-change">
+          <div class="crt-result-block"></div>
+          <div id="row"></div>
+        </div>
+        <div class="crt-proposal-foot"></div>
+      </article>
+    </div>`;
+  return scrollBy("crt-proposal-foot", top, bottom);
 }
 
 describe("showRow", () => {
@@ -42,5 +61,12 @@ describe("showRow", () => {
     ["below the pane", 600, 636, 194],
   ])("moves a row %s only as far as it needs", (_, top, bottom, moved) => {
     expect(scrolledBy(top, bottom)).toBe(moved);
+  });
+
+  it.each([
+    ["beside the result", 110, 146, 0],
+    ["partly under the card's footer", 430, 466, 24],
+  ])("moves a suggestion's row %s only as far as it needs", (_, top, bottom, moved) => {
+    expect(scrolledInCard(top, bottom)).toBe(moved);
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { RecordEdit } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { EntitySchema } from "../ipc/types";
+import type { EntitySchema, ErrorPayload } from "../ipc/types";
 import { type PreviewRecord, parseChangePreview } from "./model";
 
 export type { PreviewRecord } from "./model";
@@ -14,6 +14,8 @@ export type PreviewState =
   | {
       readonly status: "failed";
       readonly message: string;
+      /** True when the runtime won't take these edits, so saving them would fail too. */
+      readonly refused: boolean;
       readonly last: readonly PreviewRecord[] | null;
       /** True while newer edits are being worked out. */
       readonly updating: boolean;
@@ -126,7 +128,7 @@ interface Answer {
   readonly subject: string;
   readonly question: string;
   readonly records: readonly PreviewRecord[] | null;
-  readonly failure: string | null;
+  readonly failure: ErrorPayload | null;
 }
 
 /** Works out what these edits do, once they stop changing for `delayMs`. */
@@ -163,7 +165,7 @@ export function usePreview(
       previewEdits(client, project, version, asked, schemas).then(
         (records) =>
           settle((last) => ({ failure: null, records: keepLastGood(records, last ?? []) })),
-        (e) => settle((last) => ({ failure: parseErrorPayload(e).message, records: last })),
+        (e) => settle((last) => ({ failure: parseErrorPayload(e), records: last })),
       );
     }, delayMs);
     return () => {
@@ -176,6 +178,9 @@ export function usePreview(
   if (!held || held.subject !== subject) return LOADING;
   const { records, failure } = held;
   const updating = held.question !== question;
-  if (failure !== null) return { status: "failed", message: failure, last: records, updating };
+  if (failure !== null) {
+    const refused = failure.code === "INVALID_PARAMS";
+    return { status: "failed", message: failure.message, refused, last: records, updating };
+  }
   return records ? { status: "ready", records, updating } : LOADING;
 }

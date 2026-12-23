@@ -32,6 +32,15 @@ describe("summarizeTools", () => {
       "Searched Enemies, 5 found",
     ],
     ["a running call", [call("entity_get", undefined, "started")], "Reading records…"],
+    ["a running preview", [call("change_preview", undefined, "started")], "Checking a change…"],
+    [
+      "a preview and what came of it",
+      [
+        call("change_preview", { records: [{ schema_id: "enemies", entity_id: "1" }] }),
+        call("entity_batch_propose", { id: "prop-1" }),
+      ],
+      "Checked a change · Suggested a change",
+    ],
     ["an unfamiliar command", [call("tile_paint", {})], "Tile paint"],
     [
       "a mix",

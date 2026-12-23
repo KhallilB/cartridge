@@ -11,7 +11,6 @@ import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import "./inspector.css";
 import {
@@ -52,7 +51,6 @@ export interface SchemaInspectorProps {
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
-  readonly scheme?: SchemeId;
   readonly proposals?: readonly ProposalSummary[];
   readonly agentFocus?: AgentFocus | null;
   readonly followAgent?: boolean;
@@ -310,7 +308,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           subject={p.title}
           proposals={p.proposals}
           client={p.client}
-          scheme={p.scheme}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
           onBeforeApprove={p.onBeforeCommit}

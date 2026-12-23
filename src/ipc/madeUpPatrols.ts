@@ -115,6 +115,9 @@ export const PATROL: MadeUpRecord = {
   },
 };
 
+/** What the made-up agent suggests for it. */
+export const PATROL_CHANGES: Fields = { rank: u8(3), beast_1: u8(15), level_1: u8(20) };
+
 const held = (value: unknown): unknown =>
   typeof value === "object" && value !== null && "value" in value ? value.value : undefined;
 const nameIn = (list: readonly string[], value: unknown) =>

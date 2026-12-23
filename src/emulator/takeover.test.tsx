@@ -105,6 +105,7 @@ function makeHarness() {
       }),
       sessionToken: async () => "tok",
       outsideAgents: async () => [],
+      connectAgent: async (id) => ({ id, installed: true, registration: "current" }),
       cancelInFlight,
     },
   };

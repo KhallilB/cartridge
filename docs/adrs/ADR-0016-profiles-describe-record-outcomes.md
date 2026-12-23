@@ -66,4 +66,5 @@ Owned by `src-tauri/src/sdk/`, `src-tauri/src/adapters/gen3/` and `src-tauri/pro
 - Fits [ADR-0010](ADR-0010-agnostic-authoring-ir-and-agent-reconciliation.md), which is still Proposed: links to records use its `EntityRef`.
 - Pixels travel as binary, following [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md).
 - [Design](../superpowers/specs/2026-12-22-record-outcomes-design.md) and [plan](../superpowers/plans/2026-12-22-record-outcomes.md)
+- [Adding a game](../adding-a-game.md) says what an adapter gives and what each part shows.
 - [CRT-079](../../.waveboard/tasks/CRT-079.md)

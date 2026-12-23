@@ -451,7 +451,7 @@ pub fn register_entity_commands(
                 validate_rev(r.rev)?;
                 if !(1..=MAX_ENTITY_BATCH_IDS).contains(&r.entity_ids.len()) {
                     return Err(RuntimeError::InvalidParams(format!(
-                        "entity_ids must hold 1..={MAX_ENTITY_BATCH_IDS} ids"
+                        "Ask for 1 to {MAX_ENTITY_BATCH_IDS} records at a time"
                     )));
                 }
                 let game =
@@ -636,11 +636,6 @@ pub fn register_entity_commands(
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.request_id, "request_id")?;
                 validate_rev(Some(r.expected_revision))?;
-                if !(1..=MAX_ENTITY_BATCH_EDITS).contains(&r.edits.len()) {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
-                    )));
-                }
                 let asked = merge_edits(r.edits, false)?;
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, None).await?;
@@ -767,6 +762,11 @@ pub(super) fn merge_edits(
     items: Vec<EntityEditItem>,
     allow_empty: bool,
 ) -> Result<Vec<EntityEditItem>, RuntimeError> {
+    if !(1..=MAX_ENTITY_BATCH_EDITS).contains(&items.len()) {
+        return Err(RuntimeError::InvalidParams(format!(
+            "Send 1 to {MAX_ENTITY_BATCH_EDITS} edits at a time"
+        )));
+    }
     let mut edits: Vec<EntityEditItem> = Vec::with_capacity(items.len());
     for item in items {
         require_non_empty(&item.schema_id, "edits.schema_id")?;

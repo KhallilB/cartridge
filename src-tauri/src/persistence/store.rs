@@ -625,7 +625,9 @@ impl ProjectStore {
         max_bytes: usize,
     ) -> StoreResult<CheckpointListResponse> {
         if limit == 0 || limit > MAX_CHECKPOINT_LIST_LIMIT || max_bytes == 0 {
-            return Err(E::InvalidInput("invalid checkpoint list bounds".into()));
+            return Err(E::InvalidInput(format!(
+                "limit must be 1 to {MAX_CHECKPOINT_LIST_LIMIT}"
+            )));
         }
         let off =
             i64::try_from(offset).map_err(|_| E::InvalidInput("offset is too large".into()))?;
@@ -884,9 +886,9 @@ fn write_chk(
 ) -> StoreResult<Checkpoint> {
     let t = label.trim();
     if pid.trim().is_empty() || t.is_empty() || t.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
-        return Err(E::InvalidInput(
-            "checkpoint label must be 1..=256 chars".into(),
-        ));
+        return Err(E::InvalidInput(format!(
+            "A checkpoint needs a name of at most {MAX_CHECKPOINT_LABEL_LEN} characters"
+        )));
     }
     let mut buf = [0u8; 8];
     getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;

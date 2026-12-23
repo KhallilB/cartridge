@@ -79,11 +79,6 @@ pub(super) fn register_preview_command(
                 let r: ChangePreviewParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
-                if !(1..=MAX_ENTITY_BATCH_EDITS).contains(&r.edits.len()) {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
-                    )));
-                }
                 let edits = merge_edits(r.edits, true)?;
                 let game =
                     read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)

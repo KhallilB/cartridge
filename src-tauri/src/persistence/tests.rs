@@ -564,11 +564,12 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
             crate::persistence::store::CheckpointKind::Manual,
             41
         ),
-        Err(PersistenceError::InvalidInput(_))
+        Err(PersistenceError::InvalidInput(why))
+            if why == "A checkpoint needs a name of at most 256 characters"
     ));
     assert!(matches!(
         store.list_checkpoints_page("p1", 0, 201, 64 * 1024),
-        Err(PersistenceError::InvalidInput(_))
+        Err(PersistenceError::InvalidInput(why)) if why == "limit must be 1 to 200"
     ));
 
     // Rewind to c0 creates forward-only rev 2 without duplicating blobs or mutating history.

@@ -171,13 +171,14 @@ async fn entity_get_batch_reads_many_records_with_one_verification() {
     }
     assert_eq!(batch["records"], json!(singles));
 
-    for (why, ids) in [
-        ("empty", vec![]),
-        ("unknown id", vec!["1".into(), "99999".into()]),
-        ("over the count limit", vec!["1".to_owned(); 101]),
-    ] {
-        let err = read(ids).await.expect_err(why);
-        assert_eq!(err.code(), "INVALID_PARAMS", "{why}");
+    let unknown = read(vec!["1".into(), "99999".into()]).await;
+    assert_eq!(unknown.expect_err("unknown id").code(), "INVALID_PARAMS");
+    for count in [0, 101] {
+        let err = read(vec!["1".into(); count])
+            .await
+            .expect_err("wrong number of records");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        assert_eq!(err.to_string(), "Ask for 1 to 100 records at a time");
     }
 }
 

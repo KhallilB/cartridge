@@ -695,6 +695,24 @@ async fn a_reply_over_one_mebibyte_says_ask_for_fewer() {
 }
 
 #[tokio::test]
+async fn too_few_or_too_many_edits_says_how_many_work() {
+    let studio = Studio::emerald("preview-count").await;
+    let edit = json!({"schema_id": "trainers", "entity_id": "0", "fields": {}});
+    for count in [0, 101] {
+        let edits = Value::from(vec![edit.clone(); count]);
+        let preview = json!({"project_id": "p1", "edits": edits});
+        for result in [
+            studio.call("change_preview", preview).await,
+            studio.propose(0, edits).await,
+        ] {
+            let err = result.expect_err("wrong number of edits");
+            assert_eq!(err.code(), "INVALID_PARAMS");
+            assert_eq!(err.to_string(), "Send 1 to 100 edits at a time");
+        }
+    }
+}
+
+#[tokio::test]
 async fn works_for_a_game_that_is_not_pokemon() {
     let studio = Studio::dungeon("preview-dungeon", DungeonAdapter::default()).await;
     let preview = studio

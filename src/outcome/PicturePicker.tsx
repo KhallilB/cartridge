@@ -7,6 +7,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { Glide } from "../ui/Glide";
 import { Sprite } from "./Sprite";
 import type { NameEntry } from "./model";
 import { type PictureSource, usePictures } from "./usePictures";
@@ -51,8 +52,8 @@ function PictureGrid(
     event.preventDefault();
     const last = names.length - 1;
     const to = Number.isFinite(step) ? current + step : step < 0 ? 0 : last;
-    const cell = event.currentTarget.children[to];
-    if (!(cell instanceof HTMLElement)) return;
+    const cell = event.currentTarget.querySelectorAll<HTMLElement>("[role=option]")[to];
+    if (!cell) return;
     cell.focus({ preventScroll: true });
     cell.scrollIntoView?.({ block: "nearest" });
   };
@@ -74,6 +75,7 @@ function PictureGrid(
             key={entry.value}
             ref={i === current ? first : undefined}
             type="button"
+            className="crt-press"
             // biome-ignore lint/a11y/useSemanticElements: an option needs a select around it.
             role="option"
             aria-selected={entry.value === value}
@@ -86,6 +88,7 @@ function PictureGrid(
           </button>
         );
       })}
+      <Glide to='[aria-selected="true"]' />
     </div>
   );
 }

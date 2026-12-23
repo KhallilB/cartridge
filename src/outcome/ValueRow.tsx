@@ -156,6 +156,7 @@ export function ValueRow(p: ValueRowProps) {
       data-invalid={error ? true : undefined}
       data-locked={locked || undefined}
       data-pointed={highlight.has(field.name) || undefined}
+      data-glide={highlight.at === field.name || undefined}
       onPointerEnter={() => highlight.onHover(field.name)}
       onPointerLeave={() => highlight.onHover(null)}
       onFocus={() => highlight.onFocus(field.name)}
@@ -219,7 +220,7 @@ export function SavedRow({ field, base, value, names }: SavedRowProps) {
   return (
     <div className="crt-value-row" data-field={field.name} data-state="committed">
       <span className="crt-value-label">{field.label}</span>
-      <span className="crt-value-saved">
+      <span className="crt-value-saved crt-filled">
         <span>{shownValue(value, names)}</span>
         {changed && <span className="crt-value-was">was {shownValue(base, names)}</span>}
       </span>

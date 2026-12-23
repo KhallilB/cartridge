@@ -28,7 +28,7 @@ const NAMES = ["Hiker", "Black Belt", "Guard", "Scout", "Captain", "Warden"].map
 function show() {
   const { client, pictures } = pictureClient((id) => (id === 2 ? 0 : 1));
   const onPick = vi.fn();
-  function Harness() {
+  function Harness({ readOnly = false }: { readonly readOnly?: boolean }) {
     const [value, setValue] = useState(0);
     return (
       <PicturePicker
@@ -37,7 +37,7 @@ function show() {
         names={NAMES}
         value={value}
         source={{ client, projectId: "p1", rev: 3 }}
-        readOnly={false}
+        readOnly={readOnly}
         onPick={(next) => {
           onPick(next);
           setValue(next);
@@ -45,8 +45,8 @@ function show() {
       />
     );
   }
-  render(<Harness />);
-  return { onPick, pictures };
+  const { rerender } = render(<Harness />);
+  return { onPick, pictures, lock: () => rerender(<Harness readOnly />) };
 }
 
 const control = () => screen.getByRole("button", { name: /^Picture: / });
@@ -107,4 +107,13 @@ it("chooses a picture from the grid, by pointer and by keyboard", async () => {
   await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(control()));
   expect(onPick).toHaveBeenCalledTimes(2);
+});
+
+it("gives focus back to the control when a lock closes the grid", async () => {
+  const { lock } = show();
+  fireEvent.click(control());
+  await waitFor(() => expect(document.activeElement).toBe(cell("Hiker")));
+  lock();
+  await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(control()));
 });

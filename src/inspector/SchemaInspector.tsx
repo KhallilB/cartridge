@@ -13,6 +13,7 @@ import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
 import "./inspector.css";
 import {
@@ -34,6 +35,8 @@ export interface InspectorNotice {
   readonly type: "success";
 }
 
+/** What slides when a suggestion comes or goes. The footer stays at the pane's edge. */
+const PARTS = ":scope > :not(.crt-inspector-foot)";
 const NO_NAMES: ValueRowsProps["names"] = new Map();
 
 export interface SchemaInspectorProps {
@@ -86,6 +89,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   /** Saved, but not in the record shown until the new version is read. */
   const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
   const formRef = useRef<HTMLFormElement>(null);
+  useMakeRoom(formRef, PARTS);
+  // What comes from now on is news. What was there when the record opened is not.
+  useEffect(() => formRef.current?.setAttribute("data-live", ""), []);
   const statusRef = useRef<HTMLOutputElement>(null);
   const { limits = {}, names = NO_NAMES, followAgent, canFollow } = p;
   const isAgentFocused =

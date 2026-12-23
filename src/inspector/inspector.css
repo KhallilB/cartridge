@@ -1,5 +1,6 @@
 /* SchemaInspector layout on matte stone. */
 .crt-inspector {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-4);

@@ -289,6 +289,9 @@ export function ProposalCard(p: ProposalCardProps) {
       tabIndex={-1}
       className="crt-proposal-card"
       aria-label={`Suggestion for ${subject}`}
+      // Turned down, it lifts away. Approved, it goes into the game below it.
+      data-leave={saved ? "sink" : "lift"}
+      data-out-of-date={(open && !busy && !eligibility.eligible) || undefined}
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">

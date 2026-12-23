@@ -446,6 +446,13 @@ On one Mac, on the sample page only:
 - Corners, text sizes, weights and line heights were read back from the browser. All of Cartridge's are on the lists above.
 - No sideways scrolling at 390, 720 or 1280px wide.
 
+In Records and on suggestion cards, with made-up games:
+
+- Text is at least 6.1:1 in all eight schemes on the dark theme. With the light values and chalk stone it is at least 4.9:1. The app itself only shows the dark theme.
+- Changing one value 40 times, 70ms apart, on a record with six members: at most one frame over 25ms in Chromium at 60 fps. After followed within 110ms.
+- The same in a macOS web view: After followed within 135ms and no frame took longer than 51ms. Low Power Mode held it to 30 fps, so 60 fps there is still to be checked.
+- The result keeps its height when it splits, at 280, 380 and 480px, with two members and with six.
+
 ## Not checked
 
 - Windows, a screen reader, and the flat fallback beyond a solid colour.

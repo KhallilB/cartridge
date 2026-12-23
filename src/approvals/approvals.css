@@ -5,13 +5,31 @@
   flex-direction: column;
   gap: var(--crt-space-2);
 }
+.crt-proposal-list {
+  position: relative;
+}
 .crt-proposal-card {
   --crt-card-pad: var(--crt-space-3);
   container: crt-card / inline-size;
   padding: var(--crt-card-pad);
-  background: var(--crt-stone-well);
-  border: 1px solid var(--crt-stone-border);
+  background: var(--crt-slab);
   border-radius: var(--crt-radius-value);
+  box-shadow: var(--crt-depth-rest);
+}
+@media (forced-colors: active) {
+  .crt-proposal-card {
+    border: 1px solid;
+  }
+}
+/* One that comes while its record is open slides in. In the chat, its row does that. */
+.crt-inspector .crt-proposal-card {
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
+}
+@starting-style {
+  .crt-inspector[data-live] .crt-proposal-card {
+    opacity: 0;
+    translate: 0 -12px;
+  }
 }
 .crt-proposal-title,
 .crt-proposal-summary {
@@ -26,7 +44,7 @@
   border-top: 1px solid var(--crt-stone-border);
 }
 @container crt-card (width >= 600px) {
-  .crt-record-change[data-result] {
+  .crt-record-change[data-result]:not([data-pictured]:not([data-many])) {
     display: grid;
     grid-template-columns: 324px minmax(0, 1fr);
     gap: var(--crt-space-5);
@@ -35,8 +53,11 @@
 }
 /* Room for a few members' pictures at full size. */
 @container crt-card (width >= 640px) {
-  .crt-record-change[data-result]:not([data-many]):has(.crt-result-member .crt-sprite) {
+  .crt-record-change[data-result][data-pictured]:not([data-many]) {
+    display: grid;
     grid-template-columns: 356px minmax(0, 1fr);
+    gap: var(--crt-space-5);
+    align-items: start;
   }
 }
 /* With no result above, the row is the only place to read before and after, so it gets the width. */
@@ -66,6 +87,9 @@
   margin: 0 calc(-1 * var(--crt-card-pad)) calc(-1 * var(--crt-card-pad));
   padding: var(--crt-space-1) var(--crt-card-pad);
   background: inherit;
+  box-shadow: inherit;
+  /* Only the edges below its top line, so the card still ends in one lit slab. */
+  clip-path: inset(0 0 -20px);
   border-top: 1px solid var(--crt-stone-border);
   border-radius: 0 0 var(--crt-radius-value) var(--crt-radius-value);
 }

@@ -46,14 +46,17 @@ button.crt-byte-address:focus-visible {
 .crt-byte-row > mark {
   padding: 1px 2px;
   margin-inline: -2px;
-  background: none;
+  background: var(--crt-clear-face);
   border-radius: var(--crt-radius-mark);
-  box-shadow: inset 0 0 0 1px var(--crt-clear-edge);
+  box-shadow: var(--crt-clear-cut);
   color: var(--kb-color-fg);
   font-weight: var(--crt-weight-semibold);
 }
 [data-state="committed"] .crt-byte-row > mark {
-  background: var(--crt-lead-body);
-  box-shadow: none;
+  background: var(--crt-fill) 0 0 / 250% 100% no-repeat;
+  box-shadow: var(--crt-set-edge);
   color: var(--kb-color-action-fg);
+}
+[data-just-saved] .crt-byte-row > mark {
+  animation: crt-fill var(--crt-settle);
 }

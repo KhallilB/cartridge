@@ -1,6 +1,7 @@
-import { type CSSProperties, useState } from "react";
+import { type CSSProperties, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { type PartLinks, Result } from "./Result";
 import { ValueRows, type ValueRowsProps } from "./ValueRows";
 import {
@@ -12,7 +13,6 @@ import {
   withTitles,
 } from "./model";
 import { useHighlight } from "./useHighlight";
-import "./result.css";
 
 export interface RecordChangeProps
   extends Pick<
@@ -41,6 +41,8 @@ export interface RecordChangeProps
 
 /** More than this get a smaller picture above them. */
 const MANY_MEMBERS = 3;
+/** What slides when a member joins, or a reason appears under a value. */
+const ROWS = ".crt-value-row, .crt-value-heading, .crt-value-details";
 
 /** The runtime starts a reason with the value's name, which its row already shows. */
 function withoutLabel(reason: string, label: string): string {
@@ -108,13 +110,28 @@ export function RecordChange(p: RecordChangeProps) {
     },
   };
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
+  const pieces = p.pictures ? [now, next] : [];
+  const pictured = pieces.some((o) => o?.members.some((member) => member.picture));
+  // Only what is saved sets this, so that no change moves the values below.
+  const details = now?.main.details.length ?? 0;
+  const rev = p.pictures?.rev;
+  const [editedAt, setEditedAt] = useState(rev);
+  if (changed && editedAt !== rev) setEditedAt(rev);
+  const root = useRef<HTMLDivElement>(null);
+  useMakeRoom(root, ROWS);
 
   return (
     <div
+      ref={root}
       className="crt-record-change"
       data-result={now ? true : undefined}
       data-many={members > MANY_MEMBERS || undefined}
-      style={{ "--crt-result-members": members } as CSSProperties}
+      data-tall={members > MANY_MEMBERS || (pictured && members === MANY_MEMBERS) || undefined}
+      data-pictured={pictured || undefined}
+      data-portrait={pieces.some((o) => o?.main.picture) || undefined}
+      data-fresh={(!changed && editedAt !== rev) || undefined}
+      data-details={details}
+      style={{ "--crt-result-members": members, "--crt-result-details": details } as CSSProperties}
     >
       {(now || unplaced) && (
         <div className="crt-result-block">

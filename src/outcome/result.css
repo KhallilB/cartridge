@@ -1,12 +1,25 @@
 /*
- * The result's height depends only on how many members there are, so a change moves nothing below.
- * The rows use it to stay clear of the result when keyboard focus scrolls to them.
+ * One rule for the result's height. It goes by what is saved, how many members either side has and
+ * how wide the result is, so a change never moves the values below. Rows use it to stay clear of
+ * the result when focus scrolls to them.
  */
 .crt-record-change {
+  container: crt-record / inline-size;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+/* A list that opens here lies over the footer below it. */
+.crt-record-change:has([aria-expanded="true"]) {
+  z-index: 3;
+}
+:where(.crt-record-change) > * {
+  --crt-result-line: 24px;
   --crt-result-picture: 0px;
   --crt-result-title: 40px;
   --crt-result-member: 26px;
-  --crt-result-member-narrow: calc(2 * var(--crt-result-member));
+  --crt-result-small: 36px;
   --crt-result-height: calc(
     18px +
     2 *
@@ -16,40 +29,69 @@
     var(--crt-result-members) *
     var(--crt-result-member)
   );
-  display: flex;
-  flex-direction: column;
-  gap: var(--crt-space-3);
 }
-.crt-record-change:has(.crt-result-picture) {
-  --crt-result-picture: 132px;
-}
-.crt-record-change:where(:has(.crt-result-member .crt-sprite)) {
-  --crt-result-member: 40px;
-  --crt-result-member-narrow: 54px;
+:where(.crt-record-change[data-portrait]) > * {
+  --crt-result-picture: 136px;
 }
 /* With many members the large picture would leave its values no room. */
-.crt-record-change[data-many]:has(.crt-result-picture) {
-  --crt-result-picture: 68px;
+:where(.crt-record-change[data-portrait][data-many]) > * {
+  --crt-result-picture: 72px;
 }
-/* Two or more details have no room beside the title, so each gets a line under it if it needs one. */
-.crt-record-change:has(.crt-result-main > :nth-child(3)) {
-  --crt-result-title: 60px;
-}
-.crt-record-change:has(.crt-result-main > :nth-child(4)) {
-  --crt-result-title: 80px;
+:where(.crt-record-change[data-pictured]) > * {
+  --crt-result-member: 40px;
 }
 @media (pointer: coarse), (width <= 580px) {
-  .crt-record-change.crt-record-change {
+  :where(.crt-record-change) > * {
+    --crt-result-line: var(--kb-control-touch-min);
     --crt-result-title: var(--kb-control-touch-min);
     --crt-result-member: var(--kb-control-touch-min);
   }
 }
+/* Two or more details have no room beside the title, so each gets a line under it. */
+:where(.crt-record-change:not([data-details="0"], [data-details="1"])) > * {
+  --crt-result-title: calc((1 + var(--crt-result-details)) * var(--crt-result-line));
+}
+/* Too narrow for a name beside its details twice over, so they go under it. */
+@container crt-record (width < 296px) {
+  :where(.crt-record-change[data-portrait]) > * {
+    --crt-result-picture: 72px;
+  }
+  :where(.crt-record-change[data-details="1"]) > * {
+    --crt-result-title: calc(2 * var(--crt-result-line));
+  }
+  :where(.crt-record-change:not([data-pictured])) > * {
+    --crt-result-member: calc(2 * max(26px, var(--crt-result-line)));
+  }
+  :where(.crt-record-change[data-pictured]) > * {
+    --crt-result-member: 56px;
+  }
+}
+/*
+ * Pictures of a few members are full size where the longest names still fit beside them. It goes by
+ * the whole result, so nothing changes size when Now becomes Now and After.
+ */
+@container crt-record (width >= 354px) {
+  :where(.crt-record-change[data-pictured]:not([data-many])) > * {
+    --crt-result-member: 68px;
+    --crt-result-small: 68px;
+  }
+}
+
+/* The rows come out from under it. */
+.crt-result-block {
+  position: relative;
+  z-index: 1;
+}
 .crt-result {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  height: var(--crt-result-height, auto);
   padding: var(--crt-space-2) var(--crt-space-1);
   background: var(--crt-stone-well);
   border-radius: var(--crt-radius-value);
+  box-shadow: var(--crt-depth-well);
   color: var(--kb-color-fg);
   font-size: var(--crt-text-sm);
   line-height: 18px;
@@ -57,40 +99,20 @@
 .crt-result[data-split] {
   grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr);
 }
-/* Too narrow for a name beside its details twice over, so they go under it. */
-.crt-result-block {
-  container-type: inline-size;
-}
-@container (width < 296px) {
-  .crt-result .crt-result-member {
-    height: var(--crt-result-member-narrow);
-  }
-  .crt-result .crt-result-member:not(:has(.crt-sprite)) {
-    flex-direction: column;
-  }
-  .crt-result .crt-result-main:has(> :nth-child(2)):not(:has(> :nth-child(3))) {
-    flex-direction: column;
-  }
-  .crt-result-main:has(> :nth-child(2)) > .crt-result-part {
-    flex: none;
-    min-height: 0;
-    padding-block: 1px;
-    -webkit-line-clamp: 1;
-  }
-  .crt-result:has(.crt-result-picture) {
-    --crt-result-picture: 68px;
-  }
-  .crt-result .crt-result-picture > .crt-sprite {
-    --crt-sprite-size: 64px;
-  }
-}
 .crt-result-arrow {
   margin-top: 18px;
   color: var(--kb-color-muted);
   line-height: var(--crt-result-title);
   text-align: center;
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
 }
-.crt-result:has(.crt-result-picture) .crt-result-arrow {
+@starting-style {
+  .crt-result-arrow {
+    opacity: 0;
+    translate: -4px 0;
+  }
+}
+.crt-record-change[data-portrait] .crt-result-arrow {
   line-height: var(--crt-result-picture);
 }
 .crt-result-side {
@@ -98,16 +120,32 @@
   flex-direction: column;
   align-items: center;
   min-width: 0;
+  min-height: 0;
   margin: 0;
 }
+/* Opaque and on top, as After slides out from under Now and back again. */
+.crt-result[data-split] > .crt-result-side:first-child,
+.crt-result > .crt-result-side.crt-leaving {
+  z-index: 1;
+  background: var(--crt-stone-well);
+}
+/* The words above it are already the new ones. */
+.crt-result > .crt-result-side.crt-leaving {
+  background: linear-gradient(var(--crt-stone-well), var(--crt-stone-well)) 0 18px no-repeat;
+}
+.crt-leaving > figcaption {
+  visibility: hidden;
+}
 .crt-result-side figcaption {
+  height: 18px;
   color: var(--kb-color-muted);
   font-size: 12px;
+  white-space: nowrap;
 }
 /* Fills the side and scrolls inside it, so a long reason doesn't push the values down. */
 .crt-result-failed {
   flex: 1 1 0;
-  min-height: var(--crt-result-title);
+  min-height: 0;
   overflow: auto;
   color: var(--kb-color-muted);
   text-align: center;
@@ -121,30 +159,41 @@
   font-size: 12px;
   line-height: 16px;
 }
+
+.crt-result-portrait {
+  flex: none;
+  height: var(--crt-result-picture);
+}
 /* Room for a title on two lines, so a longer one doesn't push the members down. */
 .crt-result-main,
 .crt-result-member {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   max-width: 100%;
-  height: var(--crt-result-member);
+  height: var(--crt-result-member, auto);
 }
 .crt-result-main {
-  height: var(--crt-result-title);
+  height: var(--crt-result-title, auto);
 }
+/* The whole part can be pressed. What is seen is the plate inside it. */
 .crt-result-part {
+  position: relative;
   flex: none;
+  display: inline-flex;
+  align-items: center;
   max-width: 100%;
   box-sizing: border-box;
-  min-height: 24px;
-  padding: 3px var(--crt-space-1);
+  min-height: var(--crt-result-line, 24px);
+  padding: 0;
   background: none;
   border: 0;
-  border-radius: var(--crt-radius-control);
+  border-radius: var(--crt-radius-mark);
   color: inherit;
   font-size: inherit;
   line-height: inherit;
+  text-align: inherit;
   white-space: nowrap;
 }
 .crt-result-part:not(.crt-voice-names, .crt-voice-counts) {
@@ -153,16 +202,12 @@
 .crt-result-part:first-child {
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 .crt-result-title {
   font-weight: var(--crt-weight-semibold);
 }
-.crt-result-title:first-child {
+.crt-result-title .crt-result-text > span {
   display: -webkit-box;
-  max-height: var(--crt-result-title);
-  padding-block: 2px;
   overflow-wrap: anywhere;
   text-align: center;
   white-space: normal;
@@ -170,154 +215,203 @@
   -webkit-line-clamp: 2;
 }
 .crt-result-main:has(> :nth-child(3)) {
-  flex-flow: row wrap;
-  align-content: center;
-}
-.crt-result-main:has(> :nth-child(3)) > .crt-result-part {
-  min-height: 0;
-  padding-block: 1px;
-  -webkit-line-clamp: 1;
+  flex-direction: column;
+  justify-content: safe center;
 }
 .crt-result-main:has(> :nth-child(3)) > .crt-result-title {
   flex: none;
+}
+.crt-result-main:has(> :nth-child(3)) .crt-result-text > span {
+  -webkit-line-clamp: 1;
+}
+/* More details than what is saved has don't make it taller. */
+.crt-result-main[data-scrolls] {
+  box-sizing: border-box;
   width: 100%;
+  padding-inline: 2px;
+  overflow: hidden auto;
 }
-.crt-result-part:has(> .crt-sprite) {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+@container crt-record (width < 296px) {
+  .crt-result-main:has(> :nth-child(2)):not(:has(> :nth-child(3))),
+  .crt-result-member:not(:has(.crt-result-small)) {
+    flex-direction: column;
+  }
+  .crt-result-main:has(> :nth-child(2)) .crt-result-text > span {
+    -webkit-line-clamp: 1;
+  }
 }
+
 /* A small picture has the name beside it and the details under the name. */
-.crt-result-member:has(.crt-sprite) {
+.crt-result-member:has(.crt-result-small) {
   display: grid;
-  grid-template-columns: 38px repeat(3, auto) minmax(0, 1fr);
+  grid-template-columns: var(--crt-result-small) repeat(3, auto) minmax(0, 1fr);
   grid-template-rows: 1fr 1fr;
   /* As wide as the large picture, so the small ones line up under its edge. */
-  min-width: min(100%, 140px);
+  min-width: min(100%, 136px);
 }
-.crt-result-member:has(.crt-sprite) > .crt-result-part {
-  min-height: 0;
-  padding-block: 0;
-}
-.crt-result-member:has(.crt-sprite) > .crt-result-part:first-child {
+.crt-result-member > .crt-result-part:has(.crt-result-small) {
   grid-area: 1 / 1 / 3 / -1;
   align-self: stretch;
   justify-self: start;
+  align-items: flex-start;
+  min-height: 0;
 }
-.crt-result-member .crt-sprite + span {
-  align-self: start;
-  padding-top: 2px;
+/* Two lines fit beside it, with a gap between their plates. */
+.crt-result-small + .crt-result-text,
+.crt-result-part:has(.crt-result-small) ~ .crt-result-part > .crt-result-text {
+  margin: 1px 0 1px 2px;
+  padding-block: 0;
 }
-.crt-result-member .crt-result-part:has(.crt-sprite) ~ .crt-result-part {
+.crt-result-small {
+  flex: none;
+  align-self: center;
+  box-sizing: border-box;
+  width: var(--crt-result-small);
+  height: var(--crt-result-small);
+  padding: 2px;
+  border-radius: calc(var(--crt-radius-mark) + 2px);
+}
+.crt-result .crt-result-small .crt-sprite {
+  --crt-sprite-size: calc(var(--crt-result-small) - 4px);
+}
+.crt-result-part:has(.crt-result-small) ~ .crt-result-part {
   z-index: 1;
   grid-row: 2;
-  align-self: stretch;
+  align-self: start;
+  min-height: 0;
 }
-.crt-result-part:has(.crt-sprite) + .crt-result-part {
+/* Two lines fit beside a small picture, so what can be pressed is a little taller than its line. */
+.crt-result-part:has(.crt-result-small) ~ .crt-result-part::after {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
+}
+.crt-result-part:has(.crt-result-small) + .crt-result-part {
   grid-column: 2;
 }
-.crt-result-part:has(.crt-sprite) + .crt-result-part + .crt-result-part {
+.crt-result-part:has(.crt-result-small) + .crt-result-part + .crt-result-part {
   grid-column: 3;
 }
-.crt-result-part > .crt-sprite + span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 /* The name needs the whole width here, so its picture goes under it beside the details. */
-@container (width < 296px) {
-  .crt-result .crt-result-member:has(.crt-sprite) {
+@container crt-record (width < 296px) {
+  .crt-result-member:has(.crt-result-small) {
     grid-template-rows: 20px 1fr;
   }
-  .crt-result-member > .crt-result-part:has(> .crt-sprite) {
+  .crt-result-member > .crt-result-part:has(.crt-result-small) {
     flex-direction: column-reverse;
-    align-items: flex-start;
     justify-content: flex-end;
-    gap: 0;
   }
-  .crt-result-member .crt-result-part > .crt-sprite + span {
-    max-width: 100%;
-    padding-top: 0;
-    line-height: 20px;
+  .crt-result-small {
+    align-self: flex-start;
   }
-  .crt-result-member .crt-result-part:has(.crt-sprite) ~ .crt-result-part {
+  .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
     align-self: center;
   }
 }
-/*
- * Pictures of a few members are full size where the longest names still fit beside them. It goes by
- * the whole result, so nothing changes size when Now becomes Now and After.
- */
-@container (width >= 354px) {
-  .crt-record-change:not([data-many]) .crt-result-member:has(.crt-sprite) {
-    grid-template-columns: 68px repeat(3, auto) minmax(0, 1fr);
+@container crt-record (width >= 354px) {
+  .crt-record-change:not([data-many]) .crt-result-member:has(.crt-result-small) {
     width: min(100%, 167px);
-    height: 68px;
   }
-  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite {
-    --crt-sprite-size: 64px;
+  .crt-record-change:not([data-many]) .crt-result-small {
+    border-radius: calc(var(--crt-radius-control) + 2px);
+  }
+  .crt-record-change:not([data-many]) .crt-result-small .crt-sprite {
     border-radius: var(--crt-radius-control);
   }
-  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite:not([data-dots="many"]) {
+  .crt-record-change:not([data-many]) .crt-result-small .crt-sprite:not([data-dots="many"]) {
     image-rendering: pixelated;
   }
-  .crt-record-change:not([data-many]) .crt-result-member > .crt-result-part:has(> .crt-sprite) {
-    gap: 4px;
-    padding-right: 2px;
-  }
-  .crt-record-change:not([data-many])
-    .crt-result-member
-    .crt-result-part:has(.crt-sprite)
-    ~ .crt-result-part {
-    align-self: start;
-    padding-bottom: 6px;
-  }
-  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite + span {
-    padding-top: 14px;
+  .crt-record-change:not([data-many]) .crt-result-small + .crt-result-text {
+    margin-top: 15px;
   }
 }
-.crt-record-change[data-many] .crt-result-picture > .crt-sprite {
+.crt-record-change[data-many] .crt-result-picture .crt-sprite {
   --crt-sprite-size: 64px;
 }
-/* The padding is the frame. A picture's state goes there, never on or behind the art. */
-.crt-result-picture.crt-result-picture {
-  flex: none;
-  padding: 2px;
-  border-radius: calc(var(--crt-radius-control) + 2px);
+@container crt-record (width < 296px) {
+  .crt-result .crt-result-picture .crt-sprite {
+    --crt-sprite-size: 64px;
+  }
 }
-.crt-result-picture[data-changed] {
-  background: linear-gradient(100deg, var(--crt-lead-body) 50%, var(--crt-clear-edge) 50%) 0 0 /
-    250% 100%;
+
+/*
+ * What differs lies on a plate: clear when it is suggested, filled when it is yours or saved.
+ * Text has a plate of its own. A picture's plate is its frame, never on or behind the art.
+ */
+.crt-result-plate {
+  --crt-plate-empty: 100%;
+  --crt-plate-face: transparent;
+  --crt-plate-glass: none;
+  --crt-plate-depth: none;
+  --crt-plate-flow: var(--crt-press);
+  background: var(--crt-fill) var(--crt-plate-empty) 0 / 250% 100% no-repeat, var(--crt-plate-glass)
+    var(--crt-plate-face);
+  box-shadow: var(--crt-plate-depth);
+  /* Text changes colour at once. Fading every part's words as well would drop frames. */
+  transition: background-position var(--crt-plate-flow), background-color var(--crt-arrive),
+    box-shadow var(--crt-arrive), translate var(--crt-press);
 }
-.crt-result[data-state="proposed"] .crt-result-picture[data-changed] {
-  background: none;
-  box-shadow: inset 0 0 0 1px var(--crt-clear-edge);
+.crt-record-change[data-fresh] .crt-result-plate {
+  --crt-plate-flow: var(--crt-settle);
 }
-[data-just-saved] .crt-result-picture[data-changed] {
-  animation: crt-value-fill var(--crt-settle);
+.crt-result-text {
+  padding: 1px 4px;
+  border-radius: var(--crt-radius-mark);
+}
+.crt-result .crt-result-picture {
+  --crt-plate-face: var(--crt-stone-graphite);
+  --crt-plate-depth: var(--crt-depth-well);
+  display: block;
+  padding: 4px;
+  border-radius: calc(var(--crt-radius-control) + 4px);
+}
+:where(.crt-result) :is([data-pointed] > .crt-result-plate, .crt-result-plate[data-pointed]) {
+  --crt-plate-face: var(--crt-face);
+  --crt-plate-depth: var(--crt-depth-raised);
+}
+.crt-result-plate[data-changed] {
+  --crt-plate-empty: 0%;
+  --crt-plate-face: transparent;
+  --crt-plate-depth: var(--crt-set-edge);
+  --crt-plate-flow: var(--crt-settle);
+  color: var(--kb-color-action-fg);
+}
+[data-state="proposed"] .crt-result-plate[data-changed] {
+  --crt-plate-empty: 100%;
+  --crt-plate-glass: var(--crt-clear-face);
+  --crt-plate-depth: var(--crt-clear-cut);
+  color: inherit;
+}
+[data-out-of-date] .crt-result-plate[data-changed] {
+  --crt-plate-empty: 100%;
+  --crt-plate-face: var(--crt-frosted-face);
+  --crt-plate-glass: none;
+  --crt-plate-depth: var(--crt-frosted-cut);
+  color: var(--kb-color-fg);
+}
+/* A changed plate keeps its material under the pointer, and stands a little higher. */
+.crt-result :is([data-pointed] > .crt-result-plate, .crt-result-plate[data-pointed])[data-changed] {
+  translate: 0 -1px;
+}
+.crt-result-square {
+  display: block;
 }
 button.crt-result-part:not([aria-disabled]) {
   cursor: pointer;
 }
-.crt-result-part[data-pointed] {
-  background: var(--crt-stone-border);
-}
-.crt-result .crt-result-picture[data-pointed] {
-  background: none;
-  box-shadow: 0 0 0 2px var(--crt-lead-film);
-}
 .crt-result-part:focus-visible {
   outline: 2px solid var(--kb-color-ring);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
-.crt-result-part[data-same] {
+.crt-result-part[data-same],
+.crt-result-side[data-out-of-date] .crt-result-part {
   color: var(--kb-color-muted);
 }
-.crt-result-side:is([aria-busy], [data-out-of-date]) > div {
+.crt-result-side:is([aria-busy], [data-out-of-date]) .crt-sprite {
   opacity: 0.6;
 }
 /* Most answers arrive well before this, so a quick one never flickers. */
-.crt-result-side[aria-busy]:not([data-out-of-date]) > div {
+.crt-result-side[aria-busy]:not([data-out-of-date]) .crt-sprite {
   transition: opacity 0s 0.4s;
 }
 .crt-result-reason {
@@ -341,14 +435,10 @@ button.crt-result-part:not([aria-disabled]) {
     scroll-margin-top: calc(var(--crt-result-height) + var(--crt-space-5));
   }
 }
-/* Many members need a taller window for that. */
+/* A tall one needs a taller window for that. */
 @media (height < 860px) {
-  .crt-inspector > .crt-record-change[data-many] > .crt-result-block,
-  .crt-inspector
-    > .crt-record-change
-    > .crt-result-block:has(
-      .crt-result-member ~ .crt-result-member ~ .crt-result-member .crt-sprite
-    ) {
-    position: static;
+  .crt-inspector > .crt-record-change[data-tall] > .crt-result-block {
+    position: relative;
+    top: 0;
   }
 }

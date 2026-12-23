@@ -4,6 +4,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
+import { stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { pictureClient, stubDrawing } from "../testing/fakePictures";
 import { RecordChange, type RecordChangeProps } from "./RecordChange";
 import { openControl } from "./ValueRow";
@@ -118,6 +119,8 @@ function show(overrides: Overrides = {}) {
 
 const result = () => within(screen.getByRole("region", { name: "Result" }));
 const side = (caption: string) => within(result().getByRole("figure", { name: caption }));
+const isChanged = (text: string) =>
+  side("After").getByText(text).closest("[data-changed]") !== null;
 const part = (name: RegExp) => result().getByRole("button", { name });
 const level = () => screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
 const row = (field: string) =>
@@ -150,15 +153,15 @@ describe("RecordChange", () => {
 
     fireEvent.change(level(), { target: { value: "9" } });
     expect(side("Now").getByText("Lv 8")).toBeTruthy();
-    expect(side("After").getByText("Lv 9").hasAttribute("data-same")).toBe(false);
-    expect(side("After").getByText("SCOUT MARA").hasAttribute("data-same")).toBe(true);
+    expect(isChanged("Lv 9")).toBe(true);
+    expect(isChanged("SCOUT MARA")).toBe(false);
     expect(result().queryByText("Select anything to change it")).toBeNull();
 
     // A value the result doesn't show is still a change.
     fireEvent.click(screen.getByRole("button", { name: "Put level back to 8" }));
     expect(result().getAllByRole("figure")).toHaveLength(1);
     fireEvent.change(screen.getByRole("textbox", { name: "Mood" }), { target: { value: "5" } });
-    expect(side("After").getByText("Lv 8").hasAttribute("data-same")).toBe(true);
+    expect(isChanged("Lv 8")).toBe(false);
   });
 
   it("opens a value from the part of the result it drives", async () => {
@@ -551,6 +554,118 @@ describe("RecordChange", () => {
         [4, "beasts", [7]],
       ]);
     });
+  });
+
+  describe("while it moves", () => {
+    let motion: ReturnType<typeof stubMotion>;
+    beforeEach(() => {
+      motion = stubMotion();
+      // Now is on the left half and After on the right. On its own, a side is in the middle.
+      stubPlaces((el) => {
+        const sides = [...(el.parentElement?.children ?? [])].filter(
+          (one) => one.tagName === "FIGURE" && !(one as HTMLElement).inert,
+        );
+        if (el.tagName !== "FIGURE") return {};
+        return { left: sides.length === 1 ? 100 : sides.indexOf(el) * 200 };
+      });
+    });
+    afterEach(() => {
+      motion.restore();
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    const figure = (name: string) => result().getByRole("figure", { name });
+    const startOf = (el: Element) =>
+      Number.parseFloat(String(motion.running(el)[0]?.frames[0]?.translate));
+    const change = (value: string) => fireEvent.change(level(), { target: { value } });
+    const undo = () => fireEvent.click(screen.getByRole("button", { name: "Put level back to 8" }));
+
+    it("slides After out from where Now was, and keeps focus on the part that had it", () => {
+      show();
+      const before = part(/^Lv 8/);
+      act(() => before.focus());
+      const alone = figure("Select anything to change it");
+      change("9");
+      expect(figure("After")).toBe(alone);
+      expect([startOf(figure("Now")), startOf(figure("After"))]).toEqual([100, -100]);
+      expect(document.activeElement).toBe(before);
+    });
+
+    it("shows only the latest value when it changes again before it settles", () => {
+      show();
+      for (const value of ["9", "10", "11"]) change(value);
+      const shown = [...part(/^Lv 11, change/).querySelectorAll(".crt-swap > :not([inert])")];
+      expect(shown.map((el) => el.textContent)).toEqual(["Lv 11"]);
+    });
+
+    it("turns round when the change is put back midway, and Now can't be used as it leaves", async () => {
+      show();
+      change("9");
+      const now = figure("Now");
+      const after = figure("After");
+      for (const one of motion.running(after)) one.currentTime = 80;
+      undo();
+      expect(result().getAllByRole("figure")).toEqual([after]);
+      expect(motion.running(after)).toHaveLength(1);
+      // It had not reached its place, so it has less than the whole way to go back.
+      expect(startOf(after)).toBeGreaterThan(0);
+      expect(startOf(after)).toBeLessThan(100);
+      expect(now.inert).toBe(true);
+      expect(document.activeElement).toBe(level());
+
+      // Changed again on the way back: one Now, and nothing left over.
+      change("10");
+      expect(document.querySelectorAll("figure")).toHaveLength(2);
+      await act(async () => {
+        for (const one of motion.running()) one.finish();
+      });
+      expect(result().getAllByRole("figure")).toHaveLength(2);
+    });
+
+    it("moves After into Now's place once it is saved, and not before", async () => {
+      const at = (rev: number) => ({ client: undefined, projectId: "p1", rev });
+      const { update } = show({ values: { level: num(9) }, pictures: at(4) });
+      const after = figure("After");
+      update({ values: { level: num(9) }, pictures: at(4), locked: true, waiting: true });
+      expect(motion.running(after)).toEqual([]);
+      const saved = view({ ...BASE, level: num(9) });
+      update({ before: saved, after: null, values: { level: num(9) }, pictures: at(5) });
+      expect(figure("Select anything to change it")).toBe(after);
+      expect(startOf(after)).toBe(100);
+      expect(isLevelShown("Lv 9")).toBe(true);
+      await act(async () => {
+        for (const one of motion.running()) one.finish();
+      });
+      expect(document.querySelectorAll("figure")).toHaveLength(1);
+    });
+    const isLevelShown = (text: string) => result().queryByText(text) !== null;
+
+    it("goes straight to the end with reduced motion", () => {
+      const [addEventListener, removeEventListener] = [() => {}, () => {}];
+      vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener, removeEventListener }));
+      show();
+      change("9");
+      undo();
+      expect(motion.running()).toEqual([]);
+      expect(document.querySelectorAll("figure")).toHaveLength(1);
+      expect(document.querySelector("[inert]")).toBeNull();
+    });
+  });
+
+  it("keeps the height it has now when a change brings more details", () => {
+    const more = view({ ...BASE, level: num(9) });
+    const main = { ...outcomeOf(BASE).main };
+    const details = [
+      ...main.details,
+      { text: "Swift", field: null },
+      { text: "Tall", field: null },
+    ];
+    const after = { ...more, outcome: { main: { ...main, details }, members: [] } };
+    show({ values: { level: num(9) }, after });
+    const change = document.querySelector<HTMLElement>(".crt-record-change");
+    expect(change?.dataset.details).toBe("1");
+    expect(side("After").getByText("Tall")).toBeTruthy();
   });
 
   it("draws only the rows when the record has no outcome", () => {

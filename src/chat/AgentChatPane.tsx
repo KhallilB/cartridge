@@ -286,6 +286,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             client={client}
             projectId={projectId}
             headRev={headRev}
+            romSize={props.romSize}
             proposal={row.proposal}
             schemas={schemas}
             checkpoints={saved.items}

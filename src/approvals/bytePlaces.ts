@@ -23,6 +23,9 @@ export function placesIn(patches: readonly BytePatch[]): readonly BytePlace[] {
   return places;
 }
 
+export const isOutside = ({ offset, length }: BytePlace, romSize = Number.POSITIVE_INFINITY) =>
+  offset + length > romSize;
+
 export const bytesIn = (places: readonly BytePlace[]) =>
   places.reduce((sum, { length }) => sum + length, 0);
 

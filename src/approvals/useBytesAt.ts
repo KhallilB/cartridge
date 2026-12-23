@@ -1,71 +1,114 @@
 import { useEffect, useState } from "react";
 import { parseRomRegion } from "../hex/hexModel";
 import type { StudioClient } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
 import type { BytePlace } from "./bytePlaces";
 
-/** Each place's bytes, in order. Undefined until they have been read, and null when they can't be. */
-export type BytesAt = readonly (readonly number[])[] | null | undefined;
+/** Bytes by where they start. Missing until they have been read, and null when they can't be. */
+type Answers = ReadonlyMap<number, readonly number[] | null>;
+
+export interface BytesAt {
+  readonly bytes: Answers;
+  /** Why the last failed read failed. */
+  readonly failed: string | null;
+  /** Reads again what couldn't be read. */
+  readonly retry: () => void;
+}
+
+interface Held {
+  readonly wanted: string;
+  readonly bytes: Answers;
+  readonly failed: string | null;
+}
 
 /** The most the runtime reads at once. */
 const MAX_READ = 4096;
 
 /** Every read loads the whole game, so places near each other share one. */
-function readsFor(places: readonly BytePlace[]): readonly BytePlace[] {
-  const reads: BytePlace[] = [];
-  for (const place of places) {
-    const last = reads.at(-1);
-    const length = last ? place.offset + place.length - last.offset : 0;
-    if (last && length <= MAX_READ) reads[reads.length - 1] = { offset: last.offset, length };
-    else reads.push(place);
-  }
-  return reads;
+function nextRead(places: readonly BytePlace[]): readonly BytePlace[] {
+  const start = places[0]?.offset ?? 0;
+  return places.filter(({ offset, length }) => offset + length - start <= MAX_READ);
 }
 
-async function readBytes(
+async function readPlaces(
   client: StudioClient,
   projectId: string,
   rev: number,
   places: readonly BytePlace[],
-) {
-  const regions = await Promise.all(
-    readsFor(places).map(async ({ offset, length }) => {
-      const params = { project_id: projectId, rev, offset, len: length };
-      const parsed = parseRomRegion(await client.invokeCommand("rom_read_region", params));
-      if (!parsed.ok) throw new Error(parsed.error);
-      const { value } = parsed;
-      if (value.rev !== rev || value.offset !== offset || value.bytes.length !== length)
-        throw new Error("The reply was for different bytes");
-      return value;
-    }),
+): Promise<Answers> {
+  const start = places[0]?.offset ?? 0;
+  const len = Math.max(...places.map(({ offset, length }) => offset + length - start));
+  const params = { project_id: projectId, rev, offset: start, len };
+  const parsed = parseRomRegion(await client.invokeCommand("rom_read_region", params));
+  if (
+    !parsed.ok ||
+    parsed.value.rev !== rev ||
+    parsed.value.offset !== start ||
+    parsed.value.bytes.length !== len
+  )
+    throw { code: "INVALID_RESPONSE", message: "The answer was for other bytes." };
+  const { bytes } = parsed.value;
+  return new Map(
+    places.map(({ offset, length }) => [
+      offset,
+      bytes.slice(offset - start, offset - start + length),
+    ]),
   );
-  return places.map(({ offset, length }) => {
-    const from = regions.find((r) => offset >= r.offset && offset < r.offset + r.bytes.length);
-    const start = offset - (from?.offset ?? 0);
-    return from?.bytes.slice(start, start + length) ?? [];
-  });
 }
 
-/** Bytes as they are in one version. `places` go lowest first and don't overlap. */
+/** For a person: the runtime's own text for these is for a log. */
+function whyNotRead(error: unknown): string {
+  const { code, message } = parseErrorPayload(error);
+  if (code === "INTERNAL") return "The saved game file couldn't be opened.";
+  if (code === "NOT_FOUND") return "This version's game file is missing.";
+  return message;
+}
+
+/**
+ * Bytes as they are in one version, read one after another while `reading`, so a save never waits
+ * behind them all. `places` go lowest first and don't overlap.
+ */
 export function useBytesAt(
   client: StudioClient | undefined,
   projectId: string,
   rev: number,
   places: readonly BytePlace[],
+  reading: boolean,
 ): BytesAt {
   const wanted = JSON.stringify([projectId, rev, places]);
-  const [held, setHeld] = useState<{ wanted: string; bytes: BytesAt } | null>(null);
+  const nothing: Held = { wanted, bytes: new Map(), failed: null };
+  const [last, setHeld] = useState(nothing);
+  const held = last.wanted === wanted ? last : nothing;
+  const next = JSON.stringify(nextRead(places.filter(({ offset }) => !held.bytes.has(offset))));
+
   useEffect(() => {
     // Read back from the text, so equal places in a new array aren't read again.
-    const [project, version, asked] = JSON.parse(wanted) as [string, number, BytePlace[]];
-    if (!client || asked.length === 0) return;
+    const [project, version] = JSON.parse(wanted) as [string, number];
+    const asked = JSON.parse(next) as readonly BytePlace[];
+    if (!client || !reading || asked.length === 0) return;
     let active = true;
-    const settle = (bytes: BytesAt) => active && setHeld({ wanted, bytes });
-    readBytes(client, project, version, asked).then(settle, () => settle(null));
+    const add = (answers: Answers, why: string | null) => {
+      if (!active) return;
+      setHeld((prev) => {
+        const kept = prev.wanted === wanted ? prev : { bytes: [], failed: null };
+        const bytes = new Map([...kept.bytes, ...answers]);
+        return { wanted, bytes, failed: why ?? kept.failed };
+      });
+    };
+    readPlaces(client, project, version, asked).then(
+      (answers) => add(answers, null),
+      (error) => add(new Map(asked.map(({ offset }) => [offset, null])), whyNotRead(error)),
+    );
     return () => {
       active = false;
     };
-  }, [client, wanted]);
+  }, [client, wanted, next, reading]);
 
-  if (!client) return null;
-  return held?.wanted === wanted ? held.bytes : undefined;
+  const retry = () =>
+    setHeld(({ wanted, bytes }) => ({
+      wanted,
+      bytes: new Map([...bytes].filter(([, read]) => read !== null)),
+      failed: null,
+    }));
+  return { bytes: held.bytes, failed: held.failed, retry };
 }

@@ -1,8 +1,13 @@
 import { Button } from "@kb.ui/react";
 import { type RefObject, useMemo, useRef } from "react";
 import { APPROVED_WITH_EDITS, ProposalCard, severalRecords } from "../approvals/ProposalCard";
-import { placesIn } from "../approvals/bytePlaces";
-import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
+import { isOutside, placesIn } from "../approvals/bytePlaces";
+import {
+  firstPatchOffset,
+  parseProposalPayload,
+  patchesToShow,
+  recordEditsIn,
+} from "../approvals/model";
 import { useEditedRecords } from "../approvals/useEditedRecords";
 import { editedRecordLabels } from "../approvals/useSuggestedRecords";
 import type { StudioClient } from "../ipc/client";
@@ -20,6 +25,8 @@ export interface ChatProposalCardProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  /** Undefined when the game's size isn't known. */
+  readonly romSize: number | undefined;
   readonly proposal: ProposalSummary;
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
@@ -54,10 +61,11 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
     return <ClosedSuggestion {...props} line={line} />;
 
   const parsed = parseProposalPayload(patch_json);
-  const offset =
-    parsed.ok && parsed.value.kind === "byte_patches"
-      ? (placesIn(parsed.value.patches)[0]?.offset ?? null)
-      : firstPatchOffset(patch_json);
+  const bytes = patchesToShow(parsed, card.schemas);
+  const [place, ...others] = bytes ? placesIn(bytes) : [];
+  // Each address on the card opens its own place, so this is only for a single one.
+  const single = place && others.length === 0 && !isOutside(place, card.romSize);
+  const offset = !bytes ? firstPatchOffset(patch_json) : single ? place.offset : null;
   const committed = status === "committed";
   const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";
   return (
@@ -71,6 +79,7 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
         (({ edit: { schemaId, entityId }, name }) =>
           links.openEntity({ schemaId, entityId, label: name }))
       }
+      onOpenBytes={links?.openBytes}
       links={
         links &&
         (committed ? makesVersion : offset !== null) && (

@@ -39,7 +39,7 @@ describe("parseProposalPayload", () => {
             fields: { offset: { kind: "u32", value: 192 } },
           },
         ],
-        totalBytes: 4,
+        patches: [{ offset: 160, bytes: [0xc0, 0x00, 0x00, 0x00] }],
       },
     });
   });
@@ -61,7 +61,7 @@ describe("parseProposalPayload", () => {
           },
           { schemaId: "rooms", entityId: "0:1", fields: { lit: { kind: "bool", value: true } } },
         ],
-        totalBytes: 5,
+        patches: PATCH_LIST,
       },
     });
   });

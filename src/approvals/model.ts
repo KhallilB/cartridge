@@ -5,7 +5,7 @@ import {
   formatPointer,
   parseWireField,
 } from "../inspector/model";
-import type { ParseResult, ProposalSummary } from "../ipc/types";
+import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
 import { formatVersionLabel } from "../ui/versionLabel";
 
 export interface AgentFocus {
@@ -31,7 +31,7 @@ export type ParsedProposalPayload =
   | {
       readonly kind: "record_edits";
       readonly edits: readonly RecordEdit[];
-      readonly totalBytes: number;
+      readonly patches: readonly BytePatch[];
     }
   | {
       readonly kind: "byte_patches";
@@ -121,22 +121,19 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   if (!isObj(raw) || typeof raw.kind !== "string")
     return { ok: false, error: "missing proposal kind" };
   if (raw.kind === "byte_patches") {
-    const patches = parsePatches(raw.patches);
-    if (!patches.ok) return patches;
-    const totalBytes = patches.value.reduce((sum, { bytes }) => sum + bytes.length, 0);
+    const parsed = parsePatches(raw.patches);
+    if (!parsed.ok) return parsed;
+    const patches = parsed.value;
     if (isNonEmpty(raw.schema_id) && isNonEmpty(raw.entity_id) && isObj(raw.fields)) {
       const edit = parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields);
-      if (!edit.ok) return edit;
-      return { ok: true, value: { kind: "record_edits", edits: [edit.value], totalBytes } };
+      if (edit.ok)
+        return { ok: true, value: { kind: "record_edits", edits: [edit.value], patches } };
     }
     const hasDetail = [raw.edits, raw.fields].some((v) => v !== undefined && v !== null);
     const edits = parseRecordEdits(raw.edits);
-    if (edits) return { ok: true, value: { kind: "record_edits", edits, totalBytes } };
-    if (patches.value.length === 0) return { ok: false, error: "there is nothing to change" };
-    return {
-      ok: true,
-      value: { kind: "byte_patches", patches: patches.value, damagedDetail: hasDetail },
-    };
+    if (edits) return { ok: true, value: { kind: "record_edits", edits, patches } };
+    if (patches.length === 0) return { ok: false, error: "there is nothing to change" };
+    return { ok: true, value: { kind: "byte_patches", patches, damagedDetail: hasDetail } };
   }
   if (raw.kind === "replace_rom") {
     if (!isNonEmpty(raw.blob_sha256) || !isNonNegInt(raw.source_rev))
@@ -184,6 +181,18 @@ const NO_EDITS: readonly RecordEdit[] = [];
 export const recordEditsIn = (parsed: ParseResult<ParsedProposalPayload>): readonly RecordEdit[] =>
   parsed.ok && parsed.value.kind === "record_edits" ? parsed.value.edits : NO_EDITS;
 
+/** The patches to show as bytes, or null when this game's records say what changes. */
+export function patchesToShow(
+  parsed: ParseResult<ParsedProposalPayload>,
+  schemas: readonly EntitySchema[] = [],
+): readonly BytePatch[] | null {
+  if (!parsed.ok) return null;
+  if (parsed.value.kind === "byte_patches") return parsed.value.patches;
+  if (parsed.value.kind !== "record_edits") return null;
+  const isListed = ({ schemaId }: RecordEdit) => schemas.some(({ id }) => id === schemaId);
+  return parsed.value.edits.every(isListed) ? null : parsed.value.patches;
+}
+
 export const isEditTo = (edit: RecordEdit, record?: EntityRecord): boolean =>
   edit.schemaId === record?.schema_id && edit.entityId === record.id;
 
@@ -215,8 +224,10 @@ export function evaluateProposal(
     };
   }
   const parsed = parseProposalPayload(proposal.patch_json);
-  if (!parsed.ok || (parsed.value.kind === "byte_patches" && parsed.value.damagedDetail))
+  if (!parsed.ok)
     return { eligible: false, reason: "invalid", label: "This suggestion can't be read" };
+  if (parsed.value.kind === "byte_patches" && parsed.value.damagedDetail)
+    return { eligible: false, reason: "invalid", label: "Part of this suggestion can't be read" };
   return { eligible: true, reason: null, label: "Waiting for you" };
 }
 

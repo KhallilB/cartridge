@@ -33,9 +33,9 @@ const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
 const SAVED_SHOWN = 3;
 const STICK_PX = 64;
 const STARTERS = [
-  "What can I change in this game?",
-  "Show me some of its records",
-  "Suggest one small change I can review",
+  { label: "Explore changes", text: "What can I change in this game?" },
+  { label: "Show records", text: "Show me some of its records" },
+  { label: "Suggest a change", text: "Suggest one small change I can review" },
 ];
 
 export interface AgentChatPaneProps {
@@ -373,9 +373,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
               )}
               {showStarters && (
                 <div className="crt-chat-starters">
-                  {STARTERS.map((text) => (
+                  {STARTERS.map(({ label, text }) => (
                     <Button
-                      key={text}
+                      key={label}
                       variant="secondary"
                       size="sm"
                       onClick={() => {
@@ -383,7 +383,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                         inputRef.current?.focus();
                       }}
                     >
-                      {text}
+                      {label}
                     </Button>
                   ))}
                 </div>

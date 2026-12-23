@@ -433,15 +433,16 @@ describe("AgentChatPane", () => {
         agentStatus={SET_UP}
       />,
     );
-    const starter = "What can I change in this game?";
-    fireEvent.click(screen.getByRole("button", { name: starter }));
+    for (const name of ["Explore changes", "Show records", "Suggest a change"])
+      expect(screen.getByRole("button", { name })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Explore changes" }));
 
     const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
-    expect(box.value).toBe(starter);
+    expect(box.value).toBe("What can I change in this game?");
     expect(document.activeElement).toBe(box);
     expect(agent.sendMessage).not.toHaveBeenCalled();
     // A second press would replace what's in the box.
-    expect(screen.queryByRole("button", { name: /^What can I change/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Explore changes" })).toBeNull();
   });
 
   it("offers setup instead of starters until an agent is set up", () => {
@@ -457,7 +458,7 @@ describe("AgentChatPane", () => {
       />,
     );
     expect(screen.getAllByRole("button", { name: "Set up an agent" }).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: /^What can I change/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Explore changes" })).toBeNull();
   });
 
   it("dismisses an error and returns to the message box", async () => {

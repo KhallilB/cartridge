@@ -248,6 +248,16 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
 
+function parseFieldNames(raw: unknown): ParseResult<Readonly<Record<string, string>>> {
+  if (!isObj(raw)) return { ok: false, error: "invalid record" };
+  const names: Record<string, string> = {};
+  for (const [field, name] of Object.entries(raw)) {
+    if (typeof name !== "string") return { ok: false, error: `invalid name for ${field}` };
+    names[field] = name;
+  }
+  return { ok: true, value: names };
+}
+
 const isLimitEnd = (v: unknown): v is number | null => v === null || isCount(v);
 
 /** Names and limits are optional: a reply without them still opens as plain numbers. */
@@ -256,12 +266,9 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
   const record = parseEntityRecord(raw.record);
   if (!record.ok) return record;
   const { names: rawNames = {}, limits: rawLimits = {} } = raw;
-  if (!isObj(rawNames) || !isObj(rawLimits)) return { ok: false, error: "invalid record" };
-  const names: Record<string, string> = {};
-  for (const [field, name] of Object.entries(rawNames)) {
-    if (typeof name !== "string") return { ok: false, error: `invalid name for ${field}` };
-    names[field] = name;
-  }
+  if (!isObj(rawLimits)) return { ok: false, error: "invalid record" };
+  const names = parseFieldNames(rawNames);
+  if (!names.ok) return names;
   const limits: Record<string, FieldLimit> = {};
   for (const [field, limit] of Object.entries(rawLimits)) {
     if (
@@ -273,7 +280,7 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
       return { ok: false, error: `invalid limit for ${field}` };
     limits[field] = { min: limit.min, max: limit.max, reason: limit.reason };
   }
-  return { ok: true, value: { record: record.value, names, limits } };
+  return { ok: true, value: { record: record.value, names: names.value, limits } };
 }
 
 export function parseEntityGetResponse(
@@ -296,6 +303,8 @@ export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
   readonly project_id: string;
   readonly rev: number;
   readonly records: readonly EntityRecord[];
+  /** In record order. Empty when the reply has no names. */
+  readonly names: readonly Readonly<Record<string, string>>[];
 }> {
   if (
     !isObj(raw) ||
@@ -312,5 +321,14 @@ export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
     if (!record.ok) return record;
     records.push(record.value);
   }
-  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
+  const { names: rawNames = [] } = raw;
+  if (!Array.isArray(rawNames) || (rawNames.length > 0 && rawNames.length !== records.length))
+    return { ok: false, error: "invalid names" };
+  const names: Readonly<Record<string, string>>[] = [];
+  for (const item of rawNames) {
+    const parsed = parseFieldNames(item);
+    if (!parsed.ok) return parsed;
+    names.push(parsed.value);
+  }
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records, names } };
 }

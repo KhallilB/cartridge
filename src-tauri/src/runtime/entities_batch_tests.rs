@@ -11,6 +11,7 @@ use crate::adapters::gen3_engine::tests::{
 use crate::adapters::gen3_engine::{encode_gen3_text, Gen3Adapter};
 use crate::runtime::preview::preview_tests::DungeonAdapter;
 use crate::runtime::registry::{CommandContext, CommandRegistry};
+use crate::runtime::writer::ProposalDraft;
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, EntityId, EntityRecord, EntitySchema, EntitySummary,
     FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
@@ -518,4 +519,125 @@ async fn entity_names_lists_a_version_as_it_was() {
         .await
         .expect_err("unknown list");
     assert_eq!(err.code(), "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn a_batch_suggestion_keeps_each_record_and_value() {
+    let (_dir, reg, ctx) = emerald_project("batch-detail").await;
+    let level = |value: u8| json!({"kind": "u8", "value": value});
+    let proposal = reg
+        .dispatch(
+            "entity_batch_propose",
+            json!({"project_id": "p1", "request_id": "detail", "expected_revision": 0, "edits": [
+                {"schema_id": "trainers", "entity_id": "2", "fields": {"party_0_lvl": level(50)}},
+                {"schema_id": "trainers", "entity_id": "1", "fields": {"party_0_lvl": level(40)}},
+                {"schema_id": "trainers", "entity_id": "2", "fields": {"trainer_name": {"kind": "text", "value": "Zed"}}}
+            ]}),
+            &ctx,
+        )
+        .await
+        .expect("batch");
+    let stored: serde_json::Value =
+        serde_json::from_str(proposal["patch_json"].as_str().expect("patch_json")).expect("json");
+    // One for each record, in the order they were first asked for.
+    let edits = json!([
+        {"schema_id": "trainers", "id": "2", "changes": {
+            "party_0_lvl": level(50), "trainer_name": {"kind": "text", "value": "Zed"}
+        }},
+        {"schema_id": "trainers", "id": "1", "changes": {"party_0_lvl": level(40)}}
+    ]);
+    assert_eq!(stored["edits"], edits);
+    assert_eq!(stored["patches"].as_array().map(Vec::len), Some(3));
+    let detail = reg
+        .dispatch(
+            "proposal_get",
+            json!({"project_id": "p1", "proposal_id": proposal["id"]}),
+            &ctx,
+        )
+        .await
+        .expect("detail");
+    assert_eq!(detail["patch_summary"]["edits"], edits);
+
+    let one = reg
+        .dispatch(
+            "entity_propose",
+            json!({"project_id": "p1", "request_id": "one", "expected_revision": 0, "schema_id": "trainers", "entity_id": "1", "fields": {"party_0_lvl": level(40)}}),
+            &ctx,
+        )
+        .await
+        .expect("one record");
+    assert_eq!(
+        one["patch_json"],
+        r#"{"kind":"byte_patches","patches":[{"offset":2050,"bytes":[40]}],"schema_id":"trainers","entity_id":"1","fields":{"party_0_lvl":{"kind":"u8","value":40}}}"#
+    );
+}
+
+/// Stores this text as a pending suggestion, as an earlier version of the app left it.
+async fn store_suggestion(ctx: &CommandContext, id: &str, rev: i64, patch_json: &str) {
+    let draft = ProposalDraft {
+        id: id.into(),
+        project_id: "p1".into(),
+        request_id: id.into(),
+        expected_revision: rev,
+        patch_json: patch_json.into(),
+    };
+    ctx.writer.propose(draft).await.expect("store");
+}
+
+#[tokio::test]
+async fn a_suggestion_stored_before_this_still_commits() {
+    let (_dir, reg, ctx) = emerald_project("stored-before").await;
+    for (rev, id, stored, trainer, level) in [
+        (
+            0,
+            "several-records",
+            r#"{"kind":"byte_patches","patches":[{"offset":2050,"bytes":[40]},{"offset":2306,"bytes":[50]}]}"#,
+            "2",
+            50,
+        ),
+        (
+            1,
+            "one-record",
+            r#"{"kind":"byte_patches","patches":[{"offset":2050,"bytes":[41]}],"schema_id":"trainers","entity_id":"1","fields":{"party_0_lvl":{"kind":"u8","value":41}}}"#,
+            "1",
+            41,
+        ),
+    ] {
+        store_suggestion(&ctx, id, rev, stored).await;
+        let params = json!({"project_id": "p1", "proposal_id": id});
+        let detail = reg.dispatch("proposal_get", params.clone(), &ctx).await;
+        let summary = &detail.expect("opens")["patch_summary"];
+        assert_eq!(summary["kind"], "byte_patches", "{id}");
+        assert_eq!(summary["edits"], serde_json::Value::Null, "{id}");
+        reg.dispatch("changes_commit", params, &ctx)
+            .await
+            .expect(id);
+        let params = json!({"project_id": "p1", "schema_id": "trainers", "entity_id": trainer});
+        let saved = reg.dispatch("entity_get", params, &ctx).await.expect("get");
+        assert_eq!(saved["rev"], rev + 1);
+        assert_eq!(saved["record"]["fields"]["party_0_lvl"]["value"], level);
+    }
+}
+
+#[tokio::test]
+async fn a_suggestion_with_damaged_detail_is_refused_whole() {
+    let (_dir, reg, ctx) = emerald_project("damaged-detail").await;
+    let patches = r#""kind":"byte_patches","patches":[{"offset":2050,"bytes":[40]}]"#;
+    for (id, damage) in [
+        ("edits", r#""edits":[{"schema_id":"trainers"}]"#),
+        (
+            "fields",
+            r#""schema_id":"trainers","entity_id":"1","fields":{"party_0_lvl":40}"#,
+        ),
+    ] {
+        store_suggestion(&ctx, id, 0, &format!("{{{patches},{damage}}}")).await;
+        let params = json!({"project_id": "p1", "proposal_id": id});
+        let err = reg
+            .dispatch("changes_commit", params, &ctx)
+            .await
+            .expect_err(id);
+        assert_eq!(err.code(), "INVALID_PARAMS", "{id}");
+    }
+    let revisions = ctx.writer.list_revisions("p1").await.expect("revisions");
+    assert_eq!(revisions.len(), 1);
 }

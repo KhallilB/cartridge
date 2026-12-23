@@ -54,11 +54,11 @@ describe("ChatProposalCard", () => {
   it("loads entity context at expected_revision and handles approve/reject", async () => {
     const p1 = makeProp("prop-1", "e1", 42);
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
-      if (name === "entity_get") {
+      if (name === "entity_get_batch") {
         return {
           project_id: "proj-1",
           rev: 2,
-          record: { schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: 30 } } },
+          records: [{ schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: 30 } } }],
         };
       }
       if (name === "changes_commit") return { rev: 3 };
@@ -78,10 +78,10 @@ describe("ChatProposalCard", () => {
     );
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("entity_get", {
+      expect(invoke).toHaveBeenCalledWith("entity_get_batch", {
         project_id: "proj-1",
         schema_id: "stats",
-        entity_id: "e1",
+        entity_ids: ["e1"],
         rev: 2,
       }),
     );
@@ -104,7 +104,42 @@ describe("ChatProposalCard", () => {
     });
   });
 
-  it("renders safely when entity_get fails to load context", async () => {
+  it("names every record of a suggestion for several", async () => {
+    const edit = (id: string, value: number) =>
+      `{"schema_id":"stats","id":"${id}","changes":{"hp":{"kind":"u16","value":${value}}}}`;
+    const patch_json = `{"kind":"byte_patches","patches":[{"offset":16,"bytes":[42,0]}],"edits":[${edit("e1", 42)},${edit("e2", 43)}]}`;
+    const invoke = vi.fn<StudioClient["invokeCommand"]>(async (_name, params) => ({
+      project_id: "proj-1",
+      rev: params.rev,
+      records: [30, 31].map((hp, i) => ({
+        schema_id: "stats",
+        id: `e${i + 1}`,
+        fields: { hp: { kind: "u16", value: hp } },
+      })),
+    }));
+    render(
+      <ChatProposalCard
+        client={makeClient(invoke)}
+        projectId="proj-1"
+        headRev={2}
+        proposal={{ ...makeProp("prop-1", "e1", 1), patch_json }}
+        schemas={[SCHEMA]}
+      />,
+    );
+    expect(await screen.findByText("31")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Suggestion for 2 records" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Stats e1" })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Stats e2" })).toBeTruthy();
+    // Both are read together, as they were in the version the suggestion was made for.
+    expect(invoke.mock.calls).toEqual([
+      [
+        "entity_get_batch",
+        { project_id: "proj-1", schema_id: "stats", entity_ids: ["e1", "e2"], rev: 2 },
+      ],
+    ]);
+  });
+
+  it("renders safely when its record can't be read", async () => {
     const p1 = makeProp("prop-1", "e1", 42);
     const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => {
       throw { code: "NOT_FOUND", message: "missing record" };

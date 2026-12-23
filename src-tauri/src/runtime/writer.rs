@@ -18,7 +18,7 @@ use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, FieldValue, PlatformAdapter,
-    RomHeader,
+    RomHeader, StagedEdit,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +115,9 @@ pub enum ProposalPayload {
         entity_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<BTreeMap<String, FieldValue>>,
+        /// What the patches change, by record. Only the patches are saved.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edits: Option<Vec<StagedEdit>>,
     },
     RevertToRevision {
         target_revision: i64,

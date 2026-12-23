@@ -41,7 +41,7 @@ impl Studio {
         Self::open(label, &dungeon_rom(), Arc::new(adapter)).await
     }
 
-    async fn call(&self, command: &str, params: Value) -> Result<Value, RuntimeError> {
+    pub(super) async fn call(&self, command: &str, params: Value) -> Result<Value, RuntimeError> {
         self.reg.dispatch(command, params, &self.ctx).await
     }
 

@@ -623,6 +623,7 @@ pub fn register_entity_commands(
                     schema_id: Some(edit.schema_id),
                     entity_id: Some(edit.id.0),
                     fields: Some(edit.changes),
+                    edits: None,
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
@@ -723,6 +724,7 @@ pub fn register_entity_commands(
                     schema_id: None,
                     entity_id: None,
                     fields: None,
+                    edits: Some(edits),
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c

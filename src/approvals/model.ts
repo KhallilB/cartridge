@@ -1,4 +1,10 @@
-import { type FieldValue, formatBytes, formatPointer, parseWireField } from "../inspector/model";
+import {
+  type EntityRecord,
+  type FieldValue,
+  formatBytes,
+  formatPointer,
+  parseWireField,
+} from "../inspector/model";
 import type { ParseResult, ProposalSummary } from "../ipc/types";
 import { formatVersionLabel } from "../ui/versionLabel";
 
@@ -10,12 +16,16 @@ export interface AgentFocus {
   readonly timestampMs: number;
 }
 
+export interface RecordEdit {
+  readonly schemaId: string;
+  readonly entityId: string;
+  readonly fields: Readonly<Record<string, FieldValue>>;
+}
+
 export type ParsedProposalPayload =
   | {
-      readonly kind: "entity_fields";
-      readonly schemaId: string;
-      readonly entityId: string;
-      readonly fields: Readonly<Record<string, FieldValue>>;
+      readonly kind: "record_edits";
+      readonly edits: readonly RecordEdit[];
       readonly totalBytes: number;
     }
   | { readonly kind: "byte_patches"; readonly patchCount: number; readonly totalBytes: number }
@@ -52,6 +62,34 @@ function countPatchBytes(raw: unknown): ParseResult<{ count: number; bytes: numb
   return { ok: true, value: { count: raw.length, bytes } };
 }
 
+function parseRecordEdit(
+  schemaId: unknown,
+  entityId: unknown,
+  changes: unknown,
+): ParseResult<RecordEdit> {
+  if (!isNonEmpty(schemaId) || !isNonEmpty(entityId) || !isObj(changes))
+    return { ok: false, error: "invalid record edit" };
+  const fields: Record<string, FieldValue> = {};
+  for (const [name, value] of Object.entries(changes)) {
+    const parsed = parseWireField(value);
+    if (!parsed.ok) return parsed;
+    fields[name] = parsed.value;
+  }
+  return { ok: true, value: { schemaId, entityId, fields } };
+}
+
+/** Null unless every edit can be read: part of the list would hide what else is saved. */
+function parseRecordEdits(raw: unknown): readonly RecordEdit[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const edits: RecordEdit[] = [];
+  for (const item of raw) {
+    const edit = isObj(item) ? parseRecordEdit(item.schema_id, item.id, item.changes) : null;
+    if (!edit?.ok) return null;
+    edits.push(edit.value);
+  }
+  return edits;
+}
+
 export function parseProposalPayload(patchJson: string): ParseResult<ParsedProposalPayload> {
   let raw: unknown;
   try {
@@ -64,27 +102,17 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   if (raw.kind === "byte_patches") {
     const stats = countPatchBytes(raw.patches);
     if (!stats.ok) return stats;
+    const totalBytes = stats.value.bytes;
     if (isNonEmpty(raw.schema_id) && isNonEmpty(raw.entity_id) && isObj(raw.fields)) {
-      const fields: Record<string, FieldValue> = {};
-      for (const [k, v] of Object.entries(raw.fields)) {
-        const parsed = parseWireField(v);
-        if (!parsed.ok) return parsed;
-        fields[k] = parsed.value;
-      }
-      return {
-        ok: true,
-        value: {
-          kind: "entity_fields",
-          schemaId: raw.schema_id,
-          entityId: raw.entity_id,
-          fields,
-          totalBytes: stats.value.bytes,
-        },
-      };
+      const edit = parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields);
+      if (!edit.ok) return edit;
+      return { ok: true, value: { kind: "record_edits", edits: [edit.value], totalBytes } };
     }
+    const edits = parseRecordEdits(raw.edits);
+    if (edits) return { ok: true, value: { kind: "record_edits", edits, totalBytes } };
     return {
       ok: true,
-      value: { kind: "byte_patches", patchCount: stats.value.count, totalBytes: stats.value.bytes },
+      value: { kind: "byte_patches", patchCount: stats.value.count, totalBytes },
     };
   }
   if (raw.kind === "replace_rom") {
@@ -126,6 +154,15 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   }
   return { ok: false, error: `unknown proposal kind: ${raw.kind}` };
 }
+
+const NO_EDITS: readonly RecordEdit[] = [];
+
+/** The record edits a suggestion describes; none when it can only be shown as bytes. */
+export const recordEditsIn = (parsed: ParseResult<ParsedProposalPayload>): readonly RecordEdit[] =>
+  parsed.ok && parsed.value.kind === "record_edits" ? parsed.value.edits : NO_EDITS;
+
+export const isEditTo = (edit: RecordEdit, record?: EntityRecord): boolean =>
+  edit.schemaId === record?.schema_id && edit.entityId === record.id;
 
 /** Where a proposal's first byte lands, or null when it is not a byte-level change. */
 export function firstPatchOffset(patchJson: string): number | null {

@@ -1,9 +1,10 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import {
   type EntityRecord,
   type FieldValue,
   buildEntityProposePayload,
+  recordLabel,
   resolveIntBounds,
   validateFieldValue,
 } from "../inspector/model";
@@ -18,9 +19,12 @@ import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import {
   type ParsedProposalPayload,
+  type RecordEdit,
   evaluateProposal,
   formatFieldValue,
+  isEditTo,
   parseProposalPayload,
+  recordEditsIn,
 } from "./model";
 import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "./versionActions";
 import "./approvals.css";
@@ -32,9 +36,10 @@ export interface ProposalCardProps {
   readonly proposal: ProposalSummary;
   readonly projectId: string;
   readonly headRev: number;
-  readonly schema?: EntitySchema;
-  readonly record?: EntityRecord;
-  /** What the suggestion is about, such as the record's name. */
+  readonly schemas?: readonly EntitySchema[];
+  /** The records it changes, as they are now. A missing one shows only its new values. */
+  readonly records?: readonly EntityRecord[];
+  /** The name of the one record it changes. */
   readonly subject?: string;
   readonly client?: StudioClient;
   /** Names the checkpoint a suggestion would restore. */
@@ -83,7 +88,7 @@ function summarize(
 }
 
 const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
-  entity_fields: "a record",
+  record_edits: "a record",
   byte_patches: "raw bytes",
   replace_rom: "the whole game",
   revert_to_revision: "an earlier version",
@@ -91,9 +96,25 @@ const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
   checkpoint_rewind: "a checkpoint",
 };
 
+/** What a suggestion for several records is about, or undefined when it changes just one. */
+export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
+  edits.length > 1 ? count(edits.length, "record") : undefined;
+
+/** The record's own name, or its kind and number until it has been read. */
+export function editedRecordLabel(
+  edit: RecordEdit,
+  schemas: readonly EntitySchema[] = [],
+  records: readonly EntityRecord[] = [],
+): string {
+  const schema = schemas.find((s) => s.id === edit.schemaId);
+  const unread = { schema_id: edit.schemaId, id: edit.entityId, fields: {} };
+  return recordLabel(schema, records.find((r) => isEditTo(edit, r)) ?? unread);
+}
+
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
-  const { proposal, projectId, headRev, schema, record, client, scheme, nowMs } = p;
+  const { proposal, projectId, headRev, schemas, records, client, scheme, nowMs } = p;
+  const id = useId();
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -105,12 +126,17 @@ export function ProposalCard(p: ProposalCardProps) {
   const busy = phase === "approving" || phase === "rejecting";
   const decided = phase === "approving" || phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
-  const subject = p.subject ?? (payload ? SUBJECTS[payload.kind] : "this game");
+  const recordEdits = recordEditsIn(parsed);
+  const [first] = recordEdits;
+  const several = recordEdits.length > 1;
+  const subject =
+    severalRecords(recordEdits) ?? p.subject ?? (payload ? SUBJECTS[payload.kind] : "this game");
 
-  const fieldOf = (name: string) => schema?.fields.find((f) => f.name === name);
+  const fieldOf = (schemaId: string | undefined, name: string) =>
+    schemas?.find((s) => s.id === schemaId)?.fields.find((f) => f.name === name);
   const edited = Object.keys(edits).length > 0;
   const invalid = Object.entries(edits).some(([name, value]) => {
-    const field = fieldOf(name);
+    const field = fieldOf(first?.schemaId, name);
     return !field || validateFieldValue(field, value) !== null;
   });
   const canApprove =
@@ -124,7 +150,7 @@ export function ProposalCard(p: ProposalCardProps) {
   /** The runtime only commits what it staged, so an edited value is staged as its own suggestion. */
   const approve = async () => {
     if (!client) return;
-    if (!edited || payload?.kind !== "entity_fields") {
+    if (!edited || !first) {
       return client.invokeCommand("changes_commit", {
         project_id: projectId,
         proposal_id: proposal.id,
@@ -136,9 +162,9 @@ export function ProposalCard(p: ProposalCardProps) {
         projectId,
         newRequestId("edit"),
         headRev,
-        payload.schemaId,
-        payload.entityId,
-        { ...payload.fields, ...edits },
+        first.schemaId,
+        first.entityId,
+        { ...first.fields, ...edits },
       ),
     );
     const id = proposalIdOf(staged);
@@ -193,13 +219,15 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "Expired"
         : "Out of date";
 
-  const diffRow = ([name, value]: readonly [string, FieldValue]) => {
-    const field = fieldOf(name);
+  const diffRow = (edit: RecordEdit, name: string, value: FieldValue) => {
+    const field = fieldOf(edit.schemaId, name);
+    const record = records?.find((r) => isEditTo(edit, r));
     const label = field?.label ?? name;
     const before = formatFieldValue(record?.fields[name]);
     const next = edits[name] ?? value;
     const bounds = field ? resolveIntBounds(field) : null;
-    const editable = open && !busy && eligibility.eligible && field?.constraints.readonly === false;
+    const editable =
+      !several && open && !busy && eligibility.eligible && field?.constraints.readonly === false;
     return (
       <div key={name} className="crt-diff-row">
         <span className="crt-diff-label crt-voice-names">{label}</span>
@@ -260,9 +288,24 @@ export function ProposalCard(p: ProposalCardProps) {
           {error}
         </SlimAlert>
       )}
-      {payload?.kind === "entity_fields" && (
-        <div className="crt-proposal-diff">{Object.entries(payload.fields).map(diffRow)}</div>
-      )}
+      {recordEdits.map((edit, i) => {
+        const rows = Object.entries(edit.fields).map(([name, value]) => diffRow(edit, name, value));
+        return (
+          <div
+            key={`${edit.schemaId}:${edit.entityId}`}
+            className="crt-proposal-diff"
+            role={several ? "group" : undefined}
+            aria-labelledby={several ? `${id}-${i}` : undefined}
+          >
+            {several && (
+              <h5 id={`${id}-${i}`} className="crt-proposal-title crt-voice-names">
+                {editedRecordLabel(edit, schemas, records)}
+              </h5>
+            )}
+            {rows}
+          </div>
+        );
+      })}
       {summary && <p className="crt-proposal-summary">{summary}</p>}
       {payload?.kind === "replace_rom" && open && (
         <>

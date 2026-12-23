@@ -11,7 +11,7 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
-    notes, outcome, outcome_fields, party_limits, FieldNames, NoteConfig, OutcomeConfig,
+    notes, outcome, party_limits, validate_outcome, FieldNames, NoteConfig, OutcomeConfig,
 };
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
@@ -425,7 +425,8 @@ impl GameAdapter for Gen3Adapter {
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
         let table = self.profile.tables.records.get(&after.schema_id);
         table.map_or_else(Vec::new, |t| {
-            notes(rom, t, &self.profile.name_lists, before, after)
+            let read = |id: &EntityId| self.read_entity(rom, &after.schema_id, id).ok();
+            notes(rom, t, &self.profile.name_lists, before, after, read)
         })
     }
 
@@ -1055,11 +1056,7 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
                 )));
             }
         }
-        if let Some(field) = outcome_fields(t).find(|f| !seen.contains(f.as_str())) {
-            return Err(ProfileLoadError(format!(
-                "table '{tid}' outcome or note uses unknown field '{field}'"
-            )));
-        }
+        validate_outcome(tid, t)?;
         if let Some(party) = &t.party {
             let has_kind = |name: &str, kind: ProfileFieldKind| {
                 t.fields.iter().any(|f| f.name == name && f.kind == kind)
@@ -1356,11 +1353,7 @@ pub(crate) fn find_field<'a>(
         .ok_or_else(|| AdapterError::CodecError(format!("missing profile field '{name}'")))
 }
 
-pub(crate) fn parse_entity_index(
-    schema_id: &str,
-    id: &EntityId,
-    count: usize,
-) -> Result<usize, AdapterError> {
+fn parse_entity_index(schema_id: &str, id: &EntityId, count: usize) -> Result<usize, AdapterError> {
     // "01" and "+1" also parse as 1; one spelling per record lets callers compare ids as text.
     id.as_str()
         .parse()
@@ -1372,7 +1365,7 @@ pub(crate) fn parse_entity_index(
         })
 }
 
-pub(crate) fn record_span(
+fn record_span(
     rom_len: usize,
     table: &TableDescriptor,
     schema_id: &str,
@@ -1409,7 +1402,7 @@ pub(crate) fn record_span(
     Ok((start, end))
 }
 
-pub(crate) fn read_profile_field(
+fn read_profile_field(
     rec: &[u8],
     f: &ProfileField,
     rom_len: usize,
@@ -1617,7 +1610,7 @@ pub(crate) mod tests {
     }
 
     pub(crate) const CLASS_NAMES_AT: usize = 0x0A00;
-    const SPECIES_NAMES_AT: usize = 0x0C00;
+    pub(crate) const SPECIES_NAMES_AT: usize = 0x0C00;
 
     fn write_names(rom: &mut [u8], at: usize, stride: usize, names: [&str; 3]) {
         for (i, name) in names.into_iter().enumerate() {

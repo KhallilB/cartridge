@@ -3,13 +3,10 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
-use crate::adapters::gen3_engine::{
-    find_field, parse_entity_index, read_profile_field, record_span, PartyLayout, ProfileField,
-    TableDescriptor,
-};
+use crate::adapters::gen3_engine::{find_field, PartyLayout, ProfileLoadError, TableDescriptor};
 use crate::sdk::{
-    EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome, OutcomeNote,
-    OutcomePart, OutcomePicture, OutcomePiece,
+    EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
+    OutcomeNote, OutcomePart, OutcomePiece,
 };
 
 const NAME_SLOT: &str = "{name}";
@@ -35,14 +32,36 @@ pub struct NoteConfig {
     pub offer: Option<String>,
 }
 
-/// Every field the outcome and notes name, so a profile with a wrong one can be refused.
-pub(crate) fn outcome_fields(table: &TableDescriptor) -> impl Iterator<Item = &String> {
-    let outcome = table.outcome.iter().flat_map(|o| {
-        let title = o.title.iter().chain(&o.title_field);
-        title.chain(&o.picture)
-    });
-    let notes = table.notes.iter();
-    outcome.chain(notes.flat_map(|n| [&n.when_changed, &n.unchanged]))
+/// Rejects an outcome or note that names an unknown field, or that could never be shown.
+pub(crate) fn validate_outcome(
+    table_id: &str,
+    table: &TableDescriptor,
+) -> Result<(), ProfileLoadError> {
+    let find = |name: &str| {
+        find_field(table, name).map_err(|_| {
+            ProfileLoadError(format!(
+                "table '{table_id}' outcome or note uses unknown field '{name}'"
+            ))
+        })
+    };
+    if let Some(outcome) = &table.outcome {
+        let title = outcome.title.iter().chain(&outcome.title_field);
+        for name in title.chain(&outcome.picture) {
+            find(name)?;
+        }
+    }
+    for note in &table.notes {
+        find(&note.when_changed)?;
+        let needs_name = note.text.contains(NAME_SLOT)
+            || note.offer.as_ref().is_some_and(|o| o.contains(NAME_SLOT));
+        if find(&note.unchanged)?.names.is_none() && needs_name {
+            return Err(ProfileLoadError(format!(
+                "table '{table_id}' note uses {NAME_SLOT}, but '{}' has no name list",
+                note.unchanged
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The open name list behind each named field of one schema.
@@ -88,10 +107,14 @@ impl<'a> FieldNames<'a> {
         }
     }
 
+    /// The Records panel says "Unknown" in the same way.
     fn shown_or_number(&self, field: &str, value: u32) -> String {
-        self.list(field)
-            .and_then(|names| names.shown(value))
-            .unwrap_or_else(|| value.to_string())
+        match self.list(field) {
+            Some(names) => names
+                .shown(value)
+                .unwrap_or_else(|| format!("{value}, Unknown")),
+            None => value.to_string(),
+        }
     }
 }
 
@@ -121,18 +144,9 @@ pub(crate) fn outcome(
     } else {
         known.join(" ")
     };
-    let picture = cfg.picture.as_deref().and_then(|name| {
-        let id = number(record.fields.get(name)?)?;
-        Some(OutcomePicture {
-            set: find_field(table, name).ok()?.picture.clone()?,
-            id,
-            label: names.shown_or_number(name, id),
-            field: Some(name.to_owned()),
-        })
-    });
     Some(Outcome {
         main: OutcomePiece {
-            picture,
+            picture: None,
             title: OutcomePart {
                 text: title,
                 field: cfg.title_field.clone(),
@@ -171,21 +185,22 @@ fn members(
     (0..party.max_party_size).map_while(member).collect()
 }
 
+/// `read` returns one of the table's records, or `None` when it can't be read.
 pub(crate) fn notes(
     rom: &[u8],
     table: &TableDescriptor,
     lists: &BTreeMap<String, NameListConfig>,
     before: &EntityRecord,
     after: &EntityRecord,
+    read: impl Fn(&EntityId) -> Option<EntityRecord>,
 ) -> Vec<OutcomeNote> {
     let note = |cfg: &NoteConfig| {
         let same = |field: &str| before.fields.get(field) == after.fields.get(field);
         if same(&cfg.when_changed) || !same(&cfg.unchanged) {
             return None;
         }
-        let changed = find_field(table, &cfg.when_changed).ok()?;
-        let unchanged = find_field(table, &cfg.unchanged).ok()?;
-        let names = unchanged
+        let names = find_field(table, &cfg.unchanged)
+            .ok()?
             .names
             .as_ref()
             .and_then(|list| NameReader::open(rom, lists.get(list)?).ok());
@@ -197,8 +212,8 @@ pub(crate) fn notes(
         };
         let current = after.fields.get(&cfg.unchanged)?;
         let offer = cfg.offer.as_ref().and_then(|label| {
-            let value =
-                most_used(rom, table, changed, unchanged, after).filter(|v| v != current)?;
+            let value = most_used(table, &cfg.when_changed, &cfg.unchanged, after, &read)
+                .filter(|v| v != current)?;
             Some(FieldOffer {
                 label: fill(label, &value)?,
                 value,
@@ -213,37 +228,45 @@ pub(crate) fn notes(
     table.notes.iter().filter_map(note).collect()
 }
 
-/// Among other records that share this one's `shared` value, the most common `wanted` value.
-/// A tie has none.
-/// Reads only these two fields, so damage elsewhere in a record can't stop the count.
+/// Among other records with this one's `same_field` value, the most common `count_field` value.
+/// A tie has none. Unreadable records don't count, nor do those with no members.
 fn most_used(
-    rom: &[u8],
     table: &TableDescriptor,
-    shared: &ProfileField,
-    wanted: &ProfileField,
-    record: &EntityRecord,
+    same_field: &str,
+    count_field: &str,
+    edited: &EntityRecord,
+    read: impl Fn(&EntityId) -> Option<EntityRecord>,
 ) -> Option<FieldValue> {
-    let edited = parse_entity_index(&record.schema_id, &record.id, table.count).ok()?;
-    let shared_value = record.fields.get(&shared.name)?;
-    let wanted_value = |idx: usize| {
-        let (start, end) = record_span(rom.len(), table, &record.schema_id, idx).ok()?;
-        let bytes = rom.get(start..end)?;
-        let read = |field| read_profile_field(bytes, field, rom.len(), start).ok();
-        (read(shared)? == *shared_value).then(|| read(wanted))?
-    };
     let mut uses: BTreeMap<u32, (usize, FieldValue)> = BTreeMap::new();
-    for value in (0..table.count)
-        .filter(|&idx| idx != edited)
-        .filter_map(wanted_value)
-    {
-        if let Some(key) = number(&value) {
-            uses.entry(key).or_insert((0, value)).0 += 1;
+    for index in 0..table.count {
+        let id = EntityId::from(index.to_string());
+        if id == edited.id {
+            continue;
+        }
+        let Some(mut record) = read(&id).filter(|r| has_members(table, r)) else {
+            continue;
+        };
+        if record.fields.get(same_field) != edited.fields.get(same_field) {
+            continue;
+        }
+        if let Some(value) = record.fields.remove(count_field) {
+            if let Some(key) = number(&value) {
+                uses.entry(key).or_insert((0, value)).0 += 1;
+            }
         }
     }
     let most = uses.values().map(|(count, _)| *count).max()?;
     let mut top = uses.into_values().filter(|(count, _)| *count == most);
     let (_, value) = top.next()?;
     top.next().is_none().then_some(value)
+}
+
+/// True for a table whose records never have members.
+fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
+    table.party.as_ref().is_none_or(|party| {
+        let size = record.fields.get(&party.size_field).and_then(number);
+        size.is_some_and(|size| size > 0)
+    })
 }
 
 /// Growing a party means moving it, which edits can't do. A full party has only the schema's limit.
@@ -274,12 +297,14 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use crate::adapters::gen3_engine::tests::{
-        retail_emerald, synthetic_emerald_fixture, CLASS_NAMES_AT,
+        retail_emerald, synthetic_emerald_fixture, CLASS_NAMES_AT, SPECIES_NAMES_AT,
     };
-    use crate::adapters::gen3_engine::{Gen3Adapter, EMERALD_EN_1_0_TOML};
+    use crate::adapters::gen3_engine::{
+        decode_gen3_text, encode_gen3_text, Gen3Adapter, EMERALD_EN_1_0_TOML,
+    };
     use crate::sdk::{
         EntityId, EntityRecord, FieldLimit, FieldOffer, FieldValue, GameAdapter, Outcome,
-        OutcomeNote, OutcomePart, OutcomePicture, RecordView,
+        OutcomeNote, OutcomePart, RecordView,
     };
 
     use super::number;
@@ -354,24 +379,13 @@ mod tests {
         assert_eq!(first.title, part("Emberfox", "party_0_species"));
         assert_eq!(first.details, [part("Lv 15", "party_0_lvl")]);
         assert_eq!(first.picture, None);
-        // No list has a name for 280.
-        assert_eq!(second.title, part("280", "party_1_species"));
+        assert_eq!(second.title, part("280, Unknown", "party_1_species"));
         assert!(outcome(&adapter, &rom, "0").members.is_empty());
 
-        let mut profile = adapter.profile().clone();
-        let trainers = profile.tables.records.get_mut("trainers").expect("table");
-        let pic = trainers.fields.iter_mut().find(|f| f.name == "trainer_pic");
-        pic.expect("picture field").picture = Some("portraits".into());
-        let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
-        assert_eq!(
-            outcome(&adapter, &rom, "1").main.picture,
-            Some(OutcomePicture {
-                set: "portraits".into(),
-                id: 0,
-                label: "Hiker".into(),
-                field: Some("trainer_pic".into()),
-            })
-        );
+        // With no working list, the number is all there is to say.
+        rom[SPECIES_NAMES_AT..SPECIES_NAMES_AT + 11].fill(0xBB);
+        let may = outcome(&adapter, &rom, "1");
+        assert_eq!(may.members[0].title, part("1", "party_0_species"));
     }
 
     #[test]
@@ -388,20 +402,26 @@ mod tests {
     const PICTURE: usize = 3;
 
     /// Trainer 1 moves from class 1 to class 2, whose other trainers have these pictures.
+    /// Trainers 5 (damaged) and 6 (no party) are in class 2 too, with picture 0.
     fn notes_for(classmates: [u8; 3], picture: (u8, u8)) -> Vec<OutcomeNote> {
         let (mut rom, adapter) = synthetic_emerald_fixture();
         let mut profile = adapter.profile().clone();
         let trainers = profile.tables.records.get_mut("trainers").expect("table");
-        trainers.count = 5;
+        trainers.count = 7;
         let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
         let at = |id: usize, byte: usize| 0x0400 + id * 40 + byte;
         for (id, pic) in (2..).zip(classmates) {
             rom[at(id, CLASS)] = if pic == NOT_A_CLASSMATE { 1 } else { 2 };
             rom[at(id, PICTURE)] = pic;
         }
-        // Reading this whole record fails, but its class and picture still count.
-        rom[at(4, 0)] = 0xFF;
-        assert!(adapter.read_entity(&rom, "trainers", &"4".into()).is_err());
+        for id in [3, 4] {
+            rom.copy_within(at(2, 32)..at(2, 40), at(id, 32));
+        }
+        rom[at(5, 0)] = 0xFF;
+        rom[at(5, CLASS)] = 2;
+        rom[at(6, CLASS)] = 2;
+        assert!(adapter.read_entity(&rom, "trainers", &"5".into()).is_err());
+        assert!(outcome(&adapter, &rom, "4").members.len() == 1);
 
         let read = |rom: &[u8]| adapter.read_entity(rom, "trainers", &"1".into());
         rom[at(1, PICTURE)] = picture.0;
@@ -429,7 +449,7 @@ mod tests {
 
     #[test]
     fn a_note_offers_the_picture_most_of_that_class_use() {
-        // Counting the edited trainer's own picture would make this a tie.
+        // Counting the edited, the damaged or the empty trainer would make this a tie.
         assert_eq!(
             notes_for([11, 0, 11], (0, 0)),
             still_the_hiker(Some(("Use Black Belt", 11)))
@@ -481,6 +501,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_note_that_needs_a_name_but_has_no_list_is_refused() {
+        let load = |text: &str, offer: Option<&str>| {
+            let (_, adapter) = synthetic_emerald_fixture();
+            let mut profile = adapter.profile().clone();
+            let trainers = profile.tables.records.get_mut("trainers").expect("table");
+            let picture = trainers.fields.iter_mut().find(|f| f.name == "trainer_pic");
+            picture.expect("picture field").names = None;
+            trainers.notes[0].text = text.into();
+            trainers.notes[0].offer = offer.map(Into::into);
+            Gen3Adapter::from_profile(profile)
+        };
+        assert!(load("Still the {name} picture.", None).is_err());
+        assert!(load("The picture stayed.", Some("Use {name}")).is_err());
+        assert!(load("The picture stayed.", Some("Use theirs")).is_ok());
+    }
+
     fn number_in(record: &EntityRecord, field: &str) -> u32 {
         number(&record.fields[field]).expect("number")
     }
@@ -527,6 +564,19 @@ mod tests {
 
     #[test]
     #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+    fn every_retail_trainer_name_is_written_back_unchanged() {
+        let (rom, adapter) = retail_emerald();
+        let table = &adapter.profile().tables.records["trainers"];
+        for id in 0..855 {
+            let start = table.offset + id * table.record_size + 4;
+            let stored = &rom[start..start + 12];
+            let written = encode_gen3_text(&decode_gen3_text(stored), 12);
+            assert_eq!(written.expect("encode"), stored, "trainer {id}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
     fn every_retail_class_gets_the_right_offer() {
         let (mut rom, adapter) = retail_emerald();
         let table = &adapter.profile().tables.records["trainers"];
@@ -547,9 +597,15 @@ mod tests {
         let (mut offers, mut ties, mut unused) = (0, Vec::new(), Vec::new());
         for class in 0..66u8 {
             let mut uses: BTreeMap<u32, usize> = BTreeMap::new();
+            let mut seen = BTreeSet::new();
             for trainer in &trainers {
-                if number_in(trainer, "trainer_class") == u32::from(class) {
-                    *uses.entry(number_in(trainer, "trainer_pic")).or_default() += 1;
+                if number_in(trainer, "trainer_class") != u32::from(class) {
+                    continue;
+                }
+                let picture = number_in(trainer, "trainer_pic");
+                seen.insert(picture);
+                if number_in(trainer, "party_size") > 0 {
+                    *uses.entry(picture).or_default() += 1;
                 }
             }
             let most = uses.values().max().copied();
@@ -559,13 +615,13 @@ mod tests {
                 .map(|(picture, _)| *picture)
                 .collect();
 
-            // Someone from another class whose picture this class never uses.
+            // Someone from another class whose picture no record of this class has, blank ones included.
             let (id, before) = trainers
                 .iter()
                 .enumerate()
                 .find(|(_, t)| {
                     number_in(t, "trainer_class") != u32::from(class)
-                        && !uses.contains_key(&number_in(t, "trainer_pic"))
+                        && !seen.contains(&number_in(t, "trainer_pic"))
                 })
                 .expect("a trainer to change");
             let original = std::mem::replace(&mut rom[class_at(id)], class);
@@ -592,8 +648,8 @@ mod tests {
             assert_eq!(offered, expected, "class {class}");
         }
         println!("{offers} offers, ties {ties:?}, unused {unused:?}");
-        assert_eq!(offers, 59);
+        assert_eq!(offers, 58);
         assert_eq!(ties, [31, 32, 35, 50, 52, 65]);
-        assert_eq!(unused, [1]);
+        assert_eq!(unused, [0, 1]);
     }
 }

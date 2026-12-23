@@ -11,8 +11,8 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
-    EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldType,
-    FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
+    EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
+    FieldType, FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -991,6 +991,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                         max: f.max,
                         readonly: f.readonly,
                     },
+                    display: FieldDisplay::default(),
                 })
                 .collect();
             if let Some(party) = &table.party {
@@ -1004,6 +1005,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                             max: Some(100),
                             readonly: false,
                         },
+                        display: FieldDisplay::default(),
                     });
                     fields.push(FieldDescriptor {
                         name: format!("party_{slot}_species"),
@@ -1014,6 +1016,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                             max: Some(u64::from(party.max_species)),
                             readonly: false,
                         },
+                        display: FieldDisplay::default(),
                     });
                 }
             }

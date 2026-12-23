@@ -159,8 +159,12 @@ describe("RecordChange", () => {
     show();
     expect(screen.queryByRole("textbox", { name: "Secret" })).toBeNull();
     fireEvent.click(part(/^Code 4/));
-    const secret = await screen.findByRole("textbox", { name: "Secret" });
+    const secret = screen.getByRole("textbox", { name: "Secret" });
+    const panel = secret.closest<HTMLElement>(".kb-disclosure-panel");
+    // At once, so its row can be scrolled to. Opening it by hand is animated again.
+    expect(panel?.style.transition).toBe("none");
     await waitFor(() => expect(document.activeElement).toBe(secret));
+    await waitFor(() => expect(panel?.style.transition).toBe(""));
   });
 
   it("highlights a value and its part from either side, by pointer and by focus", () => {
@@ -239,6 +243,14 @@ describe("RecordChange", () => {
     expect(row("level")).toBeTruthy();
     update({ after, values, failed: "The game file can't be read" });
     expect(row("level")).toBeTruthy();
+  });
+
+  it("keeps a refused value's reason beside it after a member was removed", () => {
+    const { level: _, ...rest } = BASE;
+    const values = { mood: num(9) };
+    show({ after: view(rest), values, edits: values, error: "Too heavy" });
+    expect(within(row("mood")).getByText("Too heavy")).toBeTruthy();
+    expect(document.querySelectorAll(".crt-result-reason")).toHaveLength(0);
   });
 
   it("doesn't pretend to show an After it doesn't have", () => {

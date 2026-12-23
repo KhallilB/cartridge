@@ -54,7 +54,7 @@ export function RecordChange(p: RecordChangeProps) {
 
   const asked = { ...base, ...preview.edits };
   const changedSinceAfter = editable.filter(
-    ({ name }) => !fieldValuesEqual(asked[name], latest[name]),
+    ({ name }) => Object.hasOwn(latest, name) && !fieldValuesEqual(asked[name], latest[name]),
   );
   const refusedField =
     editable.find(({ label }) => error?.startsWith(`${label}: `)) ??

@@ -88,6 +88,7 @@ export function ValueRows(p: ValueRowsProps) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<boolean | null>(null);
+  const [skipAnimation, setSkipAnimation] = useState(false);
   const { opening = null } = p;
   const [lastOpening, setLastOpening] = useState(opening);
   const present = p.schema.fields.filter((f) => Object.hasOwn(p.values, f.name));
@@ -119,10 +120,12 @@ export function ValueRows(p: ValueRowsProps) {
   const details = p.only ? [] : present;
   const editable = details.filter((f) => f.display?.technical && !f.constraints.readonly);
   const raw = details.filter((f) => f.constraints.readonly || namesOf(f));
-  const openingDetails = editable.some((f) => f.name === opening?.field);
   if (opening !== lastOpening) {
     setLastOpening(opening);
-    if (openingDetails) setOpened(true);
+    if (editable.some((f) => f.name === opening?.field)) {
+      setOpened(true);
+      setSkipAnimation(true);
+    }
   }
   useEffect(() => {
     if (!opening) return;
@@ -131,6 +134,7 @@ export function ValueRows(p: ValueRowsProps) {
       const rows = root.current?.querySelectorAll<HTMLElement>("[data-field]") ?? [];
       const row = [...rows].find(({ dataset }) => dataset.field === opening.field);
       if (row) openControl(row);
+      setSkipAnimation(false);
     });
     return () => cancelAnimationFrame(frame);
   }, [opening]);
@@ -156,7 +160,7 @@ export function ValueRows(p: ValueRowsProps) {
       {raw.length + editable.length > 0 && (
         <Disclosure className="crt-value-details" open={open} onOpenChange={setOpened}>
           <Disclosure.Trigger>Technical details</Disclosure.Trigger>
-          <Disclosure.Panel style={openingDetails ? { transition: "none" } : undefined}>
+          <Disclosure.Panel style={skipAnimation ? { transition: "none" } : undefined}>
             {raw.length > 0 && (
               <dl className="crt-voice-counts">
                 {raw.map((field) => (

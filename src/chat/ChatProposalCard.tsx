@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useMemo } from "react";
+import { type RefObject, useMemo, useRef } from "react";
 import { APPROVED_WITH_EDITS, ProposalCard, severalRecords } from "../approvals/ProposalCard";
 import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
 import { useEditedRecords } from "../approvals/useEditedRecords";
@@ -28,13 +28,16 @@ export interface ChatProposalCardProps {
 }
 
 /** A suggestion that was turned down or replaced, in one line. */
-function ClosedSuggestion({ client, projectId, proposal, schemas }: ChatProposalCardProps) {
+function ClosedSuggestion(
+  p: ChatProposalCardProps & { readonly line: RefObject<HTMLParagraphElement | null> },
+) {
+  const { client, projectId, proposal, schemas, line } = p;
   const { patch_json, expected_revision, status, reject_reason } = proposal;
   const edits = useMemo(() => recordEditsIn(parseProposalPayload(patch_json)), [patch_json]);
   const records = useEditedRecords(client, projectId, expected_revision, edits);
   const subject = severalRecords(edits) ?? editedRecordLabels(edits, schemas, records)[0];
   return (
-    <p className="crt-chat-aside">
+    <p ref={line} tabIndex={-1} className="crt-chat-aside">
       Suggestion{subject ? ` for ${subject}` : ""}{" "}
       {reject_reason === APPROVED_WITH_EDITS ? "approved with your edits" : status}
     </p>
@@ -45,7 +48,9 @@ function ClosedSuggestion({ client, projectId, proposal, schemas }: ChatProposal
 export function ChatProposalCard(props: ChatProposalCardProps) {
   const { proposal, headRev, links, onCommitted, ...card } = props;
   const { status, patch_json, expected_revision: madeFor } = proposal;
-  if (status !== "pending" && status !== "committed") return <ClosedSuggestion {...props} />;
+  const line = useRef<HTMLParagraphElement>(null);
+  if (status !== "pending" && status !== "committed")
+    return <ClosedSuggestion {...props} line={line} />;
 
   const parsed = parseProposalPayload(patch_json);
   const offset = firstPatchOffset(patch_json);
@@ -56,6 +61,7 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
       {...card}
       headRev={headRev}
       proposal={proposal}
+      focusAfter={line}
       onOpenRecord={
         links &&
         (({ edit: { schemaId, entityId }, name }) =>

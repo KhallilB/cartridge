@@ -1,5 +1,5 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -36,6 +36,8 @@ export interface ProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
   readonly links?: ReactNode;
+  /** Takes keyboard focus if deciding here makes the whole card go away. */
+  readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
@@ -89,6 +91,11 @@ export const severalRecords = (edits: readonly RecordEdit[]): string | undefined
 
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
+/** Moves keyboard focus here if it was lost, and leaves it alone if it is somewhere. */
+function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
+  if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
+}
+
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, schemas, openRecord, client, nowMs } = p;
@@ -100,7 +107,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
-  const busy = phase === "waiting" || phase === "approving" || phase === "rejecting";
+  const saving = phase === "waiting" || phase === "approving";
+  const busy = saving || phase === "rejecting";
   const saved = phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
   const recordEdits = useMemo(() => {
@@ -168,6 +176,7 @@ export function ProposalCard(p: ProposalCardProps) {
     client.invokeCommand("changes_reject", { ...target, reason });
 
   const run = async (client: StudioClient, accept: boolean) => {
+    decidedHere.current = true;
     setError(null);
     setPhase(accept ? "approving" : "rejecting");
     try {
@@ -187,22 +196,37 @@ export function ProposalCard(p: ProposalCardProps) {
   };
 
   const startApproving = () => {
-    if (busy) return;
     // It can expire while the card is on screen.
     const now = evaluateProposal(proposal, headRev, nowMs);
     setError(now.eligible ? null : now.label);
-    if (now.eligible) setPhase("waiting");
+    decidedHere.current = true;
+    // A second press can come before this one is drawn.
+    setPhase((current) => (current === "idle" ? "waiting" : current));
   };
-  // Only what After shows is saved, so an edit made just before is worked out first.
+  // Waits for After, as only what it shows is saved. If previewing failed, every edit is.
   useEffect(() => {
     if (phase !== "waiting" || suggestion.updating) return;
     if (canSave && client) void run(client, true);
     else setPhase("idle");
   });
 
+  // The pressed button goes away or is turned off, which would drop focus out of the card.
+  const card = useRef<HTMLElement>(null);
+  const decidedHere = useRef(false);
+  useEffect(() => {
+    if (!busy && decidedHere.current) keepFocus(card);
+  }, [busy]);
+  const { focusAfter } = p;
+  useEffect(
+    () => () => {
+      if (decidedHere.current) keepFocus(focusAfter);
+    },
+    [focusAfter],
+  );
+
   const word = saved
     ? "Approved"
-    : phase === "waiting" || phase === "approving"
+    : saving
       ? "Saving"
       : eligibility.eligible
         ? "Suggested"
@@ -211,11 +235,19 @@ export function ProposalCard(p: ProposalCardProps) {
           : eligibility.reason === "invalid"
             ? "Can't be read"
             : "Out of date";
-  const progress = saved ? "saved" : eligibility.eligible ? "nothing saved yet" : "not saved";
+  const progress = saved
+    ? "saved"
+    : saving
+      ? "saving"
+      : eligibility.eligible
+        ? "nothing saved yet"
+        : "not saved";
   const hasResult = records.some(({ preview }) => preview.before.outcome);
 
   return (
     <article
+      ref={card}
+      tabIndex={-1}
       className="crt-proposal-card"
       aria-label={`Suggestion for ${subject}`}
       data-just-saved={(saved && wasWaiting) || undefined}
@@ -321,7 +353,7 @@ export function ProposalCard(p: ProposalCardProps) {
               variant="primary"
               size="sm"
               disabled={!canSave || busy}
-              loading={phase === "waiting" || phase === "approving"}
+              loading={saving}
               onClick={() =>
                 p.onBeforeApprove ? p.onBeforeApprove(startApproving) : startApproving()
               }

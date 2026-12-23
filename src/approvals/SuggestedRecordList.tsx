@@ -21,11 +21,13 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
   const { records, names, failed, updating, edited } = suggestion;
   const id = useId();
   const [showAll, setShowAll] = useState(false);
+  const [everShown, setEverShown] = useState(false);
   const several = records.length > 1;
   const more = records.length - SHOWN_AT_FIRST;
   return (
     <>
-      {(showAll ? records : records.slice(0, SHOWN_AT_FIRST)).map((record) => {
+      {/* Folding them again only hides them, so half-typed text isn't lost. */}
+      {(everShown ? records : records.slice(0, SHOWN_AT_FIRST)).map((record, i) => {
         const { key, label, schema, preview, listed } = record;
         if (!schema) return null;
         return (
@@ -34,6 +36,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
             className="crt-suggested-record"
             role={several ? "group" : undefined}
             aria-labelledby={several ? `${id}-${key}` : undefined}
+            hidden={!showAll && i >= SHOWN_AT_FIRST}
           >
             {several && (
               <div className="crt-inspector-bar">
@@ -80,7 +83,16 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
         );
       })}
       {more > 0 && (
-        <Button type="button" variant="ghost" size="sm" onClick={() => setShowAll(!showAll)}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          aria-expanded={showAll}
+          onClick={() => {
+            setShowAll(!showAll);
+            setEverShown(true);
+          }}
+        >
           {showAll
             ? "Show fewer records"
             : `Show ${more} more ${more === 1 ? "record" : "records"}`}

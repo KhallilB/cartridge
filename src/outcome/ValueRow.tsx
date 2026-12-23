@@ -172,16 +172,19 @@ export function ValueRow(p: ValueRowProps) {
         )}
       </div>
       {changed && base && (
-        <button
-          type="button"
-          className="crt-value-old"
-          disabled={locked}
-          aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
-          onClick={() => replace(base)}
-        >
-          <span aria-hidden="true">↺ </span>
-          {old}
-        </button>
+        <span className="crt-value-undo" data-value={shownValue(value, names)}>
+          <button
+            type="button"
+            className="crt-value-old"
+            disabled={locked}
+            title={old}
+            aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
+            onClick={() => replace(base)}
+          >
+            <span aria-hidden="true">↺ </span>
+            {old}
+          </button>
+        </span>
       )}
       {p.notes.map(({ text, offer }) => (
         <output key={text} className="crt-value-note">

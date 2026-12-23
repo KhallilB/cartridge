@@ -45,7 +45,7 @@ export async function readRecord(
   rev: number,
 ): Promise<RecordView> {
   const asItIs = [{ schemaId, entityId, fields: {} }];
-  const previews = await previewEdits(client, projectId, rev, asItIs, []).catch(() => []);
+  const previews = await previewEdits(client, projectId, rev, asItIs).catch(() => []);
   const [preview] = previews;
   if (preview) return preview.before;
 
@@ -56,7 +56,7 @@ export async function readRecord(
     rev,
   });
   const parsed = parseEntityGetResponse(raw);
-  if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: parsed.error };
+  if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: "The reply couldn't be read" };
   const { project_id, rev: readRev, ...detail } = parsed.value;
   const { schema_id, id } = detail.record;
   if (project_id !== projectId || readRev !== rev || schema_id !== schemaId || id !== entityId)

@@ -327,4 +327,35 @@ describe("the browser preview's suggestion", () => {
     await waitFor(() => expect(side("Before")).toContain("CAPTAIN MARA"));
     expect(side("After")).toContain("WARDEN MARA");
   });
+
+  it("keeps the last After when a value is past its limit, as the app does", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    fireEvent.change(card.getByRole("textbox", { name: "Level" }), { target: { value: "300" } });
+    expect(await card.findByText("Must be between 1 and 100")).toBeTruthy();
+    const after = card.getByRole("figure", { name: "After" });
+    await waitFor(() => expect(after.hasAttribute("data-out-of-date")).toBe(true));
+    expect(after.textContent).toContain("Lv 20");
+  });
+
+  it("shows what was saved instead when it is approved with edits in Records", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const chat = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    fireEvent.click(chat.getByRole("button", { name: "Open record" }));
+    const card = within(await screen.findByRole("region", { name: "Waiting for you" }));
+    fireEvent.change(await card.findByRole("textbox", { name: "Level" }), {
+      target: { value: "33" },
+    });
+    const approve = card.getByRole("button", { name: "Approve with edits" });
+    approve.focus();
+    fireEvent.click(approve);
+
+    expect(await screen.findByText(/approved with your edits$/)).toBeTruthy();
+    const saved = within(await screen.findByRole("article", { name: "Suggestion for MARA" }));
+    expect(saved.getByText("3 changes, saved")).toBeTruthy();
+    expect(saved.getByRole("figure", { name: "After" }).textContent).toContain("Lv 33");
+    // The card in Records is gone, so focus goes to what is left there.
+    const status = within(screen.getByRole("form")).getByText("No changes");
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
 });

@@ -18,6 +18,9 @@
   margin: 0;
   font-size: var(--crt-text-sm);
 }
+.crt-suggested-record[hidden] {
+  display: none;
+}
 .crt-suggested-record + .crt-suggested-record {
   padding-top: var(--crt-space-3);
   border-top: 1px solid var(--crt-stone-border);

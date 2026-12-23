@@ -85,13 +85,16 @@ async function askPreview(
   return answers;
 }
 
-/** Fields that belong to one member of a record, which can be removed with it. */
-function memberFields(schemas: readonly EntitySchema[], schemaId: string) {
-  const fields = schemas.find((schema) => schema.id === schemaId)?.fields ?? [];
-  return new Set(
-    fields.filter((f) => typeof f.display?.member === "number").map(({ name }) => name),
+/** By kind of record, the fields that belong to one member and can be removed with it. */
+type MemberFields = Readonly<Record<string, readonly string[]>>;
+
+const memberFields = (schemas: readonly EntitySchema[]): MemberFields =>
+  Object.fromEntries(
+    schemas.map(({ id, fields }) => [
+      id,
+      fields.filter((f) => typeof f.display?.member === "number").map(({ name }) => name),
+    ]),
   );
-}
 
 /**
  * Before and after for these edits. The runtime refuses an edit to a member that another edit
@@ -102,13 +105,12 @@ export async function previewEdits(
   projectId: string,
   rev: number,
   edits: Edits,
-  schemas: readonly EntitySchema[],
+  members: MemberFields = {},
 ): Promise<readonly PreviewRecord[]> {
   const ask = (asked: Edits) => askPreview(client, projectId, rev, asked);
   const records = await ask(edits);
   const shared = edits.map((edit) => {
-    const members = memberFields(schemas, edit.schemaId);
-    const rest = keepFields(edit, (name) => !members.has(name));
+    const rest = keepFields(edit, (name) => !members[edit.schemaId]?.includes(name));
     return findRecord(records, edit)?.error && countFields(rest) > 0 ? rest : edit;
   });
   if (shared.every((edit, i) => countFields(edit) === countFields(edits[i]))) return records;
@@ -146,6 +148,8 @@ export function usePreview(
   const [held, setHeld] = useState<Answer | null>(null);
   if (held && held.subject !== subject) setHeld(null);
   const asking = client !== undefined && edits.length > 0;
+  // As text, because each project refresh brings the same kinds of record in a new array.
+  const members = JSON.stringify(memberFields(schemas));
 
   useEffect(() => {
     if (!client || !asking) return;
@@ -162,7 +166,7 @@ export function usePreview(
       });
     };
     const timer = setTimeout(() => {
-      previewEdits(client, project, version, asked, schemas).then(
+      previewEdits(client, project, version, asked, JSON.parse(members) as MemberFields).then(
         (records) =>
           settle((last) => ({ failure: null, records: keepLastGood(records, last ?? []) })),
         (e) => settle((last) => ({ failure: parseErrorPayload(e), records: last })),
@@ -172,7 +176,7 @@ export function usePreview(
       active = false;
       clearTimeout(timer);
     };
-  }, [client, asking, subject, question, delayMs, schemas]);
+  }, [client, asking, subject, question, delayMs, members]);
 
   if (edits.length === 0) return NOTHING_CHANGED;
   if (!held || held.subject !== subject) return LOADING;

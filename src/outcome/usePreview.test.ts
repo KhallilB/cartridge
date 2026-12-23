@@ -74,8 +74,8 @@ function start(first: readonly RecordEdit[], schemas?: readonly EntitySchema[]) 
       }),
   };
   const { result, rerender } = renderHook(
-    ({ edits, project, rev }) => usePreview(client, project, rev, edits, 80, schemas),
-    { initialProps: { edits: first, project: "p1", rev: 3 } },
+    ({ edits, project, rev, schemas }) => usePreview(client, project, rev, edits, 80, schemas),
+    { initialProps: { edits: first, project: "p1", rev: 3, schemas } },
   );
   const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
   return {
@@ -87,7 +87,10 @@ function start(first: readonly RecordEdit[], schemas?: readonly EntitySchema[]) 
       return state.status === "ready" ? state.records[0]?.after?.record.fields : undefined;
     },
     change: (edits: readonly RecordEdit[], { project = "p1", rev = 3 } = {}) =>
-      rerender({ edits, project, rev }),
+      rerender({ edits, project, rev, schemas }),
+    /** What a project refresh does: the same kinds of record, read again. */
+    refresh: () =>
+      rerender({ edits: first, project: "p1", rev: 3, schemas: structuredClone(PACKS) }),
     answer: async (nth: number, value: unknown) => {
       asked[nth]?.answer(value);
       await wait(0);
@@ -116,6 +119,22 @@ describe("usePreview", () => {
     await p.answer(0, reply({ ...BEFORE, level_0: u8(10) }));
     expect(p.after()?.level_0).toEqual(u8(20));
     expect(p.state()).toMatchObject({ status: "ready", updating: false });
+  });
+
+  it("doesn't ask again when the project is refreshed", async () => {
+    const p = start(edit({ level_0: u8(10) }), PACKS);
+    await p.wait(80);
+    await p.answer(0, reply({ ...BEFORE, level_0: u8(10) }));
+    p.refresh();
+    await p.wait(200);
+    expect(p.asked).toHaveLength(1);
+  });
+
+  it("says in plain words that a reply couldn't be read", async () => {
+    const p = start(edit({ level_0: u8(10) }));
+    await p.wait(80);
+    await p.answer(0, { nonsense: true });
+    expect(p.state()).toMatchObject({ status: "failed", message: "The reply couldn't be read" });
   });
 
   it("asks once after a burst of changes", async () => {

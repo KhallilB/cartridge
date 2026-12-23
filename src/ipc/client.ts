@@ -436,7 +436,8 @@ const previewSection = (kind: number, offset: number): Record<string, unknown> =
 export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
-  let seq = 0;
+  let lastProposal = 0;
+  let lastEvent = 0;
   /** The records of each version, oldest first. */
   const versions: Record<string, Readonly<Record<string, unknown>>>[] = [
     {
@@ -454,35 +455,36 @@ export function createPreviewStudioClient(): StudioClient {
       throw { code: "NOT_FOUND", message: `There is no record ${id}` } satisfies ErrorPayload;
     };
   };
-  let suggestion: ProposalSummary = {
-    id: "preview-suggestion",
-    project_id: PREVIEW_PROJECT_ID,
-    request_id: "preview-suggestion",
-    expected_revision: 0,
-    patch_json: JSON.stringify({
-      kind: "byte_patches",
-      schema_id: PATROL.schema_id,
-      entity_id: PATROL.id,
-      fields: PATROL_CHANGES,
-      patches: [],
-    }),
-    status: "pending",
-    reject_reason: null,
-    expires_at: 0,
-    created_at: 0,
-  };
-  const staged = new Map<string, { entityId: string; fields: Readonly<Record<string, unknown>> }>([
-    [suggestion.id, { entityId: PATROL.id, fields: PATROL_CHANGES }],
-  ]);
+  const proposals = new Map<unknown, ProposalSummary>();
+  const propose = (id: string, record: Pick<MadeUpRecord, "schema_id" | "id">, fields: unknown) =>
+    proposals.set(id, {
+      id,
+      project_id: PREVIEW_PROJECT_ID,
+      request_id: id,
+      expected_revision: rev,
+      patch_json: JSON.stringify({
+        kind: "byte_patches",
+        schema_id: record.schema_id,
+        entity_id: record.id,
+        fields,
+        patches: [],
+      }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: 0,
+      created_at: 0,
+    });
+  propose("preview-suggestion", PATROL, PATROL_CHANGES);
   /** Tells the chat about it as well, which only lists the waiting ones by itself. */
-  const closeSuggestion = (id: unknown, closed: Partial<ProposalSummary>) => {
-    if (id !== suggestion.id) return;
-    suggestion = { ...suggestion, ...closed };
+  const close = (id: unknown, closed: Partial<ProposalSummary>) => {
+    const proposal = proposals.get(id);
+    if (!proposal) return;
+    proposals.set(id, { ...proposal, ...closed });
     const event = {
-      seq: 1,
+      seq: ++lastEvent,
       project_id: PREVIEW_PROJECT_ID,
       kind: "proposal.created",
-      payload: { proposal_id: suggestion.id },
+      payload: { proposal_id: proposal.id },
       timestamp_ms: 0,
     } as const;
     for (const listener of listeners) listener(event);
@@ -501,7 +503,7 @@ export function createPreviewStudioClient(): StudioClient {
         case "entity_schemas":
           return { ...PREVIEW_SCHEMAS, rev };
         case "proposal_list":
-          return [suggestion] satisfies readonly ProposalSummary[];
+          return [...proposals.values()] satisfies readonly ProposalSummary[];
         case "entity_get":
           return {
             project_id: PREVIEW_PROJECT_ID,
@@ -516,42 +518,42 @@ export function createPreviewStudioClient(): StudioClient {
             rev: params.rev ?? rev,
             records: previewMadeUp(params.edits, findAt(params.rev), (schemaId) =>
               schemaId === PATROL.schema_id
-                ? { view: patrolView, error: patrolError, notes: patrolNotes }
-                : { view: sectionView },
+                ? {
+                    schema: PATROL_SCHEMA,
+                    view: patrolView,
+                    error: patrolError,
+                    notes: patrolNotes,
+                  }
+                : { schema: PREVIEW_SCHEMAS.schemas[0], view: sectionView },
             ),
           };
         case "entity_names": {
           const names = PREVIEW_NAMES[String(params.list)] ?? [];
           return {
             project_id: PREVIEW_PROJECT_ID,
-            rev,
+            rev: params.rev ?? rev,
             list: params.list,
             names: names.map((name, value) => ({ value, name })),
           };
         }
         case "entity_propose": {
-          const id = `preview-prop-${++seq}`;
-          const f = params.fields;
-          const fields =
-            typeof f === "object" && f !== null && !Array.isArray(f)
-              ? { ...Object.fromEntries(Object.entries(f)) }
-              : {};
-          staged.set(id, { entityId, fields });
+          const id = `preview-prop-${++lastProposal}`;
+          propose(id, { schema_id: String(params.schema_id), id: entityId }, params.fields);
           return { id };
         }
         case "changes_commit": {
-          const prop =
-            typeof params.proposal_id === "string" ? staged.get(params.proposal_id) : null;
-          if (prop) {
-            const { [prop.entityId]: fields, ...others } = versions[rev] ?? {};
-            versions.push({ ...others, [prop.entityId]: { ...fields, ...prop.fields } });
+          const proposal = proposals.get(params.proposal_id);
+          if (proposal) {
+            const { entity_id: id, fields } = JSON.parse(proposal.patch_json);
+            const records = versions[rev] ?? {};
+            versions.push({ ...records, [id]: { ...records[id], ...fields } });
             rev += 1;
           }
-          closeSuggestion(params.proposal_id, { status: "committed" });
+          close(params.proposal_id, { status: "committed" });
           return { rev };
         }
         case "changes_reject":
-          closeSuggestion(params.proposal_id, {
+          close(params.proposal_id, {
             status: "rejected",
             reject_reason: String(params.reason),
           });

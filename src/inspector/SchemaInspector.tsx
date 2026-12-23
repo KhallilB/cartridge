@@ -311,6 +311,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
           onBeforeApprove={p.onBeforeCommit}
+          focusAfter={statusRef}
           onRejected={() => p.onReload?.()}
         />
       ) : null}

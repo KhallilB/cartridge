@@ -46,7 +46,7 @@ export interface SuggestedRecords {
   readonly refused: string | null;
   /** True once the person changed what the agent suggested. */
   readonly edited: boolean;
-  /** What to save instead of the suggestion once it is edited: exactly what After shows. */
+  /** What to save once it is edited: what After shows, or every edit if previewing failed. */
   readonly editsToSave: readonly RecordEdit[];
   readonly onChange: (record: SuggestedRecord, field: string, value: FieldValue) => void;
   readonly onRawError: (record: SuggestedRecord, field: string, error: string | null) => void;

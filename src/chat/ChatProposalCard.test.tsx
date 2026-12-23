@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/ProposalCard";
 import type { FieldValue } from "../inspector/model";
@@ -24,6 +24,7 @@ afterEach(() => {
 type Fields = Readonly<Record<string, FieldValue>>;
 const u8 = (value: number): FieldValue => ({ kind: "u8", value });
 const text = (value: string): FieldValue => ({ kind: "text", value });
+const pointer = (value: number): FieldValue => ({ kind: "pointer", value });
 const NAMES = ["MARA", "BRAN", "ODA", "PELL", "RUE"];
 /** Five patrols, alike except for their leaders. */
 const PATROLS: Readonly<Record<string, Fields>> = Object.fromEntries(
@@ -35,6 +36,22 @@ const SCHEMA: EntitySchema = {
   ...PATROL_SCHEMA,
   fields: [
     ...PATROL_SCHEMA.fields,
+    ...PATROL_SCHEMA.fields.flatMap((field) =>
+      field.display?.member === 1
+        ? {
+            ...field,
+            name: field.name.replace("1", "2"),
+            label: field.label.replace("2", "3"),
+            display: { ...field.display, member: 2 },
+          }
+        : [],
+    ),
+    {
+      name: "camp",
+      label: "Camp",
+      field_type: { kind: "pointer" },
+      constraints: { min: null, max: null, readonly: false },
+    },
     {
       name: STAMP,
       label: "Rank and badge",
@@ -131,18 +148,20 @@ function show(
   { client }: Pick<ReturnType<typeof makeStudio>, "client"> = makeStudio(),
   props: Partial<ChatProposalCardProps> = {},
 ) {
-  const card = (p: ProposalSummary) => (
+  const card = (p: ProposalSummary, headRev = 0) => (
     <ChatProposalCard
       client={client}
       projectId="proj-1"
-      headRev={0}
+      headRev={headRev}
       schemas={[SCHEMA]}
       proposal={p}
       {...props}
     />
   );
   const { rerender } = render(card(proposal));
-  return { update: (next: ProposalSummary) => rerender(card(next)) };
+  return {
+    update: (next: ProposalSummary, headRev?: number) => rerender(card(next, headRev)),
+  };
 }
 
 const result = async (scope = within(document.body)) =>
@@ -253,16 +272,116 @@ describe("ChatProposalCard", () => {
     });
   });
 
-  it("leaves out a removed member's value, as After does", async () => {
-    const studio = makeStudio();
-    show(suggest({ 0: { size: u8(2), rank: u8(3), level_1: u8(30) } }), studio);
-    await side("After");
-    expect(rows()).toEqual(["rank", "badge", "level_1"]);
-    cleanup();
+  it("sends only what After showed when a smaller size removes an edited member", async () => {
+    const three = { ...PATROLS[0], size: u8(3), beast_2: u8(2), level_2: u8(16) };
+    const studio = makeStudio({ versions: [{ 0: three } as Record<string, Fields>] });
+    show(suggest({ 0: { size: u8(2), level_1: u8(30) } }), studio);
+    expect((await side("Now")).getAllByText(/^Lv /)).toHaveLength(3);
+    expect((await side("After")).getByText("Lv 30")).toBeTruthy();
+    type("How many", "1");
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(3));
+    expect(studio.sent()[0]?.[1].fields).toEqual({ size: u8(1) });
+  });
 
-    show(suggest({ 0: { size: u8(1) }, 1: LEVEL }), studio);
-    const mara = within(await screen.findByRole("group", { name: "MARA" }));
-    expect((await result(mara)).getAllByText(/^Lv /)).toHaveLength(3);
+  it("says it is saving until it is saved", async () => {
+    let finish = () => {};
+    const answer = (name: string) =>
+      name === "changes_commit"
+        ? new Promise((done) => {
+            finish = () => done({ rev: 1 });
+          })
+        : undefined;
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal, makeStudio({ answer }));
+    await side("After");
+    fireEvent.click(button("Approve"));
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    // The new version can be known before the save has answered.
+    update(proposal, 1);
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    finish();
+    expect(await screen.findByText("1 change, saved")).toBeTruthy();
+  });
+
+  it("sends nothing when the game changes while it waits to approve", async () => {
+    const studio = makeStudio();
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal, studio);
+    await side("After");
+    type("Level", "33");
+    fireEvent.click(button("Approve with edits"));
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    update(proposal, 1);
+    expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
+    expect(
+      await screen.findByText(/^Out of date: made for Original, the game is now v1/),
+    ).toBeTruthy();
+    expect(button("Approve with edits").disabled).toBe(true);
+    expect(studio.sent()).toEqual([]);
+  });
+
+  it("approves once however often Approve is pressed", async () => {
+    const studio = makeStudio();
+    let proceed = () => {};
+    show(suggest({ 0: LEVEL }), studio, {
+      onBeforeApprove: (run) => {
+        proceed = run;
+      },
+    });
+    await side("After");
+    fireEvent.click(button("Approve"));
+    act(() => proceed());
+    act(() => proceed());
+    expect(button("Approve").disabled).toBe(true);
+    fireEvent.click(button("Approve"));
+    await screen.findByText("1 change, saved");
+    expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]);
+  });
+
+  it("keeps half-typed text when its record is folded away", async () => {
+    const camps = Object.fromEntries(
+      Object.entries(PATROLS).map(([id, fields]) => [id, { ...fields, camp: pointer(8) }]),
+    );
+    const edits = Object.fromEntries(NAMES.map((_, i) => [i, { camp: pointer(16) }]));
+    show(suggest(edits), makeStudio({ versions: [camps] }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show 2 more records" }));
+    const pell = () => within(screen.getByRole("group", { name: "PELL" }));
+    type("Camp", "0xZZ", pell());
+    expect(button("Approve").disabled).toBe(true);
+
+    fireEvent.click(button("Show fewer records"));
+    expect(screen.getByText(/^PELL: Camp: /)).toBeTruthy();
+    fireEvent.click(button("Show 2 more records"));
+    const camp = pell().getByRole<HTMLInputElement>("textbox", { name: "Camp" });
+    expect(camp.value).toBe("0xZZ");
+    fireEvent.change(camp, { target: { value: "0x00000010" } });
+    expect(button("Approve").disabled).toBe(false);
+  });
+
+  it("keeps keyboard focus on itself once its buttons are gone", async () => {
+    const proposal = suggest({ 0: LEVEL });
+    const studio = makeStudio();
+    const { update } = show(proposal, studio);
+    await side("After");
+    button("Approve").focus();
+    fireEvent.click(button("Approve"));
+    await screen.findByText("1 change, saved");
+    expect(document.activeElement).toBe(screen.getByRole("article"));
+
+    // Approved with edits or rejected, it becomes one line.
+    update({ ...proposal, status: "rejected" });
+    const line = await screen.findByText(/^Suggestion for .* rejected$/);
+    expect(document.activeElement).toBe(line);
+  });
+
+  it("leaves focus alone when it is decided somewhere else", async () => {
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal);
+    await side("After");
+    update({ ...proposal, status: "rejected" });
+    await screen.findByText("Suggestion for MARA rejected");
+    expect(document.activeElement).toBe(document.body);
   });
 
   it("folds more than three records and says how many", async () => {
@@ -271,8 +390,10 @@ describe("ChatProposalCard", () => {
     await screen.findByRole("group", { name: "MARA" });
     expect(groups()).toBe(3);
     expect(screen.getByText("5 changes, nothing saved yet")).toBeTruthy();
+    expect(button("Show 2 more records").getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(button("Show 2 more records"));
     expect(groups()).toBe(5);
+    expect(button("Show fewer records").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByRole("group", { name: "RUE" })).toBeTruthy();
     fireEvent.click(button("Show fewer records"));
     expect(groups()).toBe(3);

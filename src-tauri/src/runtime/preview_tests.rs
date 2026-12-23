@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
+use crate::adapters::gen3_engine::tests::{synthetic_emerald_fixture, CLASS_NAMES_AT};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
 use crate::sdk::{
@@ -283,7 +283,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "gender",
             json!({"kind": "u16", "value": 1}),
-            "Gender: needs a u8 value",
+            "Gender: needs a whole number",
         ),
         (
             "1",
@@ -309,12 +309,200 @@ async fn a_refused_value_says_what_would_work() {
             json!({"kind": "u8", "value": 1}),
             "This record has no field called 'nope'",
         ),
+        // These never become a value at all: too big for a byte, or the wrong kind.
+        (
+            "1",
+            "party_0_lvl",
+            json!({"kind": "u8", "value": 300}),
+            "Party 1 Level: must be 1 to 100",
+        ),
+        (
+            "1",
+            "gender",
+            json!({"kind": "u8", "value": -1}),
+            "Gender: must be 0 to 1",
+        ),
+        (
+            "1",
+            "party_size",
+            json!({"kind": "u8", "value": 300}),
+            "Party Size: Can't grow past 2 yet",
+        ),
+        (
+            "1",
+            "trainer_class",
+            json!({"kind": "u8", "value": 300}),
+            "Trainer Class: must be 0 to 255",
+        ),
+        (
+            "1",
+            "party_0_lvl",
+            json!({"kind": "u8", "value": 1.5}),
+            "Party 1 Level: needs a whole number",
+        ),
+        (
+            "1",
+            "trainer_name",
+            json!({"kind": "text", "value": 5}),
+            "Trainer Name: needs text",
+        ),
+        (
+            "1",
+            "party_ptr",
+            json!({"kind": "pointer", "value": -1}),
+            "Party Pointer: can't be changed",
+        ),
+        (
+            "1",
+            "nope",
+            json!({"kind": "u8", "value": 300}),
+            "This record has no field called 'nope'",
+        ),
     ] {
-        let edits = json!([{"schema_id": "trainers", "entity_id": id, "fields": {field: value}}]);
+        let edits =
+            json!([{"schema_id": "trainers", "entity_id": id, "fields": {field: value.clone()}}]);
         let shown = &studio.preview(edits.clone()).await["records"][0];
         assert_eq!(shown["error"], reason);
         assert_eq!(shown["after"], Value::Null, "{field}");
-        assert!(studio.propose(0, edits).await.is_err(), "{field}");
+
+        let batch = studio.propose(0, edits).await.expect_err(field);
+        assert_eq!(batch.to_string(), format!("trainers {id}: {reason}"));
+        let one = studio
+            .call(
+                "entity_propose",
+                json!({
+                    "project_id": "p1", "request_id": "one", "expected_revision": 0,
+                    "schema_id": "trainers", "entity_id": id, "fields": {field: value}
+                }),
+            )
+            .await
+            .expect_err(field);
+        assert_eq!(one.to_string(), reason);
+        assert_eq!(
+            (batch.code(), one.code()),
+            ("INVALID_PARAMS", "INVALID_PARAMS")
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_number_too_big_to_store_leaves_the_other_records_working() {
+    let studio = Studio::emerald("preview-too-big-number").await;
+    let edits = json!([
+        trainer("1", "party_0_lvl", 40),
+        {"schema_id": "trainers", "entity_id": "2", "fields": {
+            "party_0_lvl": {"kind": "u8", "value": 300},
+            "gender": {"kind": "u8", "value": 1}
+        }}
+    ]);
+    let preview = studio.preview(edits).await;
+    let records = &preview["records"];
+    let level = &records[0]["after"]["record"]["fields"]["party_0_lvl"];
+    assert_eq!(
+        (&level["value"], &records[0]["error"]),
+        (&json!(40), &Value::Null)
+    );
+    assert_eq!(records[1]["entity_id"], "2");
+    assert_eq!(records[1]["before"]["names"]["gender"], "Male");
+    assert_eq!(records[1]["after"], Value::Null);
+    assert_eq!(records[1]["error"], "Party 1 Level: must be 1 to 100");
+}
+
+#[tokio::test]
+async fn a_wrong_kind_of_value_says_which_kind_is_needed() {
+    let studio = Studio::dungeon("preview-kinds-needed", DungeonAdapter::default()).await;
+    for (field, needed) in [
+        ("lit", "Lit: needs true or false"),
+        ("sign", "Sign: needs text"),
+        ("map", "Map: needs an address in the game"),
+        ("light", "Light: needs one of: torch, sun"),
+        ("mark", "Mark: needs 2 bytes"),
+        ("owner", "Owner: needs another record"),
+    ] {
+        // One the adapter refuses, and one that can't be read at all.
+        for value in [1, 300] {
+            let edits = json!([{"schema_id": "rooms", "entity_id": "1", "fields": {field: {"kind": "u8", "value": value}}}]);
+            assert_eq!(studio.preview(edits).await["records"][0]["error"], needed);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_record_that_does_not_exist_fails_the_call_and_is_named() {
+    let studio = Studio::emerald("preview-no-record").await;
+    let edits = json!([
+        trainer("1", "party_0_lvl", 40),
+        trainer("99", "party_0_lvl", 40)
+    ]);
+    let params = json!({"project_id": "p1", "edits": edits});
+    for err in [
+        studio
+            .call("change_preview", params)
+            .await
+            .expect_err("preview"),
+        studio.propose(0, edits).await.expect_err("propose"),
+    ] {
+        assert_eq!(err.to_string(), "There is no record 99 in Trainers");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_name_table_leaves_numbers_in_a_preview() {
+    let studio = Studio::emerald("preview-damaged-names").await;
+    // Class 1's name never ends, so no class has a name.
+    studio
+        .call(
+            "changes_propose",
+            json!({
+                "id": "names", "project_id": "p1", "request_id": "names", "expected_revision": 0,
+                "patches": [{"offset": CLASS_NAMES_AT + 13, "bytes": vec![0xBB; 13]}]
+            }),
+        )
+        .await
+        .expect("propose");
+    studio
+        .call(
+            "changes_commit",
+            json!({"project_id": "p1", "proposal_id": "names"}),
+        )
+        .await
+        .expect("commit");
+
+    let shown = &studio
+        .preview(json!([trainer("1", "trainer_class", 2)]))
+        .await["records"][0];
+    assert_eq!(shown["error"], Value::Null);
+    assert_eq!(
+        shown["after"]["record"]["fields"]["trainer_class"]["value"],
+        2
+    );
+    for view in ["before", "after"] {
+        assert_eq!(shown[view]["names"].get("trainer_class"), None);
+        assert_eq!(shown[view]["names"]["gender"], "Male");
+        assert_eq!(shown[view]["outcome"]["main"]["title"]["text"], "MAY");
+    }
+}
+
+#[tokio::test]
+async fn an_adapter_that_skips_or_adds_a_record_is_an_error() {
+    for miscount in [-1, 1] {
+        let adapter = DungeonAdapter {
+            miscount,
+            ..DungeonAdapter::default()
+        };
+        let studio = Studio::dungeon("preview-miscount", adapter).await;
+        // Two groups, so a missing view can't be made up for by the next group.
+        let edits = ["rooms", "halls"]
+            .map(|kind| json!({"schema_id": kind, "entity_id": "1", "fields": {}}));
+        let err = studio
+            .call(
+                "change_preview",
+                json!({"project_id": "p1", "edits": edits}),
+            )
+            .await
+            .expect_err("wrong number of records");
+        assert_eq!(err.code(), "INTERNAL", "{miscount}");
     }
 }
 
@@ -469,11 +657,11 @@ async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     let shown = |index: usize, key: &str| preview["records"][index][key].clone();
     assert_eq!(
         shown(0, "error"),
-        "This changes the same part of the game as Rooms 2. Keep only one of them."
+        "This changes the same part of the game as Room of the Slime. Keep only one of them."
     );
     assert_eq!(
         shown(1, "error"),
-        "This changes the same part of the game as Rooms 1. Keep only one of them."
+        "This changes the same part of the game as Room of the Bat. Keep only one of them."
     );
     assert_eq!(
         (shown(0, "after"), shown(1, "after")),
@@ -481,7 +669,24 @@ async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     );
     assert_eq!(shown(2, "error"), Value::Null);
     assert_eq!(shown(2, "after")["names"]["monster"], "Dragon");
-    assert!(studio.propose(0, edits).await.is_err());
+    let err = studio.propose(0, edits).await.expect_err("overlap");
+    assert_eq!(
+        err.to_string(),
+        "Two of these changes write to the same part of the game. Keep only one of them."
+    );
+
+    // With no name for its monster, room 2 has no name of its own.
+    studio
+        .save(0, json!([u8_edit("rooms", "2", "monster", 9)]))
+        .await;
+    let edits = json!([
+        u8_edit("rooms", "1", "flood", 7),
+        u8_edit("rooms", "2", "monster", 0)
+    ]);
+    assert_eq!(
+        studio.preview(edits).await["records"][0]["error"],
+        "This changes the same part of the game as record 2 in Rooms. Keep only one of them."
+    );
 }
 
 #[tokio::test]
@@ -492,7 +697,7 @@ async fn what_saving_refuses_is_never_shown_as_working() {
         ("past_the_end", "This change doesn't fit in the game file"),
         (
             "twice",
-            "Two of these values change the same part of the game. Keep only one of them.",
+            "Two of these changes write to the same part of the game. Keep only one of them.",
         ),
     ] {
         let edits = json!([u8_edit("rooms", "1", field, 1)]);
@@ -533,7 +738,7 @@ async fn a_record_that_cannot_be_read_afterwards_says_why() {
     assert_eq!(records[0]["after"], Value::Null);
     assert_eq!(
         records[0]["error"],
-        "Can't read this record after the change: the room is a blur"
+        "Can't read this record after the change: Monster: is a blur"
     );
     assert_eq!(records[1]["after"]["names"]["monster"], "Dragon");
 }
@@ -563,6 +768,8 @@ pub(crate) struct DungeonAdapter {
     pub(crate) name_len: usize,
     pub(crate) reads: AtomicUsize,
     pub(crate) locked: bool,
+    /// How many views too many (or too few) each read of several records gives.
+    pub(crate) miscount: isize,
 }
 
 impl DungeonAdapter {
@@ -606,17 +813,38 @@ impl GameAdapter for DungeonAdapter {
     fn schemas(&self) -> &[EntitySchema] {
         static SCHEMAS: std::sync::OnceLock<Vec<EntitySchema>> = std::sync::OnceLock::new();
         SCHEMAS.get_or_init(|| {
-            let field = |name: &str, label: &str| FieldDescriptor {
+            let field = |name: &str, label: &str, field_type| FieldDescriptor {
                 name: name.into(),
                 label: label.into(),
-                field_type: FieldType::U8,
+                field_type,
                 constraints: FieldConstraints::default(),
                 display: FieldDisplay::default(),
             };
             vec![EntitySchema {
                 id: "rooms".into(),
                 label: "Rooms".into(),
-                fields: vec![field("monster", "Monster"), field("door", "Door")],
+                fields: vec![
+                    field("monster", "Monster", FieldType::U8),
+                    field("door", "Door", FieldType::U8),
+                    field("lit", "Lit", FieldType::Bool),
+                    field("sign", "Sign", FieldType::Text { max_len: 8 }),
+                    field("map", "Map", FieldType::Pointer),
+                    field(
+                        "light",
+                        "Light",
+                        FieldType::Enum {
+                            variants: vec!["torch".into(), "sun".into()],
+                        },
+                    ),
+                    field("mark", "Mark", FieldType::Bytes { len: 2 }),
+                    field(
+                        "owner",
+                        "Owner",
+                        FieldType::EntityRef {
+                            target_schema: "rooms".into(),
+                        },
+                    ),
+                ],
                 operations: Vec::new(),
                 creation_template: None,
             }]
@@ -645,7 +873,10 @@ impl GameAdapter for DungeonAdapter {
                 id: id.clone(),
             })?;
         if rom[at] == UNREADABLE {
-            return Err(AdapterError::CodecError("the room is a blur".into()));
+            return Err(AdapterError::ConstraintViolation {
+                field: "monster".into(),
+                message: "is a blur".into(),
+            });
         }
         Ok(EntityRecord {
             schema_id: schema_id.into(),
@@ -683,6 +914,17 @@ impl GameAdapter for DungeonAdapter {
         })
     }
 
+    fn view_entities<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        let given = ids.len().saturating_add_signed(self.miscount);
+        let ids = ids.iter().cycle().take(given);
+        Box::new(ids.map(move |id| self.view_entity(rom, schema_id, id)))
+    }
+
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
         if before.fields.get("monster") == after.fields.get("monster") {
             return Vec::new();
@@ -714,7 +956,12 @@ impl GameAdapter for DungeonAdapter {
                 }
                 "past_the_end" => write(0x1000, vec![value]),
                 "nothing" => {}
-                other => panic!("no field {other}"),
+                other => {
+                    return Err(AdapterError::TypeMismatch {
+                        field: other.into(),
+                        expected: "something else",
+                    })
+                }
             }
         }
         Ok(patches)

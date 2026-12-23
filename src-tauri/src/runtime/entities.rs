@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 
 use crate::persistence::store::PersistenceError as Pe;
+use crate::runtime::edit_reasons::{read_values, refuse};
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{
@@ -13,8 +14,8 @@ use crate::runtime::registry::{
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldLimit, FieldValue, GameAdapter, NameEntry, PlatformAdapter,
-    ProfileMatch, RomHeader, StagedEdit,
+    EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch,
+    RomHeader, StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -23,6 +24,10 @@ pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
+
+pub(super) const CHANGES_NOTHING: &str = "This changes nothing";
+pub(super) const OVERLAPS: &str =
+    "Two of these changes write to the same part of the game. Keep only one of them.";
 
 /// Game-agnostic catalog of Layer 2/3 adapters; add games without modifying `runtime/`.
 #[derive(Clone, Default)]
@@ -223,15 +228,16 @@ struct EntityProposeParams {
     expected_revision: i64,
     schema_id: String,
     entity_id: String,
-    fields: BTreeMap<String, FieldValue>,
+    fields: BTreeMap<String, Value>,
 }
 
+/// Values stay unread, so `read_values` can name a bad one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EntityEditItem {
-    schema_id: String,
-    entity_id: String,
-    fields: BTreeMap<String, FieldValue>,
+    pub(super) schema_id: String,
+    pub(super) entity_id: String,
+    pub(super) fields: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -599,18 +605,18 @@ pub fn register_entity_commands(
                         missing: format!("entity_edit ({why})"),
                     });
                 }
-                let edit = StagedEdit {
+                let edit = EntityEditItem {
                     schema_id: r.schema_id,
-                    id: EntityId::from(r.entity_id),
-                    changes: r.fields,
+                    entity_id: r.entity_id,
+                    fields: r.fields,
                 };
+                let edit =
+                    read_for_saving(&*adapter, &rom, &edit).map_err(RuntimeError::EditRefused)?;
                 let patches = adapter
                     .stage_edit_with_base(&rom, &edit, Some(base))
-                    .map_err(|e| map_adapter_error("entity_propose", e))?;
+                    .map_err(|e| refuse("entity_propose", e, adapter.schemas(), &edit.schema_id))?;
                 if patches.is_empty() {
-                    return Err(RuntimeError::InvalidParams(
-                        "edit produced no changes".into(),
-                    ));
+                    return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
                     patches,
@@ -681,13 +687,18 @@ pub fn register_entity_commands(
                         missing: format!("entity_edit ({why})"),
                     });
                 }
+                let read = |edit: &EntityEditItem| {
+                    read_for_saving(&*adapter, &rom, edit).map_err(|why| {
+                        let (kind, id) = (&edit.schema_id, &edit.entity_id);
+                        RuntimeError::EditRefused(format!("{kind} {id}: {why}"))
+                    })
+                };
+                let edits = edits.iter().map(read).collect::<Result<Vec<_>, _>>()?;
                 let patches = adapter
                     .stage_edits_with_base(&rom, &edits, Some(base))
-                    .map_err(|e| map_adapter_error("entity_batch_propose", e))?;
+                    .map_err(|e| refuse("entity_batch_propose", e, adapter.schemas(), ""))?;
                 if patches.is_empty() {
-                    return Err(RuntimeError::InvalidParams(
-                        "edits produced no changes".into(),
-                    ));
+                    return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
                 reject_overlapping_patches(&patches)?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
@@ -742,13 +753,25 @@ fn collect_within_budget<T: Serialize>(
     Ok(out)
 }
 
+fn read_for_saving(
+    adapter: &dyn GameAdapter,
+    rom: &[u8],
+    edit: &EntityEditItem,
+) -> Result<StagedEdit, String> {
+    read_values(edit, adapter.schemas(), || {
+        let id = EntityId::from(edit.entity_id.as_str());
+        let view = adapter.view_entity(rom, &edit.schema_id, &id);
+        view.map(|v| v.limits).unwrap_or_default()
+    })
+}
+
 /// Joins edits to one record so the adapter checks its fields together, keeping request order.
 /// `allow_empty` accepts a record with no changes.
 pub(super) fn merge_edits(
     items: Vec<EntityEditItem>,
     allow_empty: bool,
-) -> Result<Vec<StagedEdit>, RuntimeError> {
-    let mut edits: Vec<StagedEdit> = Vec::with_capacity(items.len());
+) -> Result<Vec<EntityEditItem>, RuntimeError> {
+    let mut edits: Vec<EntityEditItem> = Vec::with_capacity(items.len());
     for item in items {
         require_non_empty(&item.schema_id, "edits.schema_id")?;
         require_non_empty(&item.entity_id, "edits.entity_id")?;
@@ -757,26 +780,21 @@ pub(super) fn merge_edits(
                 "edit fields must be non-empty".into(),
             ));
         }
-        let id = EntityId::from(item.entity_id);
         let Some(edit) = edits
             .iter_mut()
-            .find(|e| e.schema_id == item.schema_id && e.id == id)
+            .find(|e| e.schema_id == item.schema_id && e.entity_id == item.entity_id)
         else {
-            edits.push(StagedEdit {
-                schema_id: item.schema_id,
-                id,
-                changes: item.fields,
-            });
+            edits.push(item);
             continue;
         };
         for (field, value) in item.fields {
-            if edit.changes.contains_key(&field) {
+            if edit.fields.contains_key(&field) {
                 return Err(RuntimeError::InvalidParams(format!(
                     "edits set '{field}' twice on {} {}",
-                    edit.schema_id, edit.id.0
+                    edit.schema_id, edit.entity_id
                 )));
             }
-            edit.changes.insert(field, value);
+            edit.fields.insert(field, value);
         }
     }
     Ok(edits)
@@ -797,10 +815,7 @@ pub(super) fn reject_overlapping_patches(
         .collect::<Result<Vec<_>, RuntimeError>>()?;
     ranges.sort_unstable();
     match ranges.windows(2).find(|w| w[1].0 < w[0].1) {
-        Some(w) => Err(RuntimeError::InvalidParams(format!(
-            "overlapping byte patches at 0x{:X}",
-            w[1].0
-        ))),
+        Some(_) => Err(RuntimeError::EditRefused(OVERLAPS.into())),
         None => Ok(()),
     }
 }

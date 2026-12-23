@@ -6,12 +6,13 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use super::preview_records;
 use super::preview_tests::{check_against_saving, other_values, trainer, Studio};
+use super::{preview_records, RecordPreview};
 use crate::adapters::gba_platform::GbaPlatformAdapter;
-use crate::adapters::gen3_engine::tests::retail_emerald;
+use crate::adapters::gen3_engine::tests::{has_own_moves, is_protected, retail_emerald, stored_in};
 use crate::adapters::gen3_engine::Gen3Adapter;
-use crate::runtime::entities::{reject_overlapping_patches, MatchedRevision};
+use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, MatchedRevision};
+use crate::runtime::registry::RuntimeError;
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
     BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldValue, GameAdapter,
@@ -80,43 +81,26 @@ impl RetailGame {
         match self.trainers[id].record.fields[field] {
             FieldValue::U8(v) => v.into(),
             FieldValue::U16(v) => v.into(),
-            FieldValue::Pointer(v) => v as usize,
             ref other => panic!("{field} is {other:?}"),
         }
     }
 
-    /// The bits a field is stored in, worked out from the struct layout and not from the adapter.
-    fn stored_in(&self, id: usize, field: &str) -> Vec<(usize, u8)> {
-        let at = 0x31_0030 + id * 40;
-        let whole = |start: usize, len: usize| (start..start + len).map(|b| (b, 0xFF)).collect();
-        match field {
-            "trainer_class" => whole(at + 1, 1),
-            "encounter_music" => vec![(at + 2, 0x7F)],
-            "gender" => vec![(at + 2, 0x80)],
-            "trainer_pic" => whole(at + 3, 1),
-            "trainer_name" => whole(at + 4, 12),
-            "party_size" => whole(at + 32, 1),
-            member => {
-                let slot = usize::from(member.as_bytes()[6] - b'0');
-                let custom_moves = self.number(id, "party_flags") & 1 != 0;
-                let stride = if custom_moves { 16 } else { 8 };
-                let entry = self.number(id, "party_ptr") - 0x0800_0000 + slot * stride;
-                if member.ends_with("_lvl") {
-                    whole(entry + 2, 1)
-                } else {
-                    whole(entry + 4, 2)
-                }
+    /// As a request sends them, so the values are read from JSON too.
+    fn preview(&self, edits: &[StagedEdit]) -> Result<Vec<RecordPreview>, RuntimeError> {
+        let as_sent = |edit: &StagedEdit| {
+            let fields = edit.changes.iter();
+            EntityEditItem {
+                schema_id: edit.schema_id.clone(),
+                entity_id: edit.id.to_string(),
+                fields: fields.map(|(f, v)| (f.clone(), json!(v))).collect(),
             }
-        }
-    }
-
-    /// Trainer 0 is a blank entry whose first four bytes tell Cartridge this is the right game.
-    fn is_protected(&self, id: usize, field: &str) -> bool {
-        id == 0 && ["trainer_class", "encounter_music", "gender", "trainer_pic"].contains(&field)
+        };
+        let edits: Vec<EntityEditItem> = edits.iter().map(as_sent).collect();
+        preview_records(self.revision(), &edits)
     }
 
     fn values_to_try(&self, id: usize, field: &FieldDescriptor) -> Vec<FieldValue> {
-        if self.is_protected(id, &field.name) {
+        if is_protected(&self.trainers[id].record, &field.name) {
             return Vec::new();
         }
         other_values(field, &self.trainers[id])
@@ -124,7 +108,7 @@ impl RetailGame {
 
     /// Previews up to 100 edits, saves them in memory, and compares everything that can differ.
     fn check(&self, edits: &[StagedEdit]) {
-        let shown = preview_records(self.revision(), edits).expect("preview");
+        let shown = self.preview(edits).expect("preview");
         assert_eq!(shown.len(), edits.len());
 
         let base_sha256 = &self.adapter.profile().base_sha256;
@@ -165,7 +149,7 @@ impl RetailGame {
                 }
             }
             for field in edit.changes.keys() {
-                for (offset, bits) in self.stored_in(id, field) {
+                for (offset, bits) in stored_in(&self.trainers[id].record, field) {
                     *may_change.entry(offset).or_default() |= bits;
                 }
             }
@@ -220,10 +204,9 @@ fn every_retail_trainer_and_field_previews_what_saving_produces() {
         }
         println!("{}: {in_field} trainers, up to {most} values", field.name);
     }
-    println!(
-        "{} trainers, {pairs} trainer fields, {edits} edits",
-        game.trainers.len()
-    );
+    let totals = (game.trainers.len(), pairs, edits);
+    println!("trainers, trainer fields, edits: {totals:?}");
+    assert_eq!(totals, (855, 8_470, 27_679));
 }
 
 #[test]
@@ -262,13 +245,9 @@ fn changing_every_field_of_a_retail_trainer_at_once_also_matches() {
         .collect();
     game.check_all(&smaller);
     let changes = |edits: &[StagedEdit]| edits.iter().map(|e| e.changes.len()).sum::<usize>();
-    println!(
-        "{} trainers with {} values, then {} with a smaller party and {} values",
-        same_size.len(),
-        changes(&same_size),
-        smaller.len(),
-        changes(&smaller)
-    );
+    let totals = [&same_size, &smaller].map(|edits| (edits.len(), changes(edits)));
+    println!("trainers and values, then with a smaller party: {totals:?}");
+    assert_eq!(totals, [(855, 7_921), (549, 5_236)]);
 }
 
 fn level_reason(party_size: usize) -> String {
@@ -293,6 +272,16 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
         *by_size.entry(game.number(id, "party_size")).or_default() += 1;
     }
     println!("trainers by party size: {by_size:?}");
+    let expected = [
+        (0, 1),
+        (1, 305),
+        (2, 318),
+        (3, 135),
+        (4, 36),
+        (5, 25),
+        (6, 35),
+    ];
+    assert_eq!(by_size, expected.into());
 
     /// What is tried, on which field and with what value, and the reason, all by party size.
     type Case = (
@@ -357,7 +346,7 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
                 .adapter
                 .stage_each_with_base(&game.rom, some, Some(base))
                 .expect("staged");
-            let shown = preview_records(game.revision(), some).expect("preview");
+            let shown = game.preview(some).expect("preview");
             for (shown, saving) in shown.iter().zip(saving) {
                 let id: usize = shown.entity_id.as_str().parse().expect("id");
                 let size = game.number(id, "party_size");
@@ -373,17 +362,30 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
         }
     }
     println!("{refused} edits refused, {} kinds", cases.len());
+    assert_eq!(refused, 6_840);
+
+    // Too big to be a level at all, beside an edit that works.
+    for id in 1..game.trainers.len() {
+        let level = |id: usize, level: u32| EntityEditItem {
+            schema_id: "trainers".into(),
+            entity_id: id.to_string(),
+            fields: [("party_0_lvl".into(), json!({"kind": "u8", "value": level}))].into(),
+        };
+        let edits = [level(id, 300), level(id % 854 + 1, 50)];
+        let shown = preview_records(game.revision(), &edits).expect("preview");
+        assert_eq!(shown[0].error, Some(level_reason(1)), "{id}");
+        assert_eq!((&shown[0].after, &shown[1].error), (&None, &None), "{id}");
+        assert!(shown[1].after.is_some(), "{id}");
+    }
 
     for field in game
         .fields()
         .iter()
-        .filter(|f| game.is_protected(0, &f.name))
+        .filter(|f| is_protected(&game.trainers[0].record, &f.name))
     {
         let value = other_values(field, &game.trainers[0]).remove(0);
         let edit = trainer_edit(0, BTreeMap::from([(field.name.clone(), value)]));
-        let shown = preview_records(game.revision(), &[edit])
-            .expect("preview")
-            .remove(0);
+        let shown = game.preview(&[edit]).expect("preview").remove(0);
         let reason = "would overwrite a part Cartridge uses to recognise the game";
         assert_eq!(shown.error, Some(format!("{}: {reason}", field.label)));
         assert_eq!(shown.after, None);
@@ -397,15 +399,9 @@ async fn retail_previews_match_a_saved_project() {
     let sawyer = game.named("SAWYER");
     // Its members are twice as far apart as most.
     let custom_moves = (0..game.trainers.len())
-        .find(|&id| game.number(id, "party_flags") & 1 != 0 && game.number(id, "party_size") > 1)
+        .find(|&id| has_own_moves(&game.trainers[id].record) && game.number(id, "party_size") > 1)
         .expect("a party with its own moves");
-    for (id, expected) in [
-        (sawyer, 7),
-        (
-            custom_moves,
-            6 + 2 * game.number(custom_moves, "party_size"),
-        ),
-    ] {
+    for (id, expected) in [(sawyer, 7), (custom_moves, 10)] {
         let (rom, adapter) = retail_emerald();
         let studio = Studio::open("preview-retail", &rom, Arc::new(adapter)).await;
         let saved = check_against_saving(&studio, &*game.adapter, &id.to_string(), 1).await;

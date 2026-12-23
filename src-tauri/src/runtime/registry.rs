@@ -74,9 +74,16 @@ pub struct ErrorPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     UnknownCommand(String),
-    CapabilityDenied { command: String, missing: String },
-    LocalApprovalRequired { command: String },
+    CapabilityDenied {
+        command: String,
+        missing: String,
+    },
+    LocalApprovalRequired {
+        command: String,
+    },
     InvalidParams(String),
+    /// A value that can't be saved. The text is for the person who made the edit.
+    EditRefused(String),
     Persistence(Pe),
     Emulator(ServiceError),
     WriterUnavailable,
@@ -89,7 +96,9 @@ impl RuntimeError {
             Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
             Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
             Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
-            Self::InvalidParams(_) | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
+            Self::InvalidParams(_)
+            | Self::EditRefused(_)
+            | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
             Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
             Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
             Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
@@ -120,6 +129,7 @@ impl fmt::Display for RuntimeError {
                 write!(f, "command '{command}' requires local UI approval")
             }
             Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
+            Self::EditRefused(reason) => f.write_str(reason),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
             Self::WriterUnavailable => f.write_str("persistence writer unavailable"),

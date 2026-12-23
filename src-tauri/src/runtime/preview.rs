@@ -1,14 +1,16 @@
 //! `change_preview`: records before and after some edits, worked out by the code that saves them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::runtime::edit_reasons::{plain_reason, read_values, record_in, refuse};
 use crate::runtime::entities::{
     collect_records, map_adapter_error, merge_edits, read_matched_revision,
     reject_overlapping_patches, require_non_empty, validate_rev, why_not_editable, AdapterCatalog,
-    EntityEditItem, MatchedRevision, MAX_ENTITY_BATCH_EDITS,
+    EntityEditItem, MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS,
 };
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
 use crate::runtime::writer::{apply_patches, check_patches};
@@ -95,19 +97,27 @@ type Staged = Result<Vec<BytePatch>, String>;
 
 fn preview_records(
     mut game: MatchedRevision,
-    edits: &[StagedEdit],
+    edits: &[EntityEditItem],
 ) -> Result<Vec<RecordPreview>, RuntimeError> {
     let adapter = Arc::clone(&game.adapter);
-    let ids: Vec<EntityId> = edits.iter().map(|e| e.id.clone()).collect();
+    let schemas = adapter.schemas();
+    let ids: Vec<EntityId> = edits.iter().map(|e| e.entity_id.as_str().into()).collect();
     let views = read_views(&*adapter, &game.rom, edits, &ids);
-    let before = collect_records(
-        views
-            .zip(edits)
-            .map(|(view, edit)| view.map_err(|e| map_adapter_error(COMMAND, e.in_record(edit)))),
-    )?;
+    let before = collect_records(views.zip(edits).map(|(view, edit)| {
+        view?.map_err(|error| {
+            let error = error.in_record(&StagedEdit {
+                schema_id: edit.schema_id.clone(),
+                id: edit.entity_id.as_str().into(),
+                changes: BTreeMap::new(),
+            });
+            refuse(COMMAND, error, schemas, &edit.schema_id)
+        })
+    }))?;
 
-    let mut staged = stage(&game, edits)?;
-    refuse_overlaps(&mut staged, edits, adapter.schemas());
+    let read = edits.iter().zip(&before);
+    let read = read.map(|(edit, view)| read_values(edit, schemas, || view.limits.clone()));
+    let mut staged = stage(&game, read.collect())?;
+    refuse_overlaps(&mut staged, &before, schemas);
     let patches: Vec<BytePatch> = staged.iter().flatten().flatten().cloned().collect();
     if !patches.is_empty() {
         // Patched in place: copying the game would cost time on every keystroke.
@@ -115,16 +125,17 @@ fn preview_records(
     }
 
     // Read only now, so each record shows what every edit did to it.
-    let after: Vec<Result<RecordView, String>> = read_views(&*adapter, &game.rom, edits, &ids)
+    let after = read_views(&*adapter, &game.rom, edits, &ids)
         .zip(staged)
-        .map(|(view, staged)| {
-            staged?;
-            view.map_err(|e| {
-                let why = plain_reason(&e, None);
+        .zip(edits)
+        .map(|((view, staged), edit)| {
+            let view = view?.map_err(|error| {
+                let why = plain_reason(&error, schemas, &edit.schema_id);
                 format!("Can't read this record after the change: {why}")
-            })
+            });
+            Ok(staged.and(view))
         })
-        .collect();
+        .collect::<Result<Vec<Result<RecordView, String>>, RuntimeError>>()?;
 
     let changes: Vec<_> = before
         .iter()
@@ -133,15 +144,15 @@ fn preview_records(
         .collect();
     let mut notes = adapter.notes_for_each(&game.rom, &changes).into_iter();
 
-    let previews = edits.iter().zip(before).zip(after);
-    collect_records(previews.map(|((edit, before), after)| {
+    let previews = edits.iter().zip(ids).zip(before).zip(after);
+    collect_records(previews.map(|(((edit, entity_id), before), after)| {
         let (after, error) = match after {
             Ok(view) => (Some(view), None),
             Err(why) => (None, Some(why)),
         };
         Ok(RecordPreview {
             schema_id: edit.schema_id.clone(),
-            entity_id: edit.id.clone(),
+            entity_id,
             before,
             notes: after
                 .as_ref()
@@ -153,41 +164,52 @@ fn preview_records(
     }))
 }
 
-/// Views in the order of `edits`, whose ids are `ids`. Neighbours of one kind share their setup.
+/// One view for each edit, whose ids are `ids`. Neighbours of one kind share their setup.
+/// The outer error means the adapter gave too few or too many views.
 fn read_views<'a>(
     adapter: &'a dyn GameAdapter,
     rom: &'a [u8],
-    edits: &'a [StagedEdit],
+    edits: &'a [EntityEditItem],
     ids: &'a [EntityId],
-) -> impl Iterator<Item = Result<RecordView, AdapterError>> + 'a {
+) -> impl Iterator<Item = Result<Result<RecordView, AdapterError>, RuntimeError>> + 'a {
     let mut rest = ids;
     edits
         .chunk_by(|a, b| a.schema_id == b.schema_id)
         .filter_map(move |group| {
             let (ids, others) = rest.split_at_checked(group.len())?;
             rest = others;
-            Some(adapter.view_entities(rom, &group.first()?.schema_id, ids))
+            let mut views = adapter.view_entities(rom, &group.first()?.schema_id, ids);
+            Some((1..=ids.len()).map(move |nth| {
+                let view = views.next();
+                let too_many = nth == ids.len() && views.next().is_some();
+                view.filter(|_| !too_many).ok_or_else(miscounted)
+            }))
         })
         .flatten()
 }
 
+fn miscounted() -> RuntimeError {
+    RuntimeError::Internal("the game adapter did not answer for every record".into())
+}
+
 /// Stages every edit from the previewed version. A record with no edits has no patches.
-fn stage(game: &MatchedRevision, edits: &[StagedEdit]) -> Result<Vec<Staged>, RuntimeError> {
+fn stage(
+    game: &MatchedRevision,
+    edits: Vec<Result<StagedEdit, String>>,
+) -> Result<Vec<Staged>, RuntimeError> {
     let has_edits = |edit: &StagedEdit| !edit.changes.is_empty();
-    let changed: Vec<StagedEdit> = edits.iter().filter(|e| has_edits(e)).cloned().collect();
+    let readable = edits.iter().flatten();
+    let changed: Vec<StagedEdit> = readable.filter(|e| has_edits(e)).cloned().collect();
     let results = stage_changed(game, &changed)?;
     if results.len() != changed.len() {
-        return Err(RuntimeError::Internal(
-            "the game adapter did not answer for every edit".into(),
-        ));
+        return Err(miscounted());
     }
     let mut results = results.into_iter();
-    let for_record = |edit| has_edits(edit).then(|| results.next()).flatten();
-    Ok(edits
-        .iter()
-        .map(for_record)
-        .map(|result| result.unwrap_or_else(|| Ok(Vec::new())))
-        .collect())
+    let for_record = |edit: Result<StagedEdit, String>| {
+        let result = has_edits(&edit?).then(|| results.next()).flatten();
+        result.unwrap_or_else(|| Ok(Vec::new()))
+    };
+    Ok(edits.into_iter().map(for_record).collect())
 }
 
 fn stage_changed(
@@ -206,10 +228,8 @@ fn stage_changed(
         .stage_each_with_base(&game.rom, changed, Some(game.base()))
         .map_err(|e| map_adapter_error(COMMAND, e))?;
     let results = results.into_iter().zip(changed).map(|(patches, edit)| {
-        let patches = patches.map_err(|e| {
-            let mut schemas = game.adapter.schemas().iter();
-            plain_reason(&e, schemas.find(|s| s.id == edit.schema_id))
-        })?;
+        let schemas = game.adapter.schemas();
+        let patches = patches.map_err(|e| plain_reason(&e, schemas, &edit.schema_id))?;
         check_patches(game.rom.len(), &patches)
             .map_err(|_| "This change doesn't fit in the game file".to_owned())?;
         Ok(patches)
@@ -218,20 +238,17 @@ fn stage_changed(
     // Saving refuses edits that add up to nothing.
     if results.iter().flatten().flatten().next().is_none() {
         for unchanged in results.iter_mut().filter(|r| r.is_ok()) {
-            *unchanged = Err("This changes nothing".into());
+            *unchanged = Err(CHANGES_NOTHING.into());
         }
     }
     Ok(results)
 }
 
 /// Saving refuses the whole set if any patches overlap, so every record involved gets the reason.
-fn refuse_overlaps(staged: &mut [Staged], edits: &[StagedEdit], schemas: &[EntitySchema]) {
+fn refuse_overlaps(staged: &mut [Staged], records: &[RecordView], schemas: &[EntitySchema]) {
     for own in staged.iter_mut() {
         if matches!(own, Ok(patches) if reject_overlapping_patches(patches).is_err()) {
-            *own = Err(
-                "Two of these values change the same part of the game. Keep only one of them."
-                    .into(),
-            );
+            *own = Err(OVERLAPS.into());
         }
     }
     let all: Vec<BytePatch> = staged.iter().flatten().flatten().cloned().collect();
@@ -242,49 +259,27 @@ fn refuse_overlaps(staged: &mut [Staged], edits: &[StagedEdit], schemas: &[Entit
         (Ok(a), Ok(b)) => reject_overlapping_patches(&[&a[..], b].concat()).is_err(),
         _ => false,
     };
-    let clashes: Vec<Option<&StagedEdit>> = (0..)
+    let clashes: Vec<Option<&RecordView>> = (0..)
         .zip(staged.iter())
         .map(|(i, one)| {
-            let mut others = (0..).zip(staged.iter().zip(edits));
+            let mut others = (0..).zip(staged.iter().zip(records));
             let (_, (_, other)) = others.find(|(j, (other, _))| i != *j && clash(one, other))?;
             Some(other)
         })
         .collect();
     for (own, clash) in staged.iter_mut().zip(clashes) {
-        if let Some(other) = clash {
-            let schema = schemas.iter().find(|s| s.id == other.schema_id);
+        if let Some(RecordView {
+            record, outcome, ..
+        }) = clash
+        {
+            let name = outcome.as_ref().map_or_else(
+                || record_in(schemas, &record.schema_id, &record.id),
+                |o| o.main.title.text.clone(),
+            );
             *own = Err(format!(
-                "This changes the same part of the game as {} {}. Keep only one of them.",
-                schema.map_or(other.schema_id.as_str(), |s| &s.label),
-                other.id
+                "This changes the same part of the game as {name}. Keep only one of them."
             ));
         }
-    }
-}
-
-/// An adapter's error for the person making the edit, with the field's label instead of its name.
-fn plain_reason(error: &AdapterError, schema: Option<&EntitySchema>) -> String {
-    let label = |field: &str| {
-        let mut fields = schema.iter().flat_map(|s| &s.fields);
-        let known = fields.find(|f| f.name == field);
-        known.map_or_else(|| field.to_owned(), |f| f.label.clone())
-    };
-    match error {
-        AdapterError::InRecord { source, .. } => plain_reason(source, schema),
-        AdapterError::ConstraintViolation { field, message } if field == "*" => message.clone(),
-        AdapterError::ConstraintViolation { field, message } => {
-            format!("{}: {message}", label(field))
-        }
-        AdapterError::TypeMismatch { field, expected } => {
-            format!("{}: needs a {expected} value", label(field))
-        }
-        AdapterError::UnknownField { field, .. } => {
-            format!("This record has no field called '{field}'")
-        }
-        AdapterError::OutOfBounds { .. } => "This goes past the end of the game file".into(),
-        AdapterError::CodecError(message) => message.clone(),
-        AdapterError::UnsupportedCapability { diagnostic, .. } => diagnostic.message.clone(),
-        other => other.to_string(),
     }
 }
 

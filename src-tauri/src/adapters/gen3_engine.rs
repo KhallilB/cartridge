@@ -1741,6 +1741,52 @@ pub(crate) mod tests {
         (rom, adapter)
     }
 
+    fn stored_number(trainer: &EntityRecord, field: &str) -> usize {
+        match trainer.fields[field] {
+            FieldValue::U8(v) => v.into(),
+            FieldValue::Pointer(v) => v as usize,
+            ref other => panic!("{field} is {other:?}"),
+        }
+    }
+
+    /// Such a trainer's party members are stored twice as far apart.
+    pub(crate) fn has_own_moves(trainer: &EntityRecord) -> bool {
+        stored_number(trainer, "party_flags") & 1 != 0
+    }
+
+    /// The bits of the real game that hold a trainer's field, as (offset, mask).
+    /// Written from the struct layout, so tests can check the adapter against it.
+    pub(crate) fn stored_in(trainer: &EntityRecord, field: &str) -> Vec<(usize, u8)> {
+        let id: usize = trainer.id.as_str().parse().expect("id");
+        let at = 0x31_0030 + id * 40;
+        let whole = |start: usize, len: usize| (start..start + len).map(|b| (b, 0xFF)).collect();
+        match field {
+            "trainer_class" => whole(at + 1, 1),
+            "encounter_music" => vec![(at + 2, 0x7F)],
+            "gender" => vec![(at + 2, 0x80)],
+            "trainer_pic" => whole(at + 3, 1),
+            "trainer_name" => whole(at + 4, 12),
+            "party_size" => whole(at + 32, 1),
+            member => {
+                let slot = usize::from(member.as_bytes()[6] - b'0');
+                let stride = if has_own_moves(trainer) { 16 } else { 8 };
+                let party = stored_number(trainer, "party_ptr") - 0x0800_0000;
+                let entry = party + slot * stride;
+                if member.ends_with("_lvl") {
+                    whole(entry + 2, 1)
+                } else {
+                    whole(entry + 4, 2)
+                }
+            }
+        }
+    }
+
+    /// Trainer 0 is a blank entry whose first four bytes tell Cartridge this is the right game.
+    pub(crate) fn is_protected(trainer: &EntityRecord, field: &str) -> bool {
+        let in_first_four = ["trainer_class", "encounter_music", "gender", "trainer_pic"];
+        trainer.id.as_str() == "0" && in_first_four.contains(&field)
+    }
+
     // Synthetic fixtures replace base_sha256, so only a real ROM can prove the shipped hash.
     #[test]
     #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]

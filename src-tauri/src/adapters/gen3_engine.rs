@@ -9,10 +9,11 @@ use crate::adapters::gen3::events::{
     MapEventsConfig,
 };
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
+use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldType, FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
+    FieldType, FieldValue, GameAdapter, NameEntry, ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -37,6 +38,8 @@ pub struct Gen3Profile {
     pub base_sha256: String,
     pub signatures: Signatures,
     pub tables: ProfileTables,
+    #[serde(default)]
+    pub name_lists: BTreeMap<String, NameListConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -95,6 +98,14 @@ pub struct ProfileField {
     pub max: Option<u64>,
     #[serde(default)]
     pub readonly: bool,
+    pub short_label: Option<String>,
+    pub group: Option<String>,
+    /// Name list id.
+    pub names: Option<String>,
+    /// Picture set id.
+    pub picture: Option<String>,
+    #[serde(default)]
+    pub technical: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,6 +122,11 @@ pub struct PartyLayout {
     pub lvl_offset: usize,
     pub species_offset: usize,
     pub max_species: u16,
+    pub group: Option<String>,
+    /// Name list id.
+    pub species_names: Option<String>,
+    /// Picture set id.
+    pub species_picture: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -363,6 +379,15 @@ impl GameAdapter for Gen3Adapter {
 
     fn schemas(&self) -> &[EntitySchema] {
         &self.schemas
+    }
+
+    fn name_list(&self, rom: &[u8], list: &str) -> Result<Vec<NameEntry>, AdapterError> {
+        let cfg = self
+            .profile
+            .name_lists
+            .get(list)
+            .ok_or_else(|| AdapterError::UnknownNameList(list.to_owned()))?;
+        list_names(rom, cfg)
     }
 
     fn list_entities(
@@ -854,6 +879,7 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             expected,
         });
     }
+    validate_name_lists(&profile.name_lists, rom_size)?;
     for (tid, t) in &profile.tables.records {
         if t.record_size == 0 || t.offset < GBA_HEADER_LEN {
             return Err(ProfileLoadError(format!(
@@ -904,6 +930,19 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
                         "table '{tid}' has overlapping fields"
                     )));
                 }
+            }
+        }
+        let species_names = t.party.as_ref().and_then(|p| p.species_names.as_ref());
+        for list in t
+            .fields
+            .iter()
+            .filter_map(|f| f.names.as_ref())
+            .chain(species_names)
+        {
+            if !profile.name_lists.contains_key(list) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' uses unknown name list '{list}'"
+                )));
             }
         }
         if let Some(ref lf) = t.label_field {
@@ -991,7 +1030,14 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                         max: f.max,
                         readonly: f.readonly,
                     },
-                    display: FieldDisplay::default(),
+                    display: FieldDisplay {
+                        short_label: f.short_label.clone(),
+                        group: f.group.clone(),
+                        member: None,
+                        names: f.names.clone(),
+                        picture: f.picture.clone(),
+                        technical: f.technical,
+                    },
                 })
                 .collect();
             if let Some(party) = &table.party {
@@ -1005,7 +1051,10 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                             max: Some(100),
                             readonly: false,
                         },
-                        display: FieldDisplay::default(),
+                        display: FieldDisplay {
+                            group: party.group.clone(),
+                            ..FieldDisplay::default()
+                        },
                     });
                     fields.push(FieldDescriptor {
                         name: format!("party_{slot}_species"),
@@ -1016,7 +1065,12 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                             max: Some(u64::from(party.max_species)),
                             readonly: false,
                         },
-                        display: FieldDisplay::default(),
+                        display: FieldDisplay {
+                            group: party.group.clone(),
+                            names: party.species_names.clone(),
+                            picture: party.species_picture.clone(),
+                            ..FieldDisplay::default()
+                        },
                     });
                 }
             }
@@ -1387,6 +1441,16 @@ pub(crate) mod tests {
         pub(crate) static ROM_VERIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
+    /// The shipped name tables sit past the end of a small test ROM.
+    pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, species: usize) {
+        for (list, offset) in [("trainer_classes", classes), ("species", species)] {
+            let names = profile.name_lists.get_mut(list).expect("name list");
+            let table = names.table.as_mut().expect("name table");
+            table.offset = offset;
+            table.count = 3;
+        }
+    }
+
     pub(crate) fn synthetic_emerald_fixture() -> (Vec<u8>, Gen3Adapter) {
         let mut rom = vec![0u8; 0x1000];
         rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
@@ -1434,6 +1498,7 @@ pub(crate) mod tests {
             .expect("trainers table");
         trainers.offset = 0x0400;
         trainers.count = 3;
+        place_name_tables(&mut profile, 0x0A00, 0x0C00);
         profile.tables.maps = None;
         profile.tables.map_events = None;
 
@@ -1457,6 +1522,17 @@ pub(crate) mod tests {
         assert!(trainers.fields.iter().any(|f| f.name == "trainer_name"));
         assert!(trainers.fields.iter().any(|f| f.name == "party_0_lvl"));
         assert!(trainers.fields.iter().any(|f| f.name == "party_5_species"));
+        let class = trainers.fields.iter().find(|f| f.name == "trainer_class");
+        assert_eq!(
+            class.expect("class field").display.names.as_deref(),
+            Some("trainer_classes")
+        );
+        let pictures = adapter.profile().name_lists["trainer_pictures"]
+            .labels
+            .as_ref()
+            .expect("picture labels");
+        assert_eq!(pictures.len(), 93);
+        assert_eq!(pictures.iter().collect::<BTreeSet<_>>().len(), 93);
         assert!(schemas.iter().any(|s| s.id == "maps"));
         assert!(schemas.iter().any(|s| s.id == "map_events"));
 
@@ -1488,6 +1564,20 @@ pub(crate) mod tests {
             Some(&FieldValue::Text("CALVIN".into()))
         );
         assert_eq!(calvin.fields.get("party_0_lvl"), Some(&FieldValue::U8(5)));
+
+        let name_of = |list: &str, value: u32| {
+            let names = adapter.name_list(&rom, list).expect("read name list");
+            names.into_iter().find(|n| n.value == value).map(|n| n.name)
+        };
+        for (list, count) in [("trainer_classes", 66), ("species", 412)] {
+            assert_eq!(adapter.name_list(&rom, list).expect(list).len(), count);
+        }
+        assert_eq!(name_of("trainer_classes", 2).as_deref(), Some("Hiker"));
+        assert_eq!(
+            name_of("trainer_classes", 12).as_deref(),
+            Some("Black Belt")
+        );
+        assert_eq!(name_of("species", 74).as_deref(), Some("Geodude"));
 
         // 64 Battle Pyramid characters name trainer 494 as a placeholder; one real battle uses it.
         let events = adapter

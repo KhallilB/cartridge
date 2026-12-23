@@ -65,7 +65,13 @@ export interface PreviewRecord {
   readonly after: RecordView | null;
   readonly notes: readonly OutcomeNote[];
   readonly error: string | null;
+  /** The edits this answers, without those to a removed member. */
+  readonly edits: Readonly<Record<string, FieldValue>>;
 }
+
+/** Whether a value still exists after the change. Only a good After can say that it doesn't. */
+export const isStillThere = ({ after, error }: PreviewRecord, field: string): boolean =>
+  after === null || error !== null || Object.hasOwn(after.record.fields, field);
 
 /** True when this record allows only the value it has, so there is nothing to choose. */
 export const isOnlyChoice = (
@@ -156,7 +162,9 @@ function readNote(raw: unknown): OutcomeNote | null {
   return { field, text, offer: { label: offer.label, value: value.value } };
 }
 
-function readPreviewRecord(raw: unknown): PreviewRecord | null {
+type PreviewReply = Omit<PreviewRecord, "edits">;
+
+function readPreviewRecord(raw: unknown): PreviewReply | null {
   if (!isObj(raw) || typeof raw.schema_id !== "string" || typeof raw.entity_id !== "string")
     return null;
   const { schema_id, entity_id, error = null } = raw;
@@ -179,7 +187,7 @@ function readPreviewRecord(raw: unknown): PreviewRecord | null {
 export function parseChangePreview(raw: unknown): ParseResult<{
   readonly project_id: string;
   readonly rev: number;
-  readonly records: readonly PreviewRecord[];
+  readonly records: readonly PreviewReply[];
 }> {
   const records = isObj(raw) ? each(raw.records, readPreviewRecord) : null;
   if (!isObj(raw) || !records || typeof raw.project_id !== "string" || !isCount(raw.rev))

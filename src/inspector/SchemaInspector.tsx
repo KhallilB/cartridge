@@ -7,14 +7,8 @@ import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
-import type { Outcome } from "../outcome/model";
-import {
-  type PreviewRecord,
-  latestRecords,
-  memberFields,
-  previewEdits,
-  usePreview,
-} from "../outcome/usePreview";
+import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model";
+import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
@@ -73,13 +67,11 @@ export interface SchemaInspectorProps {
 }
 
 type SaveState =
-  | { readonly kind: "idle" | "saving" }
+  /** `waiting` lasts until After has caught up with the edits. */
+  | { readonly kind: "idle" | "waiting" | "saving" }
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
 
 let seq = 1;
-
-const isStillThere = ({ after }: PreviewRecord, field: string) =>
-  after === null || Object.hasOwn(after.record.fields, field);
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
@@ -135,18 +127,21 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     after: null,
     notes: [],
     error: null,
+    edits: {},
   };
-  const updating = preview.status === "ready" && preview.updating;
+  const updating = preview.status !== "loading" && preview.updating;
   const refused = preview.status === "ready" && shown.error !== null;
-  const isKept = (name: string) => isStillThere(shown, name);
+  const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
   const errors = Object.fromEntries(
     Object.entries({ ...validateDraft(activeSchema, draft, limits), ...rawErrs }).filter(([name]) =>
       isKept(name),
     ),
   );
   const hasErrs = Object.keys(errors).length > 0 || refused;
-  const changes = new Set([...draft.dirtyFields, ...Object.keys(rawErrs)].filter(isKept)).size;
-  const saving = saveState.kind === "saving";
+  const allChanges = [...new Set([...draft.dirtyFields, ...Object.keys(rawErrs)])];
+  // While a member is on its way back, its edits are the only ones left, and still count.
+  const changes = allChanges.filter(isKept).length || allChanges.length;
+  const saving = saveState.kind === "waiting" || saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
   const { onUnsavedChange } = p;
   const unsaved = changes > 0;
@@ -182,27 +177,18 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       return prev[name] === err ? prev : { ...prev, [name]: err };
     });
 
-  const handleSave = async (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
+    setSaveState({ kind: "waiting" });
+  };
 
+  const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
     setSaveState({ kind: "saving" });
-    let latest = shown;
-    const members = memberFields(schemas, p.schema.id);
-    const waiting = preview.status === "loading" || updating;
-    // Which members remain isn't known yet, and saving refuses an edit to one that is gone.
-    if (waiting && Object.keys(changedFields).some((name) => members.has(name))) {
-      const edits = [{ ...target, fields: changedFields }];
-      const previews = previewEdits(p.client, p.projectId, p.rev, edits, schemas);
-      latest = (await previews.catch(() => []))[0] ?? shown;
-    }
-    const fields = Object.fromEntries(
-      Object.entries(changedFields).filter(([name]) => isStillThere(latest, name)),
-    );
     const count = Object.keys(fields).length;
     const reqId = `req-${Date.now()}-${seq++}`;
     try {
-      const res = await p.client.invokeCommand(
+      const res = await client.invokeCommand(
         "entity_propose",
         buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
       );
@@ -211,7 +197,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           ? res.id.trim()
           : "";
       if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
-      const commitRes = await p.client.invokeCommand("changes_commit", {
+      const commitRes = await client.invokeCommand("changes_commit", {
         project_id: p.projectId,
         proposal_id: pid,
       });
@@ -250,6 +236,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     }
   };
 
+  // Only what After shows is saved. If it can't be shown at all, every edit is.
+  useEffect(() => {
+    if (saveState.kind !== "waiting" || preview.status === "loading" || updating) return;
+    if (hasErrs || !p.client) setSaveState({ kind: "idle" });
+    else void save(p.client, preview.status === "ready" ? shown.edits : edited);
+  });
+
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
       <SlimAlert
@@ -273,7 +266,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       className="crt-inspector"
       // The browser would refuse a value that was already past its limit; validateDraft allows it.
       noValidate
-      onSubmit={handleSave}
+      onSubmit={handleSubmit}
       aria-label={`${p.schema.label} record`}
       aria-busy={p.refreshing || undefined}
       data-agent-focused={isAgentFocused ? "true" : undefined}
@@ -334,6 +327,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         errors={errors}
         source="you"
         locked={!editCap.editable || locked}
+        waiting={editCap.editable && locked}
         saved={false}
         onChange={onFieldChange}
         onRawError={onRawError}

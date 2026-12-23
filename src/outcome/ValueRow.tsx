@@ -4,6 +4,8 @@ import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { FieldDescriptor } from "../ipc/types";
 import { type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
+import { showRow } from "./showRow";
+import type { Highlight } from "./useHighlight";
 
 export type ValueSource = "you" | "agent";
 
@@ -14,7 +16,9 @@ const CONTROL = '.kb-select-control, input:not([aria-hidden]), [role="switch"]';
 /** Readies a row for a new value: a list opens, and text is selected so typing replaces it. */
 export function openControl(row: HTMLElement) {
   const control = row.querySelector<HTMLElement>(CONTROL);
-  control?.focus();
+  // The browser would centre the row even when it is already in sight.
+  control?.focus({ preventScroll: true });
+  showRow(row);
   if (control instanceof HTMLInputElement) control.select();
   row.querySelector<HTMLElement>(".kb-select-control, .kb-combobox-trigger")?.click();
 }
@@ -79,7 +83,9 @@ function NamedValue(p: NamedValueProps) {
   const name = options.find((option) => option.value === shared.value)?.label ?? "";
   // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
   if (search && search.over !== name) setSearch(null);
-  if (names.length <= LONG_LIST) return <Select {...shared} surfaceState={surfaceState} />;
+  // Inside the pane, a list would scroll it on opening, before the list is in its place.
+  if (names.length <= LONG_LIST)
+    return <Select {...shared} surfaceState={surfaceState} container={document.body} />;
   return (
     <Combobox
       {...shared}
@@ -104,14 +110,13 @@ export interface ValueRowProps {
   readonly error?: string;
   readonly source: ValueSource;
   readonly locked: boolean;
-  readonly pointed: boolean;
-  readonly onPoint: (field: string | null) => void;
+  readonly highlight: Highlight;
   readonly onChange: (field: string, value: FieldValue) => void;
   readonly onRawError?: (field: string, error: string | null) => void;
 }
 
 export function ValueRow(p: ValueRowProps) {
-  const { field, base, value, names, error, locked, onPoint, onChange } = p;
+  const { field, base, value, names, error, locked, highlight, onChange } = p;
   const row = useRef<HTMLDivElement>(null);
   const changed = base !== undefined && !fieldValuesEqual(base, value);
   const surfaceState = !changed ? "default" : p.source === "agent" ? "proposed" : "committed";
@@ -133,11 +138,12 @@ export function ValueRow(p: ValueRowProps) {
       data-state={surfaceState}
       data-invalid={error ? true : undefined}
       data-locked={locked || undefined}
-      data-pointed={p.pointed || undefined}
-      onPointerEnter={() => onPoint(field.name)}
-      onPointerLeave={() => row.current?.contains(document.activeElement) || onPoint(null)}
-      onFocus={() => onPoint(field.name)}
-      onBlur={() => onPoint(null)}
+      data-pointed={highlight.has(field.name) || undefined}
+      onPointerEnter={() => highlight.onHover(field.name)}
+      onPointerLeave={() => highlight.onHover(null)}
+      onFocus={() => highlight.onFocus(field.name)}
+      onBlur={() => highlight.onFocus(null)}
+      onKeyUp={({ key, currentTarget }) => key === "Tab" && showRow(currentTarget)}
     >
       <span className="crt-value-label" aria-hidden="true">
         {field.label}

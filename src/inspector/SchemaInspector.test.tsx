@@ -160,6 +160,13 @@ function makeClient(invokeCommand = vi.fn()): StudioClient {
   };
 }
 
+/** Saves everything; its previews can't be read, so After is never shown. */
+const savesAs = (id: string) =>
+  vi.fn(async (name: string) => {
+    if (name === "entity_propose") return { id };
+    return name === "changes_commit" ? { rev: 3 } : {};
+  });
+
 describe("SchemaInspector", () => {
   it("renders both trainer-style and generic homebrew schemas purely from EntitySchema", () => {
     const { rerender } = render(
@@ -389,6 +396,7 @@ describe("SchemaInspector", () => {
     fireEvent.change(nameInput, { target: { value: "SECOND" } });
     expect(nameInput.value).toBe("FIRST");
 
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("entity_propose", expect.anything()));
     resolvePropose({ id: "prop-99" });
 
     // Inputs stay locked while async onCommitted (store.reconnect) is still pending.
@@ -592,10 +600,7 @@ describe("SchemaInspector", () => {
   });
 
   it("renders and validates only fields present on sparse entity records so Save stays enabled", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-sparse" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-sparse");
     const sparseRecord: EntityRecord = {
       schema_id: "trainers",
       id: "trainer-sparse",
@@ -754,10 +759,7 @@ describe("SchemaInspector", () => {
   });
 
   it("lets other values save when one already breaks its limit", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-limit" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-limit");
     const record: EntityRecord = {
       ...TRAINER_LIKE_RECORD,
       fields: { ...TRAINER_LIKE_RECORD.fields, party_0_lvl: { kind: "u8", value: 0 } },
@@ -848,7 +850,8 @@ describe("SchemaInspector", () => {
     });
 
     /** Refuses what the runtime refuses: a level over 100, and any edit to a member that is gone. */
-    function openPack(previewing: "works" | "fails" = "works") {
+    function openPack(first: "works" | "fails" = "works") {
+      let previewing = first;
       const invoke = vi.fn(async (name: string, params: Record<string, unknown>) => {
         if (name === "entity_propose") return { id: "prop-1" };
         if (name === "changes_commit") return { rev: 3 };
@@ -875,20 +878,28 @@ describe("SchemaInspector", () => {
           ],
         };
       });
-      render(
+      const client = makeClient(invoke as StudioClient["invokeCommand"] & typeof invoke);
+      const pack = (refreshing = false) => (
         <SchemaInspector
           projectId="p1"
           rev={2}
+          refreshing={refreshing}
           schema={PACK_SCHEMA}
           record={PACK}
           outcome={outcomeOf(PACK)}
           capabilities={EDITABLE_CAPS}
-          client={makeClient(invoke as StudioClient["invokeCommand"] & typeof invoke)}
-        />,
+          client={client}
+        />
       );
+      const { rerender } = render(pack());
       const box = (name: string) => screen.queryByRole<HTMLInputElement>("textbox", { name });
       return {
         box,
+        refresh: () => rerender(pack(true)),
+        failFromNow: () => {
+          previewing = "fails";
+        },
+        asked: () => invoke.mock.calls.map(([name]) => name),
         type: (name: string, value: string) =>
           fireEvent.change(box(name) as HTMLInputElement, { target: { value } }),
         save: () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" }),
@@ -933,6 +944,70 @@ describe("SchemaInspector", () => {
       expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 1 } });
     });
 
+    it("never says No changes while the party grows back", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      expect(await screen.findByText("PACK OF 1")).toBeTruthy();
+      pack.type("Size", "2");
+      expect(screen.queryByText("No changes")).toBeNull();
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+
+      // Save waits for After, so the edit that came back is sent too.
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 50 } });
+      expect(pack.box("Second level")?.value).toBe("50");
+    });
+
+    it("keeps a removed member's edit when previewing then fails", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      expect(await screen.findByText("PACK OF 1")).toBeTruthy();
+      pack.failFromNow();
+      pack.type("Size", "2");
+      expect(await screen.findByText("Can't show this yet")).toBeTruthy();
+      expect(pack.box("Second level")?.value).toBe("50");
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 50 } });
+    });
+
+    it("waits for After before it saves", async () => {
+      const pack = openPack();
+      pack.type("Size", "3");
+      fireEvent.click(pack.save());
+      expect(pack.box("Size")?.readOnly).toBe(true);
+      expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 3 } });
+      expect(pack.asked()).toEqual(["change_preview", "entity_propose", "changes_commit"]);
+    });
+
+    it("saves nothing when the After it waited for is refused", async () => {
+      const pack = openPack();
+      pack.type("Second level", "66");
+      fireEvent.click(pack.save());
+      expect(await screen.findByText("66 is taken")).toBeTruthy();
+      await waitFor(() => expect(pack.box("Second level")?.readOnly).toBe(false));
+      expect(pack.asked()).not.toContain("entity_propose");
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+    });
+
+    it("waits for a new answer after a failure too", async () => {
+      const pack = openPack("fails");
+      pack.type("Second level", "50");
+      expect(await screen.findByText("Can't show this yet")).toBeTruthy();
+      pack.type("Second level", "51");
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 51 } });
+      expect(pack.asked().filter((name) => name === "change_preview")).toHaveLength(2);
+    });
+
+    it("keeps its caption while the record refreshes", () => {
+      const pack = openPack();
+      pack.refresh();
+      expect(screen.getByText("Select anything to change it")).toBeTruthy();
+    });
+
     it("keeps Save off while the runtime refuses a value", async () => {
       const pack = openPack();
       pack.type("Second level", "66");
@@ -945,10 +1020,7 @@ describe("SchemaInspector", () => {
   });
 
   it("emits a transient Toast on save instead of an inline alert", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-toast" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-toast");
     const onNotify = vi.fn();
 
     render(

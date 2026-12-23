@@ -19,16 +19,20 @@ const view = (fields: Fields) => ({
   outcome: null,
 });
 const BEFORE: Fields = { size: u8(2), level_0: u8(5), level_1: u8(6) };
-const reply = (after: Fields | null, error: string | null = null, rev = 3) => ({
-  project_id: "p1",
+const reply = (
+  after: Fields | null,
+  error: string | null = null,
+  { rev = 3, project = "p1", id = "0", notes = [] as readonly object[] } = {},
+) => ({
+  project_id: project,
   rev,
   records: [
     {
       schema_id: "packs",
-      entity_id: "0",
+      entity_id: id,
       before: view(BEFORE),
       after: after && view(after),
-      notes: [],
+      notes,
       error,
     },
   ],
@@ -70,8 +74,8 @@ function start(first: readonly RecordEdit[], schemas?: readonly EntitySchema[]) 
       }),
   };
   const { result, rerender } = renderHook(
-    ({ edits }) => usePreview(client, "p1", 3, edits, 80, schemas),
-    { initialProps: { edits: first } },
+    ({ edits, project, rev }) => usePreview(client, project, rev, edits, 80, schemas),
+    { initialProps: { edits: first, project: "p1", rev: 3 } },
   );
   const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
   return {
@@ -82,7 +86,8 @@ function start(first: readonly RecordEdit[], schemas?: readonly EntitySchema[]) 
       const state = result.current;
       return state.status === "ready" ? state.records[0]?.after?.record.fields : undefined;
     },
-    change: (edits: readonly RecordEdit[]) => rerender({ edits }),
+    change: (edits: readonly RecordEdit[], { project = "p1", rev = 3 } = {}) =>
+      rerender({ edits, project, rev }),
     answer: async (nth: number, value: unknown) => {
       asked[nth]?.answer(value);
       await wait(0);
@@ -159,6 +164,60 @@ describe("usePreview", () => {
     });
   });
 
+  it("says which edits its answer is for", async () => {
+    const p = start(edit({ level_0: u8(10) }));
+    await p.wait(80);
+    await p.answer(0, reply({ ...BEFORE, level_0: u8(10) }));
+    const answered = { records: [{ edits: { level_0: u8(10) } }] };
+    expect(p.state()).toMatchObject({ updating: false, ...answered });
+    p.change(edit({ level_0: u8(20) }));
+    expect(p.state()).toMatchObject({ updating: true, ...answered });
+  });
+
+  it("says when a failure is for older edits", async () => {
+    const p = start(edit({ level_0: u8(10) }));
+    await p.wait(80);
+    p.asked[0]?.fail({ code: "IO", message: "The game file can't be read" });
+    await p.wait(0);
+    expect(p.state()).toMatchObject({ status: "failed", updating: false });
+    p.change(edit({ level_0: u8(20) }));
+    expect(p.state()).toMatchObject({ status: "failed", updating: true });
+  });
+
+  it("keeps the last good notes through a refusal", async () => {
+    const notes = [{ field: "size", text: "Room for one more.", offer: null }];
+    const p = start(edit({ level_0: u8(10) }));
+    await p.wait(80);
+    await p.answer(0, reply({ ...BEFORE, level_0: u8(10) }, null, { notes }));
+    p.change(edit({ level_0: u8(200) }));
+    await p.wait(80);
+    await p.answer(1, reply(null, "Level: must be 1 to 100"));
+    expect(p.state()).toMatchObject({ records: [{ notes }] });
+  });
+
+  it.each([
+    ["record", { id: "1" }],
+    ["version", { rev: 4 }],
+    ["project", { project: "p2" }],
+  ])("ignores an open question once the %s changes", async (_, to) => {
+    const next: { id?: string; rev?: number; project?: string } = to;
+    const fields = { level_0: u8(10) };
+    const p = start(edit({ level_0: u8(9) }));
+    await p.wait(80);
+    await p.answer(0, reply({ ...BEFORE, level_0: u8(9) }));
+    p.change(edit(fields));
+    await p.wait(80);
+    p.change([{ schemaId: "packs", entityId: next.id ?? "0", fields }], next);
+    // Neither the last After nor the answer still on its way belongs to this one.
+    expect(p.state()).toEqual({ status: "loading" });
+    await p.answer(1, reply({ ...BEFORE, level_0: u8(10) }));
+    expect(p.state()).toEqual({ status: "loading" });
+
+    await p.wait(80);
+    await p.answer(2, reply({ ...BEFORE, level_0: u8(11) }, null, next));
+    expect(p.after()?.level_0).toEqual(u8(11));
+  });
+
   it("forgets the last After once nothing is changed", async () => {
     const p = start(edit({ level_0: u8(10) }));
     await p.wait(80);
@@ -172,7 +231,7 @@ describe("usePreview", () => {
   it("refuses an answer about another version", async () => {
     const p = start(edit({ level_0: u8(10) }));
     await p.wait(80);
-    await p.answer(0, reply(BEFORE, null, 2));
+    await p.answer(0, reply(BEFORE, null, { rev: 2 }));
     expect(p.state()).toMatchObject({ status: "failed", last: null });
   });
 
@@ -191,6 +250,7 @@ describe("usePreview", () => {
       { size: u8(1), level_0: u8(9) },
     ]);
     expect(p.after()).toEqual({ size: u8(1), level_0: u8(9) });
+    expect(p.state()).toMatchObject({ records: [{ edits: { size: u8(1), level_0: u8(9) } }] });
   });
 
   it("gives the reason that still stands without the removed member", async () => {

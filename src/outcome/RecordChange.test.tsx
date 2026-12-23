@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { FieldValue } from "../inspector/model";
+import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
 import { RecordChange, type RecordChangeProps } from "./RecordChange";
 import type { NameEntry, Outcome, RecordView } from "./model";
@@ -46,6 +46,7 @@ const NAMES = new Map([
 ]);
 const BASE = { rank: num(0), badge: num(0), mood: num(3), level: num(8), secret: num(4) };
 type Values = Readonly<Record<string, FieldValue>>;
+const BASE_VALUES: Values = BASE;
 
 const outcomeOf = (fields: Values): Outcome => ({
   main: {
@@ -82,6 +83,11 @@ function show(overrides: Overrides = {}) {
       after = view(values),
       notes = [],
       error = null,
+      edits = Object.fromEntries(
+        Object.entries(values).filter(
+          ([name, value]) => !fieldValuesEqual(BASE_VALUES[name], value),
+        ),
+      ),
       values: _,
       ...props
     } = over;
@@ -95,7 +101,7 @@ function show(overrides: Overrides = {}) {
         locked={false}
         saved={false}
         {...props}
-        preview={{ schema_id: "patrols", entity_id: "0", before, after, notes, error }}
+        preview={{ schema_id: "patrols", entity_id: "0", before, after, notes, error, edits }}
         values={values}
         onChange={(field, value) => {
           onChange(field, value);
@@ -143,7 +149,7 @@ describe("RecordChange", () => {
 
     show();
     fireEvent.click(part(/^Lv 8/));
-    expect(document.activeElement).toBe(level());
+    await waitFor(() => expect(document.activeElement).toBe(level()));
     expect([level().selectionStart, level().selectionEnd]).toEqual([0, 1]);
     // Nothing drives this one, so there is nothing to open.
     expect(result().queryByRole("button", { name: /Moss Hound/ })).toBeNull();
@@ -185,10 +191,54 @@ describe("RecordChange", () => {
     expect(within(row("level")).getByText("Must be 1 to 100")).toBeTruthy();
     expect(screen.queryByText(error)).toBeNull();
 
-    // With two changes since then, it could be either, so neither is blamed.
+    // The reason names its value, so another change makes no difference.
     update({ values: { level: num(200), mood: num(9) }, after, error });
-    expect(within(row("level")).queryByText(/1 to 100/)).toBeNull();
-    expect(screen.getByRole("alert").textContent).toBe(error);
+    expect(within(row("level")).getByText("Must be 1 to 100")).toBeTruthy();
+
+    // Without a name it could be about either change, so it goes under the result.
+    update({ values: { level: num(200), mood: num(9) }, after, error: "Too heavy" });
+    expect(
+      within(result().getByRole("figure", { name: "After" })).queryByText("Too heavy"),
+    ).toBeNull();
+    expect(screen.getByRole("alert").textContent).toBe("Too heavy");
+
+    // With only one change since After, it must be about that one.
+    update({ values: { level: num(9), mood: num(9) }, after, error: "Too heavy" });
+    expect(within(row("mood")).getByText("Too heavy")).toBeTruthy();
+  });
+
+  it.each(["Beast 1 level: must be 1 to 100", "Too heavy"])(
+    "drops the reason %j while its value is corrected, and never moves it",
+    (error) => {
+      const refused = { after: view(BASE), edits: { level: num(200) }, error };
+      const shown = error === "Too heavy" ? error : "Must be 1 to 100";
+      const { update } = show({ ...refused, values: { level: num(200) } });
+      expect(within(row("level")).getByText(shown)).toBeTruthy();
+
+      // Something else changes, so the reason still stands where it is.
+      const mood = { mood: num(9) };
+      update({ ...refused, values: { level: num(200), ...mood }, updating: true });
+      expect(within(row("level")).getByText(shown)).toBeTruthy();
+      expect(document.querySelectorAll(".crt-result-reason")).toHaveLength(0);
+
+      update({ ...refused, values: { level: num(20), ...mood }, updating: true });
+      expect(screen.queryByText(shown)).toBeNull();
+      expect(screen.queryByText(error)).toBeNull();
+    },
+  );
+
+  it("hides a removed member's values only while After is good", () => {
+    const { level: _, ...rest } = BASE;
+    const after = view(rest);
+    const values = { mood: num(9) };
+    const { update } = show({ after, values });
+    expect(row("level")).toBeNull();
+    update({ after, values, updating: true });
+    expect(row("level")).toBeNull();
+    update({ after, values, error: "Mood: must be 1 to 5" });
+    expect(row("level")).toBeTruthy();
+    update({ after, values, failed: "The game file can't be read" });
+    expect(row("level")).toBeTruthy();
   });
 
   it("doesn't pretend to show an After it doesn't have", () => {
@@ -203,7 +253,9 @@ describe("RecordChange", () => {
     expect(screen.queryByText("Must be 1 to 100")).toBeNull();
     expect(side("After").getByText("Can't show this yet")).toBeTruthy();
     expect(side("After").queryByText(/Lv/)).toBeNull();
-    expect(screen.getByText("The game file can't be read")).toBeTruthy();
+    // Inside After, whose height is fixed, so the rows below stay put.
+    expect(side("After").getByRole("alert").textContent).toBe(failed);
+    expect(screen.getAllByText(failed)).toHaveLength(1);
   });
 
   it("uses the picture a note offers", () => {
@@ -236,6 +288,59 @@ describe("RecordChange", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("announces nothing while After is out of date, refused or being worked out", () => {
+    vi.useFakeTimers();
+    try {
+      const live = () => result().getByRole("status").textContent;
+      const wait = () => act(() => vi.advanceTimersByTime(1000));
+      const values = { level: num(9) };
+      const { update } = show({ values, updating: true });
+      wait();
+      expect(live()).toBe("");
+      update({ values });
+      wait();
+      expect(live()).toBe("After: SCOUT MARA Code 4, Moss Hound Lv 9");
+
+      // Still true of the last answer, so nothing new is read out until the next one.
+      const next = { values: { level: num(200) } };
+      update({ ...next, after: view({ ...BASE, level: num(10) }), updating: true });
+      wait();
+      expect(live()).toBe("After: SCOUT MARA Code 4, Moss Hound Lv 9");
+      update({ ...next, after: view({ ...BASE, level: num(9) }), error: "Too heavy" });
+      wait();
+      expect(live()).toBe("");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps its caption and parts while a save or refresh finishes", async () => {
+    show({ locked: true, waiting: true });
+    expect(result().getByText("Select anything to change it")).toBeTruthy();
+    expect(part(/^Lv 8/).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(part(/^Lv 8/));
+    await act(() => new Promise(requestAnimationFrame));
+    expect(document.activeElement).toBe(document.body);
+    cleanup();
+
+    show({ locked: true });
+    expect(side("Now").queryAllByRole("button")).toEqual([]);
+  });
+
+  it("keeps the focused value highlighted while the pointer is over another", () => {
+    show();
+    const lit = (field: string) => row(field).hasAttribute("data-pointed");
+    act(() => level().focus());
+    for (const other of [row("mood"), part(/^SCOUT MARA/)]) {
+      fireEvent.pointerEnter(other);
+      expect(lit("level")).toBe(true);
+      fireEvent.pointerLeave(other);
+      expect(lit("level")).toBe(true);
+    }
+    fireEvent.pointerEnter(row("mood"));
+    expect(lit("mood")).toBe(true);
   });
 
   it("shows a saved change as Before and After, with nothing to press in it", () => {

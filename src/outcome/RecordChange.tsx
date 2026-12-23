@@ -3,7 +3,8 @@ import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
 import { type PartLinks, Result } from "./Result";
 import { ValueRows, type ValueRowsProps } from "./ValueRows";
-import { type PreviewRecord, isOnlyChoice, labelWithoutGroup } from "./model";
+import { type PreviewRecord, isOnlyChoice, isStillThere, labelWithoutGroup } from "./model";
+import { useHighlight } from "./useHighlight";
 import "./result.css";
 
 export interface RecordChangeProps
@@ -17,6 +18,8 @@ export interface RecordChangeProps
   readonly failed: string | null;
   /** True while `preview` still answers an earlier change. */
   readonly updating?: boolean;
+  /** True when `locked` only lasts until a save or refresh finishes. */
+  readonly waiting?: boolean;
   readonly saved: boolean;
   readonly onChange: (field: string, value: FieldValue) => void;
 }
@@ -31,42 +34,48 @@ function withoutLabel(reason: string, label: string): string {
 
 /** The result on top, and the values that make it underneath. */
 export function RecordChange(p: RecordChangeProps) {
-  const { schema, preview, failed, locked, only } = p;
+  const { schema, preview, failed, locked, only, updating = false, waiting = false } = p;
   const { before, after } = preview;
   const error = failed === null ? preview.error : null;
-  const [pointed, setPointed] = useState<string | null>(null);
+  const highlight = useHighlight();
   const [opening, setOpening] = useState<{ readonly field: string } | null>(null);
 
   const base = before.record.fields;
   const latest = (after ?? before).record.fields;
   // A member that is removed takes its values with it.
   const values = Object.fromEntries(
-    Object.entries(p.values).filter(([name]) => Object.hasOwn(latest, name)),
+    Object.entries(p.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
   );
   const editable = schema.fields.filter(
     ({ name, constraints }) =>
       !constraints.readonly && Object.hasOwn(values, name) && (only?.has(name) ?? true),
   );
-  const changedFrom = (from: Readonly<Record<string, FieldValue>>) =>
-    editable.filter(({ name }) => !fieldValuesEqual(from[name], values[name]));
-  const changed = changedFrom(base).length > 0;
+  const changed = editable.some(({ name }) => !fieldValuesEqual(base[name], values[name]));
 
-  const [suspect, ...others] = error === null ? [] : changedFrom(latest);
-  const blamed = others.length === 0 ? suspect : undefined;
+  const asked = { ...base, ...preview.edits };
+  const changedSinceAfter = editable.filter(
+    ({ name }) => !fieldValuesEqual(asked[name], latest[name]),
+  );
+  const refusedField =
+    editable.find(({ label }) => error?.startsWith(`${label}: `)) ??
+    (changedSinceAfter.length === 1 ? changedSinceAfter[0] : undefined);
+  const corrected =
+    updating &&
+    refusedField !== undefined &&
+    !fieldValuesEqual(asked[refusedField.name], values[refusedField.name]);
   const errors =
-    blamed && error !== null
-      ? { [blamed.name]: withoutLabel(error, blamed.label), ...p.errors }
+    refusedField && error !== null && !corrected
+      ? { [refusedField.name]: withoutLabel(error, refusedField.label), ...p.errors }
       : p.errors;
   // A value that already shows its own error explains this one too.
-  const unplaced = blamed || Object.keys(p.errors).length > 0 ? null : error;
+  const unplaced = refusedField || Object.keys(p.errors).length > 0 ? null : error;
 
   const now = before.outcome;
   const next = failed === null ? (after?.outcome ?? null) : null;
-  const reason = failed !== null ? (now && changed ? failed : null) : unplaced;
 
   const links: PartLinks = {
-    pointed,
-    onPoint: setPointed,
+    highlight,
+    paused: locked,
     onOpen: (field) => setOpening({ field }),
     labelOf: (name) => {
       const field = editable.find((f) => f.name === name);
@@ -82,22 +91,23 @@ export function RecordChange(p: RecordChangeProps) {
       data-result={now ? true : undefined}
       style={{ "--crt-result-members": members } as CSSProperties}
     >
-      {(now || reason) && (
+      {(now || unplaced) && (
         <div className="crt-result-block">
           {now && (
             <Result
               now={now}
               after={next}
+              failed={failed}
               split={changed && (after !== null || failed !== null)}
               saved={p.saved}
               outOfDate={error !== null && next !== null}
-              updating={p.updating ?? false}
-              links={locked ? undefined : links}
+              updating={updating}
+              links={locked && !waiting ? undefined : links}
             />
           )}
-          {reason && (
+          {unplaced && (
             <p className="crt-result-reason" role="alert">
-              {reason}
+              {unplaced}
             </p>
           )}
         </div>
@@ -118,8 +128,7 @@ export function RecordChange(p: RecordChangeProps) {
         source={p.source}
         only={only}
         locked={locked}
-        pointed={pointed}
-        onPoint={setPointed}
+        highlight={highlight}
         opening={opening}
         onChange={p.onChange}
         onRawError={p.onRawError}

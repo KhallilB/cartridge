@@ -11,6 +11,7 @@ import {
   numberIn,
   shownValue,
 } from "./model";
+import type { Highlight } from "./useHighlight";
 import "./outcome.css";
 
 export type { ValueSource } from "./ValueRow";
@@ -28,8 +29,7 @@ export interface ValueRowsProps {
   /** Lists just these values, without technical details. */
   readonly only?: ReadonlySet<string>;
   readonly locked: boolean;
-  readonly pointed: string | null;
-  readonly onPoint: (field: string | null) => void;
+  readonly highlight: Highlight;
   /** Opens this value's control. Each new object opens it again. */
   readonly opening?: { readonly field: string } | null;
   readonly onChange: (field: string, value: FieldValue) => void;
@@ -109,8 +109,7 @@ export function ValueRows(p: ValueRowsProps) {
         error={p.errors[field.name]}
         source={p.source}
         locked={p.locked}
-        pointed={p.pointed === field.name}
-        onPoint={p.onPoint}
+        highlight={p.highlight}
         onChange={p.onChange}
         onRawError={p.onRawError}
       />
@@ -120,15 +119,20 @@ export function ValueRows(p: ValueRowsProps) {
   const details = p.only ? [] : present;
   const editable = details.filter((f) => f.display?.technical && !f.constraints.readonly);
   const raw = details.filter((f) => f.constraints.readonly || namesOf(f));
+  const openingDetails = editable.some((f) => f.name === opening?.field);
   if (opening !== lastOpening) {
     setLastOpening(opening);
-    if (editable.some((f) => f.name === opening?.field)) setOpened(true);
+    if (openingDetails) setOpened(true);
   }
   useEffect(() => {
     if (!opening) return;
-    const rows = root.current?.querySelectorAll<HTMLElement>("[data-field]") ?? [];
-    const row = [...rows].find(({ dataset }) => dataset.field === opening.field);
-    if (row) openControl(row);
+    // By the next frame Technical details has its full height, so its row can be scrolled to.
+    const frame = requestAnimationFrame(() => {
+      const rows = root.current?.querySelectorAll<HTMLElement>("[data-field]") ?? [];
+      const row = [...rows].find(({ dataset }) => dataset.field === opening.field);
+      if (row) openControl(row);
+    });
+    return () => cancelAnimationFrame(frame);
   }, [opening]);
   // An error must stay in sight, and a record with nothing else to show starts open.
   const open = editable.some((f) => p.errors[f.name]) || (opened ?? groups.length === 0);
@@ -152,7 +156,7 @@ export function ValueRows(p: ValueRowsProps) {
       {raw.length + editable.length > 0 && (
         <Disclosure className="crt-value-details" open={open} onOpenChange={setOpened}>
           <Disclosure.Trigger>Technical details</Disclosure.Trigger>
-          <Disclosure.Panel>
+          <Disclosure.Panel style={openingDetails ? { transition: "none" } : undefined}>
             {raw.length > 0 && (
               <dl className="crt-voice-counts">
                 {raw.map((field) => (

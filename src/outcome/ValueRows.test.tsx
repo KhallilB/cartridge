@@ -6,6 +6,7 @@ import type { FieldValue } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
 import { ValueRows, type ValueRowsProps } from "./ValueRows";
 import type { NameEntry } from "./model";
+import { useHighlight } from "./useHighlight";
 
 afterEach(cleanup);
 
@@ -53,7 +54,7 @@ function show(
   const onChange = vi.fn();
   function Harness() {
     const [values, setValues] = useState({ ...base, ...overrides.values });
-    const [pointed, onPoint] = useState<string | null>(null);
+    const highlight = useHighlight();
     return (
       <ValueRows
         limits={{}}
@@ -67,8 +68,7 @@ function show(
         schema={schema}
         base={base}
         values={values}
-        pointed={pointed}
-        onPoint={onPoint}
+        highlight={highlight}
         onChange={(field, value) => {
           onChange(field, value);
           setValues((prev) => ({ ...prev, [field]: value }));
@@ -186,6 +186,27 @@ describe("ValueRows", () => {
     expect(marked()).toBe(true);
     act(() => control("Kind").blur());
     expect(marked()).toBe(false);
+  });
+
+  it("opens a list outside the pane, which would scroll to it", async () => {
+    show([KIND], { kind: num(1) });
+    fireEvent.click(control("Kind"));
+    const option = await screen.findByRole("option", { name: "Guard (2)" });
+    expect(option.closest(".crt-values")).toBeNull();
+  });
+
+  it("shows a row in full once Tab reaches it", () => {
+    show([KIND], { kind: num(1) });
+    const row = control("Kind").closest(".crt-value-row") as HTMLElement;
+    const pane = row.parentElement?.parentElement as HTMLElement;
+    pane.style.overflowY = "auto";
+    Object.defineProperty(pane, "scrollHeight", { value: 1000 });
+    pane.getBoundingClientRect = () => new DOMRect(0, 0, 300, 400);
+    row.getBoundingClientRect = () => new DOMRect(0, 390, 300, 36);
+    fireEvent.keyUp(control("Kind"), { key: "ArrowDown" });
+    expect(pane.scrollTop).toBe(0);
+    fireEvent.keyUp(control("Kind"), { key: "Tab" });
+    expect(pane.scrollTop).toBe(34);
   });
 
   it("leaves Escape to the panel while its list is closed", () => {

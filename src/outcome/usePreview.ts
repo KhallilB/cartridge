@@ -15,10 +15,12 @@ export type PreviewState =
       readonly status: "failed";
       readonly message: string;
       readonly last: readonly PreviewRecord[] | null;
+      /** True while newer edits are being worked out. */
+      readonly updating: boolean;
     }
   | {
       readonly status: "ready";
-      /** A refused record keeps its last good `after`, with the reason in `error`. */
+      /** A refused record keeps its last good `after` and `notes`, with the reason in `error`. */
       readonly records: readonly PreviewRecord[];
       /** True while `records` still answers an earlier set of edits. */
       readonly updating: boolean;
@@ -34,15 +36,17 @@ export function latestRecords(state: PreviewState): readonly PreviewRecord[] {
   return (state.status === "ready" ? state.records : state.last) ?? [];
 }
 
-const findRecord = (records: readonly PreviewRecord[], edit: RecordEdit) =>
+type RecordIds = Pick<PreviewRecord, "schema_id" | "entity_id">;
+
+const findRecord = <T extends RecordIds>(records: readonly T[], edit: RecordEdit) =>
   records.find((r) => r.schema_id === edit.schemaId && r.entity_id === edit.entityId);
 
 /** A refused record goes on showing what the last accepted edits did. */
 const keepLastGood = (records: readonly PreviewRecord[], last: readonly PreviewRecord[]) =>
   records.map((record) => {
     const { schema_id: schemaId, entity_id: entityId, after } = record;
-    const good = findRecord(last, { schemaId, entityId, fields: {} })?.after ?? null;
-    return { ...record, after: after ?? good };
+    const good = findRecord(last, { schemaId, entityId, fields: {} });
+    return after || !good ? record : { ...record, after: good.after, notes: good.notes };
   });
 
 const keepFields = (edit: RecordEdit, keep: (field: string) => boolean): RecordEdit => ({
@@ -66,13 +70,21 @@ async function askPreview(
   const parsed = parseChangePreview(raw);
   if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: parsed.error };
   const { project_id, rev: readRev, records } = parsed.value;
-  if (project_id !== projectId || readRev !== rev || !edits.every((e) => findRecord(records, e)))
+  const answers = edits.map((edit) => {
+    const record = findRecord(records, edit);
+    return record && { ...record, edits: edit.fields };
+  });
+  if (
+    project_id !== projectId ||
+    readRev !== rev ||
+    !answers.every((answer) => answer !== undefined)
+  )
     throw { code: "INVALID_RESPONSE", message: "The reply was for a different record" };
-  return records;
+  return answers;
 }
 
 /** Fields that belong to one member of a record, which can be removed with it. */
-export function memberFields(schemas: readonly EntitySchema[], schemaId: string) {
+function memberFields(schemas: readonly EntitySchema[], schemaId: string) {
   const fields = schemas.find((schema) => schema.id === schemaId)?.fields ?? [];
   return new Set(
     fields.filter((f) => typeof f.display?.member === "number").map(({ name }) => name),
@@ -162,7 +174,8 @@ export function usePreview(
 
   if (edits.length === 0) return NOTHING_CHANGED;
   if (!held || held.subject !== subject) return LOADING;
-  if (held.failure !== null) return { status: "failed", message: held.failure, last: held.records };
-  if (!held.records) return LOADING;
-  return { status: "ready", records: held.records, updating: held.question !== question };
+  const { records, failure } = held;
+  const updating = held.question !== question;
+  if (failure !== null) return { status: "failed", message: failure, last: records, updating };
+  return records ? { status: "ready", records, updating } : LOADING;
 }

@@ -63,13 +63,22 @@
   color: var(--kb-color-muted);
   font-size: 12px;
 }
-.crt-result-side > p {
-  display: grid;
-  place-items: center;
-  height: var(--crt-result-title);
-  margin: 0;
+/* Fills the side and scrolls inside it, so a long reason doesn't push the values down. */
+.crt-result-failed {
+  flex: 1 1 0;
+  min-height: var(--crt-result-title);
+  overflow: auto;
   color: var(--kb-color-muted);
   text-align: center;
+}
+.crt-result-failed > p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.crt-result-failed > p + p {
+  color: var(--kb-color-danger);
+  font-size: 12px;
+  line-height: 16px;
 }
 /* Room for a title on two lines, so a longer one doesn't push the members down. */
 .crt-result-main,
@@ -119,7 +128,7 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
-button.crt-result-part {
+button.crt-result-part:not([aria-disabled]) {
   cursor: pointer;
 }
 .crt-result-part[data-pointed] {

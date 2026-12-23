@@ -8,6 +8,7 @@ import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
 import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model";
+import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
@@ -88,8 +89,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const focusSeq = p.agentFocus?.seq ?? 0;
 
   useEffect(() => {
-    if (p.followAgent && isAgentFocused && focusSeq > 0)
-      formRef.current?.scrollIntoView?.({ block: "nearest" });
+    if (p.followAgent && isAgentFocused && focusSeq > 0 && formRef.current)
+      scrollPaneTo(formRef.current);
   }, [p.followAgent, isAgentFocused, focusSeq]);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.

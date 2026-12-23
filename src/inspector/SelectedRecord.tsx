@@ -8,6 +8,7 @@ import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
+import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
 
 type Loaded = {
@@ -44,7 +45,8 @@ export function SelectedRecord({
   readonly onUnsavedChange: (unsaved: boolean) => void;
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
-  readonly title: string;
+  /** Null reads the name from the record. */
+  readonly title: string | null;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
@@ -88,7 +90,7 @@ export function SelectedRecord({
       limits={shown.record.limits}
       outcome={shown.record.outcome}
       names={shown.names}
-      title={title}
+      title={title ?? recordLabel(schema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}

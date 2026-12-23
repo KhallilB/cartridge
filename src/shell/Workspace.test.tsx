@@ -237,6 +237,76 @@ describe("focus", () => {
   });
 });
 
+describe("a pane the agent points to", () => {
+  const follow = () => fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
+  const shown = () => drawer()?.getAttribute("aria-label") ?? null;
+
+  it("opens while following, without moving focus", async () => {
+    const { emit } = await openWorkspace();
+    follow();
+    message().focus();
+    const panes = { map: "Map", bytes: "Bytes", changes: "Changes", checkpoints: "Checkpoints" };
+    for (const [pane, label] of Object.entries({ ...panes, records: "Records" })) {
+      act(() => emit("ui.navigate", { pane, entity_type: null, entity_id: null }));
+      expect(shown()).toBe(`${label} panel`);
+      expect(document.activeElement).toBe(message());
+    }
+    act(() => emit("ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "2" }));
+    expect(await screen.findByRole("form", { name: "Enemies record" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Clay Knight" })).toBeTruthy();
+    expect(document.activeElement).toBe(message());
+  });
+
+  it("shows the last place the agent went when it moves twice at once", async () => {
+    const { emit } = await openWorkspace();
+    follow();
+    const focus = { entity_type: "enemies", entity_id: "2", summary: "" };
+    act(() => {
+      emit("ui.navigate", { pane: "map" });
+      emit("agent.focus", focus);
+    });
+    expect(shown()).toBe("Records panel");
+    act(() => {
+      emit("agent.focus", focus);
+      emit("ui.navigate", { pane: "map" });
+    });
+    expect(shown()).toBe("Map panel");
+  });
+
+  it("stays closed when not following, and when following starts later", async () => {
+    const { emit } = await openWorkspace();
+    act(() => emit("ui.navigate", { pane: "map" }));
+    expect(drawer()).toBeNull();
+    follow();
+    expect(drawer()).toBeNull();
+    act(() => emit("ui.navigate", { pane: "map" }));
+    press("b");
+    follow();
+    follow();
+    expect(drawer()).toBeNull();
+  });
+
+  it("stays closed in a narrow window, even once it is wide again", async () => {
+    const { emit } = await openWorkspace();
+    follow();
+    act(() => resize(1024));
+    act(() => emit("ui.navigate", { pane: "map" }));
+    act(() => resize(1440));
+    expect(drawer()).toBeNull();
+  });
+
+  it("leaves unsaved edits on screen", async () => {
+    const { emit } = await openWorkspace();
+    follow();
+    const level = await editClayKnight();
+    act(() => emit("ui.navigate", { pane: "map" }));
+    act(() => emit("ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "1" }));
+    expect(shown()).toBe("Records panel");
+    expect(screen.getByLabelText("Level")).toBe(level);
+    expect(level.value).toBe("20");
+  });
+});
+
 describe("keyboard", () => {
   it("toggles the drawer, and Escape gives focus back to where it was", async () => {
     await openWorkspace();

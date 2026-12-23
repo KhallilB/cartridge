@@ -21,6 +21,7 @@ const EVENT_NAMES: Readonly<Record<string, string>> = {
   "agent.message": "Agent",
   "agent.tool_call": "Agent tool",
   "agent.focus": "Agent opened",
+  "ui.navigate": "Agent opened",
   "agent.error": "Agent error",
   "agent.chat_cleared": "New chat",
 };
@@ -41,6 +42,9 @@ function summarizeEvent(event: StudioEvent): string {
     }
     if (typeof rec.title === "string" && rec.title.trim().length > 0) {
       return rec.title;
+    }
+    if (typeof rec.pane === "string") {
+      return rec.pane;
     }
     if (typeof rec.rev === "number") {
       return formatVersionLabel(rec.rev);

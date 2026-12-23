@@ -32,3 +32,19 @@ export function showRow(row: HTMLElement) {
   if (rowTop < top + CLEARANCE) pane.scrollTop += rowTop - top - CLEARANCE;
   else if (rowBottom > bottom - CLEARANCE) pane.scrollTop += rowBottom - bottom + CLEARANCE;
 }
+
+/**
+ * Like `scrollIntoView` to the nearest edge, but only in its own pane. WebKit also moves the
+ * drawer around it, which hides the drawer's title.
+ */
+export function scrollPaneTo(record: HTMLElement) {
+  const pane = paneOf(record);
+  if (!pane) return;
+  const edges = pane.getBoundingClientRect();
+  const { top, bottom } = record.getBoundingClientRect();
+  const toTop = top - edges.top;
+  const toBottom = bottom - edges.bottom;
+  // Opposite signs mean it already fits the pane, or fills it.
+  if (toTop * toBottom > 0)
+    pane.scrollTop += Math.abs(toTop) < Math.abs(toBottom) ? toTop : toBottom;
+}

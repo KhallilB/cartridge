@@ -1048,4 +1048,37 @@ describe("SchemaInspector", () => {
     });
     expect(screen.queryByText("Saved as v3")).toBeNull();
   });
+
+  it("scrolls the record the agent is on inside its own pane, not the drawer around it", () => {
+    const scrollIntoView = vi.fn();
+    Element.prototype.scrollIntoView = scrollIntoView;
+    const inspector = (seq: number) => (
+      <div style={{ overflowY: "auto" }} data-testid="pane">
+        <SchemaInspector
+          projectId="proj-1"
+          rev={1}
+          schema={TRAINER_LIKE_SCHEMA}
+          record={TRAINER_LIKE_RECORD}
+          capabilities={EDITABLE_CAPS}
+          followAgent
+          agentFocus={{
+            schemaId: "trainers",
+            entityId: "trainer-1",
+            summary: "",
+            seq,
+            timestampMs: 1,
+          }}
+        />
+      </div>
+    );
+    const { rerender } = render(inspector(0));
+    const pane = screen.getByTestId("pane");
+    Object.defineProperty(pane, "scrollHeight", { value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { value: 400 });
+    pane.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+    screen.getByRole("form").getBoundingClientRect = () => new DOMRect(0, 128, 300, 900);
+    rerender(inspector(1));
+    expect(pane.scrollTop).toBe(28);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+  });
 });

@@ -197,14 +197,17 @@ export function App({
   });
 
   const focusSeq = state.agentFocus?.seq ?? 0;
+  const paneSeq = state.agentPane?.seq ?? 0;
+  const agentSeq = Math.max(focusSeq, paneSeq);
+  const agentTool = (paneSeq > focusSeq && state.agentPane?.tool) || "entities";
   const followedSeq = useRef(0);
   const { openTool, wide } = layout;
   useEffect(() => {
-    const moved = state.followAgent && focusSeq !== followedSeq.current;
-    followedSeq.current = state.followAgent ? focusSeq : 0;
+    const moved = state.followAgent && agentSeq !== followedSeq.current;
+    followedSeq.current = state.followAgent ? agentSeq : 0;
     // On a narrow window this would cover the conversation being followed.
-    if (moved && focusSeq > 0 && wide && !unsavedEdits.current) openTool("entities");
-  }, [state.followAgent, focusSeq, wide, openTool]);
+    if (moved && agentSeq > 0 && wide && !unsavedEdits.current) openTool(agentTool);
+  }, [state.followAgent, agentSeq, agentTool, wide, openTool]);
 
   const openEntity = useCallback(
     (selection: EntitySelection) => {
@@ -305,7 +308,7 @@ export function App({
         followAgent={state.followAgent}
       />
     ) : (
-      <SlimAlert tone="info" title={`${selection.label}:`}>
+      <SlimAlert tone="info" title={`${selection.label ?? selection.entityId}:`}>
         this game has no editor for it.
       </SlimAlert>
     ));

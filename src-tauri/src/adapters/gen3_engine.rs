@@ -94,6 +94,8 @@ pub struct ProfileField {
     pub kind: ProfileFieldKind,
     pub offset: usize,
     pub length: usize,
+    /// First bit and width, for a value stored in part of a `u8`.
+    pub bits: Option<(u8, u8)>,
     pub min: Option<u64>,
     pub max: Option<u64>,
     #[serde(default)]
@@ -654,8 +656,30 @@ impl Gen3Adapter {
         }
 
         let mut patches = Vec::with_capacity(edit.changes.len());
+        // One byte per offset that holds parts, with the field to blame for it.
+        let mut packed: BTreeMap<usize, (&str, u8)> = BTreeMap::new();
         for (field_name, value) in &edit.changes {
             if let Some(f) = table.fields.iter().find(|f| f.name == *field_name) {
+                if f.bits.is_some() {
+                    let offset = start
+                        .checked_add(f.offset)
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset: start,
+                            len: f.length,
+                            rom_len: rom.len(),
+                        })?;
+                    let current = match packed.get(&offset) {
+                        Some((_, byte)) => *byte,
+                        None => *rom.get(offset).ok_or(AdapterError::OutOfBounds {
+                            offset,
+                            len: 1,
+                            rom_len: rom.len(),
+                        })?,
+                    };
+                    let byte = encode_part(f, value, current)?;
+                    packed.insert(offset, (field_name, byte));
+                    continue;
+                }
                 let bytes = encode_profile_field(f, value)?;
                 let offset = start
                     .checked_add(f.offset)
@@ -769,6 +793,12 @@ impl Gen3Adapter {
                 schema_id: edit.schema_id.clone(),
                 field: field_name.clone(),
             });
+        }
+
+        for (offset, (field_name, byte)) in packed {
+            let bytes = vec![byte];
+            reject_signature_overlap(&self.checks, field_name, offset, &bytes)?;
+            patches.push(BytePatch { offset, bytes });
         }
 
         patches.sort_by_key(|p| p.offset);
@@ -918,8 +948,20 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
                     f.name
                 )));
             }
-            if let Some(e) = end {
-                ranges.push((f.offset, e));
+            if let Some((first, width)) = f.bits {
+                if f.kind != ProfileFieldKind::U8
+                    || width == 0
+                    || first.checked_add(width).is_none_or(|e| e > 8)
+                {
+                    return Err(ProfileLoadError(format!(
+                        "table '{tid}' field '{}' has invalid bits",
+                        f.name
+                    )));
+                }
+            }
+            // Read-only fields never make patches, so they may cover editable ones.
+            if !f.readonly {
+                ranges.push(bit_range(f));
             }
         }
         ranges.sort_unstable();
@@ -1027,7 +1069,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                     },
                     constraints: FieldConstraints {
                         min: f.min,
-                        max: f.max,
+                        max: field_max(f),
                         readonly: f.readonly,
                     },
                     display: FieldDisplay {
@@ -1043,20 +1085,6 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
             if let Some(party) = &table.party {
                 for slot in 0..party.max_party_size {
                     fields.push(FieldDescriptor {
-                        name: format!("party_{slot}_lvl"),
-                        label: format!("Party {} Level", slot + 1),
-                        field_type: FieldType::U8,
-                        constraints: FieldConstraints {
-                            min: Some(1),
-                            max: Some(100),
-                            readonly: false,
-                        },
-                        display: FieldDisplay {
-                            group: party.group.clone(),
-                            ..FieldDisplay::default()
-                        },
-                    });
-                    fields.push(FieldDescriptor {
                         name: format!("party_{slot}_species"),
                         label: format!("Party {} Species", slot + 1),
                         field_type: FieldType::U16,
@@ -1066,9 +1094,27 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                             readonly: false,
                         },
                         display: FieldDisplay {
+                            short_label: Some("Species".into()),
+                            member: Some(slot),
                             group: party.group.clone(),
                             names: party.species_names.clone(),
                             picture: party.species_picture.clone(),
+                            ..FieldDisplay::default()
+                        },
+                    });
+                    fields.push(FieldDescriptor {
+                        name: format!("party_{slot}_lvl"),
+                        label: format!("Party {} Level", slot + 1),
+                        field_type: FieldType::U8,
+                        constraints: FieldConstraints {
+                            min: Some(1),
+                            max: Some(100),
+                            readonly: false,
+                        },
+                        display: FieldDisplay {
+                            short_label: Some("Level".into()),
+                            member: Some(slot),
+                            group: party.group.clone(),
                             ..FieldDisplay::default()
                         },
                     });
@@ -1309,13 +1355,17 @@ fn read_profile_field(
             rom_len,
         })?;
     match f.kind {
-        ProfileFieldKind::U8 => Ok(FieldValue::U8(*slice.first().ok_or(
-            AdapterError::OutOfBounds {
+        ProfileFieldKind::U8 => {
+            let byte = *slice.first().ok_or(AdapterError::OutOfBounds {
                 offset: rec_start.saturating_add(f.offset),
                 len: 1,
                 rom_len,
-            },
-        )?)),
+            })?;
+            Ok(FieldValue::U8(match f.bits {
+                Some((first, width)) => (byte >> first) & low_mask(width),
+                None => byte,
+            }))
+        }
         ProfileFieldKind::U16 => {
             let arr: [u8; 2] = slice
                 .try_into()
@@ -1332,13 +1382,58 @@ fn read_profile_field(
     }
 }
 
-fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, AdapterError> {
+/// The lowest `width` bits set. Profile loading keeps `width` in 1..=8.
+fn low_mask(width: u8) -> u8 {
+    u8::MAX >> 8u8.saturating_sub(width)
+}
+
+/// First and one-past-last bit of a field within its record.
+fn bit_range(f: &ProfileField) -> (usize, usize) {
+    let start = f.offset.saturating_mul(8);
+    let (first, width) = match f.bits {
+        Some((first, width)) => (usize::from(first), usize::from(width)),
+        None => (0, f.length.saturating_mul(8)),
+    };
+    let first = start.saturating_add(first);
+    (first, first.saturating_add(width))
+}
+
+/// The declared `max`, or for a part the most its bits hold if that is less.
+fn field_max(f: &ProfileField) -> Option<u64> {
+    match f.bits {
+        Some((_, width)) => {
+            let limit = u64::from(low_mask(width));
+            Some(f.max.map_or(limit, |max| max.min(limit)))
+        }
+        None => f.max,
+    }
+}
+
+fn require_writable(f: &ProfileField) -> Result<(), AdapterError> {
     if f.readonly {
         return Err(AdapterError::ConstraintViolation {
             field: f.name.clone(),
             message: format!("field '{}' is read-only", f.name),
         });
     }
+    Ok(())
+}
+
+/// `current` with this part's bits replaced and every other bit kept.
+fn encode_part(f: &ProfileField, val: &FieldValue, current: u8) -> Result<u8, AdapterError> {
+    require_writable(f)?;
+    let (Some((first, width)), FieldValue::U8(v)) = (f.bits, val) else {
+        return Err(AdapterError::TypeMismatch {
+            field: f.name.clone(),
+            expected: "u8",
+        });
+    };
+    check_int_bounds(&f.name, u64::from(*v), f.min, field_max(f))?;
+    Ok((current & !(low_mask(width) << first)) | (*v << first))
+}
+
+fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, AdapterError> {
+    require_writable(f)?;
     match (f.kind, val) {
         (ProfileFieldKind::U8, FieldValue::U8(v)) => {
             check_int_bounds(&f.name, u64::from(*v), f.min, f.max)?;
@@ -1894,5 +1989,222 @@ pub(crate) mod tests {
             ),
             ProfileMatch::DowngradedToLayer1 { .. }
         ));
+    }
+
+    /// Trainer 1 with music 11 and gender 1 packed into byte 2.
+    struct PackedByte {
+        base: Vec<u8>,
+        rom: Vec<u8>,
+        sha256: String,
+        adapter: Gen3Adapter,
+    }
+
+    impl PackedByte {
+        const OFFSET: usize = 0x0400 + 40 + 2;
+
+        fn new() -> Self {
+            let (base, adapter) = synthetic_emerald_fixture();
+            let sha256 = GbaPlatformAdapter::new()
+                .probe_header(&base)
+                .expect("probe")
+                .sha256;
+            let mut rom = base.clone();
+            rom[Self::OFFSET] = 0x8B;
+            Self {
+                base,
+                rom,
+                sha256,
+                adapter,
+            }
+        }
+
+        fn stage(&self, changes: &[(&str, u8)]) -> Result<Vec<BytePatch>, AdapterError> {
+            let edit = StagedEdit {
+                schema_id: "trainers".into(),
+                id: EntityId::from("1"),
+                changes: changes
+                    .iter()
+                    .map(|(name, value)| ((*name).to_owned(), FieldValue::U8(*value)))
+                    .collect(),
+            };
+            let base = BaseProvenance {
+                sha256: &self.sha256,
+                rom: &self.base,
+            };
+            self.adapter
+                .apply_stage_with_base(&self.rom, &edit, Some(base))
+        }
+
+        fn patch(byte: u8) -> Vec<BytePatch> {
+            vec![BytePatch {
+                offset: Self::OFFSET,
+                bytes: vec![byte],
+            }]
+        }
+    }
+
+    #[test]
+    fn music_and_gender_read_as_separate_values() {
+        let t = PackedByte::new();
+        let may = t
+            .adapter
+            .read_entity(&t.rom, "trainers", &EntityId::from("1"))
+            .expect("read MAY");
+        let value = |name: &str| may.fields.get(name).cloned();
+        assert_eq!(value("encounter_music"), Some(FieldValue::U8(11)));
+        assert_eq!(value("gender"), Some(FieldValue::U8(1)));
+        assert_eq!(value("encounter_music_gender"), Some(FieldValue::U8(0x8B)));
+    }
+
+    #[test]
+    fn changing_music_keeps_gender_and_the_reverse() {
+        let t = PackedByte::new();
+        let music = t.stage(&[("encounter_music", 4)]).expect("music");
+        assert_eq!(music, PackedByte::patch(0x84));
+        let gender = t.stage(&[("gender", 0)]).expect("gender");
+        assert_eq!(gender, PackedByte::patch(0x0B));
+    }
+
+    #[test]
+    fn changing_both_makes_one_patch() {
+        let t = PackedByte::new();
+        let both = t
+            .stage(&[("encounter_music", 4), ("gender", 0)])
+            .expect("both");
+        assert_eq!(both, PackedByte::patch(0x04));
+    }
+
+    #[test]
+    fn the_whole_byte_can_no_longer_be_edited() {
+        let t = PackedByte::new();
+        let err = t
+            .stage(&[("encounter_music_gender", 4)])
+            .expect_err("whole byte is read-only");
+        assert!(matches!(err, AdapterError::ConstraintViolation { .. }));
+    }
+
+    #[test]
+    fn a_value_too_wide_for_its_bits_is_refused() {
+        let t = PackedByte::new();
+        let err = t.stage(&[("gender", 2)]).expect_err("gender is one bit");
+        assert!(matches!(err, AdapterError::ConstraintViolation { .. }));
+    }
+
+    #[test]
+    fn overlapping_fields_need_separate_bits_or_a_readonly_whole() {
+        let (_, adapter) = synthetic_emerald_fixture();
+        let at_offset_2 = |readonly: [bool; 2]| {
+            let mut profile = adapter.profile().clone();
+            let table = profile.tables.records.get_mut("trainers").expect("table");
+            let plain = table
+                .fields
+                .iter()
+                .find(|f| f.name == "trainer_pic")
+                .expect("plain u8")
+                .clone();
+            table.fields.retain(|f| f.offset != 2);
+            for (name, readonly) in ["first", "second"].into_iter().zip(readonly) {
+                let mut field = plain.clone();
+                field.name = name.into();
+                field.offset = 2;
+                field.readonly = readonly;
+                table.fields.push(field);
+            }
+            Gen3Adapter::from_profile(profile).map(|_| ())
+        };
+        assert!(at_offset_2([false, false]).is_err());
+        assert!(at_offset_2([true, false]).is_ok());
+    }
+
+    #[test]
+    fn a_part_must_fit_one_byte_and_is_bounded_by_its_bits() {
+        let (_, adapter) = synthetic_emerald_fixture();
+        let with_bits = |name: &str, bits: (u8, u8)| {
+            let mut profile = adapter.profile().clone();
+            let table = profile.tables.records.get_mut("trainers").expect("table");
+            let field = table.fields.iter_mut().find(|f| f.name == name);
+            field.expect("field").bits = Some(bits);
+            Gen3Adapter::from_profile(profile)
+        };
+        for bits in [(0, 0), (8, 1), (4, 5), (255, 255)] {
+            assert!(with_bits("trainer_pic", bits).is_err(), "{bits:?}");
+        }
+        assert!(with_bits("trainer_name", (0, 1)).is_err());
+
+        // With no `max` of its own, a part stops at what its bits hold.
+        let nibble = with_bits("trainer_pic", (4, 4)).expect("a part");
+        let field = |f: &&ProfileField| f.name == "trainer_pic";
+        let profile = &nibble.profile().tables.records["trainers"];
+        let pic = profile.fields.iter().find(field).expect("field");
+        assert!(encode_part(pic, &FieldValue::U8(16), 0).is_err());
+        assert_eq!(
+            encode_part(pic, &FieldValue::U8(15), 0x0A).expect("fits"),
+            0xFA
+        );
+        let schema = &nibble.schemas()[0];
+        let pic = schema.fields.iter().find(|f| f.name == "trainer_pic");
+        assert_eq!(pic.expect("schema field").constraints.max, Some(15));
+    }
+
+    #[test]
+    fn trainer_values_say_how_to_show_them() {
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let schema = adapter.schemas().iter().find(|s| s.id == "trainers");
+        let shown: Vec<_> = schema
+            .expect("trainers")
+            .fields
+            .iter()
+            .filter(|f| !f.display.technical && f.display.member.unwrap_or(0) == 0)
+            .map(|f| {
+                let d = &f.display;
+                (
+                    f.name.as_str(),
+                    d.short_label.as_deref(),
+                    d.group.as_deref().unwrap_or(""),
+                    d.names.as_deref(),
+                )
+            })
+            .collect();
+        let battle = "In battle";
+        let spotted = "When they spot you";
+        assert_eq!(
+            shown,
+            [
+                ("trainer_name", Some("Name"), battle, None),
+                (
+                    "trainer_class",
+                    Some("Class"),
+                    battle,
+                    Some("trainer_classes")
+                ),
+                (
+                    "trainer_pic",
+                    Some("Picture"),
+                    battle,
+                    Some("trainer_pictures")
+                ),
+                (
+                    "encounter_music",
+                    Some("Music"),
+                    spotted,
+                    Some("encounter_music")
+                ),
+                ("gender", None, spotted, Some("gender")),
+                ("party_size", None, "Party", None),
+                ("party_0_species", Some("Species"), "Party", Some("species")),
+                ("party_0_lvl", Some("Level"), "Party", None),
+            ]
+        );
+        let technical: Vec<_> = schema
+            .expect("trainers")
+            .fields
+            .iter()
+            .filter(|f| f.display.technical)
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(
+            technical,
+            ["party_flags", "encounter_music_gender", "party_ptr"]
+        );
     }
 }

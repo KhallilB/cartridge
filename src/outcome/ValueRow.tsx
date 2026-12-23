@@ -9,7 +9,15 @@ export type ValueSource = "you" | "agent";
 
 /** Longer name lists can be searched. */
 const LONG_LIST = 15;
-const CONTROL = ".kb-select-control, input:not([aria-hidden])";
+const CONTROL = '.kb-select-control, input:not([aria-hidden]), [role="switch"]';
+
+/** Readies a row for a new value: a list opens, and text is selected so typing replaces it. */
+export function openControl(row: HTMLElement) {
+  const control = row.querySelector<HTMLElement>(CONTROL);
+  control?.focus();
+  if (control instanceof HTMLInputElement) control.select();
+  row.querySelector<HTMLElement>(".kb-select-control, .kb-combobox-trigger")?.click();
+}
 
 interface NamedValueProps {
   readonly label: string;

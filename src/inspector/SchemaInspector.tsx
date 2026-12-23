@@ -1,11 +1,20 @@
 import { Badge, Button } from "@kb.ui/react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
-import { ValueRows, type ValueRowsProps } from "../outcome/ValueRows";
+import { RecordChange } from "../outcome/RecordChange";
+import type { ValueRowsProps } from "../outcome/ValueRows";
+import type { Outcome } from "../outcome/model";
+import {
+  type PreviewRecord,
+  latestRecords,
+  memberFields,
+  previewEdits,
+  usePreview,
+} from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
@@ -43,6 +52,8 @@ export interface SchemaInspectorProps {
   /** Limits this record adds to its schema's. */
   readonly limits?: ValueRowsProps["limits"];
   readonly names?: ValueRowsProps["names"];
+  /** What the record looks like in the game, as it is saved. */
+  readonly outcome?: Outcome | null;
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
@@ -67,6 +78,9 @@ type SaveState =
 
 let seq = 1;
 
+const isStillThere = ({ after }: PreviewRecord, field: string) =>
+  after === null || Object.hasOwn(after.record.fields, field);
+
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
   const [prevKey, setPrevKey] = useState(idKey);
@@ -74,7 +88,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
   const [discardEpoch, setDiscardEpoch] = useState(0);
-  const [pointed, setPointed] = useState<string | null>(null);
+  /** Saved, but not in the record shown until the new version is read. */
+  const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
   const formRef = useRef<HTMLFormElement>(null);
   const statusRef = useRef<HTMLOutputElement>(null);
   const { limits = {}, names = NO_NAMES } = p;
@@ -94,15 +109,43 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setRawErrs({});
     setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });
+    setSavedFields({});
   }
 
   const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
   const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const modelErrs = validateDraft(activeSchema, draft, limits);
-  const hasRawErrs = Object.keys(rawErrs).length > 0;
-  const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
-  const changes = new Set([...draft.dirtyFields, ...Object.keys(rawErrs)]).size;
+  const changedFields = buildChangedFields(activeSchema, draft);
+  const schemas = useMemo(() => [p.schema], [p.schema]);
+  const target = { schemaId: p.schema.id, entityId: p.record.id };
+  const edited = { ...savedFields, ...changedFields };
+  const preview = usePreview(
+    p.client,
+    p.projectId,
+    p.rev,
+    Object.keys(edited).length > 0 ? [{ ...target, fields: edited }] : [],
+    undefined,
+    schemas,
+  );
+  const [answer] = latestRecords(preview);
+  const shown: PreviewRecord = answer ?? {
+    schema_id: p.schema.id,
+    entity_id: p.record.id,
+    before: { record: p.record, names: {}, limits, outcome: p.outcome ?? null },
+    after: null,
+    notes: [],
+    error: null,
+  };
+  const updating = preview.status === "ready" && preview.updating;
+  const refused = preview.status === "ready" && shown.error !== null;
+  const isKept = (name: string) => isStillThere(shown, name);
+  const errors = Object.fromEntries(
+    Object.entries({ ...validateDraft(activeSchema, draft, limits), ...rawErrs }).filter(([name]) =>
+      isKept(name),
+    ),
+  );
+  const hasErrs = Object.keys(errors).length > 0 || refused;
+  const changes = new Set([...draft.dirtyFields, ...Object.keys(rawErrs)].filter(isKept)).size;
   const saving = saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
   const { onUnsavedChange } = p;
@@ -141,11 +184,22 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const handleSave = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const fields = buildChangedFields(activeSchema, draft);
-    const count = Object.keys(fields).length;
-    if (!editCap.editable || !p.client || locked || hasErrs || count === 0) return;
+    if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
 
     setSaveState({ kind: "saving" });
+    let latest = shown;
+    const members = memberFields(schemas, p.schema.id);
+    const waiting = preview.status === "loading" || updating;
+    // Which members remain isn't known yet, and saving refuses an edit to one that is gone.
+    if (waiting && Object.keys(changedFields).some((name) => members.has(name))) {
+      const edits = [{ ...target, fields: changedFields }];
+      const previews = previewEdits(p.client, p.projectId, p.rev, edits, schemas);
+      latest = (await previews.catch(() => []))[0] ?? shown;
+    }
+    const fields = Object.fromEntries(
+      Object.entries(changedFields).filter(([name]) => isStillThere(latest, name)),
+    );
+    const count = Object.keys(fields).length;
     const reqId = `req-${Date.now()}-${seq++}`;
     try {
       const res = await p.client.invokeCommand(
@@ -168,8 +222,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         typeof commitRes.rev === "number"
           ? commitRes.rev
           : p.rev + 1;
+      setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
-        const baseline = { ...prev.baseline, ...fields };
+        const baseline = { ...prev.baseline, ...changedFields };
         const dirtyFields = new Set(
           Object.entries(prev.values)
             .filter(([k, v]) => !fieldValuesEqual(baseline[k], v))
@@ -269,19 +324,17 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           onRejected={() => p.onReload?.()}
         />
       ) : null}
-      <ValueRows
+      <RecordChange
         schema={activeSchema}
-        base={draft.baseline}
+        preview={shown}
+        failed={preview.status === "failed" ? preview.message : null}
+        updating={updating}
         values={draft.values}
-        limits={limits}
         names={names}
-        memberTitles={[]}
-        notes={[]}
-        errors={{ ...modelErrs, ...rawErrs }}
+        errors={errors}
         source="you"
         locked={!editCap.editable || locked}
-        pointed={pointed}
-        onPoint={setPointed}
+        saved={false}
         onChange={onFieldChange}
         onRawError={onRawError}
         epoch={discardEpoch}

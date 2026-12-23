@@ -1,0 +1,202 @@
+import type { EntitySchema, FieldDescriptor, FieldDisplay } from "./types";
+
+/** Made-up records with a result to look at, for the browser preview. No game's names or art. */
+
+type Fields = Readonly<Record<string, unknown>>;
+export interface MadeUpRecord {
+  readonly schema_id: string;
+  readonly id: string;
+  readonly fields: Fields;
+}
+
+const RANKS = ["Scout", "Guard", "Captain", "Warden"];
+const BADGES = ["Feather", "Shield", "Crown", "Key"];
+const BEASTS = [
+  "Moss Hound",
+  "Lantern Bat",
+  "Clay Ox",
+  "Ash Crow",
+  "Tide Otter",
+  "Bramble Boar",
+  "Frost Hare",
+  "Copper Newt",
+  "Thorn Lynx",
+  "Dusk Moth",
+  "Pebble Toad",
+  "River Stag",
+  "Ember Fox",
+  "Reed Heron",
+  "Cave Ram",
+  "Storm Finch",
+  "Salt Crab",
+  "Pine Marten",
+];
+
+export const PATROL_NAMES: Readonly<Record<string, readonly string[]>> = {
+  ranks: RANKS,
+  badges: BADGES,
+  beasts: BEASTS,
+};
+
+const field = (
+  name: string,
+  label: string,
+  [min, max]: readonly [number, number],
+  display: Partial<FieldDisplay>,
+): FieldDescriptor => ({
+  name,
+  label,
+  field_type: { kind: "u8" },
+  constraints: { min, max, readonly: false },
+  display: {
+    short_label: null,
+    group: null,
+    member: null,
+    names: null,
+    picture: null,
+    technical: false,
+    ...display,
+  },
+});
+
+const beast = (member: number) => [
+  field(`beast_${member}`, `Beast ${member + 1} kind`, [0, 255], {
+    short_label: "Kind",
+    group: "Beasts",
+    member,
+    names: "beasts",
+  }),
+  field(`level_${member}`, `Beast ${member + 1} level`, [1, 100], {
+    short_label: "Level",
+    group: "Beasts",
+    member,
+  }),
+];
+
+export const PATROL_SCHEMA: EntitySchema = {
+  id: "patrols",
+  label: "Patrols",
+  fields: [
+    {
+      ...field("name", "Name", [0, 0], { group: "Who leads it" }),
+      field_type: { kind: "text", max_len: 10 },
+      constraints: { min: null, max: null, readonly: false },
+    },
+    field("rank", "Patrol rank", [0, 255], {
+      short_label: "Rank",
+      group: "Who leads it",
+      names: "ranks",
+    }),
+    field("badge", "Badge", [0, 255], { group: "Who leads it", names: "badges" }),
+    field("carts", "Carts", [1, 4], { group: "Supplies" }),
+    field("size", "Number of beasts", [1, 2], { short_label: "How many", group: "Beasts" }),
+    ...beast(0),
+    ...beast(1),
+    field("mood", "Mood code", [0, 255], { technical: true }),
+  ],
+};
+
+const u8 = (value: number) => ({ kind: "u8", value });
+
+export const PATROL: MadeUpRecord = {
+  schema_id: PATROL_SCHEMA.id,
+  id: "tollgate",
+  fields: {
+    name: { kind: "text", value: "MARA" },
+    rank: u8(2),
+    badge: u8(2),
+    carts: u8(1),
+    size: u8(2),
+    beast_0: u8(0),
+    level_0: u8(12),
+    beast_1: u8(1),
+    level_1: u8(14),
+    mood: u8(3),
+  },
+};
+
+const held = (value: unknown): unknown =>
+  typeof value === "object" && value !== null && "value" in value ? value.value : undefined;
+const nameIn = (list: readonly string[], value: unknown) =>
+  list[Number(held(value))] ?? `${held(value)}, Unknown`;
+
+export function patrolView(record: MadeUpRecord) {
+  const { fields } = record;
+  const beasts = [0, 1].filter((i) => i < Number(held(fields.size)));
+  const gone = (name: string) => /_\d$/.test(name) && !beasts.includes(Number(name.slice(-1)));
+  const size = Number(held(PATROL.fields.size));
+  return {
+    record: {
+      ...record,
+      fields: Object.fromEntries(Object.entries(fields).filter(([name]) => !gone(name))),
+    },
+    names: {},
+    limits: {
+      carts: { min: 1, max: 1, reason: "1 of 1, can't add more yet" },
+      size: { min: 1, max: size, reason: "Patrols can't grow yet" },
+    },
+    outcome: {
+      main: {
+        picture: null,
+        title: {
+          text: `${nameIn(RANKS, fields.rank).toUpperCase()} ${held(fields.name)}`,
+          field: "rank",
+        },
+        details: [],
+      },
+      members: beasts.map((i) => ({
+        picture: null,
+        title: { text: nameIn(BEASTS, fields[`beast_${i}`]), field: `beast_${i}` },
+        details: [{ text: `Lv ${held(fields[`level_${i}`])}`, field: `level_${i}` }],
+      })),
+    },
+  };
+}
+
+/** Refuses what a real game would: a letter it can't store, and an edit to a beast that left. */
+export function patrolError(after: MadeUpRecord, changes: Fields): string | null {
+  const odd = /[^A-Za-z .-]/.exec(String(held(after.fields.name)));
+  if (odd) return `Name: can't use the character '${odd[0]}'`;
+  const left = Number(held(after.fields.size));
+  return left < 2 && Object.keys(changes).some((name) => name.endsWith("_1"))
+    ? `Beast 2: the patrol has only ${left}`
+    : null;
+}
+
+export function patrolNotes({ fields: before }: MadeUpRecord, { fields: after }: MadeUpRecord) {
+  const same = (name: string) => held(before[name]) === held(after[name]);
+  if (same("rank") || !same("badge")) return [];
+  const usual = Number(held(after.rank));
+  const text = `Still the ${nameIn(BADGES, after.badge)} badge.`;
+  const offer = BADGES[usual] && { label: `Use ${BADGES[usual]}`, value: u8(usual) };
+  return [{ field: "badge", text, offer: offer || null }];
+}
+
+interface MadeUpRules {
+  readonly view: (record: MadeUpRecord) => unknown;
+  readonly error?: (after: MadeUpRecord, changes: Fields) => string | null;
+  readonly notes?: (before: MadeUpRecord, after: MadeUpRecord) => readonly unknown[];
+}
+
+/** The records of a `change_preview` reply. `find` throws for a record that doesn't exist. */
+export function previewMadeUp(
+  edits: unknown,
+  find: (schemaId: string, entityId: string) => MadeUpRecord,
+  rulesFor: (schemaId: string) => MadeUpRules,
+) {
+  const asked = edits as readonly { schema_id: string; entity_id: string; fields: Fields }[];
+  return asked.map(({ schema_id, entity_id, fields }) => {
+    const { view, error: refuse, notes } = rulesFor(schema_id);
+    const before = find(schema_id, entity_id);
+    const after = { ...before, fields: { ...before.fields, ...fields } };
+    const error = refuse?.(after, fields) ?? null;
+    return {
+      schema_id,
+      entity_id,
+      before: view(before),
+      after: error === null ? view(after) : null,
+      notes: error === null ? (notes?.(before, after) ?? []) : [],
+      error,
+    };
+  });
+}

@@ -1,0 +1,162 @@
+/*
+ * The result's height depends only on how many members there are, so a change moves nothing below.
+ * The rows use it to stay clear of the result when keyboard focus scrolls to them.
+ */
+.crt-record-change {
+  --crt-result-title: 40px;
+  --crt-result-member: 26px;
+  --crt-result-height: calc(
+    18px +
+    2 *
+    var(--crt-space-2) +
+    var(--crt-result-title) +
+    var(--crt-result-members) *
+    var(--crt-result-member)
+  );
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+@media (pointer: coarse), (width <= 580px) {
+  .crt-record-change {
+    --crt-result-title: var(--kb-control-touch-min);
+    --crt-result-member: var(--kb-control-touch-min);
+  }
+}
+.crt-result {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--crt-space-2) var(--crt-space-1);
+  background: var(--crt-stone-well);
+  border-radius: var(--crt-radius-value);
+  color: var(--kb-color-fg);
+  font-size: var(--crt-text-sm);
+  line-height: 18px;
+}
+.crt-result[data-split] {
+  grid-template-columns: minmax(0, 1fr) 14px minmax(0, 1fr);
+}
+/* Too narrow for a name beside its level twice over, so each level goes under its name. */
+.crt-result-block {
+  container-type: inline-size;
+}
+@container (width < 296px) {
+  .crt-result .crt-result-member {
+    flex-direction: column;
+    height: calc(2 * var(--crt-result-member));
+  }
+}
+.crt-result-arrow {
+  margin-top: 18px;
+  color: var(--kb-color-muted);
+  line-height: var(--crt-result-title);
+  text-align: center;
+}
+.crt-result-side {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+}
+.crt-result-side figcaption {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-result-side > p {
+  display: grid;
+  place-items: center;
+  height: var(--crt-result-title);
+  margin: 0;
+  color: var(--kb-color-muted);
+  text-align: center;
+}
+/* Room for a title on two lines, so a longer one doesn't push the members down. */
+.crt-result-main,
+.crt-result-member {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  height: var(--crt-result-member);
+}
+.crt-result-main {
+  height: var(--crt-result-title);
+}
+.crt-result-part {
+  flex: none;
+  max-width: 100%;
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 3px var(--crt-space-1);
+  background: none;
+  border: 0;
+  border-radius: var(--crt-radius-control);
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: nowrap;
+}
+.crt-result-part:not(.crt-voice-names, .crt-voice-counts) {
+  font: inherit;
+}
+.crt-result-part:first-child {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crt-result-title {
+  font-weight: var(--crt-weight-semibold);
+}
+.crt-result-title:first-child {
+  display: -webkit-box;
+  max-height: var(--crt-result-title);
+  padding-block: 2px;
+  overflow-wrap: anywhere;
+  text-align: center;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+button.crt-result-part {
+  cursor: pointer;
+}
+.crt-result-part[data-pointed] {
+  background: var(--crt-stone-border);
+}
+.crt-result-part:focus-visible {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -2px;
+}
+.crt-result-part[data-same] {
+  color: var(--kb-color-muted);
+}
+.crt-result-side:is([aria-busy], [data-out-of-date]) > div {
+  opacity: 0.6;
+}
+/* Most answers arrive well before this, so a quick one never flickers. */
+.crt-result-side[aria-busy]:not([data-out-of-date]) > div {
+  transition: opacity 0s 0.4s;
+}
+.crt-result-reason {
+  margin: var(--crt-space-1) 0 0;
+  padding: 0 var(--crt-space-2);
+  color: var(--kb-color-danger);
+  font-size: 12px;
+}
+
+/* In view while its values scroll by, unless that would leave them no room. */
+@media (height >= 720px) {
+  .crt-result-block {
+    position: sticky;
+    top: calc(-1 * var(--crt-space-1));
+    z-index: 2;
+    margin: calc(-1 * var(--crt-space-1)) calc(-1 * var(--crt-pane-pad)) 0;
+    padding: var(--crt-space-1) var(--crt-pane-pad) var(--crt-space-2);
+    background: var(--crt-stone-graphite);
+  }
+  .crt-record-change[data-result] .crt-value-row :is(button, input) {
+    scroll-margin-top: calc(var(--crt-result-height) + var(--crt-space-5));
+  }
+}

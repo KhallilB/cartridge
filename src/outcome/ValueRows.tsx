@@ -1,9 +1,16 @@
 import { Disclosure } from "@kb.ui/react";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { type FieldValue, formatBytes, withLimit } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
-import { ValueRow, type ValueSource } from "./ValueRow";
-import { type FieldLimit, type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
+import { ValueRow, type ValueSource, openControl } from "./ValueRow";
+import {
+  type FieldLimit,
+  type NameEntry,
+  type OutcomeNote,
+  isOnlyChoice,
+  numberIn,
+  shownValue,
+} from "./model";
 import "./outcome.css";
 
 export type { ValueSource } from "./ValueRow";
@@ -23,6 +30,8 @@ export interface ValueRowsProps {
   readonly locked: boolean;
   readonly pointed: string | null;
   readonly onPoint: (field: string | null) => void;
+  /** Opens this value's control. Each new object opens it again. */
+  readonly opening?: { readonly field: string } | null;
   readonly onChange: (field: string, value: FieldValue) => void;
   /** Reports text that isn't a value yet, such as half an address. */
   readonly onRawError?: (field: string, error: string | null) => void;
@@ -67,9 +76,8 @@ function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): re
 
     const limit = p.limits[field.name];
     const value = p.values[field.name]?.value;
-    const onlyChoice = limit && limit.min === limit.max && limit.min === value;
-    if (onlyChoice && p.base[field.name]?.value === value)
-      found.fixed.push(limit.reason ?? `${rowLabel(field)} ${value}`);
+    if (isOnlyChoice(limit, p.base[field.name], p.values[field.name]))
+      found.fixed.push(limit?.reason ?? `${rowLabel(field)} ${value}`);
     else found.fields.push(field);
   }
   return [...groups.values()];
@@ -78,7 +86,10 @@ function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): re
 /** A record's values: named controls in the profile's groups, raw numbers under a closed heading. */
 export function ValueRows(p: ValueRowsProps) {
   const id = useId();
+  const root = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState<boolean | null>(null);
+  const { opening = null } = p;
+  const [lastOpening, setLastOpening] = useState(opening);
   const present = p.schema.fields.filter((f) => Object.hasOwn(p.values, f.name));
   const groups = groupFields(p, present);
   const namesOf = (field: FieldDescriptor) => p.names.get(field.display?.names ?? "");
@@ -109,11 +120,21 @@ export function ValueRows(p: ValueRowsProps) {
   const details = p.only ? [] : present;
   const editable = details.filter((f) => f.display?.technical && !f.constraints.readonly);
   const raw = details.filter((f) => f.constraints.readonly || namesOf(f));
+  if (opening !== lastOpening) {
+    setLastOpening(opening);
+    if (editable.some((f) => f.name === opening?.field)) setOpened(true);
+  }
+  useEffect(() => {
+    if (!opening) return;
+    const rows = root.current?.querySelectorAll<HTMLElement>("[data-field]") ?? [];
+    const row = [...rows].find(({ dataset }) => dataset.field === opening.field);
+    if (row) openControl(row);
+  }, [opening]);
   // An error must stay in sight, and a record with nothing else to show starts open.
   const open = editable.some((f) => p.errors[f.name]) || (opened ?? groups.length === 0);
 
   return (
-    <div className="crt-values">
+    <div ref={root} className="crt-values">
       {groups.map(({ key, title, fixed, fields }, i) => (
         <div
           key={key}

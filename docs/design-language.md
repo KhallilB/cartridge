@@ -124,6 +124,8 @@ A casting has a clear jacket (2.6px), a coloured body and something set inside i
 
 Clear and set differ in edge and brightness, not only in hue. Every state also needs a word or an icon.
 
+Values in the Records panel are compact rows on stone. A value takes the casting's colour only once it is changed. Your edit fills before it is saved, so the footer says in words whether it is.
+
 ### How surfaces are lit
 
 The cartridge and the dock should look made, not drawn. Six rules do that.
@@ -151,7 +153,7 @@ Each project has one **scheme**. Everything in it is worked out from one lead hu
 4. **Never past what the screen can show.** Strength is capped at 96% of the hue's sRGB limit at that lightness. Going past it bends the hue.
 5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
 6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
-7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them.
+7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them. A picture's state goes on its frame, never on or behind the art.
 8. **The agent has no colour.** Clear glass fits every scheme.
 9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
 
@@ -275,10 +277,10 @@ With reduced motion, everything goes straight to its end state.
 
 | kbui as it is | kbui, extended | New in Cartridge |
 | --- | --- | --- |
-| Button, Input, Select, Switch | Cast value, on NumberField | Core sample (revisions) |
+| Button, Input, Select, Switch, Popover | Cast value, on NumberField | Core sample (revisions) |
 | Tabs, Dialog, panel handle | Handoff, on a single-choice ToggleGroup | The cartridge, its dock and its five moments |
 | Glass, for the command palette | Clear and sealed states for any field | Look inside, with the spreading stack |
-| | | Scheme picker |
+| | Combobox, styled to match Select until kbui does | Scheme picker |
 
 Worth adding to kbui itself: the cast material, filled and clear, a token for a softer dark shadow, and single choice in ToggleGroup. Keep them in Cartridge until they have proved themselves here.
 
@@ -292,13 +294,13 @@ Use `ActionTooltip` (kbui’s `Tooltip`) for icons, shortcuts and reasons a feat
 
 This document can't cover everything. Answer five questions in order.
 
-1. **What is it?** To read: stone. To press: kbui's resin. A value or the game: cast. On top of everything: kbui's glass.
-2. **Is it decided?** Yes: the project's colour. Not yet: clear. Can't be changed: sealed. Too old: frosted.
+1. **What is it?** To read: stone. To press: kbui's resin. A value or the game: cast. An unchanged value in Records: stone. On top of everything: kbui's glass.
+2. **Is it decided?** Yes, or your own unsaved edit: the project's colour. Not yet: clear. Can't be changed: sealed. Too old: frosted.
 3. **Is it the project itself?** Yes: the cartridge outline. No: four equal corners, picked by size from 4, 8, 14 and 24.
 4. **How often does it happen?** Find its row in the movement table. That sets how far it moves and which spring.
 5. **What does it say?** A name, a sentence or a count. Pick that voice, then say the state in words too.
 
-Worked examples. None of these needed a new rule.
+Worked examples. Only the last needed new rules: compact rows, and state on a picture's frame.
 
 | New thing | Answer |
 | --- | --- |
@@ -306,6 +308,7 @@ Worked examples. None of these needed a new rule.
 | The agent repaints map tiles | Undecided, so the tiles are clear. One approval is one line that crosses all of them together. |
 | Comparing two revisions | Revisions are layers, so the stack parts where you choose. Settle. |
 | A build fails | Nothing was loaded, so the cartridge stays up. Words say what to fix. |
+| A record's outcome | What the record looks like in the game, on stone, with its values in rows below. Change one and it splits into Now and After at the same height. Frames and values are clear for the agent and filled for you. |
 
 Everyday states follow the same beliefs:
 
@@ -351,7 +354,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 ## Where to hold back
 
 1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
-2. Cast a value only where it can change. Labels, lists and tables stay on stone.
+2. Cast a value only where it can change, and in Records only once it has. Labels, lists and tables stay on stone.
 3. No sentences on resin. A name or a number, then stop.
 4. Clear means the agent. Never disabled, never decoration.
 5. Only the game's own art goes inside. It stays on the user's machine and never enters this repository.

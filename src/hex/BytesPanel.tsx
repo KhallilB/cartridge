@@ -1,6 +1,7 @@
 import { Button, Input, Table } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { ReadFailure } from "./ReadFailure";
 import {
   HEX_PAGE_BYTES,
@@ -95,7 +96,7 @@ export function BytesPanel({
       {region && (
         <Table density="dense" className="hex-table crt-voice-counts">
           <Table.Caption>
-            {`r${region.rev}, ${region.bytes.length} bytes from ${formatOffset(region.offset)}. Read only.`}
+            {`${formatVersionLabel(region.rev)}, ${region.bytes.length} bytes from ${formatOffset(region.offset)}. Read only.`}
           </Table.Caption>
           <Table.Head>
             <Table.Row>

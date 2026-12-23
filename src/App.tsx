@@ -27,7 +27,7 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { createStudioStore } from "./state/studioStore";
+import { type EntitySelection, createStudioStore } from "./state/studioStore";
 import { inDialog } from "./ui/inDialog";
 import { DEFAULT_SCHEME_ID } from "./ui/schemes";
 
@@ -128,6 +128,13 @@ export function App({
     if (unsavedEdits.current) setHeldAction({ run });
     else run();
   };
+
+  const openEntity = (selection: EntitySelection) =>
+    leaveEntity(() => {
+      store.selectEntity(selection);
+      setWorkspaceTab("inspector");
+      inspectorTabRef.current?.focus();
+    });
 
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (projectId: string) => {
@@ -256,6 +263,8 @@ export function App({
               romSize={ready.project.header.rom_size}
               capabilities={ready.project.capabilities}
               proposals={ready.proposals}
+              schemas={ready.schemas}
+              onOpenEntity={openEntity}
               tab={workspaceTab}
               onTabChange={setWorkspaceTab}
               inspector={inspector}
@@ -267,13 +276,7 @@ export function App({
                   schemas={ready.schemas}
                   view={view}
                   onViewChange={onViewChange}
-                  onSelectLinkedEntity={(sel) => {
-                    leaveEntity(() => {
-                      store.selectEntity(sel);
-                      setWorkspaceTab("inspector");
-                      inspectorTabRef.current?.focus();
-                    });
-                  }}
+                  onSelectLinkedEntity={openEntity}
                 />
               )}
               agent={

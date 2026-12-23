@@ -1,5 +1,6 @@
-import { Button, Callout } from "@kb.ui/react";
+import { Button } from "@kb.ui/react";
 import type { MouseEvent } from "react";
+import { SlimAlert } from "../ui/SlimAlert";
 
 export interface ReadFailureProps {
   readonly title: string;
@@ -10,14 +11,12 @@ export interface ReadFailureProps {
 export function ReadFailure({ title, message, onRetry }: ReadFailureProps) {
   const retry = (event: MouseEvent<HTMLElement>) => {
     // A good answer removes this button, so focus moves to the panel that stays.
-    event.currentTarget.closest<HTMLElement>('[role="tabpanel"]')?.focus();
+    event.currentTarget.closest<HTMLElement>("[data-tool-panel]")?.focus();
     onRetry();
   };
   return (
-    <Callout
-      role="alert"
+    <SlimAlert
       tone="danger"
-      icon="!"
       title={title}
       actions={
         <Button variant="secondary" size="sm" onClick={retry}>
@@ -26,6 +25,6 @@ export function ReadFailure({ title, message, onRetry }: ReadFailureProps) {
       }
     >
       {message}
-    </Callout>
+    </SlimAlert>
   );
 }

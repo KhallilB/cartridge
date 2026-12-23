@@ -1,6 +1,6 @@
 # Cartridge design language
 
-Status: Canonical design language (2026-12-17), governed by [ADR-0006](adrs/ADR-0006-kbui-and-cartridge-cast-layer.md).
+Status: Canonical design language (2026-12-17), governed by [ADR-0006](adrs/ADR-0006-kbui-and-cartridge-cast-layer.md) and [ADR-0015](adrs/ADR-0015-play-controller.md).
 
 Live samples: one page, "Cartridge design language". It reads its written rules from this file, so the two can't disagree. It uses a made-up game, not a real ROM.
 
@@ -13,6 +13,7 @@ kbui makes buttons from solid resin: one light, a thin clear edge, real weight u
 | What you see | What it is in Cartridge |
 | --- | --- |
 | Clear glass | A suggestion from the agent. Nothing has changed yet. |
+| Clear glass on the controller | The agent has the controls. |
 | Colour filling it | The moment you approve. |
 | A coloured layer | A saved revision. |
 | Layers never come out | Undo adds a revision. History is append-only. |
@@ -41,7 +42,7 @@ When two rules pull apart: readable wins, then honest, then quiet, then beautifu
 
 ## The cartridge is the project
 
-It is not a logo. It sits in a dock under the game, 88px wide, and how it looks tells you where your work stands. It only moves when the project does.
+It is not a logo. It sits in a dock under the game, beside the controller and about a quarter as wide as the deck, and how it looks tells you where your work stands. It only moves when the project does.
 
 | Part | What it is |
 | --- | --- |
@@ -93,9 +94,26 @@ The dock is stone, because it belongs to the room and not the project. It change
 | Key | A block in the middle that meets the gap in the contacts, so the cartridge lines itself up |
 | Latches | Halfway: a newer build is waiting. Down: it is running |
 | Lights | One for each contact. They come on from the middle out while the build runs |
-| Rail | Dips a little as the cartridge lands, then comes back |
+| Rail | Dips a little as the cartridge or the controller lands, then comes back |
 
 It is drawn in the cartridge's own units: 246 wide, posts 27 above the line where the foot disappears, base 31 below it. At 88px the fine step around the edge fades out. The posts, latches and lights stay.
+
+### The controller
+
+The controller sits to the right of the dock and is joined to it by ten traces, one for each button. It answers two questions at a glance: who is playing, and what they are pressing.
+
+| Part | What it says |
+| --- | --- |
+| Body | The project's colour while you play. Clear while the agent plays |
+| Keys | A held key sinks and fills with light: film for you, white for the agent |
+| Traces | Light runs from the pressed key to the cartridge, because that is where the press goes |
+| Round key | A person or a robot. Press it to swap, or drag the controller sideways |
+
+Select and Start are a small minus and plus, side by side, level with the middle of the D-pad. The round key sits centred above them.
+
+- **Only real presses light a key.** They come from the player's own input and from `emu.input`. Nothing is guessed or replayed.
+- **Pressing takes over at once.** There is no lift. The colour spreads from the key you pressed, and that press already counts.
+- **Words sit under it, never on it.** They name who is playing and which buttons are held, beside a button that says what it does.
 
 ## Shape
 
@@ -152,7 +170,7 @@ Each project has one **scheme**. Everything in it is worked out from one lead hu
 5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
 6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
 7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them.
-8. **The agent has no colour.** Clear glass fits every scheme.
+8. **The agent has no colour.** Clear glass fits every scheme. That covers what it suggests and, on the controller, its turn to play.
 9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
 
 | Thickness | OKLCH lightness, chroma | Used for |
@@ -266,7 +284,7 @@ Four movements belong to Cartridge:
 
 - **Fill.** A suggestion slides out of the value it would change. Approve it, colour fills it, the seam closes and it slides home. The new number travels with it.
 - **Layer.** A revision is laid on top. Older layers thin out and their rows move with them. Inside the cartridge, the stack spreads so each layer can be picked.
-- **Carry.** One slab is whoever is playing. Its colour drains as it crosses to the agent. Press a side or drag it.
+- **Carry.** The controller is whoever is playing. It lifts, one 10° line crosses it and takes the colour away or brings it back, and it lands. Press the round key or drag it. Settle for the line, Land for the lift.
 - **Seat.** The cartridge lifts when a newer revision exists, and presses in to load it. Its other moments are listed under "The cartridge is the project".
 
 With reduced motion, everything goes straight to its end state.
@@ -276,9 +294,10 @@ With reduced motion, everything goes straight to its end state.
 | kbui as it is | kbui, extended | New in Cartridge |
 | --- | --- | --- |
 | Button, Input, Select, Switch | Cast value, on NumberField | Core sample (revisions) |
-| Tabs, Dialog, panel handle | Handoff, on a single-choice ToggleGroup | The cartridge, its dock and its five moments |
+| Tabs, Dialog, panel handle | | The cartridge, its dock and its five moments |
 | Glass, for the command palette | Clear and sealed states for any field | Look inside, with the spreading stack |
 | | | Scheme picker |
+| | | The controller |
 
 Worth adding to kbui itself: the cast material, filled and clear, a token for a softer dark shadow, and single choice in ToggleGroup. Keep them in Cartridge until they have proved themselves here.
 
@@ -353,7 +372,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
 2. Cast a value only where it can change. Labels, lists and tables stay on stone.
 3. No sentences on resin. A name or a number, then stop.
-4. Clear means the agent. Never disabled, never decoration.
+4. Clear means the agent: what it suggests, or its turn on the controller. Never disabled, never decoration.
 5. Only the game's own art goes inside. It stays on the user's machine and never enters this repository.
 6. Everything must work flat, as solid colour, when WebGL is missing.
 
@@ -361,7 +380,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 
 | | Trade-off |
 | --- | --- |
-| **kbui plus a small cast layer (recommended)** | Keeps kbui's behaviour and accessibility. Adds two small shaders to maintain, one for castings and one for the dock. |
+| **kbui plus a small cast layer (recommended)** | Keeps kbui's behaviour and accessibility. Adds three small shaders to maintain, one each for castings, the dock and the controller. |
 | kbui with only a colour change | Least work. Looks like any other kbui app. |
 | A separate Cartridge component set | Most freedom. Rebuilds focus, dialog and select behaviour kbui already has. |
 

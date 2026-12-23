@@ -18,10 +18,11 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DIALOG, inDialog } from "../ui/inDialog";
-import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
+import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { AgentInputOverlay } from "./AgentInputOverlay";
 import { EmulatorStage } from "./EmulatorStage";
+import { PlayController } from "./controller/PlayController";
+import { createControllerMotion } from "./controller/motion";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
 import {
   GBA_HEIGHT,
@@ -34,7 +35,6 @@ import {
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
 import "./emulator.css";
 
-const DOCK_WIDTH_PX = 88;
 const SPEEDS = ["1", "2", "4"] as const;
 // Numbered from 0 so the pane and MCP clients name the same slot.
 const SLOTS = Array.from({ length: 10 }, (_, i) => ({ value: `${i}`, label: `Slot ${i}` }));
@@ -116,6 +116,13 @@ export function EmulatorPane({
       }),
     [],
   );
+  const [controller] = useState(() => createControllerMotion());
+  const pressOnScreen = useCallback(
+    (keys: number) => {
+      input.screenKeys = keys;
+    },
+    [input],
+  );
   useEffect(() => {
     input.gamepad.attach();
     const syncPad = () => setControllerId(input.gamepad.currentControllerId());
@@ -157,9 +164,10 @@ export function EmulatorPane({
       const res = await handOver(owner);
       if (res.ok) return;
       inputOwnerRef.current = previous;
+      controller.setOwner(previous);
       setIssue(problem("Controller handoff failed", res.error));
     },
-    [handOver],
+    [controller, handOver],
   );
 
   const revokeAgentLease = useCallback(() => {
@@ -322,12 +330,13 @@ export function EmulatorPane({
 
   const onKeys = useCallback(
     async (keys: number) => {
+      controller.holdKeys("human", keys);
       const sent = await run("emu_input", { keys });
       if (!sent.ok) setIssue(problem(KEY_PROBLEM, sent.error));
       else setIssue((prev) => (prev?.title === KEY_PROBLEM ? null : prev));
       return sent.ok;
     },
-    [run],
+    [controller, run],
   );
 
   const revisions = useMemo<readonly RevisionEntry[]>(
@@ -422,6 +431,7 @@ export function EmulatorPane({
       : status.paused
         ? `Paused · ${formatVersionLabel(status.rev)} (frame ${status.frame})`
         : `Playing · ${formatVersionLabel(status.rev)}`;
+  const picture = art?.projectId === projectId ? art.src : null;
   const waiting = seated ? null : status === null ? "Not loaded yet." : "A newer version is ready.";
   const restartLabel = seated ? "Restart game" : "Load latest version";
   return (
@@ -446,7 +456,6 @@ export function EmulatorPane({
           projectId={projectId}
           inputSuspended={controlsOpen}
           onHumanInput={revokeAgentLease}
-          overlay={inputOwner === "agent" ? <AgentInputOverlay keys={agentKeys} /> : null}
         />
       )}
 
@@ -573,23 +582,6 @@ export function EmulatorPane({
           </svg>
           <span>{controllerId ? `Gamepad: ${controllerId}` : "Keyboard only"}</span>
         </span>
-        <ToggleGroup
-          aria-label="Controller owner"
-          className="emu-handoff"
-          disabled={status === null}
-          value={[inputOwner]}
-          onValueChange={(next) => {
-            const picked = next.find((v) => v !== inputOwner);
-            if (picked === "human" || picked === "agent") void changeInputOwner(picked);
-          }}
-        >
-          <ToggleButton value="human" size="sm">
-            Human
-          </ToggleButton>
-          <ToggleButton value="agent" size="sm">
-            Agent
-          </ToggleButton>
-        </ToggleGroup>
         <Button
           variant="ghost"
           size="sm"
@@ -624,16 +616,28 @@ export function EmulatorPane({
       {alert}
 
       <div className="emu-deck">
-        <div className="emu-dock">
-          <CartridgeDock
-            name={project.project.title}
-            artSrc={art?.projectId === projectId ? art.src : null}
-            scheme={scheme}
-            revisions={revisions}
-            seated={seated}
-            widthPx={DOCK_WIDTH_PX}
-            onActivate={onLookInside}
-          />
+        <PlayController
+          motion={controller}
+          owner={inputOwner}
+          agentKeys={agentKeys}
+          scheme={picture === null ? EMPTY_SCHEME_ID : scheme}
+          disabled={status === null}
+          onKeys={pressOnScreen}
+          onOwnerChange={(owner) => void changeInputOwner(owner)}
+        >
+          {(dockWidthPx) => (
+            <CartridgeDock
+              name={project.project.title}
+              artSrc={picture}
+              scheme={scheme}
+              revisions={revisions}
+              seated={seated}
+              widthPx={dockWidthPx}
+              onActivate={onLookInside}
+            />
+          )}
+        </PlayController>
+        <div className="emu-deck-foot">
           <div className="emu-dock-meta">
             <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
             <p className="emu-hint">
@@ -645,23 +649,22 @@ export function EmulatorPane({
                   : "loads the latest version"}
             </p>
           </div>
-        </div>
-
-        <div className="emu-states">
-          <Select
-            label="Save slot"
-            classNames={{ label: "crt-sr-only" }}
-            value={slot}
-            options={SLOTS}
-            disabled={status === null}
-            onValueChange={(next) => next !== null && setSlot(next)}
-          />
-          <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
-            Save state
-          </Button>
-          <Button variant="secondary" size="sm" disabled={status === null} onClick={loadState}>
-            Load state
-          </Button>
+          <div className="emu-states">
+            <Select
+              label="Save slot"
+              classNames={{ label: "crt-sr-only" }}
+              value={slot}
+              options={SLOTS}
+              disabled={status === null}
+              onValueChange={(next) => next !== null && setSlot(next)}
+            />
+            <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
+              Save state
+            </Button>
+            <Button variant="secondary" size="sm" disabled={status === null} onClick={loadState}>
+              Load state
+            </Button>
+          </div>
         </div>
       </div>
 

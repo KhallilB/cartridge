@@ -75,6 +75,7 @@ export function MapCanvas({
   };
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (e.key === "Escape") {
+      // Escape goes back one level: clear the pick first, close the panel next time.
       if (selectedEventId !== null) e.preventDefault();
       return onSelectEvent(null);
     }

@@ -1,260 +1,203 @@
-import { Button, Menu, Status, Toolbar } from "@kb.ui/react";
-import { type CSSProperties, type ReactNode, useId, useState } from "react";
-import type { ExportPatchAction } from "../project/ExportPatchButton";
-import type { StudioState } from "../state/studioStore";
+import { Button, Panel, Status } from "@kb.ui/react";
+import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { useMotionPreference } from "../ui/motionPreference";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
-import { formatVersionLabel } from "../ui/versionLabel";
-import { streamStatusLabel } from "./ActivityStrip";
+import { readStored, writeStored } from "../ui/storage";
+import { useExit } from "../ui/useExit";
+import { ActivityRail, type RailAgent, TOOL_LABELS } from "./ActivityRail";
+import { ActivityStrip, streamStatusLabel } from "./ActivityStrip";
 import { StatusBar } from "./StatusBar";
+import { TopBar, type TopBarProps } from "./TopBar";
+import { Icon } from "./icons";
+import {
+  CHAT_MIN_PX,
+  DEFAULT_WIDTHS,
+  DOCK_MIN_PX,
+  DRAWER_MIN_PX,
+  type PaneId,
+  RAIL_PX,
+  parseWidths,
+  resolveWidths,
+} from "./layout";
+import { DOCK_ID, DRAWER_ID, handleId, useViewportWidth } from "./useWorkspaceLayout";
 
-export interface WorkbenchShellProps {
-  readonly state: StudioState;
-  readonly onOpenPalette: () => void;
-  readonly onReconnect: () => void;
-  readonly onOpenProject?: () => void;
-  /** Project-menu action that exports the open project. */
-  readonly exportPatchAction?: ExportPatchAction;
-  /** Opens the MCP connection dialog from the Project menu. */
-  readonly onOpenMcp?: () => void;
-  /** Toolbar toggle for following agent.focus events. */
-  readonly followAgentControl?: ReactNode;
+const WIDTHS_KEY = "cartridge.ui.widths";
+
+export interface WorkbenchShellProps extends Omit<TopBarProps, "onAgents"> {
   readonly schemeId?: SchemeId;
-  readonly explorer?: ReactNode;
-  readonly workspace?: ReactNode;
+  readonly agent?: RailAgent;
+  readonly pendingCount?: number;
+  readonly atLibrary?: boolean;
+  /** Centre of the window. It stays mounted whatever the side panes do. */
+  readonly centre?: ReactNode;
+  readonly drawer?: ReactNode;
   readonly emulator?: ReactNode;
-  readonly activity?: ReactNode;
 }
 
-export function WorkbenchShell({
-  state,
-  onOpenPalette,
-  onReconnect,
-  onOpenProject,
-  exportPatchAction,
-  onOpenMcp,
-  followAgentControl,
-  schemeId,
-  explorer,
-  workspace,
-  emulator,
-  activity,
-}: WorkbenchShellProps) {
-  const [activityOpen, setActivityOpen] = useState(false);
-  const activityTrayId = useId();
-  const exportReasonId = useId();
-  const ready = state.connection.status === "ready" ? state.connection : null;
-  const activeScheme: SchemeId = schemeId ?? (ready ? DEFAULT_SCHEME_ID : EMPTY_SCHEME_ID);
-  const motion = useMotionPreference();
-  const isResyncing =
-    state.connection.status === "loading" ||
-    (state.connection.status === "ready" && state.connection.resyncing);
-  const activityStatus = streamStatusLabel(state);
+/** Pane widths live here, so a drag never re-renders the chat or the game. */
+function usePaneWidths() {
+  const [widths, setWidths] = useState(() => parseWidths(readStored(WIDTHS_KEY)));
+  useEffect(() => writeStored(WIDTHS_KEY, JSON.stringify(widths)), [widths]);
+  return {
+    widthOf: (pane: PaneId) => widths[pane] ?? DEFAULT_WIDTHS[pane],
+    setWidth: (pane: PaneId, px: number | undefined) =>
+      setWidths((prev) => ({ ...prev, [pane]: px })),
+  };
+}
 
-  const projectLabel = ready
-    ? `${ready.project.project.title} · ${formatVersionLabel(ready.project.project.head_rev)}`
-    : state.connection.status;
-  const schemeVars: CSSProperties = schemeToCssVars(activeScheme);
+export function WorkbenchShell(props: WorkbenchShellProps) {
+  const { state, layout, schemeId, agent, pendingCount = 0, atLibrary = false } = props;
+  const { centre, drawer, emulator } = props;
+  const [activityOpen, setActivityOpen] = useState(false);
+  const activityId = useId();
+  const activityRef = useRef<HTMLElement>(null);
+  const activityShown = useExit(activityOpen, activityRef);
+  const motion = useMotionPreference();
+  const { widthOf, setWidth } = usePaneWidths();
+  const viewport = useViewportWidth();
+
+  const ready = state.connection.status === "ready" ? state.connection : null;
+  const scheme: SchemeId = ready ? (schemeId ?? DEFAULT_SCHEME_ID) : EMPTY_SCHEME_ID;
+  const schemeVars: CSSProperties = schemeToCssVars(scheme);
+  const stream = streamStatusLabel(state);
+
+  const { wide, tool } = layout;
+  const drawerOpen = ready !== null && layout.drawerOpen;
+  const dockOpen = ready !== null && layout.dockOpen;
+  const available = viewport - RAIL_PX;
+  const want = {
+    drawer: drawerOpen ? widthOf(tool) : null,
+    dock: dockOpen ? widthOf("dock") : null,
+  };
+  const fitted = resolveWidths(available, want);
+  // A closed pane keeps the width it opens at, so it slides whole instead of being squeezed.
+  const paneStyle = (pane: "drawer" | "dock", wanted: PaneId) => {
+    const width = resolveWidths(available, { ...want, [pane]: widthOf(wanted) })[pane];
+    return { "--ws-pane-width": `${width}px` } as CSSProperties;
+  };
+  const percent = (px: number) => (px / available) * 100;
+  const pixels = (pct: number) => Math.round((pct / 100) * available);
 
   return (
     <div
-      className="wb-shell crt-voice-reads"
+      className="ws-shell crt-voice-reads"
       data-theme="dark"
       data-motion={motion.reduced ? "reduced" : "auto"}
       data-kb-surface="flat"
-      data-scheme={activeScheme}
+      data-scheme={scheme}
+      data-wide={wide}
       style={schemeVars}
     >
-      <header className="wb-topbar">
-        <div className="wb-brand crt-voice-names">
-          <span>Cartridge</span>
-          <Menu>
-            <Menu.Trigger
-              render={
+      <TopBar {...props} onAgents={agent?.onOpen} />
+
+      <div className="ws-main">
+        <ActivityRail
+          layout={layout}
+          ready={ready !== null}
+          pendingCount={pendingCount}
+          atLibrary={atLibrary}
+          onLibrary={props.onLibrary}
+          agent={agent}
+        />
+        <Panel.Group direction="row" className="ws-panes">
+          <Panel
+            // Panel only draws a section, so the landmark role is set here.
+            role="complementary"
+            tone="quiet"
+            id={DRAWER_ID}
+            className="ws-pane ws-drawer"
+            aria-label={`${TOOL_LABELS[tool]} panel`}
+            tabIndex={-1}
+            hidden={!drawerOpen}
+            style={paneStyle("drawer", tool)}
+          >
+            <div className="ws-pane-head">
+              <h2 className="crt-voice-names">{TOOL_LABELS[tool]}</h2>
+              <ActionTooltip label="Close side panel" shortcut="⌘B">
                 <Button
                   variant="ghost"
-                  size="sm"
-                  className="wb-project-trigger crt-voice-counts"
-                  aria-label={`Project menu: ${projectLabel}`}
-                />
-              }
-            >
-              <span>{projectLabel}</span>
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 12 12"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M3 4.5 6 7.5l3-3" />
-              </svg>
-            </Menu.Trigger>
-            <Menu.Content align="start" side="bottom" className="wb-project-menu crt-voice-reads">
-              {onOpenProject && (
-                <Menu.Item onClick={onOpenProject}>Open / Switch Project…</Menu.Item>
-              )}
-              {exportPatchAction && (
-                <>
-                  <ActionTooltip label="Export patch" detail={exportPatchAction.reason}>
-                    <Menu.Item
-                      disabled={exportPatchAction.disabled || exportPatchAction.busy}
-                      aria-describedby={exportPatchAction.reason ? exportReasonId : undefined}
-                      aria-busy={exportPatchAction.busy || undefined}
-                      onClick={exportPatchAction.onExport}
-                    >
-                      {exportPatchAction.busy ? "Exporting patch…" : "Export patch…"}
-                    </Menu.Item>
-                  </ActionTooltip>
-                  {exportPatchAction.reason && (
-                    <span id={exportReasonId} className="crt-sr-only">
-                      {exportPatchAction.reason}
-                    </span>
-                  )}
-                </>
-              )}
-              {onOpenMcp && <Menu.Item onClick={onOpenMcp}>Connect MCP…</Menu.Item>}
-              <Menu.Separator />
-              <Menu.Item disabled={isResyncing} onClick={onReconnect}>
-                Resync workspace
-              </Menu.Item>
-            </Menu.Content>
-          </Menu>
-        </div>
-
-        <Toolbar appearance="flat" aria-label="Workbench actions" className="wb-actions">
-          <ActionTooltip label="Resync workspace">
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Resync workspace"
-              loading={isResyncing}
-              onClick={onReconnect}
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M13.5 8a5.5 5.5 0 1 1-1.35-3.6" />
-                <path d="M13.5 2.5v2.75h-2.75" />
-              </svg>
-            </Button>
-          </ActionTooltip>
-          {followAgentControl}
-          <ActionTooltip label="Jump to entity" shortcut="⌘K">
-            <Button
-              variant="secondary"
-              size="sm"
-              className="wb-jump-trigger"
-              onClick={onOpenPalette}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <circle cx="7" cy="7" r="4.5" />
-                <path d="m10.5 10.5 3 3" />
-              </svg>
-              <span>Jump to Entity</span>
-              <kbd className="wb-kbd crt-voice-counts">⌘K</kbd>
-            </Button>
-          </ActionTooltip>
-        </Toolbar>
-      </header>
-
-      <div className="wb-panes">
-        <nav className="wb-pane" aria-label="Explorer">
-          <div className="wb-pane-header crt-voice-names">
-            <span>Explorer</span>
-            <span className="crt-voice-counts">
-              {ready ? `${ready.schemas.length} schemas` : "—"}
-            </span>
-          </div>
-          <div className="wb-pane-body">{explorer}</div>
-        </nav>
-
-        <main className="wb-pane" aria-label="Workspace">
-          <div className="wb-pane-header crt-voice-names">
-            <span>Inspector / Map</span>
-            <span className="crt-voice-counts">
-              {state.selection
-                ? `${state.selection.schemaId}#${state.selection.entityId}`
-                : "No selection"}
-            </span>
-          </div>
-          <div className="wb-pane-body">{workspace}</div>
-        </main>
-
-        <aside className="wb-pane" aria-label="Emulator">
-          <div className="wb-emulator-well" data-kb-surface="recessed">
+                  size="icon"
+                  aria-label="Close side panel"
+                  onClick={layout.closeDrawer}
+                >
+                  <Icon name="close" size={14} />
+                </Button>
+              </ActionTooltip>
+            </div>
+            <div className="ws-pane-body">{drawer}</div>
+          </Panel>
+          {wide && drawerOpen && (
+            <Panel.Handle
+              id={handleId(DRAWER_ID)}
+              aria-label="Resize side panel"
+              className="ws-handle"
+              size={percent(fitted.drawer)}
+              min={percent(DRAWER_MIN_PX)}
+              max={percent(available - CHAT_MIN_PX - fitted.dock)}
+              step={2}
+              onSizeChange={(pct) => setWidth(tool, pixels(pct))}
+              onDoubleClick={() => setWidth(tool, undefined)}
+            />
+          )}
+          <Panel role="presentation" tone="quiet" className="ws-pane ws-centre">
+            {centre}
+          </Panel>
+          {wide && dockOpen && (
+            <Panel.Handle
+              id={handleId(DOCK_ID)}
+              aria-label="Resize emulator"
+              className="ws-handle"
+              size={percent(available - fitted.drawer - fitted.dock)}
+              min={percent(CHAT_MIN_PX)}
+              max={percent(available - fitted.drawer - DOCK_MIN_PX)}
+              step={2}
+              onSizeChange={(pct) => setWidth("dock", available - fitted.drawer - pixels(pct))}
+              onDoubleClick={() => setWidth("dock", undefined)}
+            />
+          )}
+          <Panel
+            role="complementary"
+            tone="quiet"
+            id={DOCK_ID}
+            className="ws-pane ws-dock"
+            aria-label="Emulator"
+            tabIndex={-1}
+            hidden={!dockOpen}
+            style={paneStyle("dock", "dock")}
+          >
             {emulator}
-          </div>
-        </aside>
+          </Panel>
+        </Panel.Group>
       </div>
 
-      <section className="wb-activity-tray" aria-label="Activity tray">
-        <div className="wb-activity-tray-bar">
-          <ActionTooltip label={activityOpen ? "Hide activity" : "Show activity"}>
-            <Button
-              variant="ghost"
-              size="sm"
-              className="wb-tray-toggle crt-voice-names"
-              aria-expanded={activityOpen}
-              aria-controls={activityTrayId}
-              onClick={() => setActivityOpen((open) => !open)}
-            >
-              <svg
-                width="12"
-                height="12"
-                viewBox="0 0 12 12"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="wb-tray-chevron"
-                data-open={activityOpen ? "true" : "false"}
-                aria-hidden="true"
-              >
-                <path d="M3 7.5 6 4.5l3 3" />
-              </svg>
-              <span>Activity</span>
-              <span className="wb-tray-count crt-voice-counts">({state.activity.length})</span>
-            </Button>
-          </ActionTooltip>
-          <Status tone={activityStatus.tone} appearance="chip" compact live>
-            {activityStatus.text} · seq {state.lastSeq}
-          </Status>
-        </div>
-        <div id={activityTrayId} className="wb-activity-tray-body" hidden={!activityOpen}>
-          {activityOpen ? activity : null}
-        </div>
+      <section
+        ref={activityRef}
+        id={activityId}
+        className="ws-activity"
+        aria-label="Activity log"
+        hidden={!activityOpen}
+      >
+        {activityShown && <ActivityStrip state={state} />}
       </section>
-
       <StatusBar
-        profileId={ready?.profileId}
+        profileId={ready ? ready.profileId : undefined}
         capabilities={ready?.project.capabilities}
         motion={motion}
-      />
+      >
+        <Button
+          variant="ghost"
+          size="sm"
+          aria-expanded={activityOpen}
+          aria-controls={activityId}
+          onClick={() => setActivityOpen((open) => !open)}
+        >
+          Activity{state.activity.length > 0 && ` (${state.activity.length})`}
+        </Button>
+        <Status tone={stream.tone} appearance="chip" compact live>
+          {stream.text}
+        </Status>
+      </StatusBar>
     </div>
   );
 }

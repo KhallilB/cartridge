@@ -46,6 +46,8 @@ export interface AgentChatPaneProps {
   readonly scheme?: SchemeId;
   readonly agentStatus?: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
+  /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
+  readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
@@ -203,7 +205,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     if (streaming) void agent?.cancelTurn();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "Escape" || !streaming || e.defaultPrevented) return;
+    if (e.key !== "Escape" || !streaming || props.escapeCloses || e.defaultPrevented) return;
     e.preventDefault();
     stop();
   };

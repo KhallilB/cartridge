@@ -1,10 +1,12 @@
-import { Button, Toast, Tooltip, createToastManager } from "@kb.ui/react";
+import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
+import type { ChatLinks } from "./chat/ChatProposalCard";
 import { EmulatorPane } from "./emulator/EmulatorPane";
-import { HexDiffView, type WorkspaceTab } from "./hex/HexDiffView";
+import { LookInside } from "./emulator/LookInside";
+import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
 import {
@@ -13,26 +15,30 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import { parseErrorPayload } from "./ipc/contracts";
 import type { AgentStatus } from "./ipc/types";
+import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
-import { ProjectLibrary } from "./library/ProjectLibrary";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
-import { ActivityStrip } from "./shell/ActivityStrip";
 import { CommandPalette } from "./shell/CommandPalette";
+import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
+import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
+import { railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
 import { type EntitySelection, createStudioStore } from "./state/studioStore";
-import { inDialog } from "./ui/inDialog";
-import { DEFAULT_SCHEME_ID } from "./ui/schemes";
+import { SlimAlert } from "./ui/SlimAlert";
+import { readSchemeOverride } from "./ui/schemePicker/SchemePicker";
+import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
 
 export const APP_TITLE = "Cartridge";
+
+type Overlay = "palette" | "open" | "new" | "agents" | "inside" | null;
 
 export interface AppProps {
   readonly client?: StudioClient;
@@ -51,8 +57,6 @@ export function App({
     () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
     [injectedClient],
   );
-  const [openDialogShown, setOpenDialogShown] = useState(false);
-  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const canOpen = client.mode === "tauri";
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
@@ -64,81 +68,76 @@ export function App({
   );
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const inspectorTabRef = useRef<HTMLButtonElement>(null);
+  const layout = useWorkspaceLayout();
+  const [overlay, setOverlay] = useState<Overlay>(null);
+  const [atLibrary, setAtLibrary] = useState(false);
+  const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
+  const [loadedRev, setLoadedRev] = useState<number | null>(null);
+  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
+  const reloadRef = useRef<(() => Promise<void>) | null>(null);
+  const centreRef = useRef<HTMLDivElement>(null);
   const leavingWelcome = useRef(false);
+  const discardFocus = useMemo(
+    () => ({
+      get current() {
+        return document.getElementById(railButtonId("entities"));
+      },
+    }),
+    [],
+  );
+
+  const ready = state.connection.status === "ready" ? state.connection : null;
+  const project = ready?.project.project;
+  const projectId = project?.id;
+  const headRev = project?.head_rev ?? 0;
+  const [views, setViews] = useToolViews(projectId);
+  const scheme = useMemo(() => {
+    if (!projectId) return DEFAULT_SCHEME_ID;
+    if (picked?.projectId === projectId) return picked.scheme;
+    return readSchemeOverride(projectId) ?? DEFAULT_SCHEME_ID;
+  }, [picked, projectId]);
+
   const trackUnsaved = useCallback((unsaved: boolean) => {
     unsavedEdits.current = unsaved;
   }, []);
-  const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>("inspector");
-  const [loadedRev, setLoadedRev] = useState<number | null>(null);
-  const [agentsOpen, setAgentsOpen] = useState(false);
-  const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
+  const notify = useCallback(
+    (notice: { title: string; description: string; type: "success" | "error" | "info" }) => {
+      toastManager.add(notice);
+    },
+    [toastManager],
+  );
+  const closeOverlay = useCallback(() => setOverlay(null), []);
 
   useEffect(() => {
-    if (!targetProjectId) {
-      return;
-    }
+    if (!targetProjectId) return;
     void store.connect(targetProjectId);
-    return () => {
-      store.disconnect();
-    };
+    return () => store.disconnect();
   }, [store, targetProjectId]);
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
-  const readyProjectId = ready?.project.project.id;
   const { selection } = state;
+  const activePane = atLibrary ? "library" : layout.drawerOpen ? layout.tool : "chat";
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
       if (client.mode !== "tauri") return;
+      const current = activeProjectId !== null && activeProjectId === projectId ? selection : null;
       void syncWorkspaceState(client, {
         active_project_id: activeProjectId,
-        active_pane: workspaceTab,
-        selected_entity:
-          activeProjectId && activeProjectId === readyProjectId && selection
-            ? { schema_id: selection.schemaId, entity_id: selection.entityId }
-            : null,
+        active_pane: activePane,
+        selected_entity: current && { schema_id: current.schemaId, entity_id: current.entityId },
         emulator_status: null,
         human_takeover: false,
       }).catch(() => {});
     },
-    [client, readyProjectId, selection, workspaceTab],
+    [activePane, client, projectId, selection],
   );
   useEffect(() => {
     if (targetProjectId) syncWorkspace(targetProjectId);
   }, [syncWorkspace, targetProjectId]);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        const dialogOpen = openDialogShown || newProjectOpen || agentsOpen;
-        if (!dialogOpen) setPaletteOpen((prev) => !prev && !inDialog());
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [openDialogShown, newProjectOpen, agentsOpen]);
-
-  /** Runs an action that replaces the open entity, asking first if edits would be lost. */
-  const leaveEntity = (run: () => void) => {
-    if (unsavedEdits.current) setHeldAction({ run });
-    else run();
-  };
-
-  const openEntity = (selection: EntitySelection) =>
-    leaveEntity(() => {
-      store.selectEntity(selection);
-      setWorkspaceTab("inspector");
-      inspectorTabRef.current?.focus();
-    });
-
   const { agent } = client;
-  const isReady = state.connection.status === "ready";
+  const isReady = ready !== null;
   useEffect(() => {
     if (!agent || !isReady) return;
     let active = true;
@@ -152,31 +151,42 @@ export function App({
     };
   }, [agent, isReady]);
 
-  const openAgents = () => {
-    // Setup is where unreadable settings get repaired, so open it either way.
-    void agent
-      ?.status()
-      .then(setAgentStatus, () => {})
-      .finally(() => setAgentsOpen(true));
-    if (!agent) setAgentsOpen(true);
-  };
+  /** Runs an action that replaces the open record, asking first if edits would be lost. */
+  const leaveEntity = useCallback((run: () => void) => {
+    if (unsavedEdits.current) setHeldAction({ run });
+    else run();
+  }, []);
 
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
-  const showProject = (projectId: string) => {
-    if (projectId === targetProjectId) void store.reconnect();
-    else leaveEntity(() => setTargetProjectId(projectId));
+  const showProject = (id: string) => {
+    setAtLibrary(false);
+    if (id === targetProjectId) void store.reconnect();
+    else leaveEntity(() => setTargetProjectId(id));
   };
 
-  const closeDeleted = (projectId: string) => {
-    if (projectId !== targetProjectId) return;
+  const openFromLibrary = (id: string) => {
+    leavingWelcome.current = true;
+    showProject(id);
+  };
+  const closeDeleted = (id: string) => {
+    if (id !== targetProjectId) return;
     setTargetProjectId(null);
     syncWorkspace(null);
-    setOpenDialogShown(false);
+    closeOverlay();
   };
 
-  const openFromWelcome = (projectId: string) => {
+  // The library hides with the pressed button in it, which would drop keyboard focus.
+  useEffect(() => {
+    const arrived = projectId && projectId === targetProjectId && !atLibrary;
+    if (!arrived || !leavingWelcome.current) return;
+    leavingWelcome.current = false;
+    const field = centreRef.current?.querySelector<HTMLElement>("textarea:not(:disabled)");
+    (field ?? centreRef.current?.querySelector("main"))?.focus();
+  }, [projectId, targetProjectId, atLibrary]);
+
+  const leaveLibrary = () => {
     leavingWelcome.current = true;
-    showProject(projectId);
+    setAtLibrary(false);
   };
 
   const exportPatchAction = useExportPatch({
@@ -185,249 +195,297 @@ export function App({
     toasts: toastManager,
     pickDestination: pickPatchDestination,
   });
+
   const focusSeq = state.agentFocus?.seq ?? 0;
-
+  const followedSeq = useRef(0);
+  const { openTool, wide } = layout;
   useEffect(() => {
-    if (state.followAgent && focusSeq > 0 && !unsavedEdits.current) setWorkspaceTab("inspector");
-  }, [state.followAgent, focusSeq]);
+    const moved = state.followAgent && focusSeq !== followedSeq.current;
+    followedSeq.current = state.followAgent ? focusSeq : 0;
+    // On a narrow window this would cover the conversation being followed.
+    if (moved && focusSeq > 0 && wide && !unsavedEdits.current) openTool("entities");
+  }, [state.followAgent, focusSeq, wide, openTool]);
 
-  // The welcome screen unmounts with the pressed button, which would drop keyboard focus.
-  useEffect(() => {
-    if (!readyProjectId || !leavingWelcome.current) return;
-    leavingWelcome.current = false;
-    if (document.activeElement === document.body) inspectorTabRef.current?.focus();
-  }, [readyProjectId]);
-  const selectedSchema =
-    ready && state.selection
-      ? (ready.schemas.find((s) => s.id === state.selection?.schemaId) ?? null)
-      : null;
+  const openEntity = useCallback(
+    (selection: EntitySelection) => {
+      const show = () => {
+        store.selectEntity(selection);
+        openTool("entities", { focus: true });
+      };
+      const { selection: now } = store.getSnapshot();
+      const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
+      if (same) show();
+      else leaveEntity(show);
+    },
+    [leaveEntity, openTool, store],
+  );
+  const openBytes = useCallback(
+    (offset: number, bytesRev: number | null = null) => {
+      setViews(() => ({ offset: rowStart(offset), bytesRev }));
+      openTool("bytes", { focus: true });
+    },
+    [openTool, setViews],
+  );
+  const openChanges = useCallback(
+    (fromRev: number, toRev: number) => {
+      setViews(() => ({ comparison: { fromRev, pinnedTo: toRev, pages: [0], pagedTo: toRev } }));
+      openTool("changes", { focus: true });
+    },
+    [openTool, setViews],
+  );
+  const links = useMemo<ChatLinks>(
+    () => ({ openEntity, openBytes, openChanges }),
+    [openBytes, openChanges, openEntity],
+  );
+
+  const openAgents = () => {
+    // Setup is where unreadable settings get repaired, so open it either way.
+    void agent
+      ?.status()
+      .then(setAgentStatus, () => {})
+      .finally(() => setOverlay("agents"));
+    if (!agent) setOverlay("agents");
+  };
+  const hasAgents = agent !== undefined || client.mcp !== undefined;
+  const libraryActions = {
+    client,
+    onDeleted: closeDeleted,
+    onNewProject: () => setOverlay("new"),
+  };
 
   const canPlay = ready?.project.capabilities.some((c) => c.kind === "playtest" && c.available);
   const loadLatest = async () => {
-    try {
-      await client.invokeCommand("emu_reload_latest", { project_id: readyProjectId });
-    } catch (err) {
-      toastManager.add({
-        title: "The game could not be loaded",
-        description: parseErrorPayload(err).message,
-      });
-    }
+    layout.openDock();
+    await reloadRef.current?.();
   };
 
+  const toggleFollow = () => {
+    const enabled = !state.followAgent;
+    const { agentFocus: focus, selection } = state;
+    const moves =
+      enabled &&
+      focus &&
+      (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
+    if (moves) leaveEntity(() => store.setFollowAgent(true));
+    else store.setFollowAgent(enabled);
+  };
+
+  useShortcuts({
+    onPalette: () => {
+      if (overlay === "palette") closeOverlay();
+      else if (overlay === null && !isDialogOpen()) setOverlay("palette");
+    },
+    onDrawer: () => ready && layout.toggleDrawer(),
+    onDock: () => ready && layout.toggleDock(),
+    onEscape: () => {
+      if (layout.closeTop()) return true;
+      if (!atLibrary || !ready) return false;
+      leaveLibrary();
+      return true;
+    },
+  });
+
+  const escapeCloses = layout.canCloseTop || (atLibrary && ready !== null);
+  const schema = ready?.schemas.find((s) => s.id === selection?.schemaId);
   const inspector =
-    ready && state.selection && selectedSchema ? (
+    ready &&
+    selection &&
+    (schema ? (
       <SelectedRecord
         ready={ready}
-        schema={selectedSchema}
-        entityId={state.selection.entityId}
-        title={state.selection.label}
-        scheme={DEFAULT_SCHEME_ID}
+        schema={schema}
+        entityId={selection.entityId}
+        title={selection.label}
         client={client}
+        scheme={scheme}
         onReload={() => store.refresh()}
         onBeforeCommit={leaveEntity}
-        onNotify={(notice) => {
-          toastManager.add(notice);
-        }}
+        onNotify={notify}
         onUnsavedChange={trackUnsaved}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
       />
-    ) : state.selection ? (
-      <div>
-        <h2 className="wb-selection-heading crt-voice-names">{state.selection.label}</h2>
-        <p className="wb-palette-meta">
-          Schema: {state.selection.schemaId} · Entity ID: {state.selection.entityId}
-        </p>
-      </div>
-    ) : canOpen && !ready && state.connection.status !== "loading" ? (
-      <section aria-labelledby="welcome-heading">
-        <h2 id="welcome-heading" className="wb-selection-heading crt-voice-names">
-          Open a game to start
-        </h2>
-        <ProjectLibrary
-          // Reloads after the library dialog, which can rename or delete what this lists.
-          key={String(openDialogShown)}
-          client={client}
-          onOpened={openFromWelcome}
-          onDeleted={closeDeleted}
-          onNewProject={() => setNewProjectOpen(true)}
-          onOpenMcp={client.mcp ? openAgents : undefined}
-          onOpenAiSetup={client.agent ? openAgents : undefined}
-        />
-      </section>
     ) : (
-      <p className="wb-empty">
-        Press <kbd className="wb-kbd crt-voice-counts">⌘K</kbd> to jump to an entity.
-      </p>
-    );
+      <SlimAlert tone="info" title={`${selection.label}:`}>
+        this game has no editor for it.
+      </SlimAlert>
+    ));
+
+  const commits = {
+    onCommitted: () => store.refresh(),
+    onBeforeCommit: leaveEntity,
+    onNotify: notify,
+  };
+  const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
+  const pendingCount = ready?.proposals.filter((p) => p.status === "pending").length ?? 0;
 
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
         state={state}
-        onOpenPalette={() => setPaletteOpen(true)}
-        onOpenProject={canOpen ? () => setOpenDialogShown(true) : undefined}
-        onReconnect={() => {
-          void store.reconnect();
-        }}
-        explorer={
-          ready && ready.schemas.length > 0 ? (
-            <ul className="wb-schema-list">
-              {ready.schemas.map((schema) => (
-                <li key={schema.id} className="wb-schema-item">
-                  <strong>{schema.label}</strong>{" "}
-                  <span className="wb-palette-meta">({schema.fields.length} fields)</span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="wb-empty">
-              {state.connection.status === "error"
-                ? `Load error: ${state.connection.error.message}`
-                : state.connection.status === "idle"
-                  ? "No project open."
-                  : "No entity schemas loaded."}
-            </p>
-          )
+        layout={layout}
+        schemeId={scheme}
+        pendingCount={pendingCount}
+        atLibrary={atLibrary}
+        agent={hasAgents ? { status: agentStatus, onOpen: openAgents } : undefined}
+        onOpenPalette={() => setOverlay("palette")}
+        onOpenProject={canOpen ? () => setOverlay("open") : undefined}
+        onLibrary={canOpen && ready ? () => setAtLibrary((shown) => !shown) : undefined}
+        onReconnect={() => void store.reconnect()}
+        exportPatchAction={exportPatchAction}
+        onFollowAgent={ready ? toggleFollow : undefined}
+        centre={
+          <div ref={centreRef} className="ws-centre-stack">
+            {state.connection.status === "error" && (
+              <SlimAlert tone="danger" title="This project didn't open.">
+                {state.connection.error.message}
+              </SlimAlert>
+            )}
+            {showLibrary && (
+              <LibraryHome
+                {...libraryActions}
+                // Reloads after the library dialog, which can rename or delete what this lists.
+                key={String(overlay === "open")}
+                activeProjectId={projectId}
+                openTitle={project?.title}
+                onBack={leaveLibrary}
+                onOpened={openFromLibrary}
+              />
+            )}
+            {ready && project && (
+              <div className="ws-chat-slot" hidden={showLibrary}>
+                <AgentChatPane
+                  key={project.id}
+                  client={client}
+                  projectId={project.id}
+                  projectTitle={project.title}
+                  headRev={headRev}
+                  romSize={ready.project.header.rom_size}
+                  loadedRev={loadedRev}
+                  schemas={ready.schemas}
+                  activity={state.activity}
+                  proposals={ready.proposals}
+                  scheme={scheme}
+                  agentStatus={agentStatus}
+                  onSetUpAgent={openAgents}
+                  escapeCloses={escapeCloses}
+                  links={links}
+                  onLoadLatest={canPlay ? loadLatest : undefined}
+                  {...commits}
+                />
+              </div>
+            )}
+          </div>
         }
-        workspace={
-          ready ? (
-            <HexDiffView
-              key={ready.project.project.id}
+        drawer={
+          ready &&
+          project && (
+            <ToolPanels
+              key={project.id}
               client={client}
-              projectId={ready.project.project.id}
-              headRev={ready.project.project.head_rev}
+              projectId={project.id}
+              headRev={headRev}
               romSize={ready.project.header.rom_size}
               capabilities={ready.project.capabilities}
-              proposals={ready.proposals}
               schemas={ready.schemas}
-              onOpenEntity={openEntity}
-              tab={workspaceTab}
-              onTabChange={setWorkspaceTab}
+              proposals={ready.proposals}
+              activity={state.activity}
+              scheme={scheme}
+              tool={layout.tool}
+              views={views}
+              onViews={setViews}
+              onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
               map={(view, onViewChange) => (
                 <MapViewer
                   client={client}
-                  projectId={ready.project.project.id}
-                  headRev={ready.project.project.head_rev}
+                  projectId={project.id}
+                  headRev={headRev}
                   schemas={ready.schemas}
                   view={view}
                   onViewChange={onViewChange}
                   onSelectLinkedEntity={openEntity}
                 />
               )}
-              agent={
-                <AgentChatPane
-                  client={client}
-                  projectId={ready.project.project.id}
-                  headRev={ready.project.project.head_rev}
-                  romSize={ready.project.header.rom_size}
-                  loadedRev={loadedRev}
-                  schemas={ready.schemas}
-                  activity={state.activity}
-                  proposals={ready.proposals}
-                  onCommitted={() => store.refresh()}
-                  agentStatus={agentStatus}
-                  onSetUpAgent={openAgents}
-                  onLoadLatest={canPlay ? loadLatest : undefined}
-                  onBeforeCommit={leaveEntity}
-                  onNotify={(notice) => toastManager.add(notice)}
-                />
-              }
-              inspectorTabRef={inspectorTabRef}
-              onCommitted={() => store.refresh()}
-              onBeforeCommit={leaveEntity}
-              onNotify={(notice) => toastManager.add(notice)}
-            />
-          ) : (
-            inspector
-          )
-        }
-        exportPatchAction={exportPatchAction}
-        onOpenMcp={client.mcp ? openAgents : undefined}
-        followAgentControl={
-          <Tooltip
-            content={
-              state.followAgent
-                ? "Following Agent — click to stop jumping to agent focus"
-                : "Follow Agent — auto-jump the Inspector to the entity the agent is working on"
-            }
-          >
-            <Button
-              variant={state.followAgent ? "primary" : "secondary"}
-              size="sm"
-              className="wb-follow-btn"
-              aria-label="Follow Agent"
-              aria-pressed={state.followAgent}
-              onClick={() => {
-                const enabled = !state.followAgent;
-                const f = state.agentFocus;
-                const diff =
-                  enabled &&
-                  f &&
-                  (state.selection?.schemaId !== f.schemaId ||
-                    state.selection?.entityId !== f.entityId);
-                if (diff) leaveEntity(() => store.setFollowAgent(true));
-                else store.setFollowAgent(enabled);
+              onSelectEntity={(next) => {
+                if (next) return openEntity(next);
+                leaveEntity(() => {
+                  store.selectEntity(null);
+                  openTool("entities", { focus: true });
+                });
               }}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                className="wb-follow-icon"
-                aria-hidden="true"
-              >
-                <circle cx="8" cy="8" r="5" />
-                <circle cx="8" cy="8" r="1.5" className="wb-follow-dot" fill="currentColor" />
-              </svg>
-              <span>Follow</span>
-            </Button>
-          </Tooltip>
+              {...commits}
+            />
+          )
         }
         emulator={
           <EmulatorPane
             client={client}
             project={ready?.project ?? null}
+            scheme={scheme}
+            reloadRef={reloadRef}
+            onLookInside={() => setOverlay("inside")}
+            escapeCloses={escapeCloses}
             onLoadedRevChange={setLoadedRev}
-            onNotify={(notice) => toastManager.add(notice)}
             agentKeys={state.emuAgentKeys}
+            onNotify={notify}
           />
         }
-        activity={<ActivityStrip state={state} />}
       />
-      {(agent || client.mcp) && (
+      {hasAgents && (
         <AgentsDialog
-          open={agentsOpen}
-          onClose={() => setAgentsOpen(false)}
+          open={overlay === "agents"}
+          onClose={closeOverlay}
           agent={agent}
           mcp={client.mcp}
           status={agentStatus}
           onStatus={setAgentStatus}
         />
       )}
+      {ready && project && (
+        <LookInside
+          open={overlay === "inside"}
+          project={ready.project}
+          proposals={ready.proposals}
+          loadedRev={loadedRev}
+          onClose={closeOverlay}
+          onSchemeChange={(next) => setPicked({ projectId: project.id, scheme: next })}
+          onReviewSuggestions={() => {
+            closeOverlay();
+            setAtLibrary(false);
+          }}
+          onReload={
+            canPlay
+              ? () => {
+                  closeOverlay();
+                  void loadLatest();
+                }
+              : undefined
+          }
+          onCompareWith={(rev) => {
+            closeOverlay();
+            openChanges(rev - 1, rev);
+          }}
+          onShowOriginal={() => {
+            closeOverlay();
+            openBytes(0, 0);
+          }}
+        />
+      )}
       <ProjectLibraryDialog
-        open={openDialogShown}
-        onClose={() => setOpenDialogShown(false)}
-        client={client}
-        activeProjectId={readyProjectId ?? null}
+        {...libraryActions}
+        open={overlay === "open"}
+        onClose={closeOverlay}
+        activeProjectId={projectId}
+        onOpenAiSetup={hasAgents ? openAgents : undefined}
         onOpened={showProject}
-        onDeleted={closeDeleted}
-        onNewProject={() => setNewProjectOpen(true)}
-        onOpenMcp={client.mcp ? openAgents : undefined}
-        onOpenAiSetup={client.agent ? openAgents : undefined}
       />
       <NewProjectDialog
-        open={newProjectOpen}
-        onClose={() => setNewProjectOpen(false)}
+        open={overlay === "new"}
+        onClose={closeOverlay}
         client={client}
         pickRom={pickRom}
-        onCreated={openFromWelcome}
+        onCreated={openFromLibrary}
       />
       <DiscardEditsDialog
         open={heldAction !== null}
@@ -436,24 +494,15 @@ export function App({
           setHeldAction(null);
           heldAction?.run();
         }}
-        discardFocusRef={inspectorTabRef}
+        discardFocusRef={discardFocus}
       />
       <CommandPalette
-        open={paletteOpen}
+        open={overlay === "palette"}
         client={client}
         state={state}
-        onSelect={(sel) => {
-          const show = () => {
-            store.selectEntity(sel);
-            setWorkspaceTab("inspector");
-          };
-          const { selection } = state;
-          const same = selection?.schemaId === sel.schemaId && selection.entityId === sel.entityId;
-          if (same) show();
-          else leaveEntity(show);
-        }}
-        onClose={() => setPaletteOpen(false)}
-        fallbackFocusRef={inspectorTabRef}
+        onSelect={openEntity}
+        onClose={closeOverlay}
+        fallbackFocusRef={discardFocus}
       />
       <Toast.Viewport
         placement="bottom-end"

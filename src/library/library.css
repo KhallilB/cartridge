@@ -47,3 +47,24 @@
 .lib-footer-links {
   padding-top: var(--crt-space-2);
 }
+
+.lib-home {
+  height: 100%;
+  overflow: auto;
+  padding: var(--crt-space-7) var(--crt-space-5);
+  box-sizing: border-box;
+}
+
+.lib-home-column {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-4);
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.lib-home-column h2 {
+  margin: 0;
+  font-size: var(--crt-text-lg);
+  line-height: var(--crt-leading-heading);
+}

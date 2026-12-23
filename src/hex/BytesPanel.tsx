@@ -1,6 +1,7 @@
 import { Button, Input, Table } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
+import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ReadFailure } from "./ReadFailure";
 import {
@@ -17,6 +18,8 @@ export interface BytesPanelProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly rev: number;
+  readonly headRev: number;
+  readonly onShowLatest: () => void;
   readonly romSize: number;
   readonly offset: number;
   readonly onOffsetChange: (offset: number) => void;
@@ -26,6 +29,8 @@ export function BytesPanel({
   client,
   projectId,
   rev,
+  headRev,
+  onShowLatest,
   romSize,
   offset,
   onOffsetChange,
@@ -92,6 +97,19 @@ export function BytesPanel({
           </Button>
         </div>
       </div>
+      {rev !== headRev && (
+        <SlimAlert
+          tone="info"
+          title={`Showing ${formatVersionLabel(rev)}.`}
+          actions={
+            <Button variant="secondary" size="sm" onClick={onShowLatest}>
+              Show latest
+            </Button>
+          }
+        >
+          Your latest version is {formatVersionLabel(headRev)}.
+        </SlimAlert>
+      )}
       {error && <ReadFailure title="These bytes can't be read" message={error} onRetry={retry} />}
       {region && (
         <Table density="dense" className="hex-table crt-voice-counts">

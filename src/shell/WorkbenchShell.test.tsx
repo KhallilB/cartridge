@@ -1,47 +1,48 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import { createStudioStore } from "../state/studioStore";
 import { ActivityStrip } from "./ActivityStrip";
 import { CommandPalette } from "./CommandPalette";
-import { WorkbenchShell } from "./WorkbenchShell";
+import { WorkbenchShell, type WorkbenchShellProps } from "./WorkbenchShell";
+import { useWorkspaceLayout } from "./useWorkspaceLayout";
 
+function Shell(props: Omit<WorkbenchShellProps, "layout">) {
+  return <WorkbenchShell {...props} layout={useWorkspaceLayout()} />;
+}
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+});
 afterEach(() => {
   cleanup();
 });
 
 describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
-  it("renders fixed 3-pane landmarks, composable slots, and capability status bar", async () => {
-    const client = createPreviewStudioClient();
-    const store = createStudioStore(client);
+  it("puts the chat in the centre, with the drawer shut and the emulator beside it", async () => {
+    const store = createStudioStore(createPreviewStudioClient());
     await store.connect(PREVIEW_PROJECT_ID);
-
     render(
-      <WorkbenchShell
+      <Shell
         state={store.getSnapshot()}
         onOpenPalette={vi.fn()}
         onReconnect={vi.fn()}
-        explorer={<p>Explorer slot</p>}
-        workspace={<p>Workspace slot</p>}
+        centre={<main>Chat slot</main>}
+        drawer={<p>Drawer slot</p>}
         emulator={<p>Emulator slot</p>}
-        activity={<ActivityStrip state={store.getSnapshot()} />}
       />,
     );
-
-    expect(screen.getByRole("navigation", { name: "Explorer" })).toBeTruthy();
-    expect(screen.getByRole("main", { name: "Workspace" })).toBeTruthy();
-    const emulatorAside = screen.getByRole("complementary", { name: "Emulator" });
-    expect(emulatorAside).toBeTruthy();
-    expect(emulatorAside.querySelector(".wb-activity-well")).toBeNull();
-    expect(screen.getByText("Explorer slot")).toBeTruthy();
-    expect(screen.getByText("Workspace slot")).toBeTruthy();
-    expect(screen.getByText("Emulator slot")).toBeTruthy();
-    expect(screen.getByText(/clean-room-preview/i)).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Tools" })).toBeTruthy();
+    expect(screen.getByRole("main").textContent).toBe("Chat slot");
+    const emulator = screen.getByRole("complementary", { name: "Emulator" });
+    expect(emulator.textContent).toBe("Emulator slot");
+    expect(screen.queryByRole("complementary", { name: "Records panel" })).toBeNull();
+    expect(screen.getByText("Game recognised")).toBeTruthy();
   });
 
-  it("opens Cmd+K palette, searches entities via entity_search, selects with keyboard, and restores focus on Escape", async () => {
+  it("opens Cmd+K palette, searches records via entity_search, selects with keyboard, and restores focus on Escape", async () => {
     const client = createPreviewStudioClient();
     const invokeSpy = vi.spyOn(client, "invokeCommand");
     const store = createStudioStore(client);
@@ -137,7 +138,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     await store.connect(PREVIEW_PROJECT_ID);
 
     const { rerender } = render(<ActivityStrip state={store.getSnapshot()} />);
-    expect(screen.getByText(/Nothing has happened yet/i)).toBeTruthy();
+    expect(screen.getByText("Nothing has happened yet.")).toBeTruthy();
 
     act(() => {
       client.emitPreviewEvent?.({
@@ -230,8 +231,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(await screen.findByText(/CARTRIDGE_HB \(Preview\) · Original/)).toBeTruthy();
 
     rejectImport = true;
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     const libDialog = await screen.findByRole("dialog", { name: "Project library" });
     fireEvent.click(within(libDialog).getByRole("button", { name: "+ New Project" }));
     const newDialog = await screen.findByRole("dialog", { name: "New project" });
@@ -261,14 +262,14 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       },
     };
     render(<App client={client} pickRom={async () => "/games/hack.gba"} />);
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     const libDialog = await screen.findByRole("dialog", { name: "Project library" });
     fireEvent.click(within(libDialog).getByRole("button", { name: "+ New Project" }));
     const dialog = await screen.findByRole("dialog", { name: "New project" });
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    expect(document.querySelector('[aria-label="Command palette"]')).toBeNull();
+    expect(document.querySelector('[aria-label="Find a record"]')).toBeNull();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Choose .gba file" }));
     fireEvent.click(await within(dialog).findByRole("button", { name: "Create project" }));
@@ -290,28 +291,13 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       invokeCommand: async () => ({ items: [], next_offset: null }),
     };
     render(<App client={client} />);
-    fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Open / Switch Project…" }));
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Close" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   });
 
-  it("returns to the Inspector tab when an entity is picked from the palette", async () => {
-    render(<App client={createPreviewStudioClient()} />);
-    const bytesTab = await screen.findByRole("tab", { name: "Bytes" });
-    bytesTab.focus();
-    fireEvent.click(bytesTab);
-    expect(screen.getByText(/browser preview has no ROM/)).toBeTruthy();
-
-    fireEvent.keyDown(window, { key: "k", metaKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
-    await waitFor(() => expect(document.activeElement).toBe(bytesTab));
-    expect(screen.getByRole("tab", { name: "Inspector" }).getAttribute("aria-selected")).toBe(
-      "true",
-    );
-  });
-
-  it("moves focus to the Inspector tab when the pick closes the panel that had it", async () => {
+  it("keeps focus in the drawer when a pick replaces the panel that had it", async () => {
     const preview = createPreviewStudioClient();
     const client: StudioClient = {
       ...preview,
@@ -324,14 +310,15 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       },
     };
     render(<App client={client} />);
-    fireEvent.click(await screen.findByRole("tab", { name: "Bytes" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Bytes" }));
     const field = await screen.findByLabelText("Go to offset");
     field.focus();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
     await waitFor(() => expect(field.isConnected).toBe(false));
-    expect(document.activeElement).toBe(screen.getByRole("tab", { name: "Inspector" }));
+    const drawer = screen.getByRole("complementary", { name: "Records panel" });
+    await waitFor(() => expect(document.activeElement).toBe(drawer));
   });
 
   it("moves focus into the workspace after a game is opened from the welcome screen", async () => {
@@ -354,8 +341,8 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const createBtn = await screen.findByRole("button", { name: "Create project" });
     createBtn.focus();
     fireEvent.click(createBtn);
-    const inspectorTab = await screen.findByRole("tab", { name: "Inspector" });
-    await waitFor(() => expect(document.activeElement).toBe(inspectorTab));
+    const chat = await screen.findByRole("main", { name: "Agent chat" });
+    await waitFor(() => expect(document.activeElement).toBe(chat));
   });
 
   it("reconnects when the project that failed to load is opened again", async () => {
@@ -379,7 +366,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
     fireEvent.click(await screen.findByRole("button", { name: "Choose .gba file" }));
     fireEvent.click(await screen.findByRole("button", { name: "Create project" }));
-    expect(await screen.findByText(/Load error: db: locked/)).toBeTruthy();
+    expect(await screen.findByText(/db: locked/)).toBeTruthy();
 
     broken = false;
     fireEvent.click(screen.getByRole("button", { name: "+ New Project" }));
@@ -405,7 +392,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     );
 
     expect(screen.getByRole("dialog", { name: "Find a record" })).toBeTruthy();
-    expect(screen.getByText(/Open a game to search its records/i)).toBeTruthy();
+    expect(screen.getByText("Open a game to search its records.")).toBeTruthy();
   });
 
   it("traps Tab and Shift+Tab focus inside the open CommandPalette", async () => {
@@ -456,83 +443,20 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const idleSnap = store.getSnapshot();
 
     const { container, rerender } = render(
-      <WorkbenchShell
-        state={idleSnap}
-        onOpenPalette={vi.fn()}
-        onReconnect={vi.fn()}
-        activity={<ActivityStrip state={idleSnap} />}
-      />,
+      <Shell state={idleSnap} onOpenPalette={vi.fn()} onReconnect={vi.fn()} />,
     );
 
-    const shell = container.querySelector(".wb-shell");
+    const shell = container.querySelector(".ws-shell");
     expect(shell?.hasAttribute("data-density")).toBe(false);
     expect(shell?.getAttribute("data-scheme")).toBe("smoke");
-    expect(screen.getByRole("toolbar", { name: "Workbench actions" })).toBeTruthy();
+    expect(screen.getByRole("toolbar", { name: "Project actions" })).toBeTruthy();
     expect(screen.getByRole("status")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Density|Compact|Comfortable/i })).toBeNull();
 
     await store.connect(PREVIEW_PROJECT_ID);
     const readySnap = store.getSnapshot();
-    rerender(
-      <WorkbenchShell
-        state={readySnap}
-        onOpenPalette={vi.fn()}
-        onReconnect={vi.fn()}
-        activity={<ActivityStrip state={readySnap} />}
-      />,
-    );
+    rerender(<Shell state={readySnap} onOpenPalette={vi.fn()} onReconnect={vi.fn()} />);
     expect(shell?.getAttribute("data-scheme")).toBe("cobalt");
-  });
-
-  it("renders Resync as an icon-only button with tooltip and reflects live resyncing state", async () => {
-    const client = createPreviewStudioClient();
-    const store = createStudioStore(client);
-    await store.connect(PREVIEW_PROJECT_ID);
-    const readySnap = store.getSnapshot();
-    const onReconnect = vi.fn();
-
-    const { rerender } = render(
-      <WorkbenchShell state={readySnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
-    );
-
-    const resyncBtn = screen.getByRole("button", { name: "Resync workspace" });
-    expect(resyncBtn.textContent?.trim()).toBe("");
-    const icon = resyncBtn.querySelector("svg");
-    expect(icon?.getAttribute("aria-hidden")).toBe("true");
-    expect(resyncBtn.getAttribute("aria-busy")).toBeNull();
-
-    fireEvent.click(resyncBtn);
-    expect(onReconnect).toHaveBeenCalledTimes(1);
-
-    fireEvent.focus(resyncBtn);
-    await waitFor(() => {
-      expect(screen.getByText("Resync workspace")).toBeTruthy();
-    });
-
-    if (readySnap.connection.status !== "ready") {
-      throw new Error("Expected ready connection snapshot");
-    }
-    const resyncingSnap = {
-      ...readySnap,
-      connection: { ...readySnap.connection, resyncing: true },
-    };
-    rerender(
-      <WorkbenchShell state={resyncingSnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
-    );
-    expect(screen.getByRole("button", { name: "Resync workspace" }).getAttribute("aria-busy")).toBe(
-      "true",
-    );
-
-    const loadingSnap = {
-      ...readySnap,
-      connection: { status: "loading" as const, projectId: PREVIEW_PROJECT_ID },
-    };
-    rerender(
-      <WorkbenchShell state={loadingSnap} onOpenPalette={vi.fn()} onReconnect={onReconnect} />,
-    );
-    expect(screen.getByRole("button", { name: "Resync workspace" }).getAttribute("aria-busy")).toBe(
-      "true",
-    );
   });
 
   it("collapses Activity tray by default, toggles accessibly, and preserves live StudioEvent updates arriving while collapsed", async () => {
@@ -540,9 +464,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     render(<App client={client} />);
 
-    await waitFor(() => {
-      expect(screen.getByText(/clean-room-preview/i)).toBeTruthy();
-    });
+    await screen.findByText("Game recognised");
 
     const toggleBtn = screen.getByRole("button", { name: /Activity/i });
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
@@ -551,7 +473,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const trayRegion = controlsId ? document.getElementById(controlsId) : null;
     expect(trayRegion).toBeTruthy();
     expect(trayRegion?.hidden).toBe(true);
-    expect(screen.getByRole("status").textContent).toContain("seq 0");
+    expect(toggleBtn.textContent).toBe("Activity");
 
     // Emit live events while the tray is collapsed; studioStore subscription must stay active.
     act(() => {
@@ -571,7 +493,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       });
     });
 
-    expect(screen.getByRole("status").textContent).toContain("seq 2");
+    expect(toggleBtn.textContent).toBe("Activity (2)");
     expect(screen.queryByText("Updated starter stats")).toBeNull();
 
     // Expand tray: all events that arrived while collapsed appear immediately.
@@ -588,62 +510,49 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(trayRegion?.hidden).toBe(true);
   });
 
-  it("organizes the topbar into 3 zones with project actions tucked inside the Project menu", async () => {
-    const client = createPreviewStudioClient();
-    const store = createStudioStore(client);
+  it("keeps project actions in the Project menu, and shows there when a resync is running", async () => {
+    const store = createStudioStore(createPreviewStudioClient());
     await store.connect(PREVIEW_PROJECT_ID);
-    const onOpenProject = vi.fn();
-    const onExportPatch = vi.fn();
-    const onOpenMcp = vi.fn();
-    const onReconnect = vi.fn();
-
-    render(
-      <WorkbenchShell
-        state={store.getSnapshot()}
+    const state = store.getSnapshot();
+    if (state.connection.status !== "ready") throw new Error("Preview failed");
+    const [onOpenProject, onLibrary, onExport, onOpen, onReconnect] = Array.from(
+      { length: 5 },
+      () => vi.fn(),
+    );
+    const shell = (resyncing: boolean) => (
+      <Shell
+        state={{ ...state, connection: { ...ready, resyncing } }}
         onOpenPalette={vi.fn()}
-        onReconnect={onReconnect}
+        onReconnect={onReconnect as () => void}
         onOpenProject={onOpenProject}
+        onLibrary={onLibrary}
         exportPatchAction={{
           busy: false,
           disabled: false,
           reason: null,
-          onExport: onExportPatch,
+          onExport: onExport as () => void,
         }}
-        onOpenMcp={onOpenMcp}
-      />,
+        agent={{ status: null, onOpen: onOpen as () => void }}
+      />
     );
-
-    // Low-frequency actions are no longer cluttering the topbar directly.
-    expect(screen.queryByRole("button", { name: "Open…" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Export patch…" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Connect MCP…" })).toBeNull();
-
-    // Opening the Project menu exposes Open/Switch, Export patch, Connect MCP, and Resync.
-    const projectTrigger = screen.getByRole("button", { name: /Project menu:/i });
-    fireEvent.click(projectTrigger);
-
-    const openItem = await screen.findByRole("menuitem", { name: "Open / Switch Project…" });
-    const exportItem = screen.getByRole("menuitem", { name: "Export patch…" });
-    const mcpItem = screen.getByRole("menuitem", { name: "Connect MCP…" });
-    const resyncItem = screen.getByRole("menuitem", { name: "Resync workspace" });
-
-    fireEvent.click(openItem);
-    expect(onOpenProject).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(projectTrigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Export patch…" }));
-    expect(onExportPatch).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(projectTrigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Connect MCP…" }));
-    expect(onOpenMcp).toHaveBeenCalledTimes(1);
-
-    fireEvent.click(projectTrigger);
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Resync workspace" }));
-    expect(onReconnect).toHaveBeenCalledTimes(1);
-
-    expect(exportItem).toBeTruthy();
-    expect(mcpItem).toBeTruthy();
-    expect(resyncItem).toBeTruthy();
+    const ready = state.connection;
+    const { rerender } = render(shell(false));
+    const trigger = screen.getByRole("button", { name: "Project menu" });
+    for (const [name, action] of [
+      ["Open another game…", onOpenProject],
+      ["Library", onLibrary],
+      ["Export patch…", onExport],
+      ["Agent settings…", onOpen],
+      ["Refresh", onReconnect],
+    ] as const) {
+      expect(screen.queryByRole("menuitem", { name })).toBeNull();
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole("menuitem", { name }));
+      expect(action).toHaveBeenCalledTimes(1);
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    }
+    expect(trigger.getAttribute("aria-busy")).toBe("false");
+    rerender(shell(true));
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
   });
 });

@@ -1,12 +1,17 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
 import type { ProposalSummary, StudioEvent } from "../ipc/types";
 import { createStudioStore } from "../state/studioStore";
 
+beforeEach(() => {
+  window.innerWidth = 1440;
+});
 afterEach(cleanup);
+
+const drawer = () => within(screen.getByRole("complementary", { name: / panel$/ }));
 
 function makeFocusEvent(seq: number, entityId: string, summary: string): StudioEvent {
   return {
@@ -18,7 +23,7 @@ function makeFocusEvent(seq: number, entityId: string, summary: string): StudioE
   };
 }
 
-describe("Follow Agent mode", () => {
+describe("Follow agent mode", () => {
   it("tracks agent.focus without hijacking selection when off, and follows when enabled", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);
@@ -36,7 +41,7 @@ describe("Follow Agent mode", () => {
     expect(store.getSnapshot().selection?.entityId).toBe("hdr-checksum");
   });
 
-  it("highlights active entity with pulsing Agent badge and completes E2E propose -> approve -> undo flow", async () => {
+  it("highlights active entity with pulsing Agent badge and completes E2E propose -> approve -> rewind flow", async () => {
     const scrollSpy = vi.fn();
     Element.prototype.scrollIntoView = scrollSpy;
 
@@ -99,7 +104,7 @@ describe("Follow Agent mode", () => {
     const client = { ...base, invokeCommand: invokeSpy };
     const { container } = render(<App client={client} />);
 
-    const followToggle = await screen.findByRole("button", { name: "Follow Agent" });
+    const followToggle = await screen.findByRole("button", { name: "Follow agent" });
     fireEvent.click(followToggle);
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Editing title offset"));
@@ -111,7 +116,7 @@ describe("Follow Agent mode", () => {
     });
     expect(screen.getByText("Agent")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+    fireEvent.click(drawer().getByRole("button", { name: "Approve" }));
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith("changes_commit", {
         project_id: PREVIEW_PROJECT_ID,
@@ -119,9 +124,9 @@ describe("Follow Agent mode", () => {
       });
     });
 
-    fireEvent.click(screen.getByRole("tab", { name: "Changes" }));
-    const undoBtn = await screen.findByRole("button", { name: "Restore v1" });
-    fireEvent.click(undoBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Changes" }));
+    const rewindBtn = await screen.findByRole("button", { name: "Restore v1" });
+    fireEvent.click(rewindBtn);
 
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith(
@@ -139,7 +144,7 @@ describe("Follow Agent mode", () => {
     });
   });
 
-  it("guards unsaved edits against Follow Agent navigation and exposes project-wide replace_rom in Layer 1 mode", async () => {
+  it("guards unsaved edits against Follow agent navigation and offers project-wide replace_rom in the chat", async () => {
     const base = createPreviewStudioClient();
     const replaceProp: ProposalSummary = {
       id: "prop-bps-l1",
@@ -167,9 +172,9 @@ describe("Follow Agent mode", () => {
     render(<App client={client} />);
 
     // Project-wide replace_rom proposal is visible with no entity selected.
-    const inspector = await screen.findByRole("tabpanel", { name: "Inspector" });
-    expect(await within(inspector).findByText(/512 bytes changed/)).toBeTruthy();
-    fireEvent.click(within(inspector).getByRole("button", { name: "Reject" }));
+    const chat = await screen.findByRole("main", { name: "Agent chat" });
+    expect(await within(chat).findByText(/512 bytes changed/)).toBeTruthy();
+    fireEvent.click(within(chat).getByRole("button", { name: "Reject" }));
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith("changes_reject", {
         project_id: PREVIEW_PROJECT_ID,
@@ -178,8 +183,8 @@ describe("Follow Agent mode", () => {
       });
     });
 
-    // Enable Follow Agent, jump to hdr-title, make an unsaved edit, then receive another focus.
-    const followToggle = screen.getByRole("button", { name: "Follow Agent" });
+    // Enable Follow agent, jump to hdr-title, make an unsaved edit, then receive another focus.
+    const followToggle = screen.getByRole("button", { name: "Follow agent" });
     fireEvent.click(followToggle);
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Title"));
     const offsetInput = await screen.findByLabelText("Offset");
@@ -188,9 +193,9 @@ describe("Follow Agent mode", () => {
     // Incoming agent.focus while dirty must not discard the unsaved edit.
     client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checksum"));
     expect((screen.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
-    expect(screen.getAllByText(/rom_sections#hdr-title/).length).toBeGreaterThan(0);
+    expect(drawer().getByText(/hdr-title/)).toBeTruthy();
 
-    // Toggling Follow Agent off then back on asks before discarding unsaved edits.
+    // Toggling Follow agent off then back on asks before discarding unsaved edits.
     fireEvent.click(followToggle);
     fireEvent.click(followToggle);
     expect(await screen.findByRole("dialog")).toBeTruthy();
@@ -232,6 +237,6 @@ describe("Follow Agent mode", () => {
     await waitFor(() => expect(screen.queryByRole("button", { name: "Approve" })).toBeNull());
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Still working"));
-    expect(await screen.findByText(/· seq 1$/)).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Activity (1)" })).toBeTruthy();
   });
 });

@@ -1,0 +1,453 @@
+import type { EntityRecord, FieldValue } from "../inspector/model";
+import type { AgentAccess, StudioClient } from "../ipc/client";
+import type {
+  AgentStatus,
+  CapabilityDescriptor,
+  CheckpointRecord,
+  EntitySchema,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/types";
+
+export const FAKE_PROJECT_ID = "fake-dungeon";
+const ROM_SIZE = 8192;
+const ENEMY_BASE = 0x200;
+const ENEMY_STRIDE = 16;
+
+const int = (name: string, label: string, kind: "u8" | "u16", min: number, max: number) => ({
+  name,
+  label,
+  field_type: { kind },
+  constraints: { min, max, readonly: false },
+});
+
+/** Clean-room homebrew data: no retail names, offsets or art. */
+const SCHEMAS: readonly EntitySchema[] = [
+  {
+    id: "enemies",
+    label: "Enemies",
+    fields: [
+      {
+        name: "name",
+        label: "Name",
+        field_type: { kind: "text", max_len: 12 },
+        constraints: { min: null, max: null, readonly: false },
+      },
+      int("level", "Level", "u8", 1, 100),
+      int("hp", "Hit points", "u16", 1, 999),
+    ],
+  },
+  {
+    id: "rooms",
+    label: "Rooms",
+    fields: [int("light", "Light level", "u8", 0, 15)],
+  },
+];
+
+const ENEMIES = ["Moss Guard", "Lantern Bat", "Clay Knight", "Tide Priest", "Ash Hound"];
+const ROOMS = ["Entry Hall", "Flooded Stair", "Kiln"];
+
+type World = ReadonlyMap<string, EntityRecord>;
+const keyOf = (schemaId: string, entityId: string) => `${schemaId}#${entityId}`;
+
+function firstWorld(): World {
+  const world = new Map<string, EntityRecord>();
+  ENEMIES.forEach((name, i) => {
+    const fields: Record<string, FieldValue> = {
+      name: { kind: "text", value: name },
+      level: { kind: "u8", value: 8 + i * 3 },
+      hp: { kind: "u16", value: 40 + i * 25 },
+    };
+    world.set(keyOf("enemies", `${i}`), { schema_id: "enemies", id: `${i}`, fields });
+  });
+  ROOMS.forEach((_, i) => {
+    const fields: Record<string, FieldValue> = { light: { kind: "u8", value: 4 + i } };
+    world.set(keyOf("rooms", `${i}`), { schema_id: "rooms", id: `${i}`, fields });
+  });
+  return world;
+}
+
+const labelOf = ({ schema_id, id, fields }: EntityRecord) =>
+  schema_id === "rooms" ? (ROOMS[Number(id)] ?? id) : String(fields.name?.value ?? id);
+
+const levelOffset = (entityId: string) => ENEMY_BASE + Number(entityId) * ENEMY_STRIDE;
+
+function romOf(world: World): Uint8Array {
+  const rom = Uint8Array.from({ length: ROM_SIZE }, (_, i) => (i * 31) & 0xff);
+  for (const { schema_id, id, fields } of world.values()) {
+    if (schema_id !== "enemies") continue;
+    const hp = Number(fields.hp?.value ?? 0);
+    rom.set([Number(fields.level?.value ?? 0), 0, hp & 0xff, hp >> 8], levelOffset(id));
+  }
+  return rom;
+}
+
+export interface FakeStudioOptions {
+  readonly mode?: StudioClient["mode"];
+  /** Pause between streamed events; 0 keeps tests instant. */
+  readonly delayMs?: number;
+  readonly configured?: boolean;
+  readonly capabilities?: readonly CapabilityDescriptor[];
+}
+
+const CAPABILITIES: readonly CapabilityDescriptor[] = [
+  { kind: "hex_inspect", available: true, reason: null },
+  { kind: "byte_diff", available: true, reason: null },
+  { kind: "entity_read", available: true, reason: null },
+  { kind: "entity_edit", available: true, reason: null },
+  { kind: "map_view", available: false, reason: "this game has no map adapter" },
+  { kind: "patch_export", available: true, reason: null },
+  { kind: "playtest", available: true, reason: null },
+];
+
+/** In-memory stand-in for the Rust runtime: same commands, payload shapes and error codes. */
+export function createFakeStudio(options: FakeStudioOptions = {}) {
+  const { mode = "preview", delayMs = 0, capabilities = CAPABILITIES } = options;
+  const listeners = new Set<(event: StudioEvent) => void>();
+  const worlds: World[] = [firstWorld()];
+  const proposals = new Map<string, ProposalSummary>();
+  const checkpoints: CheckpointRecord[] = [];
+  const calls: [string, Record<string, unknown>][] = [];
+  const prompts: string[] = [];
+  let seq = 0;
+  let turn = 0;
+  let cancelled = false;
+  const emu = { rev: null as number | null, frame: 0, paused: false, speed: 1 };
+  let agentStatus: AgentStatus = {
+    configured: options.configured ?? true,
+    provider: "open_ai_compatible",
+    model: options.configured === false ? null : "local-model",
+    base_url: "http://127.0.0.1:11434/v1",
+    has_key: false,
+  };
+
+  const head = () => worlds.length - 1;
+  const now = () => Math.floor(Date.now() / 1000);
+  const fail = (code: string, message: string): never => {
+    throw { code, message };
+  };
+  const at = (rev: unknown): World =>
+    worlds[typeof rev === "number" ? rev : head()] ?? fail("NOT_FOUND", "no such revision");
+
+  const emit = (kind: string, payload: unknown) => {
+    seq += 1;
+    const event = { seq, project_id: FAKE_PROJECT_ID, kind, payload, timestamp_ms: Date.now() };
+    for (const listener of listeners) listener(event);
+  };
+
+  const commit = (world: World) => {
+    worlds.push(world);
+    emit("revision.committed", { project_id: FAKE_PROJECT_ID, rev: head() });
+    return { project_id: FAKE_PROJECT_ID, rev: head() };
+  };
+
+  const stage = (id: string, patch: unknown, expected: number): ProposalSummary => {
+    const proposal: ProposalSummary = {
+      id,
+      project_id: FAKE_PROJECT_ID,
+      request_id: `req-${id}`,
+      expected_revision: expected,
+      patch_json: JSON.stringify(patch),
+      status: "pending",
+      reject_reason: null,
+      expires_at: now() + 900,
+      created_at: now(),
+    };
+    proposals.set(id, proposal);
+    emit("proposal.created", proposal);
+    return proposal;
+  };
+
+  const emulatorStatus = () => ({
+    project_id: emu.rev === null ? null : FAKE_PROJECT_ID,
+    loaded_rev: emu.rev,
+    loaded_artifact_sha256: emu.rev === null ? null : `sha-${emu.rev}`,
+    core_version: emu.rev === null ? null : "fake",
+    frame: emu.frame,
+    paused: emu.paused,
+    speed: emu.speed,
+    keys: 0,
+  });
+
+  const snapshot = () => ({
+    project: {
+      id: FAKE_PROJECT_ID,
+      title: "Lantern Keep",
+      base_blob_sha256: "sha-0",
+      head_rev: head(),
+      created_at: 1_760_000_000,
+    },
+    header: {
+      platform_id: "gba",
+      title: "LANTERNKEEP",
+      game_code: "CHB0",
+      maker_code: "00",
+      version: 0,
+      header_checksum_valid: true,
+      rom_size: ROM_SIZE,
+      sha256: "sha-0",
+    },
+    head_blob_sha256: `sha-${head()}`,
+    capabilities,
+  });
+
+  const settle = (id: unknown, status: string) => {
+    const found = proposals.get(String(id)) ?? fail("NOT_FOUND", "no such proposal");
+    if (found.status !== "pending") fail("PROPOSAL_CONSUMED", `already ${found.status}`);
+    const next = { ...found, status };
+    proposals.set(found.id, next);
+    return next;
+  };
+
+  const handlers: Record<string, (p: Record<string, unknown>) => unknown> = {
+    project_get: snapshot,
+    project_open: snapshot,
+    project_list: () => [snapshot().project],
+    entity_schemas: () => ({
+      project_id: FAKE_PROJECT_ID,
+      rev: head(),
+      profile_id: "lantern-keep",
+      schemas: SCHEMAS,
+    }),
+    proposal_list: () => [...proposals.values()],
+    entity_search: (p) => {
+      const query = String(p.query ?? "").toLowerCase();
+      const items = [...at(p.rev).values()]
+        .filter((r) => r.schema_id === p.schema_id && labelOf(r).toLowerCase().includes(query))
+        .map((r) => ({ id: r.id, label: labelOf(r) }));
+      return {
+        project_id: FAKE_PROJECT_ID,
+        rev: head(),
+        schema_id: p.schema_id,
+        items,
+        total: items.length,
+        offset: 0,
+        limit: Number(p.limit ?? 50),
+        truncated: false,
+        next_offset: null,
+      };
+    },
+    entity_get: (p) => ({
+      project_id: FAKE_PROJECT_ID,
+      rev: p.rev ?? head(),
+      record:
+        at(p.rev).get(keyOf(String(p.schema_id), String(p.entity_id))) ??
+        fail("NOT_FOUND", "no such entity"),
+    }),
+    entity_get_batch: (p) => ({
+      project_id: FAKE_PROJECT_ID,
+      rev: p.rev ?? head(),
+      records: (p.entity_ids as string[]).flatMap(
+        (id) => at(p.rev).get(keyOf(String(p.schema_id), id)) ?? [],
+      ),
+    }),
+    entity_propose: (p) =>
+      stage(
+        `prop-${proposals.size + 1}`,
+        {
+          kind: "byte_patches",
+          schema_id: p.schema_id,
+          entity_id: p.entity_id,
+          fields: p.fields,
+          patches: [{ offset: levelOffset(String(p.entity_id)), bytes: [0] }],
+        },
+        Number(p.expected_revision),
+      ),
+    changes_revert_propose: (p) =>
+      stage(
+        String(p.id),
+        { kind: "revert_to_revision", target_revision: p.target_revision },
+        Number(p.expected_revision),
+      ),
+    changes_commit: (p) => {
+      const found = proposals.get(String(p.proposal_id)) ?? fail("NOT_FOUND", "no such proposal");
+      if (found.expected_revision !== head()) fail("REVISION_CONFLICT", "the game moved on");
+      settle(found.id, "committed");
+      const patch = JSON.parse(found.patch_json);
+      if (patch.kind === "revert_to_revision") return commit(at(patch.target_revision));
+      const key = keyOf(patch.schema_id, patch.entity_id);
+      const before = at(head()).get(key) ?? fail("NOT_FOUND", "no such entity");
+      const after = { ...before, fields: { ...before.fields, ...patch.fields } };
+      return commit(new Map(at(head())).set(key, after));
+    },
+    changes_reject: (p) => {
+      const next = settle(p.proposal_id, "rejected");
+      emit("proposal.rejected", next);
+      return next;
+    },
+    checkpoint_list: (p) => ({
+      project_id: FAKE_PROJECT_ID,
+      items: [...checkpoints].reverse(),
+      total: checkpoints.length,
+      offset: 0,
+      limit: Number(p.limit),
+      truncated: false,
+      next_offset: null,
+    }),
+    checkpoint_pin: (p) => {
+      const record: CheckpointRecord = {
+        id: `chk-${checkpoints.length + 1}`,
+        project_id: FAKE_PROJECT_ID,
+        rev: Number(p.rev),
+        label: String(p.label),
+        kind: "manual",
+        summary: "",
+        blob_sha256: `sha-${p.rev}`,
+        created_at: now(),
+      };
+      checkpoints.push(record);
+      emit("checkpoint.pinned", record);
+      return record;
+    },
+    checkpoint_rewind: (p) => {
+      const found = checkpoints.find((c) => c.id === p.checkpoint_id);
+      return commit(at(found?.rev ?? fail("NOT_FOUND", "no such checkpoint")));
+    },
+    rom_read_region: (p) => {
+      const from = Number(p.offset);
+      const bytes = [...romOf(at(p.rev)).slice(from, from + Number(p.len))];
+      return { rev: p.rev ?? head(), offset: from, len: bytes.length, bytes };
+    },
+    rom_diff: (p) => {
+      const [before, after] = [romOf(at(p.from_rev)), romOf(at(p.to_rev))];
+      const hunks = [...before.keys()]
+        .filter((i) => i >= Number(p.start_offset) && before[i] !== after[i])
+        .map((i) => ({ offset: i, base_bytes: [before[i]], new_bytes: [after[i]] }));
+      return { hunks, total_hunks: hunks.length, next_offset: null };
+    },
+    emu_capture_frame: () =>
+      emu.rev === null
+        ? fail("EMULATOR_NOT_LOADED", "no game")
+        : { status: emulatorStatus(), frame_sha256: `f${emu.frame}` },
+    emu_reload_latest: () => {
+      emu.rev = head();
+      emu.frame = 0;
+      return emulatorStatus();
+    },
+    emu_pause: (p) => {
+      emu.paused = p.paused === true;
+      return emulatorStatus();
+    },
+    emu_set_speed: (p) => {
+      emu.speed = Number(p.multiplier);
+      return emulatorStatus();
+    },
+    emu_step_frames: () => {
+      emu.frame += 1;
+      return emulatorStatus();
+    },
+    emu_input: emulatorStatus,
+    emu_save_state: () => ({ artifact_sha256: `sha-${emu.rev}`, core_version: "fake" }),
+    emu_load_state: emulatorStatus,
+  };
+
+  const invokeCommand: StudioClient["invokeCommand"] = async (name, params) => {
+    if (name !== "emu_capture_frame") calls.push([name, params]);
+    const handler = handlers[name] ?? fail("UNKNOWN_COMMAND", `unknown command: ${name}`);
+    return handler(params);
+  };
+
+  const wait = () =>
+    delayMs > 0 ? new Promise((resolve) => setTimeout(resolve, delayMs)) : Promise.resolve();
+
+  const say = async (turnId: string, text: string) => {
+    // One chunk per message without a delay: a re-render per word would dominate the tests.
+    for (const delta of delayMs > 0 ? (text.match(/\S+\s*/g) ?? []) : [text]) {
+      if (cancelled) throw { code: "TURN_CANCELLED", message: "agent turn cancelled" };
+      emit("agent.message", { turn_id: turnId, delta, done: false });
+      await wait();
+    }
+  };
+
+  const useTool = async (turnId: string, tool: string, params: Record<string, unknown>) => {
+    const call = { turn_id: turnId, call_id: `call-${seq}`, tool };
+    emit("agent.tool_call", { ...call, status: "started" });
+    await wait();
+    const result = await invokeCommand(tool, { project_id: FAKE_PROJECT_ID, ...params });
+    emit("agent.tool_call", { ...call, status: "completed", result });
+  };
+
+  const agent: AgentAccess = {
+    configure: async (input) => {
+      agentStatus = {
+        configured: true,
+        provider: input.provider,
+        model: input.model,
+        base_url: input.base_url ?? null,
+        has_key: Boolean(input.api_key),
+      };
+      return agentStatus;
+    },
+    status: async () => agentStatus,
+    testConnection: async (input) => ({ ok: true, provider: input.provider, model: input.model }),
+    cancelTurn: async () => {
+      cancelled = true;
+      return true;
+    },
+    newChat: async () => {
+      cancelled = true;
+      emit("agent.chat_cleared", {});
+    },
+    sendMessage: async ({ prompt }) => {
+      cancelled = false;
+      prompts.push(prompt);
+      turn += 1;
+      const turnId = `turn-${turn}`;
+      emit("agent.prompt", { turn_id: turnId, text: prompt });
+      try {
+        await say(turnId, "I'll check how the enemies line up first.");
+        await useTool(turnId, "entity_search", { schema_id: "enemies", query: "" });
+        await useTool(turnId, "entity_get_batch", {
+          schema_id: "enemies",
+          entity_ids: ["0", "1", "2"],
+        });
+        await say(
+          turnId,
+          [
+            "## What I found",
+            "",
+            "The **Clay Knight** jumps past its neighbours:",
+            "",
+            "| Enemy | Level | Hit points |",
+            "| --- | ---: | ---: |",
+            "| Moss Guard | 8 | 40 |",
+            "| Lantern Bat | 11 | 65 |",
+            "| Clay Knight | 14 | 90 |",
+            "",
+            "1. Lower its level so the *second room* feels fair.",
+            "2. Leave `hp` alone until you have played it.",
+            "",
+          ].join("\n"),
+        );
+        await useTool(turnId, "entity_propose", {
+          schema_id: "enemies",
+          entity_id: "2",
+          expected_revision: head(),
+          fields: { level: { kind: "u8", value: 12 } },
+        });
+        const content = "Approve it, then seat the cartridge to try it.";
+        emit("agent.message", { turn_id: turnId, content, done: true });
+        return { turn_id: turnId, content, tool_calls: 3 };
+      } catch (err) {
+        emit("agent.error", { turn_id: turnId, ...(err as object) });
+        throw err;
+      }
+    },
+  };
+
+  const client: StudioClient = {
+    mode,
+    listCommands: async () => [],
+    invokeCommand,
+    subscribeStudioEvents: (onEvent, _onError, onSubscribed) => {
+      listeners.add(onEvent);
+      onSubscribed?.();
+      return () => {
+        listeners.delete(onEvent);
+      };
+    },
+    agent,
+  };
+
+  return { client, calls, prompts, emit, runningRev: () => emu.rev, headRev: head };
+}

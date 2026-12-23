@@ -36,7 +36,7 @@ async function openApp(
 }
 
 const openProjectMenu = async () => {
-  fireEvent.click(screen.getByRole("button", { name: /Project menu:/i }));
+  fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
   return screen.findByRole("menuitem", { name: /Export(ing)? patch…/ });
 };
 const isDisabled = (el: HTMLElement) => el.getAttribute("aria-disabled") === "true";
@@ -181,7 +181,7 @@ describe("ExportPatchButton", () => {
     unmount();
 
     render(<App client={preview} />);
-    await screen.findByText(/CARTRIDGE_HB \(Preview\)/);
+    await screen.findByRole("heading", { name: /CARTRIDGE_HB \(Preview\) ·/ });
     const previewItem = await openProjectMenu();
     expect(await screen.findByRole("menuitem", { description: "preview mode is read-only" })).toBe(
       previewItem,

@@ -17,6 +17,8 @@ export type ChatItem =
       readonly tool: string;
       readonly status: "started" | "completed" | "error" | "stopped";
       readonly message: string | null;
+      /** What the command answered, once it has. */
+      readonly result?: unknown;
     }
   | { readonly kind: "stopped"; readonly id: string }
   | { readonly kind: "error"; readonly id: string; readonly code: string; readonly message: string }
@@ -131,7 +133,7 @@ export function buildChatTimeline(
           if (openIdx !== undefined) {
             const prev = items[openIdx];
             if (prev?.kind === "tool") {
-              items[openIdx] = { ...prev, status, message: asStr(p.message) };
+              items[openIdx] = { ...prev, status, message: asStr(p.message), result: p.result };
             }
           } else {
             items.push({
@@ -140,6 +142,7 @@ export function buildChatTimeline(
               tool,
               status,
               message: asStr(p.message),
+              result: p.result,
             });
           }
         }
@@ -148,7 +151,7 @@ export function buildChatTimeline(
       case "agent.error": {
         const turnId = evTurn;
         const stopped = p.code === TURN_CANCELLED;
-        const message = asStr(p.message) ?? "Agent turn failed";
+        const message = asStr(p.message) ?? "No reason was given";
         if (turnId) {
           closeAssistant(turnId);
           const prefix = `${turnId}\0`;

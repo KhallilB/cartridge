@@ -1,0 +1,74 @@
+import type { EntitySchema } from "../ipc/types";
+import type { ChatItem } from "./model";
+
+export type ToolItem = Extract<ChatItem, { kind: "tool" }>;
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+interface ToolCopy {
+  readonly running: string;
+  readonly done: string;
+}
+
+const COPY = new Map<string, ToolCopy>([
+  ["project_get", { running: "Checking the project…", done: "Checked the project" }],
+  ["entity_schemas", { running: "Checking the data…", done: "Checked what can be edited" }],
+  ["entity_search", { running: "Searching…", done: "Searched" }],
+  ["entity_get", { running: "Reading records…", done: "Read a record" }],
+  ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
+  ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  ["rom_read_region", { running: "Reading bytes…", done: "Read bytes" }],
+  ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],
+  ["proposal_list", { running: "Checking suggestions…", done: "Checked suggestions" }],
+]);
+
+const humanize = (tool: string) => {
+  const words = tool.replace(/[_.\s]+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1) || "Tool";
+};
+
+function recordsIn(result: unknown): readonly string[] {
+  if (!isObj(result)) return [];
+  const records = Array.isArray(result.records) ? result.records : [result.record];
+  return records.flatMap((r) => (isObj(r) && typeof r.schema_id === "string" ? [r.schema_id] : []));
+}
+
+/** Says what a run of tool calls did, counted from their results rather than guessed. */
+export function summarizeTools(
+  tools: readonly ToolItem[],
+  schemas: readonly EntitySchema[],
+): string {
+  const running = tools.findIndex((t) => t.status === "started");
+  const current = tools[running];
+  if (current) return COPY.get(current.tool)?.running ?? `${humanize(current.tool)}…`;
+
+  const labelOf = (id: string) => schemas.find((s) => s.id === id)?.label ?? id;
+  const reads = new Map<string, number>();
+  const phrases = new Map<string, () => string>();
+  const say = (text: string) => phrases.set(text, () => text);
+  let failed = 0;
+  let stopped = 0;
+  for (const { tool, status, result } of tools) {
+    if (status === "error") failed += 1;
+    else if (status === "stopped") stopped += 1;
+    else {
+      const read = recordsIn(result);
+      for (const id of read) {
+        reads.set(id, (reads.get(id) ?? 0) + 1);
+        phrases.set(`read:${id}`, () => {
+          const n = reads.get(id) ?? 0;
+          return `Read ${n} ${labelOf(id)} record${n === 1 ? "" : "s"}`;
+        });
+      }
+      if (read.length > 0) continue;
+      const search = tool === "entity_search" && isObj(result) ? result : null;
+      if (typeof search?.schema_id === "string" && typeof search.total === "number") {
+        say(`Searched ${labelOf(search.schema_id)}, ${search.total} found`);
+      } else say(COPY.get(tool)?.done ?? humanize(tool));
+    }
+  }
+  if (failed > 0) say(`${failed} failed`);
+  if (stopped > 0) say(`${stopped} stopped`);
+  return [...phrases.values()].map((phrase) => phrase()).join(" · ");
+}

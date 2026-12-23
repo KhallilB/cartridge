@@ -1,0 +1,52 @@
+import { describe, expect, it } from "vitest";
+import type { EntitySchema } from "../ipc/types";
+import type { ChatItem } from "./model";
+import { summarizeTools } from "./toolSummary";
+
+type Tool = Extract<ChatItem, { kind: "tool" }>;
+const SCHEMAS: readonly EntitySchema[] = [{ id: "enemies", label: "Enemies", fields: [] }];
+const call = (tool: string, result: unknown, status: Tool["status"] = "completed"): Tool => ({
+  kind: "tool",
+  id: `${tool}-${JSON.stringify(result)}`,
+  tool,
+  status,
+  message: null,
+  result,
+});
+const record = (id: string) => ({ record: { schema_id: "enemies", id, fields: {} } });
+
+describe("summarizeTools", () => {
+  it.each([
+    ["one record", [call("entity_get", record("1"))], "Read 1 Enemies record"],
+    [
+      "records over several calls",
+      [
+        call("entity_get", record("1")),
+        call("entity_get_batch", { records: [record("2").record, record("3").record] }),
+      ],
+      "Read 3 Enemies records",
+    ],
+    [
+      "a search",
+      [call("entity_search", { schema_id: "enemies", total: 5, items: [] })],
+      "Searched Enemies, 5 found",
+    ],
+    ["a running call", [call("entity_get", undefined, "started")], "Reading records…"],
+    ["an unfamiliar command", [call("tile_paint", {})], "Tile paint"],
+    [
+      "a mix",
+      [
+        call("entity_search", { schema_id: "enemies", total: 5, items: [] }),
+        call("entity_get", record("1")),
+      ],
+      "Searched Enemies, 5 found · Read 1 Enemies record",
+    ],
+  ])("describes %s", (_name, tools, want) => {
+    expect(summarizeTools(tools, SCHEMAS)).toBe(want);
+  });
+
+  it("says when part of the work failed", () => {
+    const tools = [call("entity_get", record("1")), call("entity_get", undefined, "error")];
+    expect(summarizeTools(tools, SCHEMAS)).toBe("Read 1 Enemies record · 1 failed");
+  });
+});

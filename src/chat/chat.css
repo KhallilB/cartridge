@@ -144,3 +144,23 @@
   border-bottom: 1px solid var(--crt-stone-border);
   text-align: left;
 }
+
+.crt-tool-strip.kb-disclosure {
+  padding: 0;
+  border: 0;
+  background: none;
+}
+
+.crt-tool-strip .kb-disclosure-trigger {
+  width: fit-content;
+  min-block-size: 24px;
+  gap: var(--crt-space-2);
+  padding: 0 var(--crt-space-1);
+  color: var(--kb-color-muted, #96a0b5);
+  font-size: var(--crt-text-sm);
+  font-weight: var(--crt-weight-regular);
+}
+
+.crt-tool-call p {
+  margin: 0 0 var(--crt-space-1);
+}

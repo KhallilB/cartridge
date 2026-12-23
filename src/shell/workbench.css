@@ -334,6 +334,12 @@ body,
   justify-content: center;
   padding-top: 12vh;
   z-index: 100;
+  transition: opacity var(--crt-arrive);
+}
+
+.wb-palette-backdrop[inert] {
+  opacity: 0;
+  transition: opacity var(--crt-press);
 }
 
 .wb-palette {
@@ -347,6 +353,24 @@ body,
   border-radius: var(--crt-radius-object);
   overflow: hidden;
   box-shadow: 0 20px 50px rgb(0 0 0 / 0.55);
+  transition: translate var(--crt-arrive), scale var(--crt-arrive);
+}
+
+.wb-palette-backdrop[inert] > .wb-palette {
+  translate: 0 -8px;
+  scale: 0.98;
+  transition: translate var(--crt-press), scale var(--crt-press);
+}
+
+@starting-style {
+  .wb-palette-backdrop {
+    opacity: 0;
+  }
+
+  .wb-palette-backdrop > .wb-palette {
+    translate: 0 -8px;
+    scale: 0.98;
+  }
 }
 
 .wb-palette-input {
@@ -383,6 +407,7 @@ body,
   font-size: inherit;
   text-align: left;
   cursor: pointer;
+  transition: background-color var(--crt-arrive);
 }
 
 .wb-palette-option[data-active="true"] {

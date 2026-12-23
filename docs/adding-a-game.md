@@ -2,7 +2,9 @@
 
 Cartridge shows what an adapter tells it and draws the same screens for every game. You write one adapter. Records, chat cards and the agent's tools then work without any change.
 
-A Gen 3 Pokémon game needs only a file in `src-tauri/profiles/`, because `Gen3Adapter` reads it. Any other game needs a type that implements `GameAdapter` (`src-tauri/src/sdk/game.rs`).
+A Gen 3 Pokémon game can use `Gen3Adapter`, so you write a profile in `src-tauri/profiles/` instead of code. Any other game needs a type that implements `GameAdapter` (`src-tauri/src/sdk/game.rs`).
+
+Either way, Cartridge doesn't find it by itself. Add it to the `AdapterCatalog` in `src-tauri/src/lib.rs`. Load a profile there with `Gen3Adapter::from_toml`.
 
 ## Start with the smallest one
 
@@ -17,8 +19,6 @@ It has the five things every adapter needs:
 | `list_entities` | Records can list and find them by name. |
 | `read_entity` | A record opens with its values. |
 | `stage_edit` | A change becomes bytes. Refuse a bad value in words, such as "must be 0 to 3". |
-
-Then add your adapter to the `AdapterCatalog` in `src-tauri/src/lib.rs`.
 
 ## Then add what the game has
 
@@ -42,4 +42,4 @@ Use the game's own words, and keep labels to one to three words. A `label` must 
 
 ## A game with no adapter
 
-It can still be played. Its bytes can be read, and an agent can suggest changes to them. Records says that Cartridge doesn't know the game yet.
+It can still be played. Its bytes can be read, and an agent can suggest changes to them. Records shows the reason `match_rom` gave, then what still works.

@@ -321,6 +321,33 @@ describe("ChatProposalCard", () => {
     expect(studio.sent()).toEqual([]);
   });
 
+  it("never says it is saving a suggestion that has just expired, and keeps focus", async () => {
+    const studio = makeStudio();
+    const expiry = Math.floor(Date.now() / 1000) + 60;
+    show(suggest({ 0: LEVEL }, { expires_at: expiry }), studio);
+    await side("After");
+    const seen: string[] = [];
+    const record = (changes: MutationRecord[]) =>
+      seen.push(...changes.map(({ oldValue }) => oldValue ?? ""));
+    const observer = new MutationObserver(record);
+    observer.observe(document.body, {
+      subtree: true,
+      characterData: true,
+      characterDataOldValue: true,
+    });
+    vi.spyOn(Date, "now").mockReturnValue((expiry + 1) * 1000);
+    button("Approve").focus();
+    fireEvent.click(button("Approve"));
+    record(observer.takeRecords());
+    observer.disconnect();
+
+    expect(seen).toContain("Suggested");
+    expect(seen).not.toContain("Saving");
+    expect(screen.getByText("Expired")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("article"));
+    expect(studio.sent()).toEqual([]);
+  });
+
   it("approves once however often Approve is pressed", async () => {
     const studio = makeStudio();
     let proceed = () => {};

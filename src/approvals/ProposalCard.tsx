@@ -198,7 +198,13 @@ export function ProposalCard(p: ProposalCardProps) {
   const startApproving = () => {
     // It can expire while the card is on screen.
     const now = evaluateProposal(proposal, headRev, nowMs);
-    setError(now.eligible ? null : now.label);
+    if (!now.eligible) {
+      setError(now.label);
+      // The pressed button is about to be turned off.
+      card.current?.focus({ preventScroll: true });
+      return;
+    }
+    setError(null);
     decidedHere.current = true;
     // A second press can come before this one is drawn.
     setPhase((current) => (current === "idle" ? "waiting" : current));

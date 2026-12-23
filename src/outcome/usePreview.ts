@@ -129,6 +129,7 @@ export async function previewEdits(
 interface Answer {
   readonly subject: string;
   readonly question: string;
+  readonly attempt: number;
   readonly records: readonly PreviewRecord[] | null;
   readonly failure: ErrorPayload | null;
 }
@@ -147,6 +148,11 @@ export function usePreview(
   const question = JSON.stringify([projectId, rev, edits]);
   const [held, setHeld] = useState<Answer | null>(null);
   if (held && held.subject !== subject) setHeld(null);
+  // Each project refresh brings a new array, and a preview that failed may work by then.
+  const [refresh, setRefresh] = useState({ schemas, attempt: 0 });
+  if (refresh.schemas !== schemas)
+    setRefresh({ schemas, attempt: refresh.attempt + (held?.failure ? 1 : 0) });
+  const { attempt } = refresh;
   const asking = client !== undefined && edits.length > 0;
   // As text, because each project refresh brings the same kinds of record in a new array.
   const members = JSON.stringify(memberFields(schemas));
@@ -162,7 +168,7 @@ export function usePreview(
       if (!active) return;
       setHeld((prev) => {
         const last = prev?.subject === subject ? prev.records : null;
-        return { subject, question, ...answer(last) };
+        return { subject, question, attempt, ...answer(last) };
       });
     };
     const timer = setTimeout(() => {
@@ -176,12 +182,12 @@ export function usePreview(
       active = false;
       clearTimeout(timer);
     };
-  }, [client, asking, subject, question, delayMs, members]);
+  }, [client, asking, subject, question, attempt, delayMs, members]);
 
   if (edits.length === 0) return NOTHING_CHANGED;
   if (!held || held.subject !== subject) return LOADING;
   const { records, failure } = held;
-  const updating = held.question !== question;
+  const updating = held.question !== question || held.attempt !== attempt;
   if (failure !== null) {
     const refused = failure.code === "INVALID_PARAMS";
     return { status: "failed", message: failure.message, refused, last: records, updating };

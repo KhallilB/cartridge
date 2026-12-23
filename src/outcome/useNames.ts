@@ -18,19 +18,33 @@ async function readList(client: StudioClient, projectId: string, rev: number, li
 /** How long a record waits for its names before it opens with plain numbers. */
 const GIVE_UP_MS = 5000;
 
-const listsRead = new WeakMap<StudioClient, Map<string, ReturnType<typeof readList>>>();
+type Lists = Map<string, ReturnType<typeof readList>>;
+
+/** By client, project and version. */
+const listsRead = new WeakMap<StudioClient, Map<string, Map<number, Lists>>>();
+const VERSIONS_KEPT = 2;
+
+function listsOf(client: StudioClient, projectId: string, rev: number): Lists {
+  const projects = listsRead.get(client) ?? new Map<string, Map<number, Lists>>();
+  listsRead.set(client, projects);
+  const versions = projects.get(projectId) ?? new Map<number, Lists>();
+  projects.set(projectId, versions);
+  const lists: Lists = versions.get(rev) ?? new Map();
+  versions.set(rev, lists);
+  const newestFirst = [...versions.keys()].sort((a, b) => b - a);
+  for (const old of newestFirst.slice(VERSIONS_KEPT)) versions.delete(old);
+  return lists;
+}
 
 /** A version's names never change, so each list is read once. One that fails is read again. */
 function sharedList(client: StudioClient, projectId: string, rev: number, list: string) {
-  const lists = listsRead.get(client) ?? new Map<string, ReturnType<typeof readList>>();
-  listsRead.set(client, lists);
-  const key = JSON.stringify([projectId, rev, list]);
-  const known = lists.get(key);
+  const lists = listsOf(client, projectId, rev);
+  const known = lists.get(list);
   if (known) return known;
   const giveUp = new Promise<never>((_, fail) => setTimeout(fail, GIVE_UP_MS));
   const names = Promise.race([readList(client, projectId, rev, list), giveUp]);
-  lists.set(key, names);
-  names.catch(() => lists.delete(key));
+  lists.set(list, names);
+  names.catch(() => lists.delete(list));
   return names;
 }
 

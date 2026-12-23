@@ -4,17 +4,24 @@ import type {
   FieldDescriptor,
   ParseResult,
 } from "../ipc/types";
+import type { FieldLimit } from "../outcome/model";
 
 export type FieldValue =
   | { readonly kind: "u8" | "u16" | "u32" | "pointer"; readonly value: number }
   | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "text" | "enum"; readonly value: string }
+  | { readonly kind: "text" | "enum" | "entity_ref"; readonly value: string }
   | { readonly kind: "bytes"; readonly value: readonly number[] };
 
 export type EntityRecord = {
   readonly schema_id: string;
   readonly id: string;
   readonly fields: Readonly<Record<string, FieldValue>>;
+};
+/** One record with the names behind its numbers and the limits it adds to its schema's. */
+export type RecordDetail = {
+  readonly record: EntityRecord;
+  readonly names: Readonly<Record<string, string>>;
+  readonly limits: Readonly<Record<string, FieldLimit>>;
 };
 export type InspectorDraft = {
   readonly baseline: Readonly<Record<string, FieldValue>>;
@@ -62,16 +69,18 @@ export const resolveIntBounds = (f: FieldDescriptor) => {
   };
 };
 
-export const defaultFieldValue = (f: FieldDescriptor): FieldValue => {
-  const ft = f.field_type;
-  if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32")
-    return { kind: ft.kind, value: f.constraints.min ?? 0 };
-  if (ft.kind === "bool") return { kind: "bool", value: false };
-  if (ft.kind === "text") return { kind: "text", value: "" };
-  if (ft.kind === "pointer") return { kind: "pointer", value: 0 };
-  if (ft.kind === "enum") return { kind: "enum", value: ft.variants[0] ?? "" };
-  return { kind: "bytes", value: new Array<number>(ft.len).fill(0) };
-};
+/** The field as this record allows it: the record's own limit replaces the schema's. */
+export const withLimit = (f: FieldDescriptor, limit?: FieldLimit): FieldDescriptor =>
+  limit
+    ? {
+        ...f,
+        constraints: {
+          ...f.constraints,
+          min: limit.min ?? f.constraints.min,
+          max: limit.max ?? f.constraints.max,
+        },
+      }
+    : f;
 
 export const fieldValuesEqual = (a?: FieldValue, b?: FieldValue): boolean =>
   !!a &&
@@ -138,14 +147,20 @@ export function validateFieldValue(
   return null;
 }
 
+/** Values as they were loaded are never errors, even past a limit, so the rest can still save. */
 export function validateDraft(
   s: EntitySchema,
   d: InspectorDraft,
+  limits: Readonly<Record<string, FieldLimit>> = {},
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const f of s.fields) {
-    const err = validateFieldValue(f, d.values[f.name], d.baseline[f.name]);
-    if (err) out[f.name] = err;
+    const value = d.values[f.name];
+    const base = d.baseline[f.name];
+    if (fieldValuesEqual(base, value)) continue;
+    const limit = limits[f.name];
+    const err = validateFieldValue(withLimit(f, limit), value, base);
+    if (err) out[f.name] = limit?.reason ? `${err}. ${limit.reason}` : err;
   }
   return out;
 }
@@ -202,7 +217,10 @@ export function parseWireField(raw: unknown): ParseResult<FieldValue> {
   }
   if (raw.kind === "bool" && typeof raw.value === "boolean")
     return { ok: true, value: { kind: "bool", value: raw.value } };
-  if ((raw.kind === "text" || raw.kind === "enum") && typeof raw.value === "string") {
+  if (
+    (raw.kind === "text" || raw.kind === "enum" || raw.kind === "entity_ref") &&
+    typeof raw.value === "string"
+  ) {
     return { ok: true, value: { kind: raw.kind, value: raw.value } };
   }
   if (raw.kind === "bytes" && Array.isArray(raw.value) && raw.value.every((n) => inRange(n, 255))) {
@@ -229,11 +247,38 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
 
-export function parseEntityGetResponse(raw: unknown): ParseResult<{
-  readonly project_id: string;
-  readonly rev: number;
-  readonly record: EntityRecord;
-}> {
+const isLimitEnd = (v: unknown): v is number | null =>
+  v === null || inRange(v, Number.MAX_SAFE_INTEGER);
+
+/** Names and limits are optional: a reply without them still opens as plain numbers. */
+export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
+  if (!isObj(raw)) return { ok: false, error: "invalid record" };
+  const record = parseEntityRecord(raw.record);
+  if (!record.ok) return record;
+  const { names: rawNames = {}, limits: rawLimits = {} } = raw;
+  if (!isObj(rawNames) || !isObj(rawLimits)) return { ok: false, error: "invalid record" };
+  const names: Record<string, string> = {};
+  for (const [field, name] of Object.entries(rawNames)) {
+    if (typeof name !== "string") return { ok: false, error: `invalid name for ${field}` };
+    names[field] = name;
+  }
+  const limits: Record<string, FieldLimit> = {};
+  for (const [field, limit] of Object.entries(rawLimits)) {
+    if (
+      !isObj(limit) ||
+      !isLimitEnd(limit.min) ||
+      !isLimitEnd(limit.max) ||
+      !(limit.reason === null || typeof limit.reason === "string")
+    )
+      return { ok: false, error: `invalid limit for ${field}` };
+    limits[field] = { min: limit.min, max: limit.max, reason: limit.reason };
+  }
+  return { ok: true, value: { record: record.value, names, limits } };
+}
+
+export function parseEntityGetResponse(
+  raw: unknown,
+): ParseResult<{ readonly project_id: string; readonly rev: number } & RecordDetail> {
   if (
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
@@ -242,12 +287,9 @@ export function parseEntityGetResponse(raw: unknown): ParseResult<{
   ) {
     return { ok: false, error: "invalid EntityGetResponse" };
   }
-  const record = parseEntityRecord(raw.record);
-  if (!record.ok) return record;
-  return {
-    ok: true,
-    value: { project_id: raw.project_id, rev: raw.rev, record: record.value },
-  };
+  const detail = parseRecordDetail(raw);
+  if (!detail.ok) return detail;
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, ...detail.value } };
 }
 
 export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{

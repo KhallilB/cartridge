@@ -11,6 +11,7 @@ import {
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
+  type FieldDisplay,
   type LocalModel,
   type McpConnection,
   type OutsideAgent,
@@ -299,6 +300,22 @@ const PREVIEW_SNAPSHOT: ProjectSnapshot = {
   ],
 };
 
+const shownAs = (display: Partial<FieldDisplay>): FieldDisplay => ({
+  short_label: null,
+  group: null,
+  member: null,
+  names: null,
+  picture: null,
+  technical: false,
+  ...display,
+});
+
+/** Made-up lists: one short, with a repeated name, and one long enough to search. */
+const PREVIEW_NAMES: Readonly<Record<string, readonly string[]>> = {
+  kinds: ["Code (0)", "Text", "Code (2)"],
+  banks: Array.from({ length: 24 }, (_, i) => `Bank ${String.fromCharCode(65 + i)}`),
+};
+
 const PREVIEW_SCHEMAS: EntitySchemasResponse = {
   project_id: PREVIEW_PROJECT_ID,
   rev: 0,
@@ -309,10 +326,39 @@ const PREVIEW_SCHEMAS: EntitySchemasResponse = {
       label: "ROM Sections",
       fields: [
         {
+          name: "kind",
+          label: "Section kind",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 255, readonly: false },
+          display: shownAs({ short_label: "Kind", group: "What it holds", names: "kinds" }),
+        },
+        {
+          name: "bank",
+          label: "Memory bank",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 23, readonly: false },
+          display: shownAs({ short_label: "Bank", group: "Where it is", names: "banks" }),
+        },
+        {
           name: "offset",
           label: "Offset",
           field_type: { kind: "u32" },
           constraints: { min: 0, max: 255, readonly: false },
+          display: shownAs({ group: "Where it is" }),
+        },
+        {
+          name: "copies",
+          label: "Copies",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+          display: shownAs({ group: "Copies" }),
+        },
+        {
+          name: "address",
+          label: "Stored address",
+          field_type: { kind: "pointer" },
+          constraints: { min: null, max: null, readonly: true },
+          display: shownAs({ technical: true }),
         },
       ],
     },
@@ -356,14 +402,22 @@ const PREVIEW_COMMANDS: readonly CommandMeta[] = [
   },
 ];
 
+const previewSection = (kind: number, offset: number): Record<string, unknown> => ({
+  kind: { kind: "u8", value: kind },
+  bank: { kind: "u8", value: 1 },
+  offset: { kind: "u32", value: offset },
+  copies: { kind: "u8", value: 1 },
+  address: { kind: "pointer", value: 0x08000000 + offset },
+});
+
 export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
   let seq = 0;
   const records: Record<string, Record<string, unknown>> = {
-    "hdr-entry": { offset: { kind: "u32", value: 0 } },
-    "hdr-title": { offset: { kind: "u32", value: 160 } },
-    "hdr-checksum": { offset: { kind: "u32", value: 189 } },
+    "hdr-entry": previewSection(0, 0),
+    "hdr-title": previewSection(1, 160),
+    "hdr-checksum": previewSection(9, 189),
   };
   const staged = new Map<string, { entityId: string; fields: Record<string, unknown> }>();
 
@@ -386,7 +440,18 @@ export function createPreviewStudioClient(): StudioClient {
             project_id: PREVIEW_PROJECT_ID,
             rev,
             record: { schema_id: "rom_sections", id: entityId, fields: { ...records[entityId] } },
+            names: {},
+            limits: { copies: { min: 1, max: 1, reason: "1 of 1, can't add more yet" } },
           };
+        case "entity_names": {
+          const names = PREVIEW_NAMES[String(params.list)] ?? [];
+          return {
+            project_id: PREVIEW_PROJECT_ID,
+            rev,
+            list: params.list,
+            names: names.map((name, value) => ({ value, name })),
+          };
+        }
         case "entity_propose": {
           const id = `preview-prop-${++seq}`;
           const f = params.fields;

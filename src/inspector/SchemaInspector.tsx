@@ -5,11 +5,11 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
+import { ValueRows, type ValueRowsProps } from "../outcome/ValueRows";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { FIELD_RENDERERS } from "./fieldRenderers";
 import "./inspector.css";
 import {
   type EntityRecord,
@@ -17,7 +17,6 @@ import {
   buildChangedFields,
   buildEntityProposePayload,
   createDraft,
-  defaultFieldValue,
   discardDraft,
   fieldValuesEqual,
   resolveEditCapability,
@@ -31,12 +30,17 @@ export interface InspectorNotice {
   readonly type: "success";
 }
 
+const NO_NAMES: ValueRowsProps["names"] = new Map();
+
 export interface SchemaInspectorProps {
   readonly projectId: string;
   readonly rev: number;
   readonly refreshing?: boolean;
   readonly schema: EntitySchema;
   readonly record: EntityRecord;
+  /** Limits this record adds to its schema's. */
+  readonly limits?: ValueRowsProps["limits"];
+  readonly names?: ValueRowsProps["names"];
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
@@ -68,7 +72,10 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
   const [discardEpoch, setDiscardEpoch] = useState(0);
+  const [pointed, setPointed] = useState<string | null>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const statusRef = useRef<HTMLOutputElement>(null);
+  const { limits = {}, names = NO_NAMES } = p;
   const isAgentFocused =
     p.agentFocus?.schemaId === p.schema.id && p.agentFocus?.entityId === p.record.id;
   const focusSeq = p.agentFocus?.seq ?? 0;
@@ -90,19 +97,29 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
   const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const modelErrs = validateDraft(activeSchema, draft);
+  const modelErrs = validateDraft(activeSchema, draft, limits);
   const hasRawErrs = Object.keys(rawErrs).length > 0;
   const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
-  const dirty = draft.dirtyFields.size;
+  const changes = new Set([...draft.dirtyFields, ...Object.keys(rawErrs)]).size;
   const saving = saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
   const { onUnsavedChange } = p;
-  const unsaved = dirty > 0 || hasRawErrs;
+  const unsaved = changes > 0;
+  const canDecide = unsaved || saving;
 
   useEffect(() => {
     onUnsavedChange?.(unsaved);
     return () => onUnsavedChange?.(false);
   }, [onUnsavedChange, unsaved]);
+
+  // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
+  useEffect(() => {
+    if (!canDecide) return;
+    return () => {
+      if (document.activeElement === document.body)
+        statusRef.current?.focus({ preventScroll: true });
+    };
+  }, [canDecide]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
@@ -197,6 +214,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     <form
       ref={formRef}
       className="crt-inspector"
+      // The browser would refuse a value that was already past its limit; validateDraft allows it.
+      noValidate
       onSubmit={handleSave}
       aria-label={`${p.schema.label} record`}
       aria-busy={p.refreshing || undefined}
@@ -224,11 +243,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             </Badge>
           </ActionTooltip>
         )}
-        {dirty > 0 && (
-          <Badge tone="info" appearance="chip" mono preserveCase>
-            {dirty} unsaved
-          </Badge>
-        )}
       </header>
       {!editCap.editable && (
         <SlimAlert tone="warning" title="Read only.">
@@ -252,63 +266,65 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           onRejected={() => p.onReload?.()}
         />
       ) : null}
-      <div className="crt-inspector-fields">
-        {activeFields.map((field) => {
-          const hasRawBuffer =
-            field.field_type.kind === "pointer" || field.field_type.kind === "bytes";
-          return (
-            <div key={hasRawBuffer ? `${field.name}:${discardEpoch}` : field.name}>
-              {FIELD_RENDERERS[field.field_type.kind]({
-                field,
-                value: draft.values[field.name] ?? defaultFieldValue(field),
-                error: rawErrs[field.name] ?? modelErrs[field.name],
-                readOnly: !editCap.editable || locked,
-                onChange: (next) => onFieldChange(field.name, next),
-                onRawError,
-                scheme: p.scheme,
-              })}
+      <ValueRows
+        schema={activeSchema}
+        base={draft.baseline}
+        values={draft.values}
+        limits={limits}
+        names={names}
+        memberTitles={[]}
+        notes={[]}
+        errors={{ ...modelErrs, ...rawErrs }}
+        source="you"
+        locked={!editCap.editable || locked}
+        pointed={pointed}
+        onPoint={setPointed}
+        onChange={onFieldChange}
+        onRawError={onRawError}
+        epoch={discardEpoch}
+      />
+      {editCap.editable && (
+        <div className="crt-inspector-bar crt-inspector-foot">
+          <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
+            {p.refreshing
+              ? "Updating record…"
+              : unsaved
+                ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
+                : "No changes"}
+          </output>
+          {canDecide && (
+            <div className="crt-inspector-buttons">
+              <ActionTooltip label="Discard unsaved changes">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={locked}
+                  onClick={() => {
+                    setDraft((prev) => discardDraft(prev));
+                    setRawErrs({});
+                    setDiscardEpoch((n) => n + 1);
+                    setSaveState({ kind: "idle" });
+                  }}
+                >
+                  Discard
+                </Button>
+              </ActionTooltip>
+              <ActionTooltip label="Save changes">
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  loading={saving}
+                  disabled={!p.client || hasErrs || locked}
+                >
+                  Save
+                </Button>
+              </ActionTooltip>
             </div>
-          );
-        })}
-      </div>
-      <div className="crt-inspector-bar crt-inspector-foot">
-        <span className="wb-palette-meta crt-voice-counts">
-          {p.refreshing
-            ? "Updating record…"
-            : dirty > 0
-              ? `${dirty} unsaved ${dirty === 1 ? "edit" : "edits"}`
-              : "No unsaved edits"}
-        </span>
-        <div className="crt-inspector-buttons">
-          <ActionTooltip label="Discard unsaved changes">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || locked}
-              onClick={() => {
-                setDraft((prev) => discardDraft(prev));
-                setRawErrs({});
-                setDiscardEpoch((n) => n + 1);
-                setSaveState({ kind: "idle" });
-              }}
-            >
-              Discard
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label="Save changes">
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={saving}
-              disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || locked}
-            >
-              Save
-            </Button>
-          </ActionTooltip>
+          )}
         </div>
-      </div>
+      )}
     </form>
   );
 }

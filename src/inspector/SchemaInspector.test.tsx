@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import type { StudioClient } from "../ipc/client";
+import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SchemaInspector } from "./SchemaInspector";
 import type { EntityRecord } from "./model";
@@ -262,7 +262,7 @@ describe("SchemaInspector", () => {
   });
 
   it("renders non-colour-only Layer 1 read-only banner with exact capability reason and seals controls", () => {
-    const { container } = render(
+    render(
       <SchemaInspector
         projectId="p1"
         rev={0}
@@ -276,12 +276,9 @@ describe("SchemaInspector", () => {
     expect(banner.textContent).toContain("Read only");
     expect(banner.textContent).toContain("Unverified ROM: Layer 1 read-only mode");
 
-    expect(container.querySelector("[data-cast-state]")?.getAttribute("data-cast-state")).toBe(
-      "sealed",
-    );
     expect((screen.getByLabelText("Lead Level") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(true);
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("blocks Save and displays inline validation error when a field violates schema bounds", () => {
@@ -375,23 +372,24 @@ describe("SchemaInspector", () => {
     );
 
     const ptrInput = screen.getByLabelText("Entry Pointer") as HTMLInputElement;
-    const discardBtn = screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement;
     expect(ptrInput.value).toBe("0x080000C0");
-    expect(discardBtn.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
 
     fireEvent.change(ptrInput, { target: { value: "not-hex" } });
     expect(ptrInput.value).toBe("not-hex");
     expect(screen.getByText(/Not a hex number/i)).toBeTruthy();
-    expect(discardBtn.disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 
+    const discardBtn = screen.getByRole("button", { name: "Discard" });
+    discardBtn.focus();
     fireEvent.click(discardBtn);
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
     expect(screen.queryByText(/Not a hex number/i)).toBeNull();
     expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
-    expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    // The pressed button is gone, so focus stays in the footer instead of leaving the panel.
+    expect(document.activeElement).toBe(screen.getByText("No changes"));
   });
 
   it("resets raw pointer input buffer when revision changes", () => {
@@ -601,7 +599,60 @@ describe("SchemaInspector", () => {
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(false);
       expect(form().textContent).toContain("v3");
     });
-    expect(screen.getByText("No unsaved edits")).toBeTruthy();
+    expect(screen.getByText("No changes")).toBeTruthy();
+  });
+
+  it("lets other values save when one already breaks its limit", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "prop-limit" })
+      .mockResolvedValueOnce({ rev: 3 });
+    const record: EntityRecord = {
+      ...TRAINER_LIKE_RECORD,
+      fields: { ...TRAINER_LIKE_RECORD.fields, party_0_lvl: { kind: "u8", value: 0 } },
+    };
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={record}
+        limits={{ party_0_species: { min: 1, max: 30, reason: "Only 30 are known" } }}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+    const level = screen.getByLabelText<HTMLInputElement>("Lead Level");
+    level.focus();
+    fireEvent.blur(level);
+    expect(level.value).toBe("0");
+
+    // The record's own limit counts, not the schema's 500.
+    const species = screen.getByLabelText<HTMLInputElement>("Lead Species");
+    const save = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    fireEvent.change(species, { target: { value: "31" } });
+    expect(save().disabled).toBe(true);
+    const error = screen.getByText("Must be between 1 and 30. Only 30 are known");
+    expect(species.getAttribute("aria-describedby")).toContain(error.id);
+
+    fireEvent.change(species, { target: { value: "26" } });
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "entity_propose",
+        expect.objectContaining({ fields: { party_0_species: { kind: "u16", value: 26 } } }),
+      ),
+    );
+  });
+
+  it("names values and applies the record's limits once it is open", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Find record/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+
+    const kind = await screen.findByRole("combobox", { name: "Kind" });
+    expect(kind.textContent).toBe("Text");
+    expect(screen.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
   });
 
   it("emits a transient Toast on save instead of an inline alert", async () => {

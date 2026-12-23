@@ -1,0 +1,212 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FieldValue } from "../inspector/model";
+import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
+import { ValueRows, type ValueRowsProps } from "./ValueRows";
+import type { NameEntry } from "./model";
+
+afterEach(cleanup);
+
+const DISPLAY: FieldDisplay = {
+  short_label: null,
+  group: null,
+  member: null,
+  names: null,
+  picture: null,
+  technical: false,
+};
+const u8 = (name: string, label: string, display: Partial<FieldDisplay> = {}): FieldDescriptor => ({
+  name,
+  label,
+  field_type: { kind: "u8" },
+  constraints: { min: 0, max: 255, readonly: false },
+  display: { ...DISPLAY, ...display },
+});
+const num = (value: number): FieldValue => ({ kind: "u8", value });
+
+const KINDS: readonly NameEntry[] = [
+  { value: 0, name: "Guard (0)" },
+  { value: 1, name: "Beast" },
+  { value: 2, name: "Guard (2)" },
+];
+const SPELLS: readonly NameEntry[] = Array.from({ length: 20 }, (_, value) => ({
+  value,
+  name: `Spell ${String.fromCharCode(65 + value)}`,
+}));
+const NAMES = new Map([
+  ["kinds", KINDS],
+  ["spells", SPELLS],
+]);
+const KIND = u8("kind", "Enemy kind", { short_label: "Kind", names: "kinds" });
+const SPELL = u8("spell", "Spell", { names: "spells" });
+
+type Overrides = Partial<Omit<ValueRowsProps, "schema" | "base">>;
+
+function show(
+  fields: readonly FieldDescriptor[],
+  base: Readonly<Record<string, FieldValue>>,
+  overrides: Overrides = {},
+) {
+  const schema: EntitySchema = { id: "enemies", label: "Enemies", fields };
+  const onChange = vi.fn();
+  function Harness() {
+    const [values, setValues] = useState({ ...base, ...overrides.values });
+    const [pointed, onPoint] = useState<string | null>(null);
+    return (
+      <ValueRows
+        limits={{}}
+        names={NAMES}
+        memberTitles={[]}
+        notes={[]}
+        errors={{}}
+        source="you"
+        locked={false}
+        {...overrides}
+        schema={schema}
+        base={base}
+        values={values}
+        pointed={pointed}
+        onPoint={onPoint}
+        onChange={(field, value) => {
+          onChange(field, value);
+          setValues((prev) => ({ ...prev, [field]: value }));
+        }}
+      />
+    );
+  }
+  render(<Harness />);
+  return onChange;
+}
+
+const control = (name: string) => screen.getByRole("combobox", { name });
+const details = () => screen.getByRole("button", { name: "Technical details" });
+
+async function choose(name: string, option: string) {
+  fireEvent.click(control(name));
+  const item = await screen.findByRole("option", { name: option });
+  fireEvent.pointerDown(item, { pointerType: "mouse" });
+  fireEvent.mouseMove(item);
+  fireEvent.click(item);
+}
+
+describe("ValueRows", () => {
+  it("shows the name and keeps the number under Technical details", () => {
+    const pointer: FieldDescriptor = {
+      ...u8("home", "Home address", { technical: true }),
+      field_type: { kind: "pointer" },
+      constraints: { min: null, max: null, readonly: true },
+    };
+    show([KIND, pointer], { kind: num(1), home: { kind: "pointer", value: 0x08000010 } });
+
+    expect(control("Kind").textContent).toBe("Beast");
+    expect(details().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("Enemy kind")).toBeNull();
+
+    fireEvent.click(details());
+    const detail = (term: string) => screen.getByText(term).nextElementSibling?.textContent;
+    expect(detail("Enemy kind")).toBe("1");
+    expect(detail("Home address")).toBe("0x08000010");
+  });
+
+  it("puts the old value back from inside the control", async () => {
+    const onChange = show([KIND], { kind: num(1) });
+    await choose("Kind", "Guard (0)");
+
+    const back = screen.getByRole("button", { name: "Put kind back to Beast" });
+    back.focus();
+    fireEvent.click(back);
+
+    expect(onChange).toHaveBeenLastCalledWith("kind", num(1));
+    expect(control("Kind").textContent).toBe("Beast");
+    expect(screen.queryByRole("button", { name: /^Put kind back/ })).toBeNull();
+    // The pressed button is gone, so the value it changed takes the focus.
+    expect(document.activeElement).toBe(control("Kind"));
+  });
+
+  it("tells apart two choices with the same name", async () => {
+    const onChange = show([KIND], { kind: num(1) });
+    await choose("Kind", "Guard (2)");
+    expect(onChange).toHaveBeenLastCalledWith("kind", num(2));
+    expect(control("Kind").textContent).toBe("Guard (2)");
+  });
+
+  it("shows an unknown number as it is", () => {
+    const onChange = show([KIND, SPELL], { kind: num(9), spell: num(99) });
+    expect(control("Kind").textContent).toBe("9, Unknown");
+    expect((control("Spell") as HTMLInputElement).value).toBe("99, Unknown");
+
+    fireEvent.focus(control("Spell"));
+    fireEvent.blur(control("Spell"));
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("puts a limit with one choice in the group heading", () => {
+    const size = u8("size", "Pack size", { group: "Pack" });
+    show(
+      [size, u8("level", "Level", { group: "Pack", member: 0 })],
+      { size: num(1), level: num(8) },
+      { limits: { size: { min: 1, max: 1, reason: "1 of 1, can't grow yet" } } },
+    );
+    const pack = screen.getByRole("group", { name: "Pack 1 of 1, can't grow yet" });
+    expect(within(pack).getByRole("textbox", { name: "Level" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "Pack size" })).toBeNull();
+  });
+
+  it("searches lists longer than 15 and replaces the old text", async () => {
+    const onChange = show([SPELL], { spell: num(1) });
+    const input = control("Spell") as HTMLInputElement;
+    expect(input.value).toBe("Spell B");
+
+    input.focus();
+    expect(input.value.slice(input.selectionStart ?? 0, input.selectionEnd ?? 0)).toBe("Spell B");
+
+    const type = (value: string) =>
+      fireEvent.input(input, { target: { value }, inputType: "insertText" });
+    type("ll t");
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["✓Spell T"]);
+    fireEvent.click(screen.getByRole("option"));
+    expect(onChange).toHaveBeenLastCalledWith("spell", num(19));
+
+    // An emptied search box is not a choice.
+    type("");
+    fireEvent.blur(input);
+    await waitFor(() => expect(input.value).toBe("Spell T"));
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves Escape to the panel while its list is closed", () => {
+    const onEscape = vi.fn();
+    document.addEventListener("keydown", onEscape, { once: true });
+    show([SPELL], { spell: num(1) });
+    const input = control("Spell") as HTMLInputElement;
+    input.focus();
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("Spell B");
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", onEscape);
+  });
+
+  it("gives several members their own heading", () => {
+    const level = (member: number) =>
+      u8(`level_${member}`, `Pack ${member + 1} level`, {
+        short_label: "Level",
+        group: "Pack",
+        member,
+      });
+    const titles = { memberTitles: ["Moss Guard"] };
+    show([level(0)], { level_0: num(3) }, titles);
+    expect(screen.getByRole("group", { name: "Pack" })).toBeTruthy();
+    expect(screen.queryByText("Moss Guard")).toBeNull();
+    cleanup();
+
+    show([level(0), level(1)], { level_0: num(3), level_1: num(4) }, titles);
+    const levelIn = (group: string) =>
+      within(screen.getByRole("group", { name: group })).getByRole<HTMLInputElement>("textbox", {
+        name: "Level",
+      }).value;
+    expect(levelIn("Moss Guard")).toBe("3");
+    expect(levelIn("Pack 2")).toBe("4");
+  });
+});

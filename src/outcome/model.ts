@@ -1,0 +1,139 @@
+import { formatFieldValue } from "../approvals/model";
+import { type FieldValue, type RecordDetail, parseRecordDetail } from "../inspector/model";
+import type { ParseResult } from "../ipc/types";
+
+export interface NameEntry {
+  readonly value: number;
+  readonly name: string;
+}
+
+export interface FieldLimit {
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly reason: string | null;
+}
+
+export interface OutcomePart {
+  readonly text: string;
+  readonly field: string | null;
+}
+
+export interface OutcomePicture {
+  readonly set: string;
+  readonly id: number;
+  readonly label: string;
+  readonly field: string | null;
+}
+
+export interface OutcomePiece {
+  readonly picture: OutcomePicture | null;
+  readonly title: OutcomePart;
+  readonly details: readonly OutcomePart[];
+}
+
+export interface Outcome {
+  readonly main: OutcomePiece;
+  readonly members: readonly OutcomePiece[];
+}
+
+export interface FieldOffer {
+  readonly label: string;
+  readonly value: FieldValue;
+}
+
+export interface OutcomeNote {
+  readonly field: string;
+  readonly text: string;
+  readonly offer: FieldOffer | null;
+}
+
+export interface RecordView extends RecordDetail {
+  readonly outcome: Outcome | null;
+}
+
+/** The number behind a value that can have a name. */
+export const numberIn = (value: FieldValue | undefined): number | null =>
+  value?.kind === "u8" || value?.kind === "u16" || value?.kind === "u32" ? value.value : null;
+
+/** The value in words: its name if it has one, and never a guess when its list lacks it. */
+export function shownValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {
+  const n = numberIn(value);
+  if (n === null || !names) return formatFieldValue(value);
+  return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
+}
+
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+const isCount = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
+
+function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
+  if (!Array.isArray(raw)) return null;
+  const items: T[] = [];
+  for (const item of raw) {
+    const parsed = parse(item);
+    if (parsed === null) return null;
+    items.push(parsed);
+  }
+  return items;
+}
+
+const readName = (raw: unknown): NameEntry | null =>
+  isObj(raw) && isCount(raw.value) && typeof raw.name === "string"
+    ? { value: raw.value, name: raw.name }
+    : null;
+
+const readPart = (raw: unknown): OutcomePart | null =>
+  isObj(raw) && typeof raw.text === "string" && isField(raw.field)
+    ? { text: raw.text, field: raw.field }
+    : null;
+
+function readPicture(raw: unknown): OutcomePicture | null {
+  if (!isObj(raw) || typeof raw.set !== "string" || !isCount(raw.id)) return null;
+  if (typeof raw.label !== "string" || !isField(raw.field)) return null;
+  return { set: raw.set, id: raw.id, label: raw.label, field: raw.field };
+}
+
+function readPiece(raw: unknown): OutcomePiece | null {
+  if (!isObj(raw)) return null;
+  const picture = raw.picture === null ? null : readPicture(raw.picture);
+  const title = readPart(raw.title);
+  const details = each(raw.details, readPart);
+  if (!title || !details || (raw.picture !== null && !picture)) return null;
+  return { picture, title, details };
+}
+
+function readOutcome(raw: unknown): Outcome | null {
+  if (!isObj(raw)) return null;
+  const main = readPiece(raw.main);
+  const members = each(raw.members, readPiece);
+  return main && members ? { main, members } : null;
+}
+
+export function parseRecordView(raw: unknown): ParseResult<RecordView> {
+  const detail = parseRecordDetail(raw);
+  if (!detail.ok) return detail;
+  const rawOutcome = isObj(raw) ? (raw.outcome ?? null) : null;
+  const outcome = readOutcome(rawOutcome);
+  if (rawOutcome !== null && !outcome) return { ok: false, error: "invalid outcome" };
+  return { ok: true, value: { ...detail.value, outcome } };
+}
+
+export function parseNameList(raw: unknown): ParseResult<{
+  readonly project_id: string;
+  readonly rev: number;
+  readonly list: string;
+  readonly names: readonly NameEntry[];
+}> {
+  const names = isObj(raw) ? each(raw.names, readName) : null;
+  if (
+    !isObj(raw) ||
+    !names ||
+    typeof raw.project_id !== "string" ||
+    !isCount(raw.rev) ||
+    typeof raw.list !== "string"
+  )
+    return { ok: false, error: "invalid name list" };
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, list: raw.list, names } };
+}

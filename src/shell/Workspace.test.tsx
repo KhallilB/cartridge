@@ -45,7 +45,7 @@ async function editClayKnight() {
   fireEvent.click(await screen.findByRole("button", { name: /Clay Knight/ }));
   const level = await screen.findByLabelText<HTMLInputElement>("Level");
   fireEvent.change(level, { target: { value: "20" } });
-  await screen.findByText("1 unsaved");
+  await screen.findByText("1 change, not saved");
   return level;
 }
 
@@ -144,7 +144,7 @@ describe("drawer and dock", () => {
 
     expect(screen.getByLabelText<HTMLInputElement>("Level")).toBe(level);
     expect(level.value).toBe("20");
-    expect(screen.getByText("1 unsaved")).toBeTruthy();
+    expect(screen.getByText("1 change, not saved")).toBeTruthy();
   });
 
   it("remembers whether the preview was open", async () => {

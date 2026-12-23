@@ -3,21 +3,17 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
+import { useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
-import { type EntityRecord, parseEntityGetResponse } from "./model";
+import { type RecordDetail, parseEntityGetResponse } from "./model";
 
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly entityKey: string;
-      readonly rev: number;
-      readonly record: EntityRecord;
-    };
+  | ({ readonly status: "ready"; readonly entityKey: string; readonly rev: number } & RecordDetail);
 
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
@@ -72,7 +68,8 @@ export function SelectedRecord({
           setLoad({ status: "error", entityKey, message: parsed.error });
           return;
         }
-        const { project_id, rev: loadedRev, record } = parsed.value;
+        const { project_id, rev: loadedRev, ...detail } = parsed.value;
+        const { record } = detail;
         if (
           project_id !== projectId ||
           loadedRev !== rev ||
@@ -86,7 +83,7 @@ export function SelectedRecord({
           });
           return;
         }
-        setLoad({ status: "ready", entityKey, rev: loadedRev, record });
+        setLoad({ status: "ready", entityKey, rev: loadedRev, ...detail });
       })
       .catch(
         (e) =>
@@ -96,6 +93,8 @@ export function SelectedRecord({
       active = false;
     };
   }, [client, entityId, entityKey, projectId, rev, schema.id]);
+  const lists = schema.fields.flatMap((field) => field.display?.names ?? []);
+  const names = useNames(client, projectId, load.status === "ready" ? load.rev : rev, lists);
   if (load.entityKey !== entityKey || load.status === "loading")
     return <p className="wb-empty">Loading…</p>;
   if (load.status === "error")
@@ -111,6 +110,8 @@ export function SelectedRecord({
       refreshing={load.rev !== rev}
       schema={schema}
       record={load.record}
+      limits={load.limits}
+      names={names}
       title={title}
       scheme={scheme}
       capabilities={ready.project.capabilities}

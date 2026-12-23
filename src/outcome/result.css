@@ -258,6 +258,11 @@
   margin: 1px 0 1px 2px;
   padding-block: 0;
 }
+/* Details reach a little past their line, and a press on a name still has to hit the name. */
+.crt-result-small + .crt-result-text {
+  position: relative;
+  z-index: 2;
+}
 .crt-result-small {
   flex: none;
   align-self: center;
@@ -353,12 +358,11 @@
       --crt-result-frame: 2px;
     }
     .crt-record-change:not([data-many]) .crt-result-member:has(.crt-result-small) {
-      grid-template-rows: 1fr 1fr;
+      grid-template-rows: 24px var(--kb-control-touch-min);
     }
-    /* Its words stay where they are, and it reaches up behind the name. */
-    .crt-record-change:not([data-many]) .crt-result-part:has(.crt-result-small) ~ .crt-result-part {
-      margin-top: -10px;
-      padding-top: 10px;
+    /* The name stays inside its own row, clear of the details. */
+    .crt-record-change:not([data-many]) .crt-result-small + .crt-result-text {
+      margin-top: 5px;
     }
   }
 }
@@ -502,10 +506,34 @@ button.crt-result-part:not([aria-disabled]) {
     );
   }
 }
-/* A tall one needs a taller window for that. */
+/* A tall one needs a taller window for that, and rows then have nothing to stay clear of. */
 @media (height < 860px) {
   .crt-inspector > .crt-record-change[data-tall] > .crt-result-block {
     position: relative;
     top: 0;
+  }
+  .crt-inspector > .crt-record-change[data-tall] .crt-value-row :is(button, input) {
+    scroll-margin-top: 0;
+  }
+}
+/* Everything is taller for a finger, so it takes more window to leave the values about 320px. */
+@media (pointer: coarse), (width <= 580px) {
+  @media (height < 860px) {
+    .crt-inspector > .crt-record-change[data-pictured] > .crt-result-block {
+      position: relative;
+      top: 0;
+    }
+    .crt-inspector > .crt-record-change[data-pictured] .crt-value-row :is(button, input) {
+      scroll-margin-top: 0;
+    }
+  }
+  @media (height < 1040px) {
+    .crt-inspector > .crt-record-change[data-tall] > .crt-result-block {
+      position: relative;
+      top: 0;
+    }
+    .crt-inspector > .crt-record-change[data-tall] .crt-value-row :is(button, input) {
+      scroll-margin-top: 0;
+    }
   }
 }

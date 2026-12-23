@@ -8,13 +8,16 @@ import {
   resetScope,
   updateScopeProfile,
 } from "./controlsModel";
+import { GamepadInputSource, KeyboardInputSource } from "./gamepad";
 import {
   DEFAULT_GLOBAL_PROFILE,
-  NINTENDO_AB_BUTTONS,
   XBOX_AB_BUTTONS,
   createEmptyProfileStore,
+  loadProfileStore,
   resolveProfile,
+  saveProfileStore,
 } from "./profiles";
+import { type CapturedInput, GBA_KEY_BITS } from "./types";
 
 function makePad(buttonsPressed: number[] = [], axes: number[] = [0, 0, 0, 0]): Gamepad {
   const buttons = Array.from({ length: 16 }, (_, i) => ({
@@ -80,7 +83,7 @@ describe("controlsModel", () => {
     expect(findConflict(withAxis, "Down", { kind: "axis", axis: 1, dir: -1 })).toBe("Up");
   });
 
-  it("swaps or replaces conflicting bindings within the selected scope", () => {
+  it("swaps conflicting bindings within the selected scope", () => {
     const base = createEmptyProfileStore();
     const swapped = applyBinding(
       base,
@@ -93,19 +96,47 @@ describe("controlsModel", () => {
     );
     expect(swapped.global.keyboard.A).toBe("KeyZ");
     expect(swapped.global.keyboard.B).toBe("KeyX");
+  });
 
-    const replaced = applyBinding(
-      base,
-      "controller",
-      "Pad 1",
-      null,
-      "A",
-      { kind: "button", index: 0 },
-      "replace",
+  it.each<{ name: string; input: CapturedInput; pad: Gamepad | null }>([
+    { name: "key", input: { kind: "key", code: "KeyQ" }, pad: null },
+    { name: "button", input: { kind: "button", index: 7 }, pad: makePad([7]) },
+    { name: "stick", input: { kind: "axis", axis: 3, dir: 1 }, pad: makePad([], [0, 0, 0, 1]) },
+  ])("replace leaves a $name on the chosen action only, after a reload too", ({ input, pad }) => {
+    // Both B and L hold the input in the global scope, below the one being edited.
+    const shared = { axis: 3, dir: 1 } as const;
+    const base = updateScopeProfile(createEmptyProfileStore(), "global", null, null, {
+      keyboard: { B: "KeyQ", L: "KeyQ" },
+      gamepadButtons: { B: 7, L: 7 },
+      gamepadAxes: { B: shared, L: shared },
+    });
+    let saved: string | null = null;
+    const storage = {
+      getItem: () => saved,
+      setItem: (_: string, value: string) => {
+        saved = value;
+      },
+    };
+    saveProfileStore(
+      applyBinding(base, "controller", "Test Pad", null, "A", input, "replace"),
+      storage,
     );
-    const resolved = resolveProfile(replaced, "Pad 1", null);
-    expect(resolved.gamepadButtons.A).toBe(0);
-    expect(resolved.gamepadButtons.B).toBe(NINTENDO_AB_BUTTONS.B);
+
+    const keyboard = new KeyboardInputSource();
+    if (input.kind === "key") keyboard.keyDown(input.code);
+    const gamepad = new GamepadInputSource({ getGamepads: () => [pad] });
+    const profile = resolveProfile(loadProfileStore(storage), "Test Pad", null);
+    expect(keyboard.poll(profile).mask | gamepad.poll(profile).mask).toBe(GBA_KEY_BITS.A);
+  });
+
+  it("replace clears an action that shares the stick the chosen action already has", () => {
+    const right = { axis: 3, dir: 1 } as const;
+    const base = updateScopeProfile(createEmptyProfileStore(), "global", null, null, {
+      gamepadAxes: { A: right, B: right },
+    });
+    const input = { kind: "axis", ...right } as const;
+    const next = applyBinding(base, "global", null, null, "A", input, "replace");
+    expect(next.global.gamepadAxes).toEqual({ A: right, B: null });
   });
 
   it("swaps stick bindings, keeping the ones set in a lower scope", () => {

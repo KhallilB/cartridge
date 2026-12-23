@@ -50,8 +50,9 @@ export type CapturedInput =
   | { readonly kind: "button"; readonly index: number }
   | { readonly kind: "axis"; readonly axis: number; readonly dir: -1 | 1 };
 
-export type KeyboardBindings = Readonly<Record<GbaAction, string>>;
-export type GamepadButtonBindings = Readonly<Record<GbaAction, number>>;
+/** Null leaves the action unbound, hiding any binding from a lower scope. */
+export type KeyboardBindings = Readonly<Record<GbaAction, string | null>>;
+export type GamepadButtonBindings = Readonly<Record<GbaAction, number | null>>;
 /** Null cancels a stick binding made in a lower scope. */
 export type GamepadAxisBindings = Readonly<Partial<Record<GbaAction, AxisBinding | null>>>;
 export type WorkbenchHotkeyBindings = Readonly<Partial<Record<WorkbenchAction, number>>>;
@@ -70,8 +71,8 @@ export interface ProfileOverride {
   readonly preset?: InputPreset;
   readonly deadzone?: number;
   readonly analogToDpad?: boolean;
-  readonly keyboard?: Readonly<Partial<Record<GbaAction, string>>>;
-  readonly gamepadButtons?: Readonly<Partial<Record<GbaAction, number>>>;
+  readonly keyboard?: Partial<KeyboardBindings>;
+  readonly gamepadButtons?: Partial<GamepadButtonBindings>;
   readonly gamepadAxes?: GamepadAxisBindings;
   readonly workbenchHotkeys?: WorkbenchHotkeyBindings;
 }

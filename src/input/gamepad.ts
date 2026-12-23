@@ -33,7 +33,8 @@ export class KeyboardInputSource implements InputSource {
   poll(profile: ControlProfile): InputSnapshot {
     let mask = 0;
     for (const action of GBA_ACTIONS) {
-      if (this.heldCodes.has(profile.keyboard[action])) mask |= GBA_KEY_BITS[action];
+      const code = profile.keyboard[action];
+      if (code !== null && this.heldCodes.has(code)) mask |= GBA_KEY_BITS[action];
     }
     return { mask, hotkeys: EMPTY_HOTKEYS };
   }
@@ -96,7 +97,8 @@ export class GamepadInputSource implements InputSource {
 
     let mask = 0;
     for (const action of GBA_ACTIONS) {
-      if (pad.buttons[profile.gamepadButtons[action]]?.pressed === true) {
+      const button = profile.gamepadButtons[action];
+      if (button !== null && pad.buttons[button]?.pressed === true) {
         mask |= GBA_KEY_BITS[action];
       }
       const axis = stickBinding(profile, action);

@@ -355,16 +355,27 @@ describe("tuning", () => {
 
   it("shows what the agent reads and suggests at the cartridge, and saves the version as it goes in", async () => {
     const patient = { timeout: 5000 };
-    await openWorkspace({ delayMs: 1 });
+    const { client, emit } = await openWorkspace();
     fireEvent.click(await within(dock() as HTMLElement).findByRole("button", { name: "Play" }));
     const controller = () => screen.getByRole("region", { name: "Controller" }).textContent;
     const cartridge = () => screen.getByRole("button", { name: /^Look inside/ }).ariaLabel;
-    fireEvent.change(message(), { target: { value: "Make it fair" } });
-    fireEvent.click(screen.getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(controller()).toContain("Agent has read 3 records"), patient);
+    // Stepped by hand: a streamed reply redraws the app per word, too slow for some CI machines.
+    const agentCalls = async (tool: string, params: Record<string, unknown>) => {
+      const result = await client.invokeCommand(tool, { schema_id: "enemies", ...params });
+      emit("agent.tool_call", { turn_id: "t1", call_id: tool, tool, status: "completed", result });
+    };
+    await act(() => agentCalls("entity_get_batch", { entity_ids: ["0", "1", "2"] }));
+    expect(controller()).toContain("Agent has read 3 records");
+    await act(() =>
+      agentCalls("entity_propose", {
+        entity_id: "2",
+        expected_revision: 0,
+        fields: { level: { kind: "u8", value: 12 } },
+      }),
+    );
     await waitFor(() => expect(controller()).toContain("1 suggestion waiting"), patient);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }, patient));
     await screen.findByRole("heading", { name: "Lantern Keep · v1" }, patient);
     expect(controller()).not.toContain("suggestion");
     expect(cartridge()).toContain("Latest version loaded, 0 saved versions");

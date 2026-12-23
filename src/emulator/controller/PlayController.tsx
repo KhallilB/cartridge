@@ -17,6 +17,7 @@ import { FORCED_INK, drawFlatController, schemeInk } from "./flatController";
 import { GLYPH_FONT } from "./glyphs";
 import { OWNER_KEY, SCENE, describeKeys, hitTest, otherOwner, toScene } from "./layout";
 import type { ControllerMotion } from "./motion";
+import { createSharpness } from "./sharpness";
 import "./controller.css";
 
 const DEFAULT_WIDTH_PX = 394;
@@ -26,9 +27,6 @@ const DOCK_SHARE = 0.246;
 const SHORTEST_PRESS_MS = 80;
 const SMOOTHING_FRAMES = 12;
 const MOVING_BLEND = 0.5;
-const SLOW_FRAME_S = 0.024;
-const SLOW_FRAMES_ALLOWED = 10;
-const LOWEST_QUALITY = 0.45;
 
 const PLAYING: Readonly<Record<InputOwner, string>> = {
   human: "You're playing",
@@ -79,8 +77,7 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
     let raf = 0;
     let last: number | null = null;
     let still = 0;
-    let quality = 1;
-    let slow = 0;
+    const sharpness = createSharpness();
     /** The last picture is out of date, so none of it may show through the next one. */
     let stale = true;
 
@@ -114,14 +111,10 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
       const reduced = prefersReducedMotion();
       const moving = motion.advance(dt, reduced);
       still = moving ? 0 : still + 1;
-      slow = moving && dt > SLOW_FRAME_S ? slow + 1 : 0;
-      if (slow > SLOW_FRAMES_ALLOWED) {
-        quality = Math.max(LOWEST_QUALITY, quality * 0.82);
-        slow = 0;
-      }
+      if (moving) sharpness.frame(dt);
       const pose = motion.pose();
       const current = lookRef.current;
-      const resized = fit(moving ? quality : 1);
+      const resized = fit(moving ? sharpness.scale() : 1);
       if (resized || (reduced && still === 1)) stale = true;
       if (renderer) {
         const blend = stale ? 1 : moving ? MOVING_BLEND : 1 / (still + 1);

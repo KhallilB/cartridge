@@ -33,6 +33,9 @@
   --crt-stone-well: #101216;
   --crt-stone-border: #2a2e37;
 
+  /* The edge of clear glass: suggested, not applied */
+  --crt-clear-edge: #e8ebf2;
+
   /* Default house scheme (Cobalt); updated dynamically by schemeToCssVars() */
   --crt-lead-film: oklch(0.8 0.11127 248);
   --crt-lead-body: oklch(0.46 0.1736 262);

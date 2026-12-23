@@ -458,6 +458,13 @@ const previewSection = (kind: number, offset: number): Record<string, unknown> =
   address: { kind: "pointer", value: 0x08000000 + offset },
 });
 
+const PREVIEW_BYTES: readonly number[] = Array.from({ length: 256 }, (_, i) => (i * 31) & 0xff);
+/** Two of the first six bytes stay as they are. */
+const PREVIEW_PATCHES = [
+  { offset: 0x40, bytes: [0x0c, 0xdf, 0x07, 0x1d, 0x00, 0x64] },
+  { offset: 0xa0, bytes: [0x63, 0x03] },
+];
+
 export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
@@ -473,6 +480,8 @@ export function createPreviewStudioClient(): StudioClient {
       [CARAVAN.id]: CARAVAN.fields,
     },
   ];
+  /** The bytes of each version, oldest first. */
+  const games = [PREVIEW_BYTES];
   const findAt = (version: unknown) => {
     const records = versions[Number(version ?? rev)] ?? versions[rev];
     return (schema_id: string, id: string): MadeUpRecord => {
@@ -482,25 +491,22 @@ export function createPreviewStudioClient(): StudioClient {
     };
   };
   const proposals = new Map<unknown, ProposalSummary>();
-  const propose = (id: string, record: Pick<MadeUpRecord, "schema_id" | "id">, fields: unknown) =>
+  const suggest = (id: string, change: Readonly<Record<string, unknown>>) =>
     proposals.set(id, {
       id,
       project_id: PREVIEW_PROJECT_ID,
       request_id: id,
       expected_revision: rev,
-      patch_json: JSON.stringify({
-        kind: "byte_patches",
-        schema_id: record.schema_id,
-        entity_id: record.id,
-        fields,
-        patches: [],
-      }),
+      patch_json: JSON.stringify({ kind: "byte_patches", ...change }),
       status: "pending",
       reject_reason: null,
       expires_at: 0,
       created_at: 0,
     });
+  const propose = (id: string, record: Pick<MadeUpRecord, "schema_id" | "id">, fields: unknown) =>
+    suggest(id, { schema_id: record.schema_id, entity_id: record.id, fields, patches: [] });
   propose("preview-suggestion", PATROL, PATROL_CHANGES);
+  suggest("preview-bytes", { patches: PREVIEW_PATCHES });
   /** Tells the chat about it as well, which only lists the waiting ones by itself. */
   const close = (id: unknown, closed: Partial<ProposalSummary>) => {
     const proposal = proposals.get(id);
@@ -562,6 +568,11 @@ export function createPreviewStudioClient(): StudioClient {
             names: names.map((name, value) => ({ value, name })),
           };
         }
+        case "rom_read_region": {
+          const [version, offset] = [Number(params.rev ?? rev), Number(params.offset)];
+          const bytes = games[version]?.slice(offset, offset + Number(params.len)) ?? [];
+          return { project_id: PREVIEW_PROJECT_ID, rev: version, offset, len: bytes.length, bytes };
+        }
         case "entity_propose": {
           const id = `preview-prop-${++lastProposal}`;
           propose(id, { schema_id: String(params.schema_id), id: entityId }, params.fields);
@@ -570,9 +581,12 @@ export function createPreviewStudioClient(): StudioClient {
         case "changes_commit": {
           const proposal = proposals.get(params.proposal_id);
           if (proposal) {
-            const { entity_id: id, fields } = JSON.parse(proposal.patch_json);
+            const { entity_id: id, fields, patches } = JSON.parse(proposal.patch_json);
             const records = versions[rev] ?? {};
-            versions.push({ ...records, [id]: { ...records[id], ...fields } });
+            versions.push(id ? { ...records, [id]: { ...records[id], ...fields } } : records);
+            const game = [...(games[rev] ?? [])];
+            for (const { offset, bytes } of patches) game.splice(offset, bytes.length, ...bytes);
+            games.push(game);
             rev += 1;
           }
           close(params.proposal_id, { status: "committed" });

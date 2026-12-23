@@ -22,6 +22,11 @@ export interface RecordEdit {
   readonly fields: Readonly<Record<string, FieldValue>>;
 }
 
+export interface BytePatch {
+  readonly offset: number;
+  readonly bytes: readonly number[];
+}
+
 export type ParsedProposalPayload =
   | {
       readonly kind: "record_edits";
@@ -30,8 +35,7 @@ export type ParsedProposalPayload =
     }
   | {
       readonly kind: "byte_patches";
-      readonly patchCount: number;
-      readonly totalBytes: number;
+      readonly patches: readonly BytePatch[];
       /** It says which records it changes, but that can't be read, so the runtime won't save it. */
       readonly damagedDetail: boolean;
     }
@@ -51,21 +55,32 @@ export type ProposalEligibility =
   | { readonly eligible: true; readonly reason: null; readonly label: string }
   | { readonly eligible: false; readonly reason: ProposalRejectReason; readonly label: string };
 
+export const count = (n: number, one: string) =>
+  `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
+
 const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const isNonEmpty = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 const isNonNegInt = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
+const isByte = (v: unknown): v is number => isNonNegInt(v) && v <= 0xff;
 
-function countPatchBytes(raw: unknown): ParseResult<{ count: number; bytes: number }> {
+function parsePatches(raw: unknown): ParseResult<readonly BytePatch[]> {
   if (!Array.isArray(raw)) return { ok: false, error: "patches must be an array" };
-  let bytes = 0;
+  const patches: BytePatch[] = [];
   for (const item of raw) {
-    if (!isObj(item) || !isNonNegInt(item.offset) || !Array.isArray(item.bytes))
+    if (
+      !isObj(item) ||
+      !isNonNegInt(item.offset) ||
+      !Array.isArray(item.bytes) ||
+      item.bytes.length === 0 ||
+      !item.bytes.every(isByte) ||
+      !Number.isSafeInteger(item.offset + item.bytes.length)
+    )
       return { ok: false, error: "invalid BytePatch entry" };
-    bytes += item.bytes.length;
+    patches.push({ offset: item.offset, bytes: item.bytes });
   }
-  return { ok: true, value: { count: raw.length, bytes } };
+  return { ok: true, value: patches };
 }
 
 function parseRecordEdit(
@@ -106,9 +121,9 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
   if (!isObj(raw) || typeof raw.kind !== "string")
     return { ok: false, error: "missing proposal kind" };
   if (raw.kind === "byte_patches") {
-    const stats = countPatchBytes(raw.patches);
-    if (!stats.ok) return stats;
-    const totalBytes = stats.value.bytes;
+    const patches = parsePatches(raw.patches);
+    if (!patches.ok) return patches;
+    const totalBytes = patches.value.reduce((sum, { bytes }) => sum + bytes.length, 0);
     if (isNonEmpty(raw.schema_id) && isNonEmpty(raw.entity_id) && isObj(raw.fields)) {
       const edit = parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields);
       if (!edit.ok) return edit;
@@ -117,14 +132,10 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
     const hasDetail = [raw.edits, raw.fields].some((v) => v !== undefined && v !== null);
     const edits = parseRecordEdits(raw.edits);
     if (edits) return { ok: true, value: { kind: "record_edits", edits, totalBytes } };
+    if (patches.value.length === 0) return { ok: false, error: "there is nothing to change" };
     return {
       ok: true,
-      value: {
-        kind: "byte_patches",
-        patchCount: stats.value.count,
-        totalBytes,
-        damagedDetail: hasDetail,
-      },
+      value: { kind: "byte_patches", patches: patches.value, damagedDetail: hasDetail },
     };
   }
   if (raw.kind === "replace_rom") {

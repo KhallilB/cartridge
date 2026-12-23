@@ -45,6 +45,7 @@ describe("parseProposalPayload", () => {
   });
 
   const PATCHES = '"patches":[{"offset":16,"bytes":[1,2]},{"offset":32,"bytes":[3,4,5]}]';
+  const PATCH_LIST = JSON.parse(`{${PATCHES}}`).patches;
 
   it("reads several records' edits", () => {
     const stored = `{"kind":"byte_patches",${PATCHES},"edits":[{"schema_id":"enemies","id":"7","changes":{"level":{"kind":"u8","value":12},"name":{"kind":"text","value":"Moss"}}},{"schema_id":"rooms","id":"0:1","changes":{"lit":{"kind":"bool","value":true}}}]}`;
@@ -68,7 +69,7 @@ describe("parseProposalPayload", () => {
   it("still opens a suggestion stored without record detail", () => {
     expect(parseProposalPayload(`{"kind":"byte_patches",${PATCHES}}`)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5, damagedDetail: false },
+      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: false },
     });
   });
 
@@ -85,7 +86,7 @@ describe("parseProposalPayload", () => {
     const patch_json = `{"kind":"byte_patches",${PATCHES},"edits":${edits}}`;
     expect(parseProposalPayload(patch_json)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5, damagedDetail: true },
+      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: true },
     });
     const damagedFields = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":{"hp":1}}`;
     const judge = (json: string) =>

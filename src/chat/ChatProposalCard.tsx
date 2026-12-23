@@ -1,6 +1,7 @@
 import { Button } from "@kb.ui/react";
 import { type RefObject, useMemo, useRef } from "react";
 import { APPROVED_WITH_EDITS, ProposalCard, severalRecords } from "../approvals/ProposalCard";
+import { placesIn } from "../approvals/bytePlaces";
 import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
 import { useEditedRecords } from "../approvals/useEditedRecords";
 import { editedRecordLabels } from "../approvals/useSuggestedRecords";
@@ -53,7 +54,10 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
     return <ClosedSuggestion {...props} line={line} />;
 
   const parsed = parseProposalPayload(patch_json);
-  const offset = firstPatchOffset(patch_json);
+  const offset =
+    parsed.ok && parsed.value.kind === "byte_patches"
+      ? (placesIn(parsed.value.patches)[0]?.offset ?? null)
+      : firstPatchOffset(patch_json);
   const committed = status === "committed";
   const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";
   return (

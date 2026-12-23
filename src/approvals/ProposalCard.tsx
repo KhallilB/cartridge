@@ -5,10 +5,13 @@ import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
+import { bytesIn, placesIn } from "./bytePlaces";
 import {
   type ParsedProposalPayload,
   type RecordEdit,
+  count,
   evaluateProposal,
   isEditTo,
   parseProposalPayload,
@@ -54,9 +57,6 @@ export interface ProposalCardProps {
 /** `waiting` lasts until After has caught up with the edits. */
 type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
 
-const count = (n: number, one: string) =>
-  `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
-
 function summarize(
   payload: ParsedProposalPayload,
   checkpoints: readonly CheckpointRecord[] = [],
@@ -65,8 +65,10 @@ function summarize(
     // Its records say more, unless this game doesn't list their kind.
     case "record_edits":
       return `Changes ${count(payload.totalBytes, "byte")}`;
-    case "byte_patches":
-      return `Changes ${count(payload.totalBytes, "byte")} in ${count(payload.patchCount, "place")}`;
+    case "byte_patches": {
+      const places = placesIn(payload.patches);
+      return `Changes ${count(bytesIn(places), "byte")} in ${count(places.length, "place")}`;
+    }
     case "replace_rom":
       return `Replaces the whole game file, made from ${formatVersionLabel(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
@@ -301,6 +303,16 @@ export function ProposalCard(p: ProposalCardProps) {
       )}
       {!listsRecords && payload && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
+      )}
+      {payload?.kind === "byte_patches" && (
+        <ByteChange
+          client={client}
+          projectId={projectId}
+          rev={proposal.expected_revision}
+          patches={payload.patches}
+          saved={saved}
+          closed={saved || saving ? null : eligibility.reason}
+        />
       )}
       {payload?.kind === "replace_rom" && open && (
         <>

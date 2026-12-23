@@ -1,0 +1,44 @@
+.crt-byte-change {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-3);
+}
+.crt-byte-place {
+  margin: 0 0 var(--crt-space-1);
+  font-size: var(--crt-text-sm);
+}
+.crt-byte-place > span {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+/* As wide as a record's result, so Now and After stay close in a wide chat. */
+.crt-byte-change .crt-result {
+  max-width: 324px;
+}
+.crt-byte-row {
+  height: 22px;
+  padding-inline: 2px;
+  line-height: 22px;
+  white-space: pre;
+}
+.crt-byte-change .crt-result-arrow {
+  line-height: 22px;
+}
+.crt-byte-change [data-split] .crt-byte-row {
+  color: var(--kb-color-muted);
+}
+/* The frame takes no room, so the bytes stay lined up with the ones before. */
+.crt-byte-row > mark {
+  padding: 1px 2px;
+  margin-inline: -2px;
+  background: none;
+  border-radius: var(--crt-radius-mark);
+  box-shadow: inset 0 0 0 1px var(--crt-clear-edge);
+  color: var(--kb-color-fg);
+  font-weight: var(--crt-weight-semibold);
+}
+[data-state="committed"] .crt-byte-row > mark {
+  background: var(--crt-lead-body);
+  box-shadow: none;
+  color: var(--kb-color-action-fg);
+}

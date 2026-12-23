@@ -38,3 +38,98 @@
     translate: 0 6px;
   }
 }
+
+/* An element that is already gone, drawn until it has left. See slide.ts. */
+.crt-leaving.crt-leaving {
+  position: absolute;
+  z-index: 0;
+  box-sizing: border-box;
+  margin: 0;
+  pointer-events: none;
+}
+
+/* It was moved in the page to be drawn, which would start these again. */
+.crt-leaving,
+.crt-leaving * {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* Old and new share one place. See Swap.tsx. */
+.crt-swap {
+  position: relative;
+  display: inline-grid;
+  justify-items: center;
+  min-width: 0;
+}
+.crt-swap > span {
+  grid-area: 1 / 1;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* One mark that glides behind the rows of a list. See Glide.tsx. */
+.crt-glide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  box-sizing: border-box;
+  background: color-mix(in oklch, var(--kb-color-fg) 7%, transparent);
+  border-radius: var(--crt-radius-control);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--crt-arrive);
+}
+.crt-glide[data-shown] {
+  opacity: 1;
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
+}
+.crt-glides {
+  position: relative;
+  isolation: isolate;
+}
+
+/*
+ * Sinks under a finger and comes back. Colour is left out: when text and what is around it both
+ * fade, the text starts again on every frame.
+ */
+.crt-press {
+  transition: translate var(--crt-press), background-color var(--crt-arrive), box-shadow
+    var(--crt-arrive);
+}
+.crt-press:active:not(:disabled, [aria-disabled="true"]) {
+  translate: 0 2px;
+}
+
+/* A suggestion was approved: the project's colour crosses it. */
+.crt-filled {
+  background: var(--crt-fill) 0 0 / 250% 100% no-repeat;
+}
+[data-just-saved] .crt-filled {
+  animation: crt-fill var(--crt-settle);
+}
+@keyframes crt-fill {
+  from {
+    background-position-x: 100%;
+    box-shadow: var(--crt-clear-cut);
+    color: var(--kb-color-fg);
+  }
+}
+
+/* Lists, menus and pop-ups grow out of the control that opened them, and close faster. */
+:is(.kb-popover, .kb-menu, .kb-select-popup, .kb-combobox-popup) {
+  transform-origin: var(--transform-origin);
+  transition: opacity var(--crt-arrive), transform var(--crt-arrive);
+}
+:is(.kb-popover, .kb-menu, .kb-select-popup, .kb-combobox-popup)[data-ending-style] {
+  transition: opacity var(--crt-press), transform var(--crt-press);
+}
+.kb-select-popup:is([data-starting-style], [data-ending-style]) {
+  transform: scale(0.96);
+}
+.kb-tabs-indicator {
+  transition: transform var(--crt-land), inline-size var(--crt-land), block-size var(--crt-land);
+}

@@ -74,9 +74,11 @@ describe("records the agent has read", () => {
       0,
     ],
     ["afresh after a suggestion", [prompt, read("0"), suggested("a"), read("1")], 1],
+    ["on when the player saves an edit of their own", [prompt, read("0"), suggested("mine")], 1],
     ["on until the suggestion has loaded", [prompt, read("0"), suggested("not loaded")], 1],
   ] as const)("counts %s", (_, list, count) => {
-    expect(recordsRead(events(...list), [suggestion("a")])).toBe(count);
+    const own = suggestion("mine", { request_id: "edit-1760000000000-1" });
+    expect(recordsRead(events(...list), [suggestion("a"), own])).toBe(count);
   });
 });
 
@@ -115,6 +117,18 @@ describe("suggestions on offer", () => {
     );
     expect(story).toMatchObject({ offered: [], taken });
     if (taken) expect(story.revBefore).toBe(3);
+  });
+
+  it("takes in an edited approval even if the edit is saved a moment before the original closes", () => {
+    const story = follow(
+      { proposals: [suggestion("a")] },
+      { headRev: 4, proposals: [suggestion("a")] },
+      {
+        headRev: 4,
+        proposals: [suggestion("a", { status: "rejected", reject_reason: APPROVED_WITH_EDITS })],
+      },
+    );
+    expect(story.taken).toBe(1);
   });
 
   it("does not take in the suggestion on offer when the player saves something else", () => {

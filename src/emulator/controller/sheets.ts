@@ -1,6 +1,7 @@
 import { Axis } from "./axis";
 
 export interface AgentWork {
+  readonly projectId?: string | null;
   /** Records read in this turn. */
   readonly reads: number;
   /** A suggestion is waiting for the player. */
@@ -77,6 +78,11 @@ export function createSheets(onIn: () => void) {
     show(next: AgentWork) {
       const before = work;
       work = next;
+      if (next.projectId !== before.projectId) {
+        inside = next.taken;
+        restart();
+        return;
+      }
       if (next.taken > before.taken) {
         if (leaving !== "going in") leaving = "filling";
       } else if (leaving === null || leaving === "lifting away") {

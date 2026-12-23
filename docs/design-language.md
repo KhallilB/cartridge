@@ -67,7 +67,7 @@ Five moments, each tied to something the app already reports:
 
 - `proposal.rejected`, or a suggestion that is out of date: the clear sheet lifts away (Arrive) and fades (Settle). It never goes inside.
 - The agent reads a record: one clear sheet slides part of the way out for each record (Arrive), three at most. After that, each new record nudges them. They close into one when it makes a suggestion, and go back when its turn ends without one.
-- Several suggestions wait as one sheet. Approve one and the sheet goes in, then comes out again for the rest.
+- Several suggestions wait as one sheet. Approving one that makes a new version puts the others out of date, so no sheet comes back for them.
 - `agent.focus`: the cartridge and its sheets do not react. It can fire too often. Follow agent handles it in the editor.
 - A failed build: the cartridge stays up. Words say why. No shake, no red glow.
 

@@ -110,6 +110,8 @@ describe("controller motion", () => {
         motion.showWork({ reads, waiting: false, taken: 0 });
         expect(run(motion, 2).moving).toBe(false);
         expect(shown(motion)).toBe(sheets);
+        // Spread sideways, so each one can be counted.
+        expect(new Set(motion.pose().sheets.map((s) => s.x)).size).toBe(Math.max(1, sheets));
       }
     });
 
@@ -179,6 +181,23 @@ describe("controller motion", () => {
       expect(shown(motion)).toBe(0);
       expect(motion.pose().dockDip).toBe(0);
       expect(motion.pose().sheetFade).toBe(1);
+    });
+
+    it("puts another project's sheets away at once, since nothing was rejected", () => {
+      const motion = createControllerMotion();
+      const work = { reads: 0, waiting: true, taken: 0 };
+      motion.showWork({ ...work, projectId: "a" });
+      run(motion, 2);
+      motion.showWork({ ...work, waiting: false, projectId: "b" });
+      expect(shown(motion)).toBe(0);
+      expect(run(motion, 0.1).moving).toBe(false);
+
+      // An approval still on its way in must not hold the next project's version back.
+      motion.showWork({ ...work, projectId: "b", taken: 1 });
+      motion.showWork({ ...work, projectId: "c", taken: 1 });
+      expect(motion.sheetsIn()).toBe(1);
+      run(motion, 2);
+      expect(shown(motion)).toBe(3);
     });
 
     it("brings the next suggestion out once the approved one is in", () => {

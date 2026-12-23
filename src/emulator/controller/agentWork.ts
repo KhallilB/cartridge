@@ -30,7 +30,7 @@ export function recordsRead(
       kind === "agent.chat_cleared" ||
       kind === "agent.error" ||
       (kind === "agent.message" && said.done === true) ||
-      (kind === "proposal.created" && loaded.some((p) => p.id === said.id));
+      (kind === "proposal.created" && loaded.some((p) => p.id === said.id && !stagedByPlayer(p)));
     if (over) seen.clear();
   }
   return seen.size;
@@ -47,6 +47,8 @@ export interface SuggestionStory {
   readonly headRev: number;
   /** Suggestions the player could approve now. */
   readonly offered: readonly string[];
+  /** Were on offer and aren't settled. An edited approval saves first and settles the original after. */
+  readonly unsettled: readonly string[];
   /** Approvals seen so far. Each one sends a sheet into the cartridge. */
   readonly taken: number;
   /** The version before the last approval, shown until its sheet is in. */
@@ -57,6 +59,7 @@ export const NO_WORK: SuggestionStory = {
   projectId: null,
   headRev: 0,
   offered: [],
+  unsettled: [],
   taken: 0,
   revBefore: 0,
 };
@@ -71,14 +74,23 @@ export function followSuggestions(story: SuggestionStory, work: Work): Suggestio
     .filter((p) => !stagedByPlayer(p) && evaluateProposal(p, headRev).eligible)
     .map((p) => p.id);
   const sameProject = story.projectId === projectId;
-  const took = sameProject && proposals.some((p) => story.offered.includes(p.id) && approved(p));
+  const known = sameProject ? story.unsettled : [];
+  const took = proposals.some((p) => known.includes(p.id) && approved(p));
+  const unsettled = proposals
+    .filter((p) => p.status === "pending" && (offered.includes(p.id) || known.includes(p.id)))
+    .map((p) => p.id);
   const unchanged =
-    sameProject && !took && headRev === story.headRev && `${offered}` === `${story.offered}`;
+    sameProject &&
+    !took &&
+    headRev === story.headRev &&
+    `${offered}` === `${story.offered}` &&
+    `${unsettled}` === `${story.unsettled}`;
   if (unchanged) return story;
   return {
     projectId,
     headRev,
     offered,
+    unsettled,
     taken: story.taken + (took ? 1 : 0),
     revBefore: took ? story.headRev : sameProject ? story.revBefore : headRev,
   };

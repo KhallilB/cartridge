@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -86,6 +87,8 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
 });
 
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
+/** Past the second it expires in, which is all the runtime stores. */
+const EXPIRY_MARGIN_MS = 1000;
 const KEY_PROBLEM = "Button press not sent";
 
 export function EmulatorPane({
@@ -206,6 +209,16 @@ export function EmulatorPane({
   const [lastStory, setStory] = useState(NO_WORK);
   const story = followSuggestions(lastStory, { projectId, headRev, proposals });
   if (story !== lastStory) setStory(story);
+  const [, checkAgain] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const ends = proposals
+      .filter((p) => p.expires_at > 0 && story.offered.includes(p.id))
+      .map((p) => p.expires_at * 1000);
+    if (ends.length === 0) return;
+    const left = Math.min(...ends) - Date.now() + EXPIRY_MARGIN_MS;
+    const timer = setTimeout(checkAgain, left);
+    return () => clearTimeout(timer);
+  }, [proposals, story.offered]);
   const sheetsIn = useSyncExternalStore(controller.subscribe, controller.sheetsIn);
   // One big movement at a time: the new ridge and the lift wait for the sheet to go in.
   const goingIn = story.taken > sheetsIn;
@@ -642,6 +655,7 @@ export function EmulatorPane({
       <div className="emu-deck">
         <PlayController
           motion={controller}
+          projectId={projectId}
           owner={inputOwner}
           agentKeys={agentKeys}
           agentReads={agentReads}

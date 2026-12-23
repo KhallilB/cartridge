@@ -35,6 +35,7 @@ const PLAYING: Readonly<Record<InputOwner, string>> = {
 
 export interface PlayControllerProps {
   readonly motion: ControllerMotion;
+  readonly projectId?: string | null;
   readonly owner: InputOwner;
   readonly agentKeys: number;
   /** Records the agent has read in this turn. */
@@ -122,6 +123,7 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
       const moving = motion.advance(dt, reduced);
       still = moving ? 0 : still + 1;
       if (moving) sharpness.frame(dt);
+      else sharpness.rest();
       const pose = motion.pose();
       const current = lookRef.current;
       const resized = fit(moving ? sharpness.scale() : 1);
@@ -167,6 +169,7 @@ function usePicture(motion: ControllerMotion, scheme: SchemeId, widthPx: number)
 
 export function PlayController({
   motion,
+  projectId = null,
   owner,
   agentKeys,
   agentReads = 0,
@@ -203,8 +206,8 @@ export function PlayController({
   useEffect(() => motion.holdKeys("agent", agentKeys), [agentKeys, motion]);
   const waiting = suggestions > 0;
   useEffect(
-    () => motion.showWork({ reads: agentReads, waiting, taken, raised }),
-    [agentReads, motion, raised, taken, waiting],
+    () => motion.showWork({ projectId, reads: agentReads, waiting, taken, raised }),
+    [agentReads, motion, projectId, raised, taken, waiting],
   );
 
   const sendPresses = useCallback(() => {

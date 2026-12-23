@@ -43,6 +43,14 @@ describe("ChatMarkdown", () => {
     expect(item?.at(-1)).toMatchObject({ kind: "code", text: code });
   });
 
+  it.each([
+    ["```md\n    ```\n    a\n    ```\n```", "    ```\n    a\n    ```"],
+    ["````md\n```\na\n```\n   ````", "```\na\n```"],
+    ["```md\n~~~\n``` a\n```", "~~~\n``` a"],
+  ])("closes a code block only at a fence that can end it: %s", (text, code) => {
+    expect(parseMarkdown(text)).toEqual([{ kind: "code", language: "md", text: code }]);
+  });
+
   it("nests items indented by two under a numbered item, and ends the list at plain text", () => {
     const root = show("1. one\n  - two\n    - three\n\n\n2. four\n\n\nAfter");
     expect(root.querySelector("ol > li > ul > li > ul > li")?.textContent).toBe("three");

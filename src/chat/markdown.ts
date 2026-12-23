@@ -265,8 +265,8 @@ export function parseMarkdown(source: string, depth = 0): readonly Block[] {
       const indent = indentOf(line());
       const body: string[] = [];
       const closes = (text: string) => {
-        const run = text.trim();
-        return run.length >= marks.length && run === (marks[0] ?? "").repeat(run.length);
+        const end = fenceAt(text);
+        return end?.language === "" && end.marks.startsWith(marks);
       };
       for (at += 1; at < lines.length && !closes(line()); at += 1)
         body.push(outdent(line(), indent));

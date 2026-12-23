@@ -9,6 +9,7 @@ use crate::adapters::gen3_engine::tests::{
     synthetic_emerald_fixture, CLASS_NAMES_AT, ROM_VERIFICATIONS,
 };
 use crate::adapters::gen3_engine::{encode_gen3_text, Gen3Adapter};
+use crate::runtime::preview::preview_tests::DungeonAdapter;
 use crate::runtime::registry::{CommandContext, CommandRegistry};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, EntityId, EntityRecord, EntitySchema, EntitySummary,
@@ -197,6 +198,32 @@ fn record_batches_stop_at_the_byte_budget() {
         .map(|records| records.len())
         .expect_err("over budget");
     assert_eq!(err.code(), "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn a_batch_read_stops_at_the_byte_limit_and_counts_names() {
+    let name_len = super::MAX_ENTITY_BATCH_RESPONSE_BYTES / 4;
+    let adapter = Arc::new(DungeonAdapter {
+        name_len,
+        ..DungeonAdapter::default()
+    });
+    let dir = TempDir::new("batch-names-size");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::clone(&adapter) as Arc<dyn GameAdapter>);
+    ctx.writer
+        .create_project("p1", "Dungeon", &DungeonAdapter::rom())
+        .await
+        .expect("create project");
+    // Only the names are long. The fourth goes over, so the last two are never read.
+    let err = reg
+        .dispatch(
+            "entity_get_batch",
+            json!({"project_id": "p1", "schema_id": "rooms", "entity_ids": ["0", "1", "2", "3", "4", "5"]}),
+            &ctx,
+        )
+        .await
+        .expect_err("over the limit");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+    assert_eq!(adapter.reads.load(Ordering::SeqCst), 4);
 }
 
 #[tokio::test]
@@ -433,6 +460,16 @@ async fn a_damaged_name_table_leaves_numbers() {
     );
     assert_eq!(one["names"].get("trainer_class"), None);
     assert_eq!(one["names"]["gender"], "Male");
+    let batch = reg
+        .dispatch(
+            "entity_get_batch",
+            json!({"project_id": "p1", "schema_id": "trainers", "entity_ids": ["1"]}),
+            &ctx,
+        )
+        .await
+        .expect("the batch still reads");
+    assert_eq!(batch["records"], json!([one["record"]]));
+    assert_eq!(batch["names"], json!([one["names"]]));
 
     let err = reg
         .dispatch(

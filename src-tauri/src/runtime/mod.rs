@@ -3,6 +3,7 @@ pub mod emulator;
 pub mod entities;
 pub mod events;
 pub mod patch;
+pub mod preview;
 pub mod project;
 pub mod registry;
 pub mod workspace;

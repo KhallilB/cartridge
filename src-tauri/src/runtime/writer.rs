@@ -1062,11 +1062,8 @@ fn capabilities_lost(
     had.filter(|kind| !kept(*kind)).collect()
 }
 
-fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
-    if patches.is_empty() {
-        return Err(Pe::InvalidInput("proposal contains no patches".into()));
-    }
-    let rom_len = rom.len();
+/// Refuses a patch that writes nothing or leaves the ROM.
+pub(super) fn check_patches(rom_len: usize, patches: &[BytePatch]) -> StoreResult<()> {
     for patch in patches {
         if patch.bytes.is_empty() {
             return Err(Pe::InvalidInput("patch bytes must be non-empty".into()));
@@ -1075,13 +1072,26 @@ fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
             .offset
             .checked_add(patch.bytes.len())
             .ok_or_else(|| Pe::InvalidInput("patch offset overflow".into()))?;
-        let target = rom.get_mut(patch.offset..end).ok_or_else(|| {
-            Pe::InvalidInput(format!(
-                "patch 0x{:X}..0x{:X} exceeds ROM size {}",
-                patch.offset, end, rom_len
-            ))
-        })?;
-        target.copy_from_slice(&patch.bytes);
+        if end > rom_len {
+            return Err(Pe::InvalidInput(format!(
+                "patch 0x{:X}..0x{end:X} exceeds ROM size {rom_len}",
+                patch.offset
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
+    if patches.is_empty() {
+        return Err(Pe::InvalidInput("proposal contains no patches".into()));
+    }
+    check_patches(rom.len(), patches)?;
+    for patch in patches {
+        let range = patch.offset..patch.offset.saturating_add(patch.bytes.len());
+        if let Some(target) = rom.get_mut(range) {
+            target.copy_from_slice(&patch.bytes);
+        }
     }
     Ok(())
 }

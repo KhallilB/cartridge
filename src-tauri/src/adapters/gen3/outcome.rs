@@ -185,14 +185,14 @@ fn members(
     (0..party.max_party_size).map_while(member).collect()
 }
 
-/// `read` returns one of the table's records, or `None` when it can't be read.
-pub(crate) fn notes(
+/// `in_use` gives the table's `records_in_use`, and is called only when an offer needs them.
+pub(crate) fn notes<'r>(
     rom: &[u8],
     table: &TableDescriptor,
     lists: &BTreeMap<String, NameListConfig>,
     before: &EntityRecord,
     after: &EntityRecord,
-    read: impl Fn(&EntityId) -> Option<EntityRecord>,
+    in_use: impl Fn() -> &'r [EntityRecord],
 ) -> Vec<OutcomeNote> {
     let note = |cfg: &NoteConfig| {
         let same = |field: &str| before.fields.get(field) == after.fields.get(field);
@@ -212,7 +212,7 @@ pub(crate) fn notes(
         };
         let current = after.fields.get(&cfg.unchanged)?;
         let offer = cfg.offer.as_ref().and_then(|label| {
-            let value = most_used(table, &cfg.when_changed, &cfg.unchanged, after, &read)
+            let value = most_used(in_use(), &cfg.when_changed, &cfg.unchanged, after)
                 .filter(|v| v != current)?;
             Some(FieldOffer {
                 label: fill(label, &value)?,
@@ -228,37 +228,39 @@ pub(crate) fn notes(
     table.notes.iter().filter_map(note).collect()
 }
 
-/// Among other records with this one's `same_field` value, the most common `count_field` value.
-/// A tie has none. Unreadable records don't count, nor do those with no members.
-fn most_used(
+/// The table's records that count towards an offer: readable, and without an empty party.
+pub(crate) fn records_in_use(
     table: &TableDescriptor,
+    read: impl Fn(&EntityId) -> Option<EntityRecord>,
+) -> Vec<EntityRecord> {
+    (0..table.count)
+        .filter_map(|index| read(&EntityId::from(index.to_string())))
+        .filter(|record| has_members(table, record))
+        .collect()
+}
+
+/// Among other records with this one's `same_field` value, the most common `count_field` value.
+/// A tie has none.
+fn most_used(
+    records: &[EntityRecord],
     same_field: &str,
     count_field: &str,
     edited: &EntityRecord,
-    read: impl Fn(&EntityId) -> Option<EntityRecord>,
 ) -> Option<FieldValue> {
-    let mut uses: BTreeMap<u32, (usize, FieldValue)> = BTreeMap::new();
-    for index in 0..table.count {
-        let id = EntityId::from(index.to_string());
-        if id == edited.id {
-            continue;
-        }
-        let Some(mut record) = read(&id).filter(|r| has_members(table, r)) else {
-            continue;
-        };
-        if record.fields.get(same_field) != edited.fields.get(same_field) {
-            continue;
-        }
-        if let Some(value) = record.fields.remove(count_field) {
-            if let Some(key) = number(&value) {
-                uses.entry(key).or_insert((0, value)).0 += 1;
-            }
+    let shared = edited.fields.get(same_field);
+    let others = records
+        .iter()
+        .filter(|r| r.fields.get(same_field) == shared && r.id != edited.id);
+    let mut uses: BTreeMap<u32, (usize, &FieldValue)> = BTreeMap::new();
+    for value in others.filter_map(|r| r.fields.get(count_field)) {
+        if let Some(key) = number(value) {
+            uses.entry(key).or_insert((0, value)).0 += 1;
         }
     }
     let most = uses.values().map(|(count, _)| *count).max()?;
     let mut top = uses.into_values().filter(|(count, _)| *count == most);
     let (_, value) = top.next()?;
-    top.next().is_none().then_some(value)
+    top.next().is_none().then(|| value.clone())
 }
 
 /// True for a table whose records never have members.

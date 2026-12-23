@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{redact_secrets, AgentConfig, AgentError, ProviderKind, SecretString};
+use crate::agent::guidance::GUIDANCE;
 use crate::runtime::registry::CommandMeta;
 
 #[derive(Debug, Clone)]
@@ -185,13 +186,14 @@ fn build_request(
             let t: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "input_schema": s.input_schema})).collect();
             (
                 format!("{base}/v1/messages"),
-                json!({"model": cfg.model, "max_tokens": MAX_OUTPUT_TOKENS, "stream": true, "messages": m, "tools": t}),
+                json!({"model": cfg.model, "max_tokens": MAX_OUTPUT_TOKENS, "stream": true, "system": GUIDANCE, "messages": m, "tools": t}),
             )
         }
         ProviderKind::Gemini => {
             let c = contents_gemini(msgs);
             let d: Vec<Value> = tools.iter().map(|s| json!({"name": s.name, "description": s.description, "parametersJsonSchema": s.input_schema})).collect();
-            let mut body = json!({"contents": c});
+            let mut body =
+                json!({"systemInstruction": {"parts": [{"text": GUIDANCE}]}, "contents": c});
             if !d.is_empty() {
                 body["tools"] = json!([{"functionDeclarations": d}]);
             }
@@ -204,7 +206,10 @@ fn build_request(
             )
         }
         ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => {
-            let m: Vec<Value> = msgs.iter().map(msg_openai).collect();
+            let system = json!({"role": "system", "content": GUIDANCE});
+            let m: Vec<Value> = std::iter::once(system)
+                .chain(msgs.iter().map(msg_openai))
+                .collect();
             let t: Vec<Value> = tools.iter().map(|s| json!({"type": "function", "function": {"name": s.name, "description": s.description, "parameters": s.input_schema}})).collect();
             (
                 format!("{base}/chat/completions"),

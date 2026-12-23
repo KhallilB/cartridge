@@ -1,5 +1,6 @@
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
+import type { ProposalSummary } from "../ipc/types";
 import { buildRevertProposePayload } from "./model";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
@@ -20,7 +21,13 @@ export function whyNotSaved(error: unknown): string {
 }
 
 let requestSeq = 1;
-export const newRequestId = (prefix: string) => `${prefix}-${Date.now()}-${requestSeq++}`;
+export const newRequestId = (prefix: "edit" | "undo") => `${prefix}-${Date.now()}-${requestSeq++}`;
+
+/** The player's own edits and undos are staged too, a moment before they are saved. */
+export const stagedByPlayer = (p: ProposalSummary) => /^(edit|undo)-\d+-\d+$/.test(p.request_id);
+
+/** Stored with the original suggestion once an edited version of it was approved instead. */
+export const APPROVED_WITH_EDITS = "Approved with edits";
 
 /** Commits a suggestion staged a moment ago; if that fails, it must not be left waiting. */
 export async function commitStaged(client: StudioClient, projectId: string, proposalId: string) {
@@ -33,6 +40,14 @@ export async function commitStaged(client: StudioClient, projectId: string, prop
       .catch(() => {});
     throw error;
   }
+}
+
+/** Commits an edit staged a moment ago, given the runtime's answer to staging it. */
+export async function commitEdit(client: StudioClient, projectId: string, staged: unknown) {
+  const id = proposalIdOf(staged);
+  if (!id)
+    throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
+  return commitStaged(client, projectId, id);
 }
 
 /** Brings an earlier version back as a new one on top. Returns the new version. */

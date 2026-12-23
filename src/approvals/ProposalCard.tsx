@@ -22,16 +22,13 @@ import {
 } from "./model";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
-  commitStaged,
+  APPROVED_WITH_EDITS,
+  commitEdit,
   newRequestId,
-  proposalIdOf,
   revisionOf,
   whyNotSaved,
 } from "./versionActions";
 import "./approvals.css";
-
-/** Stored with the original suggestion once an edited version of it was approved instead. */
-export const APPROVED_WITH_EDITS = "Approved with edits";
 
 export interface ProposalCardProps {
   readonly proposal: ProposalSummary;
@@ -203,10 +200,7 @@ export function ProposalCard(p: ProposalCardProps) {
               fields: edit.fields,
             })),
           });
-    const id = proposalIdOf(staged);
-    if (!id)
-      throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
-    const answer = await commitStaged(client, projectId, id);
+    const answer = await commitEdit(client, projectId, staged);
     // The edit is already saved; a leftover original only shows as out of date.
     await reject(client, APPROVED_WITH_EDITS).catch(() => {});
     return answer;

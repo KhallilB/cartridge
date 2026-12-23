@@ -14,8 +14,12 @@ export function stubDrawing() {
     },
   );
   const putImageData = vi.fn();
+  // Any other drawing call, such as the controller's, does nothing.
+  const context = new Proxy({ putImageData } as object, {
+    get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+  });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
-    (kind: string) => (kind === "2d" ? { putImageData } : null) as never,
+    (kind: string) => (kind === "2d" ? context : null) as never,
   );
   return putImageData;
 }

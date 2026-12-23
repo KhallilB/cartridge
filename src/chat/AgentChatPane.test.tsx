@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/ProposalCard";
 import type { AgentAccess, StudioClient } from "../ipc/client";
-import type { AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
+import type { AgentStatus, AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
 import { AgentChatPane } from "./AgentChatPane";
 
 afterEach(() => {
@@ -49,6 +49,14 @@ function makeClient(agent: AgentAccess, invoke?: StudioClient["invokeCommand"]):
     agent,
   };
 }
+
+const SET_UP: AgentStatus = {
+  configured: true,
+  provider: "anthropic",
+  model: "claude-sonnet-4",
+  base_url: null,
+  has_key: true,
+};
 
 const makeProp = (id: string, entityId: string, val: number): ProposalSummary => ({
   id,
@@ -411,6 +419,67 @@ describe("AgentChatPane", () => {
 
     expect(await screen.findByRole("alert")).toBeTruthy();
     expect(input.value).toBe("Keep this prompt");
+  });
+
+  it("offers starters in an empty chat, and puts the chosen one in the message box", () => {
+    const agent = makeAgent();
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+        agentStatus={SET_UP}
+      />,
+    );
+    for (const name of ["Explore changes", "Show records", "Suggest a change"])
+      expect(screen.getByRole("button", { name })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Explore changes" }));
+
+    const box = screen.getByLabelText<HTMLTextAreaElement>("Message");
+    expect(box.value).toBe("What can I change in this game?");
+    expect(document.activeElement).toBe(box);
+    expect(agent.sendMessage).not.toHaveBeenCalled();
+    // A second press would replace what's in the box.
+    expect(screen.queryByRole("button", { name: "Explore changes" })).toBeNull();
+  });
+
+  it("offers setup instead of starters until an agent is set up", () => {
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+        agentStatus={{ ...SET_UP, configured: false }}
+        onSetUpAgent={() => {}}
+      />,
+    );
+    expect(screen.getAllByRole("button", { name: "Set up an agent" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: "Explore changes" })).toBeNull();
+  });
+
+  it("dismisses an error and returns to the message box", async () => {
+    const agent = makeAgent({
+      sendMessage: vi.fn().mockRejectedValue({ code: "RATE_LIMIT", message: "Try again soon" }),
+    });
+    render(
+      <AgentChatPane
+        client={makeClient(agent)}
+        projectId="proj-1"
+        headRev={1}
+        activity={[]}
+        proposals={[]}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "Raise HP" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+
+    expect(screen.queryByText("Try again soon")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByLabelText("Message"));
   });
 
   it("shows the user's prompt and starts a new chat on request", async () => {

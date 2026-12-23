@@ -268,6 +268,16 @@ describe("ByteChange", () => {
     expect(studio.sent("rom_read_region")).toHaveLength(10);
   });
 
+  it("says how many of the hidden places it will show", async () => {
+    show(suggest(scattered(100)), makeStudio(readAnything), 1, { romSize: 0x100000 });
+    fireEvent.click(button("Show 56 of 92 more places"));
+    expect(screen.getAllByRole("group")).toHaveLength(64);
+    expect(screen.getByText("36 more bytes, including 36 more places")).toBeTruthy();
+    fireEvent.click(button("Show fewer places"));
+    expect(button("Show 56 of 92 more places")).toBeTruthy();
+    await settled();
+  });
+
   it("starts no more reads once it is gone", async () => {
     const { read, answer } = heldReads();
     const { studio, unmount } = show(suggest(scattered(3)), makeStudio(read));
@@ -408,6 +418,22 @@ describe("ByteChange", () => {
     await settled();
     expect(captions()).toEqual(["Before", "After"]);
     expect(rows(screen.getByRole("figure", { name: "Before" }))).toEqual(["11"]);
+  });
+
+  it("still compares a saved suggestion once the game is smaller", async () => {
+    const patches = [
+      { offset: 0x100, bytes: [1] },
+      { offset: 0x300, bytes: [1] },
+    ];
+    show(suggest(patches, { status: "committed" }), undefined, 2, { romSize: 0x200 });
+    const gone = await place(/^1 byte, starting 768 bytes into the game/);
+    expect(await screen.findByText("Changes 2 bytes in 2 places")).toBeTruthy();
+    expect(rows(gone.getByRole("figure", { name: "Before" }))).toEqual(["11"]);
+    expect(screen.queryByText(/outside the game/)).toBeNull();
+    expect(screen.getByText(/starting 768 bytes into the game: byte 1 from 11 to 01/)).toBeTruthy();
+    // The Bytes panel shows the game as it is now, which no longer has that place.
+    expect(gone.queryByRole("button")).toBeNull();
+    expect(button("View bytes at 0x00000100")).toBeTruthy();
   });
 
   it("shows Now when only its record detail is damaged", async () => {

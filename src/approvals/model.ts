@@ -124,16 +124,16 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
     const parsed = parsePatches(raw.patches);
     if (!parsed.ok) return parsed;
     const patches = parsed.value;
-    if (isNonEmpty(raw.schema_id) && isNonEmpty(raw.entity_id) && isObj(raw.fields)) {
-      const edit = parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields);
-      if (edit.ok)
-        return { ok: true, value: { kind: "record_edits", edits: [edit.value], patches } };
-    }
-    const hasDetail = [raw.edits, raw.fields].some((v) => v !== undefined && v !== null);
-    const edits = parseRecordEdits(raw.edits);
-    if (edits) return { ok: true, value: { kind: "record_edits", edits, patches } };
+    // Stored as one or the other. If both are there, damage to either could hide a change.
+    const one =
+      raw.fields != null ? parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields) : undefined;
+    const several = raw.edits != null ? parseRecordEdits(raw.edits) : undefined;
+    const damagedDetail = one?.ok === false || several === null;
+    const edits = one?.ok ? [one.value] : several;
+    if (edits && !damagedDetail)
+      return { ok: true, value: { kind: "record_edits", edits, patches } };
     if (patches.length === 0) return { ok: false, error: "there is nothing to change" };
-    return { ok: true, value: { kind: "byte_patches", patches, damagedDetail: hasDetail } };
+    return { ok: true, value: { kind: "byte_patches", patches, damagedDetail } };
   }
   if (raw.kind === "replace_rom") {
     if (!isNonEmpty(raw.blob_sha256) || !isNonNegInt(raw.source_rev))

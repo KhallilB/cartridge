@@ -179,12 +179,14 @@ export interface ByteChangeProps {
 export function ByteChange(p: ByteChangeProps) {
   const { client, projectId, rev, patches, romSize, saved, onOpenBytes } = p;
   const compare = p.compare && client !== undefined;
+  // The game may have shrunk since a saved suggestion fitted in it.
+  const madeForSize = saved ? undefined : romSize;
   const [showAll, setShowAll] = useState(false);
   const { places, shown, first, rest } = useMemo(() => {
     const shown = firstBytes(patches, SHOWN_BYTES);
     const toRead = (some: readonly ShownPlace[]) =>
       some
-        .filter((place) => !isOutside(place, romSize))
+        .filter((place) => !isOutside(place, madeForSize))
         .map(({ offset, after }) => ({ offset, length: after.length }));
     return {
       places: placesIn(patches),
@@ -192,7 +194,7 @@ export function ByteChange(p: ByteChangeProps) {
       first: toRead(shown.slice(0, SHOWN_AT_FIRST)),
       rest: toRead(shown.slice(SHOWN_AT_FIRST)),
     };
-  }, [patches, romSize]);
+  }, [patches, madeForSize]);
   const start = useBytesAt(client, projectId, rev, first, compare);
   const more = useBytesAt(client, projectId, rev, rest, compare && showAll);
   const before = new Map(compare ? [...start.bytes, ...more.bytes] : []);
@@ -202,7 +204,7 @@ export function ByteChange(p: ByteChangeProps) {
   const folds = shown.length > SHOWN_AT_FIRST;
   const visible = showAll ? shown : shown.slice(0, SHOWN_AT_FIRST);
   const hasSides = (place: ShownPlace) =>
-    compare && !isOutside(place, romSize) && before.get(place.offset) !== null;
+    compare && !isOutside(place, madeForSize) && before.get(place.offset) !== null;
 
   const total = bytesIn(places);
   const unseen = total - shown.reduce((sum, { after }) => sum + after.length, 0);
@@ -216,8 +218,10 @@ export function ByteChange(p: ByteChangeProps) {
       ? "Changes nothing"
       : `Changes ${inPlaces(changedBytes, changes.length)}`;
 
-  const spoken = { before, romSize, saved };
+  const spoken = { before, romSize: madeForSize, saved };
   const morePlaces = places.length - shown.length;
+  const folded = shown.length - SHOWN_AT_FIRST;
+  const hidden = count(folded + morePlaces, "more place");
   return (
     <div className="crt-byte-change" data-state={saved ? "committed" : "proposed"}>
       <p className="crt-proposal-summary">{summary}</p>
@@ -225,7 +229,7 @@ export function ByteChange(p: ByteChangeProps) {
         <Place
           key={place.offset}
           place={place}
-          where={whereIs(place, romSize)}
+          where={whereIs(place, madeForSize)}
           caption={hasSides(place) ? caption : null}
           was={before.get(place.offset) ?? undefined}
           onOpen={
@@ -251,9 +255,7 @@ export function ByteChange(p: ByteChangeProps) {
           aria-expanded={showAll}
           onClick={() => setShowAll(!showAll)}
         >
-          {showAll
-            ? "Show fewer places"
-            : `Show ${count(shown.length - SHOWN_AT_FIRST, "more place")}`}
+          {showAll ? "Show fewer places" : `Show ${morePlaces > 0 ? `${folded} of ` : ""}${hidden}`}
         </Button>
       )}
       {unseen > 0 && (showAll || !folds) && (

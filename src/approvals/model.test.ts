@@ -110,6 +110,21 @@ describe("parseProposalPayload", () => {
     },
   );
 
+  it.each([
+    ["one record's fields", '{"hp":1}', '{"hp":{"kind":"u8","value":1}}'],
+    ["the list of edits", '{"hp":{"kind":"u8","value":1}}', '{"hp":1}'],
+  ])("refuses approval when only %s are damaged and both are there", (_, fields, changes) => {
+    const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields},"edits":[{"schema_id":"enemies","id":"7","changes":${changes}}]}`;
+    expect(parseProposalPayload(patch_json)).toEqual({
+      ok: true,
+      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: true },
+    });
+    expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000)).toMatchObject({
+      eligible: false,
+      reason: "invalid",
+    });
+  });
+
   it("parses replace_rom with bounded summary fields", () => {
     const res = parseProposalPayload(
       JSON.stringify({

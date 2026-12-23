@@ -105,6 +105,52 @@ const HOMEBREW_RECORD: EntityRecord = {
   },
 };
 
+const SPELL_SCHEMA: EntitySchema = {
+  id: "enemies",
+  label: "Enemies",
+  fields: [
+    {
+      name: "spell",
+      label: "Spell",
+      field_type: { kind: "u8" },
+      constraints: { min: 0, max: 255, readonly: false },
+      display: {
+        short_label: null,
+        group: null,
+        member: null,
+        names: "spells",
+        picture: null,
+        technical: false,
+      },
+    },
+    {
+      name: "level",
+      label: "Level",
+      field_type: { kind: "u8" },
+      constraints: { min: 1, max: 100, readonly: false },
+    },
+  ],
+};
+const SPELL_RECORD: EntityRecord = {
+  schema_id: "enemies",
+  id: "0",
+  fields: { spell: { kind: "u8", value: 1 }, level: { kind: "u8", value: 8 } },
+};
+const SPELL_NAMES = new Map([
+  [
+    "spells",
+    Array.from({ length: 20 }, (_, value) => ({
+      value,
+      name: `Spell ${String.fromCharCode(65 + value)}`,
+    })),
+  ],
+]);
+
+/** A browser submits the form on Enter unless the key press is cancelled. */
+function pressEnter(input: HTMLInputElement) {
+  if (fireEvent.keyDown(input, { key: "Enter" }) && input.form) fireEvent.submit(input.form);
+}
+
 function makeClient(invokeCommand = vi.fn()): StudioClient {
   return {
     mode: "tauri",
@@ -390,6 +436,107 @@ describe("SchemaInspector", () => {
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
     // The pressed button is gone, so focus stays in the footer instead of leaving the panel.
     expect(document.activeElement).toBe(screen.getByText("No changes"));
+  });
+
+  it("drops the text error when the old value is put back", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={0}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn())}
+      />,
+    );
+    const pointer = screen.getByLabelText<HTMLInputElement>("Entry Pointer");
+    fireEvent.change(pointer, { target: { value: "0x20" } });
+    fireEvent.change(pointer, { target: { value: "zz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put entry pointer back to 0x080000C0" }));
+    expect(pointer.value).toBe("0x080000C0");
+    expect(screen.queryByText(/Not a hex number/i)).toBeNull();
+    expect(screen.getByText("No changes")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Section Offset"), { target: { value: "512" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(false);
+  });
+
+  it("never saves on Enter while a searchable list is open", async () => {
+    const invoke = vi.fn().mockResolvedValue({});
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={SPELL_SCHEMA}
+        record={SPELL_RECORD}
+        names={SPELL_NAMES}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Level"), { target: { value: "9" } });
+    const spell = screen.getByRole<HTMLInputElement>("combobox", { name: "Spell" });
+    spell.focus();
+    const type = (value: string) =>
+      fireEvent.input(spell, { target: { value }, inputType: "insertText" });
+
+    // Several matches: Enter picks none of them.
+    type("spell");
+    expect((await screen.findAllByRole("option")).length).toBe(20);
+    pressEnter(spell);
+    expect(spell.value).toBe("spell");
+    expect(screen.getByText("1 change, not saved")).toBeTruthy();
+
+    type("zzz");
+    await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
+    pressEnter(spell);
+    expect(spell.value).toBe("zzz");
+
+    type("ll t");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    pressEnter(spell);
+    await waitFor(() => expect(spell.getAttribute("aria-expanded")).toBe("false"));
+    expect(spell.value).toBe("Spell T");
+    expect(screen.getByText("2 changes, not saved")).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("shows the record's value after a reset, not the last choice", async () => {
+    const at = (rev: number) => (
+      <SchemaInspector
+        projectId="p1"
+        rev={rev}
+        schema={SPELL_SCHEMA}
+        record={SPELL_RECORD}
+        names={SPELL_NAMES}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn())}
+      />
+    );
+    const { rerender } = render(at(2));
+    const spell = screen.getByRole<HTMLInputElement>("combobox", { name: "Spell" });
+    spell.focus();
+    fireEvent.input(spell, { target: { value: "ll t" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option"));
+    expect(spell.value).toBe("Spell T");
+
+    rerender(at(3));
+    expect(document.activeElement).toBe(spell);
+    expect(spell.value).toBe("Spell B");
+  });
+
+  it("says a read-only record is updating too", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        refreshing
+        schema={TRAINER_LIKE_SCHEMA}
+        record={TRAINER_LIKE_RECORD}
+        capabilities={LAYER1_CAPS}
+      />,
+    );
+    expect(screen.getByText("Updating record…")).toBeTruthy();
   });
 
   it("resets raw pointer input buffer when revision changes", () => {

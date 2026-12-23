@@ -33,10 +33,11 @@ export type EditCapability = { readonly editable: boolean; readonly reason: stri
 const INT_MAX = { u8: 255, u16: 65535, u32: 4294967295, pointer: 4294967295 } as const;
 const PTR_RE = /^(?:0x)?([0-9a-fA-F]{1,8})$/;
 const HEX_RE = /^[0-9a-fA-F]*$/;
-const isObj = (v: unknown): v is Record<string, unknown> =>
+export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 const inRange = (v: unknown, max: number): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+export const isCount = (v: unknown): v is number => inRange(v, Number.MAX_SAFE_INTEGER);
 
 export const formatPointer = (n: number) =>
   `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
@@ -247,8 +248,7 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
 
-const isLimitEnd = (v: unknown): v is number | null =>
-  v === null || inRange(v, Number.MAX_SAFE_INTEGER);
+const isLimitEnd = (v: unknown): v is number | null => v === null || isCount(v);
 
 /** Names and limits are optional: a reply without them still opens as plain numbers. */
 export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
@@ -283,7 +283,7 @@ export function parseEntityGetResponse(
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
     !raw.project_id.trim() ||
-    !inRange(raw.rev, Number.MAX_SAFE_INTEGER)
+    !isCount(raw.rev)
   ) {
     return { ok: false, error: "invalid EntityGetResponse" };
   }
@@ -301,7 +301,7 @@ export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
     !raw.project_id.trim() ||
-    !inRange(raw.rev, Number.MAX_SAFE_INTEGER) ||
+    !isCount(raw.rev) ||
     !Array.isArray(raw.records)
   ) {
     return { ok: false, error: "invalid EntityGetBatchResponse" };

@@ -3,17 +3,22 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
-import { useNames } from "../outcome/useNames";
+import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
 import { type RecordDetail, parseEntityGetResponse } from "./model";
 
+type Loaded = {
+  readonly status: "ready";
+  readonly entityKey: string;
+  readonly rev: number;
+} & RecordDetail;
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
-  | ({ readonly status: "ready"; readonly entityKey: string; readonly rev: number } & RecordDetail);
+  | Loaded;
 
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
@@ -48,12 +53,7 @@ export function SelectedRecord({
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
-    // Keep the loaded inspector mounted while refreshing a new revision of the same entity.
-    setLoad((prev) =>
-      prev.status === "ready" && prev.entityKey === entityKey
-        ? prev
-        : { status: "loading", entityKey },
-    );
+    setLoad({ status: "loading", entityKey });
     void client
       .invokeCommand("entity_get", {
         project_id: projectId,
@@ -94,24 +94,30 @@ export function SelectedRecord({
     };
   }, [client, entityId, entityKey, projectId, rev, schema.id]);
   const lists = schema.fields.flatMap((field) => field.display?.names ?? []);
-  const names = useNames(client, projectId, load.status === "ready" ? load.rev : rev, lists);
-  if (load.entityKey !== entityKey || load.status === "loading")
-    return <p className="wb-empty">Loading…</p>;
-  if (load.status === "error")
+  const names = useNames(client, projectId, rev, lists);
+  // A record and its names change together, so the last pair stays until the next is complete.
+  const [shown, setShown] = useState<{ readonly record: Loaded; readonly names: Names } | null>(
+    null,
+  );
+  if (load.status === "ready" && load.entityKey === entityKey && load.rev === rev && names) {
+    if (shown?.record !== load || shown.names !== names) setShown({ record: load, names });
+  }
+  if (load.status === "error" && load.entityKey === entityKey)
     return (
       <SlimAlert tone="danger" title="This record can't be read.">
         {load.message}
       </SlimAlert>
     );
+  if (shown?.record.entityKey !== entityKey) return <p className="wb-empty">Loading…</p>;
   return (
     <SchemaInspector
       projectId={projectId}
-      rev={load.rev}
-      refreshing={load.rev !== rev}
+      rev={shown.record.rev}
+      refreshing={shown.record.rev !== rev}
       schema={schema}
-      record={load.record}
-      limits={load.limits}
-      names={names}
+      record={shown.record.record}
+      limits={shown.record.limits}
+      names={shown.names}
       title={title}
       scheme={scheme}
       capabilities={ready.project.capabilities}

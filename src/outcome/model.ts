@@ -1,5 +1,11 @@
 import { formatFieldValue } from "../approvals/model";
-import { type FieldValue, type RecordDetail, parseRecordDetail } from "../inspector/model";
+import {
+  type FieldValue,
+  type RecordDetail,
+  isCount,
+  isObj,
+  parseRecordDetail,
+} from "../inspector/model";
 import type { ParseResult } from "../ipc/types";
 
 export interface NameEntry {
@@ -62,10 +68,6 @@ export function shownValue(value: FieldValue | undefined, names?: readonly NameE
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  typeof v === "object" && v !== null && !Array.isArray(v);
-const isCount = (v: unknown): v is number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
 
 function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
@@ -120,6 +122,7 @@ export function parseRecordView(raw: unknown): ParseResult<RecordView> {
   return { ok: true, value: { ...detail.value, outcome } };
 }
 
+/** An empty list is refused: it could name nothing, and would hide the number field. */
 export function parseNameList(raw: unknown): ParseResult<{
   readonly project_id: string;
   readonly rev: number;
@@ -129,7 +132,7 @@ export function parseNameList(raw: unknown): ParseResult<{
   const names = isObj(raw) ? each(raw.names, readName) : null;
   if (
     !isObj(raw) ||
-    !names ||
+    !names?.length ||
     typeof raw.project_id !== "string" ||
     !isCount(raw.rev) ||
     typeof raw.list !== "string"

@@ -283,7 +283,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         onRawError={onRawError}
         epoch={discardEpoch}
       />
-      {editCap.editable && (
+      {(editCap.editable || p.refreshing) && (
         <div className="crt-inspector-bar crt-inspector-foot">
           <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
             {p.refreshing

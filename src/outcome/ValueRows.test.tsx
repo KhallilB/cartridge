@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FieldValue } from "../inspector/model";
@@ -174,6 +174,18 @@ describe("ValueRows", () => {
     fireEvent.blur(input);
     await waitFor(() => expect(input.value).toBe("Spell T"));
     expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("stays marked while it has focus, wherever the pointer goes", () => {
+    show([KIND], { kind: num(1) });
+    const row = control("Kind").closest(".crt-value-row") as HTMLElement;
+    const marked = () => row.hasAttribute("data-pointed");
+    fireEvent.pointerEnter(row);
+    act(() => control("Kind").focus());
+    fireEvent.pointerLeave(row);
+    expect(marked()).toBe(true);
+    act(() => control("Kind").blur());
+    expect(marked()).toBe(false);
   });
 
   it("leaves Escape to the panel while its list is closed", () => {

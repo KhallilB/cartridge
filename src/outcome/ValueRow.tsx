@@ -28,11 +28,21 @@ const selectName = (event: SyntheticEvent, name: string) => {
   if (input.selectionStart === input.selectionEnd) input.select();
 };
 
-/** Escape on a closed Combobox blanks it and goes no further, so send it past to the panel. */
-const passEscape = (event: KeyboardEvent<HTMLDivElement>) => {
+/**
+ * Two keys Combobox gets wrong. Enter with nothing highlighted would submit the form, so it picks
+ * the only match or does nothing. Escape on a closed list blanks it, so send it on to the panel.
+ */
+const fixKeys = (event: KeyboardEvent<HTMLDivElement>) => {
   const { target, currentTarget, key } = event;
-  if (key !== "Escape" || !(target instanceof HTMLInputElement)) return;
-  if (target.getAttribute("aria-expanded") === "true") return;
+  if (!(target instanceof HTMLInputElement)) return;
+  const open = target.getAttribute("aria-expanded") === "true";
+  if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
+    event.preventDefault();
+    event.stopPropagation();
+    const [match, ...others] = currentTarget.querySelectorAll<HTMLElement>('[role="option"]');
+    if (others.length === 0) match?.click();
+  }
+  if (key !== "Escape" || open) return;
   event.stopPropagation();
   currentTarget.dispatchEvent(
     new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
@@ -41,7 +51,7 @@ const passEscape = (event: KeyboardEvent<HTMLDivElement>) => {
 
 function NamedValue(p: NamedValueProps) {
   const { value, names, onPick, surfaceState } = p;
-  const [search, setSearch] = useState<{ readonly from: number; readonly text: string } | null>(
+  const [search, setSearch] = useState<{ readonly over: string; readonly text: string } | null>(
     null,
   );
   const options = useMemo(() => {
@@ -58,16 +68,17 @@ function NamedValue(p: NamedValueProps) {
     // Clearing the search box is not a choice.
     onValueChange: (next: string | null) => next !== null && onPick(Number(next)),
   };
-  if (names.length <= LONG_LIST) return <Select {...shared} surfaceState={surfaceState} />;
   const name = options.find((option) => option.value === shared.value)?.label ?? "";
+  // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
+  if (search && search.over !== name) setSearch(null);
+  if (names.length <= LONG_LIST) return <Select {...shared} surfaceState={surfaceState} />;
   return (
     <Combobox
       {...shared}
       size="sm"
-      // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
-      inputValue={search?.from === value ? search.text : name}
-      onInputValueChange={(text) => setSearch({ from: value, text })}
-      onKeyDownCapture={passEscape}
+      inputValue={search?.text ?? name}
+      onInputValueChange={(text) => setSearch({ over: name, text })}
+      onKeyDownCapture={fixKeys}
       onBlur={() => setSearch(null)}
       onFocus={(event) => selectName(event, name)}
       onClick={(event) => selectName(event, name)}
@@ -102,6 +113,7 @@ export function ValueRow(p: ValueRowProps) {
   /** The pressed button goes away with the change, so the control takes its focus. */
   const replace = (next: FieldValue) => {
     onChange(field.name, next);
+    p.onRawError?.(field.name, null);
     row.current?.querySelector<HTMLElement>(CONTROL)?.focus();
   };
 
@@ -115,7 +127,7 @@ export function ValueRow(p: ValueRowProps) {
       data-locked={locked || undefined}
       data-pointed={p.pointed || undefined}
       onPointerEnter={() => onPoint(field.name)}
-      onPointerLeave={() => onPoint(null)}
+      onPointerLeave={() => row.current?.contains(document.activeElement) || onPoint(null)}
       onFocus={() => onPoint(field.name)}
       onBlur={() => onPoint(null)}
     >

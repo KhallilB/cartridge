@@ -44,10 +44,11 @@
   padding: 3px var(--crt-space-2);
   border-radius: var(--crt-radius-control);
 }
-.crt-value-row[data-pointed] {
+.crt-value-row:is([data-pointed], :focus-within) {
   background: color-mix(in oklch, var(--kb-color-fg) 4%, transparent);
 }
-.crt-value-row[data-pointed]:not([data-locked]) {
+/* :where() keeps this weaker than the change and error colours below. */
+.crt-value-row:is([data-pointed], :focus-within):where(:not([data-locked])) {
   --crt-value-line: var(--crt-stone-border);
 }
 /* Clear means the agent, so nothing tints it. */
@@ -120,7 +121,8 @@
 .crt-value-control .kb-numberfield-input {
   order: -1;
 }
-.crt-value-control .kb-numberfield-input:focus-visible {
+/* The box around these inputs draws the ring. */
+.crt-value-control :is(.kb-combobox-input, .kb-numberfield-input):focus-visible {
   outline: 0;
 }
 .crt-value-control .kb-numberfield-group:has(input:focus-visible) {
@@ -242,15 +244,18 @@
   outline-offset: -2px;
 }
 
+/* Bleeds like a row does, so its text lines up with the labels. It clips, so it does the bleeding. */
 .crt-value-details.kb-disclosure {
-  margin-top: var(--crt-space-4);
+  box-sizing: border-box;
+  width: calc(100% + 2 * var(--crt-space-2));
+  margin: var(--crt-space-4) calc(-1 * var(--crt-space-2)) 0;
   padding: 0;
   background: none;
   border: 0;
 }
 .crt-value-details .kb-disclosure-trigger {
   min-height: calc(var(--crt-value-height) + 6px);
-  padding: 0 var(--crt-space-1) 0 0;
+  padding: 0 var(--crt-space-2);
   color: var(--kb-color-muted);
   font-size: 12px;
   font-weight: var(--crt-weight-regular);

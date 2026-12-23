@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -17,17 +17,21 @@ use cartridge_lib::agent::guidance::GUIDANCE;
 use cartridge_lib::homebrew_fixture::build_homebrew_rom;
 use cartridge_lib::mcp::manifest::SessionManifest;
 use cartridge_lib::mcp::protocol::MCP_PROTOCOL_VERSION;
-use cartridge_lib::mcp::{start_mcp_server, McpConfig};
+use cartridge_lib::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
 use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
-    register_core_commands, CommandMeta, CommandRegistry, RiskLevel,
+    register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
-use cartridge_lib::sdk::PlatformAdapter;
+use cartridge_lib::sdk::{
+    AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
+    EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType,
+    FieldValue, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch, RomHeader, StagedEdit,
+};
 
 struct TempDir(PathBuf);
 
@@ -59,15 +63,18 @@ struct TestRuntime {
 }
 
 fn build_test_runtime(tag: &str) -> (TestRuntime, CommandRegistry) {
+    let emerald = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+    build_runtime_for(tag, Arc::new(emerald))
+}
+
+fn build_runtime_for(tag: &str, game: Arc<dyn GameAdapter>) -> (TestRuntime, CommandRegistry) {
     let dir = TempDir::new(tag);
     let store = ProjectStore::open(&dir.0).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let mut registry = CommandRegistry::new();
     let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
-    let catalog = AdapterCatalog::new(vec![Arc::new(
-        Gen3Adapter::builtin_emerald().expect("load builtin emerald"),
-    )]);
+    let catalog = AdapterCatalog::new(vec![game]);
     register_core_commands(&mut registry).expect("register core");
     register_project_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
         .expect("register project");
@@ -1155,4 +1162,325 @@ async fn connection_details_reach_the_live_endpoint_without_carrying_the_token()
         handle.connection(&bin_dir).shim_path.as_deref(),
         shim.to_str()
     );
+}
+
+const LAMPS_AT: usize = 0xC0;
+const LAMPS: [&str; 2] = ["Gate lamp", "Tower lamp"];
+const GLOWS: [&str; 4] = ["Dark", "Dim", "Warm", "Bright"];
+
+/// A made-up game of two lamps, each with one byte for how it glows.
+struct LampAdapter([EntitySchema; 1]);
+
+impl LampAdapter {
+    fn new() -> Self {
+        Self([EntitySchema {
+            id: "lamps".into(),
+            label: "Lamps".into(),
+            fields: vec![FieldDescriptor {
+                name: "glow".into(),
+                label: "Glow".into(),
+                field_type: FieldType::U8,
+                constraints: FieldConstraints {
+                    min: Some(0),
+                    max: Some(3),
+                    readonly: false,
+                },
+                display: FieldDisplay {
+                    names: Some("glows".into()),
+                    ..FieldDisplay::default()
+                },
+            }],
+            operations: Vec::new(),
+            creation_template: None,
+        }])
+    }
+
+    fn offset(schema_id: &str, id: &EntityId) -> Result<usize, AdapterError> {
+        let lamp = id.as_str().parse().ok().filter(|n| *n < LAMPS.len());
+        lamp.map(|n: usize| LAMPS_AT + n)
+            .ok_or_else(|| AdapterError::UnknownEntity {
+                schema_id: schema_id.into(),
+                id: id.clone(),
+            })
+    }
+}
+
+impl GameAdapter for LampAdapter {
+    fn match_rom(&self, _: &RomHeader, _: &[u8]) -> ProfileMatch {
+        let available = |kind| CapabilityDescriptor {
+            kind,
+            available: true,
+            reason: None,
+        };
+        ProfileMatch::Matched {
+            profile_id: "lamps".into(),
+            title: "Lamps".into(),
+            capabilities: vec![
+                available(CapabilityKind::EntityRead),
+                available(CapabilityKind::EntityEdit),
+            ],
+        }
+    }
+
+    fn schemas(&self) -> &[EntitySchema] {
+        &self.0
+    }
+
+    fn list_entities(&self, _: &[u8], _: &str) -> Result<Vec<EntitySummary>, AdapterError> {
+        let lamps = LAMPS.iter().enumerate().map(|(n, label)| EntitySummary {
+            id: EntityId(n.to_string()),
+            label: (*label).into(),
+        });
+        Ok(lamps.collect())
+    }
+
+    fn read_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<EntityRecord, AdapterError> {
+        let glow = rom[Self::offset(schema_id, id)?];
+        Ok(EntityRecord {
+            schema_id: schema_id.into(),
+            id: id.clone(),
+            fields: BTreeMap::from([("glow".into(), FieldValue::U8(glow))]),
+        })
+    }
+
+    fn name_list(&self, _: &[u8], _: &str) -> Result<Vec<NameEntry>, AdapterError> {
+        let names = (0..).zip(GLOWS).map(|(value, name)| NameEntry {
+            value,
+            name: name.into(),
+        });
+        Ok(names.collect())
+    }
+
+    fn stage_edit(&self, _: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        let offset = Self::offset(&edit.schema_id, &edit.id)?;
+        match edit.changes.get("glow") {
+            Some(FieldValue::U8(glow)) if *glow <= 3 => Ok(vec![BytePatch {
+                offset,
+                bytes: vec![*glow],
+            }]),
+            _ => Err(AdapterError::ConstraintViolation {
+                field: "glow".into(),
+                message: "must be 0 to 3".into(),
+            }),
+        }
+    }
+}
+
+/// The lamp game open in Cartridge, with an agent connected over HTTP.
+struct LampStudio {
+    handle: McpServerHandle,
+    token: String,
+    registry: Arc<CommandRegistry>,
+    person: CommandContext,
+    _dir: TempDir,
+}
+
+impl LampStudio {
+    async fn open(tag: &str) -> Self {
+        let (rt, registry) = build_runtime_for(tag, Arc::new(LampAdapter::new()));
+        let mut rom = build_homebrew_rom();
+        rom[LAMPS_AT..LAMPS_AT + 2].copy_from_slice(&[1, 2]);
+        rt.writer
+            .create_project("p1", "Lamps", &rom)
+            .await
+            .expect("create project");
+        let registry = Arc::new(registry);
+        let person = CommandContext {
+            caller: CallerKind::Ui,
+            active_capabilities: BTreeSet::new(),
+            writer: rt.writer.clone(),
+            events: rt.events.clone(),
+        };
+        let handle = start_mcp_server(
+            McpConfig::new(rt.dir.0.clone()),
+            Arc::clone(&registry),
+            rt.writer,
+            rt.events,
+            rt.caps,
+        )
+        .await
+        .expect("start mcp server");
+        let manifest = fs::read_to_string(handle.manifest_path()).expect("read manifest");
+        let manifest: SessionManifest = serde_json::from_str(&manifest).expect("parse manifest");
+        Self {
+            handle,
+            token: manifest.token.clone(),
+            registry,
+            person,
+            _dir: rt.dir,
+        }
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Value {
+        let payload = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let (status, answer) = post_mcp(self.handle.addr(), &self.token, &payload).await;
+        assert_eq!(status, 200);
+        assert_eq!(answer["error"], Value::Null, "{method}");
+        answer["result"].clone()
+    }
+
+    /// Whether the tool failed, and what the agent reads.
+    async fn call(&self, tool: &str, arguments: Value) -> (bool, Value) {
+        let params = json!({"name": tool, "arguments": arguments});
+        let result = self.request("tools/call", params).await;
+        let text = result["content"][0]["text"].as_str().expect("text");
+        let failed = result["isError"].as_bool().expect("isError");
+        (failed, serde_json::from_str(text).expect("JSON text"))
+    }
+
+    async fn read(&self, tool: &str, arguments: Value) -> Value {
+        let (failed, answer) = self.call(tool, arguments).await;
+        assert!(!failed, "{tool}: {answer}");
+        answer
+    }
+}
+
+#[tokio::test]
+async fn an_agent_can_take_a_record_change_from_lookup_to_suggestion() {
+    let studio = LampStudio::open("lookup-to-suggestion").await;
+
+    let schemas = studio
+        .read("entity_schemas", json!({"project_id": "p1"}))
+        .await;
+    let schema = &schemas["schemas"][0];
+    let field = &schema["fields"][0];
+    let list = &field["display"]["names"];
+    let names = studio
+        .read("entity_names", json!({"project_id": "p1", "list": list}))
+        .await;
+    let names = names["names"].as_array().expect("names");
+    let bright = names.iter().find(|n| n["name"] == "Bright");
+    let bright = &bright.expect("Bright")["value"];
+
+    let search = json!({"project_id": "p1", "schema_id": schema["id"], "query": "tower"});
+    let found = studio.read("entity_search", search).await;
+    let lamp = &found["items"][0]["id"];
+    let get = json!({"project_id": "p1", "schema_id": schema["id"], "entity_id": lamp});
+    let record = studio.read("entity_get", get.clone()).await;
+    assert_eq!(record["record"]["fields"]["glow"]["value"], 2);
+
+    let fields = json!({"glow": {"kind": "u8", "value": bright}});
+    let edit = json!({"schema_id": schema["id"], "entity_id": lamp, "fields": fields});
+    let preview = studio
+        .read(
+            "change_preview",
+            json!({"project_id": "p1", "edits": [edit]}),
+        )
+        .await;
+    let glow = |side: &str| &preview["records"][0][side]["record"]["fields"]["glow"]["value"];
+    assert_eq!((glow("before"), glow("after")), (&json!(2), &json!(3)));
+
+    let suggestion = json!({
+        "project_id": "p1", "request_id": "brighten", "expected_revision": record["rev"],
+        "schema_id": schema["id"], "entity_id": lamp, "fields": fields
+    });
+    let suggestion = studio.read("entity_propose", suggestion).await;
+    let target = json!({"project_id": "p1", "proposal_id": suggestion["id"]});
+    let pending = studio.read("proposal_get", target.clone()).await;
+    assert_eq!(pending["status"], "pending");
+
+    studio
+        .registry
+        .dispatch("changes_commit", target.clone(), &studio.person)
+        .await
+        .expect("the person approves");
+    let approved = studio.read("proposal_get", target).await;
+    assert_eq!(approved["status"], "committed");
+    let record = studio.read("entity_get", get).await;
+    assert_eq!(record["rev"], 1);
+    assert_eq!(record["record"]["fields"]["glow"]["value"], 3);
+}
+
+#[tokio::test]
+async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
+    let studio = LampStudio::open("refused").await;
+    let suggest = |lamp: &str, glow: u8, rev: i64| {
+        json!({
+            "project_id": "p1", "request_id": "r1", "expected_revision": rev, "schema_id": "lamps",
+            "entity_id": lamp, "fields": {"glow": {"kind": "u8", "value": glow}}
+        })
+    };
+    let preview = |lamp: &str, glow: u8| {
+        let fields = json!({"glow": {"kind": "u8", "value": glow}});
+        let edit = json!({"schema_id": "lamps", "entity_id": lamp, "fields": fields});
+        json!({"project_id": "p1", "edits": [edit]})
+    };
+    // A preview answers for each record, so a refused value is that record's answer.
+    let shown = studio.read("change_preview", preview("0", 9)).await;
+    assert_eq!(shown["records"][0]["error"], "Glow: must be 0 to 3");
+    assert_eq!(shown["records"][0]["after"], Value::Null);
+
+    let missing = json!({"project_id": "p1", "schema_id": "lamps", "entity_id": "99999"});
+    for (tool, arguments, code, reason) in [
+        (
+            "entity_propose",
+            suggest("0", 9, 0),
+            "INVALID_PARAMS",
+            "Glow: must be 0 to 3",
+        ),
+        (
+            "change_preview",
+            preview("99", 3),
+            "INVALID_PARAMS",
+            "There is no record 99 in Lamps",
+        ),
+        (
+            "entity_get",
+            missing,
+            "INVALID_PARAMS",
+            "There is no record 99999 in lamps",
+        ),
+        (
+            "entity_propose",
+            suggest("0", 3, 7),
+            "REVISION_CONFLICT",
+            "Expected version 7, but the current version is 0. Read the project again, then retry.",
+        ),
+    ] {
+        let (failed, answer) = studio.call(tool, arguments).await;
+        assert!(failed, "{tool}: {answer}");
+        assert_eq!(answer["code"], code);
+        let message = answer["message"].as_str().expect("message");
+        assert!(message.contains(reason), "{message}");
+    }
+    let project = studio
+        .read("project_get", json!({"project_id": "p1"}))
+        .await;
+    assert_eq!(project["project"]["head_rev"], 0);
+}
+
+#[tokio::test]
+async fn tools_list_covers_every_record_control() {
+    let studio = LampStudio::open("record-controls").await;
+    let list = studio.request("tools/list", json!({})).await;
+    let tools = list["tools"].as_array().expect("tools");
+    let names: BTreeSet<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in [
+        "project_get",
+        "project_capabilities",
+        "entity_schemas",
+        "entity_names",
+        "entity_search",
+        "entity_get",
+        "change_preview",
+        "entity_propose",
+        "entity_batch_propose",
+        "proposal_list",
+        "proposal_get",
+        "agent_focus",
+        "ui_navigate",
+    ] {
+        assert!(names.contains(tool), "missing {tool}");
+    }
+    let decides = |name: &&&str| {
+        ["approve", "reject", "commit"]
+            .iter()
+            .any(|word| name.contains(word))
+    };
+    assert_eq!(names.iter().find(decides), None);
 }

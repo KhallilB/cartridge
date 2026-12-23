@@ -432,7 +432,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "agent_focus",
-        "Broadcast inspected entity",
+        "Show the person the record you are working on, with a short summary of why, not the record's name. It opens in Records if they have Follow agent on, and never replaces unsaved edits.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",

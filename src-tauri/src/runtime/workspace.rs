@@ -217,7 +217,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "proposal_get",
-        "Inspect a single proposal status and bounded patch summary",
+        "Check whether the person has approved (committed) or rejected a suggestion, and what it changes. If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
         RiskLevel::ReadOnly,
         obj(
             &["project_id", "proposal_id"],

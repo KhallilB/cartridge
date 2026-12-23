@@ -236,7 +236,7 @@ impl fmt::Display for AdapterError {
             }
             Self::UnknownSchema(id) => write!(f, "unknown entity schema: {id}"),
             Self::UnknownEntity { schema_id, id } => {
-                write!(f, "unknown entity {id} in schema {schema_id}")
+                write!(f, "There is no record {id} in {schema_id}")
             }
             Self::UnknownField { schema_id, field } => {
                 write!(f, "unknown field {field} in schema {schema_id}")

@@ -558,7 +558,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_propose",
-        "Stage typed entity field edits into a pending byte-patch proposal",
+        "Suggest new values for one record, after checking them with change_preview. The suggestion waits for the person to approve it in Cartridge; proposal_get says what they decided.",
         RiskLevel::StageProposal,
         json!({
             "type": "object", "additionalProperties": false,
@@ -645,7 +645,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_batch_propose",
-        "Atomically validate and stage multiple non-overlapping entity edits into one proposal",
+        "Suggest changes to several records as one suggestion, after checking them with change_preview. It waits for the person to approve all of it in Cartridge; proposal_get says what they decided.",
         RiskLevel::StageProposal,
         json!({
             "type": "object", "additionalProperties": false,

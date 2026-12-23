@@ -90,8 +90,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
   const formRef = useRef<HTMLFormElement>(null);
   useMakeRoom(formRef, PARTS);
-  // What comes from now on is news. What was there when the record opened is not.
-  useEffect(() => formRef.current?.setAttribute("data-live", ""), []);
   const statusRef = useRef<HTMLOutputElement>(null);
   const { limits = {}, names = NO_NAMES, followAgent, canFollow } = p;
   const isAgentFocused =

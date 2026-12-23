@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
+import { stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { CheckpointsPanel } from "./CheckpointsPanel";
 
 afterEach(cleanup);
@@ -103,5 +104,25 @@ describe("CheckpointsPanel", () => {
     setup({ fail: "checkpoint_list" });
     expect(await screen.findByText("disk is full")).toBeTruthy();
     expect(screen.queryByText(/No checkpoints yet/)).toBeNull();
+  });
+
+  it("makes room for a new checkpoint, and moves nothing while the list loads", async () => {
+    const motion = stubMotion();
+    stubPlaces((el) => ({
+      top: el.tagName === "LI" ? [...(el.parentElement?.children ?? [])].indexOf(el) * 30 : 0,
+    }));
+    const { pinned } = setup();
+    const old = (await restore()).closest("li");
+    act(motion.resize);
+    expect(motion.running()).toEqual([]);
+
+    pinned(saved("chk-2", 3, "After the boss"));
+    const added = (await screen.findByText("After the boss")).closest("li");
+    act(motion.resize);
+    expect(motion.running(old)[0]?.frames[0]?.translate).toBe("0px -30px");
+    expect(motion.running(added)).toHaveLength(1);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

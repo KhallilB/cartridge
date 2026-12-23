@@ -2,6 +2,7 @@ import { Button, Input } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
+import { RoomyList } from "../ui/RoomyList";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { useCheckpoints } from "./useCheckpoints";
@@ -89,7 +90,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
       {!listError && items.length === 0 && (
         <p className="wb-empty">No checkpoints yet. Save one before a change you might undo.</p>
       )}
-      <ol className="crt-timeline-list" aria-label="Checkpoints">
+      <RoomyList className="crt-timeline-list" aria-label="Checkpoints">
         {items.map((item) => (
           <li key={item.id} className="crt-timeline-row">
             <span>
@@ -110,7 +111,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
             </Button>
           </li>
         ))}
-      </ol>
+      </RoomyList>
       {total > items.length && (
         <p className="wb-palette-meta">
           Showing the newest {items.length} of {total}.

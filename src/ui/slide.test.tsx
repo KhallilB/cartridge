@@ -119,6 +119,20 @@ it("moves the neighbours of what left, and lets the leaver be seen but not used"
   expect(screen.queryByText("b")).toBeNull();
 });
 
+it("lets what joins a list arrive, but not what was there from the start", () => {
+  stubPlaces(byOrder);
+  const item = (name: string) => screen.getByText(name).closest("li");
+  const view = render(<List items={[]} />);
+  view.rerender(<List items={["b"]} />);
+  act(motion.resize);
+  expect(motion.running()).toEqual([]);
+  view.rerender(<List items={["a", "b"]} />);
+  act(motion.resize);
+  expect(motion.running(item("a"))[0]?.frames.map(({ opacity }) => opacity)).toContain(0);
+  expect(motion.running(item("a"))[0]?.frames.at(-1)?.opacity).toBe(1);
+  expect(motion.running(item("b"))[0]?.frames[0]?.translate).toBe("0px -30px");
+});
+
 it("moves nothing when only the width changed, as while a pane is dragged", () => {
   let row = 30;
   stubPlaces((el) => ({ top: (byOrder(el).top / 30) * row }));

@@ -78,11 +78,16 @@ export function slide(el: Element, from: Point, spring: SpringName, options: Sli
 }
 
 /** Runs `frame` as `left` springs from 1 to 0. */
-function play(el: Element, spring: SpringName, frame: (left: number) => Keyframe) {
+function play(
+  el: Element,
+  spring: SpringName,
+  frame: (left: number) => Keyframe,
+  delayMs = 0,
+): Animation {
   const frames = springPath(at(1), SPRINGS[spring], UNSEEN_PART).map(frame);
   // A leaver has to stay gone until it is removed. An arrival ends where it already is.
-  const fill = el.classList.contains("crt-leaving") ? "forwards" : "none";
-  return el.animate(frames, { duration: (frames.length - 1) * FRAME_MS, fill });
+  const fill = el.classList.contains("crt-leaving") ? "forwards" : "backwards";
+  return el.animate(frames, { duration: (frames.length - 1) * FRAME_MS, delay: delayMs, fill });
 }
 
 const visible = (opacity: number) => Math.min(1, Math.max(0, opacity));
@@ -126,6 +131,8 @@ export function mergeInto(el: HTMLElement, box: HTMLElement, was: Place, into: P
   if (!canMove(el)) return;
   putBackAt(el, box, { ...was, ...into });
   slide(el, { x: was.x - into.x, y: was.y - into.y }, "press");
+  // The two can differ in width, so its edges fade before they stop beside the other's.
+  play(el, "press", (left) => ({ opacity: visible(8 * left) }));
   removeAfter(el, flights.get(el)?.animation);
 }
 
@@ -139,6 +146,20 @@ export function leave(el: HTMLElement, box: HTMLElement, was: Place, how: Leavin
     opacity: visible(2 * left - 1),
   }));
   removeAfter(el, fading);
+}
+
+const JOIN_TRAVEL = 6;
+/** Its neighbours need about this long to be out of its place. */
+const JOIN_MS = 100;
+
+/** Something new appears between its neighbours, once they have made room. */
+export function join(el: Element) {
+  if (!canMove(el)) return;
+  const frame = (left: number) => ({
+    opacity: visible(1 - left),
+    translate: move(0, -JOIN_TRAVEL * left),
+  });
+  play(el, "arrive", frame, JOIN_MS);
 }
 
 const SWAP_TRAVEL = 4;

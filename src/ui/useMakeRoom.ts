@@ -1,5 +1,5 @@
 import { type RefObject, useLayoutEffect } from "react";
-import { CLEARS_MS, type Leaving, type Place, leave, placeIn, slide } from "./slide";
+import { CLEARS_MS, type Leaving, type Place, join, leave, placeIn, slide } from "./slide";
 
 /** A list that goes away with its last card leaves as that card does. */
 function howItLeaves(row: HTMLElement): Leaving {
@@ -41,6 +41,8 @@ export function useMakeRoom(box: RefObject<HTMLElement | null>, rows = ":scope >
       for (const [row, { y }] of places) {
         const was = before.get(row);
         if (was && was.y !== y) slide(row, { x: 0, y: was.y - y }, "settle", { delayMs });
+        // A list that was empty has only just been read, so nothing in it is new.
+        if (!was && before.size > 0) join(row);
       }
     });
     observer.observe(el);

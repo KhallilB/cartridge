@@ -3,6 +3,7 @@ import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useState } 
 import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
 import { useEntitySearch } from "../shell/useEntitySearch";
+import { Glide } from "../ui/Glide";
 import {
   type Attachment,
   type Mention,
@@ -162,6 +163,7 @@ export function Composer(props: ComposerProps) {
             </div>
           ))}
           {options.length === 0 && <p className="wb-palette-meta">Searching…</p>}
+          <Glide to='[aria-selected="true"]' className="crt-mention-mark" />
         </div>
       )}
       <Textarea

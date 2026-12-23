@@ -21,16 +21,6 @@
     border: 1px solid;
   }
 }
-/* One that comes while its record is open slides in. In the chat, its row does that. */
-.crt-inspector .crt-proposal-card {
-  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
-}
-@starting-style {
-  .crt-inspector[data-live] .crt-proposal-card {
-    opacity: 0;
-    translate: 0 -12px;
-  }
-}
 .crt-proposal-title,
 .crt-proposal-summary {
   margin: 0;

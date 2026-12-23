@@ -21,19 +21,23 @@ export function parsePictures(
   ids: readonly number[],
 ): ParseResult<ReadonlyMap<number, ImageData>> {
   const view = new DataView(buffer);
-  const pictures = new Map<number, ImageData>();
+  const found: { id: number; width: number; height: number; dots: number; end: number }[] = [];
   let at = 0;
   for (const id of ids) {
     const dots = at + HEADER_BYTES;
     if (dots > buffer.byteLength) return UNREADABLE;
     const [width, height] = [view.getUint16(at, true), view.getUint16(at + 2, true)];
     at = dots + width * height * 4;
-    if (at > buffer.byteLength) return UNREADABLE;
-    // A copy, or one kept picture would hold on to the whole reply.
-    const rgba = new Uint8ClampedArray(buffer.slice(dots, at));
-    if (rgba.length > 0) pictures.set(id, new ImageData(rgba, width, height));
+    if (at > dots) found.push({ id, width, height, dots, end: at });
   }
-  return at === buffer.byteLength ? { ok: true, value: pictures } : UNREADABLE;
+  if (at !== buffer.byteLength) return UNREADABLE;
+  const pictures = new Map<number, ImageData>();
+  for (const { id, width, height, dots, end } of found) {
+    // A copy, or one kept picture would hold on to the whole reply.
+    const rgba = new Uint8ClampedArray(buffer.slice(dots, end));
+    pictures.set(id, new ImageData(rgba, width, height));
+  }
+  return { ok: true, value: pictures };
 }
 
 type ReadPictures = NonNullable<StudioClient["pictures"]>;

@@ -101,14 +101,17 @@ export function PicturePicker({ error, readOnly, ...grid }: PicturePickerProps) 
   const errorId = useId();
   const [open, setOpen] = useState(false);
   const first = useRef<HTMLButtonElement>(null);
+  // Locking closes it for good. Otherwise it would open again by itself once unlocked.
+  if (open && readOnly) setOpen(false);
   const name = names.find((entry) => entry.value === value)?.name ?? `${value}, Unknown`;
   return (
     <>
-      <Popover open={open && !readOnly} onOpenChange={setOpen}>
+      <Popover open={open} onOpenChange={(next) => setOpen(next && !readOnly)}>
         <Popover.Trigger
           className="crt-picture-control"
           aria-label={`${label}: ${name}`}
           aria-disabled={readOnly || undefined}
+          aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
         >
           <span>{name}</span>

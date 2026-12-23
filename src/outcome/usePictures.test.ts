@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { pictureClient, pictureReply, stubDrawing } from "../testing/fakePictures";
@@ -28,6 +28,13 @@ it("rejects a reply that is cut short or has bytes left over", () => {
   expect(parsePictures(new Uint8Array([...new Uint8Array(reply), 0]).buffer, [7, 8, 9]).ok).toBe(
     false,
   );
+});
+
+it("copies nothing from a reply that turns out to be broken", () => {
+  const cut = pictureReply([2, 1, 1]).slice(0, -1);
+  const copy = vi.spyOn(cut, "slice");
+  expect(parsePictures(cut, [7, 8, 9]).ok).toBe(false);
+  expect(copy).not.toHaveBeenCalled();
 });
 
 /** Reads these through the hook, and gives each one's width once all are in. */
@@ -91,4 +98,25 @@ it("keeps the last version's picture until the new one is read", async () => {
   // Another picture is never shown in its place.
   rerender({ rev: 2, id: 4 });
   expect(result.current).toBeUndefined();
+});
+
+it("ignores an old reply that arrives after a newer one", async () => {
+  const { client, pictures } = pictureClient(() => 1);
+  let replyLate = (_: ArrayBuffer) => {};
+  pictures.mockReturnValueOnce(
+    new Promise((resolve) => {
+      replyLate = resolve;
+    }),
+  );
+  const { result, rerender } = renderHook(
+    ({ rev }) => usePictures(client, "p1", rev, "badges", [3]).get(3),
+    { initialProps: { rev: 1 } },
+  );
+  await waitFor(() => expect(pictures).toHaveBeenCalledTimes(1));
+  // A failed read isn't kept, so nothing else would cover up the old picture.
+  pictures.mockRejectedValueOnce({ code: "INTERNAL", message: "busy" });
+  rerender({ rev: 2 });
+  await waitFor(() => expect(result.current).toBeNull());
+  await act(async () => replyLate(pictureReply([1])));
+  expect(result.current).toBeNull();
 });

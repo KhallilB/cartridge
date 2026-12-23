@@ -57,6 +57,14 @@ function usePicture(source: PictureSource, { set, id }: OutcomePicture) {
   return usePictures(source.client, source.projectId, source.rev, set, [id]).get(id);
 }
 
+/** False once it is known that the picture can't be shown. */
+function useIsPictured(source: PictureSource | undefined, picture: OutcomePicture | null) {
+  const { client, projectId = "", rev = 0 } = source ?? {};
+  const ids = picture ? [picture.id] : [];
+  const pictures = usePictures(client, projectId, rev, picture?.set ?? "", ids);
+  return picture !== null && pictures.get(picture.id) !== null;
+}
+
 interface PortraitProps {
   readonly picture: OutcomePicture;
   /** What it was before the change, or undefined when this isn't After. */
@@ -199,11 +207,15 @@ function Side(p: SideProps) {
   );
 }
 
-const inWords = ({ main, members }: Outcome) => {
+const inWords = ({ main, members }: Outcome, pictured: boolean) => {
   const [first, ...rest] = [main, ...members].map(({ title, details }) =>
     [title, ...details].map(({ text }) => text).join(" "),
   );
-  return [first, ...(main.picture ? [`${main.picture.label} picture`] : []), ...rest].join(", ");
+  return [
+    first,
+    ...(pictured && main.picture ? [`${main.picture.label} picture`] : []),
+    ...rest,
+  ].join(", ");
 };
 
 /** Long enough to outlast typing a number or stepping through several. */
@@ -242,7 +254,8 @@ export interface ResultProps {
 export function Result(p: ResultProps) {
   const { now, after, split, outOfDate, updating, links } = p;
   const shared = { split, pictures: p.pictures };
-  const news = split && after && links && !outOfDate ? `After: ${inWords(after)}` : "";
+  const pictured = useIsPictured(p.pictures, after?.main.picture ?? null);
+  const news = split && after && links && !outOfDate ? `After: ${inWords(after, pictured)}` : "";
   const announced = useSettled(updating ? null : news);
   return (
     <section

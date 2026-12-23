@@ -6,6 +6,7 @@ import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
 import { pictureClient, stubDrawing } from "../testing/fakePictures";
 import { RecordChange, type RecordChangeProps } from "./RecordChange";
+import { openControl } from "./ValueRow";
 import type { NameEntry, Outcome, RecordView } from "./model";
 
 afterEach(cleanup);
@@ -424,6 +425,81 @@ describe("RecordChange", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("leaves a picture that can't be read out of the words", async () => {
+      vi.useFakeTimers();
+      try {
+        showPictures(1, {}, (id) => (id === 1 ? 0 : 64));
+        await act(() => vi.advanceTimersByTimeAsync(50));
+        act(() => vi.advanceTimersByTime(1000));
+        expect(result().getByRole("status").textContent).toBe(
+          "After: SCOUT MARA Code 4, Moss Hound Lv 8",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("says that a picture's value is wrong", () => {
+      showPictures(1, { errors: { badge: "Not one of these" } });
+      const control = screen.getByRole("button", { name: "Badge: Shield" });
+      expect(control.getAttribute("aria-invalid")).toBe("true");
+      cleanup();
+      showPictures(1, {});
+      expect(
+        screen.getByRole("button", { name: "Badge: Shield" }).getAttribute("aria-invalid"),
+      ).toBeNull();
+    });
+
+    const settle = () => act(() => new Promise((done) => setTimeout(done, 50)));
+    const lists = () => screen.queryAllByRole("listbox").length;
+    const LOCKED = { locked: true, waiting: true };
+
+    it("never opens the grid by itself once it unlocks", async () => {
+      const props = { pictures: { ...pictureClient(() => 64), projectId: "p1", rev: 4 } };
+      const { update } = show({ ...props, ...LOCKED });
+      const press = () => act(() => openControl(row("badge")));
+      press();
+      await settle();
+      expect(lists()).toBe(0);
+      update(props);
+      await settle();
+      expect(lists()).toBe(0);
+
+      // Locking closes one that is open, and it stays closed.
+      press();
+      await waitFor(() => expect(lists()).toBe(1));
+      update({ ...props, ...LOCKED });
+      await waitFor(() => expect(lists()).toBe(0));
+      update(props);
+      await settle();
+      expect(lists()).toBe(0);
+    });
+
+    const LONG = Array.from({ length: 20 }, (_, i) => RANKS[i] ?? `Rank ${i}`);
+    it.each([
+      ["short", RANKS],
+      ["long", LONG],
+    ])("lets a %s list be looked at while locked, but not used", async (_, ranks) => {
+      const props = { names: new Map([...NAMES, ["ranks", names(ranks)]]) };
+      const { onChange, update } = show({ ...props, ...LOCKED });
+      const press = () => act(() => openControl(row("rank")));
+      press();
+      await waitFor(() => expect(lists()).toBe(1));
+      fireEvent.click(screen.getByRole("option", { name: "Guard" }));
+      expect(onChange).not.toHaveBeenCalled();
+      // Unlocking neither opens nor closes it.
+      const before = lists();
+      update(props);
+      await settle();
+      expect(lists()).toBe(before);
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+      await waitFor(() => expect(lists()).toBe(0));
+      update({ ...props, ...LOCKED });
+      update(props);
+      await settle();
+      expect(lists()).toBe(0);
     });
 
     it("opens the grid from the picture, and marks only a changed one", async () => {

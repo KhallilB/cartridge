@@ -2,7 +2,7 @@ import { Button, Input, Select } from "@kb.ui/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import type { AgentAccess } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { AgentConfigureInput, AgentStatus, ProviderKind } from "../ipc/types";
+import type { AgentConfigureInput, AgentStatus, LocalModel, ProviderKind } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
 import "./chat.css";
 
@@ -56,9 +56,10 @@ export function AgentOnboarding({
   const [provider, setProvider] = useState<ProviderKind>(initialStatus?.provider ?? "anthropic");
   const [model, setModel] = useState(initialStatus?.model ?? "");
   const [baseUrl, setBaseUrl] = useState(initialStatus?.base_url ?? "");
-  const [busy, setBusy] = useState<"idle" | "saving" | "testing">("idle");
+  const [busy, setBusy] = useState<"idle" | "saving" | "testing" | "searching">("idle");
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [localModels, setLocalModels] = useState<readonly LocalModel[] | null>(null);
   const apiKeyRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -127,6 +128,29 @@ export function AgentOnboarding({
     }
   };
 
+  const handleFindLocal = async () => {
+    if (busy !== "idle") return;
+    setBusy("searching");
+    setError(null);
+    setNotice(null);
+    setLocalModels(null);
+    try {
+      setLocalModels(await agent.findLocalModels());
+    } catch (err) {
+      setError(parseErrorPayload(err).message);
+    } finally {
+      setBusy("idle");
+    }
+  };
+
+  const applyLocalModel = (found: LocalModel) => {
+    // A key typed for another endpoint must not go to this one.
+    if (found.baseUrl !== baseUrl.trim()) clearSecretInput();
+    setModel(found.model);
+    setBaseUrl(found.baseUrl);
+    setNotice(null);
+  };
+
   return (
     <section className="crt-agent-onboarding" aria-labelledby="agent-onboarding-title">
       <h2 id="agent-onboarding-title" className="crt-agent-onboarding-title crt-voice-names">
@@ -159,6 +183,41 @@ export function AgentOnboarding({
             clearSecretInput();
           }}
         />
+        {provider === "open_ai_compatible" && (
+          <div className="crt-local-models">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              loading={busy === "searching"}
+              disabled={busy === "saving" || busy === "testing"}
+              onClick={() => void handleFindLocal()}
+            >
+              Find local models
+            </Button>
+            <output>
+              {localModels?.length === 0 &&
+                "No local models found. Start Ollama or LM Studio, then try again."}
+            </output>
+            {localModels !== null && localModels.length > 0 && (
+              <ul aria-label="Local models">
+                {localModels.map((found) => (
+                  <li key={`${found.baseUrl} ${found.model}`}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`Use ${found.model} from ${found.server}`}
+                      onClick={() => applyLocalModel(found)}
+                    >
+                      {found.model} · {found.server}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
         <Input
           label="Model"
           size="sm"

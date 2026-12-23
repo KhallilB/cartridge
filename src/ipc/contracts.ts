@@ -18,6 +18,7 @@ import type {
   FieldDescriptor,
   FieldType,
   LayerSummary,
+  LocalModel,
   McpConnection,
   ParseResult,
   ProjectListItem,
@@ -573,6 +574,14 @@ export function parseAgentTestResult(raw: unknown): ParseResult<AgentTestResult>
     return fail("invalid AgentTestResult");
   }
   return ok({ ok: raw.ok, provider: raw.provider, model: raw.model });
+}
+
+export function parseLocalModels(raw: unknown): ParseResult<readonly LocalModel[]> {
+  return parseArray(raw, "local models", (item) =>
+    isRecord(item) && isNonEmpty(item.server) && isNonEmpty(item.base_url) && isNonEmpty(item.model)
+      ? ok({ server: item.server, baseUrl: item.base_url, model: item.model })
+      : fail("invalid LocalModel"),
+  );
 }
 
 export function parseAgentTurnReply(raw: unknown): ParseResult<AgentTurnReply> {

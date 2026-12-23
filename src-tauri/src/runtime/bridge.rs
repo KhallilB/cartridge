@@ -7,6 +7,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::agent::config::{AgentConfigureInput, AgentStatus};
 use crate::agent::host::{AgentHost, AgentSendInput, AgentTurnReply};
+use crate::agent::local::{find_models, local_client, LocalModel, LOCAL_SERVERS};
 use crate::runtime::events::EventBus;
 use crate::runtime::registry::{
     CallerKind, CommandContext, CommandMeta, CommandRegistry, ErrorPayload, RuntimeError,
@@ -100,6 +101,15 @@ pub fn agent_configure(
 #[tauri::command]
 pub fn agent_status(agent: State<'_, Arc<AgentHost>>) -> Result<AgentStatus, ErrorPayload> {
     agent.status().map_err(|e| e.to_payload())
+}
+
+#[tauri::command]
+pub async fn agent_find_local_models() -> Result<Vec<LocalModel>, ErrorPayload> {
+    let client = local_client().map_err(|e| ErrorPayload {
+        code: "INTERNAL".into(),
+        message: e.to_string(),
+    })?;
+    Ok(find_models(&client, &LOCAL_SERVERS).await)
 }
 
 #[tauri::command]

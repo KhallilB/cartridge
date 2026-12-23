@@ -121,8 +121,12 @@ const isDeadzone = (v: unknown): v is number =>
 const isButtonIndex = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v >= 0;
 const isKeyCode = (v: unknown): v is string => typeof v === "string" && v.length > 0;
-const isAxisBinding = (v: unknown): v is AxisBinding | null =>
-  v === null || (isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1));
+const orUnbound =
+  <T>(guard: (v: unknown) => v is T) =>
+  (v: unknown): v is T | null =>
+    v === null || guard(v);
+const isAxisBinding = (v: unknown): v is AxisBinding =>
+  isRecord(v) && isButtonIndex(v.axis) && (v.dir === -1 || v.dir === 1);
 
 function parseActionMap<K extends string, V>(
   raw: unknown,
@@ -159,17 +163,32 @@ function parseOverride(raw: unknown): ParseResult<ProfileOverride> {
     out.analogToDpad = raw.analogToDpad;
   }
   if ("keyboard" in raw) {
-    const parsed = parseActionMap(raw.keyboard, GBA_ACTIONS, isKeyCode, "keyboard binding");
+    const parsed = parseActionMap(
+      raw.keyboard,
+      GBA_ACTIONS,
+      orUnbound(isKeyCode),
+      "keyboard binding",
+    );
     if (!parsed.ok) return parsed;
     out.keyboard = parsed.value;
   }
   if ("gamepadButtons" in raw) {
-    const parsed = parseActionMap(raw.gamepadButtons, GBA_ACTIONS, isButtonIndex, "button index");
+    const parsed = parseActionMap(
+      raw.gamepadButtons,
+      GBA_ACTIONS,
+      orUnbound(isButtonIndex),
+      "button index",
+    );
     if (!parsed.ok) return parsed;
     out.gamepadButtons = parsed.value;
   }
   if ("gamepadAxes" in raw) {
-    const parsed = parseActionMap(raw.gamepadAxes, GBA_ACTIONS, isAxisBinding, "axis binding");
+    const parsed = parseActionMap(
+      raw.gamepadAxes,
+      GBA_ACTIONS,
+      orUnbound(isAxisBinding),
+      "axis binding",
+    );
     if (!parsed.ok) return parsed;
     out.gamepadAxes = parsed.value;
   }

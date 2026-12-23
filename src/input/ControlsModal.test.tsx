@@ -27,14 +27,16 @@ function Harness({
   projectId = "proj-1",
   pads = [],
   onHotkeyDown,
+  initial = createEmptyProfileStore(),
 }: {
   controllerId?: string | null;
   projectId?: string | null;
   pads?: (Gamepad | null)[];
   onHotkeyDown?: () => void;
+  initial?: ProfileStore;
 }) {
   const [open, setOpen] = useState(true);
-  const [store, setStore] = useState<ProfileStore>(() => createEmptyProfileStore());
+  const [store, setStore] = useState<ProfileStore>(initial);
   const [input] = useState(() => makeInput(pads, onHotkeyDown));
 
   return (
@@ -89,6 +91,29 @@ describe("ControlsModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Swap" }));
     expect(screen.getByTestId("resolved-a").textContent).toBe("KeyZ");
     expect(screen.getByTestId("resolved-b").textContent).toBe("KeyX");
+  });
+
+  it("shows the other action as unbound after Replace", () => {
+    render(<Harness />);
+    const keyOf = (action: string) =>
+      screen.getByRole("button", { name: `Bind keyboard ${action}` }).textContent;
+    fireEvent.click(screen.getByRole("button", { name: "Bind keyboard A" }));
+    fireEvent.keyDown(window, { code: "KeyZ" });
+    fireEvent.click(screen.getByRole("button", { name: "Replace" }));
+    expect(keyOf("A")).toBe("Z");
+    expect(keyOf("B")).toBe("Unbound");
+  });
+
+  it("shows what still presses an action whose controller button was taken", () => {
+    const base = createEmptyProfileStore();
+    const taken = { ...base.global.gamepadButtons, B: null, Up: null };
+    render(<Harness initial={{ ...base, global: { ...base.global, gamepadButtons: taken } }} />);
+    const padLabel = (action: string) =>
+      screen.getByRole("button", { name: `Bind keyboard ${action}` }).nextElementSibling
+        ?.textContent;
+    expect(padLabel("B")).toBe("Unbound");
+    expect(padLabel("Up")).toBe("Axis 1 −");
+    expect(padLabel("Down")).toBe("Btn 13");
   });
 
   it("checks conflicts in the scope being edited", () => {
@@ -188,6 +213,16 @@ describe("ControlsModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByText(/Step 2 of 10/i)).toBeNull();
+  });
+
+  it("leaves no action unbound or doubled when Quick Setup takes a key in use", () => {
+    render(<Harness />);
+    fireEvent.click(screen.getByRole("button", { name: "Quick Setup" }));
+    for (let i = 0; i < 4; i += 1) fireEvent.click(screen.getByRole("button", { name: "Skip" }));
+    fireEvent.keyDown(window, { code: "KeyZ" });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByTestId("resolved-a").textContent).toBe("KeyZ");
+    expect(screen.getByTestId("resolved-b").textContent).toBe("KeyX");
   });
 
   it("highlights pressed buttons in the live button tester", () => {

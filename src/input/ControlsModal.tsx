@@ -5,8 +5,8 @@ import {
   applyBinding,
   detectGamepadCapture,
   findConflict,
-  formatAxisBinding,
   formatKeyCode,
+  formatPadBinding,
   isBindableKey,
   resetScope,
   resolveScopeProfile,
@@ -221,7 +221,8 @@ export function ControlsModal({
           {wizardOpen ? (
             <QuickSetupWizard
               gamepad={input.gamepad}
-              onAssign={(action, captured) => commitCaptured(action, captured, "replace")}
+              // No prompt here, so a taken action trades inputs instead of losing its own.
+              onAssign={(action, captured) => commitCaptured(action, captured, "swap")}
               onFinish={closeWizard}
               onCancel={closeWizard}
             />
@@ -342,28 +343,25 @@ export function ControlsModal({
               </fieldset>
 
               <div className="ctr-bindings">
-                {GBA_ACTIONS.map((action) => {
-                  const axis = profile.gamepadAxes?.[action];
-                  return (
-                    <div key={action} className="ctr-binding-row">
-                      <span className="ctr-action-name crt-voice-names">{action}</span>
-                      <Button
-                        variant={capturing === action ? "primary" : "secondary"}
-                        size="sm"
-                        aria-label={`Bind keyboard ${action}`}
-                        onClick={() => {
-                          setConflict(null);
-                          setCapturing(action);
-                        }}
-                      >
-                        {formatKeyCode(profile.keyboard[action])}
-                      </Button>
-                      <span className="ctr-pad-label crt-voice-counts">
-                        {axis ? formatAxisBinding(axis) : `Btn ${profile.gamepadButtons[action]}`}
-                      </span>
-                    </div>
-                  );
-                })}
+                {GBA_ACTIONS.map((action) => (
+                  <div key={action} className="ctr-binding-row">
+                    <span className="ctr-action-name crt-voice-names">{action}</span>
+                    <Button
+                      variant={capturing === action ? "primary" : "secondary"}
+                      size="sm"
+                      aria-label={`Bind keyboard ${action}`}
+                      onClick={() => {
+                        setConflict(null);
+                        setCapturing(action);
+                      }}
+                    >
+                      {formatKeyCode(profile.keyboard[action])}
+                    </Button>
+                    <span className="ctr-pad-label crt-voice-counts">
+                      {formatPadBinding(profile, action)}
+                    </span>
+                  </div>
+                ))}
               </div>
             </>
           )}

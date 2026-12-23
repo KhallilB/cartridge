@@ -42,21 +42,26 @@ export function detectGamepadCapture(pad: Gamepad | null): CapturedInput | null 
 export const isBindableKey = (e: KeyboardEvent) =>
   e.code !== "" && !e.metaKey && !e.ctrlKey && !e.altKey;
 
+function findConflicts(
+  profile: ControlProfile,
+  target: GbaAction,
+  input: CapturedInput,
+): readonly GbaAction[] {
+  return GBA_ACTIONS.filter((action) => {
+    if (action === target) return false;
+    if (input.kind === "key") return profile.keyboard[action] === input.code;
+    if (input.kind === "button") return profile.gamepadButtons[action] === input.index;
+    const bound = stickBinding(profile, action);
+    return bound?.axis === input.axis && bound.dir === input.dir;
+  });
+}
+
 export function findConflict(
-  profile: ReturnType<typeof resolveProfile>,
+  profile: ControlProfile,
   target: GbaAction,
   input: CapturedInput,
 ): GbaAction | null {
-  for (const action of GBA_ACTIONS) {
-    if (action === target) continue;
-    if (input.kind === "key" && profile.keyboard[action] === input.code) return action;
-    if (input.kind === "button" && profile.gamepadButtons[action] === input.index) return action;
-    if (input.kind === "axis") {
-      const bound = stickBinding(profile, action);
-      if (bound && bound.axis === input.axis && bound.dir === input.dir) return action;
-    }
-  }
-  return null;
+  return findConflicts(profile, target, input)[0] ?? null;
 }
 
 export function updateScopeProfile(
@@ -138,6 +143,18 @@ export function resolveScopeProfile(
   );
 }
 
+function rebind<T>(
+  target: GbaAction,
+  value: T,
+  displaced: readonly GbaAction[],
+  handedOver: T | null,
+): Partial<Record<GbaAction, T | null>> {
+  const patch: Partial<Record<GbaAction, T | null>> = { [target]: value };
+  for (const action of displaced) patch[action] = handedOver;
+  return patch;
+}
+
+/** Swap hands the target's old input to the first conflict; replace unbinds every conflict. */
 export function applyBinding(
   store: ProfileStore,
   scope: ProfileScope,
@@ -148,30 +165,34 @@ export function applyBinding(
   mode: "replace" | "swap",
 ): ProfileStore {
   const active = resolveScopeProfile(store, scope, controllerId, projectId);
-  const conflict = findConflict(active, target, input);
+  const swap = mode === "swap";
+  const conflicts = findConflicts(active, target, input);
+  const displaced = swap ? conflicts.slice(0, 1) : conflicts;
   if (input.kind === "key") {
-    const keyboard: Partial<Record<GbaAction, string>> = { [target]: input.code };
-    if (mode === "swap" && conflict) keyboard[conflict] = active.keyboard[target];
+    const old = swap ? active.keyboard[target] : null;
+    const keyboard = rebind(target, input.code, displaced, old);
     return updateScopeProfile(store, scope, controllerId, projectId, { keyboard });
   }
   if (input.kind === "button") {
-    const gamepadButtons: Partial<Record<GbaAction, number>> = { [target]: input.index };
-    if (mode === "swap" && conflict) gamepadButtons[conflict] = active.gamepadButtons[target];
+    const old = swap ? active.gamepadButtons[target] : null;
+    const gamepadButtons = rebind(target, input.index, displaced, old);
     return updateScopeProfile(store, scope, controllerId, projectId, {
       gamepadButtons,
       ...(active.gamepadAxes?.[target] ? { gamepadAxes: { [target]: null } } : {}),
     });
   }
   const current = stickBinding(active, target);
-  if (current?.axis === input.axis && current.dir === input.dir) return store;
-  const gamepadAxes: Partial<Record<GbaAction, AxisBinding | null>> = {
-    [target]: { axis: input.axis, dir: input.dir },
-  };
-  if (mode === "swap" && conflict) gamepadAxes[conflict] = current;
+  const unchanged = current?.axis === input.axis && current.dir === input.dir;
+  if (unchanged && (swap || displaced.length === 0)) return store;
+  const stick: AxisBinding = { axis: input.axis, dir: input.dir };
+  const gamepadAxes = rebind(target, stick, displaced, swap ? current : null);
   return updateScopeProfile(store, scope, controllerId, projectId, { gamepadAxes });
 }
 
-export function formatKeyCode(code: string): string {
+const UNBOUND_LABEL = "Unbound";
+
+export function formatKeyCode(code: string | null): string {
+  if (code === null) return UNBOUND_LABEL;
   if (code.startsWith("Key")) return code.slice(3);
   if (code.startsWith("Digit")) return code.slice(5);
   if (code.startsWith("Arrow")) return code.slice(5);
@@ -180,4 +201,13 @@ export function formatKeyCode(code: string): string {
 
 export function formatAxisBinding(axis: AxisBinding): string {
   return `Axis ${axis.axis} ${axis.dir < 0 ? "−" : "+"}`;
+}
+
+/** Without a button of its own, a D-pad action may still be moved by the stick. */
+export function formatPadBinding(profile: ControlProfile, action: GbaAction): string {
+  const button = profile.gamepadButtons[action];
+  const axis =
+    profile.gamepadAxes?.[action] ?? (button === null ? stickBinding(profile, action) : null);
+  if (axis) return formatAxisBinding(axis);
+  return button === null ? UNBOUND_LABEL : `Btn ${button}`;
 }

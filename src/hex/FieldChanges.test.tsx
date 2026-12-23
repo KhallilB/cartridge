@@ -220,3 +220,44 @@ it("lists committed changes to several records by name", async () => {
     ["May", "Ally 2 Level", "20", "30"],
   ]);
 });
+
+it("tells changed records with the same name apart", async () => {
+  const edit = (id: string) =>
+    `{"schema_id":"enemies","id":"${id}","changes":{"level":{"kind":"u8","value":12}}}`;
+  const patch_json = `{"kind":"byte_patches","patches":[{"offset":1,"bytes":[12]}],"edits":[${["3", "5", "8"].map(edit)}]}`;
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (_name, params) => ({
+      project_id: "p",
+      rev: params.rev,
+      records: ["3", "5", "8"].map((id) => ({
+        schema_id: "enemies",
+        id,
+        fields: {
+          name: { kind: "text", value: id === "8" ? "Boss" : "Grunt" },
+          level: { kind: "u8", value: params.rev === 0 ? 8 : 12 },
+        },
+      })),
+    }),
+  };
+  const onOpenEntity = vi.fn();
+  render(
+    <FieldChanges
+      client={client}
+      projectId="p"
+      fromRev={0}
+      toRev={1}
+      edited={editedFields([{ ...committed, patch_json }])}
+      schemas={schemas}
+      onOpenEntity={onOpenEntity}
+    />,
+  );
+  await screen.findByRole("table");
+  const headers = screen.getAllByRole("rowheader").map((cell) => cell.textContent);
+  expect(headers).toEqual(["Grunt (record 3 in Enemies)", "Grunt (record 5 in Enemies)", "Boss"]);
+  // The record itself opens under its plain name.
+  fireEvent.click(screen.getByRole("button", { name: "Open Grunt (record 5 in Enemies)" }));
+  expect(onOpenEntity).toHaveBeenCalledWith({ schemaId: "enemies", entityId: "5", label: "Grunt" });
+});

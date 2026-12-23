@@ -16,8 +16,8 @@ use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, Match
 use crate::runtime::registry::RuntimeError;
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
-    BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldValue, GameAdapter,
-    PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
+    BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldType, FieldValue,
+    GameAdapter, PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
 };
 
 /// The real game as a project would open it, plus what tells a right change from a wrong one.
@@ -410,6 +410,60 @@ async fn retail_previews_match_a_saved_project() {
         println!("trainer {id}: {saved} edits saved and read back");
         assert_eq!(saved, expected);
     }
+}
+
+#[test]
+#[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+fn every_number_a_refusal_suggests_works_for_that_retail_trainer() {
+    let game = RetailGame::open();
+    let send = |some: &[(usize, Value)], field: &str| {
+        let edit = |(id, value): &(usize, Value)| EntityEditItem {
+            schema_id: "trainers".into(),
+            entity_id: id.to_string(),
+            fields: [(field.to_owned(), value.clone())].into(),
+        };
+        let edits: Vec<EntityEditItem> = some.iter().map(edit).collect();
+        preview_records(game.revision(), &edits).expect("preview")
+    };
+    let (mut worked, mut no_choice) = (0, 0);
+    let numbers = |f: &&FieldDescriptor| {
+        !f.constraints.readonly && matches!(f.field_type, FieldType::U8 | FieldType::U16)
+    };
+    for field in game.fields().iter().filter(numbers) {
+        let has_it = |id: &usize| {
+            let record = &game.trainers[*id].record;
+            record.fields.contains_key(&field.name) && !is_protected(record, &field.name)
+        };
+        let ids: Vec<usize> = (0..game.trainers.len()).filter(has_it).collect();
+        for some in ids.chunks(100) {
+            let wrong: Vec<_> = some
+                .iter()
+                .map(|id| (*id, json!({"kind": "text", "value": "x"})))
+                .collect();
+            let mut suggested = Vec::new();
+            for (id, shown) in some.iter().zip(send(&wrong, &field.name)) {
+                let error = shown.error.expect("text is not a number");
+                match error.split_once("send a whole number as ") {
+                    Some((_, sent)) => {
+                        suggested.push((*id, serde_json::from_str(sent).expect("json")));
+                    }
+                    None => {
+                        assert!(game.number(*id, "party_size") < 2, "{id}: {error}");
+                        no_choice += 1;
+                    }
+                }
+            }
+            if suggested.is_empty() {
+                continue;
+            }
+            for ((id, value), shown) in suggested.iter().zip(send(&suggested, &field.name)) {
+                assert_eq!(shown.error, None, "trainer {id}, {}: {value}", field.name);
+                worked += 1;
+            }
+        }
+    }
+    println!("suggested numbers that work: {worked}; no other choice: {no_choice}");
+    assert_eq!(no_choice, 306);
 }
 
 /// Saves up to 100 trainers as one suggestion, reads them back, and returns how many patches it had.

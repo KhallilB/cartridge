@@ -28,7 +28,13 @@ export type ParsedProposalPayload =
       readonly edits: readonly RecordEdit[];
       readonly totalBytes: number;
     }
-  | { readonly kind: "byte_patches"; readonly patchCount: number; readonly totalBytes: number }
+  | {
+      readonly kind: "byte_patches";
+      readonly patchCount: number;
+      readonly totalBytes: number;
+      /** It says which records it changes, but that can't be read, so the runtime won't save it. */
+      readonly damagedDetail: boolean;
+    }
   | {
       readonly kind: "replace_rom";
       readonly blobSha256: string;
@@ -108,11 +114,17 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
       if (!edit.ok) return edit;
       return { ok: true, value: { kind: "record_edits", edits: [edit.value], totalBytes } };
     }
-    const edits = parseRecordEdits(raw.edits);
+    const hasDetail = raw.edits !== undefined && raw.edits !== null;
+    const edits = hasDetail ? parseRecordEdits(raw.edits) : null;
     if (edits) return { ok: true, value: { kind: "record_edits", edits, totalBytes } };
     return {
       ok: true,
-      value: { kind: "byte_patches", patchCount: stats.value.count, totalBytes },
+      value: {
+        kind: "byte_patches",
+        patchCount: stats.value.count,
+        totalBytes,
+        damagedDetail: hasDetail,
+      },
     };
   }
   if (raw.kind === "replace_rom") {
@@ -191,7 +203,8 @@ export function evaluateProposal(
       label: `Out of date: made for ${formatVersionLabel(proposal.expected_revision)}, the game is now ${formatVersionLabel(headRev)}`,
     };
   }
-  if (!parseProposalPayload(proposal.patch_json).ok)
+  const parsed = parseProposalPayload(proposal.patch_json);
+  if (!parsed.ok || (parsed.value.kind === "byte_patches" && parsed.value.damagedDetail))
     return { eligible: false, reason: "invalid", label: "This suggestion can't be read" };
   return { eligible: true, reason: null, label: "Waiting for you" };
 }

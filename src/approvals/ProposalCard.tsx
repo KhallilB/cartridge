@@ -4,7 +4,7 @@ import {
   type EntityRecord,
   type FieldValue,
   buildEntityProposePayload,
-  recordLabel,
+  recordLabels,
   resolveIntBounds,
   validateFieldValue,
 } from "../inspector/model";
@@ -100,21 +100,25 @@ const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
 export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
   edits.length > 1 ? count(edits.length, "record") : undefined;
 
-/** The record's own name, or its kind and number until it has been read. */
-export function editedRecordLabel(
-  edit: RecordEdit,
+/** What to call each record these edits change. One not read yet goes by its kind and number. */
+export function editedRecordLabels(
+  edits: readonly RecordEdit[],
   schemas: readonly EntitySchema[] = [],
   records: readonly EntityRecord[] = [],
-): string {
-  const schema = schemas.find((s) => s.id === edit.schemaId);
-  const unread = { schema_id: edit.schemaId, id: edit.entityId, fields: {} };
-  return recordLabel(schema, records.find((r) => isEditTo(edit, r)) ?? unread);
+): readonly string[] {
+  const read = (edit: RecordEdit) =>
+    records.find((r) => isEditTo(edit, r)) ?? {
+      schema_id: edit.schemaId,
+      id: edit.entityId,
+      fields: {},
+    };
+  return recordLabels(schemas, edits.map(read));
 }
 
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, schemas, records, client, scheme, nowMs } = p;
-  const id = useId();
+  const headingId = useId();
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -129,6 +133,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const recordEdits = recordEditsIn(parsed);
   const [first] = recordEdits;
   const several = recordEdits.length > 1;
+  const labels = editedRecordLabels(recordEdits, schemas, records);
   const subject =
     severalRecords(recordEdits) ?? p.subject ?? (payload ? SUBJECTS[payload.kind] : "this game");
 
@@ -217,7 +222,9 @@ export function ProposalCard(p: ProposalCardProps) {
       ? "Suggested"
       : eligibility.reason === "expired"
         ? "Expired"
-        : "Out of date";
+        : eligibility.reason === "invalid"
+          ? "Can't be read"
+          : "Out of date";
 
   const diffRow = (edit: RecordEdit, name: string, value: FieldValue) => {
     const field = fieldOf(edit.schemaId, name);
@@ -295,11 +302,11 @@ export function ProposalCard(p: ProposalCardProps) {
             key={`${edit.schemaId}:${edit.entityId}`}
             className="crt-proposal-diff"
             role={several ? "group" : undefined}
-            aria-labelledby={several ? `${id}-${i}` : undefined}
+            aria-labelledby={several ? `${headingId}-${i}` : undefined}
           >
             {several && (
-              <h5 id={`${id}-${i}`} className="crt-proposal-title crt-voice-names">
-                {editedRecordLabel(edit, schemas, records)}
+              <h5 id={`${headingId}-${i}`} className="crt-proposal-title crt-voice-names">
+                {labels[i]}
               </h5>
             )}
             {rows}

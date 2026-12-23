@@ -4,27 +4,36 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::runtime::entities::{map_adapter_error, EntityEditItem};
+use crate::runtime::entities::{
+    map_adapter_error, reject_overlapping_patches, EntityEditItem, OVERLAPS,
+};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
-    AdapterError, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType, FieldValue,
-    RecordView, StagedEdit,
+    AdapterError, BytePatch, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType,
+    FieldValue, GameAdapter, RecordView, StagedEdit,
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
-/// `limits` are this record's own, asked for only when a value is bad.
+/// `view` reads the record as it is, and is asked for only when a value is bad.
 pub(super) fn read_values(
     edit: &EntityEditItem,
     schemas: &[EntitySchema],
-    limits: impl FnOnce() -> BTreeMap<String, FieldLimit>,
+    view: impl Fn() -> Option<RecordView>,
 ) -> Result<StagedEdit, String> {
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
-        let Ok(read) = serde_json::from_value::<FieldValue>(value.clone()) else {
-            let known = find_field(schemas, &edit.schema_id, field);
+        let known = find_field(schemas, &edit.schema_id, field);
+        let read = serde_json::from_value::<FieldValue>(value.clone()).ok();
+        // A field this record lacks goes on to the adapter, which says why it is missing.
+        let read = read.filter(|read| {
+            known.is_none_or(|f| fits_number(&f.field_type, read))
+                || !view().is_some_and(|v| v.record.fields.contains_key(field))
+        });
+        let Some(read) = read else {
+            let limits = view().map(|v| v.limits).unwrap_or_default();
             return Err(known.map_or_else(
                 || no_such_field(field),
-                |f| bad_value(f, value, limits().get(field)),
+                |f| bad_value(f, value, limits.get(field)),
             ));
         };
         changes.insert(field.clone(), read);
@@ -36,42 +45,64 @@ pub(super) fn read_values(
     })
 }
 
+/// False only for a number field given another kind of value.
+fn fits_number(field_type: &FieldType, value: &FieldValue) -> bool {
+    match field_type {
+        FieldType::U8 => matches!(value, FieldValue::U8(_)),
+        FieldType::U16 => matches!(value, FieldValue::U16(_)),
+        FieldType::U32 => matches!(value, FieldValue::U32(_)),
+        _ => true,
+    }
+}
+
 fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>) -> String {
     let label = &field.label;
     if field.constraints.readonly {
         return format!("{label}: can't be changed");
     }
-    let largest = match field.field_type {
-        FieldType::U8 => Some(u64::from(u8::MAX)),
-        FieldType::U16 => Some(u64::from(u16::MAX)),
-        FieldType::U32 => Some(u64::from(u32::MAX)),
-        _ => None,
+    let Some((min, max)) = number_range(field, limit) else {
+        return format!("{label}: {}", what_to_send(field, None));
     };
-    let given = value.get("value").filter(|v| v.is_i64() || v.is_u64());
-    if let (Some(largest), Some(given)) = (largest, given) {
-        let min = limit.map_or(field.constraints.min, |l| l.min).unwrap_or(0);
-        let max = limit
-            .map_or(field.constraints.max, |l| l.max)
-            .unwrap_or(largest);
-        // A negative number has no u64, and is below every minimum.
-        let given = given.as_u64();
-        if given.is_some_and(|v| v > max) {
-            if let Some(reason) = limit.and_then(|l| l.reason.as_ref()) {
-                return format!("{label}: {reason}");
-            }
-        }
-        if given.is_none_or(|v| v < min || v > max) {
-            return format!("{label}: must be {min} to {max}");
-        }
+    let reason = limit.and_then(|l| l.reason.as_ref());
+    // An agent may send the bare number.
+    let given = value.get("value").unwrap_or(value);
+    let is_whole = given.is_i64() || given.is_u64();
+    // A negative number has no u64, and is below every minimum.
+    let given = given.as_u64();
+    if let Some(reason) = reason.filter(|_| min == max || given.is_some_and(|v| v > max)) {
+        return format!("{label}: {reason}");
     }
-    format!("{label}: {}", what_to_send(field))
+    if is_whole && given.is_none_or(|v| v < min || v > max) {
+        return format!("{label}: must be {min} to {max}");
+    }
+    let example = given.unwrap_or_else(|| example_in(min, max));
+    format!("{label}: {}", what_to_send(field, Some(example)))
 }
 
-fn what_to_send(field: &FieldDescriptor) -> String {
+/// The whole numbers this field takes, or `None` when it isn't a number.
+/// The record's own limit replaces the field's.
+fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(u64, u64)> {
+    let largest = match field.field_type {
+        FieldType::U8 => u8::MAX.into(),
+        FieldType::U16 => u16::MAX.into(),
+        FieldType::U32 => u32::MAX.into(),
+        _ => return None,
+    };
+    let bounds = &field.constraints;
+    let (min, max) = limit.map_or((bounds.min, bounds.max), |l| (l.min, l.max));
+    Some((min.unwrap_or(0), max.unwrap_or(largest)))
+}
+
+fn example_in(min: u64, max: u64) -> u64 {
+    5.max(min).min(max)
+}
+
+/// `example` is a number that would work, when the record's own limit is known.
+fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
     // Only agents get this one, since the app always sends the right kind. So it shows the JSON.
     let number = |kind: &str| {
-        let at_least = field.constraints.min.unwrap_or(0);
-        let example = at_least.max(5).min(field.constraints.max.unwrap_or(5));
+        let (min, max) = number_range(field, None).unwrap_or_default();
+        let example = example.unwrap_or_else(|| example_in(min, max));
         format!(r#"send a whole number as {{"kind":"{kind}","value":{example}}}"#)
     };
     match &field.field_type {
@@ -104,7 +135,7 @@ pub(super) fn plain_reason(
             format!("{}: {message}", label(field))
         }
         AdapterError::TypeMismatch { field, .. } => {
-            let wanted = find(field).map(what_to_send);
+            let wanted = find(field).map(|f| what_to_send(f, None));
             let wanted = wanted.unwrap_or_else(|| "needs a different kind of value".into());
             format!("{}: {wanted}", label(field))
         }
@@ -177,6 +208,43 @@ fn own_name<'a>(schemas: &[EntitySchema], view: &'a RecordView) -> Option<&'a st
         _ => &view.outcome.as_ref()?.main.title.text,
     };
     Some(name.trim()).filter(|name| !name.is_empty())
+}
+
+/// What to call each edited record. Reads them all, so ask only once something is refused.
+pub(super) fn edited_names(
+    adapter: &dyn GameAdapter,
+    rom: &[u8],
+    edits: &[EntityEditItem],
+) -> Vec<String> {
+    let view = |edit: &EntityEditItem| {
+        let id = EntityId::from(edit.entity_id.as_str());
+        adapter.view_entity(rom, &edit.schema_id, &id).ok()
+    };
+    let views: Vec<_> = edits.iter().map(view).collect();
+    let records = edits.iter().zip(&views);
+    record_names(
+        adapter.schemas(),
+        records.map(|(e, view)| (&*e.schema_id, &*e.entity_id, view.as_ref())),
+    )
+}
+
+/// Names the first record that writes one place twice, or the first two that write the same place.
+pub(super) fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Option<String> {
+    let overlaps = |patches: &[BytePatch]| reject_overlapping_patches(patches).is_err();
+    staged
+        .iter()
+        .zip(names)
+        .enumerate()
+        .find_map(|(nth, (own, name))| {
+            if overlaps(own) {
+                return Some(format!("{name}: {OVERLAPS}"));
+            }
+            let mut earlier = staged.iter().zip(names).take(nth);
+            let (_, other) = earlier.find(|(other, _)| overlaps(&[&other[..], own].concat()))?;
+            Some(format!(
+                "{other} and {name} change the same part of the game. Keep only one of them."
+            ))
+        })
 }
 
 fn no_such_field(field: &str) -> String {

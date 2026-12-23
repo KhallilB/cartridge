@@ -158,6 +158,60 @@ describe("ProposalReviewBar", () => {
     );
   });
 
+  it("shows every record as it is now, even in an out-of-date suggestion", async () => {
+    const edit = (id: string) => ({ schema_id: "rom_sections", id, changes: {} });
+    const edits = [edit("hdr-title"), edit("hdr-intro")];
+    const invokeCommand = vi.fn(async (_name: string, params: Record<string, unknown>) => ({
+      project_id: "proj-1",
+      rev: params.rev,
+      records: [{ ...RECORD, id: "hdr-intro" }],
+    }));
+    render(
+      <ProposalReviewBar
+        projectId="proj-1"
+        headRev={5}
+        schema={SCHEMA}
+        record={RECORD}
+        proposals={[
+          makeProposal({
+            patch_json: JSON.stringify({ kind: "byte_patches", patches: [], edits }),
+          }),
+        ]}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+      />,
+    );
+    // Both have the same name, so each also gets its number.
+    const names = ["hdr-title", "hdr-intro"].map((id) => `OLD_NAME (record ${id} in ROM Sections)`);
+    for (const name of names) expect(await screen.findByRole("group", { name })).toBeTruthy();
+    expect(invokeCommand.mock.calls.map(([, params]) => params.rev)).toEqual([5]);
+  });
+
+  it("won't approve a suggestion with damaged detail, but can reject it", async () => {
+    const invokeCommand = vi.fn().mockResolvedValue({});
+    const onRejected = vi.fn();
+    const patch_json =
+      '{"kind":"byte_patches","patches":[{"offset":160,"bytes":[192,0]}],"edits":[{"id":"7"}]}';
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        proposal={makeProposal({ patch_json })}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+        onRejected={onRejected}
+      />,
+    );
+    expect(screen.getByText("Changes 2 bytes in 1 place")).toBeTruthy();
+    expect(screen.getByText(/This suggestion can't be read/)).toBeTruthy();
+    expect(screen.getByText("Can't be read")).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(onRejected).toHaveBeenCalledWith("prop-1"));
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["changes_reject"]);
+  });
+
   it("rejects a proposal with outlined Reject action (icon + word)", async () => {
     const invokeCommand = vi.fn().mockResolvedValue({ id: "prop-1", status: "rejected" });
     const onRejected = vi.fn();

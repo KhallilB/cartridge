@@ -68,7 +68,7 @@ describe("parseProposalPayload", () => {
   it("still opens a suggestion stored without record detail", () => {
     expect(parseProposalPayload(`{"kind":"byte_patches",${PATCHES}}`)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5 },
+      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5, damagedDetail: false },
     });
   });
 
@@ -81,13 +81,17 @@ describe("parseProposalPayload", () => {
       "one unreadable value among good ones",
       '[{"schema_id":"enemies","id":"7","changes":{"hp":{"kind":"u8","value":1}}},{"schema_id":"enemies","id":"8","changes":{"hp":{"kind":"u8","value":900}}}]',
     ],
-  ])("describes the bytes when the record detail is unreadable: %s", (_, edits) => {
+  ])("shows the bytes but refuses approval when the record detail is damaged: %s", (_, edits) => {
     const patch_json = `{"kind":"byte_patches",${PATCHES},"edits":${edits}}`;
     expect(parseProposalPayload(patch_json)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5 },
+      value: { kind: "byte_patches", patchCount: 2, totalBytes: 5, damagedDetail: true },
     });
-    expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000).eligible).toBe(true);
+    const damagedFields = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":{"hp":1}}`;
+    const judge = (json: string) =>
+      evaluateProposal(baseProposal({ patch_json: json }), 3, 1_900_000);
+    expect(judge(patch_json)).toMatchObject({ eligible: false, reason: "invalid" });
+    expect(judge(patch_json)).toEqual(judge(damagedFields));
   });
 
   it("parses replace_rom with bounded summary fields", () => {

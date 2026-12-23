@@ -3,7 +3,7 @@ import { useMemo } from "react";
 import {
   APPROVED_WITH_EDITS,
   ProposalCard,
-  editedRecordLabel,
+  editedRecordLabels,
   severalRecords,
 } from "../approvals/ProposalCard";
 import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
@@ -42,7 +42,7 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
   const records = useEditedRecords(client, projectId, madeFor, edits);
 
   const target = edits.length === 1 ? edits[0] : undefined;
-  const subject = target ? editedRecordLabel(target, schemas, records) : severalRecords(edits);
+  const subject = severalRecords(edits) ?? editedRecordLabels(edits, schemas, records)[0];
 
   if (proposal.status !== "pending" && proposal.status !== "committed") {
     const replaced = proposal.reject_reason === APPROVED_WITH_EDITS;

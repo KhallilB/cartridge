@@ -115,7 +115,7 @@ fn preview_records(
     }))?;
 
     let read = edits.iter().zip(&before);
-    let read = read.map(|(edit, view)| read_values(edit, schemas, || view.limits.clone()));
+    let read = read.map(|(edit, view)| read_values(edit, schemas, || Some(view.clone())));
     let mut staged = stage(&game, read.collect())?;
     refuse_overlaps(&mut staged, &before, schemas);
     let patches: Vec<BytePatch> = staged.iter().flatten().flatten().cloned().collect();

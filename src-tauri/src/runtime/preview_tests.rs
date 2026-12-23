@@ -344,13 +344,45 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_0_lvl",
             json!(40),
-            r#"Party 1 Level: send a whole number as {"kind":"u8","value":5}"#,
+            r#"Party 1 Level: send a whole number as {"kind":"u8","value":40}"#,
+        ),
+        (
+            "1",
+            "party_0_lvl",
+            json!(300),
+            "Party 1 Level: must be 1 to 100",
+        ),
+        (
+            "1",
+            "party_0_lvl",
+            json!({"kind": "u16", "value": 200}),
+            "Party 1 Level: must be 1 to 100",
+        ),
+        // This trainer allows sizes 1 and 2, and trainer 0 allows none.
+        (
+            "1",
+            "party_size",
+            json!({"kind": "u8", "value": 1.5}),
+            r#"Party Size: send a whole number as {"kind":"u8","value":2}"#,
+        ),
+        (
+            "0",
+            "party_size",
+            json!({"kind": "u16", "value": 0}),
+            "Party Size: No party",
+        ),
+        // No number works for a member the party doesn't have.
+        (
+            "1",
+            "party_2_lvl",
+            json!({"kind": "u16", "value": 5}),
+            "Party 3 Level: the party has only 2",
         ),
         (
             "1",
             "party_0_species",
             json!({"kind": "u8", "value": 40}),
-            r#"Party 1 Species: send a whole number as {"kind":"u16","value":5}"#,
+            r#"Party 1 Species: send a whole number as {"kind":"u16","value":40}"#,
         ),
         (
             "1",
@@ -462,6 +494,29 @@ async fn a_record_that_does_not_exist_fails_the_call_and_is_named() {
     ] {
         assert_eq!(err.to_string(), "There is no record 99 in Trainers");
         assert_eq!(err.code(), "INVALID_PARAMS");
+    }
+
+    // A bad value doesn't hide that, and the record is still named once.
+    for (field, value) in [
+        ("party_0_lvl", json!({"kind": "u8", "value": 300})),
+        ("party_0_lvl", json!(40)),
+        ("nope", json!(40)),
+    ] {
+        let fields = json!({field: value});
+        let edits = json!([
+            trainer("1", "party_0_lvl", 40),
+            {"schema_id": "trainers", "entity_id": "99", "fields": fields}
+        ]);
+        let one = json!({
+            "project_id": "p1", "request_id": "one", "expected_revision": 0,
+            "schema_id": "trainers", "entity_id": "99", "fields": fields
+        });
+        for err in [
+            studio.propose(0, edits).await.expect_err("propose"),
+            studio.call("entity_propose", one).await.expect_err("one"),
+        ] {
+            assert_eq!(err.to_string(), "There is no record 99 in Trainers");
+        }
     }
 }
 

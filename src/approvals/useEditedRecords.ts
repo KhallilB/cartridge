@@ -13,7 +13,7 @@ export function useEditedRecords(
   rev: number,
   edits: readonly RecordEdit[],
 ): readonly EntityRecord[] {
-  const [records, setRecords] = useState(NO_RECORDS);
+  const [held, setHeld] = useState({ projectId, rev, edits, records: NO_RECORDS });
   useEffect(() => {
     if (!client || edits.length === 0) return;
     let active = true;
@@ -26,11 +26,12 @@ export function useEditedRecords(
     void Promise.allSettled(reads).then((results) => {
       if (!active) return;
       const read = results.flatMap((r) => (r.status === "fulfilled" ? [...r.value.values()] : []));
-      setRecords(read.map(({ record }) => record));
+      setHeld({ projectId, rev, edits, records: read.map(({ record }) => record) });
     });
     return () => {
       active = false;
     };
   }, [client, projectId, rev, edits]);
-  return records;
+  const current = held.projectId === projectId && held.rev === rev && held.edits === edits;
+  return current ? held.records : NO_RECORDS;
 }

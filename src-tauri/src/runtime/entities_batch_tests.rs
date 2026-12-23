@@ -625,6 +625,7 @@ async fn a_suggestion_with_damaged_detail_is_refused_whole() {
     let patches = r#""kind":"byte_patches","patches":[{"offset":2050,"bytes":[40]}]"#;
     for (id, damage) in [
         ("edits", r#""edits":[{"schema_id":"trainers"}]"#),
+        ("no-edits", r#""edits":[]"#),
         (
             "fields",
             r#""schema_id":"trainers","entity_id":"1","fields":{"party_0_lvl":40}"#,

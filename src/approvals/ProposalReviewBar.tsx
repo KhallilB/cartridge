@@ -24,12 +24,12 @@ interface OpenRecordCardProps extends ProposalCardProps {
 
 /** The open record is already here, so this reads only the others. */
 function OpenRecordCard({ record, ...card }: OpenRecordCardProps) {
-  const { client, projectId, proposal } = card;
+  const { client, projectId, headRev, proposal } = card;
   const others = useMemo(
     () => editsOf(proposal.patch_json).filter((edit) => !isEditTo(edit, record)),
     [proposal.patch_json, record],
   );
-  const read = useEditedRecords(client, projectId, proposal.expected_revision, others);
+  const read = useEditedRecords(client, projectId, headRev, others);
   return <ProposalCard {...card} records={[record, ...read]} />;
 }
 

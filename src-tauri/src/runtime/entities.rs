@@ -10,8 +10,8 @@ use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, 
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldValue, GameAdapter, PlatformAdapter, ProfileMatch, RomHeader,
-    StagedEdit,
+    EntitySchema, EntitySummary, FieldLimit, FieldValue, GameAdapter, NameEntry, PlatformAdapter,
+    ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -145,6 +145,10 @@ pub struct EntityGetResponse {
     pub project_id: String,
     pub rev: i64,
     pub record: EntityRecord,
+    /// Field name to the name behind its number; unnamed fields are absent.
+    pub names: BTreeMap<String, String>,
+    /// Only limits this record adds to its schema's.
+    pub limits: BTreeMap<String, FieldLimit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +156,16 @@ pub struct EntityGetBatchResponse {
     pub project_id: String,
     pub rev: i64,
     pub records: Vec<EntityRecord>,
+    /// In record order.
+    pub names: Vec<BTreeMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EntityNamesResponse {
+    pub project_id: String,
+    pub rev: i64,
+    pub list: String,
+    pub names: Vec<NameEntry>,
 }
 
 #[derive(Deserialize)]
@@ -187,6 +201,14 @@ struct EntityGetBatchParams {
     project_id: String,
     schema_id: String,
     entity_ids: Vec<String>,
+    rev: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EntityNamesParams {
+    project_id: String,
+    list: String,
     rev: Option<i64>,
 }
 
@@ -406,13 +428,15 @@ pub fn register_entity_commands(
                         rom: base_slice,
                     },
                 )?;
-                let record = adapter
-                    .read_entity(&rom, &r.schema_id, &EntityId::from(r.entity_id))
+                let view = adapter
+                    .view_entity(&rom, &r.schema_id, &EntityId::from(r.entity_id))
                     .map_err(|e| map_adapter_error("entity_get", e))?;
                 to_json(&EntityGetResponse {
                     project_id: r.project_id,
                     rev,
-                    record,
+                    record: view.record,
+                    names: view.names,
+                    limits: view.limits,
                 })
             }
         },
@@ -464,15 +488,71 @@ pub fn register_entity_commands(
                         rom: base_slice,
                     },
                 )?;
-                let records = collect_records(r.entity_ids.into_iter().map(|id| {
-                    adapter
-                        .read_entity(&rom, &r.schema_id, &EntityId::from(id))
+                let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
+                let views = adapter.view_entities(&rom, &r.schema_id, &ids);
+                let named = collect_records(views.map(|view| {
+                    view.map(|v| (v.record, v.names))
                         .map_err(|e| map_adapter_error("entity_get_batch", e))
                 }))?;
+                let (records, names) = named.into_iter().unzip();
                 to_json(&EntityGetBatchResponse {
                     project_id: r.project_id,
                     rev,
                     records,
+                    names,
+                })
+            }
+        },
+    )?;
+
+    let (p_names, c_names) = (Arc::clone(&platform), catalog.clone());
+    add(
+        reg,
+        "entity_names",
+        "List the names behind a field's numbers, using a list id from entity_schemas (display.names)",
+        RiskLevel::ReadOnly,
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id", "list"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "list": {"type": "string", "minLength": 1},
+                "rev": {"type": "integer", "minimum": 0}
+            }
+        }),
+        move |p, c| {
+            let platform = Arc::clone(&p_names);
+            let catalog = c_names.clone();
+            async move {
+                let r: EntityNamesParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                require_non_empty(&r.list, "list")?;
+                validate_rev(r.rev)?;
+                let (proj, rev, rom, base_rom) =
+                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
+                let base_slice = base_rom.as_deref().unwrap_or(&rom);
+                let (adapter, _, _) = match_for_command(
+                    "entity_names",
+                    &*platform,
+                    &catalog,
+                    &rom,
+                    BaseProvenance {
+                        sha256: &proj.base_blob_sha256,
+                        rom: base_slice,
+                    },
+                )?;
+                let names = adapter
+                    .name_list(&rom, &r.list)
+                    .map_err(|e| map_adapter_error("entity_names", e))?;
+                let names = collect_within_budget(names.into_iter().map(Ok), || {
+                    format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")
+                })?;
+                to_json(&EntityNamesResponse {
+                    project_id: r.project_id,
+                    rev,
+                    list: r.list,
+                    names,
                 })
             }
         },
@@ -653,23 +733,31 @@ pub fn register_entity_commands(
     )
 }
 
-fn collect_records(
-    records: impl IntoIterator<Item = Result<EntityRecord, RuntimeError>>,
-) -> Result<Vec<EntityRecord>, RuntimeError> {
+fn collect_records<T: Serialize>(
+    records: impl IntoIterator<Item = Result<T, RuntimeError>>,
+) -> Result<Vec<T>, RuntimeError> {
+    collect_within_budget(records, || {
+        format!("records exceed {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes; ask for fewer at a time")
+    })
+}
+
+/// Stops at the first item past the byte budget, before the rest are read.
+fn collect_within_budget<T: Serialize>(
+    items: impl IntoIterator<Item = Result<T, RuntimeError>>,
+    too_big: impl Fn() -> String,
+) -> Result<Vec<T>, RuntimeError> {
     let mut bytes = 0usize;
     let mut out = Vec::new();
-    for record in records {
-        let record = record?;
-        let size = serde_json::to_vec(&record)
+    for item in items {
+        let item = item?;
+        let size = serde_json::to_vec(&item)
             .map_err(|e| RuntimeError::Internal(e.to_string()))?
             .len();
         bytes = bytes.saturating_add(size);
         if bytes > MAX_ENTITY_BATCH_RESPONSE_BYTES {
-            return Err(RuntimeError::InvalidParams(format!(
-                "records exceed {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes; ask for fewer at a time"
-            )));
+            return Err(RuntimeError::InvalidParams(too_big()));
         }
-        out.push(record);
+        out.push(item);
     }
     Ok(out)
 }
@@ -1083,6 +1171,16 @@ mod tests {
             .await
             .expect_err("downgraded ROM must block entity_propose");
         assert_eq!(prop_err.code(), "CAPABILITY_DENIED");
+
+        let names_err = reg
+            .dispatch(
+                "entity_names",
+                json!({"project_id": "p-bad", "list": "trainer_classes"}),
+                &ctx,
+            )
+            .await
+            .expect_err("downgraded ROM must block entity_names");
+        assert_eq!(names_err.code(), "CAPABILITY_DENIED");
     }
 
     #[tokio::test]

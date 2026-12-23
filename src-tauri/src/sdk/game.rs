@@ -374,6 +374,19 @@ pub trait GameAdapter: Send + Sync {
         })
     }
 
+    /// Views of several records, read one at a time; override to prepare shared data once.
+    fn view_entities<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        Box::new(
+            ids.iter()
+                .map(move |id| self.view_entity(rom, schema_id, id)),
+        )
+    }
+
     /// Short facts about a change. A note never blocks saving.
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
         let _ = (rom, before, after);

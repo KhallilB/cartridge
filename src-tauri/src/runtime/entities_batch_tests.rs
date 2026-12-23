@@ -5,8 +5,11 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::tests::{build_runtime, TempDir};
-use crate::adapters::gen3_engine::tests::{synthetic_emerald_fixture, ROM_VERIFICATIONS};
-use crate::adapters::gen3_engine::Gen3Adapter;
+use crate::adapters::gen3_engine::tests::{
+    synthetic_emerald_fixture, CLASS_NAMES_AT, ROM_VERIFICATIONS,
+};
+use crate::adapters::gen3_engine::{encode_gen3_text, Gen3Adapter};
+use crate::runtime::registry::{CommandContext, CommandRegistry};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, EntityId, EntityRecord, EntitySchema, EntitySummary,
     FieldValue, GameAdapter, ProfileMatch, RomHeader, StagedEdit,
@@ -327,4 +330,152 @@ async fn one_request_id_can_be_used_in_several_projects() {
             assert_eq!(proposal["project_id"], project);
         }
     }
+}
+
+#[tokio::test]
+async fn music_and_gender_from_two_batch_items_make_one_patch() {
+    let (_dir, reg, ctx) = emerald_project("batch-packed").await;
+    let edit = |field: &str, value: u8| json!({"schema_id": "trainers", "entity_id": "1", "fields": {field: {"kind": "u8", "value": value}}});
+    let proposal = reg
+        .dispatch(
+            "entity_batch_propose",
+            json!({"project_id": "p1", "request_id": "packed", "expected_revision": 0, "edits": [edit("encounter_music", 4), edit("gender", 1)]}),
+            &ctx,
+        )
+        .await
+        .expect("batch");
+    let detail = reg
+        .dispatch(
+            "proposal_get",
+            json!({"project_id": "p1", "proposal_id": proposal["id"]}),
+            &ctx,
+        )
+        .await
+        .expect("detail");
+    assert_eq!(detail["patch_summary"]["patch_count"], 1);
+}
+
+async fn emerald_project(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+    let (rom, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new(label);
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    ctx.writer
+        .create_project("p1", "Emerald Fixture", &rom)
+        .await
+        .expect("create project");
+    (dir, reg, ctx)
+}
+
+/// Saves class 1's name as these bytes, which makes revision 1.
+async fn overwrite_class_1(reg: &CommandRegistry, ctx: &CommandContext, name: &[u8]) {
+    reg.dispatch(
+        "changes_propose",
+        json!({
+            "id": "names", "project_id": "p1", "request_id": "names", "expected_revision": 0,
+            "patches": [{"offset": CLASS_NAMES_AT + 13, "bytes": name}]
+        }),
+        ctx,
+    )
+    .await
+    .expect("propose");
+    reg.dispatch(
+        "changes_commit",
+        json!({"project_id": "p1", "proposal_id": "names"}),
+        ctx,
+    )
+    .await
+    .expect("commit");
+}
+
+#[tokio::test]
+async fn entity_get_answers_with_names() {
+    let (_dir, reg, ctx) = emerald_project("get-names").await;
+    let mut singles = Vec::new();
+    for id in ["2", "0", "1"] {
+        let params = json!({"project_id": "p1", "schema_id": "trainers", "entity_id": id});
+        singles.push(reg.dispatch("entity_get", params, &ctx).await.expect("get"));
+    }
+    let may = &singles[2];
+    assert_eq!(may["names"]["trainer_class"], "Guard");
+    assert_eq!(may["names"]["gender"], "Male");
+    assert_eq!(may["names"].get("party_0_lvl"), None);
+    assert_eq!(may["limits"]["party_size"]["max"], 2);
+
+    let batch = reg
+        .dispatch(
+            "entity_get_batch",
+            json!({"project_id": "p1", "schema_id": "trainers", "entity_ids": ["2", "0", "1"]}),
+            &ctx,
+        )
+        .await
+        .expect("batch");
+    let names: Vec<_> = singles.iter().map(|one| one["names"].clone()).collect();
+    assert_eq!(batch["names"], json!(names));
+}
+
+#[tokio::test]
+async fn a_damaged_name_table_leaves_numbers() {
+    let (_dir, reg, ctx) = emerald_project("damaged-names").await;
+    overwrite_class_1(&reg, &ctx, &[0xBB; 13]).await;
+
+    let one = reg
+        .dispatch(
+            "entity_get",
+            json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+            &ctx,
+        )
+        .await
+        .expect("the record still reads");
+    assert_eq!(one["rev"], 1);
+    assert_eq!(
+        one["record"]["fields"]["trainer_class"],
+        json!({"kind": "u8", "value": 1})
+    );
+    assert_eq!(one["names"].get("trainer_class"), None);
+    assert_eq!(one["names"]["gender"], "Male");
+
+    let err = reg
+        .dispatch(
+            "entity_names",
+            json!({"project_id": "p1", "list": "trainer_classes"}),
+            &ctx,
+        )
+        .await
+        .expect_err("no names to list");
+    assert_eq!(err.code(), "INVALID_PARAMS");
+}
+
+#[tokio::test]
+async fn entity_names_lists_a_version_as_it_was() {
+    let (_dir, reg, ctx) = emerald_project("list-names").await;
+    let renamed = encode_gen3_text("NIGHT OWL", 13).expect("encode");
+    overwrite_class_1(&reg, &ctx, &renamed).await;
+
+    for (rev, answered, class_1) in [(Some(0), 0, "Guard"), (None, 1, "Night Owl")] {
+        let mut params = json!({"project_id": "p1", "list": "trainer_classes"});
+        if let Some(rev) = rev {
+            params["rev"] = json!(rev);
+        }
+        let answer = reg.dispatch("entity_names", params, &ctx).await;
+        assert_eq!(
+            answer.expect("names"),
+            json!({
+                "project_id": "p1", "rev": answered, "list": "trainer_classes",
+                "names": [
+                    {"value": 0, "name": "Scout"},
+                    {"value": 1, "name": class_1},
+                    {"value": 2, "name": "Medic"}
+                ]
+            })
+        );
+    }
+    let err = reg
+        .dispatch(
+            "entity_names",
+            json!({"project_id": "p1", "list": "nope"}),
+            &ctx,
+        )
+        .await
+        .expect_err("unknown list");
+    assert_eq!(err.code(), "INVALID_PARAMS");
 }

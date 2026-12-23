@@ -12,7 +12,7 @@ kbui makes buttons from solid resin: one light, a thin clear edge, real weight u
 
 | What you see | What it is in Cartridge |
 | --- | --- |
-| Clear glass | A suggestion from the agent. Nothing has changed yet. |
+| Clear glass | Something the agent has read or suggests. Nothing has changed yet. |
 | Clear glass on the controller | The agent has the controls. |
 | Colour filling it | The moment you approve. |
 | A coloured layer | A saved revision. |
@@ -65,8 +65,10 @@ Five moments, each tied to something the app already reports:
 | Seat | The new build is loaded | It presses into the dock, the latches slide down, the dock's lights come on, and light runs up the traces to every ridge | Land |
 | Look inside | The user presses it | It opens into its parts | Settle |
 
-- `proposal.rejected`: the clear sheet lifts away and fades (Press).
-- `agent.focus`: the cartridge does not react. It can fire too often. Follow agent handles it in the editor.
+- `proposal.rejected`, or a suggestion that is out of date: the clear sheet lifts away (Arrive) and fades (Settle). It never goes inside.
+- The agent reads a record: one clear sheet slides part of the way out for each record (Arrive), three at most. After that, each new record nudges them. They close into one when it makes a suggestion, and go back when its turn ends without one.
+- Several suggestions wait as one sheet. Approve one and the sheet goes in, then comes out again for the rest.
+- `agent.focus`: the cartridge and its sheets do not react. It can fire too often. Follow agent handles it in the editor.
 - A failed build: the cartridge stays up. Words say why. No shake, no red glow.
 
 **Look inside is a map of the project.** Each part is a button.
@@ -113,7 +115,7 @@ Select and Start are a small minus and plus, side by side, level with the middle
 
 - **Only real presses light a key.** They come from the player's own input and from `emu.input`. Nothing is guessed or replayed.
 - **Pressing takes over at once.** There is no lift. The colour spreads from the key you pressed, and that press already counts.
-- **Words sit under it, never on it.** They name who is playing and which buttons are held, beside a button that says what it does.
+- **Words sit under it, never on it.** They name who is playing and which buttons are held, beside a button that says what it does. On the stone under the dock, they say how many records the agent has read or how many suggestions wait.
 
 ## Shape
 
@@ -170,7 +172,7 @@ Each project has one **scheme**. Everything in it is worked out from one lead hu
 5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
 6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
 7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them.
-8. **The agent has no colour.** Clear glass fits every scheme. That covers what it suggests and, on the controller, its turn to play.
+8. **The agent has no colour.** Clear glass fits every scheme. That covers what it reads, what it suggests and, on the controller, its turn to play.
 9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
 
 | Thickness | OKLCH lightness, chroma | Used for |
@@ -372,7 +374,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
 2. Cast a value only where it can change. Labels, lists and tables stay on stone.
 3. No sentences on resin. A name or a number, then stop.
-4. Clear means the agent: what it suggests, or its turn on the controller. Never disabled, never decoration.
+4. Clear means the agent: what it reads or suggests, or its turn on the controller. Never disabled, never decoration.
 5. Only the game's own art goes inside. It stays on the user's machine and never enters this repository.
 6. Everything must work flat, as solid colour, when WebGL is missing.
 

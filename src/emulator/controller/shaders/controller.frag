@@ -3,9 +3,10 @@ precision highp float;
 precision highp int;
 out vec4 outc;
 
-// The controller and its traces on one stone table. 1 unit is about 90 px in the pane, y up.
+// The controller, its traces and the agent's glass sheets on one stone table. 1 unit is about 90 px in the pane, y up.
 const int KEYS = 11;
 const int PULSES = 5;
+const int SHEETS = 3;
 const float LEAN = .1763;                 // tan(10 degrees)
 const vec2 DOCK = vec2(-1.27, .13);
 
@@ -19,6 +20,8 @@ uniform vec4 u_keyLook[KEYS];             // sink, glow, angle, corner
 uniform vec2 u_dye, u_edge;               // the player's colour lies between these lines
 uniform vec2 u_trace[10];                 // corner x, key index
 uniform vec4 u_pulse[10 * PULSES];        // age, 1 pressed or 0 released, level at release, 1 agent
+uniform vec3 u_sheet[SHEETS];             // out of the cartridge, sideways, filled
+uniform float u_sheetFade;
 uniform sampler2D u_glyph;
 
 #define sat(x) clamp(x, 0., 1.)
@@ -45,7 +48,10 @@ float keyOutline(int i,vec2 p){
 }
 vec3 local(vec3 p){return u_turn*(p-u_place);}
 
-const int STONE=0,BODY=1,KEY=2;
+const vec2 SHEET=vec2(.36,.21);
+vec3 onSheet(int i,vec3 p){return p-vec3(DOCK.x+u_sheet[i].y,DOCK.y+.13+u_sheet[i].x,.082+.034*float(i));}
+
+const int STONE=0,BODY=1,KEY=2,GLASS=3;
 int hitId,hitKey;
 float controller(vec3 p){
   vec3 q=local(p);
@@ -63,6 +69,16 @@ float controller(vec3 p){
 }
 float scene(vec3 p){
   float c=controller(p);
+  if(p.x<-.7&&u_sheetFade>0.){
+    int front=-1;
+    for(int i=0;i<SHEETS;i++){
+      if(u_sheet[i].x<.01)continue;
+      vec3 q=onSheet(i,p);
+      float d=slab(box(q.xy,SHEET,.045),q.z,.019,.010);
+      if(d<c){c=d;front=i;}
+    }
+    if(front>=0){hitId=GLASS;hitKey=front;}
+  }
   if(c<p.z)return c;
   hitId=STONE;return p.z;
 }
@@ -133,10 +149,11 @@ vec3 through(vec3 p){
     float d=scene(q);int id=hitId;
     if(d<0.){
       float step_=max(-d,.022);
-      T*=exp(-step_*mix(vec3(1.7,1.5,1.35),(1.05-u_body*.98)*13.,dyed(local(q).xy)));
+      float dye=id==GLASS?u_sheet[hitKey].z:dyed(local(q).xy);
+      T*=exp(-step_*(id==GLASS?u_sheetFade:1.)*mix(vec3(1.7,1.5,1.35),(1.05-u_body*.98)*13.,dye));
       t+=step_;
     }else{
-      if(id!=STONE)open=min(open,mix(1.,smoothstep(0.,1.,d*9./max(t,.05)),.35));
+      if(id!=STONE)open=min(open,mix(1.,smoothstep(0.,1.,d*9./max(t,.05)),id==GLASS?.35*u_sheetFade:.35));
       t+=max(d,.016);
     }
   }
@@ -242,6 +259,20 @@ vec3 resin(vec3 p,vec3 n,vec3 rd,int id,int key){
   return c*(1.-fresnel)+room(reflect(rd,wn))*(fresnel*1.15+.018)*mix(1.,.8,dy);
 }
 
+// Colour crosses a sheet behind the same 10 degree line that crosses the controller.
+vec3 glass(vec3 p,vec3 n,vec3 rd,int i){
+  vec3 q=onSheet(i,p);
+  float fill=u_sheet[i].z,x=slanted(q.xy)/.42,line=fill*2.4-1.2;
+  float filled=1.-smoothstep(line-.02,line+.02,x),off=(x-line)/.05;
+  float crossing=exp(-off*off)*step(.01,fill)*step(fill,.985);
+  float e=box(q.xy,SHEET,.045),edge=smoothstep(-.016,-.004,e)+.22*smoothstep(-.075,-.012,e);
+  vec3 clear_=vec3(.034,.039,.048)+vec3(.55,.60,.68)*edge*(.35+.65*smoothstep(-.1,.2,q.y));
+  clear_+=vec3(.05)*smoothstep(.06,0.,abs(slanted(q.xy)+.10))+rainbow(e+.024,.007)*.16;
+  vec3 set=mix(u_body*.8,u_body*1.5,smoothstep(-.2,.2,q.y))+u_film*.5*edge;
+  float fresnel=.05+.95*pow(1.-max(dot(-rd,n),0.),5.);
+  return mix(clear_,set,filled)+crossing*(u_film+.4)+room(reflect(rd,n))*fresnel;
+}
+
 vec3 film(vec3 x){
   const mat3 a=mat3(.59719,.076,.0284,.35458,.90834,.13383,.04823,.01566,.83777);
   const mat3 b=mat3(1.60475,-.10208,-.00327,-.53108,1.10813,-.07276,-.07367,-.00605,1.07602);
@@ -258,7 +289,12 @@ void main(){
   for(int i=0;i<64;i++){float d=scene(eye+rd*t);if(d<.0011||t>14.)break;t+=d*.92;}
   vec3 p=eye+rd*t;scene(p);
   int id=hitId,key=hitKey;
-  vec3 c=id==STONE?stone(p):resin(p,normalAt(p),rd,id,key);
+  vec3 c;
+  if(id==STONE)c=stone(p);
+  else if(id==GLASS){
+    c=glass(p,normalAt(p),rd,key);
+    if(u_sheetFade<1.)c=mix(stone(p-rd*(p.z/rd.z)),c,u_sheetFade);
+  }else c=resin(p,normalAt(p),rd,id,key);
   c*=1.-.30*smoothstep(.55,1.35,length(uv*vec2(.82,.8*u_size.x/u_size.y)));
   c=film(c*1.12)+(hash(gl_FragCoord.xy)+hash(gl_FragCoord.xy+71.)-1.)*.010;
   outc=vec4(sat(c),1.);

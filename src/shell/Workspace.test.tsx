@@ -353,6 +353,24 @@ describe("tuning", () => {
     await waitFor(() => expect(talk.queryByText("Load this version")).toBeNull());
   });
 
+  it("shows what the agent reads and suggests at the cartridge, and saves the version as it goes in", async () => {
+    await openWorkspace({ delayMs: 1 });
+    const controller = () => screen.getByRole("region", { name: "Controller" }).textContent;
+    const cartridge = () => screen.getByRole("button", { name: /^Look inside/ }).ariaLabel;
+    fireEvent.change(message(), { target: { value: "Make it fair" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(controller()).toContain("Agent has read 3 records"));
+    await waitFor(() => expect(controller()).toContain("1 suggestion waiting"), {
+      timeout: 3000,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Approve" }));
+    await screen.findByRole("heading", { name: "Lantern Keep · v1" });
+    expect(controller()).not.toContain("suggestion");
+    expect(cartridge()).toContain("0 saved versions");
+    await waitFor(() => expect(cartridge()).toContain("1 saved version"), { timeout: 3000 });
+  });
+
   it("loads the new version with Cmd+R while the preview is hidden", async () => {
     const studio = await openWorkspace();
     fireEvent.click(await within(dock() as HTMLElement).findByRole("button", { name: "Play" }));

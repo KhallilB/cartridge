@@ -45,6 +45,7 @@ export const SCENE = {
   halfWidth: 2.18,
   controllerX: 0.8,
   dockX: -1.27,
+  dockY: 0.13,
   tilt: 0.4,
   eye: 9,
   raise: 0.085,

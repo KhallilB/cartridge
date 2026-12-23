@@ -69,6 +69,20 @@ export function drawFlatController(
     g.globalAlpha = on ? 1 : 0.4;
     g.stroke();
   });
+  g.globalAlpha = pose.sheetFade;
+  for (const { out, x, fill } of pose.sheets) {
+    if (out < 0.01) continue;
+    const filled = fill > 0.5;
+    g.beginPath();
+    g.roundRect(SCENE.dockX + x - 0.36, SCENE.dockY + out - 0.08, 0.72, 0.42, 0.045);
+    g.fillStyle = filled ? ink.body : ink.shell;
+    g.fill();
+    g.setLineDash(filled ? [] : [0.05, 0.035]);
+    g.lineWidth = 0.018;
+    g.strokeStyle = filled ? ink.film : ink.light;
+    g.stroke();
+  }
+  g.setLineDash([]);
   g.globalAlpha = 1;
 
   g.save();

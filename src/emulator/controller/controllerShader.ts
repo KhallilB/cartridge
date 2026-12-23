@@ -31,6 +31,8 @@ export const CONTROLLER_MATERIAL: CastMaterialDefinition = {
     "u_edge",
     "u_trace",
     "u_pulse",
+    "u_sheet",
+    "u_sheetFade",
     "u_glyph",
   ],
 };
@@ -135,6 +137,11 @@ export function createControllerRenderer(
           gl.uniform2f(loc("u_edge"), lineShows(pose.from) ? 1 : 0, lineShows(pose.to) ? 1 : 0);
           gl.uniform2fv(loc("u_trace"), TRACE_ENDS);
           gl.uniform4fv(loc("u_pulse"), pulseData(pose));
+          gl.uniform3fv(
+            loc("u_sheet"),
+            pose.sheets.flatMap((s) => [s.out, s.x, s.fill]),
+          );
+          gl.uniform1f(loc("u_sheetFade"), pose.sheetFade);
           gl.uniform1i(loc("u_glyph"), 0);
         },
         { blend, ...(glyphs ? { staticTexture: glyphs } : {}) },

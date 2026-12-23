@@ -37,6 +37,14 @@ export interface PlayControllerProps {
   readonly motion: ControllerMotion;
   readonly owner: InputOwner;
   readonly agentKeys: number;
+  /** Records the agent has read in this turn. */
+  readonly agentReads?: number;
+  /** Suggestions the player could approve now. */
+  readonly suggestions?: number;
+  /** Approvals so far; one more sends a sheet into the cartridge. */
+  readonly taken?: number;
+  /** The cartridge stands higher in its dock while a newer version waits to be loaded. */
+  readonly raised?: boolean;
   readonly scheme: SchemeId;
   /** No game is loaded, so there is nothing to press or hand over. */
   readonly disabled?: boolean;
@@ -59,6 +67,8 @@ interface Grip {
   readonly startX: number;
   dragged: boolean;
 }
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 const forcedColors = () => window.matchMedia?.("(forced-colors: active)").matches ?? false;
 
@@ -159,6 +169,10 @@ export function PlayController({
   motion,
   owner,
   agentKeys,
+  agentReads = 0,
+  suggestions = 0,
+  taken = 0,
+  raised = false,
   scheme,
   disabled = false,
   onKeys,
@@ -187,6 +201,11 @@ export function PlayController({
   // Only a change counts: a press takes over before the owner here catches up.
   useEffect(() => motion.setOwner(owner), [motion, owner]);
   useEffect(() => motion.holdKeys("agent", agentKeys), [agentKeys, motion]);
+  const waiting = suggestions > 0;
+  useEffect(
+    () => motion.showWork({ reads: agentReads, waiting, taken, raised }),
+    [agentReads, motion, raised, taken, waiting],
+  );
 
   const sendPresses = useCallback(() => {
     let mask = 0;
@@ -260,6 +279,12 @@ export function PlayController({
     } else if (grip.onRoundKey) onOwnerChange(otherOwner(owner));
   };
 
+  const work = waiting
+    ? `${count(suggestions, "suggestion")} waiting`
+    : agentReads > 0
+      ? `Agent has read ${count(agentReads, "record")}`
+      : "";
+
   return (
     <section aria-label="Controller" className="emu-controller">
       <div ref={sceneRef} className="emu-controller-scene">
@@ -277,6 +302,7 @@ export function PlayController({
         <div ref={dockRef} className="emu-controller-dock">
           {children(Math.round(widthPx * DOCK_SHARE))}
         </div>
+        {work && <p className="emu-controller-work crt-voice-counts">{work}</p>}
       </div>
       <div className="emu-controller-words">
         <p>

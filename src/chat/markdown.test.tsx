@@ -100,7 +100,7 @@ describe("ChatMarkdown", () => {
     ["closing marks of another kind", "_a ".repeat(30_000) + "b* ".repeat(30_000)],
     [
       "code ticks that never close",
-      Array.from({ length: 300 }, (_, n) => "`".repeat(n + 1)).join(" *a "),
+      Array.from({ length: 2000 }, (_, n) => "`".repeat(n + 1)).join(" *a "),
     ],
   ])("reads long text quickly: %s", (_, line) => {
     const started = performance.now();

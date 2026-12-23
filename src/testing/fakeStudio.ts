@@ -9,6 +9,7 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
+import { pictureReply } from "./fakePictures";
 
 export const FAKE_PROJECT_ID = "fake-dungeon";
 const ROM_SIZE = 8192;
@@ -87,6 +88,13 @@ function firstWorld(): World {
   return world;
 }
 
+/** Pictured by kind, so a change of level keeps the same picture. */
+const pictureOf = ({ fields }: EntityRecord) => {
+  const id = Number(fields.kind?.value);
+  const label = KINDS[id];
+  return label ? { set: "enemies", id, label, field: null } : null;
+};
+
 const namesOf = ({ fields }: EntityRecord): Readonly<Record<string, string>> => {
   const kind = KINDS[Number(fields.kind?.value)];
   return kind ? { kind } : {};
@@ -101,7 +109,7 @@ const enemyView = (record: EntityRecord) => ({
       ? null
       : {
           main: {
-            picture: null,
+            picture: pictureOf(record),
             title: {
               text: `${namesOf(record).kind?.toUpperCase()} ${labelOf(record)}`,
               field: "kind",
@@ -496,6 +504,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     mode,
     listCommands: async () => [],
     invokeCommand,
+    pictures: async ({ ids }) => pictureReply(ids.map(() => 1)),
     subscribeStudioEvents: (onEvent, _onError, onSubscribed) => {
       listeners.add(onEvent);
       onSubscribed?.();

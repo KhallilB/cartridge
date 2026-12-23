@@ -10,7 +10,15 @@ import "./result.css";
 export interface RecordChangeProps
   extends Pick<
     ValueRowsProps,
-    "values" | "names" | "errors" | "source" | "only" | "locked" | "onRawError" | "epoch"
+    | "values"
+    | "names"
+    | "pictures"
+    | "errors"
+    | "source"
+    | "only"
+    | "locked"
+    | "onRawError"
+    | "epoch"
   > {
   readonly schema: EntitySchema;
   readonly preview: PreviewRecord;
@@ -23,6 +31,9 @@ export interface RecordChangeProps
   readonly saved: boolean;
   readonly onChange: (field: string, value: FieldValue) => void;
 }
+
+/** More than this get a smaller picture above them. */
+const MANY_MEMBERS = 3;
 
 /** The runtime starts a reason with the value's name, which its row already shows. */
 function withoutLabel(reason: string, label: string): string {
@@ -89,6 +100,7 @@ export function RecordChange(p: RecordChangeProps) {
     <div
       className="crt-record-change"
       data-result={now ? true : undefined}
+      data-many={members > MANY_MEMBERS || undefined}
       style={{ "--crt-result-members": members } as CSSProperties}
     >
       {(now || unplaced) && (
@@ -100,6 +112,8 @@ export function RecordChange(p: RecordChangeProps) {
               failed={failed}
               split={changed && (after !== null || failed !== null)}
               saved={p.saved}
+              pictures={p.pictures}
+              state={p.source === "agent" && !p.saved ? "proposed" : "committed"}
               outOfDate={error !== null && next !== null}
               updating={updating}
               links={locked && !waiting ? undefined : links}
@@ -118,6 +132,7 @@ export function RecordChange(p: RecordChangeProps) {
         values={values}
         limits={before.limits}
         names={p.names}
+        pictures={p.pictures}
         memberTitles={
           ((changed ? next : null) ?? now)?.members.map(
             ({ title }, i) => `${i + 1}. ${title.text}`,

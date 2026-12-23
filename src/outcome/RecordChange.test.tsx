@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
+import { pictureClient, stubDrawing } from "../testing/fakePictures";
 import { RecordChange, type RecordChangeProps } from "./RecordChange";
 import type { NameEntry, Outcome, RecordView } from "./model";
 
@@ -31,7 +32,7 @@ const SCHEMA: EntitySchema = {
   label: "Patrols",
   fields: [
     u8("rank", "Patrol rank", { short_label: "Rank", names: "ranks" }),
-    u8("badge", "Badge", { names: "badges" }),
+    u8("badge", "Badge", { names: "badges", picture: "badges" }),
     u8("mood", "Mood"),
     u8("level", "Beast 1 level", { short_label: "Level", member: 0 }),
     u8("secret", "Secret", { technical: true }),
@@ -368,6 +369,94 @@ describe("RecordChange", () => {
     expect(row("rank")).toBeNull();
     // Its value isn't listed, so the title opens nothing.
     expect(result().queryByRole("button", { name: /MARA/ })).toBeNull();
+  });
+
+  describe("with pictures", () => {
+    beforeEach(() => void stubDrawing());
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    const BADGES = ["Feather", "Shield"];
+    const withPictures = (fields: Values): RecordView => {
+      const { main, members } = outcomeOf(fields);
+      const id = Number(fields.badge?.value);
+      const badge = { set: "badges", id, label: BADGES[id] ?? "", field: "badge" };
+      const hound = { set: "beasts", id: 7, label: "Moss Hound", field: null };
+      const outcome = {
+        main: { ...main, picture: badge },
+        members: members.map((member) => ({ ...member, picture: hound })),
+      };
+      return { ...view(fields), outcome };
+    };
+    const showPictures = (badge: number, more: Overrides, widthOf = (_: number) => 64) => {
+      const { client, pictures } = pictureClient(widthOf);
+      const values = { badge: num(badge) };
+      show({
+        before: withPictures(BASE),
+        after: withPictures({ ...BASE, ...values }),
+        values,
+        pictures: { client, projectId: "p1", rev: 4 },
+        ...more,
+      });
+      return pictures;
+    };
+    const drawn = (figure: string) =>
+      side(figure).queryAllByRole("img", { hidden: true }).length +
+      document.querySelectorAll(`[aria-label="${figure}"] canvas[aria-hidden]`).length;
+
+    it("describes the picture in words", async () => {
+      showPictures(1, { saved: true, locked: true });
+      expect(await side("Before").findByRole("img", { name: "Before: Feather" })).toBeTruthy();
+      expect(side("After").getByRole("img", { name: "After: Shield" })).toBeTruthy();
+      // A member's name is right beside its picture, so it isn't said twice.
+      expect(side("After").queryByRole("img", { name: /Moss Hound/ })).toBeNull();
+      cleanup();
+
+      vi.useFakeTimers();
+      try {
+        showPictures(1, {});
+        act(() => vi.advanceTimersByTime(1000));
+        expect(result().getByRole("status").textContent).toBe(
+          "After: SCOUT MARA Code 4, Shield picture, Moss Hound Lv 8",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("opens the grid from the picture, and marks only a changed one", async () => {
+      showPictures(0, { values: { mood: num(9) } });
+      const picture = await side("After").findByRole("button", {
+        name: "After: Feather, change badge",
+      });
+      expect(picture.hasAttribute("data-changed")).toBe(false);
+      fireEvent.click(picture);
+      const shield = await screen.findByRole("option", { name: "Shield" });
+      fireEvent.click(shield);
+      expect(row("badge").textContent).toContain("Shield");
+      cleanup();
+
+      showPictures(1, {});
+      const changed = await side("After").findByRole("button", { name: /^After: Shield/ });
+      expect(changed.hasAttribute("data-changed")).toBe(true);
+    });
+
+    it("shows the result without a picture that can't be read", async () => {
+      const pictures = showPictures(1, {}, (id) => (id === 0 ? 64 : 0));
+      // Their space is kept until the answer comes.
+      expect([drawn("Now"), drawn("After")]).toEqual([2, 2]);
+      await waitFor(() => expect([drawn("Now"), drawn("After")]).toEqual([1, 0]));
+      expect(side("After").getByText("SCOUT MARA")).toBeTruthy();
+      expect(side("After").getByText("Moss Hound")).toBeTruthy();
+      expect(screen.queryByRole("alert")).toBeNull();
+      // Both sides are read at the version the preview was made from, in one call for each set.
+      expect(pictures.mock.calls.map(([{ rev, set, ids }]) => [rev, set, ids])).toEqual([
+        [4, "badges", [0, 1]],
+        [4, "beasts", [7]],
+      ]);
+    });
   });
 
   it("draws only the rows when the record has no outcome", () => {

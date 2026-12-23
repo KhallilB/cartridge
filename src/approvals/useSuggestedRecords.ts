@@ -11,6 +11,7 @@ import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/types";
 import { type PreviewRecord, isStillThere, labelWithoutGroup, shownValue } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
+import type { PictureSource } from "../outcome/usePictures";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { type RecordEdit, isEditTo } from "./model";
 import { useEditedRecords } from "./useEditedRecords";
@@ -38,6 +39,8 @@ export interface SuggestedRecord {
 export interface SuggestedRecords {
   readonly records: readonly SuggestedRecord[];
   readonly names: Names;
+  /** Pictures as they are in the version it was made for. */
+  readonly pictures: PictureSource;
   readonly loading: boolean;
   readonly updating: boolean;
   /** Why the change can't be shown, when previewing itself failed. */
@@ -208,6 +211,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   return {
     records,
     names: names ?? NO_NAMES,
+    pictures: { client, projectId, rev },
     loading: preview.status === "loading" || names === null,
     updating: preview.status !== "loading" && preview.updating,
     failed: isFailed ? preview.message : null,

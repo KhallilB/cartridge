@@ -14,4 +14,16 @@ describe("createTauriStudioClient", () => {
       message: "server is down",
     });
   });
+
+  it("asks for pictures by the desktop's own names, and refuses a reply that isn't bytes", async () => {
+    const reply = new ArrayBuffer(4);
+    const invoke = vi.fn(async (_command: string, _args: unknown): Promise<unknown> => reply);
+    const client = createTauriStudioClient({ invoke, listen: async () => () => {} } as never);
+    const input = { projectId: "p1", rev: 2, set: "people", ids: [3] };
+
+    expect(await client.pictures?.(input)).toBe(reply);
+    expect(invoke.mock.calls).toEqual([["rom_pictures", input]]);
+    invoke.mockResolvedValueOnce([0, 0, 0, 0]);
+    await expect(client.pictures?.(input)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
+  });
 });

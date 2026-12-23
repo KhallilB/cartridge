@@ -1,0 +1,21 @@
+/* A square with room for 64 by 64 dots, so its size is known before the picture is. */
+.crt-sprite {
+  --crt-sprite-size: 64px;
+  display: block;
+  flex: none;
+  width: var(--crt-sprite-size);
+  height: var(--crt-sprite-size);
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #2f3239;
+  border-radius: var(--crt-radius-control);
+}
+.crt-sprite[data-scale="2"] {
+  --crt-sprite-size: 128px;
+}
+/* Hard edges would drop every other dot on a screen that isn't Retina. */
+.crt-sprite[data-scale="0.5"] {
+  --crt-sprite-size: 32px;
+  image-rendering: auto;
+  border-radius: var(--crt-radius-mark);
+}

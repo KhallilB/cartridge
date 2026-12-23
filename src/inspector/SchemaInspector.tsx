@@ -349,6 +349,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         updating={updating}
         values={draft.values}
         names={names}
+        pictures={{ client: p.client, projectId: p.projectId, rev: p.rev }}
         errors={errors}
         source="you"
         locked={!editCap.editable || locked}

@@ -63,6 +63,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
               updating={updating}
               values={record.values}
               names={names}
+              pictures={suggestion.pictures}
               errors={record.errors}
               source="agent"
               only={listed}

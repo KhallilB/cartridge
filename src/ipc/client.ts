@@ -31,6 +31,8 @@ import {
   parseStudioEvent,
 } from "./contracts";
 import {
+  CARAVAN,
+  CARAVAN_SCHEMA,
   type MadeUpRecord,
   PATROL,
   PATROL_CHANGES,
@@ -41,6 +43,7 @@ import {
   patrolView,
   previewMadeUp,
 } from "./madeUpPatrols";
+import { drawMadeUpPictures } from "./madeUpPictures";
 
 export type Unsubscribe = () => void;
 
@@ -78,6 +81,13 @@ export interface StudioClient {
     onTransportError?: (error: ErrorPayload) => void,
     onSubscribed?: () => void,
   ): Unsubscribe;
+  /** One reply for all of them: see `parsePictures`. */
+  pictures?(input: {
+    readonly projectId: string;
+    readonly rev: number;
+    readonly set: string;
+    readonly ids: readonly number[];
+  }): Promise<ArrayBuffer>;
   readonly mcp?: McpAccess;
   readonly agent?: AgentAccess;
   emitPreviewEvent?: (event: StudioEvent) => void;
@@ -113,6 +123,16 @@ export function createTauriStudioClient(
     async invokeCommand(name, params) {
       try {
         return await transport.invoke("command_invoke", { name, params });
+      } catch (err) {
+        throw parseErrorPayload(err);
+      }
+    },
+    async pictures(input) {
+      try {
+        const reply = await transport.invoke("rom_pictures", input);
+        if (reply instanceof ArrayBuffer) return reply;
+        const message = "The pictures aren't binary";
+        throw { code: "INVALID_RESPONSE", message } satisfies ErrorPayload;
       } catch (err) {
         throw parseErrorPayload(err);
       }
@@ -375,17 +395,22 @@ const PREVIEW_SCHEMAS: EntitySchemasResponse = {
       ],
     },
     PATROL_SCHEMA,
+    CARAVAN_SCHEMA,
   ],
 };
 
 const PREVIEW_ITEMS: Readonly<Record<string, readonly { id: string; label: string }[]>> = {
   patrols: [{ id: PATROL.id, label: "Tollgate Patrol" }],
+  caravans: [{ id: CARAVAN.id, label: "Salt Road Caravan" }],
   rom_sections: [
     { id: "hdr-entry", label: "Header Entry Point" },
     { id: "hdr-title", label: "ROM Title Block" },
     { id: "hdr-checksum", label: "Header Complement Check" },
   ],
 };
+
+const isPatrol = (schemaId: unknown) =>
+  schemaId === PATROL.schema_id || schemaId === CARAVAN.schema_id;
 
 const sectionView = (record: MadeUpRecord) => ({
   record,
@@ -445,6 +470,7 @@ export function createPreviewStudioClient(): StudioClient {
       "hdr-title": previewSection(1, 160),
       "hdr-checksum": previewSection(9, 189),
       [PATROL.id]: PATROL.fields,
+      [CARAVAN.id]: CARAVAN.fields,
     },
   ];
   const findAt = (version: unknown) => {
@@ -508,7 +534,7 @@ export function createPreviewStudioClient(): StudioClient {
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev,
-            ...(params.schema_id === PATROL.schema_id ? patrolView : sectionView)(
+            ...(isPatrol(params.schema_id) ? patrolView : sectionView)(
               findAt(params.rev)(String(params.schema_id), entityId),
             ),
           };
@@ -517,9 +543,9 @@ export function createPreviewStudioClient(): StudioClient {
             project_id: PREVIEW_PROJECT_ID,
             rev: params.rev ?? rev,
             records: previewMadeUp(params.edits, findAt(params.rev), (schemaId) =>
-              schemaId === PATROL.schema_id
+              isPatrol(schemaId)
                 ? {
-                    schema: PATROL_SCHEMA,
+                    schema: schemaId === CARAVAN.schema_id ? CARAVAN_SCHEMA : PATROL_SCHEMA,
                     view: patrolView,
                     error: patrolError,
                     notes: patrolNotes,
@@ -587,6 +613,7 @@ export function createPreviewStudioClient(): StudioClient {
           } satisfies ErrorPayload;
       }
     },
+    pictures: async ({ set, ids }) => drawMadeUpPictures(set, ids),
     subscribeStudioEvents(onEvent, _onTransportError, onSubscribed) {
       listeners.add(onEvent);
       onSubscribed?.();

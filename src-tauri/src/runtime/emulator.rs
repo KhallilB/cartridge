@@ -8,15 +8,15 @@ use tauri::ipc::Response;
 use tauri::State;
 
 use crate::emulator::service::{
-    EmulatorService, InputOwner, RomImage, SaveStore, ScriptRequest, ServiceError, Takeover,
-    KEY_MASK, MAX_SCRIPT_FRAMES, MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS, MAX_SCRIPT_WRAM_PROBES,
-    MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
+    EmulatorService, EmulatorStatus, InputOwner, RomImage, SaveStore, ScriptRequest, ServiceError,
+    Takeover, KEY_MASK, MAX_SCRIPT_FRAMES, MAX_SCRIPT_STEPS, MAX_SCRIPT_TIMEOUT_MS,
+    MAX_SCRIPT_WRAM_PROBES, MAX_STEP_FRAMES, MAX_WRAM_READ_BYTES, SAVE_STATE_SLOTS,
 };
 use crate::emulator::{GBA_HEIGHT, GBA_WIDTH};
 use crate::persistence::battery_saves::{BatterySaveStore, StoredSave};
 use crate::persistence::blobs::{replace_file, sha256_hex};
 use crate::persistence::store::{PersistenceError, StoreResult};
-use crate::runtime::events::StudioEventKind;
+use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::registry::{
     add, parse, to_json, CallerKind, CancelOnDrop, CommandContext, CommandRegistry, ErrorPayload,
     RiskLevel, RuntimeError,
@@ -56,6 +56,33 @@ struct InputParams {
 #[serde(deny_unknown_fields)]
 struct InputOwnerParams {
     owner: InputOwner,
+}
+
+fn publish_agent_input_if_owned(
+    emu: &EmulatorService,
+    events: &EventBus,
+    status: &EmulatorStatus,
+    client_id: &str,
+    frames: Option<u32>,
+) -> bool {
+    if emu.input_owner() != InputOwner::Agent {
+        return false;
+    }
+    let mut payload = json!({
+        "keys": status.keys,
+        "source": "agent",
+        "client_id": client_id,
+        "frame": status.frame,
+    });
+    if let Some(frames) = frames {
+        payload["frames"] = json!(frames);
+    }
+    events.publish(
+        status.project_id.clone().unwrap_or_default(),
+        StudioEventKind::EmuInput,
+        payload,
+    );
+    true
 }
 
 #[derive(Deserialize)]
@@ -157,19 +184,13 @@ pub fn register_emulator_commands(
                 })
                 .await?;
                 if let Some(client_id) = agent_id {
-                    if emu_check.input_owner() == InputOwner::Agent {
-                        c.events.publish(
-                            status.project_id.clone().unwrap_or_default(),
-                            StudioEventKind::EmuInput,
-                            json!({
-                                "keys": status.keys,
-                                "source": "agent",
-                                "client_id": client_id,
-                                "frame": status.frame,
-                                "frames": r.frames,
-                            }),
-                        );
-                    }
+                    publish_agent_input_if_owned(
+                        &emu_check,
+                        &c.events,
+                        &status,
+                        &client_id,
+                        Some(r.frames),
+                    );
                 }
                 to_json(&status)
             }
@@ -201,18 +222,7 @@ pub fn register_emulator_commands(
                 })
                 .await?;
                 if let Some(client_id) = agent_id {
-                    if emu_check.input_owner() == InputOwner::Agent {
-                        c.events.publish(
-                            status.project_id.clone().unwrap_or_default(),
-                            StudioEventKind::EmuInput,
-                            json!({
-                                "keys": status.keys,
-                                "source": "agent",
-                                "client_id": client_id,
-                                "frame": status.frame,
-                            }),
-                        );
-                    }
+                    publish_agent_input_if_owned(&emu_check, &c.events, &status, &client_id, None);
                 }
                 to_json(&status)
             }

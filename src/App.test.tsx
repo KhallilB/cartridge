@@ -122,7 +122,7 @@ describe("App", () => {
 
     commit();
     await waitFor(() =>
-      expect(emulator().getByText("New changes ready. Playing · Original")).toBeTruthy(),
+      expect(emulator().getByText("A newer version is ready. Playing · Original")).toBeTruthy(),
     );
     expect(pressReload()).toBe(false);
     await waitFor(() => expect(emulator().getByText("Playing · v1")).toBeTruthy());

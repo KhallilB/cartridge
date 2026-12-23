@@ -1,4 +1,4 @@
-import { Badge, Button, Callout } from "@kb.ui/react";
+import { Badge, Button } from "@kb.ui/react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
@@ -6,7 +6,9 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
+import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { FIELD_RENDERERS } from "./fieldRenderers";
 import "./inspector.css";
 import {
@@ -35,6 +37,8 @@ export interface SchemaInspectorProps {
   readonly refreshing?: boolean;
   readonly schema: EntitySchema;
   readonly record: EntityRecord;
+  /** The record's own name; its kind is shown when this is missing. */
+  readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
   readonly scheme?: SchemeId;
@@ -133,8 +137,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         typeof res === "object" && res !== null && "id" in res && typeof res.id === "string"
           ? res.id.trim()
           : "";
-      if (!pid)
-        throw { code: "INVALID_RESPONSE", message: "The staged edit came back without an id" };
+      if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
       const commitRes = await p.client.invokeCommand("changes_commit", {
         project_id: p.projectId,
         proposal_id: pid,
@@ -159,39 +162,35 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       await p.onCommitted?.(nextRev);
       setSaveState({ kind: "idle" });
       p.onNotify?.({
-        title: "Revision committed",
-        description: `Saved ${count} ${count === 1 ? "field" : "fields"}.`,
+        title: `Saved as ${formatVersionLabel(nextRev)}`,
+        description: `Changed ${count} ${count === 1 ? "field" : "fields"}.`,
         type: "success",
       });
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
         code === "REVISION_CONFLICT"
-          ? { kind: "conflict", title: "Revision conflict", message }
-          : { kind: "error", title: `Save failed (${code})`, message },
+          ? { kind: "conflict", title: "The game changed while you were editing.", message }
+          : { kind: "error", title: "Not saved.", message },
       );
     }
   };
 
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
-      <Callout
-        tone={saveState.kind === "conflict" ? "warning" : "danger"}
-        role="alert"
+      <SlimAlert
+        tone="danger"
         title={saveState.title}
-        icon={saveState.kind === "conflict" ? "WARN" : "ERR"}
         actions={
           saveState.kind === "conflict" && p.onReload ? (
-            <ActionTooltip label="Reload entity">
-              <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
-                Reload
-              </Button>
-            </ActionTooltip>
+            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+              Reload
+            </Button>
           ) : undefined
         }
       >
         {saveState.message}
-      </Callout>
+      </SlimAlert>
     ) : null;
 
   return (
@@ -199,17 +198,19 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       ref={formRef}
       className="crt-inspector"
       onSubmit={handleSave}
-      aria-label={`${p.schema.label} inspector`}
+      aria-label={`${p.schema.label} record`}
       aria-busy={p.refreshing || undefined}
       data-agent-focused={isAgentFocused ? "true" : undefined}
     >
       <header className="crt-inspector-bar">
         <div>
-          <h2 className="wb-selection-heading crt-voice-names">{p.schema.label}</h2>
-          <span className="wb-palette-meta crt-voice-counts">{`${p.schema.id}#${p.record.id} · r${p.rev}`}</span>
+          <h3 className="wb-selection-heading crt-voice-names">{p.title ?? p.schema.label}</h3>
+          <span className="wb-palette-meta crt-voice-counts">
+            {`${p.schema.label} ${p.record.id} · ${formatVersionLabel(p.rev)}`}
+          </span>
         </div>
         {isAgentFocused && (
-          <ActionTooltip label="Agent focus" detail={p.agentFocus?.summary}>
+          <ActionTooltip label="The agent is working here" detail={p.agentFocus?.summary}>
             <Badge
               tone="info"
               appearance="chip"
@@ -230,9 +231,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         )}
       </header>
       {!editCap.editable && (
-        <Callout tone="warning" title="Read-only" icon="LOCK" live>
+        <SlimAlert tone="warning" title="Read only.">
           {editCap.reason}
-        </Callout>
+        </SlimAlert>
       )}
       {notice}
       {p.proposals?.length ? (
@@ -241,6 +242,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           headRev={p.rev}
           schema={p.schema}
           record={p.record}
+          subject={p.title}
           proposals={p.proposals}
           client={p.client}
           scheme={p.scheme}
@@ -272,9 +274,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       <div className="crt-inspector-bar crt-inspector-foot">
         <span className="wb-palette-meta crt-voice-counts">
           {p.refreshing
-            ? "Refreshing entity…"
+            ? "Updating record…"
             : dirty > 0
-              ? `${dirty} pending`
+              ? `${dirty} unsaved ${dirty === 1 ? "edit" : "edits"}`
               : "No unsaved edits"}
         </span>
         <div className="crt-inspector-buttons">

@@ -36,11 +36,11 @@ describe("leaving unsaved inspector edits", () => {
     const field = await offset();
     expect(field.value).toBe("200");
     await waitFor(() => expect(document.activeElement).toBe(field));
-    expect(screen.getByText(/rom_sections#hdr-title · r0/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "ROM Title Block" })).toBeTruthy();
 
     await pick(/Header Entry Point/);
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
-    expect(await screen.findByText(/rom_sections#hdr-entry · r0/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
     expect(prompt()).toBeNull();
     expect(screen.queryByText("1 unsaved")).toBeNull();
     await waitFor(() =>
@@ -60,7 +60,7 @@ describe("leaving unsaved inspector edits", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
     await pick(/Header Entry Point/);
     expect(prompt()).toBeNull();
-    expect(await screen.findByText(/rom_sections#hdr-entry · r0/)).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
   });
 
   it("asks before another project replaces them", async () => {

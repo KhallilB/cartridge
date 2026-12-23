@@ -284,7 +284,10 @@ async fn batch_errors_name_the_record_that_failed() {
         )
         .await
         .expect_err("slot 1 on trainer 2");
-    assert!(err.to_string().contains("trainers 2"), "{err}");
+    assert_eq!(
+        err.to_string(),
+        "STEVEN: Party 2 Level: the party has only 1"
+    );
 }
 
 #[tokio::test]

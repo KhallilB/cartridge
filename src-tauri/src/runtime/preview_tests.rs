@@ -283,7 +283,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "gender",
             json!({"kind": "u16", "value": 1}),
-            "Gender: needs a whole number",
+            r#"Gender: send a whole number as {"kind":"u8","value":1}"#,
         ),
         (
             "1",
@@ -338,7 +338,19 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 1.5}),
-            "Party 1 Level: needs a whole number",
+            r#"Party 1 Level: send a whole number as {"kind":"u8","value":5}"#,
+        ),
+        (
+            "1",
+            "party_0_lvl",
+            json!(40),
+            r#"Party 1 Level: send a whole number as {"kind":"u8","value":5}"#,
+        ),
+        (
+            "1",
+            "party_0_species",
+            json!({"kind": "u8", "value": 40}),
+            r#"Party 1 Species: send a whole number as {"kind":"u16","value":5}"#,
         ),
         (
             "1",
@@ -366,7 +378,13 @@ async fn a_refused_value_says_what_would_work() {
         assert_eq!(shown["after"], Value::Null, "{field}");
 
         let batch = studio.propose(0, edits).await.expect_err(field);
-        assert_eq!(batch.to_string(), format!("trainers {id}: {reason}"));
+        // Trainer 0 is a blank entry with no name.
+        let name = if id == "0" {
+            "record 0 in Trainers"
+        } else {
+            "MAY"
+        };
+        assert_eq!(batch.to_string(), format!("{name}: {reason}"));
         let one = studio
             .call(
                 "entity_propose",
@@ -647,7 +665,7 @@ async fn works_for_a_game_that_is_not_pokemon() {
 #[tokio::test]
 async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     let studio = Studio::dungeon("preview-overlap", DungeonAdapter::default()).await;
-    // A flood writes this room and the next, so rooms 1 and 2 clash.
+    // A flood writes this room and the next, so rooms 1 and 2 clash. Room 4 has a Bat too.
     let edits = json!([
         u8_edit("rooms", "1", "flood", 7),
         u8_edit("rooms", "2", "monster", 0),
@@ -661,7 +679,7 @@ async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     );
     assert_eq!(
         shown(1, "error"),
-        "This changes the same part of the game as Room of the Bat. Keep only one of them."
+        "This changes the same part of the game as Room of the Bat (record 1 in Rooms). Keep only one of them."
     );
     assert_eq!(
         (shown(0, "after"), shown(1, "after")),
@@ -672,7 +690,7 @@ async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     let err = studio.propose(0, edits).await.expect_err("overlap");
     assert_eq!(
         err.to_string(),
-        "Two of these changes write to the same part of the game. Keep only one of them."
+        "Room of the Bat (record 1 in Rooms) and Room of the Slime change the same part of the game. Keep only one of them."
     );
 
     // With no name for its monster, room 2 has no name of its own.
@@ -704,6 +722,10 @@ async fn what_saving_refuses_is_never_shown_as_working() {
         let shown = &studio.preview(edits.clone()).await["records"][0];
         assert_eq!(shown["error"], reason);
         assert_eq!(shown["after"], Value::Null, "{field}");
+        if field == "twice" {
+            let err = studio.propose(0, edits).await.expect_err(field);
+            assert_eq!(err.to_string(), format!("Room of the Bat: {reason}"));
+        }
     }
 
     let locked = DungeonAdapter {

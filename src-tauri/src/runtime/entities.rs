@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::PersistenceError as Pe;
-use crate::runtime::edit_reasons::{read_values, refuse};
+use crate::runtime::edit_reasons::{plain_reason, read_values, record_in, record_names, refuse};
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{
@@ -13,9 +13,9 @@ use crate::runtime::registry::{
 };
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
-    AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch,
-    RomHeader, StagedEdit,
+    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
+    EntityRecord, EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter,
+    ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -666,7 +666,7 @@ pub fn register_entity_commands(
                         "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
                     )));
                 }
-                let edits = merge_edits(r.edits, false)?;
+                let asked = merge_edits(r.edits, false)?;
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, None).await?;
                 if rev != r.expected_revision {
@@ -687,20 +687,37 @@ pub fn register_entity_commands(
                         missing: format!("entity_edit ({why})"),
                     });
                 }
-                let read = |edit: &EntityEditItem| {
-                    read_for_saving(&*adapter, &rom, edit).map_err(|why| {
-                        let (kind, id) = (&edit.schema_id, &edit.entity_id);
-                        RuntimeError::EditRefused(format!("{kind} {id}: {why}"))
-                    })
+                let schemas = adapter.schemas();
+                let refuse_record = |kind: &str, id: &str, why: String| {
+                    let mut named = asked.iter().zip(edited_names(&*adapter, &rom, &asked));
+                    let found = named.find(|(e, _)| e.schema_id == kind && e.entity_id == id);
+                    let name = found.map_or_else(|| record_in(schemas, kind, id), |(_, name)| name);
+                    RuntimeError::EditRefused(format!("{name}: {why}"))
                 };
-                let edits = edits.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+                let read = |edit: &EntityEditItem| {
+                    read_for_saving(&*adapter, &rom, edit)
+                        .map_err(|why| refuse_record(&edit.schema_id, &edit.entity_id, why))
+                };
+                let edits = asked.iter().map(read).collect::<Result<Vec<_>, _>>()?;
                 let patches = adapter
                     .stage_edits_with_base(&rom, &edits, Some(base))
-                    .map_err(|e| refuse("entity_batch_propose", e, adapter.schemas(), ""))?;
+                    .map_err(|e| match &e {
+                        AdapterError::InRecord { schema_id, id, .. } => {
+                            let why = plain_reason(&e, schemas, schema_id);
+                            refuse_record(schema_id, id.as_str(), why)
+                        }
+                        _ => refuse("entity_batch_propose", e, schemas, ""),
+                    })?;
                 if patches.is_empty() {
                     return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
-                reject_overlapping_patches(&patches)?;
+                reject_overlapping_patches(&patches).map_err(|error| {
+                    let staged = adapter.stage_each_with_base(&rom, &edits, Some(base));
+                    let staged: Result<Vec<_>, _> = staged.into_iter().flatten().collect();
+                    let names = edited_names(&*adapter, &rom, &asked);
+                    let why = staged.ok().and_then(|s| overlap_reason(&s, &names));
+                    why.map_or(error, RuntimeError::EditRefused)
+                })?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
                     patches,
                     schema_id: None,
@@ -765,6 +782,20 @@ fn read_for_saving(
     })
 }
 
+/// What to call each edited record. Reads them all, so ask only once something is refused.
+fn edited_names(adapter: &dyn GameAdapter, rom: &[u8], edits: &[EntityEditItem]) -> Vec<String> {
+    let view = |edit: &EntityEditItem| {
+        let id = EntityId::from(edit.entity_id.as_str());
+        adapter.view_entity(rom, &edit.schema_id, &id).ok()
+    };
+    let views: Vec<_> = edits.iter().map(view).collect();
+    let records = edits.iter().zip(&views);
+    record_names(
+        adapter.schemas(),
+        records.map(|(e, view)| (&*e.schema_id, &*e.entity_id, view.as_ref())),
+    )
+}
+
 /// Joins edits to one record so the adapter checks its fields together, keeping request order.
 /// `allow_empty` accepts a record with no changes.
 pub(super) fn merge_edits(
@@ -800,9 +831,7 @@ pub(super) fn merge_edits(
     Ok(edits)
 }
 
-pub(super) fn reject_overlapping_patches(
-    patches: &[crate::sdk::BytePatch],
-) -> Result<(), RuntimeError> {
+pub(super) fn reject_overlapping_patches(patches: &[BytePatch]) -> Result<(), RuntimeError> {
     let mut ranges = patches
         .iter()
         .map(|p| {
@@ -818,6 +847,25 @@ pub(super) fn reject_overlapping_patches(
         Some(_) => Err(RuntimeError::EditRefused(OVERLAPS.into())),
         None => Ok(()),
     }
+}
+
+/// Names the first record that writes one place twice, or the first two that write the same place.
+fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Option<String> {
+    let overlaps = |patches: &[BytePatch]| reject_overlapping_patches(patches).is_err();
+    staged
+        .iter()
+        .zip(names)
+        .enumerate()
+        .find_map(|(nth, (own, name))| {
+            if overlaps(own) {
+                return Some(format!("{name}: {OVERLAPS}"));
+            }
+            let mut earlier = staged.iter().zip(names).take(nth);
+            let (_, other) = earlier.find(|(other, _)| overlaps(&[&other[..], own].concat()))?;
+            Some(format!(
+                "{other} and {name} change the same part of the game. Keep only one of them."
+            ))
+        })
 }
 
 /// One version of a project's game, with the adapter that reads it.

@@ -8,7 +8,7 @@ use crate::runtime::entities::{map_adapter_error, EntityEditItem};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     AdapterError, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType, FieldValue,
-    StagedEdit,
+    RecordView, StagedEdit,
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
@@ -64,18 +64,26 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
             return format!("{label}: must be {min} to {max}");
         }
     }
-    format!("{label}: needs {}", kind_needed(&field.field_type))
+    format!("{label}: {}", what_to_send(field))
 }
 
-fn kind_needed(field_type: &FieldType) -> String {
-    match field_type {
-        FieldType::U8 | FieldType::U16 | FieldType::U32 => "a whole number".into(),
-        FieldType::Bool => "true or false".into(),
-        FieldType::Text { .. } => "text".into(),
-        FieldType::Pointer => "an address in the game".into(),
-        FieldType::Enum { variants } => format!("one of: {}", variants.join(", ")),
-        FieldType::Bytes { len } => format!("{len} bytes"),
-        FieldType::EntityRef { .. } => "another record".into(),
+fn what_to_send(field: &FieldDescriptor) -> String {
+    // Only agents get this one, since the app always sends the right kind. So it shows the JSON.
+    let number = |kind: &str| {
+        let at_least = field.constraints.min.unwrap_or(0);
+        let example = at_least.max(5).min(field.constraints.max.unwrap_or(5));
+        format!(r#"send a whole number as {{"kind":"{kind}","value":{example}}}"#)
+    };
+    match &field.field_type {
+        FieldType::U8 => number("u8"),
+        FieldType::U16 => number("u16"),
+        FieldType::U32 => number("u32"),
+        FieldType::Bool => "needs true or false".into(),
+        FieldType::Text { .. } => "needs text".into(),
+        FieldType::Pointer => "needs an address in the game".into(),
+        FieldType::Enum { variants } => format!("needs one of: {}", variants.join(", ")),
+        FieldType::Bytes { len } => format!("needs {len} bytes"),
+        FieldType::EntityRef { .. } => "needs another record".into(),
     }
 }
 
@@ -96,13 +104,13 @@ pub(super) fn plain_reason(
             format!("{}: {message}", label(field))
         }
         AdapterError::TypeMismatch { field, .. } => {
-            let kind = find(field).map(|f| kind_needed(&f.field_type));
-            let kind = kind.unwrap_or_else(|| "a different kind of value".into());
-            format!("{}: needs {kind}", label(field))
+            let wanted = find(field).map(what_to_send);
+            let wanted = wanted.unwrap_or_else(|| "needs a different kind of value".into());
+            format!("{}: {wanted}", label(field))
         }
         AdapterError::UnknownField { field, .. } => no_such_field(field),
         AdapterError::UnknownEntity { schema_id, id } => {
-            format!("There is no {}", record_in(schemas, schema_id, id))
+            format!("There is no {}", record_in(schemas, schema_id, id.as_str()))
         }
         AdapterError::UnknownSchema(id) => format!("There are no records called '{id}'"),
         AdapterError::OutOfBounds { .. } => "This goes past the end of the game file".into(),
@@ -124,16 +132,51 @@ pub(super) fn refuse(
     match error {
         AdapterError::DowngradedToLayer1(_) => map_adapter_error(command, error),
         AdapterError::InRecord { schema_id, id, .. } => {
-            RuntimeError::EditRefused(format!("{schema_id} {id}: {reason}"))
+            let record = record_in(schemas, &schema_id, id.as_str());
+            RuntimeError::EditRefused(format!("{record}: {reason}"))
         }
         _ => RuntimeError::EditRefused(reason),
     }
 }
 
 /// What to call a record that has no name of its own.
-pub(super) fn record_in(schemas: &[EntitySchema], schema_id: &str, id: &EntityId) -> String {
+pub(super) fn record_in(schemas: &[EntitySchema], schema_id: &str, id: &str) -> String {
     let schema = schemas.iter().find(|s| s.id == schema_id);
     format!("record {id} in {}", schema.map_or(schema_id, |s| &s.label))
+}
+
+/// What to call each of these records, given as (schema, id, view if it reads).
+/// Two with the same name also get their numbers.
+pub(super) fn record_names<'a>(
+    schemas: &[EntitySchema],
+    records: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a RecordView>)>,
+) -> Vec<String> {
+    let records: Vec<(Option<&str>, String)> = records
+        .into_iter()
+        .map(|(schema_id, id, view)| {
+            let name = view.and_then(|v| own_name(schemas, v));
+            (name, record_in(schemas, schema_id, id))
+        })
+        .collect();
+    let is_shared = |name: &str| records.iter().filter(|(n, _)| *n == Some(name)).count() > 1;
+    let shown = |(name, number): &(Option<&str>, String)| match *name {
+        None => number.clone(),
+        Some(name) if is_shared(name) => format!("{name} ({number})"),
+        Some(name) => name.to_owned(),
+    };
+    records.iter().map(shown).collect()
+}
+
+/// Its text field, as the record list shows it, or its title when it has no such field.
+fn own_name<'a>(schemas: &[EntitySchema], view: &'a RecordView) -> Option<&'a str> {
+    let schema = schemas.iter().find(|s| s.id == view.record.schema_id);
+    let is_text = |f: &&FieldDescriptor| matches!(f.field_type, FieldType::Text { .. });
+    let field = schema.and_then(|s| s.fields.iter().find(is_text));
+    let name = match field.and_then(|f| view.record.fields.get(&f.name)) {
+        Some(FieldValue::Text(name)) => name,
+        _ => &view.outcome.as_ref()?.main.title.text,
+    };
+    Some(name.trim()).filter(|name| !name.is_empty())
 }
 
 fn no_such_field(field: &str) -> String {

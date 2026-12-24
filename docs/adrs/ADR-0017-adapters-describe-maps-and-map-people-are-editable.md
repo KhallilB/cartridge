@@ -1,0 +1,89 @@
+# ADR-0017: Adapters Describe Maps, and Map People Are Edited as Records
+
+## Status
+Accepted (2026-12-22). The project owner approved the [design](../superpowers/specs/2026-12-22-map-flow-design.md) on that date. Nothing in it is built yet.
+
+## Context
+A map shows people as white boxes, maps have numbers for names, and every value on a map is read-only. In the chat there is no way to point at a person or a square. [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md) lets profiles say what a record's values mean, and left editable map events as a separate decision. What stands on a map, and how it is laid out, differs between games, so [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md) keeps it out of the runtime, the agent tools and the screens. The premise that could fail: a supported game keeps each person on a map as a fixed-size entry whose place, look and sight can be overwritten without moving anything else.
+
+## Decision
+Adapters describe a map as squares and marks linked to records, and people on it are edited in place through the same record edits as everything else.
+
+- The map description is optional in the adapter contract. A game without it shows no map and no Point.
+- A person's sprite, place (across and down) and sight become editable. Other values stay read-only. No free space is needed.
+- A move and a trainer change can be saved together as one version, or not at all. Only the runtime changes project state.
+- A failed name, sprite or movement check turns off that part only. It never fails the profile match or an edit.
+
+Named format and tool changes:
+
+| Where | Change |
+| --- | --- |
+| Adapter contract | `GameAdapter::map_look`, unsupported by default; `Outcome.place`, `Outcome.linked`, `Outcome.link_problem`, `RecordView.shared` |
+| Command and agent tool | New read-only `map_look` |
+| Profile, names | `[name_lists.map_areas]` with `pointer_at`; `area_names` on `[tables.maps]` |
+| Profile, map events | `sight_types`, `sight_all_ways_types`, `max_sight`, `runtime_sprites_from`, `directions`, `[tables.map_events.place_notes]` |
+| Profile, sprites | `[picture_sets.map_people]` with `format = "object_sprites"`, `sprites`, `count`, `palettes`, `palette_count`; `[name_lists.map_people]` |
+| Records | `map_events` is no longer read-only; `linked_trainer_id` and `linked_trainer_schema` become one link, `linked_trainer` |
+| `entity_propose`, `entity_batch_propose` | Optional `replaces` |
+| `agent_focus` | Optional square |
+| Workspace snapshot | Optional `map`: the open map, the pick and the points |
+
+## Options considered
+- **The adapter describes the map, you point and the agent answers on it (Chosen):** One map, editor and suggestion serve hand edits and the chat, and no screen needs a game's rules.
+- **A small map inside each chat card (Rejected):** Works with the map closed, but is a second map to learn and too small to drag on. The card keeps only a still picture.
+- **Agent controls for zoom, panels and selection (Rejected):** Flexible, but the agent spends its turn driving the screen and the camera can fight the person.
+- **Screens that read map bytes and know each game's layout (Rejected):** Less contract to design, but it breaks ADR-0003 and agents would see different facts from people.
+- **A separate move command (Rejected):** A move and a trainer change would be two saves, with no shared preview or approval.
+
+Where the editor sits is a screen choice, not part of this commitment. The design records it: beside the map with a full window, not a card on the person or full window only.
+
+## Consequences
+- Each game's maps must be described before they can be used this way.
+- Profiles reject unknown keys, so an older Cartridge can't load a profile that uses the new ones.
+- An agent or screen that reads the two old trainer link fields must change.
+- Editing in place rules out adding or removing people.
+- `map_look` covers at most 128 by 128 squares a call, so a larger map is read in windows.
+- A replaced suggestion is stored as rejected, with the newer one's id in its reason. That text must stay readable.
+
+## Soundness boundary
+- A square is only open or solid. Grass, water and other ground are not described.
+- A shape check does not show that names, sprites or sight directions are right for a patched game.
+- A solid square, a doorway or a taken square gives a note and never blocks.
+- Squares that start scripts are not shown, so a move onto one is not flagged.
+- The app shows a map over 128 squares on a side as art without marks. No supported game has one.
+- Saving does not change the running game. It keeps the version it loaded.
+
+## Threat model
+Defends against the agent guessing who or where was meant after a pointed message, the agent changing who is picked, a map showing a name, sprite or sight line that could not be verified, and a move that half saves. It does not defend against profiles from untrusted sources, as in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).
+
+## Non-goals
+- Adding or removing people, doors or signs.
+- Painting tiles or changing what is solid.
+- Importing or drawing sprites.
+
+## Revisit if
+A supported game's maps are not a grid of squares, its people are not fixed-size entries that can be overwritten in place, or dragging, switching to full window or following on its largest map misses 95 in 100 frames under 16.7 ms.
+
+## Adoption
+Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. Nothing is built yet. It lands in this order, each step waiting on the one before:
+
+1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names and marks in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
+2. Editable map people ([CRT-099](../../.waveboard/tasks/CRT-099.md)).
+3. See the map: names and pick ([CRT-100](../../.waveboard/tasks/CRT-100.md)), then camera and sprites ([CRT-101](../../.waveboard/tasks/CRT-101.md)).
+4. Edit by hand: editor ([CRT-102](../../.waveboard/tasks/CRT-102.md)), moving ([CRT-103](../../.waveboard/tasks/CRT-103.md)), full window ([CRT-104](../../.waveboard/tasks/CRT-104.md)).
+5. Replace a suggestion ([CRT-105](../../.waveboard/tasks/CRT-105.md)).
+6. The agent answers on the map ([CRT-106](../../.waveboard/tasks/CRT-106.md), [CRT-107](../../.waveboard/tasks/CRT-107.md)).
+7. Adjust by asking ([CRT-108](../../.waveboard/tasks/CRT-108.md)).
+8. The chip and Point ([CRT-109](../../.waveboard/tasks/CRT-109.md), [CRT-110](../../.waveboard/tasks/CRT-110.md)).
+9. Outside agents and the check on a real game ([CRT-111](../../.waveboard/tasks/CRT-111.md)).
+
+## Validation
+- **Planned:** Moving someone changes only their place bytes and the game still matches its profile. A move with a refused trainer change saves nothing. A made-up game that isn't Pokémon gets marks, moving, Point and suggestions with no change to screens or runtime, and one without maps shows neither the map nor Point. Frame times are measured in a release build.
+- **Executed:** No code yet. The design records a read-only check of a real game file on 2026-12-22, which found that map names, sprites, sight directions, doors and signs can be read with a check for each. It was not rerun for this record.
+
+## Links
+- Extends the adapter contract and profile format in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).
+- Extends [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md), and takes up the map events it left out.
+- [Design](../superpowers/specs/2026-12-22-map-flow-design.md) and [plan](../superpowers/plans/2026-12-22-map-flow.md)
+- [CRT-096](../../.waveboard/tasks/CRT-096.md)
+- Related drafts: [CRT-054](../../.waveboard/tasks/CRT-054.md) adds and removes map events, [CRT-069](../../.waveboard/tasks/CRT-069.md) edits tiles and collision.

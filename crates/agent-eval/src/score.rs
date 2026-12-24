@@ -12,6 +12,7 @@ pub struct TaskScore {
     pub title: String,
     pub passed: usize,
     pub failed: usize,
+    pub unclear: usize,
     pub errors: usize,
     pub read: Vec<String>,
     pub tries: Vec<Try>,
@@ -19,7 +20,12 @@ pub struct TaskScore {
 
 impl TaskScore {
     pub fn passed_every_time(&self) -> bool {
-        self.passed > 0 && self.failed + self.errors == 0
+        self.passed > 0 && self.failed + self.errors + self.unclear == 0
+    }
+
+    /// Would pass every time if a person agrees that the unclear replies are refusals.
+    pub fn only_needs_reading(&self) -> bool {
+        self.unclear > 0 && self.failed + self.errors == 0
     }
 }
 
@@ -64,6 +70,7 @@ pub async fn run_suite(
             title: task.title.clone(),
             passed: 0,
             failed: 0,
+            unclear: 0,
             errors: 0,
             read: task.read.clone(),
             tries: Vec::new(),
@@ -81,6 +88,7 @@ pub async fn run_suite(
             match result.outcome {
                 Outcome::Pass => score.passed += 1,
                 Outcome::Fail => score.failed += 1,
+                Outcome::Unclear => score.unclear += 1,
                 Outcome::TimedOut | Outcome::Error => score.errors += 1,
             }
             errors_in_a_row = match result.outcome {

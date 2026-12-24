@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -56,7 +57,7 @@ export interface ProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
   readonly links?: ReactNode;
-  /** Takes keyboard focus if deciding here makes the whole card go away. */
+  /** Takes keyboard focus if the card goes away with it, or by a decision made here. */
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
   readonly onOpenBytes?: (offset: number) => void;
@@ -65,6 +66,8 @@ export interface ProposalCardProps {
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports whether the card going away would lose the person's edits. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
+  /** Reports whether it holds the person's edits, even once they can't be saved. */
+  readonly onEdited?: (proposalId: string, edited: boolean) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
@@ -185,6 +188,12 @@ export function ProposalCard(p: ProposalCardProps) {
     onUnsavedChange?.(proposal.id, unsaved, subject);
     return () => onUnsavedChange?.(proposal.id, false, subject);
   }, [onUnsavedChange, proposal.id, unsaved, subject]);
+  const { onEdited } = p;
+  const { touched } = suggestion;
+  useEffect(() => {
+    onEdited?.(proposal.id, touched);
+    return () => onEdited?.(proposal.id, false);
+  }, [onEdited, proposal.id, touched]);
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
@@ -267,9 +276,17 @@ export function ProposalCard(p: ProposalCardProps) {
     if (!busy && decidedHere.current) keepFocus(card);
   }, [busy]);
   const { focusAfter } = p;
+  const tookFocus = useRef(false);
+  // Only a layout effect still finds the card, and its focus, on the page.
+  useLayoutEffect(
+    () => () => {
+      tookFocus.current = card.current?.contains(document.activeElement) ?? false;
+    },
+    [],
+  );
   useEffect(
     () => () => {
-      if (decidedHere.current) keepFocus(focusAfter);
+      if (decidedHere.current || tookFocus.current) keepFocus(focusAfter);
     },
     [focusAfter],
   );

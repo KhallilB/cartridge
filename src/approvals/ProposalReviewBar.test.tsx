@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
@@ -124,7 +125,6 @@ describe("ProposalReviewBar", () => {
     const several = (...edits: readonly object[]) =>
       makeProposal({
         id: `prop-${edits.length}`,
-        expected_revision: 2,
         patch_json: JSON.stringify({ kind: "byte_patches", patches: [], edits }),
       });
     const intro: EntityRecord = {
@@ -157,8 +157,7 @@ describe("ProposalReviewBar", () => {
     const offset = (name: string) =>
       within(card.getByRole("group", { name })).getByLabelText<HTMLInputElement>("Offset").value;
     expect([offset("OLD_NAME"), offset("INTRO")]).toEqual(["192", "170"]);
-    // It is out of date, so it shows the version it was made for.
-    expect(asked.mock.calls.map(([, params]) => params.rev)).toEqual([2]);
+    expect(asked).toHaveBeenCalledTimes(1);
   });
 
   it("won't approve a suggestion with damaged detail, but can reject it", async () => {
@@ -259,7 +258,7 @@ describe("ProposalReviewBar", () => {
     expect(onRejected).toHaveBeenCalledWith("prop-1");
   });
 
-  it("blocks Approve on stale, expired, and already-consumed proposals", () => {
+  it("lists only what can still wait, and blocks Approve on one that has expired", () => {
     const invokeCommand = vi.fn();
     render(
       <ProposalReviewBar
@@ -277,14 +276,68 @@ describe("ProposalReviewBar", () => {
       />,
     );
 
-    expect(screen.getByText(/made for v3, but the game is/)).toBeTruthy();
+    expect(screen.queryByText(/made for v3, but the game is/)).toBeNull();
     expect(screen.getByText(/^It has expired\b.+/)).toBeTruthy();
-    const approveButtons = screen.getAllByRole("button", { name: "Approve" });
-    expect(approveButtons.length).toBe(2);
-    for (const btn of approveButtons) {
-      expect((btn as HTMLButtonElement).disabled).toBe(true);
-    }
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Approve" }).disabled).toBe(true);
     expect(invokeCommand).not.toHaveBeenCalled();
+  });
+
+  describe("when the game moves on", () => {
+    const after = createRef<HTMLOutputElement>();
+    const at = (headRev: number, client: StudioClient, proposals = [makeProposal()]) => (
+      <>
+        <ProposalReviewBar
+          projectId="proj-1"
+          headRev={headRev}
+          schema={SCHEMA}
+          record={RECORD}
+          proposals={proposals}
+          client={client}
+          nowMs={1_900_000}
+          focusAfter={after}
+        />
+        <output ref={after} tabIndex={-1} />
+        <button type="button">Elsewhere</button>
+      </>
+    );
+
+    it("takes away a suggestion made for the last version, and keeps focus nearby", async () => {
+      const client = makeClient();
+      const { rerender } = render(at(3, client));
+      (await screen.findByRole("textbox", { name: "Offset" })).focus();
+      rerender(at(4, client));
+      expect(screen.queryByRole("article")).toBeNull();
+      expect(document.activeElement).toBe(after.current);
+    });
+
+    it("leaves focus alone if it was somewhere else", async () => {
+      const client = makeClient();
+      const { rerender } = render(at(3, client));
+      await screen.findByRole("textbox", { name: "Offset" });
+      rerender(at(4, client));
+      expect(document.activeElement).toBe(document.body);
+      rerender(at(3, client));
+      await screen.findByRole("textbox", { name: "Offset" });
+      const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+      elsewhere.focus();
+      rerender(at(4, client));
+      expect(document.activeElement).toBe(elsewhere);
+    });
+
+    it("keeps one with the person's own edits, until they reject it", async () => {
+      const client = makeClient();
+      const other = makeProposal({ id: "prop-2" });
+      const { rerender } = render(at(3, client, [makeProposal(), other]));
+      const [box] = await screen.findAllByRole<HTMLInputElement>("textbox", { name: "Offset" });
+      fireEvent.change(box as HTMLInputElement, { target: { value: "200" } });
+      rerender(at(4, client, [makeProposal(), other]));
+      const kept = within(screen.getByRole("article"));
+      expect(kept.getByRole<HTMLInputElement>("textbox", { name: "Offset" }).value).toBe("200");
+      expect(kept.getByText(/made for v3, but the game is/)).toBeTruthy();
+      expect(kept.getByRole<HTMLButtonElement>("button", { name: "Reject" }).disabled).toBe(false);
+      rerender(at(4, client, [makeProposal({ status: "rejected" }), other]));
+      expect(screen.queryByRole("article")).toBeNull();
+    });
   });
 
   it("requires reviewing bounded summary before enabling Approve on replace_rom proposals", async () => {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, FieldDisplay, ProposalSummary } from "../ipc/types";
@@ -262,7 +262,11 @@ it("tells changed records with the same name apart", async () => {
   expect(onOpenEntity).toHaveBeenCalledWith({ schemaId: "enemies", entityId: "5", label: "Grunt" });
 });
 
-it("says which record it is when an unchanged one has the same name", async () => {
+it("shows the changes at once, and which record it is when an unchanged one has the same name", async () => {
+  let answer = () => {};
+  const searched = new Promise<void>((resolve) => {
+    answer = resolve;
+  });
   const grunt = (id: string, level: number) => ({
     schema_id: "enemies",
     id,
@@ -272,6 +276,7 @@ it("says which record it is when an unchanged one has the same name", async () =
     const { rev } = params;
     if (name === "entity_get_batch")
       return { project_id: "p", rev, records: [grunt("0", rev === 0 ? 8 : 12)] };
+    await searched;
     const items = ["0", "3"].map((id) => ({ id, label: "Grunt", schema_id: "enemies", rev }));
     return {
       project_id: "p",
@@ -302,5 +307,13 @@ it("says which record it is when an unchanged one has the same name", async () =
     />,
   );
   const header = await screen.findByRole("rowheader");
-  expect(header.textContent).toBe("Grunt (record 0 in Enemies)");
+  expect(header.textContent).toBe("Grunt");
+  // Its room is already there, so nothing moves when it comes.
+  const room = header.querySelector<HTMLElement>("[data-longest]")?.dataset.longest;
+  expect(room).toBe("Grunt (record 0 in Enemies)");
+  const open = within(header).getByRole("button");
+  open.focus();
+  answer();
+  await waitFor(() => expect(header.textContent).toBe("Grunt (record 0 in Enemies)"));
+  expect(document.activeElement).toBe(open);
 });

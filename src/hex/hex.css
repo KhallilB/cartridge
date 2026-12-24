@@ -23,3 +23,29 @@
 .hex-table {
   white-space: pre;
 }
+
+/* A long name wraps, so its button grows with it. */
+.kb-button.hex-record-open {
+  height: auto;
+  min-height: 24px;
+  margin-inline: -8px;
+  padding-block: 5px;
+}
+tr:has(.hex-record-open) > * {
+  vertical-align: baseline;
+}
+
+/* Has room for the record's number from the start, so no row moves when it arrives. */
+.hex-record-name {
+  display: inline-grid;
+  justify-items: start;
+  text-align: start;
+}
+.hex-record-name::after {
+  content: attr(data-longest);
+  visibility: hidden;
+}
+.hex-record-name > *,
+.hex-record-name::after {
+  grid-area: 1 / 1;
+}

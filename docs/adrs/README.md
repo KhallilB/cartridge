@@ -36,4 +36,5 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0012](ADR-0012-profile-declared-fixed-opponent-battle-types.md) | Profiles declare which trainer battle types have a fixed opponent | Accepted |
 | [ADR-0013](ADR-0013-player-owned-input-lease.md) | The player owns the game's controls and lends them to agents | Accepted |
 | [ADR-0014](ADR-0014-connect-agents-by-editing-their-settings.md) | Connect outside agents by editing their settings file | Accepted |
+| [ADR-0015](ADR-0015-play-controller.md) | Show who is playing on a lit controller with its own shader | Accepted |
 | [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md) | Profiles describe what a record's values mean and add up to | Accepted |

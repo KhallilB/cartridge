@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntityRecord } from "../inspector/model";
@@ -483,6 +483,26 @@ describe("ProposalReviewBar", () => {
     expect(screen.getAllByText(/^It has expired. Ask the agent for a new one/)).not.toHaveLength(0);
     expect(screen.queryByText("Waiting for you")).toBeNull();
     clock.mockRestore();
+  });
+
+  it.each([
+    ["a little before the clock gets there", 1_999_990],
+    ["on the very millisecond", 2_000_000],
+  ])("says it expired even if the timer goes off %s", (_, early) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_999_000);
+    try {
+      render(<ProposalCard projectId="proj-1" headRev={3} proposal={makeProposal()} />);
+      clock.mockReturnValue(early);
+      act(() => void vi.advanceTimersByTime(1_000));
+      clock.mockReturnValue(2_000_050);
+      act(() => void vi.advanceTimersByTime(50));
+      expect(screen.getByText("Expired")).toBeTruthy();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("calls version 0 the original game in a sentence", () => {

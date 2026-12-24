@@ -114,9 +114,16 @@ const MAX_WAIT = 2 ** 31 - 1;
 function useExpiry({ status, expires_at }: ProposalSummary): () => void {
   const [, draw] = useReducer((times: number) => times + 1, 0);
   useEffect(() => {
-    const left = expires_at * 1000 - Date.now();
-    if (status !== "pending" || left <= 0 || left > MAX_WAIT) return;
-    const timer = setTimeout(draw, left);
+    if (status !== "pending") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      const left = expires_at * 1000 - Date.now();
+      if (left > 0) timer = setTimeout(check, Math.min(left, MAX_WAIT));
+      return left > 0;
+    };
+    // A timer can go off a little before the clock gets there.
+    const check = () => wait() || draw();
+    wait();
     return () => clearTimeout(timer);
   }, [status, expires_at]);
   return draw;

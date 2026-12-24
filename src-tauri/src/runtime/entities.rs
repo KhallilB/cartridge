@@ -912,7 +912,7 @@ pub(crate) mod tests {
         dir: &Path,
         adapter: Arc<dyn GameAdapter>,
     ) -> (Arc<CommandRegistry>, CommandContext) {
-        let store = ProjectStore::open(dir).expect("open store");
+        let store = ProjectStore::open_unchecked(dir).expect("open store");
         let events = EventBus::default();
         let clock = Arc::new(AtomicI64::new(100));
         let writer = ProjectWriter::spawn_with_clock(

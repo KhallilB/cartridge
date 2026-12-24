@@ -76,7 +76,7 @@ fn build_test_runtime(tag: &str) -> (TestRuntime, CommandRegistry) {
 
 fn build_runtime_for(tag: &str, game: Arc<dyn GameAdapter>) -> (TestRuntime, CommandRegistry) {
     let dir = TempDir::new(tag);
-    let store = ProjectStore::open(&dir.0).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let mut registry = CommandRegistry::new();

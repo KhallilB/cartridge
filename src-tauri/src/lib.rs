@@ -73,12 +73,13 @@ pub fn run() {
         .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let store = persistence::store::ProjectStore::open(&data_dir)?;
+            let platform: Arc<dyn sdk::PlatformAdapter> =
+                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new());
+            let rule = Arc::new(runtime::writer::MustOpen(Arc::clone(&platform)));
+            let store = persistence::store::ProjectStore::open(&data_dir, rule)?;
             let events = runtime::events::EventBus::default();
             let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
             let mut registry = runtime::registry::CommandRegistry::new();
-            let platform: Arc<dyn sdk::PlatformAdapter> =
-                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new());
             let catalog = runtime::entities::AdapterCatalog::new(vec![Arc::new(
                 adapters::gen3_engine::Gen3Adapter::builtin_emerald()?,
             )]);

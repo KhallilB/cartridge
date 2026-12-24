@@ -50,6 +50,14 @@ impl BlobStore {
         Ok(BlobDigest(hex))
     }
 
+    /// For a first look: the bytes may be damaged.
+    pub fn read_unverified(&self, sha256: &str) -> StoreResult<Vec<u8>> {
+        if !is_valid_hex(sha256) {
+            return Err(E::InvalidInput("invalid sha256".into()));
+        }
+        Ok(fs::read(self.root.join(sha256))?)
+    }
+
     pub fn read_verified(&self, sha256: &str) -> StoreResult<Vec<u8>> {
         if !is_valid_hex(sha256) {
             return Err(E::InvalidInput("invalid sha256".into()));

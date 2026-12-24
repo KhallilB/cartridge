@@ -51,7 +51,7 @@ fn build_env(
     now: Arc<AtomicI64>,
 ) -> (TempDir, Arc<CommandRegistry>, CommandContext, EventBus) {
     let dir = TempDir::new(tag);
-    let store = ProjectStore::open(&dir.0).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn_with_clock(
         store,

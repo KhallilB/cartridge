@@ -56,7 +56,7 @@ impl Studio {
         register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
             .expect("register records");
         let events = EventBus::default();
-        let store = ProjectStore::open(&dir).expect("open store");
+        let store = ProjectStore::open_unchecked(&dir).expect("open store");
         let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
         let created = writer.create_project("p1", tag, rom).await;
         created.expect("create project");

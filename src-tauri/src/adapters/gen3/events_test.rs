@@ -249,7 +249,7 @@ async fn entity_queries_expose_decoded_maps_and_npc_links_via_schema_agnostic_dt
     fs::create_dir_all(&dir).expect("mkdir");
 
     let (rom, adapter) = synthetic_map_adapter_fixture();
-    let store = ProjectStore::open(&dir).expect("store");
+    let store = ProjectStore::open_unchecked(&dir).expect("store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());

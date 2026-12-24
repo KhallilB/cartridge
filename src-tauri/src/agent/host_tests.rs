@@ -41,7 +41,7 @@ pub(super) async fn setup_host_with(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
 
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     writer
@@ -469,7 +469,7 @@ async fn includes_project_id_in_provider_context_and_blocks_control_tools_before
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
 
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     writer

@@ -23,6 +23,9 @@ use crate::sdk::{
     RomHeader, StagedEdit,
 };
 
+mod openable;
+pub use openable::MustOpen;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LayerSummary {
     pub layer: u8,
@@ -1132,14 +1135,25 @@ fn commit_staged(
         let (chk, row) = store.commit_checkpoint_pin_proposal(pid, prop_id, rev, &label, now)?;
         return Ok((row, Some(chk)));
     }
+    let rom = rom_after(store, pid, proj.head_rev, payload)?;
+    Ok((store.commit_proposal(pid, prop_id, &rom, now)?, None))
+}
+
+/// The game that approving `payload` saves, when it was made for version `made_for`.
+fn rom_after(
+    store: &ProjectStore,
+    pid: &str,
+    made_for: i64,
+    payload: ProposalPayload,
+) -> StoreResult<Vec<u8>> {
     let revisions = store.list_revisions(pid)?;
     let rom = match payload {
         ProposalPayload::BytePatches { patches, .. } => {
-            let head_rev = revisions
+            let version = revisions
                 .into_iter()
-                .find(|r| r.rev == proj.head_rev)
+                .find(|r| r.rev == made_for)
                 .ok_or(Pe::NotFound)?;
-            let mut rom = store.blobs().read_verified(&head_rev.blob_sha256)?;
+            let mut rom = store.blobs().read_verified(&version.blob_sha256)?;
             apply_patches(&mut rom, &patches)?;
             rom
         }
@@ -1159,9 +1173,11 @@ fn commit_staged(
                 .ok_or(Pe::NotFound)?;
             store.blobs().read_verified(&sha)?
         }
-        ProposalPayload::CheckpointPin { .. } => unreachable!(),
+        ProposalPayload::CheckpointPin { .. } => {
+            return Err(Pe::InvalidInput("A checkpoint saves no new version".into()));
+        }
     };
-    Ok((store.commit_proposal(pid, prop_id, &rom, now)?, None))
+    Ok(rom)
 }
 
 /// Bytes past the end of the shorter ROM count as changed.

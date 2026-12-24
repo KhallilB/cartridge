@@ -633,7 +633,7 @@ mod tests {
                 std::env::temp_dir().join(format!("cartridge-emu-{label}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             let events = EventBus::default();
-            let store = ProjectStore::open(&dir).expect("open store");
+            let store = ProjectStore::open_unchecked(&dir).expect("open store");
             let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
             let rom = build_battery_rom(b"CHB0");
             writer

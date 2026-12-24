@@ -45,7 +45,7 @@ fn new_dir(tag: &str) -> PathBuf {
 impl Studio {
     async fn open(tag: &str, rom: &[u8]) -> Self {
         let dir = new_dir(tag);
-        let mut store = ProjectStore::open(&dir).expect("open store");
+        let mut store = ProjectStore::open_unchecked(&dir).expect("open store");
         store.create_project("p1", tag, rom).expect("project");
         Self::with_store(dir, store)
     }
@@ -482,7 +482,7 @@ async fn an_older_change_gets_a_plain_name_and_never_a_guess() {
         ),
     ];
     let dir = new_dir("older");
-    let mut store = ProjectStore::open(&dir).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir).expect("open store");
     let mut game = build_homebrew_rom();
     game[..12].copy_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 250, 0, 0]);
     store.create_project("p1", "Older", &game).expect("project");

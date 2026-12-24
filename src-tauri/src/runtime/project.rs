@@ -417,6 +417,25 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
+    let p_newest = Arc::clone(&platform);
+    add(
+        reg,
+        "project_newest_openable",
+        "Find the newest version that opens, for a project whose latest version doesn't.",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_newest);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let found = c.writer.newest_openable(&r.project_id, platform).await?;
+                let (head_rev, rev) = found;
+                to_json(&json!({"head_rev": head_rev, "rev": rev}))
+            }
+        },
+    )?;
+
     let p_caps = Arc::clone(&platform);
     let games = (platform, catalog.clone());
     let diff_games = games.clone();
@@ -779,7 +798,7 @@ mod tests {
         dir: &Path,
         clock: Arc<AtomicI64>,
     ) -> (Arc<CommandRegistry>, CommandContext) {
-        let store = ProjectStore::open(dir).expect("open store");
+        let store = ProjectStore::open_unchecked(dir).expect("open store");
         let events = EventBus::default();
         let writer = ProjectWriter::spawn_with_clock(
             store,

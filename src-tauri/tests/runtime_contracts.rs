@@ -42,7 +42,7 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
     fs::create_dir_all(&path).expect("create temp dir");
     let dir = TempDir(path);
 
-    let store = ProjectStore::open(&dir.0).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let mut reg = CommandRegistry::new();

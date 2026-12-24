@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, fs, io};
 
@@ -205,23 +206,55 @@ pub struct CheckpointListResponse {
     pub next_offset: Option<usize>,
 }
 
+/// What every new version of a project must pass. The store can't read games, so the runtime decides.
+pub trait VersionRule: Send + Sync {
+    fn check(&self, rom: &[u8]) -> StoreResult<()>;
+    /// The game a suggestion would save, or `None` if it saves none or that can't be told yet.
+    fn result_of(&self, store: &ProjectStore, suggestion: &NewProposal) -> Option<Vec<u8>>;
+}
+
+struct NoRule;
+
+impl VersionRule for NoRule {
+    fn check(&self, _: &[u8]) -> StoreResult<()> {
+        Ok(())
+    }
+
+    fn result_of(&self, _: &ProjectStore, _: &NewProposal) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 /// Single-writer synchronous store backed by SQLite WAL and SHA-256 blobs.
 pub struct ProjectStore {
     conn: Connection,
     blobs: BlobStore,
+    rule: Arc<dyn VersionRule>,
 }
 
 impl ProjectStore {
-    pub fn open(root_dir: &Path) -> StoreResult<Self> {
+    /// For tests: saves games that can't be opened, as made-up ones often can't.
+    pub fn open_unchecked(root_dir: &Path) -> StoreResult<Self> {
+        Self::open(root_dir, Arc::new(NoRule))
+    }
+
+    pub fn open(root_dir: &Path, rule: Arc<dyn VersionRule>) -> StoreResult<Self> {
         fs::create_dir_all(root_dir)?;
         let blobs = BlobStore::open(root_dir)?;
         let mut conn = Connection::open(root_dir.join("cartridge.db"))?;
         schema::initialize(&mut conn)?;
-        Ok(Self { conn, blobs })
+        Ok(Self { conn, blobs, rule })
     }
 
     pub fn blobs(&self) -> &BlobStore {
         &self.blobs
+    }
+
+    fn vault(&self) -> Vault {
+        Vault {
+            blobs: self.blobs.clone(),
+            rule: self.rule.clone(),
+        }
     }
 
     fn tx(&mut self) -> StoreResult<Transaction<'_>> {
@@ -341,6 +374,14 @@ impl ProjectStore {
                 "A suggestion needs an id, project_id, request_id and changes".into(),
             ));
         }
+        // A repeat gets the suggestion it already made, which approving checks.
+        let request = (&p.project_id, &p.request_id);
+        let is_new = !self.conn.prepare(SEL_PROP_REQ)?.exists(request)?;
+        if is_new {
+            if let Some(rom) = self.rule.result_of(self, &p) {
+                self.rule.check(&rom)?;
+            }
+        }
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
         if let Some(existing) = prev.optional()? {
@@ -387,12 +428,11 @@ impl ProjectStore {
         rom: &[u8],
         now: i64,
     ) -> StoreResult<Revision> {
-        let blobs = self.blobs.clone();
+        let vault = self.vault();
         let tx = self.tx()?;
         let head = check_committable(&tx, pid, prop_id, now)?;
-        let sha = blobs.write_atomic(rom)?.as_str().to_owned();
         let summary = format!("{BY_PROPOSAL}{prop_id}");
-        let rev = push_rev(&tx, pid, head, sha, summary, now)?;
+        let rev = push_rev(&tx, &vault, pid, head, rom, summary, now)?;
         tx.execute(
             "UPDATE proposals SET status='committed' WHERE project_id=?1 AND id=?2",
             (pid, prop_id),
@@ -431,7 +471,7 @@ impl ProjectStore {
         target: i64,
         expected: i64,
     ) -> StoreResult<Revision> {
-        let blobs = self.blobs.clone();
+        let vault = self.vault();
         let tx = self.tx()?;
         let head = head_rev(&tx, pid)?;
         if expected != head {
@@ -445,17 +485,9 @@ impl ProjectStore {
             .query_row(q, (pid, target), |r| r.get(0))
             .optional()?
             .ok_or(E::NotFound)?;
-        if !blobs.exists(&sha) {
-            return Err(E::NotFound);
-        }
-        let rev = push_rev(
-            &tx,
-            pid,
-            head,
-            sha,
-            format!("{BY_UNDO}{target}"),
-            unix_now(),
-        )?;
+        let rom = vault.blobs.read_verified(&sha)?;
+        let summary = format!("{BY_UNDO}{target}");
+        let rev = push_rev(&tx, &vault, pid, head, &rom, summary, unix_now())?;
         tx.commit()?;
         Ok(rev)
     }
@@ -718,15 +750,23 @@ impl ProjectStore {
         chk_id: &str,
         now: i64,
     ) -> StoreResult<Revision> {
-        let blobs = self.blobs.clone();
+        let vault = self.vault();
         let tx = self.tx()?;
         let head = head_rev(&tx, pid)?;
         let (label, sha): (String, String) = tx
             .query_row(SEL_CHK_ID, (pid, chk_id), |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or(E::NotFound)?;
-        let _ = blobs.read_verified(&sha)?;
-        let rev = push_rev(&tx, pid, head, sha, format!("{BY_REWIND}{label}"), now)?;
+        let rom = vault.blobs.read_verified(&sha)?;
+        let rev = push_rev(
+            &tx,
+            &vault,
+            pid,
+            head,
+            &rom,
+            format!("{BY_REWIND}{label}"),
+            now,
+        )?;
         tx.commit()?;
         Ok(rev)
     }
@@ -777,14 +817,24 @@ fn insert_project_with_checkpoint(
     )
 }
 
+/// Where a new version is kept, and the rule it must pass first.
+struct Vault {
+    blobs: BlobStore,
+    rule: Arc<dyn VersionRule>,
+}
+
+/// Every version after the first is made here, so none can skip the rule.
 fn push_rev(
     c: &Connection,
+    vault: &Vault,
     pid: &str,
     head: i64,
-    sha: String,
+    rom: &[u8],
     summary: String,
     now: i64,
 ) -> StoreResult<Revision> {
+    vault.rule.check(rom)?;
+    let sha = vault.blobs.write_atomic(rom)?.as_str().to_owned();
     let rev = head
         .checked_add(1)
         .ok_or_else(|| E::InvalidInput("This project can't hold any more versions".into()))?;

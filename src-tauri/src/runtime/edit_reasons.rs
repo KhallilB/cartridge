@@ -4,9 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
-use crate::runtime::entities::{
-    map_adapter_error, reject_overlapping_patches, EntityEditItem, VALUE_SHAPE,
-};
+use crate::runtime::entities::{map_adapter_error, reject_overlapping_patches, EntityEditItem};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     AdapterError, BytePatch, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType,
@@ -29,7 +27,7 @@ pub(super) fn read_values(
             // What the record already holds is never an error.
             (Some(held), _) if held == read => true,
             (_, Some(f)) if f.constraints.readonly => false,
-            (Some(_), Some(f)) => fits_number(&f.field_type, read) && in_range(f, limit, read),
+            (Some(_), Some(f)) => fits_kind(&f.field_type, read) && in_range(f, limit, read),
             // The adapter explains a value the record lacks.
             _ => true,
         };
@@ -78,16 +76,21 @@ fn in_range(field: &FieldDescriptor, limit: Option<&FieldLimit>, value: &FieldVa
     number_range(field, limit).is_none_or(|(min, max)| (min..=max).contains(&number))
 }
 
-/// False only for a number field given another kind of value.
-fn fits_number(field_type: &FieldType, value: &FieldValue) -> bool {
-    match field_type {
-        FieldType::U8 => matches!(value, FieldValue::U8(_)),
-        FieldType::U16 => matches!(value, FieldValue::U16(_)),
-        FieldType::U32 => matches!(value, FieldValue::U32(_)),
-        FieldType::I8 => matches!(value, FieldValue::I8(_)),
-        FieldType::I16 => matches!(value, FieldValue::I16(_)),
-        _ => true,
-    }
+fn fits_kind(field_type: &FieldType, value: &FieldValue) -> bool {
+    matches!(
+        (field_type, value),
+        (FieldType::U8, FieldValue::U8(_))
+            | (FieldType::U16, FieldValue::U16(_))
+            | (FieldType::U32, FieldValue::U32(_))
+            | (FieldType::I8, FieldValue::I8(_))
+            | (FieldType::I16, FieldValue::I16(_))
+            | (FieldType::Bool, FieldValue::Bool(_))
+            | (FieldType::Text { .. }, FieldValue::Text(_))
+            | (FieldType::Pointer, FieldValue::Pointer(_))
+            | (FieldType::Enum { .. }, FieldValue::Enum(_))
+            | (FieldType::Bytes { .. }, FieldValue::Bytes(_))
+            | (FieldType::EntityRef { .. }, FieldValue::EntityRef(_))
+    )
 }
 
 fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>) -> String {
@@ -95,12 +98,9 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
     if field.constraints.readonly {
         return format!("{label}: can't be changed");
     }
+    let how = || format!("{label}: {}", what_to_send(field, Some(value), limit));
     let Some((min, max)) = number_range(field, limit) else {
-        // An agent may send the bare value.
-        if value.get("kind").is_none() || value.get("value").is_none() {
-            return format!("{label}: send it {VALUE_SHAPE}");
-        }
-        return format!("{label}: {}", what_to_send(field, None));
+        return how();
     };
     let reason = limit.and_then(|l| l.reason.as_ref());
     // An agent may send the bare number.
@@ -113,8 +113,7 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
     if given.is_some_and(|v| v < min || v > max) {
         return format!("{label}: must be {min} to {max}");
     }
-    let example = given.unwrap_or_else(|| example_in(min, max));
-    format!("{label}: {}", what_to_send(field, Some(example)))
+    how()
 }
 
 /// The whole numbers this field takes, or `None` when it isn't a number.
@@ -134,31 +133,46 @@ fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(
     Some((within(min, smallest), within(max, largest)))
 }
 
-fn example_in(min: i64, max: i64) -> i64 {
-    5.max(min).min(max)
-}
-
-/// `example` is a number that would work, when the record's own limit is known.
-fn what_to_send(field: &FieldDescriptor, example: Option<i64>) -> String {
-    // Only agents get this one, since the app always sends the right kind. So it shows the JSON.
-    let number = |kind: &str| {
-        let (min, max) = number_range(field, None).unwrap_or_default();
-        let example = example.unwrap_or_else(|| example_in(min, max));
-        format!(r#"send a whole number as {{"kind":"{kind}","value":{example}}}"#)
+/// How to write this field's value. Only agents get this, since the app always sends the right kind.
+/// The example is what was `sent`, when the field can hold it.
+fn what_to_send(
+    field: &FieldDescriptor,
+    sent: Option<&Value>,
+    limit: Option<&FieldLimit>,
+) -> String {
+    let number = number_range(field, limit).map_or(0, |(min, max)| 5.max(min).min(max));
+    let (kind, plain) = match &field.field_type {
+        FieldType::U8 => ("u8", json!(number)),
+        FieldType::U16 => ("u16", json!(number)),
+        FieldType::U32 => ("u32", json!(number)),
+        FieldType::I8 => ("i8", json!(number)),
+        FieldType::I16 => ("i16", json!(number)),
+        FieldType::Bool => ("bool", json!(true)),
+        FieldType::Text { .. } => ("text", json!("A")),
+        FieldType::Pointer => ("pointer", json!(0)),
+        FieldType::Enum { variants } => ("enum", json!(variants.first())),
+        FieldType::Bytes { len } => ("bytes", json!(vec![0; *len])),
+        FieldType::EntityRef { .. } => ("entity_ref", json!("1")),
     };
-    match &field.field_type {
-        FieldType::U8 => number("u8"),
-        FieldType::U16 => number("u16"),
-        FieldType::U32 => number("u32"),
-        FieldType::I8 => number("i8"),
-        FieldType::I16 => number("i16"),
-        FieldType::Bool => "needs true or false".into(),
-        FieldType::Text { .. } => "needs text".into(),
-        FieldType::Pointer => "needs an address".into(),
-        FieldType::Enum { variants } => format!("needs one of: {}", variants.join(", ")),
-        FieldType::Bytes { len } => format!("needs {len} bytes"),
-        FieldType::EntityRef { .. } => "needs another record".into(),
-    }
+    let written = |value: &Value| json!({"kind": kind, "value": value});
+    let can_hold = |value: &&Value| {
+        let read = serde_json::from_value::<FieldValue>(written(value));
+        read.is_ok_and(|read| match (&field.field_type, &read) {
+            (FieldType::Text { max_len }, FieldValue::Text(v)) => v.chars().count() <= *max_len,
+            (FieldType::Enum { variants }, FieldValue::Enum(v)) => variants.contains(v),
+            (FieldType::Bytes { len }, FieldValue::Bytes(v)) => v.len() == *len,
+            _ => in_range(field, limit, &read),
+        })
+    };
+    // An agent may send the bare value.
+    let sent = sent.map(|sent| sent.get("value").unwrap_or(sent));
+    let example = written(sent.filter(can_hold).unwrap_or(&plain));
+    let more = match &field.field_type {
+        FieldType::Enum { variants } => format!(", one of: {}", variants.join(", ")),
+        FieldType::Bytes { len } => format!(", always {len} bytes"),
+        _ => String::new(),
+    };
+    format!("send {} as {example}{more}", field.name)
 }
 
 /// `schema_id` is the edited record's kind, which gives its fields' labels.
@@ -178,7 +192,7 @@ pub(super) fn plain_reason(
             format!("{}: {message}", label(field))
         }
         AdapterError::TypeMismatch { field, .. } => {
-            let wanted = find(field).map(|f| what_to_send(f, None));
+            let wanted = find(field).map(|f| what_to_send(f, None, None));
             let wanted = wanted.unwrap_or_else(|| "needs a different kind of value".into());
             format!("{}: {wanted}", label(field))
         }

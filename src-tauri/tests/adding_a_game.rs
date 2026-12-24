@@ -234,12 +234,12 @@ async fn a_number_below_zero_goes_from_an_edit_to_saved_bytes_and_back() {
         (
             "pace",
             json!({"kind": "u8", "value": 3}),
-            r#"Pace bonus: send a whole number as {"kind":"i8","value":3}"#,
+            r#"Pace bonus: send pace as {"kind":"i8","value":3}"#,
         ),
         (
             "coins",
             json!(-12),
-            r#"Coins: send a whole number as {"kind":"i16","value":-12}"#,
+            r#"Coins: send coins as {"kind":"i16","value":-12}"#,
         ),
         ("coins", json!(-70000), "Coins: must be -500 to 500"),
     ] {

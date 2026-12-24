@@ -289,8 +289,8 @@ const PREVIEW_SNAPSHOT: ProjectSnapshot = {
   },
   head_blob_sha256: "0000000000000000000000000000000000000000000000000000000000000000",
   capabilities: [
-    { kind: "hex_inspect", available: false, reason: "the browser preview has no ROM" },
-    { kind: "byte_diff", available: false, reason: "the browser preview has no ROM" },
+    { kind: "hex_inspect", available: false, reason: "the browser preview has no game file" },
+    { kind: "byte_diff", available: false, reason: "the browser preview has no game file" },
     { kind: "entity_read", available: true, reason: null },
     { kind: "entity_edit", available: true, reason: null },
     { kind: "map_view", available: false, reason: "no map adapter in preview" },

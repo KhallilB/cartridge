@@ -218,7 +218,7 @@ export function hitTestMapEvent(
 export function formatScriptRef(offset: number, ptr: number): string {
   if (!offset && !ptr) return "None";
   const hex = (n: number) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
-  return `${offset ? hex(offset) : "Not in this ROM"} (${hex(ptr)})`;
+  return `${offset ? hex(offset) : "Not in this game"} (${hex(ptr)})`;
 }
 
 export interface MapView {

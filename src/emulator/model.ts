@@ -114,7 +114,7 @@ export function parseEmuInputEvent(payload: unknown): ParseResult<EmuInputEvent>
 
 export function describeStateError(error: ErrorPayload, slot: number): string {
   if (error.code === "STATE_INCOMPATIBLE") {
-    return `Slot ${slot} was saved on a different build. Save states only work on the exact build they came from. The game is still running.`;
+    return `Slot ${slot} was saved in another game, or another version of this one. It only loads there. The game is still running.`;
   }
   if (error.code === "NOT_FOUND") return `Slot ${slot} is empty. Save a state to it first.`;
   return error.message;

@@ -4,7 +4,6 @@
   --crt-value-action: 24px;
   /* The least an old value is given beside a long new one. */
   --crt-value-old: 44px;
-  --crt-clear-edge: #e8ebf2;
   color: var(--kb-color-fg);
   font-size: var(--crt-text-sm);
 }
@@ -78,7 +77,13 @@
 
 /* Every kind of control: text on the left edge, handle on the right. */
 .crt-value-control
-  :is(.kb-select-control, .kb-combobox-shell, .kb-numberfield-group, .kb-input-control) {
+  :is(
+    .kb-select-control,
+    .crt-picture-control,
+    .kb-combobox-shell,
+    .kb-numberfield-group,
+    .kb-input-control
+  ) {
   display: flex;
   align-items: center;
   gap: 0;
@@ -137,7 +142,7 @@
   min-height: 0;
   color: inherit;
 }
-.crt-value-control .kb-select-control > span:first-child {
+.crt-value-control :is(.kb-select-control, .crt-picture-control) > span:first-child {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -169,7 +174,20 @@
   background: none;
   color: inherit;
 }
-.crt-value-control .kb-combobox-trigger::before {
+.crt-value-control .crt-picture-control {
+  font-family: inherit;
+  font-variation-settings: inherit;
+  text-align: left;
+}
+.crt-value-control .crt-picture-control:not([aria-disabled]) {
+  cursor: pointer;
+}
+.crt-value-control .crt-picture-control:focus-visible {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -1px;
+}
+.crt-value-control .kb-combobox-trigger::before,
+.crt-value-control .crt-picture-control::after {
   content: "";
   width: 16px;
   height: 16px;
@@ -241,7 +259,11 @@
   --crt-value-handle: 2px;
 }
 .crt-value-row:not([data-state="default"])
-  :is(.kb-combobox-input, .kb-numberfield-input, .kb-select-control > span:first-child) {
+  :is(
+    .kb-combobox-input,
+    .kb-numberfield-input,
+    :is(.kb-select-control, .crt-picture-control) > span:first-child
+  ) {
   margin-right: var(--crt-value-old);
 }
 .crt-value-row:not([data-state="default"]) .kb-input-control {

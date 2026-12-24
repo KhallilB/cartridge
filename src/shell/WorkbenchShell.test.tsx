@@ -435,10 +435,10 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     const input = screen.getByRole("combobox", { name: "Search records" });
     await waitFor(() => {
-      expect(screen.getByText("Tollgate Patrol")).toBeTruthy();
+      expect(screen.getByText("Salt Road Caravan")).toBeTruthy();
     });
 
-    const lastOption = screen.getByRole("button", { name: /Tollgate Patrol/i });
+    const lastOption = screen.getByRole("button", { name: /Salt Road Caravan/i });
     expect(document.activeElement).toBe(input);
 
     // Shift+Tab from input wraps to last option inside dialog.

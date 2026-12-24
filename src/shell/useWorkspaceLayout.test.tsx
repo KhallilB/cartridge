@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ValueRow } from "../outcome/ValueRow";
+import { pictureClient } from "../testing/fakePictures";
 import {
   DOCK_ID,
   DOCK_TOGGLE_ID,
@@ -171,6 +173,60 @@ describe("isKeyboardInDrawer in a window that isn't active", () => {
 
   it("doesn't count a text box outside the drawer", () => {
     focusIn(DOCK_ID, "<input>");
+    expect(isKeyboardInDrawer()).toBe(false);
+  });
+});
+
+describe("isKeyboardInDrawer while a value is being chosen", () => {
+  const names = ["Hiker", "Guard"].map((name, value) => ({ value, name }));
+  const showRow = (paneId: string, picture: string | null) =>
+    render(
+      <section id={paneId}>
+        <ValueRow
+          field={{
+            name: "look",
+            label: "Look",
+            field_type: { kind: "u8" },
+            constraints: { min: 0, max: 255, readonly: false },
+            display: {
+              short_label: null,
+              group: null,
+              member: null,
+              names: "looks",
+              picture,
+              technical: false,
+            },
+          }}
+          base={{ kind: "u8", value: 1 }}
+          value={{ kind: "u8", value: 1 }}
+          names={names}
+          pictures={{ client: pictureClient(() => 0).client, projectId: "p1", rev: 0 }}
+          notes={[]}
+          source="you"
+          locked={false}
+          highlight={{ has: () => false, onHover: () => {}, onFocus: () => {} }}
+          onChange={() => {}}
+        />
+      </section>,
+    );
+  const open = async (role: "button" | "combobox") => {
+    fireEvent.click(screen.getByRole(role));
+    await waitFor(() => expect(focused()).toBe(screen.getByRole("option", { name: "Guard" })));
+    // Both open outside the pane they belong to.
+    expect(focused()?.closest("section")).toBeNull();
+  };
+
+  it.each([
+    ["the picture grid", "looks", "button"],
+    ["a short name list", null, "combobox"],
+  ] as const)("counts %s when it was opened from the drawer", async (_, picture, role) => {
+    showRow(DRAWER_ID, picture);
+    await open(role);
+    expect(isKeyboardInDrawer()).toBe(true);
+    cleanup();
+
+    showRow("chat", picture);
+    await open(role);
     expect(isKeyboardInDrawer()).toBe(false);
   });
 });

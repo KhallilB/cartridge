@@ -3,12 +3,16 @@
  * The rows use it to stay clear of the result when keyboard focus scrolls to them.
  */
 .crt-record-change {
+  --crt-clear-edge: #e8ebf2;
+  --crt-result-picture: 0px;
   --crt-result-title: 40px;
   --crt-result-member: 26px;
+  --crt-result-member-narrow: calc(2 * var(--crt-result-member));
   --crt-result-height: calc(
     18px +
     2 *
     var(--crt-space-2) +
+    var(--crt-result-picture) +
     var(--crt-result-title) +
     var(--crt-result-members) *
     var(--crt-result-member)
@@ -17,8 +21,19 @@
   flex-direction: column;
   gap: var(--crt-space-3);
 }
+.crt-record-change:has(.crt-result-picture) {
+  --crt-result-picture: 132px;
+}
+.crt-record-change:where(:has(.crt-result-member .crt-sprite)) {
+  --crt-result-member: 40px;
+  --crt-result-member-narrow: 54px;
+}
+/* With a long party the large picture would leave its values no room. */
+.crt-record-change[data-many]:has(.crt-result-picture) {
+  --crt-result-picture: 68px;
+}
 @media (pointer: coarse), (width <= 580px) {
-  .crt-record-change {
+  .crt-record-change.crt-record-change {
     --crt-result-title: var(--kb-control-touch-min);
     --crt-result-member: var(--kb-control-touch-min);
   }
@@ -42,8 +57,16 @@
 }
 @container (width < 296px) {
   .crt-result .crt-result-member {
+    height: var(--crt-result-member-narrow);
+  }
+  .crt-result .crt-result-member:not(:has(.crt-sprite)) {
     flex-direction: column;
-    height: calc(2 * var(--crt-result-member));
+  }
+  .crt-result:has(.crt-result-picture) {
+    --crt-result-picture: 68px;
+  }
+  .crt-result .crt-result-picture > .crt-sprite {
+    --crt-sprite-size: 64px;
   }
 }
 .crt-result-arrow {
@@ -51,6 +74,9 @@
   color: var(--kb-color-muted);
   line-height: var(--crt-result-title);
   text-align: center;
+}
+.crt-result:has(.crt-result-picture) .crt-result-arrow {
+  line-height: var(--crt-result-picture);
 }
 .crt-result-side {
   display: flex;
@@ -128,11 +154,127 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
+.crt-result-part:has(> .crt-sprite) {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* A small picture has the name beside it and the level under the name. */
+.crt-result-member:has(.crt-sprite) {
+  display: grid;
+  grid-template-columns: 38px repeat(3, auto) minmax(0, 1fr);
+  grid-template-rows: 1fr 1fr;
+  /* As wide as the large picture, so the small ones line up under its edge. */
+  min-width: min(100%, 140px);
+}
+.crt-result-member:has(.crt-sprite) > .crt-result-part {
+  min-height: 0;
+  padding-block: 0;
+}
+.crt-result-member:has(.crt-sprite) > .crt-result-part:first-child {
+  grid-area: 1 / 1 / 3 / -1;
+  align-self: stretch;
+  justify-self: start;
+}
+.crt-result-member .crt-sprite + span {
+  align-self: start;
+  padding-top: 2px;
+}
+.crt-result-member .crt-result-part:has(.crt-sprite) ~ .crt-result-part {
+  z-index: 1;
+  grid-row: 2;
+  align-self: stretch;
+}
+.crt-result-part:has(.crt-sprite) + .crt-result-part {
+  grid-column: 2;
+}
+.crt-result-part:has(.crt-sprite) + .crt-result-part + .crt-result-part {
+  grid-column: 3;
+}
+.crt-result-part > .crt-sprite + span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* The name needs the whole width here, so its picture goes under it beside the level. */
+@container (width < 296px) {
+  .crt-result .crt-result-member:has(.crt-sprite) {
+    grid-template-rows: 20px 1fr;
+  }
+  .crt-result-member > .crt-result-part:has(> .crt-sprite) {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    justify-content: flex-end;
+    gap: 0;
+  }
+  .crt-result-member .crt-result-part > .crt-sprite + span {
+    max-width: 100%;
+    padding-top: 0;
+    line-height: 20px;
+  }
+  .crt-result-member .crt-result-part:has(.crt-sprite) ~ .crt-result-part {
+    align-self: center;
+  }
+}
+/*
+ * A short party's pictures are full size where the longest names still fit beside them. It goes by
+ * the whole result, so nothing changes size when Now becomes Now and After.
+ */
+@container (width >= 354px) {
+  .crt-record-change:not([data-many]) .crt-result-member:has(.crt-sprite) {
+    grid-template-columns: 68px repeat(3, auto) minmax(0, 1fr);
+    width: min(100%, 167px);
+    height: 68px;
+  }
+  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite {
+    --crt-sprite-size: 64px;
+    image-rendering: pixelated;
+    border-radius: var(--crt-radius-control);
+  }
+  .crt-record-change:not([data-many]) .crt-result-member > .crt-result-part:has(> .crt-sprite) {
+    gap: 4px;
+    padding-right: 2px;
+  }
+  .crt-record-change:not([data-many])
+    .crt-result-member
+    .crt-result-part:has(.crt-sprite)
+    ~ .crt-result-part {
+    align-self: start;
+    padding-bottom: 6px;
+  }
+  .crt-record-change:not([data-many]) .crt-result-member .crt-sprite + span {
+    padding-top: 14px;
+  }
+}
+.crt-record-change[data-many] .crt-result-picture > .crt-sprite {
+  --crt-sprite-size: 64px;
+}
+/* The padding is the frame. A picture's state goes there, never on or behind the art. */
+.crt-result-picture.crt-result-picture {
+  flex: none;
+  padding: 2px;
+  border-radius: calc(var(--crt-radius-control) + 2px);
+}
+.crt-result-picture[data-changed] {
+  background: linear-gradient(100deg, var(--crt-lead-body) 50%, var(--crt-clear-edge) 50%) 0 0 /
+    250% 100%;
+}
+.crt-result[data-state="proposed"] .crt-result-picture[data-changed] {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--crt-clear-edge);
+}
+[data-just-saved] .crt-result-picture[data-changed] {
+  animation: crt-value-fill var(--crt-settle);
+}
 button.crt-result-part:not([aria-disabled]) {
   cursor: pointer;
 }
 .crt-result-part[data-pointed] {
   background: var(--crt-stone-border);
+}
+.crt-result .crt-result-picture[data-pointed] {
+  background: none;
+  box-shadow: 0 0 0 2px var(--crt-lead-film);
 }
 .crt-result-part:focus-visible {
   outline: 2px solid var(--kb-color-ring);
@@ -167,5 +309,16 @@ button.crt-result-part:not([aria-disabled]) {
   }
   .crt-inspector > .crt-record-change[data-result] .crt-value-row :is(button, input) {
     scroll-margin-top: calc(var(--crt-result-height) + var(--crt-space-5));
+  }
+}
+/* A long party needs a taller window for that. */
+@media (height < 860px) {
+  .crt-inspector > .crt-record-change[data-many] > .crt-result-block,
+  .crt-inspector
+    > .crt-record-change
+    > .crt-result-block:has(
+      .crt-result-member ~ .crt-result-member ~ .crt-result-member .crt-sprite
+    ) {
+    position: static;
   }
 }

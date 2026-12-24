@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { McpAccess } from "../ipc/client";
 import type { ProjectSnapshot } from "../ipc/types";
+import { stubDrawing } from "../testing/fakePictures";
 import { type FakeStudioOptions, createFakeStudio } from "../testing/fakeStudio";
 
 const resize = (width: number) => {
@@ -628,6 +629,19 @@ describe("tuning", () => {
     await waitFor(() => expect(document.activeElement).toBe(drawer()));
     expect((await screen.findByRole("form", { name: "Enemies record" })).textContent).toContain(
       "Clay Knight",
+    );
+  });
+
+  it("shows the record's picture in the card and in the Records panel", async () => {
+    stubDrawing();
+    await openWorkspace();
+    const card = await askAgent();
+    expect(await card.findByRole("img", { name: /^Now: / })).toBeTruthy();
+    expect(card.getByRole("img", { name: /^After: / })).toBeTruthy();
+    fireEvent.click(card.getByRole("button", { name: "Open record" }));
+    const form = await screen.findByRole("form", { name: "Enemies record" });
+    await waitFor(() =>
+      expect(within(form).getByRole<HTMLCanvasElement>("img", { name: "Guard" }).width).toBe(1),
     );
   });
 

@@ -10,7 +10,11 @@ export interface MadeUpRecord {
 }
 
 const RANKS = ["Scout", "Guard", "Captain", "Warden"];
-const BADGES = ["Feather", "Shield", "Crown", "Key"];
+const BADGES = ["Feather", "Shield", "Crown", "Key"].concat(
+  ["River", "Ember", "Frost", "Thorn"].flatMap((place) =>
+    ["Watch", "Trail", "Bridge", "Lantern", "Storm", "Harvest Moon"].map((of) => `${place} ${of}`),
+  ),
+);
 const BEASTS = [
   "Moss Hound",
   "Lantern Bat",
@@ -65,6 +69,7 @@ const beast = (member: number) => [
     group: "Beasts",
     member,
     names: "beasts",
+    picture: "beasts",
   }),
   field(`level_${member}`, `Beast ${member + 1} level`, [1, 100], {
     short_label: "Level",
@@ -73,9 +78,9 @@ const beast = (member: number) => [
   }),
 ];
 
-export const PATROL_SCHEMA: EntitySchema = {
-  id: "patrols",
-  label: "Patrols",
+const patrolSchema = (id: string, label: string, most: number): EntitySchema => ({
+  id,
+  label,
   fields: [
     {
       ...field("name", "Name", [0, 0], { group: "Who leads it" }),
@@ -87,14 +92,21 @@ export const PATROL_SCHEMA: EntitySchema = {
       group: "Who leads it",
       names: "ranks",
     }),
-    field("badge", "Badge", [0, 255], { group: "Who leads it", names: "badges" }),
+    field("badge", "Badge", [0, 255], {
+      group: "Who leads it",
+      names: "badges",
+      picture: "badges",
+    }),
     field("carts", "Carts", [1, 4], { group: "Supplies" }),
-    field("size", "Number of beasts", [1, 2], { short_label: "How many", group: "Beasts" }),
-    ...beast(0),
-    ...beast(1),
+    field("size", "Number of beasts", [1, most], { short_label: "How many", group: "Beasts" }),
+    ...Array.from({ length: most }, (_, member) => beast(member)).flat(),
     field("mood", "Mood code", [0, 255], { technical: true }),
   ],
-};
+});
+
+export const PATROL_SCHEMA = patrolSchema("patrols", "Patrols", 2);
+/** The same with room for six beasts, to see a long result. */
+export const CARAVAN_SCHEMA = patrolSchema("caravans", "Caravans", 6);
 
 const u8 = (value: number) => ({ kind: "u8", value });
 
@@ -115,19 +127,42 @@ export const PATROL: MadeUpRecord = {
   },
 };
 
+export const CARAVAN: MadeUpRecord = {
+  schema_id: CARAVAN_SCHEMA.id,
+  id: "saltroad",
+  fields: {
+    ...PATROL.fields,
+    name: { kind: "text", value: "ODA" },
+    size: u8(6),
+    ...Object.fromEntries(
+      Array.from({ length: 6 }, (_, i) => [
+        [`beast_${i}`, u8(5 + i * 2)],
+        [`level_${i}`, u8(21 + i * 3)],
+      ]).flat(),
+    ),
+  },
+};
+
 /** What the made-up agent suggests for it. */
 export const PATROL_CHANGES: Fields = { rank: u8(3), beast_1: u8(15), level_1: u8(20) };
 
 const held = (value: unknown): unknown =>
   typeof value === "object" && value !== null && "value" in value ? value.value : undefined;
+const pictureOf = (set: string, names: readonly string[], fields: Fields, field: string) => {
+  const id = Number(held(fields[field]));
+  return names[id] ? { set, id, label: names[id], field } : null;
+};
 const nameIn = (list: readonly string[], value: unknown) =>
   list[Number(held(value))] ?? `${held(value)}, Unknown`;
 
 export function patrolView(record: MadeUpRecord) {
   const { fields } = record;
-  const beasts = [0, 1, 2].filter((i) => i < Number(held(fields.size)) && `beast_${i}` in fields);
+  const beasts = [0, 1, 2, 3, 4, 5].filter(
+    (i) => i < Number(held(fields.size)) && `beast_${i}` in fields,
+  );
   const gone = (name: string) => /_\d$/.test(name) && !beasts.includes(Number(name.slice(-1)));
-  const size = Number(held(PATROL.fields.size));
+  const original = record.schema_id === CARAVAN.schema_id ? CARAVAN : PATROL;
+  const size = Number(held(original.fields.size));
   return {
     record: {
       ...record,
@@ -140,7 +175,7 @@ export function patrolView(record: MadeUpRecord) {
     },
     outcome: {
       main: {
-        picture: null,
+        picture: pictureOf("badges", BADGES, fields, "badge"),
         title: {
           text: `${nameIn(RANKS, fields.rank).toUpperCase()} ${held(fields.name)}`,
           field: "rank",
@@ -148,7 +183,7 @@ export function patrolView(record: MadeUpRecord) {
         details: [],
       },
       members: beasts.map((i) => ({
-        picture: null,
+        picture: pictureOf("beasts", BEASTS, fields, `beast_${i}`),
         title: { text: nameIn(BEASTS, fields[`beast_${i}`]), field: `beast_${i}` },
         details: [{ text: `Lv ${held(fields[`level_${i}`])}`, field: `level_${i}` }],
       })),

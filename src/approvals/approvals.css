@@ -33,6 +33,12 @@
     align-items: start;
   }
 }
+/* Room for a short party's pictures at full size. */
+@container crt-card (width >= 640px) {
+  .crt-record-change[data-result]:not([data-many]):has(.crt-result-member .crt-sprite) {
+    grid-template-columns: 356px minmax(0, 1fr);
+  }
+}
 /* Stays in view while a long suggestion scrolls by. In Records it sits on the form's own footer. */
 .crt-proposal-foot {
   position: sticky;

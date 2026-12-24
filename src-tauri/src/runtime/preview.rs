@@ -80,7 +80,7 @@ pub(super) fn register_preview_command(
                 }
                 let edits = merge_edits(r.edits, true)?;
                 let game =
-                    read_matched_revision(COMMAND, &c, &*platform, &catalog, &r.project_id, r.rev)
+                    read_matched_revision(COMMAND, &c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
                 to_json(&ChangePreviewResponse {
                     project_id: r.project_id,

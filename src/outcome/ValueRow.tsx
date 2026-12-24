@@ -3,15 +3,18 @@ import { type KeyboardEvent, type SyntheticEvent, useMemo, useRef, useState } fr
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { FieldDescriptor } from "../ipc/types";
+import { MAX_GRID_PICTURES, PicturePicker } from "./PicturePicker";
 import { type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
 import { showRow } from "./showRow";
 import type { Highlight } from "./useHighlight";
+import type { PictureSource } from "./usePictures";
 
 export type ValueSource = "you" | "agent";
 
 /** Longer name lists can be searched. */
 const LONG_LIST = 15;
-const CONTROL = '.kb-select-control, input:not([aria-hidden]), [role="switch"]';
+const CONTROL =
+  '.kb-select-control, .crt-picture-control, input:not([aria-hidden]), [role="switch"]';
 
 /** Readies a row for a new value: a list opens, and text is selected so typing replaces it. */
 export function openControl(row: HTMLElement) {
@@ -20,7 +23,9 @@ export function openControl(row: HTMLElement) {
   control?.focus({ preventScroll: true });
   showRow(row);
   if (control instanceof HTMLInputElement) control.select();
-  row.querySelector<HTMLElement>(".kb-select-control, .kb-combobox-trigger")?.click();
+  row
+    .querySelector<HTMLElement>(".kb-select-control, .crt-picture-control, .kb-combobox-trigger")
+    ?.click();
 }
 
 interface NamedValueProps {
@@ -106,6 +111,7 @@ export interface ValueRowProps {
   readonly base: FieldValue | undefined;
   readonly value: FieldValue;
   readonly names?: readonly NameEntry[];
+  readonly pictures?: PictureSource;
   readonly notes: readonly OutcomeNote[];
   readonly error?: string;
   readonly source: ValueSource;
@@ -122,6 +128,17 @@ export function ValueRow(p: ValueRowProps) {
   const surfaceState = !changed ? "default" : p.source === "agent" ? "proposed" : "committed";
   const number = numberIn(value);
   const old = shownValue(base, names);
+  const pictureSet = field.display?.picture;
+
+  const named = names &&
+    number !== null && {
+      label: field.label,
+      value: number,
+      names,
+      error,
+      readOnly: locked || field.constraints.readonly,
+      onPick: (next: number) => onChange(field.name, { ...value, value: next } as FieldValue),
+    };
 
   /** The pressed button goes away with the change, so the control takes its focus. */
   const replace = (next: FieldValue) => {
@@ -149,16 +166,10 @@ export function ValueRow(p: ValueRowProps) {
         {field.label}
       </span>
       <div className="crt-value-control">
-        {names && number !== null ? (
-          <NamedValue
-            label={field.label}
-            value={number}
-            names={names}
-            error={error}
-            readOnly={locked || field.constraints.readonly}
-            surfaceState={surfaceState}
-            onPick={(next) => onChange(field.name, { ...value, value: next } as FieldValue)}
-          />
+        {named && p.pictures && pictureSet && named.names.length <= MAX_GRID_PICTURES ? (
+          <PicturePicker {...named} set={pictureSet} source={p.pictures} />
+        ) : named ? (
+          <NamedValue {...named} surfaceState={surfaceState} />
         ) : (
           FIELD_RENDERERS[field.field_type.kind]({
             field,

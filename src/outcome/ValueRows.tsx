@@ -12,6 +12,7 @@ import {
   shownValue,
 } from "./model";
 import type { Highlight } from "./useHighlight";
+import type { PictureSource } from "./usePictures";
 import "./outcome.css";
 
 export type { ValueSource } from "./ValueRow";
@@ -22,6 +23,8 @@ export interface ValueRowsProps {
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly names: ReadonlyMap<string, readonly NameEntry[]>;
+  /** Where pictures are read from. Without it, a pictured value is chosen from a list. */
+  readonly pictures?: PictureSource;
   readonly memberTitles: readonly string[];
   readonly notes: readonly OutcomeNote[];
   readonly errors: Readonly<Record<string, string>>;
@@ -112,6 +115,7 @@ export function ValueRows(p: ValueRowsProps) {
       <ValueRow
         key={keepsText ? `${field.name}:${p.epoch ?? 0}` : field.name}
         {...shared}
+        pictures={p.pictures}
         notes={p.notes.filter((note) => note.field === field.name)}
         error={p.errors[field.name]}
         source={p.source}

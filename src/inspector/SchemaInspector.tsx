@@ -193,7 +193,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
-    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT);
+    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT, statusRef);
   };
 
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
@@ -313,7 +313,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={(id, run) => onBeforeCommit(run, id)}
+          onBeforeApprove={(id, run) => onBeforeCommit(run, id, statusRef)}
           onUnsavedChange={onUnsavedChange}
           focusAfter={statusRef}
           onRejected={() => p.onReload?.()}

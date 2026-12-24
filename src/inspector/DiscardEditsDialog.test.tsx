@@ -314,7 +314,9 @@ describe("leaving unsaved inspector edits", () => {
 
     const TWO = [suggestion("p-title", "hdr-title", 14), suggestion("p-entry", "hdr-entry", 6)];
 
-    async function open(suggestions: readonly ProposalSummary[] = TWO) {
+    async function open(suggestions: readonly ProposalSummary[] = TWO, commitMs = 0) {
+      let head = 1;
+      let saved = "";
       const preview = createPreviewStudioClient();
       const committed = vi.fn();
       const client: StudioClient = {
@@ -322,17 +324,21 @@ describe("leaving unsaved inspector edits", () => {
         invokeCommand: async (name, params) => {
           if (name === "project_get") {
             const base = (await preview.invokeCommand(name, params)) as { project: object };
-            return { ...base, project: { ...base.project, head_rev: 1 } };
+            return { ...base, project: { ...base.project, head_rev: head } };
           }
           if (name === "entity_get" || name === "entity_get_batch" || name === "change_preview") {
             const base = (await preview.invokeCommand(name, { ...params, rev: 0 })) as object;
-            return { ...base, rev: 1 };
+            return { ...base, rev: params.rev };
           }
-          if (name === "proposal_list") return suggestions;
+          if (name === "proposal_list")
+            return suggestions.map((p) => (p.id === saved ? { ...p, status: "committed" } : p));
           if (name === "entity_propose") return { id: "p-own" };
           if (name === "changes_commit") {
             committed(params.proposal_id);
-            return { rev: 2 };
+            if (commitMs > 0) await new Promise((resolve) => setTimeout(resolve, commitMs));
+            saved = String(params.proposal_id);
+            head = 2;
+            return { rev: head };
           }
           return preview.invokeCommand(name, params);
         },
@@ -353,8 +359,8 @@ describe("leaving unsaved inspector edits", () => {
     }
 
     /** The open record's suggestions in Records, the first of them edited, and its own box. */
-    async function editInRecords(suggestions?: readonly ProposalSummary[]) {
-      const { committed, chat } = await open(suggestions);
+    async function editInRecords(suggestions?: readonly ProposalSummary[], commitMs?: number) {
+      const { committed, chat } = await open(suggestions, commitMs);
       await pick(/ROM Title Block/);
       const records = within(screen.getByLabelText("Records panel"));
       const cards = (await records.findAllByRole("article")).map((card) => within(card));
@@ -470,6 +476,68 @@ describe("leaving unsaved inspector edits", () => {
       expect(question.getByText(words)).toBeTruthy();
       fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
       expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
+    });
+
+    describe("and where keyboard focus goes", () => {
+      const FADE_MS = 200;
+      const status = () => screen.getByText("No changes", { selector: "output[tabindex]" });
+      // The question fades out in a browser, and keeps focus until it is gone.
+      beforeEach(() => {
+        Element.prototype.getAnimations = function () {
+          const finished = new Promise((resolve) => setTimeout(resolve, FADE_MS));
+          const fades = this.matches("[role=dialog]");
+          return fades ? [{ finished, pending: false, playState: "running" } as never] : [];
+        };
+      });
+      afterEach(() => {
+        Reflect.deleteProperty(Element.prototype, "getAnimations");
+      });
+      const TWO_HERE = [
+        suggestion("p-title", "hdr-title", 14),
+        suggestion("p-other", "hdr-title", 15),
+      ];
+
+      async function press(action: "Save" | "Approve", commitMs: number) {
+        const { committed, records, cards, own } = await editInRecords(TWO_HERE, commitMs);
+        if (action === "Save") fireEvent.change(own, { target: { value: "200" } });
+        const button =
+          action === "Save"
+            ? await records.findByRole<HTMLButtonElement>("button", { name: "Save" })
+            : (cards[1]?.getByRole("button", { name: "Approve" }) as HTMLButtonElement);
+        await waitFor(() => expect(button.disabled).toBe(false));
+        button.focus();
+        fireEvent.click(button);
+        const question = within(await screen.findByRole("dialog"));
+        await waitFor(() => expect(document.activeElement?.closest("[role=dialog]")).toBeTruthy());
+        const answer = (name: string) => {
+          const choice = question.getByRole("button", { name });
+          choice.focus();
+          fireEvent.click(choice);
+        };
+        return { committed, button, answer };
+      }
+
+      it.each([
+        ["Save", 0],
+        ["Save", 600],
+        ["Approve", 0],
+        ["Approve", 600],
+      ] as const)("lands on the status line after %s takes %i ms", async (action, commitMs) => {
+        const { committed, answer } = await press(action, commitMs);
+        answer("Save anyway");
+        await waitFor(() => expect(committed).toHaveBeenCalled());
+        await screen.findByRole("heading", { name: /v2$/ }, { timeout: 3000 });
+        await waitFor(() => expect(prompt()).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(status()));
+      });
+
+      it.each(["Save", "Approve"] as const)("goes back to %s on Keep editing", async (action) => {
+        const { committed, button, answer } = await press(action, 0);
+        answer("Keep editing");
+        await waitFor(() => expect(prompt()).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(button));
+        expect(committed).not.toHaveBeenCalled();
+      });
     });
   });
 });

@@ -10,6 +10,8 @@ export interface DiscardEditsDialogProps {
   readonly onDiscard: () => void;
   /** Takes focus after a discard, which removes the field that had it. */
   readonly discardFocusRef: RefObject<HTMLElement | null>;
+  /** Takes focus after a yes that discards nothing. Without it, focus goes back. */
+  readonly saveFocusRef?: RefObject<HTMLElement | null> | undefined;
 }
 
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
@@ -36,9 +38,11 @@ export function DiscardEditsDialog({
   onKeep,
   onDiscard,
   discardFocusRef,
+  saveFocusRef,
 }: DiscardEditsDialogProps) {
   const discarded = useRef(false);
   const discards = lost.record || lost.leaving;
+  const focusAfter = discards ? discardFocusRef : saveFocusRef;
   const close = (discard: boolean) => {
     discarded.current = discard;
     if (discard) onDiscard();
@@ -52,7 +56,7 @@ export function DiscardEditsDialog({
         description={inWords(lost)}
         data-theme="dark"
         className="crt-voice-reads"
-        finalFocus={() => (discarded.current && discards ? discardFocusRef.current : null)}
+        finalFocus={() => (discarded.current && focusAfter?.current) || null}
       >
         <Dialog.Actions>
           <Dialog.Close render={<Button variant="secondary" />}>Keep editing</Dialog.Close>

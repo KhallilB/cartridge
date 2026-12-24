@@ -413,7 +413,7 @@ pub trait GameAdapter: Send + Sync {
         )
     }
 
-    /// Short facts about a change. A note never blocks saving.
+    /// Short facts about a change, which `rom` already has. A note never blocks saving.
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
         let _ = (rom, before, after);
         Vec::new()

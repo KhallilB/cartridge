@@ -70,6 +70,7 @@ fn part(text: impl Into<String>, field: Option<&str>) -> OutcomePart {
     OutcomePart {
         text: text.into(),
         field: field.map(Into::into),
+        label: None,
     }
 }
 

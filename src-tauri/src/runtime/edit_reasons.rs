@@ -1,5 +1,6 @@
 //! Why an edit can't be made, in words for the person making it. Previewing and saving share them.
 
+use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
@@ -14,27 +15,25 @@ use crate::sdk::{
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
-/// `view` reads the record as it is, and is asked for only when a value is bad.
+/// `view` reads the record as it is. It may set limits of its own, and what it holds is never wrong.
 pub(super) fn read_values(
     edit: &EntityEditItem,
     schemas: &[EntitySchema],
     view: impl Fn() -> Option<RecordView>,
 ) -> Result<StagedEdit, String> {
+    let view = LazyCell::new(view);
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
         let known = find_field(schemas, &edit.schema_id, field);
         let read = serde_json::from_value::<FieldValue>(value.clone()).ok();
-        // A field this record lacks goes on to the adapter, which says why it is missing.
+        let limit = view.as_ref().and_then(|v| v.limits.get(field));
         let read = read.filter(|read| {
-            known.is_none_or(|f| fits_number(&f.field_type, read))
-                || !view().is_some_and(|v| v.record.fields.contains_key(field))
+            let is_fine =
+                known.is_none_or(|f| fits_number(&f.field_type, read) && in_range(f, limit, read));
+            is_fine || view.as_ref().is_none_or(|v| is_for_adapter(v, field, read))
         });
         let Some(read) = read else {
-            let limits = view().map(|v| v.limits).unwrap_or_default();
-            return Err(known.map_or_else(
-                || no_such_field(field),
-                |f| bad_value(f, value, limits.get(field)),
-            ));
+            return Err(known.map_or_else(|| no_such_field(field), |f| bad_value(f, value, limit)));
         };
         changes.insert(field.clone(), read);
     }
@@ -45,12 +44,33 @@ pub(super) fn read_values(
     })
 }
 
+/// The adapter explains a value the record lacks. What the record already holds is never an error.
+fn is_for_adapter(view: &RecordView, field: &str, value: &FieldValue) -> bool {
+    let held = view.record.fields.get(field);
+    held.is_none_or(|held| held == value)
+}
+
+/// False only for a number past its limits: the record's own, or else its field's.
+fn in_range(field: &FieldDescriptor, limit: Option<&FieldLimit>, value: &FieldValue) -> bool {
+    let number: i64 = match *value {
+        FieldValue::U8(v) => v.into(),
+        FieldValue::U16(v) => v.into(),
+        FieldValue::U32(v) => v.into(),
+        FieldValue::I8(v) => v.into(),
+        FieldValue::I16(v) => v.into(),
+        _ => return true,
+    };
+    number_range(field, limit).is_none_or(|(min, max)| (min..=max).contains(&number))
+}
+
 /// False only for a number field given another kind of value.
 fn fits_number(field_type: &FieldType, value: &FieldValue) -> bool {
     match field_type {
         FieldType::U8 => matches!(value, FieldValue::U8(_)),
         FieldType::U16 => matches!(value, FieldValue::U16(_)),
         FieldType::U32 => matches!(value, FieldValue::U32(_)),
+        FieldType::I8 => matches!(value, FieldValue::I8(_)),
+        FieldType::I16 => matches!(value, FieldValue::I16(_)),
         _ => true,
     }
 }
@@ -70,13 +90,12 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
     let reason = limit.and_then(|l| l.reason.as_ref());
     // An agent may send the bare number.
     let given = value.get("value").unwrap_or(value);
-    let is_whole = given.is_i64() || given.is_u64();
-    // A negative number has no u64, and is below every minimum.
-    let given = given.as_u64();
+    // A number past every type is past every maximum too.
+    let given = given.as_i64().or(given.as_u64().map(|_| i64::MAX));
     if let Some(reason) = reason.filter(|_| min == max || given.is_some_and(|v| v > max)) {
         return format!("{label}: {reason}");
     }
-    if is_whole && given.is_none_or(|v| v < min || v > max) {
+    if given.is_some_and(|v| v < min || v > max) {
         return format!("{label}: must be {min} to {max}");
     }
     let example = given.unwrap_or_else(|| example_in(min, max));
@@ -84,25 +103,28 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
 }
 
 /// The whole numbers this field takes, or `None` when it isn't a number.
-/// The record's own limit replaces the field's.
-fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(u64, u64)> {
-    let largest = match field.field_type {
-        FieldType::U8 => u8::MAX.into(),
-        FieldType::U16 => u16::MAX.into(),
-        FieldType::U32 => u32::MAX.into(),
+/// The record's own limit replaces the field's. Neither goes past what the type holds.
+fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(i64, i64)> {
+    let (smallest, largest) = match field.field_type {
+        FieldType::U8 => (0, u8::MAX.into()),
+        FieldType::U16 => (0, u16::MAX.into()),
+        FieldType::U32 => (0, u32::MAX.into()),
+        FieldType::I8 => (i8::MIN.into(), i8::MAX.into()),
+        FieldType::I16 => (i16::MIN.into(), i16::MAX.into()),
         _ => return None,
     };
     let bounds = &field.constraints;
     let (min, max) = limit.map_or((bounds.min, bounds.max), |l| (l.min, l.max));
-    Some((min.unwrap_or(0), max.unwrap_or(largest)))
+    let within = |end: Option<i64>, or: i64| end.map_or(or, |end| end.clamp(smallest, largest));
+    Some((within(min, smallest), within(max, largest)))
 }
 
-fn example_in(min: u64, max: u64) -> u64 {
+fn example_in(min: i64, max: i64) -> i64 {
     5.max(min).min(max)
 }
 
 /// `example` is a number that would work, when the record's own limit is known.
-fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
+fn what_to_send(field: &FieldDescriptor, example: Option<i64>) -> String {
     // Only agents get this one, since the app always sends the right kind. So it shows the JSON.
     let number = |kind: &str| {
         let (min, max) = number_range(field, None).unwrap_or_default();
@@ -113,6 +135,8 @@ fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
         FieldType::U8 => number("u8"),
         FieldType::U16 => number("u16"),
         FieldType::U32 => number("u32"),
+        FieldType::I8 => number("i8"),
+        FieldType::I16 => number("i16"),
         FieldType::Bool => "needs true or false".into(),
         FieldType::Text { .. } => "needs text".into(),
         FieldType::Pointer => "needs an address".into(),
@@ -275,4 +299,34 @@ fn find_field<'a>(
 ) -> Option<&'a FieldDescriptor> {
     let schema = schemas.iter().find(|s| s.id == schema_id)?;
     schema.fields.iter().find(|f| f.name == field)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sdk::{FieldConstraints, FieldDisplay};
+
+    #[test]
+    fn a_limit_past_what_the_value_can_hold_is_narrowed_to_it() {
+        let crew = FieldDescriptor {
+            name: "crew".into(),
+            label: "Crew".into(),
+            field_type: FieldType::U8,
+            constraints: FieldConstraints::default(),
+            display: FieldDisplay::default(),
+        };
+        let limit = |min, max| FieldLimit {
+            min: Some(min),
+            max: Some(max),
+            reason: None,
+        };
+        let below = limit(-5, 10);
+        for (given, limit, reason) in [
+            (-3, &below, "Crew: must be 0 to 10"),
+            (300, &limit(2, 900), "Crew: must be 2 to 255"),
+        ] {
+            let given = serde_json::json!({"kind": "u8", "value": given});
+            assert_eq!(bad_value(&crew, &given, Some(limit)), reason);
+        }
+    }
 }

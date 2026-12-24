@@ -54,6 +54,8 @@ pub enum FieldType {
     U8,
     U16,
     U32,
+    I8,
+    I16,
     Bool,
     Text { max_len: usize },
     Pointer,
@@ -68,6 +70,8 @@ pub enum FieldValue {
     U8(u8),
     U16(u16),
     U32(u32),
+    I8(i8),
+    I16(i16),
     Bool(bool),
     Text(String),
     Pointer(u32),
@@ -78,8 +82,8 @@ pub enum FieldValue {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldConstraints {
-    pub min: Option<u64>,
-    pub max: Option<u64>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
     pub readonly: bool,
 }
 

@@ -111,8 +111,8 @@ pub struct ProfileField {
     pub length: usize,
     /// First bit and width, for a value stored in part of a `u8`.
     pub bits: Option<(u8, u8)>,
-    pub min: Option<u64>,
-    pub max: Option<u64>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
     #[serde(default)]
     pub readonly: bool,
     pub short_label: Option<String>,
@@ -1220,7 +1220,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
                         field_type: FieldType::U16,
                         constraints: FieldConstraints {
                             min: Some(1),
-                            max: Some(u64::from(party.max_species)),
+                            max: Some(i64::from(party.max_species)),
                             readonly: false,
                         },
                         display: FieldDisplay {
@@ -1547,10 +1547,10 @@ fn bit_range(f: &ProfileField) -> (usize, usize) {
 }
 
 /// The declared `max`, or for a part the most its bits hold if that is less.
-fn field_max(f: &ProfileField) -> Option<u64> {
+fn field_max(f: &ProfileField) -> Option<i64> {
     match f.bits {
         Some((_, width)) => {
-            let limit = u64::from(low_mask(width));
+            let limit = i64::from(low_mask(width));
             Some(f.max.map_or(limit, |max| max.min(limit)))
         }
         None => f.max,
@@ -1576,7 +1576,7 @@ fn encode_part(f: &ProfileField, val: &FieldValue, current: u8) -> Result<u8, Ad
             expected: "u8",
         });
     };
-    check_int_bounds(&f.name, u64::from(*v), f.min, field_max(f))?;
+    check_int_bounds(&f.name, i64::from(*v), f.min, field_max(f))?;
     Ok((current & !(low_mask(width) << first)) | (*v << first))
 }
 
@@ -1584,11 +1584,11 @@ fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, A
     require_writable(f)?;
     match (f.kind, val) {
         (ProfileFieldKind::U8, FieldValue::U8(v)) => {
-            check_int_bounds(&f.name, u64::from(*v), f.min, f.max)?;
+            check_int_bounds(&f.name, i64::from(*v), f.min, f.max)?;
             Ok(vec![*v])
         }
         (ProfileFieldKind::U16, FieldValue::U16(v)) => {
-            check_int_bounds(&f.name, u64::from(*v), f.min, f.max)?;
+            check_int_bounds(&f.name, i64::from(*v), f.min, f.max)?;
             Ok(v.to_le_bytes().to_vec())
         }
         (ProfileFieldKind::Gen3Text, FieldValue::Text(s)) => {
@@ -1617,9 +1617,9 @@ fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, A
 
 fn check_int_bounds(
     field: &str,
-    val: u64,
-    min: Option<u64>,
-    max: Option<u64>,
+    val: i64,
+    min: Option<i64>,
+    max: Option<i64>,
 ) -> Result<(), AdapterError> {
     let message = match (min, max) {
         (_, Some(hi)) if val > hi || min.is_some_and(|lo| val < lo) => {

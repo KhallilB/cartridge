@@ -1,10 +1,13 @@
-//! A game that isn't Pokemon, from its names to an approved change, through the public trait.
+//! Games that aren't Pokemon, from their names to an approved change, through the public trait.
 
 #[path = "made_up/boats.rs"]
 mod boats;
+#[path = "made_up/guild.rs"]
+mod guild;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
@@ -16,46 +19,79 @@ use cartridge_lib::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
-use cartridge_lib::sdk::PlatformAdapter;
+use cartridge_lib::sdk::{GameAdapter, PlatformAdapter};
 use serde_json::{json, Value};
 use tauri::ipc::{InvokeResponseBody, IpcResponse};
 use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
 use boats::{boat_rom, BoatAdapter};
+use guild::{guild_rom, GuildAdapter, COINS_AT};
+
+struct Studio {
+    dir: PathBuf,
+    registry: CommandRegistry,
+    person: CommandContext,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+}
+
+impl Studio {
+    async fn open(tag: &str, rom: &[u8], game: Arc<dyn GameAdapter>) -> Self {
+        let dir = std::env::temp_dir().join(format!("cartridge-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("temp dir");
+        let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+        let catalog = AdapterCatalog::new(vec![game]);
+        let mut registry = CommandRegistry::new();
+        register_core_commands(&mut registry).expect("register core");
+        register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
+            .expect("register records");
+        let events = EventBus::default();
+        let store = ProjectStore::open(&dir).expect("open store");
+        let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+        let created = writer.create_project("p1", tag, rom).await;
+        created.expect("create project");
+        let person = CommandContext {
+            caller: CallerKind::Ui,
+            active_capabilities: BTreeSet::new(),
+            writer,
+            events,
+        };
+        Self {
+            dir,
+            registry,
+            person,
+            platform,
+            catalog,
+        }
+    }
+
+    async fn call(&self, command: &str, mut params: Value) -> Value {
+        params["project_id"] = json!("p1");
+        let answer = self.registry.dispatch(command, params, &self.person).await;
+        answer.unwrap_or_else(|e| panic!("{command}: {e}"))
+    }
+}
+
+impl Drop for Studio {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
 
 #[tokio::test]
 async fn a_game_unlike_pokemon_goes_from_names_to_an_approved_change() {
-    let dir = std::env::temp_dir().join(format!("cartridge-boats-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).expect("temp dir");
-
-    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
-    let catalog = AdapterCatalog::new(vec![Arc::new(BoatAdapter::new())]);
-    let mut registry = CommandRegistry::new();
-    register_core_commands(&mut registry).expect("register core");
-    register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
-        .expect("register records");
-    let events = EventBus::default();
-    let store = ProjectStore::open(&dir).expect("open store");
-    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
-    let created = writer.create_project("p1", "Boats", &boat_rom()).await;
-    created.expect("create project");
+    let studio = Studio::open("boats", &boat_rom(), Arc::new(BoatAdapter::new())).await;
+    let call = |command, params| studio.call(command, params);
     let app = mock_builder()
-        .manage(PictureReader::new(writer.clone(), platform, catalog))
+        .manage(PictureReader::new(
+            studio.person.writer.clone(),
+            Arc::clone(&studio.platform),
+            studio.catalog.clone(),
+        ))
         .build(mock_context(noop_assets()))
         .expect("build app");
-    let person = CommandContext {
-        caller: CallerKind::Ui,
-        active_capabilities: BTreeSet::new(),
-        writer,
-        events,
-    };
-    let call = async |command: &str, mut params: Value| {
-        params["project_id"] = json!("p1");
-        let answer = registry.dispatch(command, params, &person).await;
-        answer.unwrap_or_else(|e| panic!("{command}: {e}"))
-    };
 
     let sails = call("entity_names", json!({"list": "sails"})).await;
     let striped = &sails["names"][1];
@@ -109,6 +145,84 @@ async fn a_game_unlike_pokemon_goes_from_names_to_an_approved_change() {
     let saved = call("change_preview", json!({"edits": [unchanged]})).await;
     assert_eq!(saved["rev"], 1);
     assert_eq!(saved["records"][0]["before"], shown["after"]);
+}
 
-    let _ = fs::remove_dir_all(&dir);
+#[tokio::test]
+async fn a_number_below_zero_goes_from_an_edit_to_saved_bytes_and_back() {
+    let studio = Studio::open("guild", &guild_rom(), Arc::new(GuildAdapter::new())).await;
+    let edit = |fields: Value| json!({"schema_id": "people", "entity_id": "0", "fields": fields});
+    let look = async |fields: Value| {
+        let edits = json!({"edits": [edit(fields)]});
+        studio.call("change_preview", edits).await["records"][0].clone()
+    };
+    let stored = |shown: &Value, side: &str, field: &str| {
+        shown[side]["record"]["fields"][field]["value"].as_i64()
+    };
+    let pace = |shown: &Value, side: &str| {
+        let shown = &shown[side]["outcome"]["members"][3];
+        assert_eq!(shown["title"]["text"], "Pace");
+        shown["details"][0]["text"].clone()
+    };
+
+    let schemas = studio.call("entity_schemas", json!({})).await;
+    let bonus = &schemas["schemas"][0]["fields"][4];
+    assert_eq!(bonus["field_type"], json!({"kind": "i8"}));
+    assert_eq!(bonus["constraints"]["min"], -20);
+
+    // A trade changes several stats at once, and one of them ends below zero.
+    let mason = look(json!({"trade": {"kind": "u8", "value": 1}})).await;
+    assert_eq!(stored(&mason, "before", "pace"), Some(-5));
+    assert_eq!(
+        (pace(&mason, "before"), pace(&mason, "after")),
+        (json!("35"), json!("-11"))
+    );
+
+    let trade = json!({"text": "Mason", "field": "trade", "label": "Trade"});
+    assert_eq!(mason["after"]["outcome"]["main"]["details"][0], trade);
+
+    let changes = json!({
+        "pace": {"kind": "i8", "value": -7},
+        "coins": {"kind": "i16", "value": -300}
+    });
+    let shown = look(changes.clone()).await;
+    assert_eq!(shown["error"], Value::Null);
+    assert_eq!(pace(&shown, "after"), "33");
+
+    let suggestion = json!({"request_id": "r1", "expected_revision": 0, "edits": [edit(changes)]});
+    let suggestion = studio.call("entity_batch_propose", suggestion).await;
+    let approve = json!({"proposal_id": suggestion["id"]});
+    studio.call("changes_commit", approve).await;
+    let saved = look(json!({})).await;
+    assert_eq!(saved["before"], shown["after"]);
+    let read = studio.person.writer.read_project_revision("p1", None).await;
+    let (_, rev, rom, _) = read.expect("saved version");
+    assert_eq!(rev, 1);
+    assert_eq!(rom[0xC4], 0xF9);
+    assert_eq!(rom[COINS_AT..COINS_AT + 2], [0xD4, 0xFE]);
+
+    for (field, value, reason) in [
+        (
+            "pace",
+            json!({"kind": "i8", "value": -200}),
+            "Pace bonus: must be -20 to 20",
+        ),
+        (
+            "pace",
+            json!({"kind": "u8", "value": 251}),
+            "Pace bonus: must be -20 to 20",
+        ),
+        (
+            "pace",
+            json!({"kind": "u8", "value": 3}),
+            r#"Pace bonus: send a whole number as {"kind":"i8","value":3}"#,
+        ),
+        (
+            "coins",
+            json!(-12),
+            r#"Coins: send a whole number as {"kind":"i16","value":-12}"#,
+        ),
+        ("coins", json!(-70000), "Coins: must be -500 to 500"),
+    ] {
+        assert_eq!(look(json!({field: value})).await["error"], reason);
+    }
 }

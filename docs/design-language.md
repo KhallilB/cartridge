@@ -184,7 +184,7 @@ Each project has one **scheme**. Everything in it is worked out from one lead hu
 4. **Never past what the screen can show.** Strength is capped at 96% of the hue's sRGB limit at that lightness. Going past it bends the hue.
 5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
 6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
-7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them. A picture's state goes on its frame, never on or behind the art.
+7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them. A picture's state goes on its frame, never on or behind the art. A map you work on is the one exception: see [The map](#the-map).
 8. **The agent has no colour.** Clear glass fits every scheme. That covers what it reads, what it suggests and, on the controller, its turn to play.
 9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
 
@@ -315,6 +315,25 @@ Four movements belong to Cartridge:
 - **Seat.** The cartridge lifts when a newer revision exists, and presses in to load it. Its other moments are listed under "The cartridge is the project".
 
 With reduced motion, everything goes straight to its end state.
+
+## The map
+
+The map is the game's art that you also work on. Here, and only here, marks are drawn over the art, because a place can't be shown on a frame.
+
+**The camera.**
+
+- There is one camera and one spring. A new target bends the movement under way and never restarts it.
+- It rests only at half-step zooms, so pixels stay sharp.
+- It moves only when you ask or when it is following. The agent moves it only while Follow agent is on. Otherwise a small arrow at the map's edge points to what it means.
+- **Whole map** fits the map. **Follow change** fits the old place, the new place and the sight line in the space no panel covers, and dims the rest. Moving or zooming by hand turns following off until you ask again.
+
+**Ghost and path.** A moved person leaves a ghost on the old square, joined to the new one by a dotted path. They say what changed, so they stay with motion off. On a save or approval, colour fills first, then the ghost and path leave. On a discard, the person goes back along the path.
+
+**A suggestion on a map** is a clear, dashed outline where it would put someone, with the ghost and path. It arrives with Arrive, as its card arrives in the chat. Several are all drawn, bright for the one you point at or review and faint for the rest. An out-of-date one leaves the map, and its card says why.
+
+**One place to approve.** While a review is open on the map, the suggestion's card in the chat and in Records folds to one line: "Reviewing on the map". Neither line has an Approve button. Closing the review brings them back, with any values you changed.
+
+With reduced motion, the camera and people jump to where they end up.
 
 ## Components
 

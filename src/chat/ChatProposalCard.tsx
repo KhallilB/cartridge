@@ -7,6 +7,7 @@ import {
   parseProposalPayload,
   patchesToShow,
   recordEditsIn,
+  whatChangesIn,
 } from "../approvals/model";
 import { useEditedRecords } from "../approvals/useEditedRecords";
 import { editedRecordLabels } from "../approvals/useSuggestedRecords";
@@ -43,9 +44,17 @@ function ClosedSuggestion(
 ) {
   const { client, projectId, proposal, schemas, line } = p;
   const { patch_json, expected_revision, status, reject_reason } = proposal;
-  const edits = useMemo(() => recordEditsIn(parseProposalPayload(patch_json)), [patch_json]);
+  const parsed = useMemo(() => parseProposalPayload(patch_json), [patch_json]);
+  const edits = useMemo(() => recordEditsIn(parsed), [parsed]);
   const records = useEditedRecords(client, projectId, expected_revision, edits);
   const subject = severalRecords(edits) ?? editedRecordLabels(edits, schemas, records)[0];
+  const words = whatChangesIn(parsed);
+  if (words)
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside crt-one-line" title={words}>
+        Suggestion {status}: {words}
+      </p>
+    );
   return (
     <p ref={line} tabIndex={-1} className="crt-chat-aside">
       Suggestion{subject ? ` for ${subject}` : ""}{" "}
@@ -74,10 +83,12 @@ function Suggestion(props: ChatProposalCardProps) {
     return <ClosedSuggestion {...props} line={line} />;
 
   const parsed = parseProposalPayload(patch_json);
+  // A suggestion that isn't for a record keeps its addresses behind "Show bytes".
+  const folded = parsed.ok && parsed.value.kind === "byte_patches";
   const bytes = patchesToShow(parsed, card.schemas);
   const [place, ...others] = bytes ? placesIn(bytes) : [];
   // Each address on the card opens its own place, so this is only for a single one.
-  const single = place && others.length === 0 && !isOutside(place, card.romSize);
+  const single = !folded && place && others.length === 0 && !isOutside(place, card.romSize);
   const offset = !bytes ? firstPatchOffset(patch_json) : single ? place.offset : null;
   const committed = status === "committed";
   const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";

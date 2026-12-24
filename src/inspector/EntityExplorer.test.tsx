@@ -122,6 +122,6 @@ it.each([
       onSelect={() => {}}
     />,
   );
-  const text = `${reason}. You can still play it and look at its bytes. An agent can suggest changes to those bytes, once you connect one.`;
+  const text = `${reason}. You can still play it and look at its bytes. You can ask an agent for a change in your own words, once you connect one.`;
   expect(screen.getByText(text)).toBeTruthy();
 });

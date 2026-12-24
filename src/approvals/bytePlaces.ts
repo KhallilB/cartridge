@@ -29,21 +29,27 @@ export const isOutside = ({ offset, length }: BytePlace, romSize = Number.POSITI
 export const bytesIn = (places: readonly BytePlace[]) =>
   places.reduce((sum, { length }) => sum + length, 0);
 
-/** The first `limit` bytes. Where patches overlap the later one wins, as it does when saved. */
-export function firstBytes(patches: readonly BytePatch[], limit: number): readonly ShownPlace[] {
+/** Reads what the patches write. Where they overlap the later one wins, as it does when saved. */
+export function writtenBy(patches: readonly BytePatch[]) {
   const lastFirst = [...patches].reverse();
   const patchAt = (at: number) =>
     lastFirst.find(({ offset, bytes }) => at >= offset && at < offset + bytes.length);
+  return ({ offset, length }: BytePlace): readonly number[] =>
+    Array.from({ length }, (_, i) => offset + i).flatMap((at) => {
+      const patch = patchAt(at);
+      return patch?.bytes[at - patch.offset] ?? [];
+    });
+}
+
+/** The first `limit` bytes. */
+export function firstBytes(patches: readonly BytePatch[], limit: number): readonly ShownPlace[] {
+  const written = writtenBy(patches);
   const shown: ShownPlace[] = [];
   let left = limit;
   for (const place of placesIn(patches)) {
     if (left === 0) break;
     const length = Math.min(left, place.length);
-    const after = Array.from({ length }, (_, i) => place.offset + i).flatMap((at) => {
-      const patch = patchAt(at);
-      return patch?.bytes[at - patch.offset] ?? [];
-    });
-    shown.push({ ...place, after });
+    shown.push({ ...place, after: written({ offset: place.offset, length }) });
     left -= length;
   }
   return shown;

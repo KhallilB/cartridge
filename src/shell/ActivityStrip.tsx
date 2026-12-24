@@ -1,4 +1,5 @@
 import type { StatusTone } from "@kb.ui/react";
+import { parseProposalPayload, whatChangesIn } from "../approvals/model";
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -44,6 +45,10 @@ function summarizeEvent(event: StudioEvent): string {
     }
     if (typeof rec.title === "string" && rec.title.trim().length > 0) {
       return rec.title;
+    }
+    if (typeof rec.patch_json === "string") {
+      const words = whatChangesIn(parseProposalPayload(rec.patch_json));
+      if (words) return words;
     }
     if (typeof rec.pane === "string") {
       const tool = toolOfPane(rec.pane);
@@ -93,7 +98,11 @@ export function ActivityStrip({ state }: ActivityStripProps) {
               <span className="wb-kind crt-voice-counts">
                 {EVENT_NAMES[event.kind] ?? event.kind}
               </span>
-              <span className="wb-summary">{summarizeEvent(event)}</span>
+              <span
+                className={`wb-summary${event.kind.startsWith("proposal.") ? " crt-one-line" : ""}`}
+              >
+                {summarizeEvent(event)}
+              </span>
             </li>
           ))}
         </ol>

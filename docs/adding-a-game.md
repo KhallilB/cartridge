@@ -72,4 +72,8 @@ If two names in a list are the same, Cartridge puts each one's number after it, 
 
 ## A game with no adapter
 
-It can still be played. Its bytes can be read, and an agent can suggest changes to them. Records shows the reason `match_rom` gave, then what still works.
+It can still be played. Its bytes can be read, and an agent can suggest changes with `changes_propose`. It has to say in one sentence what a person will notice, and name each part it changes. When a part is one whole number, Cartridge reads what it is now from the game and shows it before and after. It can't check the sentence, and says so. The bytes stay behind "Show bytes".
+
+Once a game has an adapter, `changes_propose` refuses a change to any value people can edit in a record, and names the value. Nothing more is needed for that than the adapter itself.
+
+Without an adapter, Records shows the reason `match_rom` gave, then what still works.

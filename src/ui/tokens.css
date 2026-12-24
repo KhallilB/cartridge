@@ -159,6 +159,12 @@
   }
 }
 
+.crt-one-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Three Recursive voices */
 .crt-voice-names {
   font-family: var(--crt-font-family);

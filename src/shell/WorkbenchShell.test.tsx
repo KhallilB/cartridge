@@ -167,6 +167,32 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText("Inspecting header title")).toBeTruthy();
   });
 
+  it("names a suggestion by what the agent says it changes", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const patches = [{ offset: 16, bytes: [5] }];
+    const parts = [{ name: "Lives", number: true, can_be_negative: false }];
+    const words = { what_changes: "You start with 5 lives.", parts };
+    for (const [seq, said] of [
+      [1, words],
+      [2, {}],
+    ] as const)
+      client.emitPreviewEvent?.({
+        seq,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "proposal.created",
+        payload: {
+          id: `prop-${seq}`,
+          patch_json: JSON.stringify({ kind: "byte_patches", patches, ...said }),
+        },
+        timestamp_ms: 1,
+      });
+    render(<ActivityStrip state={store.getSnapshot()} />);
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual(["#0002SuggestionID prop-2", "#0001SuggestionYou start with 5 lives."]);
+  });
+
   it("names the pane an agent opened as the panel does", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);

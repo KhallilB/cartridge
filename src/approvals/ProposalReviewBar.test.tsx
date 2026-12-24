@@ -176,6 +176,7 @@ describe("ProposalReviewBar", () => {
         onRejected={onRejected}
       />,
     );
+    fireEvent.click(screen.getByRole("button", { name: "Show bytes" }));
     expect(screen.getByText("Sets 2 bytes in 1 place")).toBeTruthy();
     expect(screen.getByText(/Part of this suggestion can't be read/)).toBeTruthy();
     expect(screen.getByText("Can't be read")).toBeTruthy();

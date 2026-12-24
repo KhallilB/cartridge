@@ -21,7 +21,7 @@ const COPY = new Map<string, ToolCopy>([
   ["change_preview", { running: "Checking a change…", done: "Checked a change" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["entity_batch_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
-  ["rom_read_region", { running: "Reading bytes…", done: "Read bytes" }],
+  ["rom_read_region", { running: "Looking inside the game…", done: "Looked inside the game" }],
   ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],
   ["proposal_list", { running: "Checking suggestions…", done: "Checked suggestions" }],
   ["proposal_get", { running: "Checking a suggestion…", done: "Checked a suggestion" }],

@@ -19,5 +19,5 @@ export function capabilityCopy(kind: string) {
 /** Why this game shows no records, then what a person can do anyway. */
 export function whyNoRecords(capabilities: readonly CapabilityDescriptor[]): string {
   const reason = capabilities.find(({ kind }) => kind === "entity_read")?.reason;
-  return `${reason ?? "This game has no records to show"}. You can still play it and look at its bytes. An agent can suggest changes to those bytes, once you connect one.`;
+  return `${reason ?? "This game has no records to show"}. You can still play it and look at its bytes. You can ask an agent for a change in your own words, once you connect one.`;
 }

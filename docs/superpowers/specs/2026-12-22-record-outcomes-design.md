@@ -154,7 +154,13 @@ Suggestions made with `entity_batch_propose` will also store the list of record 
 
 The Changes panel lists changed fields by reading committed suggestions. It must read the new detail too and show names. **(call)**
 
-Suggestions with no record detail show their bytes before and after, up to 64 bytes, with a count of the rest. This is what unknown games get. Those bytes can't be edited in the card. **(call)**
+Suggestions with no record detail say what will be different in the game. This is what unknown games get.
+
+- The agent has to give one sentence for what a person will notice, and a name for each part. The card says Cartridge can't check them.
+- A part marked as a number shows as a fact, Now → After. Now is read from the game and After from the bytes to be saved, never from the agent's words. Other parts show their name and "Changes". None can be edited in the card. **(call)**
+- "Show bytes" starts closed. It holds the bytes before and after, up to 64, with a count of the rest.
+- A suggestion saved before this says "This suggestion doesn't say what it changes."
+- If the bytes would change a value people can edit in a record, the agent is told which one and pointed to `entity_propose`.
 
 ### 6. The agent
 
@@ -296,7 +302,7 @@ Never guess. Each link stands alone, so one failure doesn't hide the rest.
 | A name list fails its check | The raw number, as today |
 | A picture can't be read | The outcome without that picture |
 | Both fail | A panel of plain values |
-| The game isn't recognised | No Records, as today. Suggestions show bytes |
+| The game isn't recognised | No Records, as today. Suggestions say what changes, in the agent's words, with numbers read from the game |
 | Previewing fails | The reason, and After marked "Can't show this yet". The normal rules for Save still apply |
 
 Name and picture tables need their own checks in the profile, like the existing signature checks. Their locations were confirmed on 2026-12-22 and are listed under "Facts this relies on".
@@ -313,7 +319,7 @@ Each step is useful alone and can be its own pull request or small stack.
 2. **Names and limits.** Links in the adapter contract, Emerald name lists, music and gender split, real limits, and compact rows in Records.
 3. **Outcome without pictures.** `change_preview`, titles and party in Records and the chat card, suggestions with several records, and agent guidance.
 4. **Pictures.** Trainer and species pictures. The tile decompression and palette code already in the Gen 3 map reader should move to the shared GBA layer and be reused.
-5. **Bytes before and after** for suggestions without record detail.
+5. **What changes, then bytes before and after** for suggestions without record detail.
 
 The feature isn't finished until step 4, because pictures were the first thing asked for.
 

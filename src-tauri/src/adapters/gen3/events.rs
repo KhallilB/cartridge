@@ -192,7 +192,7 @@ pub fn map_events_schema(cfg: &MapEventsConfig) -> EntitySchema {
         ("trainer_range", "Sight Range", U16),
         ("flag_id", "Flag ID", U16),
         ("script_ptr", "Script Pointer", Pointer),
-        ("script_offset", "Script ROM Offset", U32),
+        ("script_offset", "Script Offset", U32),
         (
             "linked_trainer_id",
             "Linked Trainer ID",

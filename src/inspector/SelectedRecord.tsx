@@ -115,6 +115,7 @@ export function SelectedRecord({
       rev={shown.record.rev}
       refreshing={shown.record.rev !== rev}
       schema={schema}
+      schemas={ready.schemas}
       record={shown.record.record}
       limits={shown.record.limits}
       names={shown.names}

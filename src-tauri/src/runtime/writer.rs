@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use crate::persistence::patch::apply_to_source;
@@ -18,7 +18,7 @@ use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, FieldValue, PlatformAdapter,
-    RomHeader,
+    RomHeader, StagedEdit,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +115,13 @@ pub enum ProposalPayload {
         entity_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<BTreeMap<String, FieldValue>>,
+        /// What the patches change, by record. Only the patches are saved.
+        #[serde(
+            default,
+            deserialize_with = "read_edits",
+            skip_serializing_if = "Option::is_none"
+        )]
+        edits: Option<Vec<StagedEdit>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -136,6 +143,15 @@ pub enum ProposalPayload {
     CheckpointRewind {
         checkpoint_id: String,
     },
+}
+
+/// Nothing stores an empty list, so one means damage.
+fn read_edits<'de, D: Deserializer<'de>>(stored: D) -> Result<Option<Vec<StagedEdit>>, D::Error> {
+    let edits = Option::<Vec<StagedEdit>>::deserialize(stored)?;
+    if edits.as_ref().is_some_and(Vec::is_empty) {
+        return Err(D::Error::custom("edits must not be empty"));
+    }
+    Ok(edits)
 }
 
 /// Proposal ids are unique across projects. The length keeps `a` + `b-c` apart from `a-b` + `c`.

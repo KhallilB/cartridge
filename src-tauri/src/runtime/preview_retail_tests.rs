@@ -1,6 +1,6 @@
 //! `change_preview` against the real game. Nothing here keeps a copy of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -11,12 +11,13 @@ use super::{preview_records, RecordPreview};
 use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{has_own_moves, is_protected, retail_emerald, stored_in};
 use crate::adapters::gen3_engine::Gen3Adapter;
+use crate::runtime::edit_reasons::record_names;
 use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, MatchedRevision};
 use crate::runtime::registry::RuntimeError;
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
-    BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldValue, GameAdapter,
-    PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
+    BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldType, FieldValue,
+    GameAdapter, PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
 };
 
 /// The real game as a project would open it, plus what tells a right change from a wrong one.
@@ -165,6 +166,34 @@ impl RetailGame {
         }
     }
 
+    /// A new value for every editable field of every trainer but the party size.
+    fn every_value_but_size(&self) -> Vec<StagedEdit> {
+        let first_other = |id: usize, field: &FieldDescriptor| {
+            let value = self.values_to_try(id, field).into_iter().next()?;
+            Some((field.name.clone(), value))
+        };
+        let edit = |id: usize| {
+            let fields = self.fields().iter().filter(|f| f.name != "party_size");
+            trainer_edit(id, fields.filter_map(|f| first_other(id, f)).collect())
+        };
+        (0..self.trainers.len()).map(edit).collect()
+    }
+
+    /// The same with one party member fewer, which leaves the last one out of reach.
+    fn every_value_with_a_smaller_party(&self) -> Vec<StagedEdit> {
+        let smaller = |(id, mut edit): (usize, StagedEdit)| {
+            let size = u8::try_from(self.number(id, "party_size")).expect("size");
+            let last = size.checked_sub(1).filter(|&n| n > 0)?;
+            edit.changes
+                .retain(|field, _| !field.starts_with(&format!("party_{last}_")));
+            edit.changes
+                .insert("party_size".into(), FieldValue::U8(last));
+            Some(edit)
+        };
+        let edits = self.every_value_but_size().into_iter();
+        edits.enumerate().filter_map(smaller).collect()
+    }
+
     fn check_all(&self, edits: &[StagedEdit]) {
         edits.chunks(100).for_each(|some| self.check(some));
     }
@@ -213,36 +242,9 @@ fn every_retail_trainer_and_field_previews_what_saving_produces() {
 #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
 fn changing_every_field_of_a_retail_trainer_at_once_also_matches() {
     let game = RetailGame::open();
-    let all_but_size = |id: usize| -> BTreeMap<String, FieldValue> {
-        let fields = game.fields().iter().filter(|f| f.name != "party_size");
-        let first = |f: &FieldDescriptor| {
-            Some((
-                f.name.clone(),
-                game.values_to_try(id, f).into_iter().next()?,
-            ))
-        };
-        fields.filter_map(first).collect()
-    };
-    let same_size: Vec<StagedEdit> = (0..game.trainers.len())
-        .map(|id| trainer_edit(id, all_but_size(id)))
-        .collect();
+    let same_size = game.every_value_but_size();
     game.check_all(&same_size);
-
-    // A smaller party too, which leaves its last member out of reach.
-    let smaller: Vec<StagedEdit> = same_size
-        .iter()
-        .enumerate()
-        .filter_map(|(id, edit)| {
-            let size = u8::try_from(game.number(id, "party_size")).expect("size");
-            let last = size.checked_sub(1).filter(|&n| n > 0)?;
-            let mut edit = edit.clone();
-            edit.changes
-                .retain(|field, _| !field.starts_with(&format!("party_{last}_")));
-            edit.changes
-                .insert("party_size".into(), FieldValue::U8(last));
-            Some(edit)
-        })
-        .collect();
+    let smaller = game.every_value_with_a_smaller_party();
     game.check_all(&smaller);
     let changes = |edits: &[StagedEdit]| edits.iter().map(|e| e.changes.len()).sum::<usize>();
     let totals = [&same_size, &smaller].map(|edits| (edits.len(), changes(edits)));
@@ -408,6 +410,180 @@ async fn retail_previews_match_a_saved_project() {
         println!("trainer {id}: {saved} edits saved and read back");
         assert_eq!(saved, expected);
     }
+}
+
+#[test]
+#[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+fn every_number_a_refusal_suggests_works_for_that_retail_trainer() {
+    let game = RetailGame::open();
+    let send = |some: &[(usize, Value)], field: &str| {
+        let edit = |(id, value): &(usize, Value)| EntityEditItem {
+            schema_id: "trainers".into(),
+            entity_id: id.to_string(),
+            fields: [(field.to_owned(), value.clone())].into(),
+        };
+        let edits: Vec<EntityEditItem> = some.iter().map(edit).collect();
+        preview_records(game.revision(), &edits).expect("preview")
+    };
+    let (mut worked, mut no_choice) = (0, 0);
+    let numbers = |f: &&FieldDescriptor| {
+        !f.constraints.readonly && matches!(f.field_type, FieldType::U8 | FieldType::U16)
+    };
+    for field in game.fields().iter().filter(numbers) {
+        let has_it = |id: &usize| {
+            let record = &game.trainers[*id].record;
+            record.fields.contains_key(&field.name) && !is_protected(record, &field.name)
+        };
+        let ids: Vec<usize> = (0..game.trainers.len()).filter(has_it).collect();
+        for some in ids.chunks(100) {
+            let wrong: Vec<_> = some
+                .iter()
+                .map(|id| (*id, json!({"kind": "text", "value": "x"})))
+                .collect();
+            let mut suggested = Vec::new();
+            for (id, shown) in some.iter().zip(send(&wrong, &field.name)) {
+                let error = shown.error.expect("text is not a number");
+                match error.split_once("send a whole number as ") {
+                    Some((_, sent)) => {
+                        suggested.push((*id, serde_json::from_str(sent).expect("json")));
+                    }
+                    None => {
+                        assert!(game.number(*id, "party_size") < 2, "{id}: {error}");
+                        no_choice += 1;
+                    }
+                }
+            }
+            if suggested.is_empty() {
+                continue;
+            }
+            for ((id, value), shown) in suggested.iter().zip(send(&suggested, &field.name)) {
+                assert_eq!(shown.error, None, "trainer {id}, {}: {value}", field.name);
+                worked += 1;
+            }
+        }
+    }
+    println!("suggested numbers that work: {worked}; no other choice: {no_choice}");
+    assert_eq!(no_choice, 306);
+}
+
+/// Saves up to 100 trainers as one suggestion, reads them back, and returns how many patches it had.
+async fn save_as_one_suggestion(studio: &Studio, rev: usize, edits: &[StagedEdit]) -> usize {
+    let stored = |proposal: &Value| -> Value {
+        serde_json::from_str(proposal["patch_json"].as_str().expect("text")).expect("json")
+    };
+    let asked = |edit: &StagedEdit| json!({"schema_id": edit.schema_id, "entity_id": edit.id, "fields": edit.changes});
+    let mut one_by_one = Vec::new();
+    for edit in edits {
+        let mut params = asked(edit);
+        params["project_id"] = json!("p1");
+        params["request_id"] = json!(format!("{rev}-{}", edit.id));
+        params["expected_revision"] = json!(rev);
+        let proposal = studio.call("entity_propose", params).await.expect("one");
+        let patches = stored(&proposal)["patches"].as_array().cloned();
+        one_by_one.extend(patches.expect("patches"));
+    }
+
+    let params = json!({
+        "project_id": "p1", "request_id": format!("{rev}-all"), "expected_revision": rev,
+        "edits": edits.iter().map(asked).collect::<Vec<_>>()
+    });
+    let proposal = studio.call("entity_batch_propose", params).await;
+    let proposal = proposal.expect("batch");
+    let payload = stored(&proposal);
+    assert_eq!(payload["edits"], json!(edits));
+    assert_eq!(payload["patches"], json!(one_by_one));
+
+    let ids: Vec<&EntityId> = edits.iter().map(|e| &e.id).collect();
+    let read = json!({"project_id": "p1", "schema_id": "trainers", "entity_ids": ids});
+    let before = studio.call("entity_get_batch", read.clone()).await;
+    let params = json!({"project_id": "p1", "proposal_id": proposal["id"]});
+    studio.call("changes_commit", params).await.expect("commit");
+    let after = studio.call("entity_get_batch", read).await.expect("read");
+    let before = before.expect("read before");
+    assert_eq!(after["rev"], rev + 1);
+    for (nth, edit) in edits.iter().enumerate() {
+        let fields = after["records"][nth]["fields"].as_object();
+        for (field, value) in fields.expect("fields") {
+            let unchanged = &before["records"][nth]["fields"][field];
+            let expected = edit
+                .changes
+                .get(field)
+                .map_or(unchanged.clone(), |v| json!(v));
+            // This byte is music and gender together, which are checked on their own.
+            if field != "encounter_music_gender" {
+                assert_eq!(value, &expected, "trainer {}: {field}", edit.id);
+            }
+        }
+    }
+    one_by_one.len()
+}
+
+#[tokio::test]
+#[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+async fn a_retail_suggestion_for_100_trainers_keeps_and_saves_every_value() {
+    let game = RetailGame::open();
+    let (rom, adapter) = retail_emerald();
+    let studio = Studio::open("suggest-retail", &rom, Arc::new(adapter)).await;
+    let mut rev = 0;
+    let mut totals = Vec::new();
+    for edits in [
+        game.every_value_but_size(),
+        game.every_value_with_a_smaller_party(),
+    ] {
+        let mut patches = 0;
+        for some in edits.chunks(100) {
+            patches += save_as_one_suggestion(&studio, rev, some).await;
+            rev += 1;
+        }
+        let values: usize = edits.iter().map(|e| e.changes.len()).sum();
+        totals.push((edits.len(), values, patches));
+    }
+    println!("{rev} suggestions; trainers, values, patches: {totals:?}");
+    assert_eq!(
+        totals.iter().map(|t| (t.0, t.1)).collect::<Vec<_>>(),
+        [(855, 7_921), (549, 5_236)]
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+async fn a_refusal_names_each_retail_trainer_apart_from_the_others() {
+    let game = RetailGame::open();
+    let all = game.trainers.iter();
+    let names = record_names(
+        game.adapter.schemas(),
+        all.map(|v| ("trainers", v.record.id.as_str(), Some(v))),
+    );
+    let numbered = names.iter().filter(|n| n.ends_with(" in Trainers)"));
+    let numbered = numbered.count();
+    let distinct: BTreeSet<&String> = names.iter().collect();
+    let nameless = names.iter().filter(|n| n.starts_with("record "));
+    let nameless = nameless.count();
+    println!(
+        "trainers, sharing a name, nameless: {:?}",
+        (names.len(), numbered, nameless)
+    );
+    assert_eq!(distinct.len(), 855);
+    assert_eq!(names[0], "record 0 in Trainers");
+    assert_eq!(nameless, 1);
+
+    let (rom, adapter) = retail_emerald();
+    let studio = Studio::open("refuse-retail", &rom, Arc::new(adapter)).await;
+    let sawyer = game.named("SAWYER");
+    let others = (1..100).filter(|id| *id != sawyer);
+    let mut edits: Vec<Value> = others
+        .map(|id| trainer(&id.to_string(), "party_0_lvl", 50))
+        .collect();
+    edits.push(trainer(&sawyer.to_string(), "party_0_lvl", 101));
+    let params =
+        json!({"project_id": "p1", "request_id": "bad", "expected_revision": 0, "edits": edits});
+    let start = Instant::now();
+    let refused = studio.call("entity_batch_propose", params).await;
+    println!("one bad level in {}: {:.1?}", edits.len(), start.elapsed());
+    assert_eq!(
+        refused.expect_err("level 101").to_string(),
+        "SAWYER: Party 1 Level: must be 1 to 100"
+    );
 }
 
 /// Run with `--release`; a debug build is several times slower.

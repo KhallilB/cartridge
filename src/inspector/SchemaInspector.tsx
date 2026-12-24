@@ -38,6 +38,8 @@ export interface SchemaInspectorProps {
   readonly rev: number;
   readonly refreshing?: boolean;
   readonly schema: EntitySchema;
+  /** Every kind, for suggestions that change other records too. */
+  readonly schemas?: readonly EntitySchema[];
   readonly record: EntityRecord;
   /** Limits this record adds to its schema's. */
   readonly limits?: ValueRowsProps["limits"];
@@ -241,6 +243,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           projectId={p.projectId}
           headRev={p.rev}
           schema={p.schema}
+          schemas={p.schemas}
           record={p.record}
           subject={p.title}
           proposals={p.proposals}

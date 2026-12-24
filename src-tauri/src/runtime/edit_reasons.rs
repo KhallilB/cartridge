@@ -4,27 +4,36 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::runtime::entities::{map_adapter_error, EntityEditItem, FIELD_EXAMPLE};
+use crate::runtime::entities::{
+    map_adapter_error, reject_overlapping_patches, EntityEditItem, FIELD_EXAMPLE, OVERLAPS,
+};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
-    AdapterError, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType, FieldValue,
-    StagedEdit,
+    AdapterError, BytePatch, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType,
+    FieldValue, GameAdapter, RecordView, StagedEdit,
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
-/// `limits` are this record's own, asked for only when a value is bad.
+/// `view` reads the record as it is, and is asked for only when a value is bad.
 pub(super) fn read_values(
     edit: &EntityEditItem,
     schemas: &[EntitySchema],
-    limits: impl FnOnce() -> BTreeMap<String, FieldLimit>,
+    view: impl Fn() -> Option<RecordView>,
 ) -> Result<StagedEdit, String> {
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
-        let Ok(read) = serde_json::from_value::<FieldValue>(value.clone()) else {
-            let known = find_field(schemas, &edit.schema_id, field);
+        let known = find_field(schemas, &edit.schema_id, field);
+        let read = serde_json::from_value::<FieldValue>(value.clone()).ok();
+        // A field this record lacks goes on to the adapter, which says why it is missing.
+        let read = read.filter(|read| {
+            known.is_none_or(|f| fits_number(&f.field_type, read))
+                || !view().is_some_and(|v| v.record.fields.contains_key(field))
+        });
+        let Some(read) = read else {
+            let limits = view().map(|v| v.limits).unwrap_or_default();
             return Err(known.map_or_else(
                 || no_such_field(field),
-                |f| bad_value(f, value, limits().get(field)),
+                |f| bad_value(f, value, limits.get(field)),
             ));
         };
         changes.insert(field.clone(), read);
@@ -36,52 +45,82 @@ pub(super) fn read_values(
     })
 }
 
+/// False only for a number field given another kind of value.
+fn fits_number(field_type: &FieldType, value: &FieldValue) -> bool {
+    match field_type {
+        FieldType::U8 => matches!(value, FieldValue::U8(_)),
+        FieldType::U16 => matches!(value, FieldValue::U16(_)),
+        FieldType::U32 => matches!(value, FieldValue::U32(_)),
+        _ => true,
+    }
+}
+
 fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>) -> String {
     let label = &field.label;
     if field.constraints.readonly {
         return format!("{label}: can't be changed");
     }
-    // An agent may send the bare value.
-    if value.get("kind").is_none() || value.get("value").is_none() {
-        return format!(
-            "{label}: must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
-        );
-    }
-    let largest = match field.field_type {
-        FieldType::U8 => Some(u64::from(u8::MAX)),
-        FieldType::U16 => Some(u64::from(u16::MAX)),
-        FieldType::U32 => Some(u64::from(u32::MAX)),
-        _ => None,
+    let Some((min, max)) = number_range(field, limit) else {
+        // An agent may send the bare value.
+        if value.get("kind").is_none() || value.get("value").is_none() {
+            return format!(
+                "{label}: must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
+            );
+        }
+        return format!("{label}: {}", what_to_send(field, None));
     };
-    let given = value.get("value").filter(|v| v.is_i64() || v.is_u64());
-    if let (Some(largest), Some(given)) = (largest, given) {
-        let min = limit.map_or(field.constraints.min, |l| l.min).unwrap_or(0);
-        let max = limit
-            .map_or(field.constraints.max, |l| l.max)
-            .unwrap_or(largest);
-        // A negative number has no u64, and is below every minimum.
-        let given = given.as_u64();
-        if given.is_some_and(|v| v > max) {
-            if let Some(reason) = limit.and_then(|l| l.reason.as_ref()) {
-                return format!("{label}: {reason}");
-            }
-        }
-        if given.is_none_or(|v| v < min || v > max) {
-            return format!("{label}: must be {min} to {max}");
-        }
+    let reason = limit.and_then(|l| l.reason.as_ref());
+    // An agent may send the bare number.
+    let given = value.get("value").unwrap_or(value);
+    let is_whole = given.is_i64() || given.is_u64();
+    // A negative number has no u64, and is below every minimum.
+    let given = given.as_u64();
+    if let Some(reason) = reason.filter(|_| min == max || given.is_some_and(|v| v > max)) {
+        return format!("{label}: {reason}");
     }
-    format!("{label}: needs {}", kind_needed(&field.field_type))
+    if is_whole && given.is_none_or(|v| v < min || v > max) {
+        return format!("{label}: must be {min} to {max}");
+    }
+    let example = given.unwrap_or_else(|| example_in(min, max));
+    format!("{label}: {}", what_to_send(field, Some(example)))
 }
 
-fn kind_needed(field_type: &FieldType) -> String {
-    match field_type {
-        FieldType::U8 | FieldType::U16 | FieldType::U32 => "a whole number".into(),
-        FieldType::Bool => "true or false".into(),
-        FieldType::Text { .. } => "text".into(),
-        FieldType::Pointer => "an address in the game".into(),
-        FieldType::Enum { variants } => format!("one of: {}", variants.join(", ")),
-        FieldType::Bytes { len } => format!("{len} bytes"),
-        FieldType::EntityRef { .. } => "another record".into(),
+/// The whole numbers this field takes, or `None` when it isn't a number.
+/// The record's own limit replaces the field's.
+fn number_range(field: &FieldDescriptor, limit: Option<&FieldLimit>) -> Option<(u64, u64)> {
+    let largest = match field.field_type {
+        FieldType::U8 => u8::MAX.into(),
+        FieldType::U16 => u16::MAX.into(),
+        FieldType::U32 => u32::MAX.into(),
+        _ => return None,
+    };
+    let bounds = &field.constraints;
+    let (min, max) = limit.map_or((bounds.min, bounds.max), |l| (l.min, l.max));
+    Some((min.unwrap_or(0), max.unwrap_or(largest)))
+}
+
+fn example_in(min: u64, max: u64) -> u64 {
+    5.max(min).min(max)
+}
+
+/// `example` is a number that would work, when the record's own limit is known.
+fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
+    // Only agents get this one, since the app always sends the right kind. So it shows the JSON.
+    let number = |kind: &str| {
+        let (min, max) = number_range(field, None).unwrap_or_default();
+        let example = example.unwrap_or_else(|| example_in(min, max));
+        format!(r#"send a whole number as {{"kind":"{kind}","value":{example}}}"#)
+    };
+    match &field.field_type {
+        FieldType::U8 => number("u8"),
+        FieldType::U16 => number("u16"),
+        FieldType::U32 => number("u32"),
+        FieldType::Bool => "needs true or false".into(),
+        FieldType::Text { .. } => "needs text".into(),
+        FieldType::Pointer => "needs an address in the game".into(),
+        FieldType::Enum { variants } => format!("needs one of: {}", variants.join(", ")),
+        FieldType::Bytes { len } => format!("needs {len} bytes"),
+        FieldType::EntityRef { .. } => "needs another record".into(),
     }
 }
 
@@ -102,13 +141,13 @@ pub(super) fn plain_reason(
             format!("{}: {message}", label(field))
         }
         AdapterError::TypeMismatch { field, .. } => {
-            let kind = find(field).map(|f| kind_needed(&f.field_type));
-            let kind = kind.unwrap_or_else(|| "a different kind of value".into());
-            format!("{}: needs {kind}", label(field))
+            let wanted = find(field).map(|f| what_to_send(f, None));
+            let wanted = wanted.unwrap_or_else(|| "needs a different kind of value".into());
+            format!("{}: {wanted}", label(field))
         }
         AdapterError::UnknownField { field, .. } => no_such_field(field),
         AdapterError::UnknownEntity { schema_id, id } => {
-            format!("There is no {}", record_in(schemas, schema_id, id))
+            format!("There is no {}", record_in(schemas, schema_id, id.as_str()))
         }
         AdapterError::UnknownSchema(id) => format!("There are no records called '{id}'"),
         AdapterError::OutOfBounds { .. } => "This goes past the end of the game file".into(),
@@ -130,16 +169,88 @@ pub(super) fn refuse(
     match error {
         AdapterError::DowngradedToLayer1(_) => map_adapter_error(command, error),
         AdapterError::InRecord { schema_id, id, .. } => {
-            RuntimeError::EditRefused(format!("{schema_id} {id}: {reason}"))
+            let record = record_in(schemas, &schema_id, id.as_str());
+            RuntimeError::EditRefused(format!("{record}: {reason}"))
         }
         _ => RuntimeError::EditRefused(reason),
     }
 }
 
 /// What to call a record that has no name of its own.
-pub(super) fn record_in(schemas: &[EntitySchema], schema_id: &str, id: &EntityId) -> String {
+pub(super) fn record_in(schemas: &[EntitySchema], schema_id: &str, id: &str) -> String {
     let schema = schemas.iter().find(|s| s.id == schema_id);
     format!("record {id} in {}", schema.map_or(schema_id, |s| &s.label))
+}
+
+/// What to call each of these records, given as (schema, id, view if it reads).
+/// Two with the same name also get their numbers.
+pub(super) fn record_names<'a>(
+    schemas: &[EntitySchema],
+    records: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a RecordView>)>,
+) -> Vec<String> {
+    let records: Vec<(Option<&str>, String)> = records
+        .into_iter()
+        .map(|(schema_id, id, view)| {
+            let name = view.and_then(|v| own_name(schemas, v));
+            (name, record_in(schemas, schema_id, id))
+        })
+        .collect();
+    let is_shared = |name: &str| records.iter().filter(|(n, _)| *n == Some(name)).count() > 1;
+    let shown = |(name, number): &(Option<&str>, String)| match *name {
+        None => number.clone(),
+        Some(name) if is_shared(name) => format!("{name} ({number})"),
+        Some(name) => name.to_owned(),
+    };
+    records.iter().map(shown).collect()
+}
+
+/// Its text field, as the record list shows it, or its title when it has no such field.
+fn own_name<'a>(schemas: &[EntitySchema], view: &'a RecordView) -> Option<&'a str> {
+    let schema = schemas.iter().find(|s| s.id == view.record.schema_id);
+    let is_text = |f: &&FieldDescriptor| matches!(f.field_type, FieldType::Text { .. });
+    let field = schema.and_then(|s| s.fields.iter().find(is_text));
+    let name = match field.and_then(|f| view.record.fields.get(&f.name)) {
+        Some(FieldValue::Text(name)) => name,
+        _ => &view.outcome.as_ref()?.main.title.text,
+    };
+    Some(name.trim()).filter(|name| !name.is_empty())
+}
+
+/// What to call each edited record. Reads them all, so ask only once something is refused.
+pub(super) fn edited_names(
+    adapter: &dyn GameAdapter,
+    rom: &[u8],
+    edits: &[EntityEditItem],
+) -> Vec<String> {
+    let view = |edit: &EntityEditItem| {
+        let id = EntityId::from(edit.entity_id.as_str());
+        adapter.view_entity(rom, &edit.schema_id, &id).ok()
+    };
+    let views: Vec<_> = edits.iter().map(view).collect();
+    let records = edits.iter().zip(&views);
+    record_names(
+        adapter.schemas(),
+        records.map(|(e, view)| (&*e.schema_id, &*e.entity_id, view.as_ref())),
+    )
+}
+
+/// Names the first record that writes one place twice, or the first two that write the same place.
+pub(super) fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Option<String> {
+    let overlaps = |patches: &[BytePatch]| reject_overlapping_patches(patches).is_err();
+    staged
+        .iter()
+        .zip(names)
+        .enumerate()
+        .find_map(|(nth, (own, name))| {
+            if overlaps(own) {
+                return Some(format!("{name}: {OVERLAPS}"));
+            }
+            let mut earlier = staged.iter().zip(names).take(nth);
+            let (_, other) = earlier.find(|(other, _)| overlaps(&[&other[..], own].concat()))?;
+            Some(format!(
+                "{other} and {name} change the same part of the game. Keep only one of them."
+            ))
+        })
 }
 
 fn no_such_field(field: &str) -> String {

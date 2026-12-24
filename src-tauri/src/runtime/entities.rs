@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::PersistenceError as Pe;
-use crate::runtime::edit_reasons::{read_values, refuse};
+use crate::runtime::edit_reasons::{
+    edited_names, overlap_reason, plain_reason, read_values, record_in, refuse,
+};
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{
@@ -13,9 +15,9 @@ use crate::runtime::registry::{
 };
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
-    AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch,
-    RomHeader, StagedEdit,
+    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
+    EntityRecord, EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter,
+    ProfileMatch, RomHeader, StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -626,8 +628,7 @@ pub fn register_entity_commands(
                     entity_id: r.entity_id,
                     fields: r.fields,
                 };
-                let edit =
-                    read_for_saving(&*adapter, &rom, &edit).map_err(RuntimeError::EditRefused)?;
+                let edit = read_for_saving(&*adapter, &rom, &edit, RuntimeError::EditRefused)?;
                 let patches = adapter
                     .stage_edit_with_base(&rom, &edit, Some(base))
                     .map_err(|e| refuse("entity_propose", e, adapter.schemas(), &edit.schema_id))?;
@@ -639,6 +640,7 @@ pub fn register_entity_commands(
                     schema_id: Some(edit.schema_id),
                     entity_id: Some(edit.id.0),
                     fields: Some(edit.changes),
+                    edits: None,
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
@@ -682,7 +684,7 @@ pub fn register_entity_commands(
                         "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
                     )));
                 }
-                let edits = merge_edits(r.edits, false)?;
+                let asked = merge_edits(r.edits, false)?;
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, None).await?;
                 if rev != r.expected_revision {
@@ -703,25 +705,44 @@ pub fn register_entity_commands(
                         missing: format!("entity_edit ({why})"),
                     });
                 }
+                let schemas = adapter.schemas();
+                let refuse_record = |kind: &str, id: &str, why: String| {
+                    let mut named = asked.iter().zip(edited_names(&*adapter, &rom, &asked));
+                    let found = named.find(|(e, _)| e.schema_id == kind && e.entity_id == id);
+                    let name = found.map_or_else(|| record_in(schemas, kind, id), |(_, name)| name);
+                    RuntimeError::EditRefused(format!("{name}: {why}"))
+                };
                 let read = |edit: &EntityEditItem| {
-                    read_for_saving(&*adapter, &rom, edit).map_err(|why| {
-                        let (kind, id) = (&edit.schema_id, &edit.entity_id);
-                        RuntimeError::EditRefused(format!("{kind} {id}: {why}"))
+                    read_for_saving(&*adapter, &rom, edit, |why| {
+                        refuse_record(&edit.schema_id, &edit.entity_id, why)
                     })
                 };
-                let edits = edits.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+                let edits = asked.iter().map(read).collect::<Result<Vec<_>, _>>()?;
                 let patches = adapter
                     .stage_edits_with_base(&rom, &edits, Some(base))
-                    .map_err(|e| refuse("entity_batch_propose", e, adapter.schemas(), ""))?;
+                    .map_err(|e| match &e {
+                        AdapterError::InRecord { schema_id, id, .. } => {
+                            let why = plain_reason(&e, schemas, schema_id);
+                            refuse_record(schema_id, id.as_str(), why)
+                        }
+                        _ => refuse("entity_batch_propose", e, schemas, ""),
+                    })?;
                 if patches.is_empty() {
                     return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
-                reject_overlapping_patches(&patches)?;
+                reject_overlapping_patches(&patches).map_err(|error| {
+                    let staged = adapter.stage_each_with_base(&rom, &edits, Some(base));
+                    let staged: Result<Vec<_>, _> = staged.into_iter().flatten().collect();
+                    let names = edited_names(&*adapter, &rom, &asked);
+                    let why = staged.ok().and_then(|s| overlap_reason(&s, &names));
+                    why.map_or(error, RuntimeError::EditRefused)
+                })?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
                     patches,
                     schema_id: None,
                     entity_id: None,
                     fields: None,
+                    edits: Some(edits),
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
@@ -769,15 +790,20 @@ fn collect_within_budget<T: Serialize>(
     Ok(out)
 }
 
+/// `refuse_value` words the refusal of a bad value. A record that doesn't exist is said instead.
 fn read_for_saving(
     adapter: &dyn GameAdapter,
     rom: &[u8],
     edit: &EntityEditItem,
-) -> Result<StagedEdit, String> {
-    read_values(edit, adapter.schemas(), || {
-        let id = EntityId::from(edit.entity_id.as_str());
-        let view = adapter.view_entity(rom, &edit.schema_id, &id);
-        view.map(|v| v.limits).unwrap_or_default()
+    refuse_value: impl FnOnce(String) -> RuntimeError,
+) -> Result<StagedEdit, RuntimeError> {
+    let id = EntityId::from(edit.entity_id.as_str());
+    let view = || adapter.view_entity(rom, &edit.schema_id, &id);
+    read_values(edit, adapter.schemas(), || view().ok()).map_err(|why| match view() {
+        Err(e @ (AdapterError::UnknownEntity { .. } | AdapterError::UnknownSchema(_))) => {
+            RuntimeError::EditRefused(plain_reason(&e, adapter.schemas(), &edit.schema_id))
+        }
+        _ => refuse_value(why),
     })
 }
 
@@ -816,9 +842,7 @@ pub(super) fn merge_edits(
     Ok(edits)
 }
 
-pub(super) fn reject_overlapping_patches(
-    patches: &[crate::sdk::BytePatch],
-) -> Result<(), RuntimeError> {
+pub(super) fn reject_overlapping_patches(patches: &[BytePatch]) -> Result<(), RuntimeError> {
     let mut ranges = patches
         .iter()
         .map(|p| {

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
@@ -103,6 +103,113 @@ describe("ProposalReviewBar", () => {
     });
     expect(onCommitted).toHaveBeenCalledWith(4);
     expect(container.querySelector('[data-cast-state="filled"]')).not.toBeNull();
+  });
+
+  it("shows a suggestion for several records, each under its own name", async () => {
+    const edit = (id: string, value: number) => ({
+      schema_id: "rom_sections",
+      id,
+      changes: { offset: { kind: "u32", value } },
+    });
+    const patches = [{ offset: 160, bytes: [192, 0, 0, 0] }];
+    const several = (...edits: readonly object[]) =>
+      makeProposal({
+        id: `prop-${edits.length}`,
+        patch_json: JSON.stringify({ kind: "byte_patches", patches, edits }),
+      });
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name !== "entity_get_batch") return { rev: 4 };
+      const other = { ...RECORD.fields, title: { kind: "text", value: "INTRO" } };
+      const records = [{ schema_id: "rom_sections", id: "hdr-intro", fields: other }];
+      return { project_id: "proj-1", rev: params.rev, records };
+    });
+    render(
+      <ProposalReviewBar
+        projectId="proj-1"
+        headRev={3}
+        schema={SCHEMA}
+        record={RECORD}
+        subject="OLD_NAME"
+        proposals={[
+          several(edit("hdr-intro", 170), edit("hdr-title", 192)),
+          several(edit("hdr-intro", 170)),
+        ]}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+      />,
+    );
+
+    // The second one doesn't touch the open record.
+    const card = screen.getByRole("article", { name: "Suggestion for 2 records" });
+    const intro = within(await within(card).findByRole("group", { name: "INTRO" }));
+    const title = within(within(card).getByRole("group", { name: "OLD_NAME" }));
+    expect(intro.getByText("160")).toBeTruthy();
+    expect((intro.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
+    expect((title.getByLabelText("Offset") as HTMLInputElement).value).toBe("192");
+    // Only one record can be edited here, and the edited copy would drop the others.
+    expect((title.getByLabelText("Offset") as HTMLInputElement).readOnly).toBe(true);
+
+    fireEvent.click(within(card).getByRole("button", { name: "Approve" }));
+    await waitFor(() =>
+      expect(invokeCommand).toHaveBeenCalledWith("changes_commit", {
+        project_id: "proj-1",
+        proposal_id: "prop-2",
+      }),
+    );
+  });
+
+  it("shows every record as it is now, even in an out-of-date suggestion", async () => {
+    const edit = (id: string) => ({ schema_id: "rom_sections", id, changes: {} });
+    const edits = [edit("hdr-title"), edit("hdr-intro")];
+    const invokeCommand = vi.fn(async (_name: string, params: Record<string, unknown>) => ({
+      project_id: "proj-1",
+      rev: params.rev,
+      records: [{ ...RECORD, id: "hdr-intro" }],
+    }));
+    render(
+      <ProposalReviewBar
+        projectId="proj-1"
+        headRev={5}
+        schema={SCHEMA}
+        record={RECORD}
+        proposals={[
+          makeProposal({
+            patch_json: JSON.stringify({ kind: "byte_patches", patches: [], edits }),
+          }),
+        ]}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+      />,
+    );
+    // Both have the same name, so each also gets its number.
+    const names = ["hdr-title", "hdr-intro"].map((id) => `OLD_NAME (record ${id} in ROM Sections)`);
+    for (const name of names) expect(await screen.findByRole("group", { name })).toBeTruthy();
+    expect(invokeCommand.mock.calls.map(([, params]) => params.rev)).toEqual([5]);
+  });
+
+  it("won't approve a suggestion with damaged detail, but can reject it", async () => {
+    const invokeCommand = vi.fn().mockResolvedValue({});
+    const onRejected = vi.fn();
+    const patch_json =
+      '{"kind":"byte_patches","patches":[{"offset":160,"bytes":[192,0]}],"edits":[{"id":"7"}]}';
+    render(
+      <ProposalCard
+        projectId="proj-1"
+        headRev={3}
+        proposal={makeProposal({ patch_json })}
+        client={makeClient(invokeCommand)}
+        nowMs={1_900_000}
+        onRejected={onRejected}
+      />,
+    );
+    expect(screen.getByText("Changes 2 bytes in 1 place")).toBeTruthy();
+    expect(screen.getByText(/This suggestion can't be read/)).toBeTruthy();
+    expect(screen.getByText("Can't be read")).toBeTruthy();
+    const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(onRejected).toHaveBeenCalledWith("prop-1"));
+    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["changes_reject"]);
   });
 
   it("rejects a proposal with outlined Reject action (icon + word)", async () => {
@@ -216,8 +323,8 @@ describe("ProposalReviewBar", () => {
       <ProposalCard
         projectId="proj-1"
         headRev={3}
-        schema={SCHEMA}
-        record={RECORD}
+        schemas={[SCHEMA]}
+        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}
@@ -252,8 +359,8 @@ describe("ProposalReviewBar", () => {
       <ProposalCard
         projectId="proj-1"
         headRev={3}
-        schema={SCHEMA}
-        record={RECORD}
+        schemas={[SCHEMA]}
+        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient(invokeCommand)}
         nowMs={1_900_000}
@@ -294,8 +401,8 @@ describe("ProposalReviewBar", () => {
       <ProposalCard
         projectId="proj-1"
         headRev={3}
-        schema={SCHEMA}
-        record={RECORD}
+        schemas={[SCHEMA]}
+        records={[RECORD]}
         proposal={makeProposal()}
         client={makeClient()}
         nowMs={nowMs}

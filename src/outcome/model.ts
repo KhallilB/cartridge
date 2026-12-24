@@ -6,7 +6,7 @@ import {
   isObj,
   parseRecordDetail,
 } from "../inspector/model";
-import type { ParseResult } from "../ipc/types";
+import type { FieldDescriptor, ParseResult } from "../ipc/types";
 
 export interface NameEntry {
   readonly value: number;
@@ -67,6 +67,10 @@ export function shownValue(value: FieldValue | undefined, names?: readonly NameE
   if (n === null || !names) return formatFieldValue(value);
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
 }
+
+/** A field's label where its group isn't shown, so a member's says which member it is. */
+export const labelWithoutGroup = ({ label, display }: FieldDescriptor): string =>
+  typeof display?.member === "number" ? label : (display?.short_label ?? label);
 
 const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
 

@@ -1,9 +1,9 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useMemo, useState } from "react";
-import { ProposalCard } from "../approvals/ProposalCard";
-import { firstPatchOffset, parseProposalPayload } from "../approvals/model";
+import { useMemo } from "react";
+import { ProposalCard, editedRecordLabels, severalRecords } from "../approvals/ProposalCard";
+import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
+import { useEditedRecords } from "../approvals/useEditedRecords";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
-import { type EntityRecord, parseEntityGetResponse, recordLabel } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
@@ -33,36 +33,12 @@ export interface ChatProposalCardProps {
 export function ChatProposalCard(props: ChatProposalCardProps) {
   const { client, projectId, headRev, proposal, schemas, links, onCommitted } = props;
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
-  const target = parsed.ok && parsed.value.kind === "entity_fields" ? parsed.value : null;
-  const schema = target ? schemas.find((s) => s.id === target.schemaId) : undefined;
-  const [record, setRecord] = useState<EntityRecord | undefined>();
+  const edits = recordEditsIn(parsed);
   const madeFor = proposal.expected_revision;
+  const records = useEditedRecords(client, projectId, madeFor, edits);
 
-  useEffect(() => {
-    if (!target) return;
-    let active = true;
-    void client
-      .invokeCommand("entity_get", {
-        project_id: projectId,
-        schema_id: target.schemaId,
-        entity_id: target.entityId,
-        rev: madeFor,
-      })
-      .then((raw) => {
-        const res = parseEntityGetResponse(raw);
-        if (active && res.ok) setRecord(res.value.record);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [client, target, projectId, madeFor]);
-
-  const subject = record
-    ? recordLabel(schema, record)
-    : target
-      ? `${schema?.label ?? target.schemaId} ${target.entityId}`
-      : undefined;
+  const target = edits.length === 1 ? edits[0] : undefined;
+  const subject = severalRecords(edits) ?? editedRecordLabels(edits, schemas, records)[0];
 
   if (proposal.status !== "pending" && proposal.status !== "committed") {
     const replaced = proposal.reject_reason === APPROVED_WITH_EDITS;
@@ -82,8 +58,8 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
       projectId={projectId}
       headRev={headRev}
       proposal={proposal}
-      schema={schema}
-      record={record}
+      schemas={schemas}
+      records={records}
       subject={subject}
       client={client}
       checkpoints={props.checkpoints}

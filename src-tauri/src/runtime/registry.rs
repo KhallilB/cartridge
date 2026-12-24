@@ -327,6 +327,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
                 schema_id: None,
                 entity_id: None,
                 fields: None,
+                edits: None,
             })
             .map_err(|e| RuntimeError::Internal(e.to_string()))?;
             let prop = c

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::runtime::edit_reasons::{plain_reason, read_values, record_in, refuse};
+use crate::runtime::edit_reasons::{plain_reason, read_values, record_names, refuse};
 use crate::runtime::entities::{
     collect_records, fields_schema, map_adapter_error, merge_edits, read_matched_revision,
     reject_overlapping_patches, require_non_empty, validate_rev, why_not_editable, AdapterCatalog,
@@ -115,7 +115,7 @@ fn preview_records(
     }))?;
 
     let read = edits.iter().zip(&before);
-    let read = read.map(|(edit, view)| read_values(edit, schemas, || view.limits.clone()));
+    let read = read.map(|(edit, view)| read_values(edit, schemas, || Some(view.clone())));
     let mut staged = stage(&game, read.collect())?;
     refuse_overlaps(&mut staged, &before, schemas);
     let patches: Vec<BytePatch> = staged.iter().flatten().flatten().cloned().collect();
@@ -259,23 +259,21 @@ fn refuse_overlaps(staged: &mut [Staged], records: &[RecordView], schemas: &[Ent
         (Ok(a), Ok(b)) => reject_overlapping_patches(&[&a[..], b].concat()).is_err(),
         _ => false,
     };
-    let clashes: Vec<Option<&RecordView>> = (0..)
+    let views = records.iter();
+    let names = record_names(
+        schemas,
+        views.map(|v| (&*v.record.schema_id, v.record.id.as_str(), Some(v))),
+    );
+    let clashes: Vec<Option<&String>> = (0..)
         .zip(staged.iter())
         .map(|(i, one)| {
-            let mut others = (0..).zip(staged.iter().zip(records));
+            let mut others = (0..).zip(staged.iter().zip(&names));
             let (_, (_, other)) = others.find(|(j, (other, _))| i != *j && clash(one, other))?;
             Some(other)
         })
         .collect();
     for (own, clash) in staged.iter_mut().zip(clashes) {
-        if let Some(RecordView {
-            record, outcome, ..
-        }) = clash
-        {
-            let name = outcome.as_ref().map_or_else(
-                || record_in(schemas, &record.schema_id, &record.id),
-                |o| o.main.title.text.clone(),
-            );
+        if let Some(name) = clash {
             *own = Err(format!(
                 "This changes the same part of the game as {name}. Keep only one of them."
             ));

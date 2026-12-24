@@ -240,15 +240,11 @@ describe("AgentChatPane", () => {
 
   it("fetches entity record context and schema labels for inline entity proposal diffs", async () => {
     const invoke = vi.fn(async (name: string) => {
-      if (name === "entity_get") {
+      if (name === "entity_get_batch") {
         return {
           project_id: "proj-1",
           rev: 1,
-          record: {
-            schema_id: "stats",
-            id: "e1",
-            fields: { hp: { kind: "u16", value: 30 } },
-          },
+          records: [{ schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: 30 } } }],
         };
       }
       return {};
@@ -279,10 +275,10 @@ describe("AgentChatPane", () => {
     );
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("entity_get", {
+      expect(invoke).toHaveBeenCalledWith("entity_get_batch", {
         project_id: "proj-1",
         schema_id: "stats",
-        entity_id: "e1",
+        entity_ids: ["e1"],
         rev: 1,
       }),
     );

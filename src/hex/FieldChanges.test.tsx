@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
-import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import type { EntitySchema, FieldDisplay, ProposalSummary } from "../ipc/types";
 import { FieldChanges, editedFields } from "./FieldChanges";
 
 afterEach(cleanup);
@@ -144,4 +144,120 @@ it("skips an edited field missing from both versions but shows one that appeared
     "—",
     "40",
   ]);
+});
+
+it("lists committed changes to several records by name", async () => {
+  const display = { short_label: null, group: null, member: null, names: null, picture: null };
+  const u8 = (name: string, label: string, shown: Partial<FieldDisplay>) => ({
+    name,
+    label,
+    field_type: { kind: "u8" as const },
+    constraints,
+    display: { ...display, technical: false, ...shown },
+  });
+  const trainers: EntitySchema = {
+    id: "trainers",
+    label: "Trainers",
+    fields: [
+      { name: "name", label: "Name", field_type: { kind: "text", max_len: 12 }, constraints },
+      u8("job", "Trainer Job", { short_label: "Job", names: "jobs" }),
+      u8("ally_1", "Ally 2 Level", { short_label: "Level", group: "Allies", member: 1 }),
+    ],
+  };
+  const several: ProposalSummary = {
+    ...committed,
+    patch_json:
+      '{"kind":"byte_patches","patches":[{"offset":1,"bytes":[2]},{"offset":9,"bytes":[2,30]}],"edits":[{"schema_id":"trainers","id":"4","changes":{"job":{"kind":"u8","value":2}}},{"schema_id":"trainers","id":"9","changes":{"job":{"kind":"u8","value":7},"ally_1":{"kind":"u8","value":30}}}]}',
+  };
+  // The job's own name changed between the versions, and job 7 has none.
+  const jobs = [
+    ["Hiker", "Guard"],
+    ["Rambler", null],
+  ] as const;
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (_name, params) => {
+      const now = params.rev === 0 ? 0 : 1;
+      const person = (id: string, name: string, job: number, level: number) => ({
+        schema_id: "trainers",
+        id,
+        fields: {
+          name: { kind: "text", value: name },
+          job: { kind: "u8", value: job },
+          ally_1: { kind: "u8", value: level },
+        },
+      });
+      const [first, second] = jobs[now];
+      return {
+        project_id: "p",
+        rev: params.rev,
+        records: [
+          person("4", "Sawyer", now ? 2 : 1, 5),
+          person("9", "May", now ? 7 : 3, now ? 30 : 20),
+        ],
+        names: [{ job: first }, second ? { job: second } : {}],
+      };
+    },
+  };
+  render(
+    <FieldChanges
+      client={client}
+      projectId="p"
+      fromRev={0}
+      toRev={1}
+      edited={editedFields([several])}
+      schemas={[trainers]}
+      onOpenEntity={() => {}}
+    />,
+  );
+  await screen.findByRole("table");
+  const rows = screen.getAllByRole("row").slice(1);
+  expect(rows.map((row) => [...row.children].map((cell) => cell.textContent))).toEqual([
+    ["Sawyer", "Job", "Hiker", "Rambler"],
+    ["May", "Job", "Guard", "7"],
+    ["May", "Ally 2 Level", "20", "30"],
+  ]);
+});
+
+it("tells changed records with the same name apart", async () => {
+  const edit = (id: string) =>
+    `{"schema_id":"enemies","id":"${id}","changes":{"level":{"kind":"u8","value":12}}}`;
+  const patch_json = `{"kind":"byte_patches","patches":[{"offset":1,"bytes":[12]}],"edits":[${["3", "5", "8"].map(edit)}]}`;
+  const client: StudioClient = {
+    mode: "preview",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand: async (_name, params) => ({
+      project_id: "p",
+      rev: params.rev,
+      records: ["3", "5", "8"].map((id) => ({
+        schema_id: "enemies",
+        id,
+        fields: {
+          name: { kind: "text", value: id === "8" ? "Boss" : "Grunt" },
+          level: { kind: "u8", value: params.rev === 0 ? 8 : 12 },
+        },
+      })),
+    }),
+  };
+  const onOpenEntity = vi.fn();
+  render(
+    <FieldChanges
+      client={client}
+      projectId="p"
+      fromRev={0}
+      toRev={1}
+      edited={editedFields([{ ...committed, patch_json }])}
+      schemas={schemas}
+      onOpenEntity={onOpenEntity}
+    />,
+  );
+  await screen.findByRole("table");
+  const headers = screen.getAllByRole("rowheader").map((cell) => cell.textContent);
+  expect(headers).toEqual(["Grunt (record 3 in Enemies)", "Grunt (record 5 in Enemies)", "Boss"]);
+  // The record itself opens under its plain name.
+  fireEvent.click(screen.getByRole("button", { name: "Open Grunt (record 5 in Enemies)" }));
+  expect(onOpenEntity).toHaveBeenCalledWith({ schemaId: "enemies", entityId: "5", label: "Grunt" });
 });

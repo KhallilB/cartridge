@@ -4,6 +4,7 @@ pub mod emulator;
 pub mod entities;
 pub mod events;
 pub mod field_diff;
+mod names;
 pub mod patch;
 pub mod pictures;
 pub mod preview;

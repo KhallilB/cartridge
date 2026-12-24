@@ -13,6 +13,7 @@ use crate::adapters::gen3_engine::tests::{has_own_moves, is_protected, retail_em
 use crate::adapters::gen3_engine::Gen3Adapter;
 use crate::runtime::edit_reasons::{listed_names, record_names};
 use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, MatchedRevision};
+use crate::runtime::names::RecordNames;
 use crate::runtime::registry::RuntimeError;
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
@@ -126,15 +127,19 @@ impl RetailGame {
         apply_patches(&mut saved, &patches).expect("save");
         self.capabilities(&saved, base);
 
+        let mut names_before = RecordNames::new(&*self.adapter, &self.rom);
+        let mut names_after = RecordNames::new(&*self.adapter, &saved);
         let mut may_change: BTreeMap<usize, u8> = BTreeMap::new();
         for (edit, shown) in edits.iter().zip(&shown) {
             let id: usize = edit.id.as_str().parse().expect("id");
             let what = format!("trainer {id}, {:?}", edit.changes);
             assert_eq!(shown.error, None, "{what}");
-            assert_eq!(shown.before, self.trainers[id], "{what}");
+            let before = names_before.tell_apart(self.trainers[id].clone());
+            assert_eq!(shown.before, before, "{what}");
             let after = shown.after.as_ref().expect("after");
             let read_back = self.adapter.view_entity(&saved, "trainers", &edit.id);
-            assert_eq!(after, &read_back.expect("reads back"), "{what}");
+            let read_back = names_after.tell_apart(read_back.expect("reads back"));
+            assert_eq!(after, &read_back, "{what}");
             assert_eq!(
                 shown.notes,
                 self.adapter
@@ -359,7 +364,7 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
                 let id: usize = shown.entity_id.as_str().parse().expect("id");
                 let size = game.number(id, "party_size");
                 assert!(saving.is_err(), "{what}: saving accepts trainer {id}");
-                assert_eq!(shown.before, game.trainers[id]);
+                assert_eq!(shown.before.record, game.trainers[id].record);
                 assert!(
                     shown.after.is_none() && shown.notes.is_empty(),
                     "{what} {id}"

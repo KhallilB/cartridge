@@ -8,6 +8,7 @@ use crate::persistence::store::PersistenceError as Pe;
 use crate::runtime::edit_reasons::{
     edited_names, listed_names, overlap_reason, plain_reason, read_values, record_in, refuse,
 };
+use crate::runtime::names::{name_list, RecordNames};
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
 use crate::runtime::registry::{
@@ -410,6 +411,7 @@ pub fn register_entity_commands(
                     .adapter
                     .view_entity(&game.rom, &r.schema_id, &EntityId::from(r.entity_id))
                     .map_err(|e| refuse(e, game.adapter.schemas(), &r.schema_id))?;
+                let view = RecordNames::new(&*game.adapter, &game.rom).tell_apart(view);
                 to_json(&EntityGetResponse {
                     project_id: r.project_id,
                     rev: game.rev,
@@ -460,8 +462,10 @@ pub fn register_entity_commands(
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
                 let views = game.adapter.view_entities(&game.rom, &r.schema_id, &ids);
                 let schemas = game.adapter.schemas();
+                let mut names = RecordNames::new(&*game.adapter, &game.rom);
                 let named = collect_records(views.map(|view| {
-                    view.map(|v| (v.record, v.names))
+                    view.map(|v| names.tell_apart(v))
+                        .map(|v| (v.record, v.names))
                         .map_err(|e| refuse(e, schemas, &r.schema_id))
                 }))?;
                 let (records, names) = named.into_iter().unzip();
@@ -511,9 +515,7 @@ pub fn register_entity_commands(
                     r.rev,
                 )
                 .await?;
-                let names = game
-                    .adapter
-                    .name_list(&game.rom, &r.list)
+                let names = name_list(&*game.adapter, &game.rom, &r.list)
                     .map_err(map_adapter_error)?;
                 let names = collect_within_budget(names.into_iter().map(Ok), || {
                     format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")

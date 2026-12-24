@@ -139,21 +139,12 @@ impl<'a> NameReader<'a> {
     }
 }
 
-/// Every readable name. A name used twice carries its number, so a choice is never ambiguous.
+/// Every readable name.
 pub(crate) fn list_names(rom: &[u8], cfg: &NameListConfig) -> Result<Vec<NameEntry>, AdapterError> {
     let names = NameReader::open(rom, cfg)?;
-    let mut entries: Vec<NameEntry> = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
+    let entries = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
         .filter_map(|value| names.shown(value).map(|name| NameEntry { value, name }))
         .collect();
-    let mut uses: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in &entries {
-        *uses.entry(entry.name.clone()).or_default() += 1;
-    }
-    for entry in &mut entries {
-        if uses.get(&entry.name).is_some_and(|&n| n > 1) {
-            entry.name = format!("{} ({})", entry.name, entry.value);
-        }
-    }
     Ok(entries)
 }
 
@@ -287,12 +278,6 @@ mod tests {
             assert_eq!(shown_name(&[], &list, 0).as_deref(), Some(expected));
             assert_eq!(raw_name(&[], &list, 0).as_deref(), Some(stored));
         }
-    }
-
-    #[test]
-    fn repeated_names_carry_their_number() {
-        let names = list_names(&[], &capitals(&["SCOUT", "GUARD", "SCOUT"])).expect("list");
-        assert_eq!(shown(&names), ["Scout (0)", "Guard", "Scout (2)"]);
     }
 
     #[test]

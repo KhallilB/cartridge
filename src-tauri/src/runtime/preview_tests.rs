@@ -285,7 +285,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "gender",
             json!({"kind": "u16", "value": 1}),
-            r#"Gender: send a whole number as {"kind":"u8","value":1}"#,
+            r#"Gender: send gender as {"kind":"u8","value":1}"#,
         ),
         (
             "1",
@@ -352,13 +352,13 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party 1 level: send a whole number as {"kind":"u8","value":5}"#,
+            r#"Party 1 level: send party_0_lvl as {"kind":"u8","value":5}"#,
         ),
         (
             "1",
             "party_0_lvl",
             json!(40),
-            r#"Party 1 level: send a whole number as {"kind":"u8","value":40}"#,
+            r#"Party 1 level: send party_0_lvl as {"kind":"u8","value":40}"#,
         ),
         (
             "1",
@@ -377,7 +377,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_size",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party size: send a whole number as {"kind":"u8","value":2}"#,
+            r#"Party size: send party_size as {"kind":"u8","value":2}"#,
         ),
         (
             "0",
@@ -396,13 +396,26 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_0_species",
             json!({"kind": "u8", "value": 40}),
-            r#"Party 1 species: send a whole number as {"kind":"u16","value":40}"#,
+            r#"Party 1 species: send party_0_species as {"kind":"u16","value":40}"#,
         ),
         (
             "1",
             "trainer_name",
             json!({"kind": "text", "value": 5}),
-            "Name: needs text",
+            r#"Name: send trainer_name as {"kind":"text","value":"A"}"#,
+        ),
+        (
+            "1",
+            "trainer_name",
+            json!({"kind": "enum", "value": "JO"}),
+            r#"Name: send trainer_name as {"kind":"text","value":"JO"}"#,
+        ),
+        // Too long to suggest.
+        (
+            "1",
+            "trainer_name",
+            json!("A".repeat(20)),
+            r#"Name: send trainer_name as {"kind":"text","value":"A"}"#,
         ),
         (
             "1",
@@ -471,18 +484,39 @@ async fn a_number_too_big_to_store_leaves_the_other_records_working() {
 #[tokio::test]
 async fn a_wrong_kind_of_value_says_which_kind_is_needed() {
     let studio = Studio::dungeon("preview-kinds-needed", DungeonAdapter::default()).await;
-    for (field, needed) in [
-        ("lit", "Lit: needs true or false"),
-        ("sign", "Sign: needs text"),
-        ("map", "Map: needs an address"),
-        ("light", "Light: needs one of: torch, sun"),
-        ("mark", "Mark: needs 2 bytes"),
-        ("owner", "Owner: needs another record"),
+    for (field, fits, plain, needed) in [
+        ("lit", json!(false), json!(true), ["Lit", "bool", ""]),
+        ("sign", json!("Exit"), json!("A"), ["Sign", "text", ""]),
+        ("map", json!(300), json!(0), ["Map", "pointer", ""]),
+        (
+            "light",
+            json!("sun"),
+            json!("torch"),
+            ["Light", "enum", ", one of: torch, sun"],
+        ),
+        (
+            "mark",
+            json!([1, 2]),
+            json!([0, 0]),
+            ["Mark", "bytes", ", always 2 bytes"],
+        ),
+        ("owner", json!("7"), json!("1"), ["Owner", "entity_ref", ""]),
     ] {
-        // One the adapter refuses, and one that can't be read at all.
-        for value in [1, 300] {
-            let edits = json!([{"schema_id": "rooms", "entity_id": "1", "fields": {field: {"kind": "u8", "value": value}}}]);
-            assert_eq!(studio.preview(edits).await["records"][0]["error"], needed);
+        let [label, kind, more] = needed;
+        // The value alone, the wrong kind around it, and a value that can't be used.
+        // The adapter refuses the last, and doesn't say what was sent.
+        for (sent, shown) in [
+            (fits.clone(), &fits),
+            (json!({"kind": "u8", "value": fits}), &fits),
+            (json!({"kind": "u8", "value": -1}), &plain),
+            (json!({"kind": "u8", "value": 1}), &plain),
+        ] {
+            let edits = json!([{"schema_id": "rooms", "entity_id": "1", "fields": {field: sent}}]);
+            let example = json!({"kind": kind, "value": shown});
+            assert_eq!(
+                studio.preview(edits).await["records"][0]["error"],
+                format!("{label}: send {field} as {example}{more}")
+            );
         }
     }
 }

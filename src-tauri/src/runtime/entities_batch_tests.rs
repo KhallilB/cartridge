@@ -386,12 +386,17 @@ async fn edit_tools_tell_agents_how_to_write_a_field() {
         (
             "party_0_lvl",
             json!(20),
-            r#"Party 1 level: send a whole number as {"kind":"u8","value":20}"#,
+            r#"Party 1 level: send party_0_lvl as {"kind":"u8","value":20}"#,
+        ),
+        (
+            "party_1_lvl",
+            json!(21),
+            r#"Party 2 level: send party_1_lvl as {"kind":"u8","value":21}"#,
         ),
         (
             "trainer_name",
             json!("JO"),
-            r#"Name: send it as entity_get returns it, such as {"kind":"u8","value":30}"#,
+            r#"Name: send trainer_name as {"kind":"text","value":"JO"}"#,
         ),
     ] {
         let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {field: plain}});

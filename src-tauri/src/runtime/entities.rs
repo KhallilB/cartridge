@@ -26,9 +26,8 @@ pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
-/// How an agent writes a value. Tool descriptions and refusals say it the same way.
-pub(super) const VALUE_SHAPE: &str =
-    r#"as entity_get returns it, such as {"kind":"u8","value":30}"#;
+/// How an agent writes a value.
+const VALUE_SHAPE: &str = r#"as entity_get returns it, such as {"kind":"u8","value":30}"#;
 
 pub(super) const OVERLAPS: &str =
     "Two of these changes write to the same part of the game. Keep only one of them.";

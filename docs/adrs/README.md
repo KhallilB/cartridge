@@ -38,3 +38,4 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0014](ADR-0014-connect-agents-by-editing-their-settings.md) | Connect outside agents by editing their settings file | Accepted |
 | [ADR-0015](ADR-0015-play-controller.md) | Show who is playing on a lit controller with its own shader | Accepted |
 | [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md) | Profiles describe what a record's values mean and add up to | Accepted |
+| [ADR-0017](ADR-0017-adapters-describe-maps-and-map-people-are-editable.md) | Adapters describe maps, and map people are edited as records | Accepted |

@@ -42,3 +42,5 @@ pub fn register_all_commands(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod undo_tests;

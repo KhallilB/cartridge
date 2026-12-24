@@ -20,13 +20,13 @@ use crate::runtime::events::{StudioEvent, StudioEventKind};
 
 /// Plays one scripted reply (a list of SSE events) per request and keeps every request body.
 #[derive(Clone, Default)]
-struct Script {
+pub(super) struct Script {
     replies: Arc<Mutex<Vec<String>>>,
     bodies: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Script {
-    async fn serve(replies: Vec<Vec<Value>>) -> (Self, String) {
+    pub(super) async fn serve(replies: Vec<Vec<Value>>) -> (Self, String) {
         let script = Self {
             replies: Arc::new(Mutex::new(
                 replies
@@ -53,12 +53,12 @@ impl Script {
         (script, base_url)
     }
 
-    fn body(&self, n: usize) -> Value {
+    pub(super) fn body(&self, n: usize) -> Value {
         self.bodies.lock().expect("bodies")[n].clone()
     }
 }
 
-fn configure(host: &AgentHost, provider: ProviderKind, model: &str, base_url: &str) {
+pub(super) fn configure(host: &AgentHost, provider: ProviderKind, model: &str, base_url: &str) {
     host.configure(AgentConfigureInput {
         provider,
         model: model.into(),
@@ -68,7 +68,7 @@ fn configure(host: &AgentHost, provider: ProviderKind, model: &str, base_url: &s
     .expect("configure");
 }
 
-async fn send(host: &AgentHost, project_id: &str, prompt: &str) -> String {
+pub(super) async fn send(host: &AgentHost, project_id: &str, prompt: &str) -> String {
     host.send_message(AgentSendInput {
         project_id: project_id.into(),
         prompt: prompt.into(),
@@ -205,7 +205,7 @@ async fn gemini_gets_parallel_tool_results_together_with_their_call_ids() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn say(text: &str) -> Vec<Value> {
+pub(super) fn say(text: &str) -> Vec<Value> {
     vec![json!({"choices": [{"delta": {"content": text}}]})]
 }
 

@@ -15,6 +15,10 @@ const COPY = new Map<string, ToolCopy>([
   ["project_get", { running: "Checking the project…", done: "Checked the project" }],
   ["entity_schemas", { running: "Checking the data…", done: "Checked what can be edited" }],
   ["entity_search", { running: "Searching…", done: "Searched" }],
+  [
+    "project_newest_openable",
+    { running: "Looking for a version that opens…", done: "Looked for a version that opens" },
+  ],
   ["entity_get", { running: "Reading records…", done: "Read a record" }],
   ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],

@@ -406,6 +406,25 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
+    let p_newest = Arc::clone(&platform);
+    add(
+        reg,
+        "project_newest_openable",
+        "Find the newest version that opens, for a project whose latest version doesn't.",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_newest);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let found = c.writer.newest_openable(&r.project_id, platform).await?;
+                let (head_rev, rev) = found;
+                to_json(&json!({"head_rev": head_rev, "rev": rev}))
+            }
+        },
+    )?;
+
     let (p_caps, c_diff) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,

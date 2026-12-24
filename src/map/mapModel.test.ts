@@ -103,8 +103,7 @@ function makeEventRecord(overrides?: Partial<EntityRecord["fields"]>): EntityRec
       trainer_range: { kind: "u16", value: 2 },
       script_ptr: { kind: "pointer", value: 0x08100020 },
       script_offset: { kind: "u32", value: 0x00100020 },
-      linked_trainer_id: { kind: "text", value: "42" },
-      linked_trainer_schema: { kind: "text", value: "trainers" },
+      linked_trainer: { kind: "entity_ref", value: "42" },
       ...overrides,
     },
   };
@@ -157,21 +156,16 @@ describe("parseMapEventRecord", () => {
       scriptPtr: 0x08100020,
       scriptOffset: 0x00100020,
       linkedTrainerId: "42",
-      linkedTrainerSchema: "trainers",
     });
   });
 
-  it("normalizes empty linked trainer strings to null", () => {
-    const res = parseMapEventRecord(
-      makeEventRecord({
-        linked_trainer_id: { kind: "text", value: "" },
-        linked_trainer_schema: { kind: "text", value: "" },
-      }),
-    );
+  it("reads someone with no fight and no sight range", () => {
+    const { linked_trainer, trainer_range, ...fields } = makeEventRecord().fields;
+    const res = parseMapEventRecord({ ...makeEventRecord(), fields });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.value.linkedTrainerId).toBeNull();
-    expect(res.value.linkedTrainerSchema).toBeNull();
+    expect(res.value.trainerRange).toBe(0);
   });
 });
 
@@ -249,7 +243,6 @@ describe("hitTestMapEvent", () => {
       scriptPtr: 0,
       scriptOffset: 0,
       linkedTrainerId: null,
-      linkedTrainerSchema: null,
     },
     {
       id: "0:0:1",
@@ -263,7 +256,6 @@ describe("hitTestMapEvent", () => {
       scriptPtr: 0x08001000,
       scriptOffset: 0x1000,
       linkedTrainerId: "7",
-      linkedTrainerSchema: "trainers",
     },
   ];
 

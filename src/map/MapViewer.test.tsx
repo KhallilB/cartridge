@@ -70,8 +70,7 @@ function makeEventPayload(
         trainer_range: { kind: "u16", value: tid ? 3 : 0 },
         script_ptr: { kind: "pointer", value: tid ? 0x08100040 : 0x08100010 },
         script_offset: { kind: "u32", value: tid ? 0x00100040 : 0x00100010 },
-        linked_trainer_id: { kind: "text", value: tid },
-        linked_trainer_schema: { kind: "text", value: tid ? "trainers" : "" },
+        ...(tid ? { linked_trainer: { kind: "entity_ref", value: tid } } : {}),
       },
     },
   };
@@ -160,7 +159,18 @@ function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
 }
 
 const SCHEMAS = [
-  { id: "map_events", label: "Events", fields: [] },
+  {
+    id: "map_events",
+    label: "Events",
+    fields: [
+      {
+        name: "linked_trainer",
+        label: "Linked Trainer",
+        field_type: { kind: "entity_ref", target_schema: "trainers" },
+        constraints: { min: null, max: null, readonly: true },
+      },
+    ],
+  },
   { id: "trainers", label: "Rivals", fields: [] },
 ] as const;
 

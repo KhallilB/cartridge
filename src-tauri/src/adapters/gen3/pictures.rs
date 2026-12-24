@@ -32,6 +32,15 @@ pub enum PictureSetConfig {
     ObjectSprites(ObjectSprites),
 }
 
+impl PictureSetConfig {
+    pub(super) fn count(&self) -> usize {
+        match self {
+            Self::CompressedTiles(set) => set.count,
+            Self::ObjectSprites(set) => set.count,
+        }
+    }
+}
+
 /// Two tables of numbered entries, one for tiles and one for colours.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -289,11 +298,7 @@ impl<'a> PictureReader<'a> {
 
     fn index(&self, picture: u32) -> Option<usize> {
         let index = usize::try_from(picture).ok()?;
-        let count = match self.set {
-            PictureSetConfig::CompressedTiles(set) => set.count,
-            PictureSetConfig::ObjectSprites(set) => set.count,
-        };
-        (index < count).then_some(index)
+        (index < self.set.count()).then_some(index)
     }
 }
 

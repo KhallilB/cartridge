@@ -165,21 +165,14 @@ fn resolves_npc_events_to_linked_trainer_ids_and_script_offsets() {
         Some(&FieldValue::U32(0x0E00))
     );
     assert_eq!(
-        npc.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text("1".into()))
-    );
-    assert_eq!(
-        npc.fields.get("linked_trainer_schema"),
-        Some(&FieldValue::Text("trainers".into()))
+        npc.fields.get("linked_trainer"),
+        Some(&FieldValue::EntityRef("1".into()))
     );
 
     let regular = adapter
         .read_entity(&rom, "map_events", &EntityId::from("0:0:1"))
         .expect("read regular NPC");
-    assert_eq!(
-        regular.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text(String::new()))
-    );
+    assert_eq!(regular.fields.get("linked_trainer"), None);
 
     let ro_edit = StagedEdit {
         schema_id: "maps".into(),
@@ -196,10 +189,7 @@ fn resolves_npc_events_to_linked_trainer_ids_and_script_offsets() {
     let broken = adapter
         .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))
         .expect("read NPC with an invalid script pointer");
-    assert_eq!(
-        broken.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text(String::new()))
-    );
+    assert_eq!(broken.fields.get("linked_trainer"), None);
     assert_eq!(
         broken.fields.get("script_ptr"),
         Some(&FieldValue::Pointer(0x0200_0000))
@@ -215,26 +205,26 @@ fn shipped_profile_links_only_battle_types_with_a_fixed_opponent() {
     let (mut rom, adapter) = synthetic_map_adapter_fixture();
     // Emerald: 5 and 7 are rematches, 9 is Battle Pyramid, 12 is Trainer Hill, 13 is undefined.
     for (battle_type, linked) in [
-        (0u8, "1"),
-        (1, "1"),
-        (2, "1"),
-        (3, "1"),
-        (4, "1"),
-        (5, ""),
-        (6, "1"),
-        (7, ""),
-        (8, "1"),
-        (9, ""),
-        (12, ""),
-        (13, ""),
+        (0u8, Some("1")),
+        (1, Some("1")),
+        (2, Some("1")),
+        (3, Some("1")),
+        (4, Some("1")),
+        (5, None),
+        (6, Some("1")),
+        (7, None),
+        (8, Some("1")),
+        (9, None),
+        (12, None),
+        (13, None),
     ] {
         rom[0x0E03] = battle_type;
         let npc = adapter
             .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))
             .expect("read trainer NPC");
         assert_eq!(
-            npc.fields.get("linked_trainer_id"),
-            Some(&FieldValue::Text(linked.into())),
+            npc.fields.get("linked_trainer"),
+            linked.map(|id| FieldValue::EntityRef(id.into())).as_ref(),
             "battle type {battle_type}"
         );
     }
@@ -329,8 +319,8 @@ async fn entity_queries_expose_decoded_maps_and_npc_links_via_schema_agnostic_dt
     )
     .expect("parse event");
     assert_eq!(
-        ev_get.record.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text("1".into()))
+        ev_get.record.fields.get("linked_trainer"),
+        Some(&FieldValue::EntityRef("1".into()))
     );
 
     let _ = fs::remove_dir_all(&dir);
@@ -410,14 +400,14 @@ fn every_map_and_character_field_a_byte_changes_is_located() {
                 .filter(|at| at.schema_id == schema && at.id.as_str() == id)
                 .map(|at| at.field)
                 .collect();
-            let old = read(&before);
-            for (field, value) in read(&after) {
-                // Both follow from script_ptr and linked_trainer_id, which are located.
-                if ["script_offset", "linked_trainer_schema"].contains(&field.as_str()) {
+            let (old, new) = (read(&before), read(&after));
+            for field in old.keys().chain(new.keys()) {
+                // It follows from script_ptr, which is located.
+                if field == "script_offset" {
                     continue;
                 }
                 assert!(
-                    old.get(&field) == Some(&value) || located.contains(&field),
+                    old.get(field) == new.get(field) || located.contains(field),
                     "0x{offset:X} changes {field}, located {located:?}"
                 );
             }
@@ -463,13 +453,13 @@ fn named_changes(from_edits: &[(usize, u8)], to_edits: &[(usize, u8)]) -> serde_
 #[test]
 fn a_battle_type_change_is_never_hidden_behind_the_linked_trainer() {
     for (why, edits, linked_after) in [
-        ("still linked", vec![(0x0E03, 4u8), (0x0E04, 2)], "2"),
-        ("no longer linked", vec![(0x0E03, 5)], ""),
+        ("still linked", vec![(0x0E03, 4u8), (0x0E04, 2)], json!("2")),
+        ("no longer linked", vec![(0x0E03, 5)], json!(null)),
     ] {
         assert_eq!(
             named_changes(&[], &edits),
             json!({
-                "changes": [["linked_trainer_id", "1", linked_after]],
+                "changes": [["linked_trainer", "1", linked_after]],
                 "unnamed": [{"offset": 0x0E03, "len": 1}]
             }),
             "{why}"

@@ -25,6 +25,7 @@ import {
   type MapView,
   decodeMapRgba,
   formatScriptRef,
+  linkTarget,
   loadMapSnapshot,
 } from "./mapModel";
 import "./map.css";
@@ -144,9 +145,10 @@ export function MapViewer({
       ? (viewer.events.find((e) => e.id === selectedEventId) ?? null)
       : null;
 
-  const linkedLabel = (schemaId: string | null, entityId: string | null) => {
-    if (!schemaId || !entityId) return "None";
-    const name = schemas.find((s) => s.id === schemaId)?.label ?? schemaId;
+  const linkSchema = linkTarget(schemas);
+  const linkedLabel = (entityId: string | null) => {
+    if (!linkSchema || !entityId) return "None";
+    const name = schemas.find((s) => s.id === linkSchema)?.label ?? linkSchema;
     return `${name} ${entityId}`;
   };
 
@@ -154,11 +156,11 @@ export function MapViewer({
 
   const activateEvent = (ev: MapEventMarker | null) => {
     setSelectedEventId(ev?.id ?? null);
-    if (ev?.linkedTrainerId && ev.linkedTrainerSchema) {
+    if (ev?.linkedTrainerId && linkSchema) {
       onSelectLinkedEntity({
-        schemaId: ev.linkedTrainerSchema,
+        schemaId: linkSchema,
         entityId: ev.linkedTrainerId,
-        label: linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId),
+        label: linkedLabel(ev.linkedTrainerId),
       });
     }
   };
@@ -278,9 +280,7 @@ export function MapViewer({
                       <span className="crt-voice-names">NPC #{ev.localId}</span>
                       <span className="wb-palette-meta crt-voice-counts">
                         ({ev.x}, {ev.y})
-                        {ev.linkedTrainerId
-                          ? ` · ${linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId)}`
-                          : ""}
+                        {ev.linkedTrainerId ? ` · ${linkedLabel(ev.linkedTrainerId)}` : ""}
                       </span>
                     </button>
                   </li>
@@ -292,9 +292,7 @@ export function MapViewer({
                 <dt>Script</dt>
                 <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
                 <dt>Linked record</dt>
-                <dd>
-                  {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
-                </dd>
+                <dd>{linkedLabel(selectedEvent.linkedTrainerId)}</dd>
               </dl>
             )}
           </aside>

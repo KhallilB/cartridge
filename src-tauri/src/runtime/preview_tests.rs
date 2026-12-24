@@ -63,7 +63,7 @@ impl Studio {
         self.call("entity_batch_propose", params).await
     }
 
-    pub(super) async fn save(&self, rev: i64, edits: Value) {
+    pub(crate) async fn save(&self, rev: i64, edits: Value) {
         let proposal = self.propose(rev, edits).await.expect("propose");
         self.call(
             "changes_commit",
@@ -139,13 +139,13 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
 }
 
 /// Previews, saves and reads back each value in turn, each on top of the last. Returns how many.
-pub(super) async fn check_against_saving(
+pub(crate) async fn check_against_saving(
     studio: &Studio,
     adapter: &dyn GameAdapter,
-    id: &str,
+    (schema_id, id): (&str, &str),
     values_per_field: usize,
 ) -> usize {
-    let schema = adapter.schemas().iter().find(|s| s.id == "trainers");
+    let schema = adapter.schemas().iter().find(|s| s.id == schema_id);
     // Party size last, because a smaller party has fewer members to edit.
     let (size, others): (Vec<_>, Vec<_>) = schema
         .expect("schema")
@@ -155,14 +155,14 @@ pub(super) async fn check_against_saving(
     let mut rev = 0;
     for field in others.into_iter().chain(size) {
         let open = studio
-            .preview(json!([{"schema_id": "trainers", "entity_id": id, "fields": {}}]))
+            .preview(json!([{"schema_id": schema_id, "entity_id": id, "fields": {}}]))
             .await;
         let view: RecordView =
             serde_json::from_value(open["records"][0]["before"].clone()).expect("view");
         let values = other_values(field, &view);
         for value in values.into_iter().take(values_per_field) {
             let edits =
-                json!([{"schema_id": "trainers", "entity_id": id, "fields": {&field.name: value}}]);
+                json!([{"schema_id": schema_id, "entity_id": id, "fields": {&field.name: value}}]);
             let preview = studio.preview(edits.clone()).await;
             let shown = &preview["records"][0];
             assert_eq!(shown["error"], Value::Null, "{}", field.name);
@@ -176,7 +176,7 @@ pub(super) async fn check_against_saving(
             let saved = studio
                 .call(
                     "entity_get",
-                    json!({"project_id": "p1", "schema_id": "trainers", "entity_id": id}),
+                    json!({"project_id": "p1", "schema_id": schema_id, "entity_id": id}),
                 )
                 .await
                 .expect("entity_get");
@@ -186,7 +186,7 @@ pub(super) async fn check_against_saving(
             }
             // entity_get leaves the outcome out, so compare that with the saved version's own view.
             let reopened = studio
-                .preview(json!([{"schema_id": "trainers", "entity_id": id, "fields": {}}]))
+                .preview(json!([{"schema_id": schema_id, "entity_id": id, "fields": {}}]))
                 .await;
             assert_eq!(
                 shown["after"], reopened["records"][0]["before"],
@@ -203,7 +203,10 @@ async fn after_equals_what_saving_produces() {
     let studio = Studio::emerald("preview-saves").await;
     let (_, adapter) = synthetic_emerald_fixture();
     // Name, class, picture, music, gender, two members' species and level, party size.
-    assert_eq!(check_against_saving(&studio, &adapter, "1", 1).await, 10);
+    assert_eq!(
+        check_against_saving(&studio, &adapter, ("trainers", "1"), 1).await,
+        10
+    );
 }
 
 #[tokio::test]

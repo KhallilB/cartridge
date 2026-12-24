@@ -4,6 +4,8 @@
 mod boats;
 #[path = "made_up/guild.rs"]
 mod guild;
+#[path = "made_up/market.rs"]
+mod market;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -28,6 +30,7 @@ use tauri::Manager;
 
 use boats::{boat_rom, BoatAdapter};
 use guild::{guild_rom, GuildAdapter, COINS_AT};
+use market::{market_rom, MarketAdapter, PRICES_AT};
 
 struct Studio {
     dir: PathBuf,
@@ -287,4 +290,98 @@ async fn an_edit_cannot_break_a_limit_it_brings() {
     let fits = json!({"edits": [person(0, 4)]});
     let fits = studio.call("change_preview", fits).await;
     assert_eq!(fits["records"][0]["error"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_game_unlike_pokemon_moves_a_person_on_its_map() {
+    let studio = Studio::open("market", &market_rom(), Arc::new(MarketAdapter::new())).await;
+    let look = async || {
+        let answer = studio.call("map_look", json!({"map_id": "square"})).await;
+        answer["look"].clone()
+    };
+    let before = look().await;
+    let orla = &before["marks"][0];
+    assert_eq!((&orla["x"], &orla["y"]), (&json!(1), &json!(0)));
+
+    // The mark alone says which record to edit.
+    let move_to = |column: u8, row: u8| {
+        json!({
+            "schema_id": orla["record"]["schema_id"], "entity_id": orla["record"]["id"],
+            "fields": {
+                "column": {"kind": "u8", "value": column},
+                "row": {"kind": "u8", "value": row}
+            }
+        })
+    };
+    let preview = async |edit: Value| {
+        let shown = studio.call("change_preview", json!({"edits": [edit]}));
+        shown.await["records"][0].clone()
+    };
+    let off = preview(move_to(6, 0)).await;
+    assert_eq!(off["error"], "Column: must be 0 to 5");
+    let shown = preview(move_to(3, 2)).await;
+    assert_eq!(shown["error"], Value::Null);
+    assert_eq!(look().await, before, "a preview moves nobody");
+
+    let mut suggestion = move_to(3, 2);
+    suggestion["request_id"] = json!("r1");
+    suggestion["expected_revision"] = json!(0);
+    let suggestion = studio.call("entity_propose", suggestion).await;
+    let approve = json!({"proposal_id": suggestion["id"]});
+    studio.call("changes_commit", approve).await;
+
+    let mut expected = before.clone();
+    expected["marks"][0]["x"] = json!(3);
+    expected["marks"][0]["y"] = json!(2);
+    assert_eq!(look().await, expected);
+    let mut unchanged = move_to(0, 0);
+    unchanged["fields"] = json!({});
+    assert_eq!(preview(unchanged).await["before"], shown["after"]);
+}
+
+#[tokio::test]
+async fn bytes_that_add_a_value_people_can_edit_are_refused_by_name() {
+    let studio = Studio::open("prices", &market_rom(), Arc::new(MarketAdapter::new())).await;
+    let use_the_record = |name: &str| {
+        format!("This changes Price on {name}. Suggest it with entity_propose, so the person sees it before and after.")
+    };
+    let (orla, fenwick) = (PRICES_AT, PRICES_AT + 1);
+    let cannot_read = "After this, Cartridge couldn't read Fenwick. Suggest changes to it with entity_propose, so the person sees them before and after.";
+    for (prices, reason) in [
+        (vec![(orla, 9)], use_the_record("Orla")),
+        (vec![(fenwick, 40)], use_the_record("Fenwick")),
+        // Only one of each pair could be given through the record.
+        (vec![(orla, 9), (fenwick, 100)], use_the_record("Orla")),
+        (vec![(orla, 10), (fenwick, 40)], use_the_record("Fenwick")),
+        // None of these could be given through the record.
+        (
+            vec![(orla, 10)],
+            "Orla: Price: Top-row sellers ask 9 or less".into(),
+        ),
+        (
+            vec![(fenwick, 100)],
+            "Fenwick: Price: must be 1 to 99".into(),
+        ),
+        (vec![(fenwick, 255)], cannot_read.into()),
+    ] {
+        let part = |(at, price)| json!({"name": "What it costs", "offset": at, "bytes": [price]});
+        let patches: Vec<Value> = prices.into_iter().map(part).collect();
+        let suggestion = json!({
+            "id": "price", "project_id": "p1", "request_id": "price", "expected_revision": 0,
+            "what_changes": "Someone at the market starts to sell",
+            "patches": patches
+        });
+        let dispatched = studio
+            .registry
+            .dispatch("changes_propose", suggestion, &studio.person);
+        let why = dispatched.await.expect_err(&reason).to_string();
+        assert_eq!(why, reason);
+    }
+    // The advice works.
+    let price = json!({
+        "schema_id": "sellers", "entity_id": "0", "request_id": "r1", "expected_revision": 0,
+        "fields": {"price": {"kind": "u8", "value": 9}}
+    });
+    let suggestion = studio.call("entity_propose", price).await;
+    assert_eq!(suggestion["status"], "pending");
 }

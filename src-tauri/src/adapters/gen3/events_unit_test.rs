@@ -85,7 +85,6 @@ fn parses_npc_links_null_ptrs_multibyte_opcodes_and_out_of_range_trainers() {
     let mut no_types = events.clone();
     no_types.fixed_opponent_battle_types.clear();
     assert!(validate_map_configs(Some(&maps), Some(&no_types), rom.len(), &tables).is_err());
-    assert_eq!(map_events_schema(&events).id, "map_events");
 
     let names = MapNames::open(&rom, &maps, &Default::default(), None);
     let list = list_map_events(&rom, &maps, &events, 3, &names).expect("list events");
@@ -97,28 +96,19 @@ fn parses_npc_links_null_ptrs_multibyte_opcodes_and_out_of_range_trainers() {
         Some(&FieldValue::U32(0x0800))
     );
     assert_eq!(
-        npc0.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text("2".into()))
+        npc0.fields.get("linked_trainer"),
+        Some(&FieldValue::EntityRef("2".into()))
     );
 
     let npc1 = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:1")).expect("npc1");
     assert_eq!(npc1.fields.get("script_offset"), Some(&FieldValue::U32(0)));
-    assert_eq!(
-        npc1.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text(String::new()))
-    );
+    assert_eq!(npc1.fields.get("linked_trainer"), None);
 
     let npc2 = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:2")).expect("npc2");
-    assert_eq!(
-        npc2.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text(String::new()))
-    );
+    assert_eq!(npc2.fields.get("linked_trainer"), None);
 
     let npc3 = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:3")).expect("npc3");
-    assert_eq!(
-        npc3.fields.get("linked_trainer_id"),
-        Some(&FieldValue::Text(String::new()))
-    );
+    assert_eq!(npc3.fields.get("linked_trainer"), None);
 }
 
 #[test]
@@ -141,10 +131,7 @@ fn unlinks_unreadable_scripts_and_rejects_divergent_bank_pointers() {
     ] {
         rom[0x0710..0x0714].copy_from_slice(&ptr.to_le_bytes());
         let npc = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:0")).expect("npc0");
-        assert_eq!(
-            npc.fields.get("linked_trainer_id"),
-            Some(&FieldValue::Text(String::new()))
-        );
+        assert_eq!(npc.fields.get("linked_trainer"), None);
         assert_eq!(
             npc.fields.get("script_offset"),
             Some(&FieldValue::U32(offset))

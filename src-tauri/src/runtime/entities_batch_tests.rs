@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -359,6 +359,53 @@ async fn one_request_id_can_be_used_in_several_projects() {
                 .await
                 .unwrap_or_else(|e| panic!("{command} in {project}: {e:?}"));
             assert_eq!(proposal["project_id"], project);
+        }
+    }
+}
+
+#[tokio::test]
+async fn edit_tools_tell_agents_how_to_write_a_field() {
+    let (_dir, reg, ctx) = emerald_project("field-shape").await;
+    let commands = reg.list_commands(&BTreeSet::new());
+    let in_edits = "/properties/edits/items/properties/fields";
+    for (tool, fields) in [
+        ("entity_propose", "/properties/fields"),
+        ("entity_batch_propose", in_edits),
+        ("change_preview", in_edits),
+    ] {
+        let meta = commands.iter().find(|m| m.name == tool).expect("tool");
+        let shape = meta.input_schema.pointer(fields).expect("fields schema");
+        assert_eq!(
+            shape["additionalProperties"]["required"],
+            json!(["kind", "value"]),
+            "{tool}"
+        );
+    }
+    for (field, plain, wanted) in [
+        (
+            "party_0_lvl",
+            json!(20),
+            r#"Party 1 Level: send a whole number as {"kind":"u8","value":20}"#,
+        ),
+        (
+            "trainer_name",
+            json!("JO"),
+            r#"Trainer Name: send it as entity_get returns it, such as {"kind":"u8","value":30}"#,
+        ),
+    ] {
+        let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {field: plain}});
+        let mut single = edit.clone();
+        single["project_id"] = "p1".into();
+        single["request_id"] = "plain".into();
+        single["expected_revision"] = 0.into();
+        let batch = json!({"project_id": "p1", "request_id": "plain", "expected_revision": 0, "edits": [edit]});
+        for (tool, args) in [("entity_propose", single), ("entity_batch_propose", batch)] {
+            let err = reg
+                .dispatch(tool, args, &ctx)
+                .await
+                .expect_err("plain value");
+            assert_eq!(err.code(), "INVALID_PARAMS");
+            assert!(err.to_string().ends_with(wanted), "{tool}: {err}");
         }
     }
 }

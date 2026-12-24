@@ -9,6 +9,31 @@ use crate::sdk::*;
 
 const MAP_EVENTS_SIZE: usize = 20;
 pub(super) const OBJECT_EVENT_SIZE: usize = 24;
+pub(super) const DOOR_SIZE: usize = 8;
+pub(super) const SIGN_SIZE: usize = 12;
+
+/// One of the lists of things on a map: where its count and address are, and an entry's size.
+pub(super) struct EventList {
+    count_at: usize,
+    pointer_at: usize,
+    entry_size: usize,
+}
+
+const PEOPLE: EventList = EventList {
+    count_at: 0,
+    pointer_at: 4,
+    entry_size: OBJECT_EVENT_SIZE,
+};
+pub(super) const DOORS: EventList = EventList {
+    count_at: 1,
+    pointer_at: 8,
+    entry_size: DOOR_SIZE,
+};
+pub(super) const SIGNS: EventList = EventList {
+    count_at: 3,
+    pointer_at: 16,
+    entry_size: SIGN_SIZE,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +44,27 @@ pub struct MapEventsConfig {
     /// Other types pick their opponent while the game runs, so their trainer id is a placeholder.
     pub fixed_opponent_battle_types: Vec<u8>,
     pub max_script_scan_bytes: usize,
+    /// Trainer types that fight whoever they see.
+    #[serde(default)]
+    pub sight_types: Vec<u16>,
+    /// Those of them that see every way, however they move.
+    #[serde(default)]
+    pub sight_all_ways_types: Vec<u16>,
+    /// The furthest anyone sees, in squares.
+    #[serde(default)]
+    pub max_sight: u16,
+    /// From this number up, the game picks the sprite while it runs.
+    pub runtime_sprites_from: Option<u8>,
+    #[serde(default)]
+    pub directions: Vec<LookConfig>,
+}
+
+/// Where people who move in one of these ways look.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookConfig {
+    pub moves: Vec<u8>,
+    pub look: Vec<Direction>,
 }
 
 pub fn validate_map_configs(
@@ -58,6 +104,21 @@ pub fn validate_map_configs(
             || e.fixed_opponent_battle_types.is_empty()
         {
             return fail("invalid map_events table config");
+        }
+        if e.directions.iter().any(|d| d.look.is_empty()) {
+            return fail("map_events directions must say where people look");
+        }
+        let mut listed = BTreeSet::new();
+        let mut moves = e.directions.iter().flat_map(|d| &d.moves);
+        if moves.any(|movement| !listed.insert(movement)) {
+            return fail("map_events directions list a movement twice");
+        }
+        let sees = |t| e.sight_types.contains(t);
+        if !e.sight_all_ways_types.iter().all(sees) {
+            return fail("map_events sight_all_ways_types must be in sight_types too");
+        }
+        if !e.sight_types.is_empty() && e.max_sight == 0 {
+            return fail("map_events sight_types need max_sight");
         }
     }
     Ok(())
@@ -297,6 +358,17 @@ pub(super) fn resolve_object_events<'a>(
     bank: usize,
     map_idx: usize,
 ) -> Result<(usize, &'a [u8]), AdapterError> {
+    resolve_event_list(rom, cfg, bank, map_idx, &PEOPLE)
+}
+
+/// Returns where the list's entries start, and their bytes.
+pub(super) fn resolve_event_list<'a>(
+    rom: &'a [u8],
+    cfg: &MapTableConfig,
+    bank: usize,
+    map_idx: usize,
+    list: &EventList,
+) -> Result<(usize, &'a [u8]), AdapterError> {
     let events_ptr = u32_at(map_header(rom, cfg, bank, map_idx)?, 4)?;
     if events_ptr == 0 {
         return Ok((0, &[]));
@@ -306,12 +378,13 @@ pub(super) fn resolve_object_events<'a>(
         gba_ptr_to_offset(events_ptr, rom.len())?,
         MAP_EVENTS_SIZE,
     )?;
-    let (count, obj_ptr) = (ev[0], u32_at(ev, 4)?);
-    if count == 0 && obj_ptr == 0 {
+    let count = ev.get(list.count_at).copied().unwrap_or_default();
+    let list_ptr = u32_at(ev, list.pointer_at)?;
+    if count == 0 && list_ptr == 0 {
         return Ok((0, &[]));
     }
-    let start = gba_ptr_to_offset(obj_ptr, rom.len())?;
-    let len = usize::from(count).saturating_mul(OBJECT_EVENT_SIZE);
+    let start = gba_ptr_to_offset(list_ptr, rom.len())?;
+    let len = usize::from(count).saturating_mul(list.entry_size);
     Ok((start, rom_slice(rom, start, len)?))
 }
 

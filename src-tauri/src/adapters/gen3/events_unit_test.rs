@@ -66,6 +66,11 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
         linked_trainer_schema: "trainers".into(),
         fixed_opponent_battle_types: vec![0],
         max_script_scan_bytes: 64,
+        sight_types: Vec::new(),
+        sight_all_ways_types: Vec::new(),
+        max_sight: 0,
+        runtime_sprites_from: None,
+        directions: Vec::new(),
     };
     (rom, maps, events)
 }

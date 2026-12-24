@@ -82,25 +82,21 @@ pub(crate) fn list_maps(
     cfg.places().map(summary).collect()
 }
 
-/// The number of the area a map belongs to.
-pub(crate) fn area_id(rom: &[u8], cfg: &MapTableConfig, bank: usize, index: usize) -> Option<u8> {
-    map_header(rom, cfg, bank, index).ok()?.get(0x14).copied()
+/// A map's size, its squares, and the block that says where its art is.
+pub(crate) struct MapLayout<'a> {
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) grid: &'a [u8],
+    block: &'a [u8],
 }
 
-pub fn read_map(
-    rom: &[u8],
-    cfg: &MapTableConfig,
-    id: &EntityId,
-) -> Result<EntityRecord, AdapterError> {
-    let (bank, map_idx) = parse_map_id(id, cfg)?;
-    let hdr = map_header(rom, cfg, bank, map_idx)?;
-    let (layout_ptr, events_ptr) = (u32_at(hdr, 0)?, u32_at(hdr, 4)?);
-    let layout = rom_slice(
+pub(crate) fn read_layout<'a>(rom: &'a [u8], header: &[u8]) -> Result<MapLayout<'a>, AdapterError> {
+    let block = rom_slice(
         rom,
-        gba_ptr_to_offset(layout_ptr, rom.len())?,
+        gba_ptr_to_offset(u32_at(header, 0)?, rom.len())?,
         MAP_LAYOUT_SIZE,
     )?;
-    let (width, height) = (u32_at(layout, 0)?, u32_at(layout, 4)?);
+    let (width, height) = (u32_at(block, 0)?, u32_at(block, 4)?);
     let tile_count = (width as usize).checked_mul(height as usize);
     if width == 0
         || height == 0
@@ -113,21 +109,43 @@ pub fn read_map(
     let grid_len = tile_count
         .and_then(|n| n.checked_mul(2))
         .ok_or_else(|| codec("grid overflow"))?;
-    let metatile_grid = rom_slice(
-        rom,
-        gba_ptr_to_offset(u32_at(layout, 0x0C)?, rom.len())?,
-        grid_len,
-    )?
-    .to_vec();
+    let grid_at = gba_ptr_to_offset(u32_at(block, 0x0C)?, rom.len())?;
+    Ok(MapLayout {
+        width,
+        height,
+        grid: rom_slice(rom, grid_at, grid_len)?,
+        block,
+    })
+}
+
+/// The number of the area a map belongs to.
+pub(crate) fn area_id(rom: &[u8], cfg: &MapTableConfig, bank: usize, index: usize) -> Option<u8> {
+    map_header(rom, cfg, bank, index).ok()?.get(0x14).copied()
+}
+
+pub fn read_map(
+    rom: &[u8],
+    cfg: &MapTableConfig,
+    id: &EntityId,
+) -> Result<EntityRecord, AdapterError> {
+    let (bank, map_idx) = parse_map_id(id, cfg)?;
+    let hdr = map_header(rom, cfg, bank, map_idx)?;
+    let events_ptr = u32_at(hdr, 4)?;
+    let MapLayout {
+        width,
+        height,
+        grid,
+        block,
+    } = read_layout(rom, hdr)?;
 
     let primary = decode_tileset(
         rom,
-        u32_at(layout, 0x10)?,
+        u32_at(block, 0x10)?,
         cfg.tiles_per_primary,
         cfg.primary_metatile_count,
         cfg.total_palettes,
     )?;
-    let sec_ptr = u32_at(layout, 0x14)?;
+    let sec_ptr = u32_at(block, 0x14)?;
     let secondary = if sec_ptr != 0 {
         Some(decode_tileset(
             rom,
@@ -183,7 +201,7 @@ pub fn read_map(
         ("region_map_section_id", U8(hdr[0x14])),
         ("width", U32(width)),
         ("height", U32(height)),
-        ("metatile_grid", Bytes(metatile_grid)),
+        ("metatile_grid", Bytes(grid.to_vec())),
         ("primary_tiles", Bytes(primary.tiles)),
         ("secondary_tiles", Bytes(sec_tiles)),
         ("primary_metatiles", Bytes(primary.metatiles)),
@@ -275,7 +293,10 @@ pub(crate) fn resolve_map_header_offset(
     )
 }
 
-fn parse_map_id(id: &EntityId, cfg: &MapTableConfig) -> Result<(usize, usize), AdapterError> {
+pub(crate) fn parse_map_id(
+    id: &EntityId,
+    cfg: &MapTableConfig,
+) -> Result<(usize, usize), AdapterError> {
     let unknown = || AdapterError::UnknownEntity {
         schema_id: "maps".into(),
         id: id.clone(),

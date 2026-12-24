@@ -226,6 +226,17 @@ pub enum AdapterError {
 }
 
 impl AdapterError {
+    /// What a game without maps answers when asked for one.
+    pub fn maps_unsupported(map: &EntityId) -> Self {
+        let capability = CapabilityKind::MapView;
+        let mut diagnostic = AuthoringDiagnostic::unsupported_capability(capability, map.as_str());
+        diagnostic.message = "Cartridge can't show maps for this game".to_string();
+        Self::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(diagnostic),
+        }
+    }
+
     /// Errors that already name the record, or concern the whole ROM, pass through.
     pub fn in_record(self, edit: &StagedEdit) -> Self {
         match self {
@@ -419,13 +430,7 @@ pub trait GameAdapter: Send + Sync {
     /// The whole of one map: its squares and what stands on them.
     fn map_look(&self, rom: &[u8], map: &EntityId) -> Result<MapLook, AdapterError> {
         let _ = rom;
-        let capability = CapabilityKind::MapView;
-        let mut diagnostic = AuthoringDiagnostic::unsupported_capability(capability, map.as_str());
-        diagnostic.message = "Cartridge can't show maps for this game".to_string();
-        Err(AdapterError::UnsupportedCapability {
-            capability,
-            diagnostic: Box::new(diagnostic),
-        })
+        Err(AdapterError::maps_unsupported(map))
     }
 
     /// Pixels for one picture in a set.

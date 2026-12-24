@@ -66,7 +66,7 @@ A supported game's maps are not a grid of squares, its people are not fixed-size
 ## Adoption
 Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. Nothing is built yet. It lands in this order, each step waiting on the one before:
 
-1. Read a map: `map_look`, names and marks ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
+1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names and marks in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
 2. Editable map people ([CRT-099](../../.waveboard/tasks/CRT-099.md)).
 3. See the map: names and pick ([CRT-100](../../.waveboard/tasks/CRT-100.md)), then camera and sprites ([CRT-101](../../.waveboard/tasks/CRT-101.md)).
 4. Edit by hand: editor ([CRT-102](../../.waveboard/tasks/CRT-102.md)), moving ([CRT-103](../../.waveboard/tasks/CRT-103.md)), full window ([CRT-104](../../.waveboard/tasks/CRT-104.md)).

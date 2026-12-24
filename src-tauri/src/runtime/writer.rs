@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -6,11 +7,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::persistence::blobs::BlobStore;
 use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
-    Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
-    MAX_EVENTS_POLL_BYTES, MAX_PROJECT_LIST_BYTES,
+    Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, BY_PROPOSAL,
+    MAX_CHECKPOINT_LIST_BYTES, MAX_EVENTS_POLL_BYTES, MAX_PROJECT_LIST_BYTES,
 };
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
@@ -231,6 +233,18 @@ pub struct ProposalDraft {
     pub request_id: String,
     pub expected_revision: i64,
     pub patch_json: String,
+}
+
+/// A project's versions, oldest first, and what naming some of them needs.
+pub(super) struct History {
+    pub(super) base_sha256: String,
+    pub(super) blobs: BlobStore,
+    pub(super) versions: Vec<Revision>,
+    /// The newest version's first.
+    pub(super) checkpoints: Vec<Checkpoint>,
+    pub(super) wanted: Range<i64>,
+    /// The stored suggestion behind each wanted version that has one.
+    pub(super) made_by: BTreeMap<i64, String>,
 }
 
 type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
@@ -868,6 +882,42 @@ impl ProjectWriter {
         self.exec(move |s, _| {
             let _ = s.get_project(&pid)?;
             s.list_revisions(&pid)
+        })
+        .await
+    }
+
+    /// All versions, and what naming the newest `limit` of those below `before` needs.
+    pub(super) async fn read_history(
+        &self,
+        pid: &str,
+        before: i64,
+        limit: usize,
+    ) -> Result<History, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let project = s.get_project(&pid)?;
+            let versions = s.list_revisions(&pid)?;
+            let end = before.min(project.head_rev.saturating_add(1));
+            let most = i64::try_from(limit).unwrap_or(i64::MAX);
+            let wanted = end.saturating_sub(most).max(0)..end;
+            let mut made_by = BTreeMap::new();
+            for version in versions.iter().filter(|v| wanted.contains(&v.rev)) {
+                if let Some(id) = version.summary.strip_prefix(BY_PROPOSAL) {
+                    match s.get_proposal(&pid, id) {
+                        Ok(proposal) => made_by.insert(version.rev, proposal.patch_json),
+                        Err(Pe::NotFound) => None,
+                        Err(e) => return Err(e),
+                    };
+                }
+            }
+            Ok(History {
+                checkpoints: s.list_checkpoints(&pid)?,
+                base_sha256: project.base_blob_sha256,
+                blobs: s.blobs().clone(),
+                versions,
+                wanted,
+                made_by,
+            })
         })
         .await
     }

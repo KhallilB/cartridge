@@ -184,21 +184,21 @@ fn trust(caller: &CallerKind) -> HandleTrust {
     }
 }
 
-/// One patch job at a time: encoding a 32 MiB ROM needs about 350 MiB of working memory.
+/// One job at a time: encoding a patch for a 32 MiB ROM needs about 350 MiB of working memory.
 #[derive(Clone)]
-struct JobSlot(Arc<Semaphore>);
+pub(super) struct JobSlot(Arc<Semaphore>);
 
 impl JobSlot {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self(Arc::new(Semaphore::new(1)))
     }
 
     /// Once started, `job` runs to completion even if the caller times out and stops waiting.
-    async fn run<T: Send + 'static>(
+    pub(super) async fn run<T: Send + 'static>(
         self,
         job: impl Future<Output = Result<T, RuntimeError>> + Send + 'static,
     ) -> Result<T, RuntimeError> {
-        let internal = |e: String| RuntimeError::Internal(format!("patch worker: {e}"));
+        let internal = |e: String| RuntimeError::Internal(format!("worker: {e}"));
         let permit = self.0.acquire_owned().await;
         let permit = permit.map_err(|e| internal(e.to_string()))?;
         let worker = tokio::spawn(async move {

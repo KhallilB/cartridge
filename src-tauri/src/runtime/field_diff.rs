@@ -208,7 +208,7 @@ fn changed_fields(
     })
 }
 
-type NamedValue = (Option<FieldValue>, Option<String>);
+pub(super) type NamedValue = (Option<FieldValue>, Option<String>);
 
 /// One value that differs between the versions.
 struct Changed<'a> {
@@ -232,19 +232,19 @@ impl Changed<'_> {
 }
 
 /// A record's values, and the names of those that have one.
-struct Values {
+pub(super) struct Values {
     fields: BTreeMap<String, FieldValue>,
     names: BTreeMap<String, String>,
 }
 
 impl Values {
-    fn take(&mut self, field: &str) -> NamedValue {
+    pub(super) fn take(&mut self, field: &str) -> NamedValue {
         (self.fields.remove(field), self.names.remove(field))
     }
 }
 
 /// One answer for each of `ids`, `None` when the record can't be read.
-fn read_named_values<'a, 'n>(
+pub(super) fn read_named_values<'a, 'n>(
     adapter: &'a dyn GameAdapter,
     rom: &'a [u8],
     schema_id: &'a str,

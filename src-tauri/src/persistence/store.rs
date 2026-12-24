@@ -45,6 +45,11 @@ pub const DEFAULT_EVENTS_POLL_LIMIT: usize = 50;
 pub const MAX_EVENTS_POLL_LIMIT: usize = 100;
 pub const MAX_EVENTS_POLL_BYTES: usize = 64 * 1024;
 
+/// How a version's summary says what made it.
+pub(crate) const BY_PROPOSAL: &str = "proposal:";
+pub(crate) const BY_UNDO: &str = "undo:";
+pub(crate) const BY_REWIND: &str = "Rewind to checkpoint: ";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
     RevisionConflict {
@@ -386,7 +391,7 @@ impl ProjectStore {
         let tx = self.tx()?;
         let head = check_committable(&tx, pid, prop_id, now)?;
         let sha = blobs.write_atomic(rom)?.as_str().to_owned();
-        let summary = format!("proposal:{prop_id}");
+        let summary = format!("{BY_PROPOSAL}{prop_id}");
         let rev = push_rev(&tx, pid, head, sha, summary, now)?;
         tx.execute(
             "UPDATE proposals SET status='committed' WHERE project_id=?1 AND id=?2",
@@ -443,7 +448,14 @@ impl ProjectStore {
         if !blobs.exists(&sha) {
             return Err(E::NotFound);
         }
-        let rev = push_rev(&tx, pid, head, sha, format!("undo:{target}"), unix_now())?;
+        let rev = push_rev(
+            &tx,
+            pid,
+            head,
+            sha,
+            format!("{BY_UNDO}{target}"),
+            unix_now(),
+        )?;
         tx.commit()?;
         Ok(rev)
     }
@@ -617,6 +629,14 @@ impl ProjectStore {
             .map(Some)
     }
 
+    /// All of them, the newest version's first.
+    pub(crate) fn list_checkpoints(&self, pid: &str) -> StoreResult<Vec<Checkpoint>> {
+        let mut st = self.conn.prepare(SEL_CHKS)?;
+        // SQLite reads a limit below zero as none.
+        let rows = st.query_map((pid, -1i64, 0i64), row_chk)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn list_checkpoints_page(
         &self,
         pid: &str,
@@ -706,14 +726,7 @@ impl ProjectStore {
             .optional()?
             .ok_or(E::NotFound)?;
         let _ = blobs.read_verified(&sha)?;
-        let rev = push_rev(
-            &tx,
-            pid,
-            head,
-            sha,
-            format!("Rewind to checkpoint: {label}"),
-            now,
-        )?;
+        let rev = push_rev(&tx, pid, head, sha, format!("{BY_REWIND}{label}"), now)?;
         tx.commit()?;
         Ok(rev)
     }

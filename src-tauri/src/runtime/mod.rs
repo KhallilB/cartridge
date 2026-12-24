@@ -12,6 +12,7 @@ pub mod preview;
 pub mod project;
 pub mod registry;
 mod staged_edits;
+pub mod version_names;
 pub mod workspace;
 pub mod writer;
 

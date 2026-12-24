@@ -17,7 +17,7 @@ use crate::sdk::{
     GameAdapter, PlatformAdapter, StagedEdit,
 };
 
-const MAX_WORDS: usize = 200;
+pub(super) const MAX_WORDS: usize = 200;
 const MAX_NAME: usize = 60;
 
 /// What reads a game's records, to keep byte suggestions away from them.
@@ -154,7 +154,7 @@ fn can_be_seen(c: char) -> bool {
 }
 
 /// Could turn Cartridge's own words around as well.
-fn changes_direction(c: char) -> bool {
+pub(super) fn changes_direction(c: char) -> bool {
     matches!(c, '\u{61C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
@@ -200,7 +200,7 @@ fn has_arrow(name: &str) -> bool {
 }
 
 /// The text, unless nothing in it can be seen.
-fn seen(text: Option<&str>) -> Option<&str> {
+pub(super) fn seen(text: Option<&str>) -> Option<&str> {
     text.filter(|text| text.contains(can_be_seen))
 }
 

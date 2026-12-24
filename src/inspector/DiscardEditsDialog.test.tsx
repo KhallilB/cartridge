@@ -22,7 +22,7 @@ async function pick(name: RegExp) {
 }
 
 async function editTitleBlock() {
-  await pick(/ROM Title Block/);
+  await pick(/Game title/);
   const field = await offset();
   field.focus();
   fireEvent.change(field, { target: { value: "200" } });
@@ -91,7 +91,7 @@ describe("leaving unsaved inspector edits", () => {
     const field = await offset();
     expect(field.value).toBe("200");
     await waitFor(() => expect(document.activeElement).toBe(field));
-    expect(screen.getByRole("heading", { name: "ROM Title Block" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Game title" })).toBeTruthy();
 
     await pick(/Header Entry Point/);
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
@@ -108,7 +108,7 @@ describe("leaving unsaved inspector edits", () => {
     await screen.findByRole("main", { name: "Agent chat" });
     await editTitleBlock();
 
-    await pick(/ROM Title Block/);
+    await pick(/Game title/);
     expect(prompt()).toBeNull();
     expect((await offset()).value).toBe("200");
 
@@ -352,7 +352,7 @@ describe("leaving unsaved inspector edits", () => {
       const { committed, chat } = await open();
       const card = async (name: string) =>
         within(await chat.findByRole("article", { name: `Suggestion for ${name}` }));
-      const edited = await card("ROM Title Block");
+      const edited = await card("Game title");
       const box = await edited.findByRole<HTMLInputElement>("textbox", { name: "Offset" });
       fireEvent.change(box, { target: { value: "13" } });
       return { committed, card, edited, box };
@@ -361,7 +361,7 @@ describe("leaving unsaved inspector edits", () => {
     /** The open record's suggestions in Records, the first of them edited, and its own box. */
     async function editInRecords(suggestions?: readonly ProposalSummary[], commitMs?: number) {
       const { committed, chat } = await open(suggestions, commitMs);
-      await pick(/ROM Title Block/);
+      await pick(/Game title/);
       const records = within(screen.getByLabelText("Records panel"));
       const cards = (await records.findAllByRole("article")).map((card) => within(card));
       const [first] = cards;
@@ -372,7 +372,7 @@ describe("leaving unsaved inspector edits", () => {
       const own = records.getAllByRole("textbox", { name: "Offset" }).at(-1) as HTMLElement;
       return { committed, chat, records, cards, own };
     }
-    const WORDS = "This makes your edits on the suggestion for ROM Title Block out of date.";
+    const WORDS = "This makes your edits on the suggestion for Game title out of date.";
 
     it("asks before approving another suggestion, and keeps them unless told otherwise", async () => {
       const { committed, card, box } = await editInChat();
@@ -419,7 +419,7 @@ describe("leaving unsaved inspector edits", () => {
 
     it("asks before approving that suggestion's plain copy in Records", async () => {
       const { committed } = await editInChat();
-      await pick(/ROM Title Block/);
+      await pick(/Game title/);
       const records = within(screen.getByLabelText("Records panel"));
       const approve = await records.findByRole<HTMLButtonElement>("button", { name: "Approve" });
       await waitFor(() => expect(approve.disabled).toBe(false));
@@ -455,7 +455,7 @@ describe("leaving unsaved inspector edits", () => {
 
     it("counts a suggestion edited in Records and in the chat once", async () => {
       const { chat, records, own } = await editInRecords();
-      const copy = within(chat.getByRole("article", { name: "Suggestion for ROM Title Block" }));
+      const copy = within(chat.getByRole("article", { name: "Suggestion for Game title" }));
       const box = await copy.findByRole("textbox", { name: "Offset" });
       fireEvent.change(box, { target: { value: "12" } });
       fireEvent.change(own, { target: { value: "200" } });
@@ -472,7 +472,7 @@ describe("leaving unsaved inspector edits", () => {
         await screen.findByRole("dialog", { name: "Discard unsaved edits?" }),
       );
       const words =
-        "Your changes to this record and your edits on the suggestion for ROM Title Block haven't been saved. Leaving now loses them.";
+        "Your changes to this record and your edits on the suggestion for Game title haven't been saved. Leaving now loses them.";
       expect(question.getByText(words)).toBeTruthy();
       fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
       expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();

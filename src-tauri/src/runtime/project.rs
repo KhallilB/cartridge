@@ -200,7 +200,7 @@ pub fn register_project_commands_with_adapters(
                 let title = match r.title {
                     Some(t) => t,
                     None if !header.title.trim().is_empty() => header.title.clone(),
-                    None => "Untitled ROM".into(),
+                    None => "Untitled game".into(),
                 };
                 let project = c.writer.import_project(&r.id, &title, rom).await?;
                 let head_sha = project.base_blob_sha256.clone();

@@ -102,14 +102,14 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
           query: "Title",
         }),
       );
-      expect(screen.getByText("ROM Title Block")).toBeTruthy();
+      expect(screen.getByText("Game title")).toBeTruthy();
     });
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith({
       schemaId: "rom_sections",
       entityId: "hdr-title",
-      label: "ROM Title Block",
+      label: "Game title",
     });
 
     // Escape closes and restores focus to trigger button.
@@ -373,7 +373,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     field.focus();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Game title/ }));
     await waitFor(() => expect(field.isConnected).toBe(false));
     const drawer = screen.getByRole("complementary", { name: "Records panel" });
     await waitFor(() => expect(document.activeElement).toBe(drawer));
@@ -511,7 +511,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(document.activeElement).toBe(input);
 
     // ArrowDown scrolls the newly active option into view.
-    const secondOption = screen.getByRole("button", { name: /ROM Title Block/i });
+    const secondOption = screen.getByRole("button", { name: /Game title/i });
     const scrollSpy = vi.fn();
     secondOption.scrollIntoView = scrollSpy;
     fireEvent.keyDown(input, { key: "ArrowDown" });

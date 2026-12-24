@@ -13,7 +13,7 @@ afterEach(cleanup);
 
 const SCHEMA: EntitySchema = {
   id: "rom_sections",
-  label: "ROM Sections",
+  label: "Game sections",
   fields: [
     {
       name: "offset",
@@ -217,15 +217,15 @@ describe("ProposalReviewBar", () => {
       />,
     );
     const box = await screen.findByRole("textbox", { name: "Start" });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08zz" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "ROM Sections hdr-title");
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "Game sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08000200" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08000300" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "ROM Sections hdr-title");
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "Game sections hdr-title");
     unmount();
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");
   });
 
   it("rejects a proposal with outlined Reject action (icon + word)", async () => {

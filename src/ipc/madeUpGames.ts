@@ -86,7 +86,7 @@ const previewSection = (kind: number, offset: number): Record<string, unknown> =
 
 const SECTION_SCHEMA: EntitySchema = {
   id: "rom_sections",
-  label: "ROM Sections",
+  label: "Game sections",
   fields: [
     {
       name: "kind",
@@ -145,7 +145,7 @@ const PATROLS: MadeUpGame = {
     caravans: [{ id: CARAVAN.id, label: "Salt Road Caravan" }],
     rom_sections: [
       { id: "hdr-entry", label: "Header Entry Point" },
-      { id: "hdr-title", label: "ROM Title Block" },
+      { id: "hdr-title", label: "Game title" },
       { id: "hdr-checksum", label: "Header Complement Check" },
     ],
   },

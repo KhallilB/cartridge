@@ -2,13 +2,14 @@
 //! that changes several at once. Two trades share a name, and nothing has a picture.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use cartridge_lib::homebrew_fixture::{build_homebrew_rom, compute_header_checksum};
 use cartridge_lib::sdk::{
     AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
     EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit,
-    FieldType, FieldValue, GameAdapter, NameEntry, Outcome, OutcomePart, OutcomePiece,
-    ProfileMatch, RecordView, RomHeader, StagedEdit, UNKNOWN_GAME,
+    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, Outcome, OutcomePart,
+    OutcomePiece, ProfileMatch, RecordView, RomHeader, StagedEdit, UNKNOWN_GAME,
 };
 
 const GAME_CODE: &str = "GILD";
@@ -169,6 +170,32 @@ impl GameAdapter for GuildAdapter {
             id: id.clone(),
             fields,
         })
+    }
+
+    fn locate_fields(
+        &self,
+        _: &[u8],
+        ranges: &[Range<usize>],
+    ) -> Result<Vec<FieldLocation>, AdapterError> {
+        let stats = (PERSON_AT + 1..).zip(STATS);
+        let stats = stats.map(|(at, (name, _))| (name, at..at + 1));
+        let stored = [
+            ("trade", PERSON_AT..PERSON_AT + 1),
+            ("coins", COINS_AT..COINS_AT + 2),
+        ];
+        let changed = stored.into_iter().chain(stats).filter(|(_, bytes)| {
+            let overlaps = |r: &Range<usize>| r.start < bytes.end && bytes.start < r.end;
+            ranges.iter().any(overlaps)
+        });
+        let locations = changed.map(|(field, bytes)| FieldLocation {
+            schema_id: "people".into(),
+            id: "0".into(),
+            entity_label: PERSON.into(),
+            field: field.into(),
+            bytes,
+            stored: true,
+        });
+        Ok(locations.collect())
     }
 
     /// Leaves the declared limits to Cartridge, which checks them first.

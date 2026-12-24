@@ -292,7 +292,7 @@ fn no_such_field(field: &str) -> String {
     format!("This record has no value called '{field}'")
 }
 
-fn find_field<'a>(
+pub(super) fn find_field<'a>(
     schemas: &'a [EntitySchema],
     schema_id: &str,
     field: &str,

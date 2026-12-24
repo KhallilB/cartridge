@@ -480,7 +480,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_diff",
-        r#"Compare two versions of the game. Say what changed from "fields.changes", which gives each value that changed, its record, and what it was before and after. "hunks" lists the same changes as bytes. Don't guess what the bytes in "fields.unnamed" do: say you don't know. The same goes for every byte when "fields.status" is "unavailable". While next_offset is set, call again with it as start_offset. If "fields.omitted" is above 0, ask again with a smaller max_hunks or max_bytes."#,
+        r#"Compare two versions of the game. Say what changed from "fields.changes", which gives each value that changed, its record, and what it was before and after. Use before_name and after_name for the values that have them. "hunks" lists the same changes as bytes. Don't guess what the bytes in "fields.unnamed" do: say you don't know. The same goes for every byte when "fields.status" is "unavailable". While next_offset is set, call again with it as start_offset. If "fields.omitted" is above 0, ask again with a smaller max_hunks or max_bytes."#,
         RiskLevel::ReadOnly,
         json!({
             "type": "object",

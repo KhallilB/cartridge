@@ -15,6 +15,7 @@ use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog};
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::pictures::{rom_pictures, PictureReader};
+use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
     register_core_commands_with_adapters, CallerKind, CommandContext, CommandRegistry,
 };
@@ -46,6 +47,12 @@ impl Studio {
         let mut registry = CommandRegistry::new();
         register_core_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
             .expect("register core");
+        register_project_commands_with_adapters(
+            &mut registry,
+            Arc::clone(&platform),
+            catalog.clone(),
+        )
+        .expect("register project");
         register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
             .expect("register records");
         let events = EventBus::default();
@@ -200,6 +207,18 @@ async fn a_number_below_zero_goes_from_an_edit_to_saved_bytes_and_back() {
     assert_eq!(rev, 1);
     assert_eq!(rom[0xC4], 0xF9);
     assert_eq!(rom[COINS_AT..COINS_AT + 2], [0xD4, 0xFE]);
+
+    let versions = json!({"from_rev": 0, "to_rev": 1});
+    let compared = studio.call("rom_diff", versions).await["fields"].clone();
+    let changed = compared["changes"].as_array().expect("changes").iter();
+    let changed: Vec<Value> = changed
+        .map(|c| json!([c["field_label"], c["before"]["value"], c["after"]["value"]]))
+        .collect();
+    assert_eq!(
+        changed,
+        [json!(["Pace bonus", -5, -7]), json!(["Coins", -85, -300])]
+    );
+    assert_eq!(compared["unnamed"], json!([]));
 
     for (field, value, reason) in [
         (

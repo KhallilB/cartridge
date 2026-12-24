@@ -1,12 +1,21 @@
 import { Button, Panel, Status } from "@kb.ui/react";
-import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { StudioClient } from "../ipc/client";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { useMotionPreference } from "../ui/motionPreference";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
 import { readStored, writeStored } from "../ui/storage";
 import { useExit } from "../ui/useExit";
 import { ActivityRail, type RailAgent, TOOL_LABELS } from "./ActivityRail";
-import { ActivityStrip, streamStatusLabel } from "./ActivityStrip";
+import { ActivityStrip, activityRows, streamStatusLabel } from "./ActivityStrip";
 import { StatusBar } from "./StatusBar";
 import { TopBar, type TopBarProps } from "./TopBar";
 import { Icon } from "./icons";
@@ -25,6 +34,7 @@ import { DOCK_ID, DRAWER_ID, handleId, useViewportWidth } from "./useWorkspaceLa
 const WIDTHS_KEY = "cartridge.ui.widths";
 
 export interface WorkbenchShellProps extends Omit<TopBarProps, "onAgents"> {
+  readonly client: StudioClient;
   readonly schemeId?: SchemeId;
   readonly agent?: RailAgent;
   readonly pendingCount?: number;
@@ -47,7 +57,7 @@ function usePaneWidths() {
 }
 
 export function WorkbenchShell(props: WorkbenchShellProps) {
-  const { state, layout, schemeId, agent, pendingCount = 0, atLibrary = false } = props;
+  const { client, state, layout, schemeId, agent, pendingCount = 0, atLibrary = false } = props;
   const { centre, drawer, emulator } = props;
   const [activityOpen, setActivityOpen] = useState(false);
   const activityId = useId();
@@ -60,7 +70,13 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const ready = state.connection.status === "ready" ? state.connection : null;
   const scheme: SchemeId = ready ? (schemeId ?? DEFAULT_SCHEME_ID) : EMPTY_SCHEME_ID;
   const schemeVars: CSSProperties = schemeToCssVars(scheme);
+  // Dialogs, lists and menus mount outside the shell, and have the project's colour too.
+  useLayoutEffect(() => {
+    for (const [name, value] of Object.entries(schemeToCssVars(scheme)))
+      document.documentElement.style.setProperty(name, value);
+  }, [scheme]);
   const stream = streamStatusLabel(state);
+  const events = activityRows(state).length;
 
   const { wide, tool } = layout;
   const drawerOpen = ready !== null && layout.drawerOpen;
@@ -178,7 +194,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
         aria-label="Activity log"
         hidden={!activityOpen}
       >
-        {activityShown && <ActivityStrip state={state} />}
+        {activityShown && <ActivityStrip client={client} state={state} />}
       </section>
       <StatusBar
         profileId={ready ? ready.profileId : undefined}
@@ -192,7 +208,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
           aria-controls={activityId}
           onClick={() => setActivityOpen((open) => !open)}
         >
-          Activity{state.activity.length > 0 && ` (${state.activity.length})`}
+          Activity{events > 0 && ` (${events})`}
         </Button>
         <Status tone={stream.tone} appearance="chip" compact live>
           {stream.text}

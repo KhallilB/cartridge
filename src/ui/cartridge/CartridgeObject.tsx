@@ -7,6 +7,7 @@ import {
   type CastRenderMode,
   resolveCastPaletteRgb,
 } from "../cast/types";
+import { useReducedMotion } from "../motionPreference";
 import {
   EMPTY_SCHEME_ID,
   SCHEMES,
@@ -52,10 +53,6 @@ export interface CartridgeObjectProps {
 
 const clamp01 = (v: number): number => Math.min(1, Math.max(0, v));
 const CONTACT_OFFSETS_X: readonly number[] = Array.from({ length: 13 }, (_, i) => 6.75 + i * 4.5);
-const prefersReducedMotion = (): boolean =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export function CartridgeObject({
   name,
@@ -123,6 +120,7 @@ export function CartridgeObject({
   const [artImage, setArtImage] = useState<HTMLImageElement | null>(null);
   const [pointer, setPointer] = useState<readonly [number, number]>([0.5, 0.5]);
   const [ribShift, setRibShift] = useState(0);
+  const reducedMotion = useReducedMotion();
   const revSpringRef = useRef<SpringState>({
     value: revisions.length,
     velocity: 0,
@@ -131,7 +129,7 @@ export function CartridgeObject({
 
   useEffect(() => {
     const target = revisions.length;
-    if (prefersReducedMotion()) {
+    if (reducedMotion) {
       revSpringRef.current = stepSpring(revSpringRef.current, target, SPRINGS.settle, 0, true);
       setRibShift(0);
       return;
@@ -152,7 +150,7 @@ export function CartridgeObject({
     return () => {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [revisions.length]);
+  }, [reducedMotion, revisions.length]);
 
   useEffect(() => {
     if (!artSrc) {

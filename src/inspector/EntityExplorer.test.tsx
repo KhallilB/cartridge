@@ -34,6 +34,7 @@ it("never shows one kind's rows under another while the new list loads", async (
       projectId="p"
       headRev={0}
       schemas={schemas}
+      capabilities={[]}
       view={{ schemaId, query: "" }}
       onViewChange={() => {}}
       onSelect={() => {}}
@@ -70,6 +71,7 @@ it("starts from the first page again after a new version or another search", asy
       projectId="p"
       headRev={headRev}
       schemas={schemas}
+      capabilities={[]}
       view={{ schemaId: "enemies", query }}
       onViewChange={() => {}}
       onSelect={() => {}}
@@ -96,4 +98,30 @@ it("starts from the first page again after a new version or another search", asy
   await waitFor(() => expect(offsets).toHaveLength(6));
   expect(offsets.at(-1)).toEqual([1, 0]);
   expect(await screen.findByRole("button", { name: /Moss Guard v1/ })).toBeTruthy();
+});
+
+it.each([
+  ["Cartridge doesn't know this game yet"],
+  [
+    "Cartridge knows a different version of Lantern Keep. Start a project from that version to see its records",
+  ],
+  [
+    "A change moved something Cartridge needs to read this game's records. Go back to an earlier version to see them again",
+  ],
+  ["Cartridge can't read the records in this copy of Lantern Keep"],
+])("says why there are no records, then what still works: %s", (reason) => {
+  render(
+    <EntityExplorer
+      client={{} as StudioClient}
+      projectId="p"
+      headRev={0}
+      schemas={[]}
+      capabilities={[{ kind: "entity_read", available: false, reason }]}
+      view={{ schemaId: null, query: "" }}
+      onViewChange={() => {}}
+      onSelect={() => {}}
+    />,
+  );
+  const text = `${reason}. You can still play it and look at its bytes. You can ask an agent for a change in your own words, once you connect one.`;
+  expect(screen.getByText(text)).toBeTruthy();
 });

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { parseRecordView } from "../outcome/model";
 import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 import {
   parseCheckpointListResponse,
@@ -194,6 +195,71 @@ describe("IPC boundary parsers (fail-closed)", () => {
     expect(parseEntitySearchResponse({ project_id: "p1" }).ok).toBe(false);
     expect(parseProposalList([{ id: 123 }]).ok).toBe(false);
     expect(parseCommandMetaList([{ name: "x", risk: "invalid_risk" }]).ok).toBe(false);
+  });
+
+  it("reads how a field is shown, and a schema that doesn't say", () => {
+    const parse = (field: object) => {
+      const base = { name: "kind", label: "Kind", field_type: { kind: "u8" } };
+      const constraints = { min: 0, max: 3, readonly: false };
+      const fields = [{ ...base, constraints, ...field }];
+      const schemas = [{ id: "enemies", label: "Enemies", fields }];
+      const res = parseEntitySchemasResponse({
+        project_id: "p1",
+        rev: 0,
+        profile_id: "g",
+        schemas,
+      });
+      return res.ok ? res.value.schemas[0]?.fields[0] : res.error;
+    };
+    const signed = {
+      field_type: { kind: "i8" },
+      constraints: { min: -20, max: 20, readonly: false },
+    };
+    expect(parse(signed)).toMatchObject(signed);
+    const display = {
+      short_label: "Kind",
+      group: "In battle",
+      member: 0,
+      names: "kinds",
+      picture: null,
+      technical: false,
+    };
+    const door = { kind: "entity_ref", target_schema: "doors" };
+
+    expect(parse({ display })).toMatchObject({ display });
+    expect(parse({})).toMatchObject({ name: "kind" });
+    expect(parse({ field_type: door })).toMatchObject({ field_type: door });
+    expect(parse({ display: { ...display, member: -1 } })).toBe("invalid FieldDisplay");
+    expect(parse({ field_type: { kind: "entity_ref" } })).toBe("invalid entity_ref FieldType");
+  });
+
+  it("reads a record view and refuses a malformed part of it", () => {
+    const view = {
+      record: {
+        schema_id: "enemies",
+        id: "1",
+        fields: { kind: { kind: "u8", value: 1 }, door: { kind: "entity_ref", value: "7" } },
+      },
+      names: { kind: "Beast" },
+      limits: { kind: { min: 0, max: 1, reason: "Only two kinds" } },
+      outcome: {
+        main: {
+          picture: { set: "enemies", id: 1, label: "Beast", field: "kind" },
+          title: { text: "BEAST", field: "kind", label: null },
+          details: [{ text: "8", field: null, label: "Level" }],
+        },
+        members: [],
+      },
+    };
+    expect(parseRecordView(view)).toEqual({ ok: true, value: view });
+    expect(parseRecordView({ ...view, outcome: null }).ok).toBe(true);
+
+    const bad = [
+      { names: { kind: 1 } },
+      { limits: { kind: { min: "0", max: 1, reason: null } } },
+      { outcome: { ...view.outcome, members: [{ picture: null, title: "BEAST", details: [] }] } },
+    ];
+    for (const part of bad) expect(parseRecordView({ ...view, ...part }).ok).toBe(false);
   });
 
   it("parses CheckpointRecord, checkpoint list, and checkpoint.pinned events fail-closed", () => {

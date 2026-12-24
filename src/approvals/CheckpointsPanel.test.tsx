@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
+import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { CheckpointsPanel } from "./CheckpointsPanel";
 
 afterEach(cleanup);
@@ -18,8 +19,16 @@ const saved = (id: string, rev: number, label: string): CheckpointRecord => ({
   created_at: 1,
 });
 
-function setup(options: { fail?: string; ask?: boolean } = {}) {
-  const items = [saved("chk-1", 1, "Before the boss")];
+const NAMES = new Map([
+  [1, { rev: 1, name: "The tide comes in sooner", byAgent: true }],
+  [3, { rev: 3, name: "Pier Ada: Level 12 to 21", byAgent: false }],
+]);
+
+function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
+  const older = Array.from({ length: options.older ?? 0 }, (_, i) =>
+    saved(`old-${i}`, 0, `Old ${i}`),
+  );
+  const items = [saved("chk-1", 1, "Before the boss"), ...older];
   const calls: [string, Record<string, unknown>][] = [];
   const client: StudioClient = {
     mode: "tauri",
@@ -31,7 +40,7 @@ function setup(options: { fail?: string; ask?: boolean } = {}) {
       if (name === "checkpoint_rewind") return { rev: 4 };
       if (name !== "checkpoint_list") return {};
       const page = { offset: 0, limit: 50, truncated: false, next_offset: null };
-      return { project_id: "p", items: [...items], total: items.length, ...page };
+      return { project_id: "p", items: items.slice(0, 50), total: items.length, ...page };
     },
   };
   const held: (() => void)[] = [];
@@ -41,6 +50,7 @@ function setup(options: { fail?: string; ask?: boolean } = {}) {
       client={client}
       projectId="p"
       headRev={3}
+      names={NAMES}
       activity={activity}
       onCommitted={on.committed}
       onBeforeCommit={(run) => (options.ask ? held.push(run) : run())}
@@ -70,6 +80,14 @@ describe("CheckpointsPanel", () => {
 
     pinned(saved("chk-2", 3, "Fair fight"));
     expect(await screen.findByRole("button", { name: "Restore Fair fight" })).toBeTruthy();
+  });
+
+  it("keeps the person's own name first, then what the version is called", async () => {
+    setup();
+    const row = (await restore()).closest("li");
+    expect(row?.querySelector("span")?.textContent).toBe(
+      "Before the boss The agent says: The tide comes in sooner v1",
+    );
   });
 
   it("restores only after unsaved edits were asked about", async () => {
@@ -103,5 +121,26 @@ describe("CheckpointsPanel", () => {
     setup({ fail: "checkpoint_list" });
     expect(await screen.findByText("disk is full")).toBeTruthy();
     expect(screen.queryByText(/No checkpoints yet/)).toBeNull();
+  });
+
+  it.each([
+    ["makes room for a new checkpoint, and moves nothing while the list loads", 0],
+    ["makes room when a full page drops its oldest", 49],
+  ])("%s", async (_, older) => {
+    const motion = stubMotion();
+    stubPlaces(placeInList);
+    const { pinned } = setup({ older });
+    const old = (await restore()).closest("li");
+    act(motion.layout);
+    expect(motion.running()).toEqual([]);
+
+    pinned(saved("chk-2", 3, "After the boss"));
+    const added = (await screen.findByText("After the boss")).closest("li");
+    act(motion.layout);
+    expect(motion.running(old)[0]?.frames[0]?.translate).toBe("0px -30px");
+    expect(motion.running(added)).toHaveLength(1);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

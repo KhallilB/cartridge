@@ -55,7 +55,7 @@ pub fn register_scenario_commands(reg: &mut CommandRegistry) -> Result<(), Runti
     add(
         reg,
         "scenario_run",
-        "Run a declarative YAML/JSON scenario in an isolated libmgba session and save sandbox",
+        "Play a YAML or JSON scenario in a separate emulator, without touching the person's game or save.",
         RiskLevel::Control,
         json!({
             "type": "object", "additionalProperties": false, "required": ["project_id", "spec"],
@@ -104,7 +104,7 @@ pub fn register_scenario_commands(reg: &mut CommandRegistry) -> Result<(), Runti
     add(
         reg,
         "scenario_result",
-        "Fetch a stored scenario report by run_id",
+        "Read the report of an earlier scenario_run, by run_id.",
         RiskLevel::ReadOnly,
         json!({"type": "object", "additionalProperties": false, "required": ["run_id"], "properties": {
             "run_id": {"type": "string", "minLength": 1}

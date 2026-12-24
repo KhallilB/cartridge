@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { AgentAccess, StudioClient } from "../ipc/client";
@@ -238,18 +238,15 @@ describe("AgentChatPane", () => {
     );
   });
 
-  it("fetches entity record context and schema labels for inline entity proposal diffs", async () => {
+  it("shows a suggestion before and after, with its values named", async () => {
     const invoke = vi.fn(async (name: string) => {
-      if (name === "entity_get") {
-        return {
-          project_id: "proj-1",
-          rev: 1,
-          record: {
-            schema_id: "stats",
-            id: "e1",
-            fields: { hp: { kind: "u16", value: 30 } },
-          },
-        };
+      if (name === "change_preview") {
+        const view = (hp: number) => ({
+          record: { schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: hp } } },
+          outcome: null,
+        });
+        const record = { schema_id: "stats", entity_id: "e1", before: view(30), after: view(42) };
+        return { project_id: "proj-1", rev: 1, records: [{ ...record, notes: [], error: null }] };
       }
       return {};
     });
@@ -279,15 +276,16 @@ describe("AgentChatPane", () => {
     );
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("entity_get", {
+      expect(invoke).toHaveBeenCalledWith("change_preview", {
         project_id: "proj-1",
-        schema_id: "stats",
-        entity_id: "e1",
         rev: 1,
+        edits: [
+          { schema_id: "stats", entity_id: "e1", fields: { hp: { kind: "u16", value: 42 } } },
+        ],
       }),
     );
-    expect(await screen.findByText("30")).toBeTruthy();
-    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Put hit points back to 30" })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Hit Points" }).value).toBe("42");
   });
 
   it("guards a restore through onBeforeCommit and hydrates saved checkpoints via checkpoint_list", async () => {
@@ -328,7 +326,9 @@ describe("AgentChatPane", () => {
       />,
     );
 
-    expect(await screen.findByText("Saved checkpoint · v1")).toBeTruthy();
+    const name = await screen.findByText("Saved checkpoint");
+    expect(name.tagName).toBe("BDI");
+    expect(name.parentElement?.textContent).toBe("Saved checkpoint · v1");
     fireEvent.click(screen.getByRole("button", { name: "Restore Saved checkpoint" }));
     expect(guard).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls.filter(([n]) => n === "checkpoint_rewind")).toHaveLength(0);
@@ -589,4 +589,89 @@ describe("AgentChatPane", () => {
     expect(await screen.findByText(/approved with your edits/)).toBeTruthy();
     expect(screen.getByRole("article", { name: /stats e1/ }).textContent).toContain("Approved");
   });
+
+  const RECORD = makeProp("prop-1", "e1", 42);
+  const BYTES: ProposalSummary = {
+    ...RECORD,
+    patch_json: JSON.stringify({
+      kind: "byte_patches",
+      patches: [{ offset: 16, bytes: [5] }],
+      what_changes: "You start with 5 lives.",
+      parts: [{ name: "Lives", number: true, can_be_negative: false }],
+    }),
+  };
+  it("calls a person's own save saved, and says when one wasn't", async () => {
+    const own = { ...RECORD, request_id: "edit-1766480000000-1" };
+    const pane = (proposal: ProposalSummary) => (
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={2}
+        activity={[ev(1, "proposal.created", { proposal_id: "prop-1" })]}
+        proposals={[proposal]}
+      />
+    );
+    const { rerender } = render(pane({ ...own, status: "committed" }));
+    const card = await screen.findByRole("article", { name: "Your change to stats e1" });
+    expect(within(card).getByText("Saved")).toBeTruthy();
+    expect(card.textContent).not.toMatch(/Approved|Suggest/);
+
+    rerender(pane({ ...own, status: "rejected", reject_reason: "Could not be saved" }));
+    await waitFor(() =>
+      expect(document.querySelector("p.crt-chat-aside")?.textContent).toBe(
+        "Not saved: your change to stats e1",
+      ),
+    );
+  });
+
+  it.each([
+    ["a record", RECORD, "Approve", "committed", "Suggestion for stats e1"],
+    ["a record", RECORD, "Reject", "rejected", "Suggestion for stats e1 rejected"],
+    ["bytes", BYTES, "Approve", "committed", "Suggestion: You start with 5 lives."],
+    ["bytes", BYTES, "Reject", "rejected", "Suggestion rejected: You start with 5 lives."],
+  ] as const)(
+    "keeps a suggestion for %s that was waiting when the project opened: %#",
+    async (_, waiting, press, status, words) => {
+      const invoke = vi.fn(async () => ({ rev: 2 }));
+      const client = makeClient(makeAgent(), invoke);
+      const pane = (activity: readonly StudioEvent[], proposal: ProposalSummary, headRev = 1) => (
+        <AgentChatPane
+          client={client}
+          projectId="proj-1"
+          headRev={headRev}
+          activity={activity}
+          proposals={[proposal]}
+        />
+      );
+      const rows = () =>
+        [...document.querySelectorAll<HTMLElement>(".crt-chat-row")].map((r) => r.dataset.kind);
+      const prompt = ev(1, "agent.prompt", { turn_id: "t1", text: "Hi" });
+      const { rerender } = render(pane([], waiting));
+      rerender(pane([prompt], waiting));
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: press });
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      const command = press === "Approve" ? "changes_commit" : "changes_reject";
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          command,
+          expect.objectContaining({ proposal_id: "prop-1" }),
+        ),
+      );
+
+      const closed = { ...waiting, status } as ProposalSummary;
+      const headRev = press === "Approve" ? 2 : 1;
+      rerender(pane([prompt], closed, headRev));
+      const shown = () =>
+        status === "committed"
+          ? screen.getByRole("article", { name: words }).textContent
+          : document.querySelector("p.crt-chat-aside")?.textContent;
+      await waitFor(() => expect(shown()).toContain(status === "committed" ? "Approved" : words));
+      expect(rows()).toEqual(["proposal", "prompt"]);
+      // Its own event can still arrive.
+      const late = ev(2, "proposal.created", { proposal_id: "prop-1" });
+      rerender(pane([prompt, late], closed, headRev));
+      expect(rows()).toEqual(["proposal", "prompt"]);
+    },
+  );
 });

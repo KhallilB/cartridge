@@ -7,10 +7,15 @@ use crate::persistence::store::{
     Proposal, DEFAULT_EVENTS_POLL_LIMIT, MAX_CHECKPOINT_LABEL_LEN, MAX_EVENTS_POLL_LIMIT,
 };
 use crate::runtime::events::StudioEventKind;
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, require_between, require_non_empty, require_not_negative, to_json, CommandRegistry,
+    RiskLevel, RuntimeError, KIND_OF_RECORD,
+};
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
 const MAX_PATCH_PREVIEW_ITEMS: usize = 32;
+const RECORDS_PANE: &str = "records";
+const PANES: [&str; 5] = [RECORDS_PANE, "map", "bytes", "changes", "checkpoints"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,8 +98,6 @@ struct UiNavigateParams {
     entity_type: Option<String>,
     #[serde(default)]
     entity_id: Option<String>,
-    #[serde(default)]
-    proposal_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -123,12 +126,13 @@ fn obj(required: &[&str], properties: Value) -> Value {
 pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
     let s = json!({"type": "string", "minLength": 1});
     let opt_s = json!({"type": ["string", "null"], "minLength": 1});
+    let kind = json!({"type": ["string", "null"], "minLength": 1, "description": KIND_OF_RECORD});
     let state = WorkspaceState::default();
     let get_state = state.clone();
     add(
         reg,
         "workspace_get",
-        "Return active workspace state and live pending proposal count",
+        "Read what the person has open in Cartridge, and how many suggestions are waiting for them.",
         RiskLevel::ReadOnly,
         obj(&[], json!({})),
         move |p, c| {
@@ -151,7 +155,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "workspace_state_sync",
-        "Update the in-memory UI workspace snapshot (UI only)",
+        "Record what the app has open. Only the app can do this.",
         // CommitMutation hides this from MCP tools/list and blocks agent callers.
         RiskLevel::CommitMutation,
         obj(
@@ -189,7 +193,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "events_poll",
-        "Poll persisted studio events after a sequence cursor with bounded limit",
+        "List what has happened in Cartridge since an earlier event (after_seq).",
         RiskLevel::ReadOnly,
         obj(
             &[],
@@ -199,11 +203,8 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
             let r: EventsPollParams = parse(p)?;
             let pid = clean_opt(r.project_id, "project_id")?;
             let limit = r.limit.unwrap_or(DEFAULT_EVENTS_POLL_LIMIT);
-            if r.after_seq < 0 || limit == 0 || limit > MAX_EVENTS_POLL_LIMIT {
-                return Err(RuntimeError::InvalidParams(format!(
-                    "after_seq must be >= 0 and limit in 1..={MAX_EVENTS_POLL_LIMIT}"
-                )));
-            }
+            require_not_negative(r.after_seq, "after_seq")?;
+            require_between(limit, (1, MAX_EVENTS_POLL_LIMIT), "limit")?;
             let (events, truncated) = c
                 .writer
                 .poll_events(pid.as_deref(), r.after_seq, limit)
@@ -217,7 +218,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "proposal_get",
-        "Inspect a single proposal status and bounded patch summary",
+        "Check whether the person has approved or rejected a suggestion, and what it changes. An approved one has the status \"committed\". If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
         RiskLevel::ReadOnly,
         obj(
             &["project_id", "proposal_id"],
@@ -234,22 +235,33 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "ui_navigate",
-        "Broadcast a navigation event so the UI follows agent focus",
+        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. With the records pane, entity_type and entity_id also open that record; use agent_focus instead to say why.",
         RiskLevel::Control,
         obj(
             &["project_id", "pane"],
-            json!({"project_id": s, "pane": s, "entity_type": opt_s, "entity_id": opt_s, "proposal_id": opt_s}),
+            json!({"project_id": s, "pane": {"type": "string", "enum": PANES}, "entity_type": kind, "entity_id": opt_s}),
         ),
         |p, c| async move {
             let r: UiNavigateParams = parse(p)?;
             let pid = clean_req(r.project_id, "project_id")?;
             let pane = clean_req(r.pane, "pane")?;
-            let payload = json!({
-                "pane": pane,
-                "entity_type": clean_opt(r.entity_type, "entity_type")?,
-                "entity_id": clean_opt(r.entity_id, "entity_id")?,
-                "proposal_id": clean_opt(r.proposal_id, "proposal_id")?,
-            });
+            if !PANES.contains(&pane.as_str()) {
+                return Err(RuntimeError::InvalidParams(format!(
+                    "pane must be one of: {}",
+                    PANES.join(", ")
+                )));
+            }
+            let entity_type = clean_opt(r.entity_type, "entity_type")?;
+            let entity_id = clean_opt(r.entity_id, "entity_id")?;
+            let names_record = entity_type.is_some() || entity_id.is_some();
+            let complete = entity_type.is_some() && entity_id.is_some();
+            if names_record && !(complete && pane == RECORDS_PANE) {
+                return Err(RuntimeError::InvalidParams(
+                    "entity_type and entity_id must be given together, and only with the records pane"
+                        .into(),
+                ));
+            }
+            let payload = json!({"pane": pane, "entity_type": entity_type, "entity_id": entity_id});
             let ev = c.events.publish(pid, StudioEventKind::UiNavigate, payload);
             to_json(&ev)
         },
@@ -258,7 +270,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "checkpoint_pin_propose",
-        "Stage a proposal to pin a committed revision as a manual checkpoint",
+        "Suggest saving a version as a checkpoint, with a name.",
         RiskLevel::StageProposal,
         obj(
             &[r[0], r[1], r[2], "rev", "label"],
@@ -267,8 +279,11 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
         |p, c| async move {
             let r: CheckpointPinProposeParams = parse(p)?;
             let label = clean_req(r.label, "label")?;
-            if r.rev < 0 || label.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
-                return Err(RuntimeError::InvalidParams("invalid args".into()));
+            require_not_negative(r.rev, "rev")?;
+            if label.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
+                return Err(RuntimeError::InvalidParams(format!(
+                    "label can have at most {MAX_CHECKPOINT_LABEL_LEN} characters"
+                )));
             }
             let payload = ProposalPayload::CheckpointPin { rev: r.rev, label };
             let draft = make_draft(r.project_id, r.request_id, r.expected_revision, &payload)?;
@@ -278,7 +293,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "checkpoint_rewind_propose",
-        "Stage a proposal to rewind the project to a checkpoint",
+        "Suggest going back to a checkpoint. If the person approves, it is saved again as the newest version, so nothing is lost.",
         RiskLevel::StageProposal,
         obj(
             &[r[0], r[1], r[2], "checkpoint_id"],
@@ -308,6 +323,10 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
             schema_id,
             entity_id,
             fields,
+            edits,
+            what_changes,
+            parts,
+            ..
         }) => {
             let total_bytes: usize = patches
                 .iter()
@@ -321,6 +340,8 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
                 "kind": "byte_patches", "patch_count": patches.len(), "total_bytes": total_bytes,
                 "preview": preview, "truncated": patches.len() > MAX_PATCH_PREVIEW_ITEMS,
                 "schema_id": schema_id, "entity_id": entity_id, "fields": fields,
+                "edits": edits, "what_changes": what_changes,
+                "parts": parts.map(|p| p.into_iter().take(MAX_PATCH_PREVIEW_ITEMS).collect::<Vec<_>>()),
             })
         }
         Ok(ProposalPayload::RevertToRevision { target_revision }) => {
@@ -355,11 +376,7 @@ fn make_draft(
     expected_revision: i64,
     payload: &ProposalPayload,
 ) -> Result<ProposalDraft, RuntimeError> {
-    if expected_revision < 0 {
-        return Err(RuntimeError::InvalidParams(
-            "expected_revision must be >= 0".into(),
-        ));
-    }
+    require_not_negative(expected_revision, "expected_revision")?;
     let req_id = clean_req(request_id, "request_id")?;
     let patch_json =
         serde_json::to_string(payload).map_err(|e| RuntimeError::Internal(e.to_string()))?;
@@ -374,13 +391,8 @@ fn make_draft(
 }
 
 fn clean_req(val: String, field: &str) -> Result<String, RuntimeError> {
-    let trimmed = val.trim();
-    if trimmed.is_empty() {
-        return Err(RuntimeError::InvalidParams(format!(
-            "{field} must be non-empty"
-        )));
-    }
-    Ok(trimmed.to_owned())
+    require_non_empty(&val, field)?;
+    Ok(val.trim().to_owned())
 }
 
 fn clean_opt(val: Option<String>, field: &str) -> Result<Option<String>, RuntimeError> {

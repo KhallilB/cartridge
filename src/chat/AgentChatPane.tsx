@@ -10,12 +10,12 @@ import {
   useState,
 } from "react";
 import { useCheckpoints } from "../approvals/useCheckpoints";
-import { restoreCheckpoint, restoreRevision } from "../approvals/versionActions";
+import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
@@ -23,7 +23,14 @@ import { Composer, type Draft } from "./Composer";
 import { Milestone } from "./Milestone";
 import { ToolStrip } from "./ToolStrip";
 import { splitPrompt, withContext } from "./context";
-import { type ChatItem, TURN_CANCELLED, buildChatTimeline } from "./model";
+import {
+  type ChatItem,
+  type SuggestionPlaces,
+  TURN_CANCELLED,
+  buildChatTimeline,
+  placeSuggestions,
+  withSuggestions,
+} from "./model";
 import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
@@ -48,7 +55,6 @@ export interface AgentChatPaneProps {
   readonly schemas?: readonly EntitySchema[];
   readonly activity: readonly StudioEvent[];
   readonly proposals: readonly ProposalSummary[];
-  readonly scheme?: SchemeId;
   readonly agentStatus?: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
@@ -57,7 +63,8 @@ export interface AgentChatPaneProps {
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeCommit?: (run: () => void) => void;
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
   readonly onNotify?: (n: {
     title: string;
     description: string;
@@ -113,7 +120,7 @@ function useStickToEnd(changed: unknown) {
 
 /** The conversation is the workspace: asking, deciding and going back all happen here. */
 export function AgentChatPane(props: AgentChatPaneProps) {
-  const { client, projectId, headRev, loadedRev = null, activity, proposals, scheme } = props;
+  const { client, projectId, headRev, loadedRev = null, activity, proposals } = props;
   const {
     schemas = EMPTY_SCHEMAS,
     onLoadLatest,
@@ -139,29 +146,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     return () => void agent.newChat(projectId).catch(() => {});
   }, [agent, projectId]);
 
+  const timeline = useMemo(() => buildChatTimeline(activity, proposals), [activity, proposals]);
+  // A card stays once it has been shown, so approving it doesn't take the result away.
+  const [placed, setPlaced] = useState<SuggestionPlaces | null>(null);
+  const places = placeSuggestions(placed, timeline, proposals);
+  if (places !== placed) setPlaced(places);
   const items = useMemo(() => {
-    const live = buildChatTimeline(activity, proposals);
-    const seen = new Set(live.map((item) => item.id));
+    const seen = new Set(timeline.map((item) => item.id));
     const attachments = saved.items
       .slice(0, SAVED_SHOWN)
       .reverse()
       .map(
         (checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }) as const,
-      );
-    const waiting = proposals
-      .filter((p) => p.status === "pending")
-      .map(
-        (proposal) =>
-          ({
-            kind: "proposal",
-            id: `prop-${proposal.id}`,
-            proposalId: proposal.id,
-            proposal,
-          }) as const,
-      );
-    const earlier = [...attachments, ...waiting].filter((item) => !seen.has(item.id));
-    return [...earlier, ...live];
-  }, [activity, proposals, saved.items]);
+      )
+      .filter((item) => !seen.has(item.id));
+    return [...attachments, ...withSuggestions(timeline, proposals, places)];
+  }, [timeline, proposals, places, saved.items]);
   const rows = useMemo(() => groupTools(items), [items]);
   const talked = items.some((i) => i.kind === "prompt" || i.kind === "assistant");
   const { scroller, content, atEnd, toEnd, onScroll } = useStickToEnd(items);
@@ -176,7 +176,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await task();
       return true;
     } catch (err) {
-      setError(parseErrorPayload(err).message);
+      setError(whyNotSaved(err));
       return false;
     } finally {
       setBusy(false);
@@ -288,13 +288,14 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             client={client}
             projectId={projectId}
             headRev={headRev}
+            romSize={props.romSize}
             proposal={row.proposal}
             schemas={schemas}
             checkpoints={saved.items}
-            scheme={scheme}
             links={props.links}
             onCommitted={onCommitted}
-            onBeforeApprove={onBeforeCommit}
+            onBeforeCommit={onBeforeCommit}
+            onUnsavedChange={props.onUnsavedChange}
           />
         ) : (
           <p className="crt-chat-aside">Loading a suggestion…</p>
@@ -324,7 +325,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         const { id, rev, label } = row.checkpoint;
         return (
           <Milestone
-            label={`${label} · ${formatVersionLabel(rev)}`}
+            label={
+              <>
+                <bdi>{label}</bdi> · {formatVersionLabel(rev)}
+              </>
+            }
             busy={busy}
             restore={
               rev < headRev

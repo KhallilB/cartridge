@@ -7,7 +7,10 @@ import {
   parseEntitySearchResponse,
   parseErrorPayload,
 } from "../ipc/contracts";
+import type { CapabilityDescriptor } from "../ipc/types";
+import { whyNoRecords } from "../shell/capabilityCopy";
 import type { EntitySelection } from "../state/studioStore";
+import { Glide } from "../ui/Glide";
 import { SlimAlert } from "../ui/SlimAlert";
 
 const PAGE = 50;
@@ -22,6 +25,7 @@ export interface EntityExplorerProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly schemas: readonly EntitySchema[];
+  readonly capabilities: readonly CapabilityDescriptor[];
   /** Held by the owner, so opening a record and coming back keeps the search. */
   readonly view: ExplorerView;
   readonly onViewChange: (view: ExplorerView) => void;
@@ -82,13 +86,7 @@ export function EntityExplorer(props: EntityExplorerProps) {
     };
   }, [client, headRev, offset, projectId, query, schemaId, search]);
 
-  if (!schema) {
-    return (
-      <p className="wb-empty">
-        Cartridge doesn't know this game's data yet. You can still play it and read its bytes.
-      </p>
-    );
-  }
+  if (!schema) return <p className="wb-empty">{whyNoRecords(props.capabilities)}</p>;
   const change = (next: Partial<ExplorerView>) => onViewChange({ ...view, ...next });
 
   return (
@@ -116,20 +114,23 @@ export function EntityExplorer(props: EntityExplorerProps) {
       )}
       {listing?.items.length === 0 && <p className="wb-empty">Nothing matches.</p>}
       {listing && listing.items.length > 0 && (
-        <ul className="ws-entity-list" aria-label={schema.label}>
-          {listing.items.map(({ id, label }) => (
-            <li key={id}>
-              <button
-                type="button"
-                className="ws-entity-row"
-                onClick={() => onSelect({ schemaId: schema.id, entityId: id, label })}
-              >
-                <span>{label}</span>
-                <span className="wb-palette-meta crt-voice-counts">{id}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="crt-glides">
+          <ul className="ws-entity-list" aria-label={schema.label}>
+            {listing.items.map(({ id, label }) => (
+              <li key={id}>
+                <button
+                  type="button"
+                  className="ws-entity-row crt-press"
+                  onClick={() => onSelect({ schemaId: schema.id, entityId: id, label })}
+                >
+                  <span>{label}</span>
+                  <span className="wb-palette-meta crt-voice-counts">{id}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Glide to=".ws-entity-row" follows />
+        </div>
       )}
       {listing?.search === search && listing.next !== null && (
         <Button

@@ -28,6 +28,24 @@ pub struct FieldDescriptor {
     pub label: String,
     pub field_type: FieldType,
     pub constraints: FieldConstraints,
+    #[serde(default)]
+    pub display: FieldDisplay,
+}
+
+/// How a value is shown. Every hint is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FieldDisplay {
+    /// Used under the group's heading. Everywhere else shows the full label.
+    pub short_label: Option<String>,
+    pub group: Option<String>,
+    /// Which outcome member this value belongs to.
+    pub member: Option<u8>,
+    /// Name list id.
+    pub names: Option<String>,
+    /// Picture set id.
+    pub picture: Option<String>,
+    pub technical: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,6 +54,8 @@ pub enum FieldType {
     U8,
     U16,
     U32,
+    I8,
+    I16,
     Bool,
     Text { max_len: usize },
     Pointer,
@@ -50,6 +70,8 @@ pub enum FieldValue {
     U8(u8),
     U16(u16),
     U32(u32),
+    I8(i8),
+    I16(i16),
     Bool(bool),
     Text(String),
     Pointer(u32),
@@ -60,8 +82,8 @@ pub enum FieldValue {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldConstraints {
-    pub min: Option<u64>,
-    pub max: Option<u64>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
     pub readonly: bool,
 }
 

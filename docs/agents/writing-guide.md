@@ -50,6 +50,7 @@ fields = { "2.party_0_lvl" = 61 }  # everything else must stay the same
 [tasks.sample]
 reply = "Ready for your approval."
 calls = [
+  { tool = "change_preview", args = { project_id = "{project}", edits = [{ schema_id = "trainers", entity_id = "2", fields = { party_0_lvl = { kind = "u8", value = 61 } } }] } },
   { tool = "entity_propose", args = { project_id = "{project}", request_id = "s1", expected_revision = 1, schema_id = "trainers", entity_id = "2", fields = { party_0_lvl = { kind = "u8", value = 61 } } } },
 ]
 ```

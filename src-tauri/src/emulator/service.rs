@@ -111,17 +111,12 @@ impl ServiceError {
 impl fmt::Display for ServiceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotLoaded => f.write_str("no ROM loaded; run emu_reload_latest first"),
+            Self::NotLoaded => f.write_str("no game is loaded; run emu_reload_latest first"),
             Self::InvalidRequest(m) => write!(f, "invalid emulator request: {m}"),
             Self::SlotEmpty(slot) => write!(f, "save-state slot {slot} is empty"),
-            Self::StateIncompatible { saved, loaded } => write!(
-                f,
-                "save state needs ROM {} on {}, but ROM {} on {} is loaded",
-                saved.artifact_sha256,
-                saved.core_version,
-                loaded.artifact_sha256,
-                loaded.core_version
-            ),
+            Self::StateIncompatible { .. } => {
+                f.write_str("that moment was saved in another game, or another version of this one, and only loads there")
+            }
             Self::TakeoverActive => f.write_str("the player took over; the script stopped"),
             Self::HumanTakeover => {
                 f.write_str("human owns the emulator controls; agent input rejected")
@@ -1264,6 +1259,10 @@ mod tests {
             .expect("reload edited ROM");
         let err = service.load_state(3).expect_err("edited ROM");
         assert_eq!(err.code(), "STATE_INCOMPATIBLE");
+        assert_eq!(
+            err.to_string(),
+            "that moment was saved in another game, or another version of this one, and only loads there"
+        );
         assert_eq!(service.status(), before);
 
         // Reverting the edit restores the exact bytes, so the state is valid again.

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { createWebGL2CartridgeRenderer } from "../cast/castShader";
 import type { CartridgeRendererFactory, CastRenderMode } from "../cast/types";
+import { useReducedMotion } from "../motionPreference";
 import { EMPTY_SCHEME_ID, type SchemeId, computeSchemePalette, schemeToCssVars } from "../schemes";
 import { SPRINGS, type SpringState, stepSpring } from "../springs";
 import { CartridgeObject } from "./CartridgeObject";
@@ -34,11 +35,6 @@ export interface CartridgeDockProps {
   readonly className?: string;
 }
 
-const getReducedMotion = (): boolean =>
-  typeof window !== "undefined" &&
-  typeof window.matchMedia === "function" &&
-  window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
 export function CartridgeDock({
   name,
   artSrc,
@@ -61,7 +57,7 @@ export function CartridgeDock({
   const dockTop = Math.round(floorPx - 40 * k);
 
   const targetSeat = seated ? 2 : 1;
-  const [reducedMotion, setReducedMotion] = useState(getReducedMotion);
+  const reducedMotion = useReducedMotion();
   const [seatVal, setSeatVal] = useState(targetSeat);
   const [mode, setMode] = useState<CastRenderMode>("flat");
 
@@ -80,14 +76,6 @@ export function CartridgeDock({
     () => resolveDockPaletteRgb(computeSchemePalette(effectiveScheme)),
     [effectiveScheme],
   );
-
-  useEffect(() => {
-    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
-    const mq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const onChange = () => setReducedMotion(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
 
   useEffect(() => {
     const backEl = backCanvasRef.current;

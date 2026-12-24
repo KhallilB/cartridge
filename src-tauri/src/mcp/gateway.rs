@@ -154,10 +154,16 @@ impl McpGateway {
         };
         let tool_result = match outcome {
             Ok(val) => CallToolResult::ok(&val)?,
-            // MCP 2025-03-26: return domain/execution failures as recoverable tool results.
-            Err(err @ (RuntimeError::Persistence(_) | RuntimeError::Emulator(_))) => {
-                CallToolResult::err(&err.to_payload())?
-            }
+            // Agents show the model only tool results, so a refusal it should read has to be one.
+            Err(
+                err @ (RuntimeError::EditRefused(_)
+                | RuntimeError::GameLacks(_)
+                | RuntimeError::ReadOnlyRecords(_)
+                | RuntimeError::RecordsLost(_)
+                | RuntimeError::InvalidParams(_)
+                | RuntimeError::Persistence(_)
+                | RuntimeError::Emulator(_)),
+            ) => CallToolResult::err(&err.to_agent_payload())?,
             Err(err) => return Err(JsonRpcError::from_runtime(&err)),
         };
         serde_json::to_value(tool_result)

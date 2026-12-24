@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::platform::RomHeader;
 use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
+use super::view::{NameEntry, OutcomeNote, Picture, RecordView};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -34,6 +35,9 @@ impl fmt::Display for EntityId {
         f.write_str(&self.0)
     }
 }
+
+/// The reason to give when a game isn't one this adapter reads.
+pub const UNKNOWN_GAME: &str = "Cartridge doesn't know this game yet";
 
 /// Fail-closed profile match result; unverified ROMs downgrade to Layer 1.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,6 +217,11 @@ pub enum AdapterError {
         id: EntityId,
         source: Box<AdapterError>,
     },
+    UnknownNameList(String),
+    UnknownPicture {
+        set: String,
+        id: u32,
+    },
 }
 
 impl AdapterError {
@@ -222,6 +231,8 @@ impl AdapterError {
             Self::DowngradedToLayer1(_)
             | Self::UnknownSchema(_)
             | Self::UnknownEntity { .. }
+            | Self::UnknownNameList(_)
+            | Self::UnknownPicture { .. }
             | Self::UnsupportedCapability { .. }
             | Self::InRecord { .. } => self,
             other => Self::InRecord {
@@ -236,21 +247,19 @@ impl AdapterError {
 impl fmt::Display for AdapterError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::DowngradedToLayer1(reason) => {
-                write!(f, "ROM downgraded to Layer 1 read-only mode: {reason}")
-            }
-            Self::UnknownSchema(id) => write!(f, "unknown entity schema: {id}"),
+            Self::DowngradedToLayer1(reason) => f.write_str(reason),
+            Self::UnknownSchema(id) => write!(f, "This game has no kind of record called '{id}'"),
             Self::UnknownEntity { schema_id, id } => {
-                write!(f, "unknown entity {id} in schema {schema_id}")
+                write!(f, "There is no record {id} in {schema_id}")
             }
             Self::UnknownField { schema_id, field } => {
-                write!(f, "unknown field {field} in schema {schema_id}")
+                write!(f, "A record in {schema_id} has no value called '{field}'")
             }
             Self::TypeMismatch { field, expected } => {
-                write!(f, "type mismatch for field {field}: expected {expected}")
+                write!(f, "{field}: needs {expected}")
             }
             Self::ConstraintViolation { field, message } => {
-                write!(f, "constraint violation on field {field}: {message}")
+                write!(f, "{field}: {message}")
             }
             Self::OutOfBounds {
                 offset,
@@ -258,9 +267,9 @@ impl fmt::Display for AdapterError {
                 rom_len,
             } => write!(
                 f,
-                "adapter access out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
+                "This goes past the end of the game file ({len} bytes at 0x{offset:X}, in a file of {rom_len})"
             ),
-            Self::CodecError(msg) => write!(f, "codec error: {msg}"),
+            Self::CodecError(msg) => write!(f, "{msg}"),
             Self::UnsupportedCapability { diagnostic, .. } => {
                 write!(f, "{}: {}", diagnostic.code, diagnostic.message)
             }
@@ -269,6 +278,8 @@ impl fmt::Display for AdapterError {
                 id,
                 source,
             } => write!(f, "{schema_id} {id}: {source}"),
+            Self::UnknownNameList(list) => write!(f, "This game has no list of names called '{list}'"),
+            Self::UnknownPicture { set, id } => write!(f, "This game has no picture {id} in {set}"),
         }
     }
 }
@@ -334,21 +345,82 @@ pub trait GameAdapter: Send + Sync {
         self.stage_edit(rom, edit)
     }
 
-    /// Stage several edits to different records; override to verify the ROM once for all of them.
-    fn stage_edits_with_base(
+    /// Stage each edit on its own; override to verify the ROM once for all of them.
+    /// The outer error means the whole ROM was refused.
+    fn stage_each_with_base(
         &self,
         rom: &[u8],
         edits: &[StagedEdit],
         base: Option<BaseProvenance<'_>>,
-    ) -> Result<Vec<BytePatch>, AdapterError> {
-        let mut patches = Vec::new();
+    ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
+        let mut staged = Vec::with_capacity(edits.len());
         for edit in edits {
-            patches.extend(
-                self.stage_edit_with_base(rom, edit, base)
-                    .map_err(|e| e.in_record(edit))?,
-            );
+            match self.stage_edit_with_base(rom, edit, base) {
+                Err(e @ AdapterError::DowngradedToLayer1(_)) => return Err(e),
+                result => staged.push(result),
+            }
         }
-        Ok(patches)
+        Ok(staged)
+    }
+
+    /// The names behind a list's numbers.
+    fn name_list(&self, rom: &[u8], list: &str) -> Result<Vec<NameEntry>, AdapterError> {
+        let _ = rom;
+        Err(AdapterError::UnknownNameList(list.to_string()))
+    }
+
+    /// A record with its names, limits and outcome.
+    fn view_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<RecordView, AdapterError> {
+        Ok(RecordView {
+            record: self.read_entity(rom, schema_id, id)?,
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+        })
+    }
+
+    /// Views of several records, read one at a time; override to prepare shared data once.
+    fn view_entities<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        Box::new(
+            ids.iter()
+                .map(move |id| self.view_entity(rom, schema_id, id)),
+        )
+    }
+
+    /// Short facts about a change, which `rom` already has. A note never blocks saving.
+    fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
+        let _ = (rom, before, after);
+        Vec::new()
+    }
+
+    /// Notes for each (before, after) pair, in order; override to read shared data once.
+    fn notes_for_each(
+        &self,
+        rom: &[u8],
+        changes: &[(&EntityRecord, &EntityRecord)],
+    ) -> Vec<Vec<OutcomeNote>> {
+        let notes =
+            |(before, after): &(&EntityRecord, &EntityRecord)| self.notes(rom, before, after);
+        changes.iter().map(notes).collect()
+    }
+
+    /// Pixels for one picture in a set.
+    fn picture(&self, rom: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
+        let _ = rom;
+        Err(AdapterError::UnknownPicture {
+            set: set.to_string(),
+            id,
+        })
     }
 
     /// Validate a typed authoring mutation; fails closed unless overridden.

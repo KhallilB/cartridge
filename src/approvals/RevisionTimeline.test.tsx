@@ -1,10 +1,21 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { RevisionTimeline } from "./RevisionTimeline";
+import type { VersionNames } from "./useVersionNames";
 
 afterEach(cleanup);
+
+const named = (rev: number, name: string, byAgent = false) =>
+  [rev, { rev, name, byAgent }] as const;
+const NAMES: VersionNames = new Map([
+  named(0, "The original game"),
+  named(1, "Pier Ada: Level 12 to 21"),
+  named(2, "The tide comes in sooner", true),
+  named(3, "Back to version 1"),
+]);
 
 function makeClient(invokeCommand = vi.fn()): StudioClient {
   return {
@@ -30,6 +41,7 @@ describe("RevisionTimeline", () => {
       <RevisionTimeline
         projectId="proj-1"
         headRev={3}
+        names={NAMES}
         client={makeClient(invokeCommand)}
         onCompareRevision={onCompareRevision}
         onCommitted={onCommitted}
@@ -39,7 +51,13 @@ describe("RevisionTimeline", () => {
 
     expect(screen.getByRole("group", { name: /Version history/i })).toBeTruthy();
     expect(screen.getByText("v3 · current")).toBeTruthy();
-    expect(screen.getByText("Original")).toBeTruthy();
+    const rows = screen.getAllByRole("listitem").map((row) => row.querySelector("span"));
+    expect(rows.map((row) => row?.textContent?.trim())).toEqual([
+      "Back to version 1 v3 · current",
+      "The agent says: The tide comes in sooner v2",
+      "Pier Ada: Level 12 to 21 v1",
+      "The original game",
+    ]);
 
     fireEvent.click(screen.getByRole("button", { name: "Compare v1" }));
     expect(onCompareRevision).toHaveBeenCalledWith(1);
@@ -77,6 +95,7 @@ describe("RevisionTimeline", () => {
       <RevisionTimeline
         projectId="proj-1"
         headRev={3}
+        names={NAMES}
         client={makeClient(invokeCommand)}
         onCompareRevision={vi.fn()}
         onNotify={onNotify}
@@ -94,12 +113,53 @@ describe("RevisionTimeline", () => {
       <RevisionTimeline
         projectId="proj-1"
         headRev={0}
+        names={NAMES}
         client={makeClient()}
         onCompareRevision={vi.fn()}
       />,
     );
 
-    expect(screen.getByText(/Original is the unmodified game/i)).toBeTruthy();
+    expect(screen.getByText(/This is the original game/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Undo to/i })).toBeNull();
+  });
+
+  it("lists versions by number while they have no name", () => {
+    render(
+      <RevisionTimeline
+        projectId="proj-1"
+        headRev={1}
+        names={new Map()}
+        client={makeClient()}
+        onCompareRevision={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("v1 · current")).toBeTruthy();
+    expect(screen.getByText("Original")).toBeTruthy();
+  });
+
+  it("still makes room once the oldest version drops off the list", () => {
+    const motion = stubMotion();
+    stubPlaces(placeInList);
+    const at = (headRev: number) => (
+      <RevisionTimeline
+        projectId="proj-1"
+        headRev={headRev}
+        names={NAMES}
+        client={makeClient()}
+        onCompareRevision={() => {}}
+      />
+    );
+    const row = (text: RegExp) => screen.getByText(text).closest("li");
+    const { rerender } = render(at(12));
+    act(motion.layout);
+    const oldest = row(/^v1$/);
+    rerender(at(13));
+    act(motion.layout);
+    expect(motion.running(row(/^v12$/))[0]?.frames[0]?.translate).toBe("0px -30px");
+    expect(motion.running(row(/^v13/))).toHaveLength(1);
+    expect(oldest?.inert).toBe(true);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

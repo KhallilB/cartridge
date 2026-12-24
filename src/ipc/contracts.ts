@@ -17,6 +17,7 @@ import type {
   ErrorPayload,
   ExportedPatch,
   FieldDescriptor,
+  FieldDisplay,
   FieldType,
   LayerSummary,
   LocalModel,
@@ -33,6 +34,7 @@ import type {
   RomLibraryEntry,
   RomProbeResult,
   StudioEvent,
+  VersionName,
 } from "./types";
 
 export * from "./types";
@@ -363,6 +365,8 @@ function parseFieldType(raw: unknown): ParseResult<FieldType> {
     case "u8":
     case "u16":
     case "u32":
+    case "i8":
+    case "i16":
     case "bool":
     case "pointer":
       return ok({ kind: raw.kind });
@@ -378,9 +382,29 @@ function parseFieldType(raw: unknown): ParseResult<FieldType> {
       return Array.isArray(raw.variants) && raw.variants.every((v) => typeof v === "string")
         ? ok({ kind: "enum", variants: raw.variants })
         : fail("invalid enum FieldType");
+    case "entity_ref":
+      return isNonEmpty(raw.target_schema)
+        ? ok({ kind: "entity_ref", target_schema: raw.target_schema })
+        : fail("invalid entity_ref FieldType");
     default:
       return fail(`unknown FieldType: ${raw.kind}`);
   }
+}
+
+function parseDisplay(raw: unknown): ParseResult<FieldDisplay> {
+  if (
+    !isRecord(raw) ||
+    !isNullableStr(raw.short_label) ||
+    !isNullableStr(raw.group) ||
+    !(raw.member === null || isNonNegInt(raw.member)) ||
+    !isNullableStr(raw.names) ||
+    !isNullableStr(raw.picture) ||
+    typeof raw.technical !== "boolean"
+  ) {
+    return fail("invalid FieldDisplay");
+  }
+  const { short_label, group, member, names, picture, technical } = raw;
+  return ok({ short_label, group, member, names, picture, technical });
 }
 
 function parseField(raw: unknown): ParseResult<FieldDescriptor> {
@@ -397,14 +421,17 @@ function parseField(raw: unknown): ParseResult<FieldDescriptor> {
   if (!ft.ok) return ft;
   const min = raw.constraints.min === null ? null : raw.constraints.min;
   const max = raw.constraints.max === null ? null : raw.constraints.max;
-  if ((min !== null && !isNonNegInt(min)) || (max !== null && !isNonNegInt(max))) {
+  if ((min !== null && !isSafeInt(min)) || (max !== null && !isSafeInt(max))) {
     return fail("invalid FieldConstraints");
   }
+  const display = raw.display === undefined ? ok(undefined) : parseDisplay(raw.display);
+  if (!display.ok) return display;
   return ok({
     name: raw.name,
     label: raw.label,
     field_type: ft.value,
     constraints: { min, max, readonly: raw.constraints.readonly },
+    display: display.value,
   });
 }
 
@@ -543,6 +570,21 @@ export function parseCheckpointRecord(raw: unknown): ParseResult<CheckpointRecor
   }
   return ok({ id, project_id, rev, label, kind, summary, blob_sha256, created_at });
 }
+
+function parseVersionName(raw: unknown): ParseResult<VersionName> {
+  if (
+    !isRecord(raw) ||
+    !isNonNegInt(raw.rev) ||
+    !isNonEmpty(raw.name) ||
+    typeof raw.name_by_agent !== "boolean"
+  ) {
+    return fail("invalid version");
+  }
+  return ok({ rev: raw.rev, name: raw.name, byAgent: raw.name_by_agent });
+}
+
+export const parseVersionNames = (raw: unknown): ParseResult<readonly VersionName[]> =>
+  parseArray(raw, "versions", parseVersionName);
 
 export function parseCheckpointListResponse(raw: unknown): ParseResult<CheckpointListResponse> {
   if (!isRecord(raw)) return fail("invalid CheckpointListResponse");

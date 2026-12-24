@@ -42,6 +42,14 @@ export async function commitStaged(client: StudioClient, projectId: string, prop
   }
 }
 
+/** Commits an edit staged a moment ago, given the runtime's answer to staging it. */
+export async function commitEdit(client: StudioClient, projectId: string, staged: unknown) {
+  const id = proposalIdOf(staged);
+  if (!id)
+    throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
+  return commitStaged(client, projectId, id);
+}
+
 /** Brings an earlier version back as a new one on top. Returns the new version. */
 export async function restoreRevision(
   client: StudioClient,

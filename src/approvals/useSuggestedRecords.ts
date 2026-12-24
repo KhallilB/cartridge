@@ -9,7 +9,7 @@ import {
 } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/types";
-import { type PreviewRecord, isStillThere, labelWithoutGroup, shownValue } from "../outcome/model";
+import { type PreviewRecord, isStillThere, shownValue } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { PictureSource } from "../outcome/usePictures";
 import { latestRecords, usePreview } from "../outcome/usePreview";
@@ -198,7 +198,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     if (error !== null && !isFailed) return error;
     const [name, reason] = Object.entries(errors)[0] ?? [];
     const field = schema?.fields.find((f) => f.name === name);
-    return field ? `${labelWithoutGroup(field)}: ${reason}` : null;
+    return field ? `${field.label}: ${reason}` : null;
   };
   const reasons = records.flatMap((record) => {
     const reason = reasonFor(record);

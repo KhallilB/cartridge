@@ -10,7 +10,6 @@ use crate::runtime::registry::{ErrorPayload, RuntimeError};
 use crate::runtime::writer::ProjectWriter;
 use crate::sdk::{Picture, PlatformAdapter};
 
-const COMMAND: &str = "rom_pictures";
 const MAX_PICTURES: usize = 128;
 
 /// Not a registry command: those reply in JSON and are offered to agents.
@@ -47,7 +46,6 @@ impl PictureReader {
             )));
         }
         let game = read_matched_revision(
-            COMMAND,
             &self.writer,
             &*self.platform,
             &self.catalog,

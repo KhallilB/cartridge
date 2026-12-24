@@ -209,7 +209,7 @@ describe("groupProjectsByBaseRom & helpers", () => {
   it("suggests clean sequential project titles", () => {
     expect(suggestProjectTitle("CLEAN_HB_A", 0)).toBe("CLEAN_HB_A — Hack 1");
     expect(suggestProjectTitle("CLEAN_HB_A", 2)).toBe("CLEAN_HB_A — Hack 3");
-    expect(suggestProjectTitle("   ", 0)).toBe("Untitled ROM — Hack 1");
+    expect(suggestProjectTitle("   ", 0)).toBe("Untitled game — Hack 1");
   });
 
   it("paginates project_list and rom_library_list and forwards mutations through command_invoke", async () => {

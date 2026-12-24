@@ -6,7 +6,7 @@ pub mod view;
 pub use game::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
     DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, FieldLocation, GameAdapter,
-    ProfileMatch, StagedEdit,
+    ProfileMatch, StagedEdit, UNKNOWN_GAME,
 };
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{

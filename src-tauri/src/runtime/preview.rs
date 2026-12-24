@@ -6,13 +6,17 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::runtime::edit_reasons::{plain_reason, read_values, record_names, refuse};
+use crate::runtime::edit_reasons::{
+    listed_names, plain_reason, read_values, record_names, refuse, Listed,
+};
 use crate::runtime::entities::{
     collect_records, fields_schema, map_adapter_error, merge_edits, read_matched_revision,
-    reject_overlapping_patches, require_non_empty, validate_rev, why_not_editable, AdapterCatalog,
-    EntityEditItem, MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS,
+    reject_overlapping_patches, validate_rev, why_not_editable, AdapterCatalog, EntityEditItem,
+    MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS,
 };
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, require_non_empty, to_json, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::{apply_patches, check_patches};
 use crate::sdk::{
     AdapterError, BytePatch, EntityId, EntitySchema, GameAdapter, OutcomeNote, PlatformAdapter,
@@ -33,6 +37,8 @@ pub struct ChangePreviewResponse {
 pub struct RecordPreview {
     pub schema_id: String,
     pub entity_id: EntityId,
+    /// What the record list calls it, before the change.
+    pub label: Option<String>,
     pub before: RecordView,
     /// Missing exactly when `error` says why.
     pub after: Option<RecordView>,
@@ -56,7 +62,7 @@ pub(super) fn register_preview_command(
     add(
         reg,
         COMMAND,
-        "Show records before and after some edits, with notes and the reason for any edit that can't be made; leave fields empty to see a record as it is. This changes nothing, so use it before suggesting with entity_propose or entity_batch_propose.",
+        "Show records before and after some edits, with notes and the reason for any edit that can't be made. Give a record no edits to see it as it is. This changes nothing, so use it before suggesting with entity_propose or entity_batch_propose.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object", "additionalProperties": false,
@@ -73,14 +79,9 @@ pub(super) fn register_preview_command(
                 let r: ChangePreviewParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
-                if !(1..=MAX_ENTITY_BATCH_EDITS).contains(&r.edits.len()) {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
-                    )));
-                }
                 let edits = merge_edits(r.edits, true)?;
                 let game =
-                    read_matched_revision(COMMAND, &c.writer, &*platform, &catalog, &r.project_id, r.rev)
+                    read_matched_revision(&c.writer, &*platform, &catalog, &r.project_id, r.rev)
                         .await?;
                 to_json(&ChangePreviewResponse {
                     project_id: r.project_id,
@@ -110,14 +111,16 @@ fn preview_records(
                 id: edit.entity_id.as_str().into(),
                 changes: BTreeMap::new(),
             });
-            refuse(COMMAND, error, schemas, &edit.schema_id)
+            refuse(error, schemas, &edit.schema_id)
         })
     }))?;
 
     let read = edits.iter().zip(&before);
     let read = read.map(|(edit, view)| read_values(edit, schemas, || Some(view.clone())));
     let mut staged = stage(&game, read.collect())?;
-    refuse_overlaps(&mut staged, &before, schemas);
+    let kinds = edits.iter().map(|edit| &*edit.schema_id);
+    let listed = listed_names(&*adapter, &game.rom, kinds);
+    refuse_overlaps(&mut staged, &before, schemas, &listed);
     let patches: Vec<BytePatch> = staged.iter().flatten().flatten().cloned().collect();
     if !patches.is_empty() {
         // Patched in place: copying the game would cost time on every keystroke.
@@ -152,6 +155,10 @@ fn preview_records(
         };
         Ok(RecordPreview {
             schema_id: edit.schema_id.clone(),
+            label: listed
+                .get(&edit.schema_id)
+                .and_then(|names| names.get(&entity_id))
+                .cloned(),
             entity_id,
             before,
             notes: after
@@ -226,7 +233,7 @@ fn stage_changed(
     let results = game
         .adapter
         .stage_each_with_base(&game.rom, changed, Some(game.base()))
-        .map_err(|e| map_adapter_error(COMMAND, e))?;
+        .map_err(map_adapter_error)?;
     let results = results.into_iter().zip(changed).map(|(patches, edit)| {
         let schemas = game.adapter.schemas();
         let patches = patches.map_err(|e| plain_reason(&e, schemas, &edit.schema_id))?;
@@ -245,7 +252,12 @@ fn stage_changed(
 }
 
 /// Saving refuses the whole set if any patches overlap, so every record involved gets the reason.
-fn refuse_overlaps(staged: &mut [Staged], records: &[RecordView], schemas: &[EntitySchema]) {
+fn refuse_overlaps(
+    staged: &mut [Staged],
+    records: &[RecordView],
+    schemas: &[EntitySchema],
+    listed: &Listed,
+) {
     for own in staged.iter_mut() {
         if matches!(own, Ok(patches) if reject_overlapping_patches(patches).is_err()) {
             *own = Err(OVERLAPS.into());
@@ -262,6 +274,7 @@ fn refuse_overlaps(staged: &mut [Staged], records: &[RecordView], schemas: &[Ent
     let views = records.iter();
     let names = record_names(
         schemas,
+        listed,
         views.map(|v| (&*v.record.schema_id, v.record.id.as_str(), Some(v))),
     );
     let clashes: Vec<Option<&String>> = (0..)

@@ -6,7 +6,7 @@ import {
   parseWireField,
 } from "../inspector/model";
 import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
-import { formatVersionLabel } from "../ui/versionLabel";
+import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 
 export interface AgentFocus {
   readonly schemaId: string;
@@ -213,14 +213,22 @@ export function evaluateProposal(
   nowMs: number = Date.now(),
 ): ProposalEligibility {
   if (proposal.status !== "pending")
-    return { eligible: false, reason: "consumed", label: `Already ${proposal.status}` };
+    return {
+      eligible: false,
+      reason: "consumed",
+      label: `Already ${proposal.status === "committed" ? "approved" : proposal.status}`,
+    };
   if (proposal.expires_at > 0 && Math.floor(nowMs / 1000) >= proposal.expires_at)
-    return { eligible: false, reason: "expired", label: "Expired. Ask the agent for a new one" };
+    return {
+      eligible: false,
+      reason: "expired",
+      label: "It has expired. Ask the agent for a new one",
+    };
   if (proposal.expected_revision !== headRev) {
     return {
       eligible: false,
       reason: "stale",
-      label: `Out of date: made for ${formatVersionLabel(proposal.expected_revision)}, the game is now ${formatVersionLabel(headRev)}`,
+      label: `It was made for ${versionInWords(proposal.expected_revision)}, but the game is now ${formatVersionLabel(headRev)}. Ask the agent for a new one`,
     };
   }
   const parsed = parseProposalPayload(proposal.patch_json);
@@ -254,7 +262,7 @@ export function formatFieldValue(v?: FieldValue): string {
   if (!v) return "—";
   if (v.kind === "pointer") return formatPointer(v.value);
   if (v.kind === "bytes") return formatBytes(v.value);
-  if (v.kind === "bool") return v.value ? "true" : "false";
+  if (v.kind === "bool") return v.value ? "On" : "Off";
   return String(v.value);
 }
 

@@ -16,6 +16,8 @@ export type EntityRecord = {
   readonly schema_id: string;
   readonly id: string;
   readonly fields: Readonly<Record<string, FieldValue>>;
+  /** What the record list calls it, when the reply says. */
+  readonly label?: string;
 };
 /** One record with the names behind its numbers and the limits it adds to its schema's. */
 export type RecordDetail = {
@@ -113,8 +115,10 @@ export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
   dirtyFields: new Set(),
 });
 
-/** A record's own name when its schema has a text field for one. */
+/** Its name in the record list, or its first text, or its kind and number. */
 export function recordLabel(schema: EntitySchema | undefined, record: EntityRecord): string {
+  const listed = record.label?.trim();
+  if (listed) return listed;
   const named = schema?.fields.find((f) => f.field_type.kind === "text");
   const value = named && record.fields[named.name];
   const name = value?.kind === "text" ? value.value.trim() : "";
@@ -144,22 +148,22 @@ export function validateFieldValue(
   base?: FieldValue,
 ): string | null {
   const ft = f.field_type;
-  if (!v || v.kind !== ft.kind) return `Expected ${ft.kind}`;
+  if (!v || v.kind !== ft.kind) return "This is the wrong kind of value";
   if (f.constraints.readonly && base)
-    return fieldValuesEqual(base, v) ? null : "This field is read only";
+    return fieldValuesEqual(base, v) ? null : "This can't be changed";
   if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
     const b = resolveIntBounds(f);
     if (typeof v.value !== "number" || !Number.isSafeInteger(v.value))
       return "Must be a whole number";
-    if (b && (v.value < b.min || v.value > b.max)) return `Must be between ${b.min} and ${b.max}`;
+    if (b && (v.value < b.min || v.value > b.max)) return `Must be ${b.min} to ${b.max}`;
   } else if (ft.kind === "text" && v.kind === "text" && v.value.length > ft.max_len) {
-    return `Must be at most ${ft.max_len} characters`;
+    return `Can have at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
-    return "Pick an option from the list";
+    return "Choose one from the list";
   } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
-    return "Must be a 32-bit address";
+    return "Must be an address, such as 0x08000000";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
-    if (v.value.length !== ft.len) return `Must contain ${ft.len} bytes`;
+    if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
     if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";
   }
   return null;
@@ -222,7 +226,7 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
   const cap = caps.find((c) => c.kind === "entity_edit");
   return cap?.available
     ? { editable: true, reason: null }
-    : { editable: false, reason: cap?.reason ?? "Records can't be edited here." };
+    : { editable: false, reason: cap?.reason ?? "Cartridge can only read this game's records" };
 };
 
 export function parseWireField(raw: unknown): ParseResult<FieldValue> {
@@ -264,6 +268,9 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   }
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
+
+export const withListedName = (record: EntityRecord, label: unknown): EntityRecord =>
+  typeof label === "string" ? { ...record, label } : record;
 
 function parseFieldNames(raw: unknown): ParseResult<Readonly<Record<string, string>>> {
   if (!isObj(raw)) return { ok: false, error: "invalid record" };
@@ -332,11 +339,13 @@ export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
   ) {
     return { ok: false, error: "invalid EntityGetBatchResponse" };
   }
+  const { labels = [] } = raw;
+  if (!Array.isArray(labels)) return { ok: false, error: "invalid labels" };
   const records: EntityRecord[] = [];
-  for (const item of raw.records) {
+  for (const [i, item] of raw.records.entries()) {
     const record = parseEntityRecord(item);
     if (!record.ok) return record;
-    records.push(record.value);
+    records.push(withListedName(record.value, labels[i]));
   }
   const { names: rawNames = [] } = raw;
   if (!Array.isArray(rawNames) || (rawNames.length > 0 && rawNames.length !== records.length))

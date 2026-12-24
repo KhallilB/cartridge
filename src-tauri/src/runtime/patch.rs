@@ -61,7 +61,7 @@ pub fn register_patch_commands(
     add(
         reg,
         "patch_export",
-        "Export a committed revision as a verified .bps patch against the project's base ROM",
+        "Save one version as a .bps patch for the original game, after checking that it works.",
         RiskLevel::Control,
         json!({
             "type": "object",
@@ -74,7 +74,7 @@ pub fn register_patch_commands(
                 "dest_handle": {"type": "string", "minLength": 1},
                 "replace_existing": {
                     "type": "boolean",
-                    "description": "Local UI only, after the user confirmed replacing the file"
+                    "description": "Only the app can set this, after the person confirms replacing the file"
                 }
             }
         }),
@@ -84,7 +84,7 @@ pub fn register_patch_commands(
                 let r: ExportParams = parse(p)?;
                 if r.replace_existing && c.caller != CallerKind::Ui {
                     return Err(RuntimeError::InvalidParams(
-                        "only the local UI may replace an existing patch".into(),
+                        "Only the person can replace a patch that exists, in Cartridge".into(),
                     ));
                 }
                 let file =
@@ -137,7 +137,7 @@ pub fn register_patch_commands(
     add(
         reg,
         "patch_apply_propose",
-        "Stage a .bps patch as a pending proposal. source_rev is the revision it was made for: 0 for patches made for the original ROM. Changes after source_rev are replaced on approval. Agents pass a file name; if the file is missing, the error names the folder to put it in",
+        "Suggest applying a .bps patch. source_rev is the version it was made for: 0 if it was made for the original game. Approving it replaces every change made after that version. Give a file name. If the file is missing, the error says which folder to put it in.",
         RiskLevel::StageProposal,
         json!({
             "type": "object",

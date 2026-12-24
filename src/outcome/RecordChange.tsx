@@ -1,9 +1,16 @@
 import { type CSSProperties, useState } from "react";
-import { type FieldValue, fieldValuesEqual } from "../inspector/model";
+import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
 import { type PartLinks, Result } from "./Result";
 import { ValueRows, type ValueRowsProps } from "./ValueRows";
-import { type PreviewRecord, isOnlyChoice, isStillThere, labelWithoutGroup } from "./model";
+import {
+  type Outcome,
+  type PreviewRecord,
+  isOnlyChoice,
+  isStillThere,
+  memberName,
+  withTitles,
+} from "./model";
 import { useHighlight } from "./useHighlight";
 import "./result.css";
 
@@ -81,8 +88,14 @@ export function RecordChange(p: RecordChangeProps) {
   // A value that already shows its own error explains this one too.
   const unplaced = refusedField || Object.keys(p.errors).length > 0 ? null : error;
 
-  const now = before.outcome;
-  const next = failed === null ? (after?.outcome ?? null) : null;
+  const recordName = recordLabel(schema, before.record);
+  const nameMember = (member: number) =>
+    memberName(schema.fields.find((f) => f.display?.member === member)?.display?.group, member);
+  const titled = (outcome?: Outcome | null) =>
+    outcome ? withTitles(outcome, recordName, nameMember) : null;
+  const now = titled(before.outcome);
+  const next = failed === null ? titled(after?.outcome) : null;
+  const namedAs = ((changed ? next : null) ?? now)?.members ?? [];
 
   const links: PartLinks = {
     highlight,
@@ -91,7 +104,7 @@ export function RecordChange(p: RecordChangeProps) {
     labelOf: (name) => {
       const field = editable.find((f) => f.name === name);
       const fixed = isOnlyChoice(before.limits[name], base[name], values[name]);
-      return field && !fixed ? labelWithoutGroup(field) : null;
+      return field && !fixed ? field.label : null;
     },
   };
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
@@ -133,11 +146,9 @@ export function RecordChange(p: RecordChangeProps) {
         limits={before.limits}
         names={p.names}
         pictures={p.pictures}
-        memberTitles={
-          ((changed ? next : null) ?? now)?.members.map(
-            ({ title }, i) => `${i + 1}. ${title.text}`,
-          ) ?? []
-        }
+        memberTitles={namedAs.map(({ title }, i) =>
+          title.text === nameMember(i) ? title.text : `${i + 1}. ${title.text}`,
+        )}
         notes={preview.notes}
         errors={errors}
         source={p.source}

@@ -236,7 +236,7 @@ async fn one_bad_edit_does_not_hide_the_others() {
     assert_eq!(bad["before"]["record"]["fields"]["party_size"]["value"], 1);
     assert_eq!(bad["after"], Value::Null);
     assert_eq!(bad["notes"], json!([]));
-    assert_eq!(bad["error"], "Party Size: can't grow past 1 yet");
+    assert_eq!(bad["error"], "Party size: can't grow past 1 yet");
 }
 
 #[tokio::test]
@@ -247,31 +247,31 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_size",
             json!({"kind": "u8", "value": 0}),
-            "Party Size: must be at least 1",
+            "Party size: must be at least 1",
         ),
         (
             "0",
             "party_size",
             json!({"kind": "u8", "value": 1}),
-            "Party Size: there is no party to change",
+            "Party size: there is no party to change",
         ),
         (
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 101}),
-            "Party 1 Level: must be 1 to 100",
+            "Party 1 level: must be 1 to 100",
         ),
         (
             "1",
             "party_0_species",
             json!({"kind": "u16", "value": 412}),
-            "Party 1 Species: must be 1 to 411",
+            "Party 1 species: must be 1 to 411",
         ),
         (
             "1",
             "party_2_lvl",
             json!({"kind": "u8", "value": 5}),
-            "Party 3 Level: the party has only 2",
+            "Party 3 level: the party has only 2",
         ),
         (
             "1",
@@ -289,32 +289,32 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_ptr",
             json!({"kind": "pointer", "value": 1}),
-            "Party Pointer: can't be changed",
+            "Party pointer: can't be changed",
         ),
         (
             "1",
             "trainer_name",
             json!({"kind": "text", "value": "A".repeat(12)}),
-            "Trainer Name: can have at most 11 characters",
+            "Name: can have at most 11 characters",
         ),
         (
             "1",
             "trainer_name",
             json!({"kind": "text", "value": "A@B"}),
-            "Trainer Name: can't use the character '@'",
+            "Name: can't use the character '@'",
         ),
         (
             "1",
             "nope",
             json!({"kind": "u8", "value": 1}),
-            "This record has no field called 'nope'",
+            "This record has no value called 'nope'",
         ),
         // These never become a value at all: too big for a byte, or the wrong kind.
         (
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 300}),
-            "Party 1 Level: must be 1 to 100",
+            "Party 1 level: must be 1 to 100",
         ),
         (
             "1",
@@ -326,81 +326,81 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_size",
             json!({"kind": "u8", "value": 300}),
-            "Party Size: Can't grow past 2 yet",
+            "Party size: Can't grow past 2 yet",
         ),
         (
             "1",
             "trainer_class",
             json!({"kind": "u8", "value": 300}),
-            "Trainer Class: must be 0 to 255",
+            "Class: must be 0 to 255",
         ),
         (
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party 1 Level: send a whole number as {"kind":"u8","value":5}"#,
+            r#"Party 1 level: send a whole number as {"kind":"u8","value":5}"#,
         ),
         (
             "1",
             "party_0_lvl",
             json!(40),
-            r#"Party 1 Level: send a whole number as {"kind":"u8","value":40}"#,
+            r#"Party 1 level: send a whole number as {"kind":"u8","value":40}"#,
         ),
         (
             "1",
             "party_0_lvl",
             json!(300),
-            "Party 1 Level: must be 1 to 100",
+            "Party 1 level: must be 1 to 100",
         ),
         (
             "1",
             "party_0_lvl",
             json!({"kind": "u16", "value": 200}),
-            "Party 1 Level: must be 1 to 100",
+            "Party 1 level: must be 1 to 100",
         ),
         // This trainer allows sizes 1 and 2, and trainer 0 allows none.
         (
             "1",
             "party_size",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party Size: send a whole number as {"kind":"u8","value":2}"#,
+            r#"Party size: send a whole number as {"kind":"u8","value":2}"#,
         ),
         (
             "0",
             "party_size",
             json!({"kind": "u16", "value": 0}),
-            "Party Size: No party",
+            "Party size: No party",
         ),
         // No number works for a member the party doesn't have.
         (
             "1",
             "party_2_lvl",
             json!({"kind": "u16", "value": 5}),
-            "Party 3 Level: the party has only 2",
+            "Party 3 level: the party has only 2",
         ),
         (
             "1",
             "party_0_species",
             json!({"kind": "u8", "value": 40}),
-            r#"Party 1 Species: send a whole number as {"kind":"u16","value":40}"#,
+            r#"Party 1 species: send a whole number as {"kind":"u16","value":40}"#,
         ),
         (
             "1",
             "trainer_name",
             json!({"kind": "text", "value": 5}),
-            "Trainer Name: needs text",
+            "Name: needs text",
         ),
         (
             "1",
             "party_ptr",
             json!({"kind": "pointer", "value": -1}),
-            "Party Pointer: can't be changed",
+            "Party pointer: can't be changed",
         ),
         (
             "1",
             "nope",
             json!({"kind": "u8", "value": 300}),
-            "This record has no field called 'nope'",
+            "This record has no value called 'nope'",
         ),
     ] {
         let edits =
@@ -410,12 +410,8 @@ async fn a_refused_value_says_what_would_work() {
         assert_eq!(shown["after"], Value::Null, "{field}");
 
         let batch = studio.propose(0, edits).await.expect_err(field);
-        // Trainer 0 is a blank entry with no name.
-        let name = if id == "0" {
-            "record 0 in Trainers"
-        } else {
-            "MAY"
-        };
+        // Trainer 0 has no name, so the record list numbers it.
+        let name = if id == "0" { "#0" } else { "MAY" };
         assert_eq!(batch.to_string(), format!("{name}: {reason}"));
         let one = studio
             .call(
@@ -455,7 +451,7 @@ async fn a_number_too_big_to_store_leaves_the_other_records_working() {
     assert_eq!(records[1]["entity_id"], "2");
     assert_eq!(records[1]["before"]["names"]["gender"], "Male");
     assert_eq!(records[1]["after"], Value::Null);
-    assert_eq!(records[1]["error"], "Party 1 Level: must be 1 to 100");
+    assert_eq!(records[1]["error"], "Party 1 level: must be 1 to 100");
 }
 
 #[tokio::test]
@@ -464,7 +460,7 @@ async fn a_wrong_kind_of_value_says_which_kind_is_needed() {
     for (field, needed) in [
         ("lit", "Lit: needs true or false"),
         ("sign", "Sign: needs text"),
-        ("map", "Map: needs an address in the game"),
+        ("map", "Map: needs an address"),
         ("light", "Light: needs one of: torch, sun"),
         ("mark", "Mark: needs 2 bytes"),
         ("owner", "Owner: needs another record"),
@@ -696,6 +692,24 @@ async fn a_reply_over_one_mebibyte_says_ask_for_fewer() {
         .expect_err("over the limit");
     assert_eq!(err.code(), "INVALID_PARAMS");
     assert!(err.to_string().contains("ask for fewer"), "{err}");
+}
+
+#[tokio::test]
+async fn too_few_or_too_many_edits_says_how_many_work() {
+    let studio = Studio::emerald("preview-count").await;
+    let edit = json!({"schema_id": "trainers", "entity_id": "0", "fields": {}});
+    for count in [0, 101] {
+        let edits = Value::from(vec![edit.clone(); count]);
+        let preview = json!({"project_id": "p1", "edits": edits});
+        for result in [
+            studio.call("change_preview", preview).await,
+            studio.propose(0, edits).await,
+        ] {
+            let err = result.expect_err("wrong number of edits");
+            assert_eq!(err.code(), "INVALID_PARAMS");
+            assert_eq!(err.to_string(), "Send 1 to 100 edits at a time");
+        }
+    }
 }
 
 #[tokio::test]

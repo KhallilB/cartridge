@@ -102,7 +102,7 @@ impl AgentHost {
         );
         if project_id.is_empty() || prompt.is_empty() {
             return Err(AgentError::InvalidParams(
-                "project_id and prompt must be non-empty".into(),
+                "project_id and prompt can't be empty".into(),
             ));
         }
         let ticket = self.conversation.ticket();
@@ -267,7 +267,7 @@ impl AgentHost {
                         let p = e.to_payload();
                         (
                             json!({ "turn_id": turn_id, "call_id": call.id, "tool": call.name, "status": "error", "code": p.code, "message": p.message }),
-                            json!({ "error": p }).to_string(),
+                            json!({ "error": e.to_agent_payload() }).to_string(),
                             true,
                         )
                     }

@@ -40,7 +40,7 @@ const NAMES = new Map([
   ["kinds", KINDS],
   ["spells", SPELLS],
 ]);
-const KIND = u8("kind", "Enemy kind", { short_label: "Kind", names: "kinds" });
+const KIND = u8("kind", "Enemy kind", { short_label: "Kind", group: "Enemy", names: "kinds" });
 const SPELL = u8("spell", "Spell", { names: "spells" });
 
 type Overrides = Partial<Omit<ValueRowsProps, "schema" | "base">>;
@@ -108,6 +108,22 @@ describe("ValueRows", () => {
     const detail = (term: string) => screen.getByText(term).nextElementSibling?.textContent;
     expect(detail("Enemy kind")).toBe("1");
     expect(detail("Home address")).toBe("0x08000010");
+  });
+
+  it("uses the short label only under its group's heading", () => {
+    const size = { short_label: "Size" };
+    show(
+      [
+        u8("crew", "Crew size", { ...size, group: "Crew" }),
+        u8("hold", "Hold size", size),
+        u8("deck", "Deck size", size),
+      ],
+      { crew: num(3), hold: num(4), deck: num(5) },
+      { limits: { deck: { min: 5, max: 5, reason: null } } },
+    );
+    expect(screen.getByRole("textbox", { name: "Size" })).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Hold size" })).toBeTruthy();
+    expect(screen.getByText("Deck size 5")).toBeTruthy();
   });
 
   it("puts the old value back from inside the control", async () => {

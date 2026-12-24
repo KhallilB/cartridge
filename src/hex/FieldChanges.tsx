@@ -6,7 +6,6 @@ import { type NamedRecord, readRecords } from "../inspector/readRecords";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
-import { labelWithoutGroup } from "../outcome/model";
 import type { EntitySelection } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -77,7 +76,7 @@ export function FieldChanges(props: FieldChangesProps) {
             const field = schema?.fields.find((f) => f.name === name);
             found.push({
               record: now.record,
-              field: field ? labelWithoutGroup(field) : name,
+              field: field?.label ?? name,
               before: shownIn(old, name),
               after: shownIn(now, name),
             });
@@ -96,7 +95,7 @@ export function FieldChanges(props: FieldChangesProps) {
 
   if (error) {
     return (
-      <SlimAlert tone="danger" title="These fields can't be compared.">
+      <SlimAlert tone="danger" title="These versions can't be compared.">
         {error}
       </SlimAlert>
     );
@@ -105,8 +104,8 @@ export function FieldChanges(props: FieldChangesProps) {
   if (changes.length === 0) {
     return (
       <p className="wb-empty">
-        No edited field differs between these versions. Other changes may exist, and Raw bytes shows
-        them all.
+        No edited values differ between these versions. Other values may have changed. Turn on "Show
+        bytes" to see every change.
       </p>
     );
   }
@@ -120,11 +119,13 @@ export function FieldChanges(props: FieldChangesProps) {
   };
   return (
     <Table density="dense">
-      <Table.Caption>Edited fields. Raw bytes shows every change.</Table.Caption>
+      <Table.Caption>
+        Edited values that changed. Turn on "Show bytes" to see every change.
+      </Table.Caption>
       <Table.Head>
         <Table.Row>
           <Table.ColumnHeader>Record</Table.ColumnHeader>
-          <Table.ColumnHeader>Field</Table.ColumnHeader>
+          <Table.ColumnHeader>Value</Table.ColumnHeader>
           <Table.ColumnHeader>{formatVersionLabel(fromRev)}</Table.ColumnHeader>
           <Table.ColumnHeader>{formatVersionLabel(toRev)}</Table.ColumnHeader>
         </Table.Row>

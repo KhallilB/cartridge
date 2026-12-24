@@ -140,7 +140,7 @@ describe("SelectedRecord names", () => {
     expect(named()?.textContent).toBe("Beast");
     expect(named()?.getAttribute("aria-readonly")).toBe("true");
     expect(version()).toContain("v2");
-    expect(screen.getByText("Updating record…")).toBeTruthy();
+    expect(screen.getByText("Updating…")).toBeTruthy();
 
     // A newer version overtakes the one still loading, whose late names are then ignored.
     await record.show("p1", 4);

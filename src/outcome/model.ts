@@ -6,8 +6,9 @@ import {
   isObj,
   parseRecordDetail,
   parseWireField,
+  withListedName,
 } from "../inspector/model";
-import type { FieldDescriptor, ParseResult } from "../ipc/types";
+import type { ParseResult } from "../ipc/types";
 
 export interface NameEntry {
   readonly value: number;
@@ -95,9 +96,20 @@ export function shownValue(value: FieldValue | undefined, names?: readonly NameE
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
 }
 
-/** A field's label where its group isn't shown, so a member's says which member it is. */
-export const labelWithoutGroup = ({ label, display }: FieldDescriptor): string =>
-  typeof display?.member === "number" ? label : (display?.short_label ?? label);
+/** What to call a member the game gives no name. */
+export const memberName = (group: string | null | undefined, member: number): string =>
+  `${group ?? "Member"} ${member + 1}`;
+
+/** The same outcome with a name in place of every blank title. */
+export function withTitles(
+  { main, members }: Outcome,
+  record: string,
+  memberAt: (member: number) => string,
+): Outcome {
+  const named = (piece: OutcomePiece, name: string): OutcomePiece =>
+    piece.title.text.trim() ? piece : { ...piece, title: { ...piece.title, text: name } };
+  return { main: named(main, record), members: members.map((m, i) => named(m, memberAt(i))) };
+}
 
 const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
 
@@ -177,7 +189,7 @@ function readPreviewRecord(raw: unknown): PreviewReply | null {
   return {
     schema_id,
     entity_id,
-    before: before.value,
+    before: { ...before.value, record: withListedName(before.value.record, raw.label) },
     after: after?.value ?? null,
     notes,
     error: typeof error === "string" ? error : null,
@@ -191,7 +203,7 @@ export function parseChangePreview(raw: unknown): ParseResult<{
 }> {
   const records = isObj(raw) ? each(raw.records, readPreviewRecord) : null;
   if (!isObj(raw) || !records || typeof raw.project_id !== "string" || !isCount(raw.rev))
-    return { ok: false, error: "The reply couldn't be read" };
+    return { ok: false, error: "The answer couldn't be read" };
   return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
 }
 

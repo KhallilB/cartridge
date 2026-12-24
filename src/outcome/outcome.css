@@ -37,7 +37,7 @@
   --crt-value-ink: var(--kb-color-fg);
   position: relative;
   display: grid;
-  grid-template-columns: clamp(64px, 28%, 88px) minmax(0, 1fr);
+  grid-template-columns: clamp(80px, 28%, 88px) minmax(0, 1fr);
   align-items: start;
   column-gap: var(--crt-space-2);
   margin-inline: calc(-1 * var(--crt-space-2));
@@ -82,6 +82,7 @@
     .crt-picture-control,
     .kb-combobox-shell,
     .kb-numberfield-group,
+    .kb-switch-field,
     .kb-input-control
   ) {
   display: flex;
@@ -151,9 +152,17 @@
 .crt-value-control .kb-select-icon {
   display: flex;
 }
-.crt-value-control .kb-switch {
-  align-content: center;
-  min-height: var(--crt-value-height);
+.crt-value-control .kb-switch-target {
+  min-inline-size: 0;
+  min-block-size: 100%;
+}
+/* In words, like every other value. */
+.crt-value-control .kb-switch-field::after {
+  content: "Off";
+  margin-left: var(--crt-space-2);
+}
+.crt-value-control .kb-switch-field:has(:checked)::after {
+  content: "On";
 }
 
 /*

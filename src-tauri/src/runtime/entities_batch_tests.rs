@@ -171,13 +171,14 @@ async fn entity_get_batch_reads_many_records_with_one_verification() {
     }
     assert_eq!(batch["records"], json!(singles));
 
-    for (why, ids) in [
-        ("empty", vec![]),
-        ("unknown id", vec!["1".into(), "99999".into()]),
-        ("over the count limit", vec!["1".to_owned(); 101]),
-    ] {
-        let err = read(ids).await.expect_err(why);
-        assert_eq!(err.code(), "INVALID_PARAMS", "{why}");
+    let unknown = read(vec!["1".into(), "99999".into()]).await;
+    assert_eq!(unknown.expect_err("unknown id").code(), "INVALID_PARAMS");
+    for count in [0, 101] {
+        let err = read(vec!["1".into(); count])
+            .await
+            .expect_err("wrong number of records");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        assert_eq!(err.to_string(), "Ask for 1 to 100 records at a time");
     }
 }
 
@@ -287,7 +288,7 @@ async fn batch_errors_name_the_record_that_failed() {
         .expect_err("slot 1 on trainer 2");
     assert_eq!(
         err.to_string(),
-        "STEVEN: Party 2 Level: the party has only 1"
+        "STEVEN: Party 2 level: the party has only 1"
     );
 }
 
@@ -385,12 +386,12 @@ async fn edit_tools_tell_agents_how_to_write_a_field() {
         (
             "party_0_lvl",
             json!(20),
-            r#"Party 1 Level: send a whole number as {"kind":"u8","value":20}"#,
+            r#"Party 1 level: send a whole number as {"kind":"u8","value":20}"#,
         ),
         (
             "trainer_name",
             json!("JO"),
-            r#"Trainer Name: send it as entity_get returns it, such as {"kind":"u8","value":30}"#,
+            r#"Name: send it as entity_get returns it, such as {"kind":"u8","value":30}"#,
         ),
     ] {
         let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {field: plain}});

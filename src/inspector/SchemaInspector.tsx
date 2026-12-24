@@ -2,7 +2,7 @@ import { Badge, Button } from "@kb.ui/react";
 import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
-import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "../approvals/versionActions";
+import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -212,9 +212,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         "entity_propose",
         buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
       );
-      const pid = proposalIdOf(res);
-      if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
-      const nextRev = revisionOf(await commitStaged(client, p.projectId, pid), p.rev + 1);
+      const nextRev = revisionOf(await commitEdit(client, p.projectId, res), p.rev + 1);
       setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
         const baseline = { ...prev.baseline, ...changedFields };
@@ -230,7 +228,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       setSaveState({ kind: "idle" });
       p.onNotify?.({
         title: `Saved as ${formatVersionLabel(nextRev)}`,
-        description: `Changed ${count} ${count === 1 ? "field" : "fields"}.`,
+        description: `${count} ${count === 1 ? "change" : "changes"} to ${p.title ?? p.schema.label}.`,
         type: "success",
       });
     } catch (err) {
@@ -306,7 +304,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         )}
       </header>
       {!editCap.editable && (
-        <SlimAlert tone="warning" title="Read only.">
+        <SlimAlert tone="warning" title="Can't be changed.">
           {editCap.reason}
         </SlimAlert>
       )}
@@ -350,7 +348,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         <div className="crt-inspector-bar crt-inspector-foot">
           <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
             {p.refreshing
-              ? "Updating record…"
+              ? "Updating…"
               : unsaved
                 ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
                 : "No changes"}

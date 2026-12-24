@@ -8,6 +8,7 @@ import {
   type NameEntry,
   type OutcomeNote,
   isOnlyChoice,
+  memberName,
   numberIn,
   shownValue,
 } from "./model";
@@ -54,7 +55,9 @@ interface Group {
 /** Enough to recognise a long run of bytes; the Bytes panel shows the rest. */
 const SHOWN_BYTES = 16;
 
-const rowLabel = (field: FieldDescriptor) => field.display?.short_label ?? field.label;
+/** The short label needs its group's heading above it to make sense. */
+const rowLabel = ({ label, display }: FieldDescriptor) =>
+  (display?.group ? display.short_label : null) ?? label;
 
 /** The number itself, with its name when no control above shows it. */
 function rawValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {
@@ -74,8 +77,7 @@ function groupFields(p: ValueRowsProps, present: readonly FieldDescriptor[]): re
     if (p.only ? !p.only.has(field.name) : technical || field.constraints.readonly) continue;
     const member = members.size > 1 ? slot : null;
     const key = JSON.stringify([group, member]);
-    const title =
-      member === null ? group : (p.memberTitles[member] ?? `${group ?? "Member"} ${member + 1}`);
+    const title = member === null ? group : (p.memberTitles[member] ?? memberName(group, member));
     const found = groups.get(key) ?? { key, title, fixed: [], fields: [] };
     groups.set(key, found);
 

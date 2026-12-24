@@ -94,7 +94,7 @@ export function ChangesPanel({
         />
       </div>
       {edited.size > 0 && (
-        <Switch size="sm" label="Raw bytes" checked={raw} onCheckedChange={setRawChosen} />
+        <Switch size="sm" label="Show bytes" checked={raw} onCheckedChange={setRawChosen} />
       )}
       {!raw && (
         <FieldChanges
@@ -179,7 +179,7 @@ function ChangeList({
           </Table.Caption>
           <Table.Head>
             <Table.Row>
-              <Table.ColumnHeader>Offset</Table.ColumnHeader>
+              <Table.ColumnHeader>Place</Table.ColumnHeader>
               <Table.ColumnHeader>{formatVersionLabel(fromRev)}</Table.ColumnHeader>
               <Table.ColumnHeader>{formatVersionLabel(toRev)}</Table.ColumnHeader>
             </Table.Row>

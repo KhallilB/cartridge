@@ -333,7 +333,7 @@ describe("SchemaInspector", () => {
     );
 
     const banner = screen.getByRole("status");
-    expect(banner.textContent).toContain("Read only");
+    expect(banner.textContent).toContain("Can't be changed");
     expect(banner.textContent).toContain("Unverified ROM: Layer 1 read-only mode");
 
     expect((screen.getByLabelText("Lead Level") as HTMLInputElement).readOnly).toBe(true);
@@ -357,7 +357,7 @@ describe("SchemaInspector", () => {
     const nameInput = screen.getByLabelText("Display Name") as HTMLInputElement;
     fireEvent.change(nameInput, { target: { value: "WAYTOOLONGNAME" } });
 
-    expect(screen.getByText(/at most 10 characters/i)).toBeTruthy();
+    expect(screen.getByText(/^Can have at most 10 characters$/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     expect(invoke).not.toHaveBeenCalled();
   });
@@ -551,7 +551,7 @@ describe("SchemaInspector", () => {
         capabilities={LAYER1_CAPS}
       />,
     );
-    expect(screen.getByText("Updating record…")).toBeTruthy();
+    expect(screen.getByText("Updating…")).toBeTruthy();
   });
 
   it("resets raw pointer input buffer when revision changes", () => {
@@ -791,7 +791,7 @@ describe("SchemaInspector", () => {
     const save = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
     fireEvent.change(species, { target: { value: "31" } });
     expect(save().disabled).toBe(true);
-    const error = screen.getByText("Must be between 1 and 30. Only 30 are known");
+    const error = screen.getByText("Must be 1 to 30. Only 30 are known");
     expect(species.getAttribute("aria-describedby")).toContain(error.id);
 
     fireEvent.change(species, { target: { value: "26" } });
@@ -1048,7 +1048,7 @@ describe("SchemaInspector", () => {
     await waitFor(() => {
       expect(onNotify).toHaveBeenCalledWith({
         title: "Saved as v3",
-        description: "Changed 1 field.",
+        description: "1 change to Trainers.",
         type: "success",
       });
     });

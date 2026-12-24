@@ -197,6 +197,7 @@ export function ToolPanels(props: ToolPanelsProps) {
               projectId={projectId}
               headRev={headRev}
               schemas={schemas}
+              capabilities={capabilities}
               view={views.explorer}
               onViewChange={(explorer) => onViews(() => ({ explorer }))}
               onSelect={onSelectEntity}

@@ -1,6 +1,6 @@
 //! Why an edit can't be made, in words for the person making it. Previewing and saving share them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -115,7 +115,7 @@ fn what_to_send(field: &FieldDescriptor, example: Option<u64>) -> String {
         FieldType::U32 => number("u32"),
         FieldType::Bool => "needs true or false".into(),
         FieldType::Text { .. } => "needs text".into(),
-        FieldType::Pointer => "needs an address in the game".into(),
+        FieldType::Pointer => "needs an address".into(),
         FieldType::Enum { variants } => format!("needs one of: {}", variants.join(", ")),
         FieldType::Bytes { len } => format!("needs {len} bytes"),
         FieldType::EntityRef { .. } => "needs another record".into(),
@@ -147,7 +147,7 @@ pub(super) fn plain_reason(
         AdapterError::UnknownEntity { schema_id, id } => {
             format!("There is no {}", record_in(schemas, schema_id, id.as_str()))
         }
-        AdapterError::UnknownSchema(id) => format!("There are no records called '{id}'"),
+        AdapterError::UnknownSchema(id) => format!("This game has no kind of record called '{id}'"),
         AdapterError::OutOfBounds { .. } => "This goes past the end of the game file".into(),
         AdapterError::CodecError(message) => message.clone(),
         AdapterError::UnsupportedCapability { diagnostic, .. } => diagnostic.message.clone(),
@@ -158,14 +158,13 @@ pub(super) fn plain_reason(
 /// The error for a whole request. An adapter's error for one record of several still says which.
 /// `schema_id` is used only when the error names no record.
 pub(super) fn refuse(
-    command: &str,
     error: AdapterError,
     schemas: &[EntitySchema],
     schema_id: &str,
 ) -> RuntimeError {
     let reason = plain_reason(&error, schemas, schema_id);
     match error {
-        AdapterError::DowngradedToLayer1(_) => map_adapter_error(command, error),
+        AdapterError::DowngradedToLayer1(_) => map_adapter_error(error),
         AdapterError::InRecord { schema_id, id, .. } => {
             let record = record_in(schemas, &schema_id, id.as_str());
             RuntimeError::EditRefused(format!("{record}: {reason}"))
@@ -180,16 +179,40 @@ pub(super) fn record_in(schemas: &[EntitySchema], schema_id: &str, id: &str) -> 
     format!("record {id} in {}", schema.map_or(schema_id, |s| &s.label))
 }
 
+/// What the record list calls each record, by kind and id.
+pub(super) type Listed = BTreeMap<String, BTreeMap<EntityId, String>>;
+
+/// A kind that can't be listed is left out, and so is a blank name.
+pub(super) fn listed_names<'a>(
+    adapter: &dyn GameAdapter,
+    rom: &[u8],
+    schema_ids: impl IntoIterator<Item = &'a str>,
+) -> Listed {
+    let kinds: BTreeSet<&str> = schema_ids.into_iter().collect();
+    let list = |kind: &str| {
+        let records = adapter.list_entities(rom, kind).ok()?.into_iter();
+        let named = records.filter(|r| !r.label.trim().is_empty());
+        Some((kind.to_owned(), named.map(|r| (r.id, r.label)).collect()))
+    };
+    kinds.into_iter().filter_map(list).collect()
+}
+
 /// What to call each of these records, given as (schema, id, view if it reads).
 /// Two with the same name also get their numbers.
 pub(super) fn record_names<'a>(
     schemas: &[EntitySchema],
+    listed: &'a Listed,
     records: impl IntoIterator<Item = (&'a str, &'a str, Option<&'a RecordView>)>,
 ) -> Vec<String> {
     let records: Vec<(Option<&str>, String)> = records
         .into_iter()
         .map(|(schema_id, id, view)| {
-            let name = view.and_then(|v| own_name(schemas, v));
+            let listed = listed
+                .get(schema_id)
+                .and_then(|names| names.get(&id.into()));
+            let title = || Some(view?.outcome.as_ref()?.main.title.text.trim());
+            let name = listed.map(|name| name.trim()).or_else(title);
+            let name = name.filter(|name| !name.is_empty());
             (name, record_in(schemas, schema_id, id))
         })
         .collect();
@@ -200,18 +223,6 @@ pub(super) fn record_names<'a>(
         Some(name) => name.to_owned(),
     };
     records.iter().map(shown).collect()
-}
-
-/// Its text field, as the record list shows it, or its title when it has no such field.
-fn own_name<'a>(schemas: &[EntitySchema], view: &'a RecordView) -> Option<&'a str> {
-    let schema = schemas.iter().find(|s| s.id == view.record.schema_id);
-    let is_text = |f: &&FieldDescriptor| matches!(f.field_type, FieldType::Text { .. });
-    let field = schema.and_then(|s| s.fields.iter().find(is_text));
-    let name = match field.and_then(|f| view.record.fields.get(&f.name)) {
-        Some(FieldValue::Text(name)) => name,
-        _ => &view.outcome.as_ref()?.main.title.text,
-    };
-    Some(name.trim()).filter(|name| !name.is_empty())
 }
 
 /// What to call each edited record. Reads them all, so ask only once something is refused.
@@ -225,9 +236,11 @@ pub(super) fn edited_names(
         adapter.view_entity(rom, &edit.schema_id, &id).ok()
     };
     let views: Vec<_> = edits.iter().map(view).collect();
+    let listed = listed_names(adapter, rom, edits.iter().map(|e| &*e.schema_id));
     let records = edits.iter().zip(&views);
     record_names(
         adapter.schemas(),
+        &listed,
         records.map(|(e, view)| (&*e.schema_id, &*e.entity_id, view.as_ref())),
     )
 }
@@ -252,7 +265,7 @@ pub(super) fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Opt
 }
 
 fn no_such_field(field: &str) -> String {
-    format!("This record has no field called '{field}'")
+    format!("This record has no value called '{field}'")
 }
 
 fn find_field<'a>(

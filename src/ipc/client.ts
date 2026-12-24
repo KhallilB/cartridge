@@ -11,7 +11,6 @@ import {
   type EntitySchemasResponse,
   type EntitySearchResponse,
   type ErrorPayload,
-  type FieldDisplay,
   type LocalModel,
   type McpConnection,
   type OutsideAgent,
@@ -30,19 +29,8 @@ import {
   parseOutsideAgents,
   parseStudioEvent,
 } from "./contracts";
-import {
-  CARAVAN,
-  CARAVAN_SCHEMA,
-  type MadeUpRecord,
-  PATROL,
-  PATROL_CHANGES,
-  PATROL_NAMES,
-  PATROL_SCHEMA,
-  patrolError,
-  patrolNotes,
-  patrolView,
-  previewMadeUp,
-} from "./madeUpPatrols";
+import { madeUpGame, recordChange } from "./madeUpGames";
+import { type MadeUpRecord, previewMadeUp } from "./madeUpPatrols";
 import { drawMadeUpPictures } from "./madeUpPictures";
 
 export type Unsubscribe = () => void;
@@ -327,97 +315,9 @@ const PREVIEW_SNAPSHOT: ProjectSnapshot = {
     { kind: "entity_edit", available: true, reason: null },
     { kind: "map_view", available: false, reason: "no map adapter in preview" },
     { kind: "patch_export", available: false, reason: "preview mode is read-only" },
-    { kind: "playtest", available: false, reason: "Tauri backend inactive" },
+    { kind: "playtest", available: false, reason: "this preview has no emulator" },
   ],
 };
-
-const shownAs = (display: Partial<FieldDisplay>): FieldDisplay => ({
-  short_label: null,
-  group: null,
-  member: null,
-  names: null,
-  picture: null,
-  technical: false,
-  ...display,
-});
-
-/** Made-up lists: one short, with a repeated name, and one long enough to search. */
-const PREVIEW_NAMES: Readonly<Record<string, readonly string[]>> = {
-  ...PATROL_NAMES,
-  kinds: ["Code (0)", "Text", "Code (2)"],
-  banks: Array.from({ length: 24 }, (_, i) => `Bank ${String.fromCharCode(65 + i)}`),
-};
-
-const PREVIEW_SCHEMAS: EntitySchemasResponse = {
-  project_id: PREVIEW_PROJECT_ID,
-  rev: 0,
-  profile_id: "clean-room-preview",
-  schemas: [
-    {
-      id: "rom_sections",
-      label: "ROM Sections",
-      fields: [
-        {
-          name: "kind",
-          label: "Section kind",
-          field_type: { kind: "u8" },
-          constraints: { min: 0, max: 255, readonly: false },
-          display: shownAs({ short_label: "Kind", group: "What it holds", names: "kinds" }),
-        },
-        {
-          name: "bank",
-          label: "Memory bank",
-          field_type: { kind: "u8" },
-          constraints: { min: 0, max: 23, readonly: false },
-          display: shownAs({ short_label: "Bank", group: "Where it is", names: "banks" }),
-        },
-        {
-          name: "offset",
-          label: "Offset",
-          field_type: { kind: "u32" },
-          constraints: { min: 0, max: 255, readonly: false },
-          display: shownAs({ group: "Where it is" }),
-        },
-        {
-          name: "copies",
-          label: "Copies",
-          field_type: { kind: "u8" },
-          constraints: { min: 1, max: 4, readonly: false },
-          display: shownAs({ group: "Copies" }),
-        },
-        {
-          name: "address",
-          label: "Stored address",
-          field_type: { kind: "pointer" },
-          constraints: { min: null, max: null, readonly: true },
-          display: shownAs({ technical: true }),
-        },
-      ],
-    },
-    PATROL_SCHEMA,
-    CARAVAN_SCHEMA,
-  ],
-};
-
-const PREVIEW_ITEMS: Readonly<Record<string, readonly { id: string; label: string }[]>> = {
-  patrols: [{ id: PATROL.id, label: "Tollgate Patrol" }],
-  caravans: [{ id: CARAVAN.id, label: "Salt Road Caravan" }],
-  rom_sections: [
-    { id: "hdr-entry", label: "Header Entry Point" },
-    { id: "hdr-title", label: "ROM Title Block" },
-    { id: "hdr-checksum", label: "Header Complement Check" },
-  ],
-};
-
-const isPatrol = (schemaId: unknown) =>
-  schemaId === PATROL.schema_id || schemaId === CARAVAN.schema_id;
-
-const sectionView = (record: MadeUpRecord) => ({
-  record,
-  names: {},
-  limits: { copies: { min: 1, max: 1, reason: "1 of 1, can't add more yet" } },
-  outcome: null,
-});
 
 const PREVIEW_COMMANDS: readonly CommandMeta[] = [
   {
@@ -450,36 +350,37 @@ const PREVIEW_COMMANDS: readonly CommandMeta[] = [
   },
 ];
 
-const previewSection = (kind: number, offset: number): Record<string, unknown> => ({
-  kind: { kind: "u8", value: kind },
-  bank: { kind: "u8", value: 1 },
-  offset: { kind: "u32", value: offset },
-  copies: { kind: "u8", value: 1 },
-  address: { kind: "pointer", value: 0x08000000 + offset },
+const PREVIEW_BYTES: readonly number[] = Array.from({ length: 256 }, (_, i) => (i * 31) & 0xff);
+const UNKNOWN_GAME = "Cartridge doesn't know this game yet";
+const snapshotOf = (known: boolean): ProjectSnapshot => ({
+  ...PREVIEW_SNAPSHOT,
+  capabilities: PREVIEW_SNAPSHOT.capabilities.map((cap) =>
+    !known && (cap.kind === "entity_read" || cap.kind === "entity_edit")
+      ? { ...cap, available: false, reason: UNKNOWN_GAME }
+      : cap,
+  ),
 });
 
-const PREVIEW_BYTES: readonly number[] = Array.from({ length: 256 }, (_, i) => (i * 31) & 0xff);
-/** Two of the first six bytes stay as they are. */
-const PREVIEW_PATCHES = [
-  { offset: 0x40, bytes: [0x0c, 0xdf, 0x07, 0x1d, 0x00, 0x64] },
-  { offset: 0xa0, bytes: [0x63, 0x03] },
-];
-
-export function createPreviewStudioClient(): StudioClient {
+/** `game` picks which made-up game is open. */
+export function createPreviewStudioClient(game: string | null = null): StudioClient {
+  const {
+    known,
+    schemas,
+    items,
+    names: nameLists,
+    records,
+    rulesFor,
+    suggestions,
+  } = madeUpGame(game);
+  const snapshot = snapshotOf(known);
+  const nameOf = (schemaId: string, id: string) =>
+    items[schemaId]?.find((item) => item.id === id)?.label ?? null;
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
   let lastProposal = 0;
   let lastEvent = 0;
   /** The records of each version, oldest first. */
-  const versions: Record<string, Readonly<Record<string, unknown>>>[] = [
-    {
-      "hdr-entry": previewSection(0, 0),
-      "hdr-title": previewSection(1, 160),
-      "hdr-checksum": previewSection(9, 189),
-      [PATROL.id]: PATROL.fields,
-      [CARAVAN.id]: CARAVAN.fields,
-    },
-  ];
+  const versions: Record<string, Readonly<Record<string, unknown>>>[] = [records];
   /** The bytes of each version, oldest first. */
   const games = [PREVIEW_BYTES];
   const findAt = (version: unknown) => {
@@ -503,10 +404,7 @@ export function createPreviewStudioClient(): StudioClient {
       expires_at: 0,
       created_at: 0,
     });
-  const propose = (id: string, record: Pick<MadeUpRecord, "schema_id" | "id">, fields: unknown) =>
-    suggest(id, { schema_id: record.schema_id, entity_id: record.id, fields, patches: [] });
-  propose("preview-suggestion", PATROL, PATROL_CHANGES);
-  suggest("preview-bytes", { patches: PREVIEW_PATCHES });
+  for (const [id, change] of Object.entries(suggestions)) suggest(id, change);
   /** Tells the chat about it as well, which only lists the waiting ones by itself. */
   const close = (id: unknown, closed: Partial<ProposalSummary>) => {
     const proposal = proposals.get(id);
@@ -531,36 +429,45 @@ export function createPreviewStudioClient(): StudioClient {
       const entityId = typeof params.entity_id === "string" ? params.entity_id : "hdr-entry";
       switch (name) {
         case "project_get":
-          return { ...PREVIEW_SNAPSHOT, project: { ...PREVIEW_SNAPSHOT.project, head_rev: rev } };
+          return { ...snapshot, project: { ...snapshot.project, head_rev: rev } };
         case "entity_schemas":
-          return { ...PREVIEW_SCHEMAS, rev };
+          if (!known)
+            throw { code: "CAPABILITY_DENIED", message: UNKNOWN_GAME } satisfies ErrorPayload;
+          return {
+            project_id: PREVIEW_PROJECT_ID,
+            rev,
+            profile_id: "clean-room-preview",
+            schemas,
+          } satisfies EntitySchemasResponse;
         case "proposal_list":
           return [...proposals.values()] satisfies readonly ProposalSummary[];
         case "entity_get":
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev,
-            ...(isPatrol(params.schema_id) ? patrolView : sectionView)(
+            ...rulesFor(String(params.schema_id)).view(
               findAt(params.rev)(String(params.schema_id), entityId),
             ),
           };
+        case "entity_get_batch": {
+          const kind = String(params.schema_id);
+          const ids = params.entity_ids as readonly string[];
+          return {
+            project_id: PREVIEW_PROJECT_ID,
+            rev: params.rev ?? rev,
+            records: ids.map((id) => findAt(params.rev)(kind, id)),
+            names: ids.map(() => ({})),
+            labels: ids.map((id) => nameOf(kind, id)),
+          };
+        }
         case "change_preview":
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev: params.rev ?? rev,
-            records: previewMadeUp(params.edits, findAt(params.rev), (schemaId) =>
-              isPatrol(schemaId)
-                ? {
-                    schema: schemaId === CARAVAN.schema_id ? CARAVAN_SCHEMA : PATROL_SCHEMA,
-                    view: patrolView,
-                    error: patrolError,
-                    notes: patrolNotes,
-                  }
-                : { schema: PREVIEW_SCHEMAS.schemas[0], view: sectionView },
-            ),
+            records: previewMadeUp(params.edits, findAt(params.rev), rulesFor, nameOf),
           };
         case "entity_names": {
-          const names = PREVIEW_NAMES[String(params.list)] ?? [];
+          const names = nameLists[String(params.list)] ?? [];
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev: params.rev ?? rev,
@@ -575,7 +482,8 @@ export function createPreviewStudioClient(): StudioClient {
         }
         case "entity_propose": {
           const id = `preview-prop-${++lastProposal}`;
-          propose(id, { schema_id: String(params.schema_id), id: entityId }, params.fields);
+          const fields = params.fields as MadeUpRecord["fields"];
+          suggest(id, recordChange({ schema_id: String(params.schema_id), id: entityId, fields }));
           return { id };
         }
         case "changes_commit": {
@@ -599,9 +507,10 @@ export function createPreviewStudioClient(): StudioClient {
           });
           return { id: params.proposal_id, status: "rejected" };
         case "entity_search": {
-          const schemaId = typeof params.schema_id === "string" ? params.schema_id : "rom_sections";
+          const schemaId =
+            typeof params.schema_id === "string" ? params.schema_id : (schemas[0]?.id ?? "");
           const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
-          const filtered = (PREVIEW_ITEMS[schemaId] ?? []).filter(
+          const filtered = (items[schemaId] ?? []).filter(
             (item) =>
               query.length === 0 ||
               item.label.toLowerCase().includes(query) ||
@@ -623,7 +532,7 @@ export function createPreviewStudioClient(): StudioClient {
         default:
           throw {
             code: "UNKNOWN_COMMAND",
-            message: `unknown command: ${name}`,
+            message: `The browser preview can't do this (${name})`,
           } satisfies ErrorPayload;
       }
     },

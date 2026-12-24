@@ -120,7 +120,9 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       error={error}
       readOnly={readOnly || field.constraints.readonly}
       description={
-        field.field_type.kind === "text" ? `Max ${field.field_type.max_len} characters` : undefined
+        field.field_type.kind === "text"
+          ? `Up to ${field.field_type.max_len} characters`
+          : undefined
       }
       onChange={(e) => onChange({ kind: "text", value: e.currentTarget.value })}
     />
@@ -129,7 +131,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
     <ParsedInput
       p={p}
       format={(v) => (v.kind === "pointer" ? formatPointer(v.value) : "0x00000000")}
-      description="32-bit hex address"
+      description="An address in the game, in hex"
       parse={parsePointerText}
     />
   ),
@@ -163,7 +165,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       <ParsedInput
         p={p}
         format={(v) => (v.kind === "bytes" ? formatBytes(v.value) : "")}
-        description={`${len} bytes (hex)`}
+        description={`${len} bytes, in hex`}
         parse={(t) => parseBytesText(t, len)}
       />
     );

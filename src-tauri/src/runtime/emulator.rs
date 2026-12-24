@@ -121,7 +121,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_reload_latest",
-        "Boot the project's head revision with its last in-game battery save; keeps pause and speed",
+        "Start the latest version in the emulator, with its last in-game save. Pause and speed stay as they were.",
         RiskLevel::Control,
         schema(json!({"project_id": {"type": "string", "minLength": 1}})),
         move |p, c| {
@@ -142,7 +142,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_pause",
-        "Pause or resume the emulator",
+        "Pause or resume the game.",
         RiskLevel::Control,
         json!({"paused": {"type": "boolean"}}),
         |emu, r: PauseParams| to_json(&emu.set_paused(r.paused)),
@@ -151,7 +151,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_set_speed",
-        "Set emulation speed to 1x, 2x, or 4x",
+        "Run the game at 1, 2 or 4 times its speed.",
         RiskLevel::Control,
         json!({"multiplier": {"type": "integer", "enum": [1, 2, 4]}}),
         |emu, r: SpeedParams| to_json(&emu.set_speed(r.multiplier)?),
@@ -160,7 +160,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_step_frames",
-        "Pause, then advance an exact number of frames",
+        "Pause the game, then move it on by an exact number of frames.",
         RiskLevel::Control,
         schema(json!({"frames": {"type": "integer", "minimum": 1, "maximum": MAX_STEP_FRAMES}})),
         move |p, c| {
@@ -199,8 +199,8 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_input",
-        "Hold exactly these buttons until the next emu_input. Bit mask: A=1, B=2, Select=4, \
-         Start=8, Right=16, Left=32, Up=64, Down=128, R=256, L=512; 0 releases all",
+        "Hold exactly these buttons until the next emu_input. Add up A=1, B=2, Select=4, \
+         Start=8, Right=16, Left=32, Up=64, Down=128, R=256, L=512. 0 lets go of all of them.",
         RiskLevel::Control,
         schema(json!({"keys": {"type": "integer", "minimum": 0, "maximum": KEY_MASK}})),
         move |p, c| {
@@ -231,7 +231,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_set_input_owner",
-        "UI-only handoff of the emulator input lease between human and agent",
+        "Give the controls to the person or the agent. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         schema(json!({"owner": {"type": "string", "enum": ["human", "agent"]}})),
         move |p, c| {
@@ -261,7 +261,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_save_state",
-        "Save the machine state to an in-memory slot tagged with the loaded ROM and core version",
+        "Save this moment of the game in a slot. Slots are lost when Cartridge closes.",
         RiskLevel::Control,
         slot_schema(),
         |emu, r: SlotParams| to_json(&emu.save_state(r.slot)?),
@@ -270,7 +270,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_load_state",
-        "Load a save-state slot; fails with STATE_INCOMPATIBLE if the ROM or core has changed",
+        "Go back to the moment saved in a slot. Fails with STATE_INCOMPATIBLE if another version of the game is running.",
         RiskLevel::Control,
         slot_schema(),
         |emu, r: SlotParams| to_json(&emu.load_state(r.slot)?),
@@ -279,7 +279,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_capture_frame",
-        "Describe the latest frame and emulator status; pixels are served only as binary",
+        "Describe the latest frame and what the emulator is doing. It doesn't include the picture.",
         RiskLevel::ReadOnly,
         json!({}),
         |emu, _: CaptureParams| {
@@ -297,7 +297,7 @@ pub fn register_emulator_commands(
         reg,
         &service,
         "emu_read_wram",
-        "Read a bounded byte range from EWRAM (0x02000000) or IWRAM (0x03000000)",
+        "Read bytes from the running game's memory: EWRAM (from 0x02000000) or IWRAM (from 0x03000000).",
         RiskLevel::ReadOnly,
         json!({
             "address": {"type": "integer", "minimum": 0x0200_0000, "maximum": 0x0300_7FFF},
@@ -312,7 +312,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_status",
-        "Return emulator playback state, frame count, loaded ROM SHA-256, staleness vs head, speed, and takeover owner",
+        "Read what the emulator is doing: paused or running, frame count, speed, who has the controls, and whether it is running the latest version.",
         RiskLevel::ReadOnly,
         schema(json!({})),
         move |p, c| {
@@ -353,10 +353,10 @@ pub fn register_emulator_commands(
     add(
         reg,
         "emu_run_script",
-        "Run a bounded input sequence from the player's current spot, with optional WRAM and \
-         frame-SHA assertions. The game and its battery save are then put back, so scripts cannot \
-         build on each other; assert or probe everything you need in this call. Fails with \
-         TAKEOVER_ACTIVE if the player uses the controls",
+        "Press a series of buttons from where the player is now, and check memory or frames along \
+         the way. The game and its save are then put back, so one script can't build on another: \
+         check everything you need in this call. Fails with TAKEOVER_ACTIVE if the player uses \
+         the controls.",
         RiskLevel::Control,
         json!({
             "type": "object",
@@ -411,7 +411,7 @@ pub fn register_emulator_commands(
     add(
         reg,
         "rom_export",
-        "UI-only verified export of a committed revision to an absolute .gba path",
+        "Save one version as a .gba file. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -427,7 +427,7 @@ pub fn register_emulator_commands(
             let r: RomExportParams = parse(p)?;
             if r.project_id.trim().is_empty() || r.output_path.trim().is_empty() {
                 return Err(RuntimeError::InvalidParams(
-                    "project_id and output_path must be non-empty".into(),
+                    "project_id and output_path can't be empty".into(),
                 ));
             }
             let out_path = PathBuf::from(&r.output_path);

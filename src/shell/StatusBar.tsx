@@ -24,7 +24,7 @@ export function StatusBar({ profileId, capabilities, motion, children }: StatusB
         <ActionTooltip
           label={
             profileId
-              ? "Cartridge knows this game's data"
+              ? "Cartridge can show this game's records"
               : "You can play this game and read its bytes"
           }
           detail={profileId}

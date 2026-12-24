@@ -56,10 +56,10 @@ export async function readRecord(
     rev,
   });
   const parsed = parseEntityGetResponse(raw);
-  if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: "The reply couldn't be read" };
+  if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: "The answer couldn't be read" };
   const { project_id, rev: readRev, ...detail } = parsed.value;
   const { schema_id, id } = detail.record;
   if (project_id !== projectId || readRev !== rev || schema_id !== schemaId || id !== entityId)
-    throw { code: "INVALID_RESPONSE", message: "The reply was for a different record" };
+    throw { code: "INVALID_RESPONSE", message: "The answer was for a different record" };
   return { ...detail, outcome: null };
 }

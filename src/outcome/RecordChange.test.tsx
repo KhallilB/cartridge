@@ -35,7 +35,7 @@ const SCHEMA: EntitySchema = {
     u8("rank", "Patrol rank", { short_label: "Rank", names: "ranks" }),
     u8("badge", "Badge", { names: "badges", picture: "badges" }),
     u8("mood", "Mood"),
-    u8("level", "Beast 1 level", { short_label: "Level", member: 0 }),
+    u8("level", "Beast 1 level", { short_label: "Level", group: "Beasts", member: 0 }),
     u8("secret", "Secret", { technical: true }),
   ],
 };
@@ -124,6 +124,24 @@ const row = (field: string) =>
   document.querySelector<HTMLElement>(`.crt-value-row[data-field="${field}"]`) as HTMLElement;
 
 describe("RecordChange", () => {
+  it("names a record and its members itself when the game leaves their titles blank", () => {
+    const blank = (fields: Values): RecordView => {
+      const seen = view(fields);
+      const untitled = { text: " ", field: null };
+      return {
+        ...seen,
+        record: { ...seen.record, label: "Tollgate" },
+        outcome: {
+          main: { picture: null, title: { text: "", field: "rank" }, details: [] },
+          members: [{ picture: null, title: untitled, details: [] }],
+        },
+      };
+    };
+    show({ before: blank(BASE), after: blank(BASE) });
+    expect(part(/^Tollgate, change patrol rank$/)).toBeTruthy();
+    expect(result().getByText("Beasts 1")).toBeTruthy();
+  });
+
   it("shows one picture until something changes, then Now and After", () => {
     show();
     expect(result().getAllByRole("figure")).toHaveLength(1);

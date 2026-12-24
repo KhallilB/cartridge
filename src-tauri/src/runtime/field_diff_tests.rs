@@ -124,7 +124,7 @@ async fn a_level_change_is_named_and_keeps_its_bytes() {
                 "entity_id": "1",
                 "entity_label": "MAY",
                 "field": "party_0_lvl",
-                "field_label": "Party 1 Level",
+                "field_label": "Party 1 level",
                 "offset": MAY_PARTY + 2,
                 "before": {"kind": "u8", "value": 15},
                 "after": {"kind": "u8", "value": 20}

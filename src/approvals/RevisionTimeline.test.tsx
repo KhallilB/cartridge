@@ -99,7 +99,7 @@ describe("RevisionTimeline", () => {
       />,
     );
 
-    expect(screen.getByText(/Original is the unmodified game/i)).toBeTruthy();
+    expect(screen.getByText(/This is the original game/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Undo to/i })).toBeNull();
   });
 });

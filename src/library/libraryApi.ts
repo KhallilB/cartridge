@@ -114,7 +114,7 @@ export async function syncWorkspaceState(
 }
 
 export function suggestProjectTitle(baseTitle: string, existingCount: number): string {
-  const clean = baseTitle.trim() || "Untitled ROM";
+  const clean = baseTitle.trim() || "Untitled game";
   return `${clean} — Hack ${existingCount + 1}`;
 }
 
@@ -135,7 +135,7 @@ export function groupProjectsByBaseRom(
     const entry = libBySha.get(baseSha);
     const sample = items[0];
     const header = entry?.header ?? sample?.header ?? null;
-    const title = header?.title.trim() || entry?.profile_title || "Untitled ROM";
+    const title = header?.title.trim() || entry?.profile_title || "Untitled game";
     const latestCreatedAt = Math.max(
       entry?.latest_created_at ?? 0,
       ...items.map((p) => p.created_at),

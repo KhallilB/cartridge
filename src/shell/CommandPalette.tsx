@@ -3,6 +3,7 @@ import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/contracts";
 import type { EntitySelection, StudioState } from "../state/studioStore";
 import { useExit } from "../ui/useExit";
+import { whyNoRecords } from "./capabilityCopy";
 import { type EntityHit, useEntitySearch } from "./useEntitySearch";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
@@ -179,7 +180,7 @@ export function CommandPalette({
               {ready === null
                 ? "Open a game to search its records."
                 : schemas.length === 0
-                  ? "Cartridge doesn't know this game's data yet, so there are no records to find."
+                  ? whyNoRecords(ready.project.capabilities)
                   : "No matching records."}
             </li>
           )}

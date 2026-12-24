@@ -37,7 +37,7 @@ export function RevisionTimeline({
   const [error, setError] = useState<string | null>(null);
 
   if (headRev === 0) {
-    return <p className="wb-empty">Nothing has changed yet. Original is the unmodified game.</p>;
+    return <p className="wb-empty">Nothing has changed yet. This is the original game.</p>;
   }
 
   const entries: RevisionEntry[] = Array.from({ length: headRev }, (_, i) => ({

@@ -81,7 +81,7 @@ async function askPreview(
     readRev !== rev ||
     !answers.every((answer) => answer !== undefined)
   )
-    throw { code: "INVALID_RESPONSE", message: "The reply was for a different record" };
+    throw { code: "INVALID_RESPONSE", message: "The answer was for a different record" };
   return answers;
 }
 

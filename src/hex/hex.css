@@ -37,6 +37,9 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
 }
+.hex-versions .crt-version-number {
+  flex: none;
+}
 
 .hex-table {
   white-space: pre;

@@ -600,6 +600,8 @@ pub fn register_entity_commands(
                     entity_id: Some(edit.id.0),
                     fields: Some(edit.changes),
                     edits: None,
+                    what_changes: None,
+                    parts: None,
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
@@ -694,6 +696,8 @@ pub fn register_entity_commands(
                     entity_id: None,
                     fields: None,
                     edits: Some(edits),
+                    what_changes: None,
+                    parts: None,
                 })
                 .map_err(|e| RuntimeError::Internal(e.to_string()))?;
                 let prop = c
@@ -913,7 +917,7 @@ pub(super) fn validate_rev(rev: Option<i64>) -> Result<(), RuntimeError> {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::{BTreeMap, BTreeSet};
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -928,9 +932,11 @@ pub(crate) mod tests {
     use crate::persistence::store::ProjectStore;
     use crate::runtime::events::EventBus;
     use crate::runtime::project::register_project_commands_with_adapters;
-    use crate::runtime::registry::{register_core_commands, CallerKind, CommandContext};
+    use crate::runtime::registry::{
+        register_core_commands_with_adapters, CallerKind, CommandContext,
+    };
     use crate::runtime::writer::ProjectWriter;
-    use crate::sdk::{FieldValue, StagedEdit};
+    use crate::sdk::FieldValue;
 
     pub(crate) struct TempDir(pub(crate) PathBuf);
 
@@ -970,7 +976,8 @@ pub(crate) mod tests {
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let catalog = AdapterCatalog::new(vec![adapter]);
         let mut reg = CommandRegistry::new();
-        register_core_commands(&mut reg).expect("register core");
+        register_core_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
+            .expect("register core");
         register_project_commands_with_adapters(&mut reg, Arc::clone(&platform), catalog.clone())
             .expect("register project");
         register_entity_commands(&mut reg, platform, catalog).expect("register entities");
@@ -1098,36 +1105,24 @@ pub(crate) mod tests {
             Some(&FieldValue::U8(15))
         );
 
-        // Stage via apply_stage -> changes_propose -> changes_commit -> read-after-write via entity_get.
-        let patches = adapter
-            .apply_stage(
-                &rom,
-                &StagedEdit {
-                    schema_id: "trainers".into(),
-                    id: EntityId::from("1"),
-                    changes: BTreeMap::from([
-                        ("party_0_lvl".into(), FieldValue::U8(30)),
-                        ("party_0_species".into(), FieldValue::U16(255)),
-                    ]),
-                },
+        // Stage via entity_propose -> changes_commit -> read-after-write via entity_get.
+        let staged = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1", "request_id": "req-1", "expected_revision": 0,
+                    "schema_id": "trainers", "entity_id": "1",
+                    "fields": {
+                        "party_0_lvl": FieldValue::U8(30), "party_0_species": FieldValue::U16(255)
+                    }
+                }),
+                &ctx,
             )
-            .expect("apply_stage");
-        reg.dispatch(
-            "changes_propose",
-            json!({
-                "id": "prop-1",
-                "project_id": "p1",
-                "request_id": "req-1",
-                "expected_revision": 0,
-                "patches": patches
-            }),
-            &ctx,
-        )
-        .await
-        .expect("propose");
+            .await
+            .expect("propose");
         reg.dispatch(
             "changes_commit",
-            json!({"project_id": "p1", "proposal_id": "prop-1"}),
+            json!({"project_id": "p1", "proposal_id": staged["id"]}),
             &ctx,
         )
         .await

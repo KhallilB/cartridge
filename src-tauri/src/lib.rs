@@ -79,7 +79,11 @@ pub fn run() {
             let catalog = runtime::entities::AdapterCatalog::new(vec![Arc::new(
                 adapters::gen3_engine::Gen3Adapter::builtin_emerald()?,
             )]);
-            runtime::registry::register_core_commands(&mut registry)?;
+            runtime::registry::register_core_commands_with_adapters(
+                &mut registry,
+                Arc::clone(&platform),
+                catalog.clone(),
+            )?;
             runtime::project::register_project_commands_with_adapters(
                 &mut registry,
                 Arc::clone(&platform),

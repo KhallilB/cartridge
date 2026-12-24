@@ -122,6 +122,12 @@ pub enum ProposalPayload {
             skip_serializing_if = "Option::is_none"
         )]
         edits: Option<Vec<StagedEdit>>,
+        /// The agent's own words for what a person will notice. Cartridge can't check them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what_changes: Option<String>,
+        /// What each patch is, in the patches' order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Vec<PatchPart>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -143,6 +149,15 @@ pub enum ProposalPayload {
     CheckpointRewind {
         checkpoint_id: String,
     },
+}
+
+/// What an agent says one patch is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchPart {
+    pub name: String,
+    /// Its bytes are one whole number, lowest byte first.
+    pub number: bool,
+    pub can_be_negative: bool,
 }
 
 /// Nothing stores an empty list, so one means damage.

@@ -1044,7 +1044,8 @@ mod tests {
                 "project_id": "proj-1",
                 "request_id": "req-b",
                 "expected_revision": 0,
-                "patches": [{"offset": 0x10, "bytes": [0xAB, 0xCD]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0x10, "bytes": [0xAB, 0xCD]}]
             }),
             &ctx,
         )
@@ -1057,7 +1058,8 @@ mod tests {
                 "project_id": "proj-1",
                 "request_id": "req-a",
                 "expected_revision": 0,
-                "patches": [{"offset": 0x20, "bytes": [0xEF]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0x20, "bytes": [0xEF]}]
             }),
             &ctx,
         )
@@ -1138,7 +1140,8 @@ mod tests {
                     "project_id": "proj-recover",
                     "request_id": "req-1",
                     "expected_revision": 0,
-                    "patches": [{"offset": 0x40, "bytes": [0xDE, 0xAD, 0xBE, 0xEF]}]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0x40, "bytes": [0xDE, 0xAD, 0xBE, 0xEF]}]
                 }),
                 &ctx,
             )
@@ -1297,10 +1300,11 @@ mod tests {
                 "project_id": "proj-diff",
                 "request_id": "r-3hunks",
                 "expected_revision": 0,
+                "what_changes": "Something in the test game changes",
                 "patches": [
-                    {"offset": 0x100, "bytes": [0x11, 0x22]},
-                    {"offset": 0x200, "bytes": [0x33, 0x44]},
-                    {"offset": 0x300, "bytes": [0x55, 0x66]}
+                    {"name": "Test part", "offset": 0x100, "bytes": [0x11, 0x22]},
+                    {"name": "Test part", "offset": 0x200, "bytes": [0x33, 0x44]},
+                    {"name": "Test part", "offset": 0x300, "bytes": [0x55, 0x66]}
                 ]
             }),
             &ctx,
@@ -1366,9 +1370,10 @@ mod tests {
                 "project_id": "proj-diff",
                 "request_id": "r-huge",
                 "expected_revision": 1,
+                "what_changes": "Something in the test game changes",
                 "patches": [
-                    {"offset": 0x1000, "bytes": vec![0xAAu8; 3000]},
-                    {"offset": 0x2000, "bytes": [0xBE, 0xEF]}
+                    {"name": "Test part", "offset": 0x1000, "bytes": vec![0xAAu8; 3000]},
+                    {"name": "Test part", "offset": 0x2000, "bytes": [0xBE, 0xEF]}
                 ]
             }),
             &ctx,

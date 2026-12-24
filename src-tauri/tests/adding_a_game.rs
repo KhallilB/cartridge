@@ -16,7 +16,7 @@ use cartridge_lib::runtime::entities::{register_entity_commands, AdapterCatalog}
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::pictures::{rom_pictures, PictureReader};
 use cartridge_lib::runtime::registry::{
-    register_core_commands, CallerKind, CommandContext, CommandRegistry,
+    register_core_commands_with_adapters, CallerKind, CommandContext, CommandRegistry,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
 use cartridge_lib::sdk::{GameAdapter, PlatformAdapter};
@@ -44,7 +44,8 @@ impl Studio {
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
         let catalog = AdapterCatalog::new(vec![game]);
         let mut registry = CommandRegistry::new();
-        register_core_commands(&mut registry).expect("register core");
+        register_core_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
+            .expect("register core");
         register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
             .expect("register records");
         let events = EventBus::default();

@@ -323,6 +323,8 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
             entity_id,
             fields,
             edits,
+            what_changes,
+            ..
         }) => {
             let total_bytes: usize = patches
                 .iter()
@@ -336,7 +338,7 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
                 "kind": "byte_patches", "patch_count": patches.len(), "total_bytes": total_bytes,
                 "preview": preview, "truncated": patches.len() > MAX_PATCH_PREVIEW_ITEMS,
                 "schema_id": schema_id, "entity_id": entity_id, "fields": fields,
-                "edits": edits,
+                "edits": edits, "what_changes": what_changes,
             })
         }
         Ok(ProposalPayload::RevertToRevision { target_revision }) => {

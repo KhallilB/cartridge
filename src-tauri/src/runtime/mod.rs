@@ -1,4 +1,5 @@
 pub mod bridge;
+mod byte_suggestions;
 mod edit_reasons;
 pub mod emulator;
 pub mod entities;

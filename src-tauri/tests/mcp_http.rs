@@ -24,7 +24,8 @@ use cartridge_lib::runtime::events::{EventBus, StudioEventKind};
 use cartridge_lib::runtime::patch::register_patch_commands;
 use cartridge_lib::runtime::project::register_project_commands_with_adapters;
 use cartridge_lib::runtime::registry::{
-    register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
+    register_core_commands_with_adapters, CallerKind, CommandContext, CommandMeta, CommandRegistry,
+    RiskLevel,
 };
 use cartridge_lib::runtime::writer::ProjectWriter;
 use cartridge_lib::sdk::{
@@ -81,7 +82,8 @@ fn build_runtime_for(tag: &str, game: Arc<dyn GameAdapter>) -> (TestRuntime, Com
     let mut registry = CommandRegistry::new();
     let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
     let catalog = AdapterCatalog::new(vec![game]);
-    register_core_commands(&mut registry).expect("register core");
+    register_core_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
+        .expect("register core");
     register_project_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
         .expect("register project");
     register_entity_commands(&mut registry, Arc::clone(&platform), catalog.clone())
@@ -600,6 +602,12 @@ async fn initialize_tells_outside_agents_how_to_suggest() {
     )
     .await;
     assert_eq!(init["result"]["instructions"], GUIDANCE);
+    for line in [
+        "Talk about what changes in the game, not bytes or addresses.",
+        "Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.",
+    ] {
+        assert!(GUIDANCE.contains(line), "{line}");
+    }
 
     // A renamed tool must not leave the guidance naming the old one.
     let list = call(2, "tools/list", json!({})).await;
@@ -686,7 +694,8 @@ async fn e2e_agent_focus_and_changes_propose_emit_studio_events() {
                     "project_id": "proj-1",
                     "request_id": "req-1",
                     "expected_revision": 0,
-                    "patches": [{ "offset": 0, "bytes": [1, 2, 3, 4] }]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0, "bytes": [1, 2, 3, 4] }]
                 }
             }
         }),
@@ -1082,7 +1091,8 @@ async fn mcp_returns_domain_failures_as_tool_error_results() {
                     "project_id": "does-not-exist",
                     "request_id": "req-missing",
                     "expected_revision": 0,
-                    "patches": [{ "offset": 0, "bytes": [1] }]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0, "bytes": [1] }]
                 }
             }
         }),
@@ -1114,7 +1124,8 @@ async fn mcp_returns_domain_failures_as_tool_error_results() {
                     "project_id": "proj-d",
                     "request_id": "req-outside",
                     "expected_revision": 0,
-                    "patches": [{ "offset": 0x0100_0000, "bytes": [1] }]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0x0100_0000, "bytes": [1] }]
                 }
             }
         }),
@@ -1532,7 +1543,7 @@ async fn a_game_cartridge_does_not_know_says_what_still_works() {
         assert_eq!(answer["code"], "CAPABILITY_DENIED", "{tool}");
         assert_eq!(
             answer["message"],
-            "Cartridge doesn't know this game yet. Read its bytes with rom_read_region and suggest changes with changes_propose.",
+            "Cartridge doesn't know this game yet. Read its bytes with rom_read_region and suggest changes with changes_propose. Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.",
             "{tool}"
         );
     }
@@ -1541,10 +1552,48 @@ async fn a_game_cartridge_does_not_know_says_what_still_works() {
     studio.read("rom_read_region", bytes).await;
     let change = json!({
         "id": "b1", "request_id": "r2", "expected_revision": 0,
-        "patches": [{"offset": 0xC0, "bytes": [7, 8]}]
+        "what_changes": "Something in the test game changes",
+        "patches": [{"name": "Test part", "offset": 0xC0, "bytes": [7, 8]}]
     });
     let suggestion = studio.read("changes_propose", with(change)).await;
     assert_eq!(suggestion["status"], "pending");
+}
+
+#[tokio::test]
+async fn an_agent_says_what_new_bytes_change_and_leaves_records_to_entity_propose() {
+    let studio = LampStudio::open("bytes-in-words").await;
+    let suggest = |id: &str, offset: usize| {
+        json!({
+            "id": id, "project_id": "p1", "request_id": id, "expected_revision": 0,
+            "what_changes": "The gate opens sooner",
+            "patches": [{"name": "Gate timer", "offset": offset, "bytes": [3], "number": true}]
+        })
+    };
+    let (failed, answer) = studio.call("changes_propose", suggest("lamp", 0xC0)).await;
+    assert!(failed, "{answer}");
+    assert_eq!(answer["code"], "INVALID_PARAMS");
+    assert_eq!(
+        answer["message"],
+        "This changes Glow on Gate lamp. Suggest it with entity_propose, so the person sees it before and after."
+    );
+    let mut bare = suggest("bare", 0xD0);
+    bare.as_object_mut().expect("object").remove("what_changes");
+    let (failed, answer) = studio.call("changes_propose", bare).await;
+    assert!(failed, "{answer}");
+    let message = answer["message"].as_str().expect("message");
+    assert!(
+        message.starts_with("what_changes can't be empty."),
+        "{message}"
+    );
+
+    let suggestion = studio.read("changes_propose", suggest("gate", 0xD0)).await;
+    assert_eq!(suggestion["status"], "pending");
+    let one = json!({"project_id": "p1", "proposal_id": "gate"});
+    let detail = studio.read("proposal_get", one).await;
+    assert_eq!(
+        detail["patch_summary"]["what_changes"],
+        "The gate opens sooner"
+    );
 }
 
 #[tokio::test]
@@ -1600,6 +1649,30 @@ async fn tools_list_covers_every_record_control() {
     let bytes = bytes.expect("description");
     assert!(bytes.contains("no record covers"), "{bytes}");
     assert!(bytes.contains("approve"), "{bytes}");
+    assert!(
+        bytes.contains("Talk about what changes in the game, not bytes or addresses."),
+        "{bytes}"
+    );
+    let bytes = &tool("changes_propose")["inputSchema"];
+    let required = |schema: &Value, field: &str| {
+        let required = schema["required"].as_array().expect("required");
+        required.contains(&json!(field))
+    };
+    let patch = &bytes["properties"]["patches"]["items"];
+    assert!(required(bytes, "what_changes") && required(patch, "name"));
+    assert!(!required(patch, "number") && !required(patch, "can_be_negative"));
+    for (field, says) in [
+        (
+            &bytes["properties"]["what_changes"],
+            "No addresses or bytes.",
+        ),
+        (&patch["properties"]["name"], "'Lives at the start'"),
+        (&patch["properties"]["number"], "more than one thing"),
+        (&patch["properties"]["can_be_negative"], "can go below zero"),
+    ] {
+        let text = field["description"].as_str().unwrap_or_default();
+        assert!(text.contains(says), "{text}");
+    }
     for name in ["agent_focus", "ui_navigate"] {
         let text = tool(name)["description"].as_str().unwrap_or_default();
         for limit in [
@@ -1682,4 +1755,13 @@ async fn an_agent_is_not_told_to_get_around_records_that_are_read_only() {
             "{tool}"
         );
     }
+
+    // Nothing better can say it, so the bytes may.
+    let change = json!({
+        "id": "b1", "project_id": "p1", "request_id": "r3", "expected_revision": 0,
+        "what_changes": "The gate lamp glows brightly",
+        "patches": [{"name": "Gate lamp", "offset": 0xC0, "bytes": [3], "number": true}]
+    });
+    let suggestion = studio.read("changes_propose", change).await;
+    assert_eq!(suggestion["status"], "pending");
 }

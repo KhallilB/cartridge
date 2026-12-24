@@ -158,7 +158,8 @@ async fn workspace_sync_is_ui_only_and_get_includes_live_pending_count() {
             "project_id": "p1",
             "request_id": "req-w1",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [0x42]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x42]}]
         }),
         &mcp_ctx,
     )
@@ -191,7 +192,8 @@ async fn duplicate_proposal_id_returns_invalid_params() {
             "project_id": "p1",
             "request_id": "req-a",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [1]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [1]}]
         }),
         &ui_ctx,
     )
@@ -206,7 +208,8 @@ async fn duplicate_proposal_id_returns_invalid_params() {
                 "project_id": "p1",
                 "request_id": "req-b",
                 "expected_revision": 0,
-                "patches": [{"offset": 1, "bytes": [2]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 1, "bytes": [2]}]
             }),
             &ui_ctx,
         )
@@ -315,7 +318,8 @@ async fn events_poll_caps_oversized_first_event_and_advances_cursor() {
             "project_id": "p1",
             "request_id": "req-big",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [1]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [1]}]
         }),
         &ui_ctx,
     )

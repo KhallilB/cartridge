@@ -16,7 +16,8 @@ use crate::runtime::project::register_project_commands_with_adapters;
 use crate::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandRegistry,
 };
-use crate::runtime::writer::ProjectWriter;
+use crate::runtime::writer::{ProjectWriter, ProposalDraft};
+use crate::sdk::BytePatch;
 
 const MAY: usize = 0x0400 + 40;
 const MAY_PARTY: usize = 0x0800;
@@ -74,27 +75,28 @@ impl Studio {
         }
     }
 
+    /// Through the writer, as `changes_propose` refuses bytes that records cover.
     async fn commit(&mut self, patches: &[(usize, &[u8])]) {
         let id = format!("prop-{}", self.head);
-        let patches: Vec<Value> = patches
+        let patches: Vec<BytePatch> = patches
             .iter()
-            .map(|(offset, bytes)| json!({"offset": offset, "bytes": bytes}))
+            .map(|&(offset, bytes)| BytePatch {
+                offset,
+                bytes: bytes.to_vec(),
+            })
             .collect();
-        for (command, params) in [
-            (
-                "changes_propose",
-                json!({"id": id, "project_id": "p1", "request_id": id, "expected_revision": self.head, "patches": patches}),
-            ),
-            (
-                "changes_commit",
-                json!({"project_id": "p1", "proposal_id": id}),
-            ),
-        ] {
-            self.reg
-                .dispatch(command, params, &self.ctx)
-                .await
-                .expect(command);
-        }
+        let payload = json!({"kind": "byte_patches", "patches": &patches});
+        let draft = ProposalDraft {
+            id: id.clone(),
+            project_id: "p1".into(),
+            request_id: id.clone(),
+            expected_revision: self.head,
+            patch_json: payload.to_string(),
+        };
+        let writer = &self.ctx.writer;
+        let staged = writer.propose_patches(draft, patches).await;
+        staged.expect("propose");
+        writer.commit_proposal("p1", &id).await.expect("commit");
         self.head += 1;
     }
 

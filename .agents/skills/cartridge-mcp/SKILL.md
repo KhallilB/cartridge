@@ -29,7 +29,7 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 | Suggest going back to an earlier version | `changes_revert_propose` |
 | Name a version to come back to, or suggest going back to one | `checkpoint_pin_propose`, `checkpoint_rewind_propose` |
 | List the saved versions, each with a name for what changed in it | `revision_list` |
-| List the checkpoints, which are versions the person named | `checkpoint_list` |
+| List the checkpoints: versions the person labelled, or that Cartridge labelled itself, such as Initial import | `checkpoint_list` |
 | See what changed between two versions | `rom_diff` |
 | Check on a suggestion | `proposal_get`, or `proposal_list` for all of them |
 | Show the person a record, with a note on why | `agent_focus` |

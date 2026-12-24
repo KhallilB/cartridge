@@ -12,6 +12,7 @@ use crate::persistence::store::{
 };
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::field_diff::{name_changes, FieldDiff};
+use crate::runtime::patch::JobSlot;
 use crate::runtime::registry::{
     add, parse, require_between, require_non_empty, require_not_negative, to_json, CallerKind,
     CommandRegistry, RiskLevel, RuntimeError,
@@ -578,6 +579,8 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
+    // Each may hold two copies of a game, so a second request waits for the first.
+    let naming = JobSlot::new();
     add(
         reg,
         "revision_list",
@@ -594,7 +597,7 @@ pub fn register_project_commands_with_adapters(
             }
         }),
         move |p, c| {
-            let games = games.clone();
+            let (games, naming) = (games.clone(), naming.clone());
             async move {
                 let r: RevisionListParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -602,10 +605,14 @@ pub fn register_project_commands_with_adapters(
                 require_between(limit, (1, MAX_REVISION_LIST_LIMIT), "limit")?;
                 let before = r.before_rev.unwrap_or(i64::MAX);
                 require_not_negative(before, "before_rev")?;
-                let history = c.writer.read_history(&r.project_id, before, limit).await?;
-                // Reading many versions of a game takes a while.
-                let named = tokio::task::spawn_blocking(move || name_versions(&history, &games));
-                to_json(&named.await.map_err(|e| RuntimeError::Internal(e.to_string()))?)
+                let job = async move {
+                    let history = c.writer.read_history(&r.project_id, before, limit).await?;
+                    // Reading many versions of a game takes a while.
+                    let named =
+                        tokio::task::spawn_blocking(move || name_versions(&history, &games));
+                    to_json(&named.await.map_err(|e| RuntimeError::Internal(e.to_string()))?)
+                };
+                naming.run(job).await
             }
         },
     )?;

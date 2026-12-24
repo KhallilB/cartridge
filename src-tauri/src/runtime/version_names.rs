@@ -1,10 +1,11 @@
 //! What to call each saved version, read from the suggestion that made it. Nothing is stored.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::store::{Revision, BY_REWIND, BY_UNDO};
+use crate::persistence::store::{Checkpoint, Revision, BY_REWIND, BY_UNDO};
 use crate::runtime::byte_suggestions::{changes_direction, seen, Games, MAX_WORDS};
 use crate::runtime::edit_reasons::{find_field, listed_names, record_names};
 use crate::runtime::entities::match_adapter;
@@ -40,6 +41,7 @@ pub(super) fn name_versions(history: &History, games: &Games) -> Vec<NamedRevisi
         games,
         base: None,
         open: None,
+        readers: BTreeMap::new(),
     };
     let mut named: Vec<NamedRevision> = wanted.map(|v| reader.name(v)).collect();
     let mut used = 0usize;
@@ -55,10 +57,8 @@ pub(super) fn name_versions(history: &History, games: &Games) -> Vec<NamedRevisi
 
 /// One version's game, moved on in place while the versions are read in order.
 struct Open {
-    rev: i64,
+    sha256: String,
     rom: Vec<u8>,
-    /// `None` when its records can't be read.
-    adapter: Option<Arc<dyn GameAdapter>>,
 }
 
 struct Reader<'a> {
@@ -66,13 +66,23 @@ struct Reader<'a> {
     games: &'a Games,
     base: Option<Vec<u8>>,
     open: Option<Open>,
+    /// What reads the records of each version tried so far, `None` when nothing can.
+    readers: BTreeMap<String, Option<Arc<dyn GameAdapter>>>,
 }
 
 impl Reader<'_> {
     fn name(&mut self, version: &Revision) -> NamedRevision {
-        let (name, name_by_agent) = match self.agent_words(version) {
-            Some(words) => (words, true),
-            None => (self.own_name(version), false),
+        let payload = self.history.made_by.get(&version.rev);
+        let payload = payload.and_then(|json| serde_json::from_str(json).ok());
+        let words = payload.as_ref().and_then(agent_words);
+        let (name, name_by_agent) = match words {
+            Some((words, patches)) => {
+                let open = self.open.take();
+                let open = open.filter(|open| Some(&open.sha256) == self.sha_before(version));
+                self.move_on(open, version, patches);
+                (words, true)
+            }
+            None => (self.own_name(version, payload), false),
         };
         NamedRevision {
             revision: version.clone(),
@@ -81,32 +91,21 @@ impl Reader<'_> {
         }
     }
 
-    fn payload(&self, version: &Revision) -> Option<ProposalPayload> {
-        serde_json::from_str(self.history.made_by.get(&version.rev)?).ok()
-    }
-
-    fn agent_words(&self, version: &Revision) -> Option<String> {
-        match self.payload(version)? {
-            ProposalPayload::BytePatches { what_changes, .. } => {
-                seen(what_changes.as_deref()).map(|words| tidy(words, MAX_WORDS))
-            }
-            _ => None,
-        }
-    }
-
-    fn own_name(&mut self, version: &Revision) -> String {
+    fn own_name(&mut self, version: &Revision, payload: Option<ProposalPayload>) -> String {
         if version.rev == 0 {
             return "The original game".into();
         }
         if let Some(target) = version.summary.strip_prefix(BY_UNDO) {
             return target.parse().map_or_else(|_| unknown(), back_to);
         }
-        if version.summary.starts_with(BY_REWIND) {
-            return self.back_to_same(version);
+        if let Some(label) = version.summary.strip_prefix(BY_REWIND) {
+            return self.back_to_checkpoint(version, |pinned| pinned.label == label);
         }
-        match self.payload(version) {
+        match payload {
             Some(ProposalPayload::RevertToRevision { target_revision }) => back_to(target_revision),
-            Some(ProposalPayload::CheckpointRewind { .. }) => self.back_to_same(version),
+            Some(ProposalPayload::CheckpointRewind { checkpoint_id }) => {
+                self.back_to_checkpoint(version, |pinned| pinned.id == checkpoint_id)
+            }
             Some(ProposalPayload::ReplaceRom { .. }) => "Patch applied".into(),
             Some(ProposalPayload::BytePatches {
                 patches,
@@ -129,11 +128,23 @@ impl Reader<'_> {
         }
     }
 
-    /// A checkpoint is saved again byte for byte, so the first version like it is the one.
-    fn back_to_same(&self, version: &Revision) -> String {
-        let mut versions = self.history.versions.iter();
-        let same = versions.find(|v| v.blob_sha256 == version.blob_sha256 && v.rev < version.rev);
-        same.map_or_else(unknown, |same| back_to(same.rev))
+    /// The version `is_it` was pinned to, or else the newest one with the same bytes.
+    fn back_to_checkpoint(
+        &self,
+        version: &Revision,
+        is_it: impl Fn(&Checkpoint) -> bool,
+    ) -> String {
+        let same = |sha256: &str, rev| sha256 == version.blob_sha256 && rev < version.rev;
+        let mut pinned = self.history.checkpoints.iter();
+        let pinned = pinned.find(|c| {
+            same(&c.blob_sha256, c.rev) && c.created_at <= version.created_at && is_it(c)
+        });
+        let mut newest = self.history.versions.iter().rev();
+        let rev = pinned.map(|c| c.rev).or_else(|| {
+            let newest = newest.find(|v| same(&v.blob_sha256, v.rev));
+            newest.map(|v| v.rev)
+        });
+        rev.map_or_else(unknown, back_to)
     }
 
     fn changed(
@@ -147,52 +158,77 @@ impl Reader<'_> {
             ([], Some(open)) => count(differing(&open.rom, patches), "byte"),
             ([], None) => None,
             (_, open) => open
-                .and_then(|open| records(open, patches, edits))
+                .and_then(|open| {
+                    let adapter = self.reader_of(open)?;
+                    // An edit through a record leaves the records as easy to read as they were.
+                    let after = version.blob_sha256.clone();
+                    self.readers.insert(after, Some(Arc::clone(&adapter)));
+                    records(&*adapter, &mut open.rom, patches, edits)
+                })
                 .or_else(|| count(edits.len(), "record")),
         };
-        // Bytes no record covers can stop the records from being read, so those are matched again.
-        self.open = open.filter(|open| !edits.is_empty() || open.adapter.is_none());
-        if let Some(open) = &mut self.open {
-            // Edits already wrote theirs, and writing them twice changes nothing.
-            if apply_patches(&mut open.rom, patches).is_err() {
-                self.open = None;
-            } else {
-                open.rev = version.rev;
-            }
-        }
+        // Edits already wrote their patches, and writing them twice changes nothing.
+        self.move_on(open, version, patches);
         name.unwrap_or_else(unknown)
+    }
+
+    /// Keeps the game open as `version`, given as it was just before.
+    fn move_on(&mut self, open: Option<Open>, version: &Revision, patches: &[BytePatch]) {
+        self.open = open.and_then(|mut open| {
+            apply_patches(&mut open.rom, patches).ok()?;
+            open.sha256.clone_from(&version.blob_sha256);
+            Some(open)
+        });
+    }
+
+    fn sha_before(&self, version: &Revision) -> Option<&String> {
+        let mut versions = self.history.versions.iter();
+        let before = versions.find(|v| Some(v.rev) == version.parent_rev)?;
+        Some(&before.blob_sha256)
     }
 
     /// The game as it was just before `version`.
     fn open_before(&mut self, version: &Revision) -> Option<Open> {
-        let parent = version.parent_rev?;
-        if let Some(open) = self.open.take().filter(|open| open.rev == parent) {
+        let sha256 = self.sha_before(version)?.clone();
+        if let Some(open) = self.open.take().filter(|open| open.sha256 == sha256) {
             return Some(open);
         }
-        let History {
-            versions,
-            blobs,
-            base_sha256,
-            ..
-        } = self.history;
-        let before = versions.iter().find(|v| v.rev == parent)?;
-        let rom = blobs.read_verified(&before.blob_sha256).ok()?;
+        let rom = self.history.blobs.read_verified(&sha256).ok()?;
+        Some(Open { sha256, rom })
+    }
+
+    fn reader_of(&mut self, open: &Open) -> Option<Arc<dyn GameAdapter>> {
+        if let Some(known) = self.readers.get(&open.sha256) {
+            return known.clone();
+        }
+        let base_sha256 = &self.history.base_sha256;
         if self.base.is_none() {
-            self.base = blobs.read_verified(base_sha256).ok();
+            self.base = self.history.blobs.read_verified(base_sha256).ok();
         }
         let (platform, catalog) = self.games;
-        let matched = self.base.as_deref().and_then(|base| {
-            let base = BaseProvenance {
-                sha256: base_sha256,
-                rom: base,
-            };
-            match_adapter(&**platform, catalog, &rom, base).ok()
-        });
-        Some(Open {
-            rev: parent,
-            rom,
-            adapter: matched.map(|(adapter, ..)| adapter),
-        })
+        let base = BaseProvenance {
+            sha256: base_sha256,
+            rom: self.base.as_deref()?,
+        };
+        let matched = match_adapter(&**platform, catalog, &open.rom, base);
+        let adapter = matched.ok().map(|(adapter, ..)| adapter);
+        self.readers.insert(open.sha256.clone(), adapter.clone());
+        adapter
+    }
+}
+
+/// An agent's sentence, and the patches it is about.
+fn agent_words(payload: &ProposalPayload) -> Option<(String, &[BytePatch])> {
+    match payload {
+        ProposalPayload::BytePatches {
+            what_changes,
+            patches,
+            ..
+        } => {
+            let words = seen(what_changes.as_deref())?;
+            Some((tidy(words, MAX_WORDS), patches))
+        }
+        _ => None,
     }
 }
 
@@ -223,21 +259,23 @@ fn differing(rom: &[u8], patches: &[BytePatch]) -> usize {
     patches.iter().map(in_patch).sum()
 }
 
-/// Names the records as they are once `patches` are in, which it leaves in `open`.
-fn records(open: &mut Open, patches: &[BytePatch], edits: &[StagedEdit]) -> Option<String> {
-    let adapter = open.adapter.clone()?;
+/// Names the records as they are once `patches` are in, which it leaves in `rom`.
+fn records(
+    adapter: &dyn GameAdapter,
+    rom: &mut [u8],
+    patches: &[BytePatch],
+    edits: &[StagedEdit],
+) -> Option<String> {
     let (first, others) = edits.split_first()?;
-    let before = others.is_empty().then(|| read(&*adapter, &open.rom, first));
-    apply_patches(&mut open.rom, patches).ok()?;
+    let before = others.is_empty().then(|| read(adapter, rom, first));
+    apply_patches(rom, patches).ok()?;
     let schemas = adapter.schemas();
     let schema_id = &*first.schema_id;
-    let listed = listed_names(&*adapter, &open.rom, [schema_id]);
-    let record = record_names(schemas, &listed, [(schema_id, first.id.as_str(), None)]).pop()?;
-    let record = capitalized(&tidy(&record, MAX_RECORD_NAME));
+    let record = capitalized(&record_name(adapter, rom, first)?);
     let Some(before) = before else {
         return Some(format!("{record} and {} more", others.len()));
     };
-    let (mut before, mut after) = (before?, read(&*adapter, &open.rom, first)?);
+    let (mut before, mut after) = (before?, read(adapter, rom, first)?);
     let mut changed: Vec<(usize, String)> = Vec::new();
     for field in first.changes.keys() {
         let (was, is) = (before.take(field), after.take(field));
@@ -263,6 +301,27 @@ fn records(open: &mut Open, patches: &[BytePatch], edits: &[StagedEdit]) -> Opti
     Some(format!("{record}: {first}{more}"))
 }
 
+/// Its name in the record list, with its number when another record of the kind has the same name.
+fn record_name(adapter: &dyn GameAdapter, rom: &[u8], edit: &StagedEdit) -> Option<String> {
+    let schema_id = &*edit.schema_id;
+    let mut listed = listed_names(adapter, rom, [schema_id]);
+    for names in listed.values_mut() {
+        names.retain(|_, name| seen(Some(name)).is_some());
+        for name in names.values_mut() {
+            *name = tidy(name, MAX_RECORD_NAME);
+        }
+    }
+    let names = listed.get(schema_id);
+    let own = names.and_then(|names| names.get(&edit.id));
+    let others = names.into_iter().flatten();
+    let others = others.filter(|(id, name)| **id != edit.id && Some(*name) == own);
+    let all = std::iter::once(&edit.id).chain(others.map(|(id, _)| id));
+    let all = all.map(|id| (schema_id, id.as_str(), None));
+    record_names(adapter.schemas(), &listed, all)
+        .into_iter()
+        .next()
+}
+
 fn read(adapter: &dyn GameAdapter, rom: &[u8], edit: &StagedEdit) -> Option<Values> {
     let ids = [edit.id.clone()];
     let mut names = RecordNames::new(adapter, rom);
@@ -286,8 +345,8 @@ fn shown((value, name): NamedValue) -> Option<String> {
             }
         })
     })?;
-    let short = tidy(&text, usize::MAX);
-    (!short.is_empty() && short.chars().count() <= MAX_VALUE).then_some(short)
+    let short = tidy(seen(Some(&text))?, usize::MAX);
+    (short.chars().count() <= MAX_VALUE).then_some(short)
 }
 
 /// One line without hidden characters that turn text around, cut to `most` characters.

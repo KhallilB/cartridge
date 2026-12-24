@@ -495,7 +495,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
     add(
         reg,
         "checkpoint_list",
-        "List the checkpoints, newest first. A checkpoint is a version the person named. revision_list says what changed in each version.",
+        "List the checkpoints, newest first. A checkpoint is a version saved under a label, either the person's or one Cartridge gave it, such as Initial import or BPS export. revision_list says what changed in each version.",
         RiskLevel::ReadOnly,
         obj_schema(&["project_id"], list_p),
         |p, c| async move {

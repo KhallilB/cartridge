@@ -629,6 +629,14 @@ impl ProjectStore {
             .map(Some)
     }
 
+    /// All of them, the newest version's first.
+    pub(crate) fn list_checkpoints(&self, pid: &str) -> StoreResult<Vec<Checkpoint>> {
+        let mut st = self.conn.prepare(SEL_CHKS)?;
+        // SQLite reads a limit below zero as none.
+        let rows = st.query_map((pid, -1i64, 0i64), row_chk)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn list_checkpoints_page(
         &self,
         pid: &str,

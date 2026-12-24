@@ -6,6 +6,7 @@ mod harbour;
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
@@ -23,7 +24,7 @@ use cartridge_lib::runtime::writer::{PatchDraft, ProjectWriter};
 use cartridge_lib::sdk::PlatformAdapter;
 use serde_json::{json, Value};
 
-use harbour::{harbour_rom, HarbourAdapter, LOOSE_AT};
+use harbour::{harbour_rom, HarbourAdapter, Reading, LOOSE_AT};
 
 struct Studio {
     dir: PathBuf,
@@ -31,6 +32,7 @@ struct Studio {
     person: CommandContext,
     platform: Arc<dyn PlatformAdapter>,
     catalog: AdapterCatalog,
+    reading: Arc<Reading>,
 }
 
 fn new_dir(tag: &str) -> PathBuf {
@@ -50,7 +52,9 @@ impl Studio {
 
     fn with_store(dir: PathBuf, store: ProjectStore) -> Self {
         let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
-        let catalog = AdapterCatalog::new(vec![Arc::new(HarbourAdapter::new())]);
+        let adapter = HarbourAdapter::new();
+        let reading = Arc::clone(&adapter.reading);
+        let catalog = AdapterCatalog::new(vec![Arc::new(adapter)]);
         let mut registry = CommandRegistry::new();
         register_core_commands_with_adapters(&mut registry, Arc::clone(&platform), catalog.clone())
             .expect("register core");
@@ -75,6 +79,7 @@ impl Studio {
             },
             platform,
             catalog,
+            reading,
         }
     }
 
@@ -211,6 +216,86 @@ async fn a_version_is_called_by_what_changed_in_it() {
 }
 
 #[tokio::test]
+async fn records_with_the_same_name_get_their_numbers() {
+    let studio = Studio::open("same", &harbour_rom()).await;
+    let twin = json!({"class": num(0), "name": words("Ada")});
+    for (edits, name) in [
+        (
+            json!([guard("1", twin)]),
+            "Pier Ada (record 1 in Guards): Class Tower to Pier and 1 more",
+        ),
+        (
+            json!([guard("0", json!({"level": num(21)}))]),
+            "Pier Ada (record 0 in Guards): Level 12 to 21",
+        ),
+        (
+            json!([guard("2", json!({"level": num(21)}))]),
+            "Pier Cleo: Level 17 to 21",
+        ),
+    ] {
+        studio.edit(edits).await;
+        assert_eq!(studio.newest().await, name);
+    }
+}
+
+#[tokio::test]
+async fn a_record_whose_name_cant_be_seen_is_called_by_its_number() {
+    let studio = Studio::open("unseen", &harbour_rom()).await;
+    for (edits, name) in [
+        (
+            json!([class("0", json!({"name": words("\u{200e}")}))]),
+            "Record 0 in Classes: Name changed",
+        ),
+        (
+            json!([guard("0", json!({"name": words("\u{200b}")}))]),
+            "Record 0 in Guards: Name changed",
+        ),
+        (
+            json!([guard("0", json!({"level": num(21)}))]),
+            "Record 0 in Guards: Level 12 to 21",
+        ),
+    ] {
+        studio.edit(edits).await;
+        assert_eq!(studio.newest().await, name);
+    }
+}
+
+/// Every version's file but the original's is gone, so this only works without reading them.
+#[tokio::test]
+async fn a_change_in_an_agents_words_carries_on_to_the_next() {
+    let studio = Studio::open("carried", &harbour_rom()).await;
+    let level = |level| json!([guard("0", json!({"level": num(level)}))]);
+    studio.edit(level(21)).await;
+    studio.write("The tide comes in sooner", &[7]).await;
+    studio.edit(level(22)).await;
+    let versions = studio.call("revision_list", json!({})).await;
+    for version in &versions.as_array().expect("versions")[1..] {
+        let file = version["blob_sha256"].as_str().expect("file");
+        fs::remove_file(studio.dir.join("blobs/sha256").join(file)).expect("remove");
+    }
+    let expected = [
+        "The original game",
+        "Pier Ada: Level 12 to 21",
+        "The tide comes in sooner",
+        "Pier Ada: Level 21 to 22",
+    ];
+    assert_eq!(studio.names().await, expected);
+}
+
+#[tokio::test]
+async fn naming_waits_for_its_turn() {
+    let studio = Studio::open("turns", &harbour_rom()).await;
+    for level in 0..10 {
+        let edit = json!([guard("0", json!({"level": num(level)}))]);
+        studio.edit(edit).await;
+    }
+    studio.reading.most.store(0, Ordering::SeqCst);
+    let (a, b, c) = tokio::join!(studio.names(), studio.names(), studio.names());
+    assert!(a.len() == 11 && a == b && b == c);
+    assert_eq!(studio.reading.most.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn renaming_a_class_later_leaves_older_versions_as_they_were() {
     let studio = Studio::open("renamed", &harbour_rom()).await;
     let level = |level| json!([guard("0", json!({"level": num(level)}))]);
@@ -290,6 +375,27 @@ async fn going_back_says_to_where() {
 }
 
 #[tokio::test]
+async fn a_restored_checkpoint_is_the_version_it_was_saved_on() {
+    let studio = Studio::open("pinned", &harbour_rom()).await;
+    let writer = &studio.person.writer;
+    let level = |level| json!([guard("0", json!({"level": num(level)}))]);
+    studio.edit(level(21)).await;
+    studio.edit(level(12)).await;
+    let pinned = writer.pin_checkpoint("p1", 2, "Fair fight").await;
+    let pinned = json!({"checkpoint_id": pinned.expect("checkpoint").id});
+    studio.edit(level(30)).await;
+    studio.call("checkpoint_rewind", pinned.clone()).await;
+    assert_eq!(studio.newest().await, "Back to version 2");
+    studio.edit(level(31)).await;
+    studio.save("checkpoint_rewind_propose", pinned).await;
+    assert_eq!(studio.newest().await, "Back to version 2");
+    // Saved again later under the same label, which was not there to go back to yet.
+    let again = writer.pin_checkpoint("p1", 5, "Fair fight").await;
+    again.expect("checkpoint");
+    assert_eq!(studio.newest().await, "Back to version 2");
+}
+
+#[tokio::test]
 async fn an_imported_patch_is_only_called_a_patch() {
     let studio = Studio::open("patch", &harbour_rom()).await;
     let mut changed = harbour_rom();
@@ -342,6 +448,11 @@ async fn an_older_change_gets_a_plain_name_and_never_a_guess() {
             "Changed 1 record",
         ),
         (json!({"kind": "a_later_kind"}), "Saved change"),
+        // The newest version with these bytes, as the checkpoint can't be found.
+        (
+            json!({"kind": "checkpoint_rewind", "checkpoint_id": "gone"}),
+            "Back to version 5",
+        ),
     ];
     let dir = new_dir("older");
     let mut store = ProjectStore::open(&dir).expect("open store");
@@ -446,7 +557,10 @@ async fn agents_are_told_what_the_names_are() {
     let list = find("revision_list");
     assert_eq!(list.risk, RiskLevel::ReadOnly);
     assert!(list.description.contains("name_by_agent"));
-    assert!(find("checkpoint_list")
-        .description
-        .contains("revision_list"));
+    let checkpoints = &find("checkpoint_list").description;
+    assert!(checkpoints.contains("revision_list"));
+    assert!(
+        checkpoints.contains("Initial import"),
+        "Cartridge names some itself"
+    );
 }

@@ -1,6 +1,10 @@
 //! A game whose guards are called by a class and a name, and whose classes can be renamed too.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
 
 use cartridge_lib::homebrew_fixture::{build_homebrew_rom, compute_header_checksum};
 use cartridge_lib::sdk::{
@@ -23,7 +27,17 @@ const CLASS_SIZE: usize = 8;
 const GUARD_COUNT: usize = 4;
 const CLASS_COUNT: usize = 3;
 
-pub struct HarbourAdapter([EntitySchema; 2]);
+/// How many lists of records are being read, and the most there were at once.
+#[derive(Default)]
+pub struct Reading {
+    now: AtomicUsize,
+    pub most: AtomicUsize,
+}
+
+pub struct HarbourAdapter {
+    schemas: [EntitySchema; 2],
+    pub reading: Arc<Reading>,
+}
 
 fn field(name: &str, label: &str, field_type: FieldType) -> FieldDescriptor {
     FieldDescriptor {
@@ -47,7 +61,7 @@ fn schema(id: &str, label: &str, fields: Vec<FieldDescriptor>) -> EntitySchema {
 
 impl HarbourAdapter {
     pub fn new() -> Self {
-        Self([
+        let schemas = [
             schema(
                 GUARDS,
                 "Guards",
@@ -67,7 +81,11 @@ impl HarbourAdapter {
                     field("badge", "Badge", FieldType::Bytes { len: 2 }),
                 ],
             ),
-        ])
+        ];
+        Self {
+            schemas,
+            reading: Arc::default(),
+        }
     }
 }
 
@@ -117,7 +135,7 @@ impl GameAdapter for HarbourAdapter {
     }
 
     fn schemas(&self) -> &[EntitySchema] {
-        &self.0
+        &self.schemas
     }
 
     fn list_entities(
@@ -125,6 +143,11 @@ impl GameAdapter for HarbourAdapter {
         rom: &[u8],
         schema_id: &str,
     ) -> Result<Vec<EntitySummary>, AdapterError> {
+        let now = self.reading.now.fetch_add(1, Ordering::SeqCst) + 1;
+        self.reading.most.fetch_max(now, Ordering::SeqCst);
+        // Long enough for another reader to overlap.
+        thread::sleep(Duration::from_micros(200));
+        self.reading.now.fetch_sub(1, Ordering::SeqCst);
         let summary = |n: usize, label: String| EntitySummary {
             id: EntityId(n.to_string()),
             label,

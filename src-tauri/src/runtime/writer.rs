@@ -240,6 +240,8 @@ pub(super) struct History {
     pub(super) base_sha256: String,
     pub(super) blobs: BlobStore,
     pub(super) versions: Vec<Revision>,
+    /// The newest version's first.
+    pub(super) checkpoints: Vec<Checkpoint>,
     pub(super) wanted: Range<i64>,
     /// The stored suggestion behind each wanted version that has one.
     pub(super) made_by: BTreeMap<i64, String>,
@@ -909,6 +911,7 @@ impl ProjectWriter {
                 }
             }
             Ok(History {
+                checkpoints: s.list_checkpoints(&pid)?,
                 base_sha256: project.base_blob_sha256,
                 blobs: s.blobs().clone(),
                 versions,

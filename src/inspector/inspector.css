@@ -17,6 +17,10 @@
   position: sticky;
   bottom: calc(-1 * var(--crt-pane-pad));
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--crt-space-1);
   box-sizing: border-box;
   min-height: 52px;
   margin: 0 calc(-1 * var(--crt-pane-pad)) calc(-1 * var(--crt-pane-pad));

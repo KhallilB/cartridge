@@ -317,7 +317,6 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           {editCap.reason}
         </SlimAlert>
       )}
-      {notice}
       {p.proposals?.length ? (
         <ProposalReviewBar
           projectId={p.projectId}
@@ -354,46 +353,49 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         onRawError={onRawError}
         epoch={discardEpoch}
       />
-      {(editCap.editable || p.refreshing) && (
-        <div className="crt-inspector-bar crt-inspector-foot">
-          <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
-            {p.refreshing
-              ? "Updating…"
-              : unsaved
-                ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
-                : "No changes"}
-          </output>
-          {canDecide && (
-            <div className="crt-inspector-buttons">
-              <ActionTooltip label="Discard unsaved changes">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={locked}
-                  onClick={() => {
-                    setDraft((prev) => discardDraft(prev));
-                    setRawErrs({});
-                    setDiscardEpoch((n) => n + 1);
-                    setSaveState({ kind: "idle" });
-                  }}
-                >
-                  Discard
-                </Button>
-              </ActionTooltip>
-              <ActionTooltip label="Save changes">
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  loading={saving}
-                  disabled={!p.client || hasErrs || locked}
-                >
-                  Save
-                </Button>
-              </ActionTooltip>
-            </div>
-          )}
+      {(editCap.editable || p.refreshing || notice) && (
+        <div className="crt-inspector-foot">
+          {notice}
+          <div className="crt-inspector-bar">
+            <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
+              {p.refreshing
+                ? "Updating…"
+                : unsaved
+                  ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
+                  : "No changes"}
+            </output>
+            {canDecide && (
+              <div className="crt-inspector-buttons">
+                <ActionTooltip label="Discard unsaved changes">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={locked}
+                    onClick={() => {
+                      setDraft((prev) => discardDraft(prev));
+                      setRawErrs({});
+                      setDiscardEpoch((n) => n + 1);
+                      setSaveState({ kind: "idle" });
+                    }}
+                  >
+                    Discard
+                  </Button>
+                </ActionTooltip>
+                <ActionTooltip label="Save changes">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={saving}
+                    disabled={!p.client || hasErrs || locked}
+                  >
+                    Save
+                  </Button>
+                </ActionTooltip>
+              </div>
+            )}
+          </div>
         </div>
       )}
     </form>

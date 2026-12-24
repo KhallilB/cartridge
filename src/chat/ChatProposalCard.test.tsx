@@ -365,8 +365,36 @@ describe("ChatProposalCard", () => {
     expect(seen).toContain("Suggested");
     expect(seen).not.toContain("Saving");
     expect(screen.getByText("Expired")).toBeTruthy();
+    expect(screen.getAllByText(/It has expired/)).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("article"));
     expect(studio.sent()).toEqual([]);
+  });
+
+  it("says it has expired by itself, and stops taking edits", async () => {
+    show(suggest({ 0: LEVEL }, { expires_at: Math.floor(Date.now() / 1000) + 2 }));
+    await side("After");
+    expect(screen.getByText("Suggested")).toBeTruthy();
+    const words = "It has expired. Ask the agent for a new one.";
+    expect(await screen.findByText(words, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByText("Expired")).toBeTruthy();
+    expect(button("Approve").disabled).toBe(true);
+    expect(row("level_0").dataset.locked).toBe("true");
+  });
+
+  it("shows what was saved, not edits left on it, once its plain copy is approved", async () => {
+    const stamped = { 0: { ...PATROLS[0], [STAMP]: u8(34) } } as Record<string, Fields>;
+    const suggestion = suggest({ 0: { ...LEVEL, [STAMP]: u8(51) } });
+    const { update } = show(suggestion, makeStudio({ versions: [stamped] }));
+    await side("After");
+    type("Level", "33");
+    expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
+
+    update({ ...suggestion, status: "committed" }, 1);
+    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(await (await side("After")).findByText("Lv 20")).toBeTruthy();
+    expect(row("level_0").textContent).toBe("Level20was 12");
+    expect(screen.getByText("Also changed Rank and badge from 34 to 51.")).toBeTruthy();
+    expect(screen.getByText("2 changes, saved")).toBeTruthy();
   });
 
   it("approves once however often Approve is pressed", async () => {

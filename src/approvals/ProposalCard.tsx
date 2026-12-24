@@ -1,5 +1,13 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -130,6 +138,21 @@ function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
   if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
 }
 
+/** The longest a timer can wait, in milliseconds. */
+const MAX_WAIT = 2 ** 31 - 1;
+
+/** Draws the card again when its suggestion expires, or when the returned function is called. */
+function useExpiry({ status, expires_at }: ProposalSummary): () => void {
+  const [, draw] = useReducer((times: number) => times + 1, 0);
+  useEffect(() => {
+    const left = expires_at * 1000 - Date.now();
+    if (status !== "pending" || left <= 0 || left > MAX_WAIT) return;
+    const timer = setTimeout(draw, left);
+    return () => clearTimeout(timer);
+  }, [status, expires_at]);
+  return draw;
+}
+
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, romSize, schemas, openRecord, client, nowMs } = p;
@@ -140,6 +163,7 @@ export function ProposalCard(p: ProposalCardProps) {
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
+  const checkAgain = useExpiry(proposal);
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
   const [wasEligible] = useState(eligibility.eligible);
   const saving = phase === "waiting" || phase === "approving";
@@ -157,6 +181,7 @@ export function ProposalCard(p: ProposalCardProps) {
     suggested: recordEdits,
     schemas,
     open: open && eligibility.eligible,
+    asSuggested: proposal.status === "committed",
   });
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
@@ -244,20 +269,21 @@ export function ProposalCard(p: ProposalCardProps) {
       }
     } catch (err) {
       setPhase("idle");
-      setError(whyNotSaved(err));
+      // The card itself says when it has expired.
+      if (accept && evaluateProposal(proposal, headRev, nowMs).reason === "expired") checkAgain();
+      else setError(whyNotSaved(err));
     }
   };
 
   const startApproving = () => {
-    // It can expire while the card is on screen.
-    const now = evaluateProposal(proposal, headRev, nowMs);
-    if (!now.eligible) {
-      setError(now.label);
+    setError(null);
+    // It can have expired since the card was drawn, as after the computer slept.
+    if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
+      checkAgain();
       // The pressed button is about to be turned off.
       card.current?.focus({ preventScroll: true });
       return;
     }
-    setError(null);
     decidedHere.current = true;
     // A second press can come before this one is drawn.
     setPhase((current) => (current === "idle" ? "waiting" : current));

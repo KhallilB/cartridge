@@ -370,6 +370,61 @@ describe("RecordChange", () => {
     }
   });
 
+  describe("while an answer is slow", () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      return () => void vi.useRealTimers();
+    });
+    const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+    const caption = () =>
+      [...document.querySelectorAll("figcaption")].map(({ textContent }) => textContent).at(-1);
+    const isMuted = (text: string) =>
+      result().getByText(text).closest("[data-out-of-date]") !== null;
+    /** Codes and moods are facts, shown once under both sides. */
+    const withFacts = (fields: Values): RecordView => {
+      const outcome = outcomeOf(fields);
+      const mood = { text: `Mood ${fields.mood?.value}`, field: "mood" };
+      const main = { ...outcome.main, details: [...outcome.main.details, mood] };
+      return { ...view(fields), outcome: { ...outcome, main } };
+    };
+
+    it("says After is updating and mutes what it shows, then stops at once", () => {
+      const before = withFacts(BASE);
+      const old = { before, after: withFacts({ ...BASE, mood: num(9) }) };
+      const { update } = show({ ...old, values: { mood: num(9) } });
+      update({ ...old, values: { mood: num(4) }, updating: true });
+      wait(900);
+      expect(caption()).toBe("After");
+      expect(isMuted("Mood 9")).toBe(false);
+
+      // Each change is a new question, so typing alone never counts as slow.
+      update({ ...old, values: { mood: num(5) }, updating: true });
+      wait(900);
+      expect(caption()).toBe("After");
+      wait(200);
+      expect(caption()).toBe("After, updating…");
+      expect(isMuted("Mood 9")).toBe(true);
+      update({ ...old, values: { mood: num(6) }, updating: true });
+      expect(caption()).toBe("After, updating…");
+
+      const values = { mood: num(6) };
+      update({ before, after: withFacts({ ...BASE, ...values }), values });
+      expect(caption()).toBe("After");
+      expect(isMuted("Mood 6")).toBe(false);
+    });
+
+    it("says so on the first change too, which has no After yet", () => {
+      const first = { after: null, values: { mood: num(9) } };
+      const { update } = show({ ...first, updating: true });
+      wait(900);
+      expect(caption()).toBe("Select anything to change it");
+      wait(200);
+      expect(caption()).toBe("Now, updating…");
+      update({ values: { mood: num(9) } });
+      expect(caption()).toBe("After");
+    });
+  });
+
   it("keeps its caption and parts while a save or refresh finishes", async () => {
     show({ locked: true, waiting: true });
     expect(result().getByText("Select anything to change it")).toBeTruthy();

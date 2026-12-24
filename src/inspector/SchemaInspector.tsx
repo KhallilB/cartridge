@@ -142,7 +142,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     error: null,
     edits: {},
   };
-  const updating = preview.status !== "loading" && preview.updating;
+  const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
   const errors = Object.fromEntries(
@@ -240,7 +240,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   // Only what After shows is saved. If it can't be shown at all, every edit is.
   useEffect(() => {
-    if (saveState.kind !== "waiting" || preview.status === "loading" || updating) return;
+    if (saveState.kind !== "waiting" || updating) return;
     if (hasErrs || !p.client) setSaveState({ kind: "idle" });
     else void save(p.client, preview.status === "ready" ? shown.edits : edited);
   });

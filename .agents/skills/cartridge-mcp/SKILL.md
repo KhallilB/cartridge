@@ -1,6 +1,6 @@
 ---
 name: cartridge-mcp
-description: Operate the Cartridge ROM workbench over MCP safely—inspect entities, propose typed edits for local user approval, reload the embedded libmgba emulator, and observe runtime output.
+description: Operate the Cartridge ROM workbench over MCP safely—read records, suggest changes for the person to approve, load the result into the emulator, and check that it works.
 ---
 
 # Cartridge MCP Workflow
@@ -9,8 +9,33 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 
 ## Core Loop
 
-1. **Discover capabilities first:** Call `project_get` and `project_capabilities` before assuming which entities or fields are editable. If the loaded ROM is in Layer 1 (`generic`) mode, do not guess game-specific offsets.
-2. **Inspect before proposing:** Call `entity_search` / `entity_get` at the current revision so you have the exact `expected_revision` and current field values.
-3. **Propose, never force-write:** Call `changes_propose` (or domain `*_propose` tools) with `expected_revision` and a clear `reason`. Wait for the user to approve the inline Before/After diff in the Cartridge UI.
-4. **Handle `REVISION_CONFLICT` cleanly:** If the user edited the entity while you were planning, re-read the entity at the new `observed_revision` and submit a fresh proposal.
-5. **Playtest and verify:** After approval commits a new revision, call `emu_reload_latest` and `emu_step_frames` / `emu_capture_frame` to observe actual runtime behavior. Respect `emu.takeover` if the human takes the controller back.
+1. **See what works first:** Call `project_get` and `project_capabilities` before assuming which records can be changed. If Cartridge doesn't know the game, it has no records: read bytes with `rom_read_region` and suggest changes with `changes_propose`. Don't guess where a game keeps things.
+2. **Read before suggesting:** Call `entity_search` and `entity_get` on the latest version, so you have its number for `expected_revision` and the current values.
+3. **Preview, then suggest:** Call `change_preview` to see the record before and after; it changes nothing. Send each value as `entity_get` returns it, such as `{"kind":"u8","value":30}`. Then suggest with `entity_propose`, or `entity_batch_propose` for several records, passing `expected_revision`. Use `entity_names` to find a value's number by name. Use `changes_propose` only for byte changes no record edit can make. Then wait for the person to approve it in Cartridge.
+4. **When an edit is refused:** Read the reason in the tool result and fix the value. On `REVISION_CONFLICT` the game has changed: read the record again and suggest again from the current version. If a saved change made every record unreadable, suggest going back with `changes_revert_propose`.
+5. **Playtest and verify:** Once the person approves, call `emu_reload_latest`, then `emu_step_frames` and `emu_capture_frame`, to see the change in the running game. Stop if the person takes the controls back (`emu.takeover`).
+
+## Which Tool
+
+| What a person can do | Tool |
+|---|---|
+| See which kinds of record there are | `entity_schemas` |
+| Find a record | `entity_search` |
+| Open a record | `entity_get` |
+| See the names behind a value's numbers | `entity_names` |
+| See a change before and after | `change_preview` |
+| Suggest a change to one record | `entity_propose` |
+| Suggest changes to several records at once | `entity_batch_propose` |
+| Suggest going back to an earlier version | `changes_revert_propose` |
+| Name a version to come back to, or suggest going back to one | `checkpoint_pin_propose`, `checkpoint_rewind_propose` |
+| List the saved versions, each with a name for what changed in it | `revision_list` |
+| List the checkpoints: versions the person labelled, or that Cartridge labelled itself, such as Initial import | `checkpoint_list` |
+| See what changed between two versions | `rom_diff` |
+| Check on a suggestion | `proposal_get`, or `proposal_list` for all of them |
+| Show the person a record, with a note on why | `agent_focus` |
+| Show the person a pane | `ui_navigate` |
+| Approve or reject | No tool. Only the person can, in Cartridge |
+
+A `schema_id` is a kind of record, such as `trainers`. `entity_schemas` lists them. `agent_focus` and `ui_navigate` call the same thing `entity_type`.
+
+`agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. They never move it while the person has unsaved edits or is using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.

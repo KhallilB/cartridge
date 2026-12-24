@@ -72,11 +72,16 @@ fn import_separates_wrong_source_from_damaged_or_oversized_patches() {
     // A run-length patch of a few bytes expands past the ceiling.
     let bomb = create_bps(&base, &vec![0xAA; MAX_TARGET + 1]);
     assert!(bomb.len() < 64);
-    for bad in [damaged.as_slice(), &patch[..10], &bomb] {
-        assert!(matches!(
+    for (bad, why) in [
+        (damaged.as_slice(), "This patch is damaged"),
+        (&patch[..10], "This patch is damaged"),
+        (&base, "This isn't a BPS patch"),
+        (&bomb, "This patch would make the game too large"),
+    ] {
+        assert_eq!(
             apply_to_source(&base, bad, MAX_TARGET),
-            Err(E::InvalidInput(_))
-        ));
+            Err(E::InvalidInput(why.into()))
+        );
     }
 }
 

@@ -12,7 +12,7 @@ use crate::runtime::registry::{
     register_core_commands, CallerKind, CommandContext, CommandMeta, CommandRegistry, RiskLevel,
     RuntimeError,
 };
-use crate::runtime::writer::ProjectWriter;
+use crate::runtime::writer::{ProjectWriter, ProposalDraft};
 
 struct TempDir(PathBuf);
 
@@ -155,7 +155,8 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
                 "project_id": "proj-1",
                 "request_id": "req-bad-exp",
                 "expected_revision": 0,
-                "patches": [{"offset": 4, "bytes": [0x41]}],
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 4, "bytes": [0x41]}],
                 "expires_at": i64::MAX
             }),
             &ctx,
@@ -172,7 +173,8 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
                 "project_id": "proj-1",
                 "request_id": "req-patch",
                 "expected_revision": 0,
-                "patches": [{"offset": 4, "bytes": [0x41, 0x42]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 4, "bytes": [0x41, 0x42]}]
             }),
             &ctx,
         )
@@ -228,6 +230,8 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
         .expect_err("now must be rejected");
     assert_eq!(bad_clock.code(), "INVALID_PARAMS");
 
+    // Someone who comes back to it the same day can still approve it.
+    clock.store(100 + 23 * 60 * 60, Ordering::SeqCst);
     let rev = reg
         .dispatch(
             "changes_commit",
@@ -236,6 +240,7 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
         )
         .await
         .expect("commit materialized patch");
+    clock.store(100, Ordering::SeqCst);
     let sha = rev
         .get("blob_sha256")
         .and_then(Value::as_str)
@@ -252,7 +257,8 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
             "project_id": "proj-1",
             "request_id": "req-exp",
             "expected_revision": 1,
-            "patches": [{"offset": 0, "bytes": [0x5A]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x5A]}]
         }),
         &ctx,
     )
@@ -274,20 +280,18 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
     assert_eq!(expired.code(), "PROPOSAL_EXPIRED");
     assert!(rx.try_recv().is_err(), "expired commit emits zero events");
 
-    // Out-of-bounds patch fails closed without advancing head_rev or emitting events.
-    reg.dispatch(
-        "changes_propose",
-        json!({
-            "id": "prop-oob",
-            "project_id": "proj-1",
-            "request_id": "req-oob",
-            "expected_revision": 1,
-            "patches": [{"offset": 9999, "bytes": [0xFF]}]
-        }),
-        &ctx,
-    )
-    .await
-    .expect("propose oob");
+    // One stored before suggestions were checked still can't be saved.
+    ctx.writer
+        .propose(ProposalDraft {
+            id: "prop-oob".into(),
+            project_id: "proj-1".into(),
+            request_id: "req-oob".into(),
+            expected_revision: 1,
+            patch_json: r#"{"kind":"byte_patches","patches":[{"offset":9999,"bytes":[255]}]}"#
+                .into(),
+        })
+        .await
+        .expect("propose oob");
     let mut rx = ctx.events.subscribe();
     let oob = reg
         .dispatch(
@@ -313,6 +317,57 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
 }
 
 #[tokio::test]
+async fn a_suggested_change_outside_the_game_is_refused() {
+    let (_dir, reg, ctx) = setup_runtime("outside-the-game").await;
+    let suggest = |id: &str, rev: i64, mut patches: Value| {
+        for patch in patches.as_array_mut().expect("patches") {
+            patch["name"] = json!("Test part");
+        }
+        let params = json!({
+            "id": id, "project_id": "proj-1", "request_id": id, "expected_revision": rev,
+            "what_changes": "Something in the test game changes", "patches": patches
+        });
+        reg.dispatch("changes_propose", params, &ctx)
+    };
+    let mut rx = ctx.events.subscribe();
+    // The game is 16 bytes long.
+    for (id, patches, place) in [
+        (
+            "past",
+            json!([{"offset": 9999, "bytes": [1]}]),
+            "0x0000270F",
+        ),
+        ("end", json!([{"offset": 16, "bytes": [1]}]), "0x00000010"),
+        (
+            "over",
+            json!([{"offset": 0, "bytes": [1]}, {"offset": 15, "bytes": [1, 2]}]),
+            "0x0000000F",
+        ),
+        (
+            "huge",
+            json!([{"offset": u64::MAX, "bytes": [1]}]),
+            "0xFFFFFFFFFFFFFFFF",
+        ),
+    ] {
+        let err = suggest(id, 0, patches).await.expect_err(id);
+        assert_eq!(err.code(), "INVALID_PARAMS", "{id}");
+        assert_eq!(
+            err.to_string(),
+            format!("The change at {place} goes past the end of the game, which is 16 bytes long")
+        );
+    }
+    let ahead = suggest("ahead", 7, json!([{"offset": 0, "bytes": [1]}])).await;
+    let ahead = ahead.expect_err("no version 7");
+    assert_eq!(ahead.code(), "REVISION_CONFLICT");
+    let stored = ctx.writer.list_proposals("proj-1").await.expect("list");
+    assert!(stored.is_empty());
+    assert!(rx.try_recv().is_err(), "a refused suggestion emits nothing");
+
+    let last = suggest("last", 0, json!([{"offset": 14, "bytes": [1, 2]}])).await;
+    assert_eq!(last.expect("the last two bytes")["status"], "pending");
+}
+
+#[tokio::test]
 async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_events() {
     let (_dir, reg, ctx) = setup_runtime("concurrent-cas").await;
 
@@ -324,7 +379,8 @@ async fn concurrent_commits_serialize_with_single_winner_and_zero_spurious_event
                 "project_id": "proj-1",
                 "request_id": req,
                 "expected_revision": 0,
-                "patches": [{"offset": 0, "bytes": [byte]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0, "bytes": [byte]}]
             }),
             &ctx,
         )
@@ -404,7 +460,8 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-1",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [0x01]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x01]}]
         }),
         &ctx,
     )
@@ -426,7 +483,8 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
             "project_id": "proj-1",
             "request_id": "req-2",
             "expected_revision": 1,
-            "patches": [{"offset": 1, "bytes": [0x02]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 1, "bytes": [0x02]}]
         }),
         &ctx,
     )
@@ -454,7 +512,8 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
                 "project_id": "proj-1",
                 "request_id": "req-2",
                 "expected_revision": 1,
-                "patches": [{"offset": 1, "bytes": [0x02]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 1, "bytes": [0x02]}]
             }),
             &ctx,
         )
@@ -585,7 +644,8 @@ async fn concurrent_mutations_publish_events_in_exact_commit_order() {
                     "project_id": "proj-1",
                     "request_id": req,
                     "expected_revision": 0,
-                    "patches": [{"offset": 0, "bytes": [i as u8]}]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0, "bytes": [i as u8]}]
                 }),
                 &ctx,
             )
@@ -818,7 +878,8 @@ async fn checkpoint_commands_pin_list_rewind_and_fail_closed() {
             "project_id": "proj-1",
             "request_id": "req-chk-1",
             "expected_revision": 0,
-            "patches": [{"offset": 0, "bytes": [0x58, 0x59]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x58, 0x59]}]
         }),
         &ctx,
     )

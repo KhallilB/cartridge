@@ -27,34 +27,146 @@ const baseProposal = (overrides: Partial<ProposalSummary> = {}): ProposalSummary
 });
 
 describe("parseProposalPayload", () => {
-  it("parses byte_patches with entity field diff metadata", () => {
-    const res = parseProposalPayload(baseProposal().patch_json);
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.value.kind).toBe("entity_fields");
-    if (res.value.kind !== "entity_fields") return;
-    expect(res.value.schemaId).toBe("rom_sections");
-    expect(res.value.entityId).toBe("hdr-title");
-    expect(res.value.fields.offset).toEqual({ kind: "u32", value: 192 });
-    expect(res.value.totalBytes).toBe(4);
+  it("reads one record's edits stored the old way", () => {
+    expect(parseProposalPayload(baseProposal().patch_json)).toEqual({
+      ok: true,
+      value: {
+        kind: "record_edits",
+        edits: [
+          {
+            schemaId: "rom_sections",
+            entityId: "hdr-title",
+            fields: { offset: { kind: "u32", value: 192 } },
+          },
+        ],
+        patches: [{ offset: 160, bytes: [0xc0, 0x00, 0x00, 0x00] }],
+      },
+    });
   });
 
-  it("parses raw byte_patches without entity metadata", () => {
-    const res = parseProposalPayload(
-      JSON.stringify({
-        kind: "byte_patches",
-        patches: [
-          { offset: 16, bytes: [1, 2] },
-          { offset: 32, bytes: [3, 4, 5] },
+  const PATCHES = '"patches":[{"offset":16,"bytes":[1,2]},{"offset":32,"bytes":[3,4,5]}]';
+  const PATCH_LIST = JSON.parse(`{${PATCHES}}`).patches;
+
+  it("reads several records' edits", () => {
+    const stored = `{"kind":"byte_patches",${PATCHES},"edits":[{"schema_id":"enemies","id":"7","changes":{"level":{"kind":"u8","value":12},"name":{"kind":"text","value":"Moss"}}},{"schema_id":"rooms","id":"0:1","changes":{"lit":{"kind":"bool","value":true}}}]}`;
+    expect(parseProposalPayload(stored)).toEqual({
+      ok: true,
+      value: {
+        kind: "record_edits",
+        edits: [
+          {
+            schemaId: "enemies",
+            entityId: "7",
+            fields: { level: { kind: "u8", value: 12 }, name: { kind: "text", value: "Moss" } },
+          },
+          { schemaId: "rooms", entityId: "0:1", fields: { lit: { kind: "bool", value: true } } },
         ],
-      }),
-    );
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.value).toEqual({
-      kind: "byte_patches",
-      patchCount: 2,
-      totalBytes: 5,
+        patches: PATCH_LIST,
+      },
+    });
+  });
+
+  it("still opens a suggestion stored without record detail", () => {
+    expect(parseProposalPayload(`{"kind":"byte_patches",${PATCHES}}`)).toEqual({
+      ok: true,
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: false },
+    });
+  });
+
+  it("reads what the agent says it changes", () => {
+    const parts =
+      '[{"name":"Lives","number":true,"can_be_negative":false},{"name":"Door","number":false,"can_be_negative":false}]';
+    const patch_json = `{"kind":"byte_patches",${PATCHES},"what_changes":"You start with 5 lives.","parts":${parts}}`;
+    expect(parseProposalPayload(patch_json)).toEqual({
+      ok: true,
+      value: {
+        kind: "byte_patches",
+        patches: PATCH_LIST,
+        description: {
+          whatChanges: "You start with 5 lives.",
+          parts: [
+            { name: "Lives", number: true, canBeNegative: false },
+            { name: "Door", number: false, canBeNegative: false },
+          ],
+        },
+        damagedDetail: false,
+      },
+    });
+  });
+
+  it("still opens a suggestion with words nobody can see", () => {
+    const read = (what_changes: unknown, name: unknown) => {
+      const part = { name, number: false, can_be_negative: false };
+      const words = JSON.stringify({ what_changes, parts: [part, part] }).slice(1);
+      return parseProposalPayload(`{"kind":"byte_patches",${PATCHES},${words}`);
+    };
+    const part = { name: "Unnamed part", number: false, canBeNegative: false };
+    for (const unseen of ["\u{200B}", "\u{3164}", "\u{FEFF}"])
+      expect(read(unseen, unseen)).toMatchObject({
+        ok: true,
+        value: {
+          kind: "byte_patches",
+          description: { whatChanges: null, parts: [part, part] },
+          damagedDetail: false,
+        },
+      });
+    const kept = read("\u{FEFF}Lives", "\u{202E}Door");
+    expect(kept).toMatchObject({ value: { description: { whatChanges: "\u{FEFF}Lives" } } });
+    expect(kept).toMatchObject({
+      value: { description: { parts: [{ name: "\u{202E}Door" }, {}] } },
+    });
+  });
+
+  it.each([
+    ["not a list", '{"0":1}'],
+    ["empty", "[]"],
+    ["a record with no id", '[{"schema_id":"enemies","changes":{"hp":{"kind":"u8","value":1}}}]'],
+    ["no changes", '[{"schema_id":"enemies","id":"7"}]'],
+    ["an empty change", '[{"schema_id":"enemies","id":"7","changes":{}}]'],
+    [
+      "one unreadable value among good ones",
+      '[{"schema_id":"enemies","id":"7","changes":{"hp":{"kind":"u8","value":1}}},{"schema_id":"enemies","id":"8","changes":{"hp":{"kind":"u8","value":900}}}]',
+    ],
+  ])("shows the bytes but refuses approval when the record detail is damaged: %s", (_, edits) => {
+    const patch_json = `{"kind":"byte_patches",${PATCHES},"edits":${edits}}`;
+    expect(parseProposalPayload(patch_json)).toEqual({
+      ok: true,
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: true },
+    });
+    const damagedFields = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":{"hp":1}}`;
+    const judge = (json: string) =>
+      evaluateProposal(baseProposal({ patch_json: json }), 3, 1_900_000);
+    expect(judge(patch_json)).toMatchObject({ eligible: false, reason: "invalid" });
+    expect(judge(patch_json)).toEqual(judge(damagedFields));
+  });
+
+  it.each(["7", '"hp"', "[]", "{}", "false"])(
+    "shows the bytes but refuses approval when one record's fields are %s",
+    (fields) => {
+      const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields}}`;
+      expect(parseProposalPayload(patch_json)).toMatchObject({
+        ok: true,
+        value: { kind: "byte_patches", damagedDetail: true },
+      });
+      expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000)).toMatchObject({
+        eligible: false,
+        reason: "invalid",
+      });
+    },
+  );
+
+  it.each([
+    ["one record's fields", '{"hp":1}', '{"hp":{"kind":"u8","value":1}}'],
+    ["the list of edits", '{"hp":{"kind":"u8","value":1}}', '{"hp":1}'],
+  ])("refuses approval when only %s are damaged and both are there", (_, fields, changes) => {
+    const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields},"edits":[{"schema_id":"enemies","id":"7","changes":${changes}}]}`;
+    expect(parseProposalPayload(patch_json)).toEqual({
+      ok: true,
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: true },
+    });
+    expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000)).toMatchObject({
+      eligible: false,
+      reason: "invalid",
     });
   });
 

@@ -2,9 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use sha2::{Digest, Sha256};
-
 use crate::emulator::{EmulatorCore, EmulatorError, FRAME_RGBA_BYTES, GBA_HEIGHT, GBA_WIDTH};
+use crate::persistence::blobs::sha256_hex;
 use crate::scenarios::spec::{
     decode_hex, keys_to_mask, AssertStep, AssertionResult, FrameEvidence, PixelExpectation,
     ScenarioReport, ScenarioSpec, ScenarioStatus, ScenarioStep,
@@ -171,7 +170,7 @@ fn capture(
         width: GBA_WIDTH,
         height: GBA_HEIGHT,
         frame_bytes: written,
-        frame_sha256: format!("{:x}", Sha256::digest(frame)),
+        frame_sha256: sha256_hex(frame),
         pixel_0_0_rgba: pixel_at(frame, 0, 0),
     })
 }

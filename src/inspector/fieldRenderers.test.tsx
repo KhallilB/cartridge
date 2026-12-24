@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FieldDescriptor } from "../ipc/types";
 import { FIELD_RENDERERS } from "./fieldRenderers";
 import type { FieldValue } from "./model";
@@ -40,6 +40,47 @@ function ControlledField({ field, initial }: { field: FieldDescriptor; initial: 
     </div>
   );
 }
+
+describe("a number below zero", () => {
+  const PACE: FieldDescriptor = {
+    name: "pace",
+    label: "Pace",
+    field_type: { kind: "i8" },
+    constraints: { min: -20, max: 20, readonly: false },
+  };
+  const box = () => screen.getByLabelText<HTMLInputElement>("Pace");
+
+  it("can be typed a key at a time, starting with the minus", () => {
+    const onChange = vi.fn();
+    const value: FieldValue = { kind: "i8", value: 4 };
+    render(FIELD_RENDERERS.i8({ field: PACE, value, readOnly: false, onChange }));
+    expect(fireEvent.keyDown(box(), { key: "-" })).toBe(true);
+    fireEvent.change(box(), { target: { value: "-" } });
+    expect(box().value).toBe("-");
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(box(), { target: { value: "-3" } });
+    expect(onChange).toHaveBeenLastCalledWith({ kind: "i8", value: -3 });
+  });
+
+  it("goes back to its value when only a minus is left behind", () => {
+    render(<ControlledField field={PACE} initial={{ kind: "i8", value: 4 }} />);
+    act(() => box().focus());
+    fireEvent.change(box(), { target: { value: "-" } });
+    act(() => box().blur());
+    expect(box().value).toBe("4");
+  });
+
+  it("is reached by stepping down past zero, and stops at its limit", () => {
+    render(<ControlledField field={PACE} initial={{ kind: "i8", value: 1 }} />);
+    const press = (key: string) => fireEvent.keyDown(box(), { key });
+    press("ArrowDown");
+    press("ArrowDown");
+    expect(box().value).toBe("-1");
+    press("Home");
+    press("ArrowDown");
+    expect(box().value).toBe("-20");
+  });
+});
 
 describe("fieldRenderers raw hex buffer preservation", () => {
   it("preserves raw pointer text across character-by-character typing and normalizes on blur or external reset", () => {

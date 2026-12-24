@@ -119,8 +119,8 @@ export function NewProjectFlow({
     <div className="lib-root">
       <div className="lib-header">
         <p className="lib-lead">
-          Choose an existing base ROM or import a new .gba file. Cartridge checks it before creating
-          the project.
+          Use a game you already added, or choose a new .gba file. Cartridge checks it before
+          creating the project.
         </p>
         <Button variant="secondary" size="sm" disabled={busy} onClick={() => void handlePickFile()}>
           Choose .gba file
@@ -128,16 +128,16 @@ export function NewProjectFlow({
       </div>
 
       {libraryError && probe.status === "idle" && (
-        <Callout role="alert" tone="danger" icon="!" title="Imported ROMs can't be listed">
+        <Callout role="alert" tone="danger" icon="!" title="Your games can't be listed">
           {libraryError}
         </Callout>
       )}
       {library.length > 0 && probe.status !== "ready" && (
-        <section aria-label="Imported base ROMs" className="lib-group">
-          <h3 className="lib-group-title crt-voice-names">Use an existing base ROM</h3>
+        <section aria-label="Games you already added" className="lib-group">
+          <h3 className="lib-group-title crt-voice-names">Use a game you already added</h3>
           <CollectionList density="dense" dividers>
             {library.map((entry) => {
-              const name = entry.header?.title.trim() || entry.profile_title || "Untitled ROM";
+              const name = entry.header?.title.trim() || entry.profile_title || "Untitled game";
               return (
                 <CollectionRow
                   key={entry.base_blob_sha256}
@@ -172,10 +172,10 @@ export function NewProjectFlow({
         </section>
       )}
 
-      {probe.status === "probing" && <p className="lib-lead">Verifying ROM header…</p>}
+      {probe.status === "probing" && <p className="lib-lead">Checking the game…</p>}
 
       {probe.status === "failed" && (
-        <Callout role="alert" tone="danger" icon="!" title="ROM could not be verified">
+        <Callout role="alert" tone="danger" icon="!" title="This game can't be opened">
           {probe.message}
         </Callout>
       )}
@@ -184,7 +184,7 @@ export function NewProjectFlow({
         <div className="lib-group">
           <div className="lib-group-header">
             <h3 className="lib-group-title crt-voice-names">
-              {probe.result.header.title || "Untitled ROM"}
+              {probe.result.header.title || "Untitled game"}
             </h3>
             <div className="lib-meta">
               <span className="crt-voice-counts" title={probe.result.header.sha256}>
@@ -197,7 +197,7 @@ export function NewProjectFlow({
           </div>
           {probe.result.layer === 1 && probe.result.downgrade_reason && (
             <Callout tone="warning" icon="!" title="You can play it and read its bytes">
-              {probe.result.downgrade_reason}
+              {probe.result.downgrade_reason}.
             </Callout>
           )}
           <Input
@@ -218,7 +218,7 @@ export function NewProjectFlow({
             </span>
           )}
           {createError && (
-            <Callout role="alert" tone="danger" icon="!" title="Could not create project">
+            <Callout role="alert" tone="danger" icon="!" title="The project couldn't be created">
               {createError}
             </Callout>
           )}
@@ -242,7 +242,7 @@ export function NewProjectFlow({
                 setCreateError(null);
               }}
             >
-              Choose another ROM
+              Choose another game
             </Button>
           </div>
         </div>

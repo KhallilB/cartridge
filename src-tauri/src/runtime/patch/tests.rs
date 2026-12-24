@@ -174,7 +174,8 @@ async fn exported_patch_rebuilds_the_committed_revision_and_imports_back() {
         "changes_propose",
         json!({
             "id": "edit", "project_id": "p1", "request_id": "edit", "expected_revision": 0,
-            "patches": [{"offset": 0x0802, "bytes": [42]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0x0802, "bytes": [42]}]
         }),
     )
     .await
@@ -238,8 +239,8 @@ async fn import_only_stages_and_downgrades_when_the_profile_no_longer_matches() 
     let expanded = [s.rom.as_slice(), &[0xFF; 0x1000]].concat();
 
     for (req, candidate, reason, changed_bytes) in [
-        ("signature", &bad_signature, "signature", 1),
-        ("expanded", &expanded, "size", 0x1000),
+        ("signature", &bad_signature, "A change moved something", 1),
+        ("expanded", &expanded, "A change moved something", 0x1000),
     ] {
         let staged = s
             .import(req, 0, &create_bps(&s.rom, candidate))
@@ -448,7 +449,10 @@ async fn mcp_clients_cannot_replace_a_patch() {
     params["replace_existing"] = json!(true);
     let err = s.mcp("patch_export", params).await.expect_err("agent");
     assert_eq!(err.code(), "INVALID_PARAMS");
-    assert!(err.to_string().contains("only the local UI"), "{err}");
+    assert!(
+        err.to_string().contains("Only the person can replace"),
+        "{err}"
+    );
     assert_eq!(fs::read(path).expect("read"), b"old patch");
 }
 
@@ -459,7 +463,8 @@ async fn a_patch_for_the_original_rom_imports_after_edits() {
         "changes_propose",
         json!({
             "id": "edit", "project_id": "p1", "request_id": "edit", "expected_revision": 0,
-            "patches": [{"offset": 0x0802, "bytes": [42]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0x0802, "bytes": [42]}]
         }),
     )
     .await
@@ -502,7 +507,8 @@ async fn an_import_can_repair_a_head_that_no_longer_probes() {
         "changes_propose",
         json!({
             "id": "break", "project_id": "p1", "request_id": "break", "expected_revision": 0,
-            "patches": [{"offset": 0xB2, "bytes": [0]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0xB2, "bytes": [0]}]
         }),
     )
     .await

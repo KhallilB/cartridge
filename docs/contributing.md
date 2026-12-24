@@ -36,6 +36,9 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 - **Recheck after merging `main`:** Run `cargo fmt --all -- --check`, Clippy and the affected tests again even when Git reports no conflicts; a clean merge can still leave code that fails CI.
 - **Sign commits:** Use `git commit -S` with SSH signing enabled and no AI attribution trailers.
 
+### Adding a game
+See [Adding a game](adding-a-game.md) for what an adapter gives, what each part shows, and the smallest working example.
+
 ### Evolving guardrails & documentation
 Keep our rules sharp as Cartridge grows by pushing every review lesson as far left as possible:
 1. **Automate first:** When a bug or review finding is mechanical (panics, disallowed types, schema/approval contracts), enforce it in types, Clippy rules (`src-tauri/src/lib.rs`, `clippy.toml`), or behavioral contract tests (`src-tauri/tests/runtime_contracts.rs`) rather than prose alone.

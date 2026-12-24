@@ -1,16 +1,18 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
+use crate::persistence::blobs::BlobStore;
 use crate::persistence::patch::apply_to_source;
 use crate::persistence::store::{
     Checkpoint, CheckpointKind, CheckpointListResponse, NewProposal, PersistenceError as Pe,
-    Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, MAX_CHECKPOINT_LIST_BYTES,
-    MAX_EVENTS_POLL_BYTES, MAX_PROJECT_LIST_BYTES,
+    Project, ProjectStore, Proposal, Revision, StoreResult, StoredEvent, BY_PROPOSAL,
+    MAX_CHECKPOINT_LIST_BYTES, MAX_EVENTS_POLL_BYTES, MAX_PROJECT_LIST_BYTES,
 };
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::events::{EventBus, StudioEventKind};
@@ -18,7 +20,7 @@ use crate::runtime::project::MAX_ROM_BYTES;
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, FieldValue, PlatformAdapter,
-    RomHeader,
+    RomHeader, StagedEdit,
 };
 
 mod openable;
@@ -118,6 +120,19 @@ pub enum ProposalPayload {
         entity_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fields: Option<BTreeMap<String, FieldValue>>,
+        /// What the patches change, by record. Only the patches are saved.
+        #[serde(
+            default,
+            deserialize_with = "read_edits",
+            skip_serializing_if = "Option::is_none"
+        )]
+        edits: Option<Vec<StagedEdit>>,
+        /// The agent's own words for what a person will notice. Cartridge can't check them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what_changes: Option<String>,
+        /// What each patch is, in the patches' order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Vec<PatchPart>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -139,6 +154,48 @@ pub enum ProposalPayload {
     CheckpointRewind {
         checkpoint_id: String,
     },
+}
+
+/// What an agent says one patch is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchPart {
+    pub name: String,
+    /// Its bytes are one whole number, lowest byte first.
+    pub number: bool,
+    pub can_be_negative: bool,
+}
+
+/// Only the latest version can be changed, so a suggestion for another could never be approved.
+/// One already made may still be asked for again.
+fn check_version(store: &ProjectStore, pid: &str, request_id: &str, rev: i64) -> StoreResult<()> {
+    let latest = store.get_project(pid)?.head_rev;
+    let is_it = |p: &Proposal| p.request_id == request_id && p.expected_revision == rev;
+    if rev == latest || store.list_proposals(pid)?.iter().any(is_it) {
+        return Ok(());
+    }
+    Err(Pe::RevisionConflict {
+        expected: rev,
+        observed: latest,
+    })
+}
+
+fn version_of(store: &ProjectStore, pid: &str, rev: i64) -> StoreResult<Revision> {
+    let latest = store.get_project(pid)?.head_rev;
+    let versions = store.list_revisions(pid)?;
+    let version = versions.into_iter().find(|r| r.rev == rev);
+    version.ok_or(Pe::RevisionConflict {
+        expected: rev,
+        observed: latest,
+    })
+}
+
+/// Nothing stores an empty list, so one means damage.
+fn read_edits<'de, D: Deserializer<'de>>(stored: D) -> Result<Option<Vec<StagedEdit>>, D::Error> {
+    let edits = Option::<Vec<StagedEdit>>::deserialize(stored)?;
+    if edits.as_ref().is_some_and(Vec::is_empty) {
+        return Err(D::Error::custom("edits must not be empty"));
+    }
+    Ok(edits)
 }
 
 /// Proposal ids are unique across projects. The length keeps `a` + `b-c` apart from `a-b` + `c`.
@@ -168,7 +225,8 @@ pub struct StagedPatch {
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 300;
+/// One day. The version check, not this, keeps an old suggestion from saving over newer work.
+pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Proposal metadata supplied by callers; `expires_at` is derived from the runtime clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,6 +236,18 @@ pub struct ProposalDraft {
     pub request_id: String,
     pub expected_revision: i64,
     pub patch_json: String,
+}
+
+/// A project's versions, oldest first, and what naming some of them needs.
+pub(super) struct History {
+    pub(super) base_sha256: String,
+    pub(super) blobs: BlobStore,
+    pub(super) versions: Vec<Revision>,
+    /// The newest version's first.
+    pub(super) checkpoints: Vec<Checkpoint>,
+    pub(super) wanted: Range<i64>,
+    /// The stored suggestion behind each wanted version that has one.
+    pub(super) made_by: BTreeMap<i64, String>,
 }
 
 type WriteOp = Box<dyn FnOnce(&mut ProjectStore, &EventBus) + Send>;
@@ -519,26 +589,31 @@ impl ProjectWriter {
     }
 
     pub async fn propose(&self, draft: ProposalDraft) -> Result<Proposal, RuntimeError> {
-        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
-        let p = NewProposal {
-            id: draft.id,
-            project_id: draft.project_id,
-            request_id: draft.request_id,
-            expected_revision: draft.expected_revision,
-            patch_json: draft.patch_json,
-            expires_at,
-        };
-        self.exec(move |s, events| {
-            let (prop, created) = s.propose_or_get(p)?;
-            if created {
-                publish_after_commit(
-                    events,
-                    &prop.project_id,
-                    StudioEventKind::ProposalCreated,
-                    &prop,
-                );
-            }
-            Ok(prop)
+        self.propose_with_check(draft, |_, _| Ok(())).await
+    }
+
+    /// Refuses a version other than the latest, unless `request_id` repeats a suggestion for it.
+    pub async fn check_version(
+        &self,
+        pid: &str,
+        request_id: &str,
+        rev: i64,
+    ) -> Result<(), RuntimeError> {
+        let (pid, request_id) = (pid.to_owned(), request_id.to_owned());
+        self.exec(move |s, _| check_version(s, &pid, &request_id, rev))
+            .await
+    }
+
+    /// Refuses a change outside the game now, since saving it could only fail.
+    pub async fn propose_patches(
+        &self,
+        draft: ProposalDraft,
+        patches: Vec<BytePatch>,
+    ) -> Result<Proposal, RuntimeError> {
+        let made_for = draft.expected_revision;
+        self.propose_with_check(draft, move |s, pid| {
+            let version = version_of(s, pid, made_for)?;
+            check_patches(s.blobs().size(&version.blob_sha256)?, &patches)
         })
         .await
     }
@@ -579,6 +654,7 @@ impl ProjectWriter {
         .await
     }
 
+    /// Every kind of suggestion but a whole game passes here, and that one checks its own version.
     async fn propose_with_check(
         &self,
         draft: ProposalDraft,
@@ -594,6 +670,7 @@ impl ProjectWriter {
             expires_at,
         };
         self.exec(move |s, events| {
+            check_version(s, &p.project_id, &p.request_id, p.expected_revision)?;
             check(s, &p.project_id)?;
             let (prop, created) = s.propose_or_get(p)?;
             if created {
@@ -618,11 +695,13 @@ impl ProjectWriter {
     ) -> Result<StagedPatch, RuntimeError> {
         let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
         self.exec(move |s, events| {
-            let reused = || Pe::InvalidInput("request_id already names another proposal".into());
+            let reused = || {
+                Pe::InvalidInput(
+                    "request_id was already used for another suggestion. Use a new one.".into(),
+                )
+            };
             if draft.id.trim().is_empty() || draft.request_id.trim().is_empty() {
-                return Err(Pe::InvalidInput(
-                    "id and request_id must be non-empty".into(),
-                ));
+                return Err(Pe::InvalidInput("id and request_id can't be empty".into()));
             }
             let proj = s.get_project(&draft.project_id)?;
             let existing = s
@@ -640,7 +719,9 @@ impl ProjectWriter {
                 }
                 // Checked here because a failed insert would leave the candidate blob behind.
                 None if s.proposal_id_in_use(&draft.id)? => {
-                    return Err(Pe::InvalidInput("id already names another proposal".into()));
+                    return Err(Pe::InvalidInput(
+                        "id was already used for another suggestion. Use a new one.".into(),
+                    ));
                 }
                 _ => {}
             }
@@ -804,6 +885,42 @@ impl ProjectWriter {
         self.exec(move |s, _| {
             let _ = s.get_project(&pid)?;
             s.list_revisions(&pid)
+        })
+        .await
+    }
+
+    /// All versions, and what naming the newest `limit` of those below `before` needs.
+    pub(super) async fn read_history(
+        &self,
+        pid: &str,
+        before: i64,
+        limit: usize,
+    ) -> Result<History, RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| {
+            let project = s.get_project(&pid)?;
+            let versions = s.list_revisions(&pid)?;
+            let end = before.min(project.head_rev.saturating_add(1));
+            let most = i64::try_from(limit).unwrap_or(i64::MAX);
+            let wanted = end.saturating_sub(most).max(0)..end;
+            let mut made_by = BTreeMap::new();
+            for version in versions.iter().filter(|v| wanted.contains(&v.rev)) {
+                if let Some(id) = version.summary.strip_prefix(BY_PROPOSAL) {
+                    match s.get_proposal(&pid, id) {
+                        Ok(proposal) => made_by.insert(version.rev, proposal.patch_json),
+                        Err(Pe::NotFound) => None,
+                        Err(e) => return Err(e),
+                    };
+                }
+            }
+            Ok(History {
+                checkpoints: s.list_checkpoints(&pid)?,
+                base_sha256: project.base_blob_sha256,
+                blobs: s.blobs().clone(),
+                versions,
+                wanted,
+                made_by,
+            })
         })
         .await
     }
@@ -1013,7 +1130,7 @@ fn commit_staged(
         });
     }
     let payload: ProposalPayload = serde_json::from_str(&prop.patch_json)
-        .map_err(|e| Pe::InvalidInput(format!("invalid staged proposal payload: {e}")))?;
+        .map_err(|e| Pe::InvalidInput(format!("This suggestion can't be read: {e}")))?;
     if let ProposalPayload::CheckpointPin { rev, label } = payload {
         let (chk, row) = store.commit_checkpoint_pin_proposal(pid, prop_id, rev, &label, now)?;
         return Ok((row, Some(chk)));
@@ -1078,26 +1195,34 @@ fn capabilities_lost(
     had.filter(|kind| !kept(*kind)).collect()
 }
 
-fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
-    if patches.is_empty() {
-        return Err(Pe::InvalidInput("proposal contains no patches".into()));
-    }
-    let rom_len = rom.len();
-    for patch in patches {
-        if patch.bytes.is_empty() {
-            return Err(Pe::InvalidInput("patch bytes must be non-empty".into()));
+/// Refuses a patch that writes nothing or leaves the ROM.
+pub(super) fn check_patches(rom_len: usize, patches: &[BytePatch]) -> StoreResult<()> {
+    for BytePatch { offset, bytes } in patches {
+        if bytes.is_empty() {
+            return Err(Pe::InvalidInput(
+                "Each change needs at least one byte".into(),
+            ));
         }
-        let end = patch
-            .offset
-            .checked_add(patch.bytes.len())
-            .ok_or_else(|| Pe::InvalidInput("patch offset overflow".into()))?;
-        let target = rom.get_mut(patch.offset..end).ok_or_else(|| {
-            Pe::InvalidInput(format!(
-                "patch 0x{:X}..0x{:X} exceeds ROM size {}",
-                patch.offset, end, rom_len
-            ))
-        })?;
-        target.copy_from_slice(&patch.bytes);
+        let end = offset.checked_add(bytes.len());
+        if end.is_none_or(|end| end > rom_len) {
+            return Err(Pe::InvalidInput(format!(
+                "The change at 0x{offset:08X} goes past the end of the game, which is {rom_len} bytes long"
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn apply_patches(rom: &mut [u8], patches: &[BytePatch]) -> StoreResult<()> {
+    if patches.is_empty() {
+        return Err(Pe::InvalidInput("This suggestion changes nothing".into()));
+    }
+    check_patches(rom.len(), patches)?;
+    for patch in patches {
+        let range = patch.offset..patch.offset.saturating_add(patch.bytes.len());
+        if let Some(target) = rom.get_mut(range) {
+            target.copy_from_slice(&patch.bytes);
+        }
     }
     Ok(())
 }

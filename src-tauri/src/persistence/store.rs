@@ -46,6 +46,11 @@ pub const DEFAULT_EVENTS_POLL_LIMIT: usize = 50;
 pub const MAX_EVENTS_POLL_LIMIT: usize = 100;
 pub const MAX_EVENTS_POLL_BYTES: usize = 64 * 1024;
 
+/// How a version's summary says what made it.
+pub(crate) const BY_PROPOSAL: &str = "proposal:";
+pub(crate) const BY_UNDO: &str = "undo:";
+pub(crate) const BY_REWIND: &str = "Rewind to checkpoint: ";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
     RevisionConflict {
@@ -77,21 +82,26 @@ impl fmt::Display for PersistenceError {
             Self::RevisionConflict {
                 expected: e,
                 observed: o,
-            } => write!(f, "conflict: {e}!={o}"),
-            Self::ProposalExpired => f.write_str("proposal expired"),
-            Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
-            Self::NotFound => f.write_str("not found"),
-            Self::RomAlreadyImported { title } => {
-                write!(f, "this ROM is already in project '{title}'")
+            } => write!(
+                f,
+                "Expected version {e}, but the current version is {o}. Read the project again, then retry."
+            ),
+            Self::ProposalExpired => f.write_str("This suggestion has expired. Ask for a new one."),
+            Self::ProposalAlreadyConsumed { status } => {
+                let status = if status == "committed" { "approved" } else { status };
+                write!(f, "This suggestion was already {status}")
             }
-            Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
-            Self::BlobIntegrityMismatch {
-                expected: e,
-                actual: a,
-            } => write!(f, "blob {e}!={a}"),
-            Self::ArtifactMismatch(m) => write!(f, "artifact mismatch: {m}"),
-            Self::Io(m) => write!(f, "io: {m}"),
-            Self::Db(m) => write!(f, "db: {m}"),
+            Self::NotFound => f.write_str("Cartridge can't find that. It may have been deleted."),
+            Self::RomAlreadyImported { title } => {
+                write!(f, "This game is already in the project '{title}'")
+            }
+            Self::InvalidInput(m) => f.write_str(m),
+            Self::BlobIntegrityMismatch { .. } => f.write_str(
+                "Cartridge's copy of this version of the game is damaged, so it can't be opened",
+            ),
+            Self::ArtifactMismatch(m) => write!(f, "{m}"),
+            Self::Io(m) => write!(f, "A file couldn't be read or saved: {m}"),
+            Self::Db(m) => write!(f, "The library couldn't be read or saved: {m}"),
         }
     }
 }
@@ -360,7 +370,9 @@ impl ProjectStore {
     pub fn propose_or_get(&mut self, p: NewProposal) -> StoreResult<(Proposal, bool)> {
         let fields = [&p.id, &p.project_id, &p.request_id, &p.patch_json];
         if fields.iter().any(|s| s.trim().is_empty()) {
-            return Err(E::InvalidInput("empty proposal field".into()));
+            return Err(E::InvalidInput(
+                "A suggestion needs an id, project_id, request_id and changes".into(),
+            ));
         }
         // A repeat gets the suggestion it already made, which approving checks.
         let request = (&p.project_id, &p.request_id);
@@ -377,7 +389,7 @@ impl ProjectStore {
                 || existing.patch_json != p.patch_json
             {
                 return Err(E::InvalidInput(
-                    "request_id already names a different proposal".into(),
+                    "request_id was already used for another suggestion. Use a new one.".into(),
                 ));
             }
             return Ok((existing, false));
@@ -388,7 +400,9 @@ impl ProjectStore {
             |r| r.get(0),
         )?;
         if id_used {
-            return Err(E::InvalidInput("id already names another proposal".into()));
+            return Err(E::InvalidInput(
+                "id was already used for another suggestion. Use a new one.".into(),
+            ));
         }
         let _ = head_rev(&tx, &p.project_id)?;
         let now = unix_now();
@@ -417,7 +431,7 @@ impl ProjectStore {
         let vault = self.vault();
         let tx = self.tx()?;
         let head = check_committable(&tx, pid, prop_id, now)?;
-        let summary = format!("proposal:{prop_id}");
+        let summary = format!("{BY_PROPOSAL}{prop_id}");
         let rev = push_rev(&tx, &vault, pid, head, rom, summary, now)?;
         tx.execute(
             "UPDATE proposals SET status='committed' WHERE project_id=?1 AND id=?2",
@@ -472,7 +486,7 @@ impl ProjectStore {
             .optional()?
             .ok_or(E::NotFound)?;
         let rom = vault.blobs.read_verified(&sha)?;
-        let summary = format!("undo:{target}");
+        let summary = format!("{BY_UNDO}{target}");
         let rev = push_rev(&tx, &vault, pid, head, &rom, summary, unix_now())?;
         tx.commit()?;
         Ok(rev)
@@ -576,10 +590,12 @@ impl ProjectStore {
         max_bytes: usize,
     ) -> StoreResult<(Vec<StoredEvent>, bool)> {
         if after_seq < 0 || limit == 0 || limit > MAX_EVENTS_POLL_LIMIT || max_bytes == 0 {
-            return Err(E::InvalidInput("invalid events_poll bounds".into()));
+            return Err(E::InvalidInput(format!(
+                "after_seq can't be below 0, and limit must be 1 to {MAX_EVENTS_POLL_LIMIT}"
+            )));
         }
         let fetch = i64::try_from(limit.saturating_add(1))
-            .map_err(|_| E::InvalidInput("limit overflow".into()))?;
+            .map_err(|_| E::InvalidInput("limit is too large".into()))?;
         let mut st = self.conn.prepare(SEL_EVTS_PAGE)?;
         let budget = max_bytes.saturating_sub(128);
         let (mut items, mut used, mut truncated) = (Vec::new(), 0usize, false);
@@ -645,6 +661,14 @@ impl ProjectStore {
             .map(Some)
     }
 
+    /// All of them, the newest version's first.
+    pub(crate) fn list_checkpoints(&self, pid: &str) -> StoreResult<Vec<Checkpoint>> {
+        let mut st = self.conn.prepare(SEL_CHKS)?;
+        // SQLite reads a limit below zero as none.
+        let rows = st.query_map((pid, -1i64, 0i64), row_chk)?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
     pub fn list_checkpoints_page(
         &self,
         pid: &str,
@@ -653,9 +677,12 @@ impl ProjectStore {
         max_bytes: usize,
     ) -> StoreResult<CheckpointListResponse> {
         if limit == 0 || limit > MAX_CHECKPOINT_LIST_LIMIT || max_bytes == 0 {
-            return Err(E::InvalidInput("invalid checkpoint list bounds".into()));
+            return Err(E::InvalidInput(format!(
+                "limit must be 1 to {MAX_CHECKPOINT_LIST_LIMIT}"
+            )));
         }
-        let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+        let off =
+            i64::try_from(offset).map_err(|_| E::InvalidInput("offset is too large".into()))?;
         let q = "SELECT COUNT(*) FROM checkpoints WHERE project_id=?1";
         let total: usize = self.conn.query_row(q, [pid], |r| r.get(0))?;
         let mut st = self.conn.prepare(SEL_CHKS)?;
@@ -737,7 +764,7 @@ impl ProjectStore {
             pid,
             head,
             &rom,
-            format!("Rewind to checkpoint: {label}"),
+            format!("{BY_REWIND}{label}"),
             now,
         )?;
         tx.commit()?;
@@ -749,19 +776,21 @@ fn validate_project_id_and_title<'a>(id: &str, title: &'a str) -> StoreResult<&'
     let trimmed = title.trim();
     if id.trim().is_empty() || trimmed.is_empty() || trimmed.chars().count() > MAX_PROJECT_TITLE_LEN
     {
-        return Err(E::InvalidInput(
-            "project id must be non-empty and title 1..=256 chars".into(),
-        ));
+        return Err(E::InvalidInput(format!(
+            "A project needs an id and a title of at most {MAX_PROJECT_TITLE_LEN} characters"
+        )));
     }
     Ok(trimmed)
 }
 
 fn validate_page(offset: usize, limit: usize) -> StoreResult<(i64, i64)> {
     if limit == 0 || limit > MAX_PROJECT_LIST_LIMIT {
-        return Err(E::InvalidInput("invalid list limit".into()));
+        return Err(E::InvalidInput(format!(
+            "limit must be 1 to {MAX_PROJECT_LIST_LIMIT}"
+        )));
     }
-    let lim = i64::try_from(limit).map_err(|_| E::InvalidInput("limit".into()))?;
-    let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset".into()))?;
+    let lim = i64::try_from(limit).map_err(|_| E::InvalidInput("limit is too large".into()))?;
+    let off = i64::try_from(offset).map_err(|_| E::InvalidInput("offset is too large".into()))?;
     Ok((lim, off))
 }
 
@@ -808,7 +837,7 @@ fn push_rev(
     let sha = vault.blobs.write_atomic(rom)?.as_str().to_owned();
     let rev = head
         .checked_add(1)
-        .ok_or_else(|| E::InvalidInput("rev overflow".into()))?;
+        .ok_or_else(|| E::InvalidInput("This project can't hold any more versions".into()))?;
     c.execute(INS_REV, (pid, rev, &sha, head, &summary, now))?;
     c.execute("UPDATE projects SET head_rev=?1 WHERE id=?2", (rev, pid))?;
     let ev = json!({"rev": rev, "blob_sha256": &sha, "summary": &summary}).to_string();
@@ -920,9 +949,9 @@ fn write_chk(
 ) -> StoreResult<Checkpoint> {
     let t = label.trim();
     if pid.trim().is_empty() || t.is_empty() || t.chars().count() > MAX_CHECKPOINT_LABEL_LEN {
-        return Err(E::InvalidInput(
-            "checkpoint label must be 1..=256 chars".into(),
-        ));
+        return Err(E::InvalidInput(format!(
+            "A checkpoint needs a name of at most {MAX_CHECKPOINT_LABEL_LEN} characters"
+        )));
     }
     let mut buf = [0u8; 8];
     getrandom::fill(&mut buf).map_err(|e| E::Io(e.to_string()))?;

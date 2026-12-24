@@ -10,6 +10,7 @@ import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
+import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
   PREVIEW_PROJECT_ID,
   type StudioClient,
@@ -28,8 +29,9 @@ import type { PickRom } from "./project/openProject";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
+import { PANE_NAMES } from "./shell/agentPane";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
-import { railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
+import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
 import { type EntitySelection, createStudioStore } from "./state/studioStore";
@@ -48,6 +50,10 @@ export interface AppProps {
   readonly pickPatchDestination?: PickPatchDestination;
 }
 
+/** In a browser, `?game=harbour` or `?game=unknown` opens another made-up game. */
+const openPreview = () =>
+  createPreviewStudioClient(new URLSearchParams(window.location.search).get("game"));
+
 export function App({
   client: injectedClient,
   initialProjectId,
@@ -55,24 +61,22 @@ export function App({
   pickPatchDestination,
 }: AppProps) {
   const client = useMemo<StudioClient>(
-    () => injectedClient ?? (isTauri() ? createTauriStudioClient() : createPreviewStudioClient()),
+    () => injectedClient ?? (isTauri() ? createTauriStudioClient() : openPreview()),
     [injectedClient],
   );
   const canOpen = client.mode === "tauri";
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
-  const unsavedEdits = useRef(false);
-  const store = useMemo(
-    () => createStudioStore(client, { canFollow: () => !unsavedEdits.current }),
-    [client],
-  );
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits();
+  /** Whether an agent may move the drawer now. */
+  const canFollow = useCallback(() => !edits.hasRecordEdits() && !isKeyboardInDrawer(), [edits]);
+  const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const layout = useWorkspaceLayout();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
-  const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
@@ -99,9 +103,6 @@ export function App({
     return readSchemeOverride(projectId) ?? DEFAULT_SCHEME_ID;
   }, [picked, projectId]);
 
-  const trackUnsaved = useCallback((unsaved: boolean) => {
-    unsavedEdits.current = unsaved;
-  }, []);
   const notify = useCallback(
     (notice: { title: string; description: string; type: "success" | "error" | "info" }) => {
       toastManager.add(notice);
@@ -117,7 +118,7 @@ export function App({
   }, [store, targetProjectId]);
 
   const { selection } = state;
-  const activePane = atLibrary ? "library" : layout.drawerOpen ? layout.tool : "chat";
+  const activePane = atLibrary ? "library" : layout.drawerOpen ? PANE_NAMES[layout.tool] : "chat";
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
@@ -152,17 +153,11 @@ export function App({
     };
   }, [agent, isReady]);
 
-  /** Runs an action that replaces the open record, asking first if edits would be lost. */
-  const leaveEntity = useCallback((run: () => void) => {
-    if (unsavedEdits.current) setHeldAction({ run });
-    else run();
-  }, []);
-
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (id: string) => {
     setAtLibrary(false);
     if (id === targetProjectId) void store.reconnect();
-    else leaveEntity(() => setTargetProjectId(id));
+    else edits.leaveProject(() => setTargetProjectId(id));
   };
 
   const openFromLibrary = (id: string) => {
@@ -198,14 +193,17 @@ export function App({
   });
 
   const focusSeq = state.agentFocus?.seq ?? 0;
+  const paneSeq = state.agentPane?.seq ?? 0;
+  const agentSeq = Math.max(focusSeq, paneSeq);
+  const agentTool = (paneSeq > focusSeq && state.agentPane?.tool) || "entities";
   const followedSeq = useRef(0);
   const { openTool, wide } = layout;
   useEffect(() => {
-    const moved = state.followAgent && focusSeq !== followedSeq.current;
-    followedSeq.current = state.followAgent ? focusSeq : 0;
+    const moved = state.followAgent && agentSeq !== followedSeq.current;
+    followedSeq.current = state.followAgent ? agentSeq : 0;
     // On a narrow window this would cover the conversation being followed.
-    if (moved && focusSeq > 0 && wide && !unsavedEdits.current) openTool("entities");
-  }, [state.followAgent, focusSeq, wide, openTool]);
+    if (moved && agentSeq > 0 && wide && canFollow()) openTool(agentTool);
+  }, [state.followAgent, agentSeq, agentTool, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
     (selection: EntitySelection) => {
@@ -216,9 +214,9 @@ export function App({
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
       if (same) show();
-      else leaveEntity(show);
+      else edits.leaveRecord(show);
     },
-    [leaveEntity, openTool, store],
+    [edits, openTool, store],
   );
   const openBytes = useCallback(
     (offset: number, bytesRev: number | null = null) => {
@@ -267,7 +265,7 @@ export function App({
       enabled &&
       focus &&
       (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
-    if (moves) leaveEntity(() => store.setFollowAgent(true));
+    if (moves) edits.leaveRecord(() => store.setFollowAgent(true));
     else store.setFollowAgent(enabled);
   };
 
@@ -298,23 +296,22 @@ export function App({
         entityId={selection.entityId}
         title={selection.label}
         client={client}
-        scheme={scheme}
         onReload={() => store.refresh()}
-        onBeforeCommit={leaveEntity}
+        {...edits.record}
         onNotify={notify}
-        onUnsavedChange={trackUnsaved}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
+        canFollow={canFollow}
       />
     ) : (
-      <SlimAlert tone="info" title={`${selection.label}:`}>
+      <SlimAlert tone="info" title={`${selection.label ?? selection.entityId}:`}>
         this game has no editor for it.
       </SlimAlert>
     ));
 
   const commits = {
     onCommitted: () => store.refresh(),
-    onBeforeCommit: leaveEntity,
+    onBeforeCommit: edits.chat.onBeforeCommit,
     onNotify: notify,
   };
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
@@ -324,6 +321,7 @@ export function App({
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
+        client={client}
         state={state}
         layout={layout}
         schemeId={scheme}
@@ -367,12 +365,12 @@ export function App({
                   schemas={ready.schemas}
                   activity={state.activity}
                   proposals={ready.proposals}
-                  scheme={scheme}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}
                   onLoadLatest={canPlay ? loadLatest : undefined}
+                  onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}
                 />
               </div>
@@ -411,7 +409,7 @@ export function App({
               )}
               onSelectEntity={(next) => {
                 if (next) return openEntity(next);
-                leaveEntity(() => {
+                edits.leaveRecord(() => {
                   store.selectEntity(null);
                   openTool("entities", { focus: true });
                 });
@@ -491,15 +489,7 @@ export function App({
         pickRom={pickRom}
         onCreated={openFromLibrary}
       />
-      <DiscardEditsDialog
-        open={heldAction !== null}
-        onKeep={() => setHeldAction(null)}
-        onDiscard={() => {
-          setHeldAction(null);
-          heldAction?.run();
-        }}
-        discardFocusRef={discardFocus}
-      />
+      <DiscardEditsDialog {...discardQuestion} discardFocusRef={discardFocus} />
       <CommandPalette
         open={overlay === "palette"}
         client={client}

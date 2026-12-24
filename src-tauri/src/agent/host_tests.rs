@@ -100,7 +100,8 @@ async fn streaming_tool_loop_dispatches_via_registry_emits_events_and_stages_wit
                             "project_id": "proj-1",
                             "request_id": "req-agent-1",
                             "expected_revision": 0,
-                            "patches": [{"offset": 0, "bytes": [0x42]}]
+                            "what_changes": "Something in the test game changes",
+                            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x42]}]
                         })
                         .to_string();
                         format!(

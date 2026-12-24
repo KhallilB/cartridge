@@ -4,6 +4,7 @@ import { restoreRevision } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { ProjectListItem, RomLibraryEntry } from "../ipc/contracts";
 import { failureReason, reopenProject } from "../project/openProject";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
 import {
   deleteProject,
@@ -25,6 +26,9 @@ export interface ProjectLibraryProps {
   readonly onOpenAiSetup?: () => void;
   readonly onBusyChange?: (busy: boolean) => void;
 }
+
+/** What slides when a project is added or deleted. */
+const ROWS = ".lib-group li, .lib-group-header, .lib-footer-links";
 
 type LoadState =
   | { readonly status: "loading" }
@@ -156,6 +160,8 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     });
   };
 
+  const root = useRef<HTMLDivElement>(null);
+  useMakeRoom(root, ROWS);
   const busy = busyId !== null;
   const editingId = editing?.id ?? null;
   const renameButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -171,12 +177,12 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   const empty = load.status === "ready" && groups.length === 0;
 
   return (
-    <div className="lib-root">
+    <div ref={root} className="lib-root">
       <div className="lib-header">
         <p className="lib-lead">
           {empty
             ? "No projects yet. Create one from a .gba file to start."
-            : "Projects are grouped by base ROM. Your original file is never modified."}
+            : "Projects are grouped by game. Cartridge never changes your original file."}
         </p>
         {onNewProject && (
           <Button variant="primary" size="sm" disabled={busy} onClick={onNewProject}>
@@ -367,7 +373,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
           <Dialog.Body>
             <p className="lib-lead">
               Delete <strong>{deleteTarget?.title}</strong>? Its versions and checkpoints will be
-              removed. The shared base ROM and sibling projects stay untouched.
+              removed. The game file and its other projects stay.
             </p>
           </Dialog.Body>
           <Dialog.Actions>

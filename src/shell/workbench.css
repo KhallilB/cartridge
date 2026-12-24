@@ -183,6 +183,20 @@ body,
   outline-offset: -2px;
 }
 
+/* Drawn on top, since what sticks inside the pane would cover its own outline. */
+.ws-panes > .ws-drawer:focus-visible {
+  outline: none;
+}
+
+.ws-panes > .ws-drawer:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid var(--crt-lead-film);
+  pointer-events: none;
+}
+
 .ws-pane > .kb-panel-plate {
   display: none;
 }
@@ -240,7 +254,7 @@ body,
   position: absolute;
   z-index: 1;
   border: 1px solid var(--crt-stone-border);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+  box-shadow: var(--crt-depth-over);
   transition: translate var(--crt-arrive), opacity var(--crt-arrive), display var(--crt-stay);
 }
 
@@ -305,6 +319,7 @@ body,
 }
 
 .ws-pane-body {
+  container-type: size;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -360,11 +375,6 @@ body,
   font: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--crt-arrive);
-}
-
-.ws-entity-row:hover {
-  background: var(--crt-stone-border);
 }
 
 .ws-activity {
@@ -518,7 +528,7 @@ body,
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-object);
   overflow: hidden;
-  box-shadow: 0 20px 50px rgb(0 0 0 / 0.55);
+  box-shadow: var(--crt-depth-over);
   transition: translate var(--crt-arrive), scale var(--crt-arrive);
 }
 
@@ -551,11 +561,15 @@ body,
 }
 
 .wb-palette-list {
-  list-style: none;
-  margin: 0;
   padding: var(--crt-space-2);
   max-height: 320px;
   overflow: auto;
+}
+
+.wb-palette-list > ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
 
 .wb-palette-option {
@@ -573,10 +587,9 @@ body,
   font-size: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--crt-arrive);
 }
 
-.wb-palette-option[data-active="true"] {
+.wb-palette-mark {
   background: color-mix(in oklch, var(--crt-lead-body) 35%, transparent);
 }
 

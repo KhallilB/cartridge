@@ -1,13 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
 import { computeSchemePalette } from "../schemes";
-import {
-  CAST_MATERIAL,
-  createCartridgeRendererOn,
-  createCastRendererOn,
-  createSharedCompositor,
-} from "./castShader";
-import { DEFAULT_LIGHT_DIR, resolveCastPaletteRgb } from "./types";
+import { CAST_MATERIAL, createCartridgeRendererOn, createSharedCompositor } from "./castShader";
+import { type CartridgeShotUniforms, resolveCastPaletteRgb } from "./types";
 
 function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boolean }) {
   const counts = {
@@ -129,17 +124,31 @@ function createTargetCanvas() {
   return { canvas, drawImage, clearRect };
 }
 
-function makeSampleUniforms(state: "clear" | "filled" | "sealed" | "raised" | "stamped") {
+function makeShot(): CartridgeShotUniforms {
   const rgb = resolveCastPaletteRgb(computeSchemePalette("cobalt"));
   return {
-    state,
-    fillProgress: state === "clear" ? 0 : 1,
-    pressProgress: 0,
-    lightDir: DEFAULT_LIGHT_DIR,
+    width: 260,
+    height: 196,
+    dpr: 2,
+    cx: 130,
+    cy: 105,
+    halfWidth: 96,
+    radius: 8,
+    darkTheme: true,
+    live: 1,
+    press: 0,
+    point: [0.5, 0.5],
+    floor: 148,
     filmRgb: rgb.film,
     bodyRgb: rgb.body,
     deepRgb: rgb.deep,
-    reducedMotion: false,
+    metalRgb: [0.86, 0.58, 0.22],
+    ribs: [
+      { filmRgb: rgb.film, agent: false },
+      { filmRgb: rgb.body, agent: true },
+    ],
+    ribShift: 0,
+    art: null,
   };
 }
 
@@ -148,7 +157,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     const glCanvas = document.createElement("canvas");
     vi.spyOn(glCanvas, "getContext").mockReturnValue(null);
     const compositor = createSharedCompositor(() => glCanvas);
-    const renderer = createCastRendererOn(compositor);
+    const renderer = createCartridgeRendererOn(compositor);
     const { canvas } = createTargetCanvas();
 
     expect(renderer.mount(canvas)).toBe(false);
@@ -160,7 +169,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     const mock = createMockWebGL2Context({ compileOk: false });
     vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
     const compositor = createSharedCompositor(() => glCanvas);
-    const renderer = createCastRendererOn(compositor);
+    const renderer = createCartridgeRendererOn(compositor);
     const { canvas } = createTargetCanvas();
 
     expect(renderer.mount(canvas)).toBe(false);
@@ -180,13 +189,13 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     });
 
     const targets = Array.from({ length: 12 }, () => createTargetCanvas());
-    const renderers = targets.map(() => createCastRendererOn(compositor));
+    const renderers = targets.map(() => createCartridgeRendererOn(compositor));
     const lostHandlers = targets.map(() => vi.fn());
 
     renderers.forEach((r, i) => {
       expect(r.mount(targets[i]!.canvas, lostHandlers[i])).toBe(true);
       r.resize(120, 44, 2);
-      r.render(makeSampleUniforms("filled"));
+      r.render(makeShot());
     });
 
     expect(glCanvasCreations).toBe(1);
@@ -202,7 +211,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     for (const cb of lostHandlers) {
       expect(cb).toHaveBeenCalledTimes(1);
     }
-    renderers[0]!.render(makeSampleUniforms("sealed"));
+    renderers[0]!.render(makeShot());
     expect(mock.counts.drawCalls).toBe(12);
 
     // GL resources are freed only when the final mounted surface disposes.
@@ -237,7 +246,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     const mock = createMockWebGL2Context();
     vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
     const compositor = createSharedCompositor(() => glCanvas);
-    const renderer = createCastRendererOn(compositor);
+    const renderer = createCartridgeRendererOn(compositor);
     const { canvas } = createTargetCanvas();
 
     expect(renderer.mount(canvas)).toBe(true);
@@ -251,7 +260,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     });
     expect(mock.counts.deletedPrograms).toBe(1);
 
-    renderer.render(makeSampleUniforms("filled"));
+    renderer.render(makeShot());
     expect(mock.counts.programsCreated).toBe(2);
     renderer.dispose();
   });
@@ -261,7 +270,7 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     const mock = createMockWebGL2Context();
     vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
     const compositor = createSharedCompositor(() => glCanvas);
-    const renderer = createCastRendererOn(compositor);
+    const renderer = createCartridgeRendererOn(compositor);
     const first = createTargetCanvas();
     const second = createTargetCanvas();
 
@@ -290,33 +299,12 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     const compositor = createSharedCompositor(() => glCanvas);
     const renderer = createCartridgeRendererOn(compositor);
     const { canvas } = createTargetCanvas();
-    const rgb = resolveCastPaletteRgb(computeSchemePalette("cobalt"));
     const artCanvas = document.createElement("canvas");
 
     expect(renderer.mount(canvas)).toBe(true);
     renderer.resize(260, 196, 2);
     renderer.render({
-      width: 260,
-      height: 196,
-      dpr: 2,
-      cx: 130,
-      cy: 105,
-      halfWidth: 96,
-      radius: 8,
-      darkTheme: true,
-      live: 1,
-      press: 0,
-      point: [0.5, 0.5],
-      floor: 148,
-      filmRgb: rgb.film,
-      bodyRgb: rgb.body,
-      deepRgb: rgb.deep,
-      metalRgb: [0.86, 0.58, 0.22],
-      ribs: [
-        { filmRgb: rgb.film, agent: false },
-        { filmRgb: rgb.body, agent: true },
-      ],
-      ribShift: 0,
+      ...makeShot(),
       art: { source: artCanvas, on: 1, x: 70, y: 49, w: 120, h: 80 },
     });
 

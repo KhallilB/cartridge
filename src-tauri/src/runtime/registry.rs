@@ -14,9 +14,11 @@ use crate::persistence::store::{
     PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
     MAX_CHECKPOINT_LIST_LIMIT,
 };
+use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
-use crate::sdk::BytePatch;
+use crate::sdk::PlatformAdapter;
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
 pub type CommandHandler = Arc<dyn Fn(Value, CommandContext) -> CommandFuture + Send + Sync>;
@@ -55,6 +57,10 @@ pub struct CommandContext {
     pub events: EventBus,
 }
 
+/// Describes `entity_type`, which other tools call `schema_id`.
+pub(super) const KIND_OF_RECORD: &str =
+    "The kind of record: a schema_id from entity_schemas, as entity_get takes";
+
 /// Tells a blocking job to stop once its caller is gone; dropping the call does not stop the job.
 #[derive(Default)]
 pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
@@ -74,9 +80,22 @@ pub struct ErrorPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeError {
     UnknownCommand(String),
-    CapabilityDenied { command: String, missing: String },
-    LocalApprovalRequired { command: String },
+    CapabilityDenied {
+        command: String,
+        missing: String,
+    },
+    /// Cartridge can't read this game's records. The text is for a person.
+    GameLacks(String),
+    /// This game's records can be read but not changed. The text is for a person.
+    ReadOnlyRecords(String),
+    /// A change saved earlier made this game's records unreadable. The text is for a person.
+    RecordsLost(String),
+    LocalApprovalRequired {
+        command: String,
+    },
     InvalidParams(String),
+    /// A value that can't be saved or a record that can't be read, in words for the person.
+    EditRefused(String),
     Persistence(Pe),
     Emulator(ServiceError),
     WriterUnavailable,
@@ -87,9 +106,14 @@ impl RuntimeError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
-            Self::CapabilityDenied { .. } => "CAPABILITY_DENIED",
+            Self::CapabilityDenied { .. }
+            | Self::GameLacks(_)
+            | Self::ReadOnlyRecords(_)
+            | Self::RecordsLost(_) => "CAPABILITY_DENIED",
             Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
-            Self::InvalidParams(_) | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
+            Self::InvalidParams(_)
+            | Self::EditRefused(_)
+            | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
             Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
             Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
             Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
@@ -107,28 +131,83 @@ impl RuntimeError {
             message: self.to_string(),
         }
     }
+
+    /// `to_payload`, with the tools an agent can use instead.
+    pub fn to_agent_payload(&self) -> ErrorPayload {
+        let mut payload = self.to_payload();
+        payload.message += match self {
+            Self::GameLacks(_) => {
+                ". Read its bytes with rom_read_region and suggest changes with changes_propose. Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it."
+            }
+            Self::RecordsLost(_) => {
+                ". The original game's records can be read, so a change saved since then broke this. Find a version that still works by reading a record with rev, suggest going back to it with changes_revert_propose, and don't suggest byte changes."
+            }
+            _ => "",
+        };
+        payload
+    }
 }
 
 impl fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UnknownCommand(n) => write!(f, "unknown command: {n}"),
+            Self::UnknownCommand(n) => write!(f, "There is no command called '{n}'"),
             Self::CapabilityDenied { command, missing } => {
-                write!(f, "command '{command}' requires '{missing}'")
+                write!(
+                    f,
+                    "'{command}' needs '{missing}', which isn't available here"
+                )
             }
-            Self::LocalApprovalRequired { command } => {
-                write!(f, "command '{command}' requires local UI approval")
+            Self::LocalApprovalRequired { .. } => {
+                f.write_str("Only the person can do this, in Cartridge")
             }
-            Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
+            Self::InvalidParams(m)
+            | Self::EditRefused(m)
+            | Self::GameLacks(m)
+            | Self::ReadOnlyRecords(m)
+            | Self::RecordsLost(m) => f.write_str(m),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
-            Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
-            Self::Internal(m) => write!(f, "internal error: {m}"),
+            Self::WriterUnavailable => {
+                f.write_str("Cartridge can't save right now. Restart it, then try again.")
+            }
+            Self::Internal(m) => write!(f, "Something went wrong in Cartridge: {m}"),
         }
     }
 }
 
 impl std::error::Error for RuntimeError {}
+
+pub(super) fn require_non_empty(value: &str, name: &str) -> Result<(), RuntimeError> {
+    if value.trim().is_empty() {
+        return Err(RuntimeError::InvalidParams(format!(
+            "{name} can't be empty"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn require_not_negative(value: i64, name: &str) -> Result<(), RuntimeError> {
+    if value < 0 {
+        return Err(RuntimeError::InvalidParams(format!(
+            "{name} can't be below 0"
+        )));
+    }
+    Ok(())
+}
+
+pub(super) fn require_between(
+    value: usize,
+    (min, max): (usize, usize),
+    name: &str,
+) -> Result<(), RuntimeError> {
+    if value < min || value > max {
+        return Err(RuntimeError::InvalidParams(format!(
+            "{name} must be {min} to {max}"
+        )));
+    }
+    Ok(())
+}
 impl From<Pe> for RuntimeError {
     fn from(err: Pe) -> Self {
         Self::Persistence(err)
@@ -206,16 +285,6 @@ impl CommandRegistry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProposeParams {
-    id: String,
-    project_id: String,
-    request_id: String,
-    expected_revision: i64,
-    patches: Vec<BytePatch>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CommitParams {
     project_id: String,
     proposal_id: String,
@@ -271,71 +340,25 @@ struct CheckpointRewindParams {
     checkpoint_id: String,
 }
 
+/// For games Cartridge has no adapter for, so byte suggestions aren't checked against records.
 pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
-    add(
-        reg,
-        "changes_propose",
-        "Stage typed byte patches for a project",
-        RiskLevel::StageProposal,
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["id", "project_id", "request_id", "expected_revision", "patches"],
-            "properties": {
-                "id": {"type": "string", "minLength": 1},
-                "project_id": {"type": "string", "minLength": 1},
-                "request_id": {"type": "string", "minLength": 1},
-                "expected_revision": {"type": "integer", "minimum": 0},
-                "patches": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["offset", "bytes"],
-                        "properties": {
-                            "offset": {"type": "integer", "minimum": 0},
-                            "bytes": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {"type": "integer", "minimum": 0, "maximum": 255}
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        |p, c| async move {
-            let r: ProposeParams = parse(p)?;
-            if r.patches.is_empty() || r.patches.iter().any(|b| b.bytes.is_empty()) {
-                return Err(RuntimeError::InvalidParams(
-                    "patches must be non-empty with non-empty bytes".into(),
-                ));
-            }
-            let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
-                patches: r.patches,
-                schema_id: None,
-                entity_id: None,
-                fields: None,
-            })
-            .map_err(|e| RuntimeError::Internal(e.to_string()))?;
-            let prop = c
-                .writer
-                .propose(ProposalDraft {
-                    id: r.id,
-                    project_id: r.project_id,
-                    request_id: r.request_id,
-                    expected_revision: r.expected_revision,
-                    patch_json,
-                })
-                .await?;
-            to_json(&prop)
-        },
-    )?;
+    register_core(reg, None)
+}
+
+pub fn register_core_commands_with_adapters(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+) -> Result<(), RuntimeError> {
+    register_core(reg, Some((platform, catalog)))
+}
+
+fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), RuntimeError> {
+    register_byte_suggestions(reg, games)?;
     add(
         reg,
         "changes_commit",
-        "Materialize and commit a pending proposal with CAS check",
+        "Approve a suggestion and save it as a new version. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -358,7 +381,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_reject",
-        "Reject pending proposal",
+        "Reject a suggestion. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -382,7 +405,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "changes_revert_propose",
-        "Stage a forward-only undo proposal targeting a prior revision",
+        "Suggest going back to an earlier version. If the person approves, that version is saved again as the newest one, so nothing is lost.",
         RiskLevel::StageProposal,
         json!({
             "type": "object",
@@ -421,7 +444,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "agent_focus",
-        "Broadcast inspected entity",
+        "Show the person the record you are working on, with a short summary of why, not the record's name. It opens in Records only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in that panel. A text box they left the cursor in counts, even while they are in another window.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -429,21 +452,16 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
             "required": ["project_id", "entity_type", "entity_id", "summary"],
             "properties": {
                 "project_id": {"type": "string", "minLength": 1},
-                "entity_type": {"type": "string", "minLength": 1},
+                "entity_type": {"type": "string", "minLength": 1, "description": KIND_OF_RECORD},
                 "entity_id": {"type": "string", "minLength": 1},
                 "summary": {"type": "string"}
             }
         }),
         |p, c| async move {
             let r: FocusParams = parse(p)?;
-            if r.project_id.trim().is_empty()
-                || r.entity_type.trim().is_empty()
-                || r.entity_id.trim().is_empty()
-            {
-                return Err(RuntimeError::InvalidParams(
-                    "focus identifiers must be non-empty".into(),
-                ));
-            }
+            require_non_empty(&r.project_id, "project_id")?;
+            require_non_empty(&r.entity_type, "entity_type")?;
+            require_non_empty(&r.entity_id, "entity_id")?;
             let body = json!({
                 "entity_type": r.entity_type,
                 "entity_id": r.entity_id,
@@ -461,14 +479,12 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_pin",
-        "Pin a committed revision as a named manual checkpoint",
+        "Save a version as a checkpoint, with a name. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         obj_schema(&["project_id", "rev", "label"], pin_p),
         |p, c| async move {
             let r: CheckpointPinParams = parse(p)?;
-            if r.rev < 0 {
-                return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
-            }
+            require_not_negative(r.rev, "rev")?;
             let v = c
                 .writer
                 .pin_checkpoint(&r.project_id, r.rev, &r.label)
@@ -479,7 +495,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_list",
-        "List project checkpoints newest-first with bounded pagination",
+        "List the checkpoints, newest first. A checkpoint is a version saved under a label, either the person's or one Cartridge gave it, such as Initial import or BPS export. revision_list says what changed in each version.",
         RiskLevel::ReadOnly,
         obj_schema(&["project_id"], list_p),
         |p, c| async move {
@@ -495,7 +511,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "checkpoint_rewind",
-        "Rewind a project to a checkpoint by committing a new forward revision",
+        "Go back to a checkpoint by saving it again as the newest version. Only the person can do this, in Cartridge.",
         RiskLevel::CommitMutation,
         obj_schema(
             &["project_id", "checkpoint_id"],

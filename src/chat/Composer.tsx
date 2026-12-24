@@ -3,6 +3,7 @@ import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useState } 
 import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
 import { useEntitySearch } from "../shell/useEntitySearch";
+import { Glide } from "../ui/Glide";
 import {
   type Attachment,
   type Mention,
@@ -162,6 +163,7 @@ export function Composer(props: ComposerProps) {
             </div>
           ))}
           {options.length === 0 && <p className="wb-palette-meta">Searching…</p>}
+          <Glide to='[aria-selected="true"]' className="crt-mention-mark" />
         </div>
       )}
       <Textarea
@@ -174,9 +176,7 @@ export function Composer(props: ComposerProps) {
         value={draft.text}
         disabled={!enabled}
         placeholder={
-          enabled
-            ? "Ask for a change. Type @ to attach a record or bytes."
-            : "Chat needs the desktop app"
+          enabled ? "Ask for a change. Type @ to attach a record." : "Chat needs the desktop app"
         }
         aria-autocomplete="list"
         aria-controls={showList ? listId : undefined}

@@ -42,7 +42,7 @@ function setup(handlers: Record<string, Handler>, pickRom: () => Promise<string 
   return { onOpened, calls };
 }
 
-const openRom = () => screen.getByRole("button", { name: "Open a ROM" });
+const openRom = () => screen.getByRole("button", { name: "Open a game" });
 
 describe("ProjectOpenPanel", () => {
   it("imports the picked ROM and hands over the project the runtime created", async () => {
@@ -79,7 +79,7 @@ describe("ProjectOpenPanel", () => {
       {
         project_list: () => [],
         project_import: () => {
-          throw { code: "INVALID_PARAMS", message: "invalid params: header checksum mismatch" };
+          throw { code: "INVALID_PARAMS", message: "header checksum mismatch" };
         },
       },
       async () => "C:\\games\\notes.gba",
@@ -101,7 +101,7 @@ describe("ProjectOpenPanel", () => {
           listed = [EMERALD];
           throw {
             code: "ROM_ALREADY_IMPORTED",
-            message: "this ROM is already in project 'First Hack'",
+            message: "This game is already in the project 'First Hack'",
           };
         },
         project_open: (p) => snapshotFor(p.project_id),
@@ -112,7 +112,9 @@ describe("ProjectOpenPanel", () => {
 
     const alert = await screen.findByRole("alert");
     expect(alert.textContent).toContain("You already have this game");
-    expect(alert.textContent).toContain("First Hack");
+    expect(alert.textContent).toContain(
+      "This game is already in the project 'First Hack'. Open it from the list.",
+    );
     fireEvent.click(await screen.findByRole("button", { name: "Open First Hack" }));
     await waitFor(() => expect(onOpened).toHaveBeenCalledWith("p-1"));
     expect(calls("project_open")[0]?.[1]).toEqual({ project_id: "p-1" });

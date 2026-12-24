@@ -177,7 +177,8 @@ async fn checkpoint_pin_and_rewind_proposals_require_ui_commit_and_round_trip() 
                 "project_id": "p1",
                 "request_id": "req-edit-1",
                 "expected_revision": 0,
-                "patches": [{"offset": 0xC0, "bytes": [0xAB]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0xC0, "bytes": [0xAB]}]
             }),
             &ui_ctx,
         )

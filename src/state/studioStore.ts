@@ -12,6 +12,7 @@ import {
   parseProjectSnapshot,
   parseProposalList,
 } from "../ipc/contracts";
+import { type AgentPane, parseAgentPane } from "../shell/agentPane";
 
 export const DEFAULT_MAX_ACTIVITY = 200;
 
@@ -26,7 +27,8 @@ const STATE_CHANGING_EVENTS: ReadonlySet<string> = new Set([
 export interface EntitySelection {
   readonly schemaId: string;
   readonly entityId: string;
-  readonly label: string;
+  /** Null when an agent picked it. Its name then comes from the record. */
+  readonly label: string | null;
 }
 
 export type ConnectionState =
@@ -50,6 +52,8 @@ export interface StudioState {
   readonly selection: EntitySelection | null;
   readonly followAgent: boolean;
   readonly agentFocus: AgentFocus | null;
+  /** The last pane the agent pointed to while being followed. */
+  readonly agentPane: AgentPane | null;
   readonly emuAgentKeys: number;
   readonly streamError: ErrorPayload | null;
 }
@@ -117,6 +121,7 @@ export function createStudioStore(
     selection: null,
     followAgent: false,
     agentFocus: null,
+    agentPane: null,
     emuAgentKeys: 0,
     streamError: null,
   };
@@ -136,6 +141,16 @@ export function createStudioStore(
   const setState = (next: StudioState) => {
     state = next;
     emit();
+  };
+
+  /** A record that is already open keeps the name it has. */
+  const agentSelection = ({
+    schemaId,
+    entityId,
+  }: Pick<EntitySelection, "schemaId" | "entityId">): EntitySelection => {
+    const { selection } = state;
+    const isOpen = selection?.schemaId === schemaId && selection.entityId === entityId;
+    return isOpen ? selection : { schemaId, entityId, label: null };
   };
 
   const detachEvents = () => {
@@ -262,19 +277,22 @@ export function createStudioStore(
             : appendActivity(state.activity, event, maxActivity);
 
         let nextAgentFocus = state.agentFocus;
+        let nextAgentPane = state.agentPane;
         let nextSelection = state.selection;
         let nextEmuAgentKeys = state.emuAgentKeys;
+        const follows = state.followAgent && (options.canFollow?.() ?? true);
         if (event.kind === "agent.focus") {
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
           if (parsedFocus.ok) {
             nextAgentFocus = parsedFocus.value;
-            if (state.followAgent && (options.canFollow?.() ?? true)) {
-              nextSelection = {
-                schemaId: parsedFocus.value.schemaId,
-                entityId: parsedFocus.value.entityId,
-                label: parsedFocus.value.summary || parsedFocus.value.entityId,
-              };
-            }
+            if (follows) nextSelection = agentSelection(parsedFocus.value);
+          }
+        } else if (event.kind === "ui.navigate") {
+          const parsedPane = parseAgentPane(event.payload, event.seq);
+          if (follows && parsedPane.ok) {
+            nextAgentPane = parsedPane.value;
+            const { record } = parsedPane.value;
+            if (record) nextSelection = agentSelection(record);
           }
         } else if (event.kind === "emu.input") {
           const press = parseEmuInputEvent(event.payload);
@@ -288,6 +306,7 @@ export function createStudioStore(
           lastSeq: event.seq,
           activity: nextActivity,
           agentFocus: nextAgentFocus,
+          agentPane: nextAgentPane,
           selection: nextSelection,
           emuAgentKeys: nextEmuAgentKeys,
           streamError: null,
@@ -333,6 +352,7 @@ export function createStudioStore(
         selection: null,
         followAgent: state.followAgent,
         agentFocus: null,
+        agentPane: null,
         emuAgentKeys: 0,
         streamError: null,
       });
@@ -361,6 +381,7 @@ export function createStudioStore(
         selection: null,
         followAgent: false,
         agentFocus: null,
+        agentPane: null,
         emuAgentKeys: 0,
         streamError: null,
       });
@@ -370,14 +391,8 @@ export function createStudioStore(
     },
     setFollowAgent(enabled) {
       const nextSelection =
-        enabled && state.agentFocus
-          ? {
-              schemaId: state.agentFocus.schemaId,
-              entityId: state.agentFocus.entityId,
-              label: state.agentFocus.summary || state.agentFocus.entityId,
-            }
-          : state.selection;
-      setState({ ...state, followAgent: enabled, selection: nextSelection });
+        enabled && state.agentFocus ? agentSelection(state.agentFocus) : state.selection;
+      setState({ ...state, followAgent: enabled, agentPane: null, selection: nextSelection });
     },
   };
 }

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { ProjectSnapshot, ProposalSummary } from "../ipc/types";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -11,7 +12,8 @@ beforeEach(() => {
 afterEach(cleanup);
 
 const offset = () => screen.findByLabelText<HTMLInputElement>(/^Offset/);
-const prompt = () => screen.queryByRole("dialog", { name: "Discard unsaved edits?" });
+const prompt = () =>
+  screen.queryByRole("dialog", { name: /^(Discard unsaved edits|Save a new version)\?$/ });
 
 async function pick(name: RegExp) {
   fireEvent.keyDown(window, { key: "k", metaKey: true });
@@ -24,8 +26,58 @@ async function editTitleBlock() {
   const field = await offset();
   field.focus();
   fireEvent.change(field, { target: { value: "200" } });
-  await screen.findByText("1 unsaved");
+  await screen.findByText("1 change, not saved");
 }
+
+const DISCARD = ["Discard unsaved edits?", "Discard edits"] as const;
+const SAVE = ["Save a new version?", "Save anyway"] as const;
+
+it.each([
+  [
+    { record: true, suggestions: [], leaving: false },
+    DISCARD,
+    "Your changes to this record haven't been saved, and this loses them.",
+  ],
+  [
+    { record: true, suggestions: ["MARA"], leaving: false },
+    DISCARD,
+    "Your changes to this record haven't been saved, and this loses them. It also makes your edits on the suggestion for MARA out of date.",
+  ],
+  [
+    { record: false, suggestions: ["MARA", "3 records"], leaving: false },
+    SAVE,
+    "This makes your edits on 2 suggestions out of date.",
+  ],
+  [
+    { record: true, suggestions: [], leaving: true },
+    DISCARD,
+    "Your changes to this record haven't been saved. Leaving now loses them.",
+  ],
+  [
+    { record: false, suggestions: ["MARA"], leaving: true },
+    DISCARD,
+    "Your edits on the suggestion for MARA haven't been saved. Leaving now loses them.",
+  ],
+  [
+    { record: true, suggestions: ["MARA"], leaving: true },
+    DISCARD,
+    "Your changes to this record and your edits on the suggestion for MARA haven't been saved. Leaving now loses them.",
+  ],
+])("says what %j loses", (lost, [title, button], words) => {
+  const focus = { current: null };
+  render(
+    <DiscardEditsDialog
+      open
+      lost={lost}
+      onKeep={() => {}}
+      onDiscard={() => {}}
+      discardFocusRef={focus}
+    />,
+  );
+  const dialog = within(screen.getByRole("dialog", { name: title }));
+  expect(dialog.getByText(words)).toBeTruthy();
+  expect(dialog.getByRole("button", { name: button })).toBeTruthy();
+});
 
 describe("leaving unsaved inspector edits", () => {
   it("asks before another entity replaces them, and keeps them unless told otherwise", async () => {
@@ -45,7 +97,7 @@ describe("leaving unsaved inspector edits", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
     expect(prompt()).toBeNull();
-    expect(screen.queryByText("1 unsaved")).toBeNull();
+    expect(screen.queryByText("1 change, not saved")).toBeNull();
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Records" })),
     );
@@ -180,7 +232,7 @@ describe("leaving unsaved inspector edits", () => {
     const changes = screen.getByLabelText("Changes panel");
     fireEvent.click(await within(changes).findByRole("button", { name: /^Open .*hdr-entry/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
-    expect(await screen.findByRole("heading", { name: /hdr-entry/ })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Header Entry Point" })).toBeTruthy();
   });
 
   it.each([
@@ -237,7 +289,9 @@ describe("leaving unsaved inspector edits", () => {
     if (place === "Changes panel") fireEvent.click(screen.getByRole("button", { name: "Changes" }));
     const panel = screen.getByLabelText(place);
 
-    fireEvent.click(await within(panel).findByRole("button", { name: button }));
+    const proceed = await within(panel).findByRole<HTMLButtonElement>("button", { name: button });
+    await waitFor(() => expect(proceed.disabled).toBe(false));
+    fireEvent.click(proceed);
     fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(prompt()).toBeNull());
     expect(committed).not.toHaveBeenCalled();
@@ -246,5 +300,244 @@ describe("leaving unsaved inspector edits", () => {
     fireEvent.click(within(panel).getByRole("button", { name: button }));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     await waitFor(() => expect(committed).toHaveBeenCalledTimes(1));
+  });
+
+  describe("with edits on a suggestion", () => {
+    const suggestion = (id: string, entity_id: string, offset: number) =>
+      pending(id, {
+        kind: "byte_patches",
+        schema_id: "rom_sections",
+        entity_id,
+        fields: { offset: { kind: "u32", value: offset } },
+        patches: [{ offset: 160, bytes: [offset] }],
+      });
+
+    const TWO = [suggestion("p-title", "hdr-title", 14), suggestion("p-entry", "hdr-entry", 6)];
+
+    async function open(suggestions: readonly ProposalSummary[] = TWO, commitMs = 0) {
+      let head = 1;
+      let saved = "";
+      const preview = createPreviewStudioClient();
+      const committed = vi.fn();
+      const client: StudioClient = {
+        ...preview,
+        invokeCommand: async (name, params) => {
+          if (name === "project_get") {
+            const base = (await preview.invokeCommand(name, params)) as { project: object };
+            return { ...base, project: { ...base.project, head_rev: head } };
+          }
+          if (name === "entity_get" || name === "entity_get_batch" || name === "change_preview") {
+            const base = (await preview.invokeCommand(name, { ...params, rev: 0 })) as object;
+            return { ...base, rev: params.rev };
+          }
+          if (name === "proposal_list")
+            return suggestions.map((p) => (p.id === saved ? { ...p, status: "committed" } : p));
+          if (name === "entity_propose") return { id: "p-own" };
+          if (name === "changes_commit") {
+            committed(params.proposal_id);
+            if (commitMs > 0) await new Promise((resolve) => setTimeout(resolve, commitMs));
+            saved = String(params.proposal_id);
+            head = 2;
+            return { rev: head };
+          }
+          return preview.invokeCommand(name, params);
+        },
+      };
+      render(<App client={client} />);
+      const chat = within(await screen.findByRole("main", { name: "Agent chat" }));
+      return { committed, chat };
+    }
+
+    async function editInChat() {
+      const { committed, chat } = await open();
+      const card = async (name: string) =>
+        within(await chat.findByRole("article", { name: `Suggestion for ${name}` }));
+      const edited = await card("ROM Title Block");
+      const box = await edited.findByRole<HTMLInputElement>("textbox", { name: "Offset" });
+      fireEvent.change(box, { target: { value: "13" } });
+      return { committed, card, edited, box };
+    }
+
+    /** The open record's suggestions in Records, the first of them edited, and its own box. */
+    async function editInRecords(suggestions?: readonly ProposalSummary[], commitMs?: number) {
+      const { committed, chat } = await open(suggestions, commitMs);
+      await pick(/ROM Title Block/);
+      const records = within(screen.getByLabelText("Records panel"));
+      const cards = (await records.findAllByRole("article")).map((card) => within(card));
+      const [first] = cards;
+      if (!first) throw new Error("no suggestion");
+      const box = await first.findByRole<HTMLInputElement>("textbox", { name: "Offset" });
+      fireEvent.change(box, { target: { value: "13" } });
+      await first.findByRole("button", { name: "Approve with edits" });
+      const own = records.getAllByRole("textbox", { name: "Offset" }).at(-1) as HTMLElement;
+      return { committed, chat, records, cards, own };
+    }
+    const WORDS = "This makes your edits on the suggestion for ROM Title Block out of date.";
+
+    it("asks before approving another suggestion, and keeps them unless told otherwise", async () => {
+      const { committed, card, box } = await editInChat();
+      const other = await card("Header Entry Point");
+      const approve = other.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      await waitFor(() => expect(prompt()).toBeNull());
+      expect(box.value).toBe("13");
+      expect(committed).not.toHaveBeenCalled();
+
+      fireEvent.click(approve);
+      fireEvent.click(await screen.findByRole("button", { name: "Save anyway" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-entry"));
+    });
+
+    it("doesn't ask when approving that same suggestion, or opening a record", async () => {
+      const { committed, edited } = await editInChat();
+      await pick(/Header Entry Point/);
+      expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
+      expect(prompt()).toBeNull();
+
+      const approve = edited.getByRole<HTMLButtonElement>("button", { name: "Approve with edits" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+      expect(prompt()).toBeNull();
+    });
+
+    it("asks before a record's own edits are saved, and says what else would be lost", async () => {
+      const { committed } = await editInChat();
+      await pick(/Header Complement Check/);
+      const records = within(screen.getByLabelText("Records panel"));
+      const own = await records.findByRole("textbox", { name: "Offset" });
+      fireEvent.change(own, { target: { value: "200" } });
+      fireEvent.click(await records.findByRole("button", { name: "Save" }));
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      expect(committed).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Save anyway" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+    });
+
+    it("asks before approving that suggestion's plain copy in Records", async () => {
+      const { committed } = await editInChat();
+      await pick(/ROM Title Block/);
+      const records = within(screen.getByLabelText("Records panel"));
+      const approve = await records.findByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      expect(committed).not.toHaveBeenCalled();
+    });
+
+    it("doesn't say saving the record loses its own edits, only the card's", async () => {
+      const { committed, records, own } = await editInRecords();
+      fireEvent.change(own, { target: { value: "200" } });
+      fireEvent.click(await records.findByRole("button", { name: "Save" }));
+      const question = within(await screen.findByRole("dialog"));
+      expect(question.getByText(WORDS)).toBeTruthy();
+      expect(committed).not.toHaveBeenCalled();
+      fireEvent.click(question.getByRole("button", { name: "Save anyway" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+    });
+
+    it("names the card in Records whose edits approving another there puts out of date", async () => {
+      const { committed, cards } = await editInRecords([
+        suggestion("p-title", "hdr-title", 14),
+        suggestion("p-other", "hdr-title", 15),
+      ]);
+      const approve = cards[1]?.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      const question = within(await screen.findByRole("dialog"));
+      expect(question.getByText(WORDS)).toBeTruthy();
+      fireEvent.click(question.getByRole("button", { name: "Save anyway" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-other"));
+    });
+
+    it("counts a suggestion edited in Records and in the chat once", async () => {
+      const { chat, records, own } = await editInRecords();
+      const copy = within(chat.getByRole("article", { name: "Suggestion for ROM Title Block" }));
+      const box = await copy.findByRole("textbox", { name: "Offset" });
+      fireEvent.change(box, { target: { value: "12" } });
+      fireEvent.change(own, { target: { value: "200" } });
+      fireEvent.click(await records.findByRole("button", { name: "Save" }));
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+    });
+
+    it("still warns about the record and its suggestion before leaving both", async () => {
+      const { own } = await editInRecords();
+      fireEvent.change(own, { target: { value: "200" } });
+      await screen.findByText("1 change, not saved");
+      await pick(/Header Entry Point/);
+      const question = within(
+        await screen.findByRole("dialog", { name: "Discard unsaved edits?" }),
+      );
+      const words =
+        "Your changes to this record and your edits on the suggestion for ROM Title Block haven't been saved. Leaving now loses them.";
+      expect(question.getByText(words)).toBeTruthy();
+      fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
+      expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
+    });
+
+    describe("and where keyboard focus goes", () => {
+      const FADE_MS = 200;
+      const status = () => screen.getByText("No changes", { selector: "output[tabindex]" });
+      // The question fades out in a browser, and keeps focus until it is gone.
+      beforeEach(() => {
+        Element.prototype.getAnimations = function () {
+          const finished = new Promise((resolve) => setTimeout(resolve, FADE_MS));
+          const fades = this.matches("[role=dialog]");
+          return fades ? [{ finished, pending: false, playState: "running" } as never] : [];
+        };
+      });
+      afterEach(() => {
+        Reflect.deleteProperty(Element.prototype, "getAnimations");
+      });
+      const TWO_HERE = [
+        suggestion("p-title", "hdr-title", 14),
+        suggestion("p-other", "hdr-title", 15),
+      ];
+
+      async function press(action: "Save" | "Approve", commitMs: number) {
+        const { committed, records, cards, own } = await editInRecords(TWO_HERE, commitMs);
+        if (action === "Save") fireEvent.change(own, { target: { value: "200" } });
+        const button =
+          action === "Save"
+            ? await records.findByRole<HTMLButtonElement>("button", { name: "Save" })
+            : (cards[1]?.getByRole("button", { name: "Approve" }) as HTMLButtonElement);
+        await waitFor(() => expect(button.disabled).toBe(false));
+        button.focus();
+        fireEvent.click(button);
+        const question = within(await screen.findByRole("dialog"));
+        await waitFor(() => expect(document.activeElement?.closest("[role=dialog]")).toBeTruthy());
+        const answer = (name: string) => {
+          const choice = question.getByRole("button", { name });
+          choice.focus();
+          fireEvent.click(choice);
+        };
+        return { committed, button, answer };
+      }
+
+      it.each([
+        ["Save", 0],
+        ["Save", 600],
+        ["Approve", 0],
+        ["Approve", 600],
+      ] as const)("lands on the status line after %s takes %i ms", async (action, commitMs) => {
+        const { committed, answer } = await press(action, commitMs);
+        answer("Save anyway");
+        await waitFor(() => expect(committed).toHaveBeenCalled());
+        await screen.findByRole("heading", { name: /v2$/ }, { timeout: 3000 });
+        await waitFor(() => expect(prompt()).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(status()));
+      });
+
+      it.each(["Save", "Approve"] as const)("goes back to %s on Keep editing", async (action) => {
+        const { committed, button, answer } = await press(action, 0);
+        answer("Keep editing");
+        await waitFor(() => expect(prompt()).toBeNull());
+        await waitFor(() => expect(document.activeElement).toBe(button));
+        expect(committed).not.toHaveBeenCalled();
+      });
+    });
   });
 });

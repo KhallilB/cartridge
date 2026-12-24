@@ -55,11 +55,11 @@ impl fmt::Display for PlatformError {
                 actual,
             } => write!(
                 f,
-                "truncated ROM: expected at least {expected_min} bytes, got {actual}"
+                "This isn't a whole game file: it has {actual} bytes and needs at least {expected_min}"
             ),
             Self::InvalidHeaderChecksum { expected, actual } => write!(
                 f,
-                "invalid header checksum: expected 0x{expected:02X}, got 0x{actual:02X}"
+                "This isn't a Game Boy Advance game, or the file is damaged (header check 0x{actual:02X}, expected 0x{expected:02X})"
             ),
             Self::OutOfBounds {
                 offset,
@@ -67,9 +67,9 @@ impl fmt::Display for PlatformError {
                 rom_len,
             } => write!(
                 f,
-                "read out of bounds: offset 0x{offset:X} + {len} exceeds ROM size {rom_len}"
+                "This goes past the end of the game file ({len} bytes at 0x{offset:X}, in a file of {rom_len})"
             ),
-            Self::UnsupportedPlatform(id) => write!(f, "unsupported platform: {id}"),
+            Self::UnsupportedPlatform(id) => write!(f, "Cartridge can't open games for '{id}'"),
         }
     }
 }

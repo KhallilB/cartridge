@@ -311,3 +311,59 @@ describe("App", () => {
     expect(pressReload()).toBe(false);
   });
 });
+
+describe("the browser preview's suggestion", () => {
+  it("is approved in the chat, where its before and after stay", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    expect(card.getByRole("button", { name: "Use Key" })).toBeTruthy();
+    const approve = card.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+
+    expect(await card.findByText("3 changes, saved")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /· v1$/ })).toBeTruthy();
+    const side = (name: string) => card.getByRole("figure", { name }).textContent;
+    await waitFor(() => expect(side("Before")).toContain("CAPTAIN MARA"));
+    expect(side("After")).toContain("WARDEN MARA");
+  });
+
+  it("keeps the last After when a value is past its limit, as the app does", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    fireEvent.change(card.getByRole("textbox", { name: "Level" }), { target: { value: "300" } });
+    expect(await card.findByText("Must be 1 to 100")).toBeTruthy();
+    const after = card.getByRole("figure", { name: "After" });
+    await waitFor(() => expect(after.hasAttribute("data-out-of-date")).toBe(true));
+    expect(after.textContent).toContain("Lv 20");
+  });
+
+  it("shows what was saved instead when it is approved with edits in Records", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const chat = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    fireEvent.click(chat.getByRole("button", { name: "Open record" }));
+    const card = within(await screen.findByRole("region", { name: "Waiting for you" }));
+    fireEvent.change(await card.findByRole("textbox", { name: "Level" }), {
+      target: { value: "33" },
+    });
+    const approve = card.getByRole("button", { name: "Approve with edits" });
+    approve.focus();
+    fireEvent.click(approve);
+
+    expect(await screen.findByText(/approved with your edits$/)).toBeTruthy();
+    const saved = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    expect(saved.getByText("3 changes, saved")).toBeTruthy();
+    expect(saved.getByRole("figure", { name: "After" }).textContent).toContain("Lv 33");
+    // The card in Records is gone, so focus goes to what is left there.
+    const status = within(screen.getByRole("form")).getByText("No changes");
+    await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+});

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APPROVED_WITH_EDITS } from "../approvals/ProposalCard";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { FieldValue } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import {

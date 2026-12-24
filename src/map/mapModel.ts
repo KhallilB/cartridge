@@ -1,5 +1,5 @@
 import type { EntityRecord, FieldValue } from "../inspector/model";
-import type { ParseResult } from "../ipc/types";
+import type { EntitySchema, ParseResult } from "../ipc/types";
 
 const [METATILE_PX, TILE_PX] = [16, 8];
 export { METATILE_PX, TILE_PX };
@@ -38,7 +38,6 @@ export interface MapEventMarker {
   readonly scriptPtr: number;
   readonly scriptOffset: number;
   readonly linkedTrainerId: string | null;
-  readonly linkedTrainerSchema: string | null;
 }
 
 const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
@@ -84,6 +83,15 @@ export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
   });
 }
 
+const LINK = "linked_trainer";
+
+/** The kind of record a person's link opens. */
+export function linkTarget(schemas: readonly EntitySchema[]): string | null {
+  const people = schemas.find((s) => s.id === "map_events");
+  const type = people?.fields.find((f) => f.name === LINK)?.field_type;
+  return type?.kind === "entity_ref" ? type.target_schema : null;
+}
+
 export function parseMapEventRecord(record: EntityRecord): ParseResult<MapEventMarker> {
   if (record.schema_id !== "map_events") return fail("expected map_events schema record");
   const f = record.fields;
@@ -94,9 +102,7 @@ export function parseMapEventRecord(record: EntityRecord): ParseResult<MapEventM
   if (!mapId || localId === null || x === null || y === null) {
     return fail("missing required map event fields");
   }
-  const raw = (k: string) => readText(f, k) ?? "";
-  const linkedTrainerId = raw("linked_trainer_id") || null;
-  const linkedTrainerSchema = linkedTrainerId ? raw("linked_trainer_schema") || null : null;
+  const link = f[LINK];
   return ok({
     id: record.id,
     mapId,
@@ -108,8 +114,7 @@ export function parseMapEventRecord(record: EntityRecord): ParseResult<MapEventM
     trainerRange: readNum(f, "trainer_range") ?? 0,
     scriptPtr: readNum(f, "script_ptr") ?? 0,
     scriptOffset: readNum(f, "script_offset") ?? 0,
-    linkedTrainerId,
-    linkedTrainerSchema,
+    linkedTrainerId: link?.kind === "entity_ref" ? link.value : null,
   });
 }
 

@@ -20,7 +20,6 @@ const EVENTS: readonly MapEventMarker[] = [
     scriptPtr: 0,
     scriptOffset: 0,
     linkedTrainerId: null,
-    linkedTrainerSchema: null,
   },
   {
     id: "0:0:1",
@@ -34,7 +33,6 @@ const EVENTS: readonly MapEventMarker[] = [
     scriptPtr: 0x08001000,
     scriptOffset: 0x1000,
     linkedTrainerId: "7",
-    linkedTrainerSchema: "trainers",
   },
 ];
 

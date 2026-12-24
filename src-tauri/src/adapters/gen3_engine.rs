@@ -7,13 +7,13 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::adapters::gen3::events::{
-    list_map_events, map_events_schema, read_map_event, validate_map_configs, verify_map_groups,
-    MapEventsConfig,
+    list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
 };
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::map_people::{map_events_schema, person_limits, stage_person};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
     notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, FieldPictures,
@@ -693,13 +693,31 @@ impl Gen3Adapter {
         let record = self.read_entity(rom, schema_id, id)?;
         let table = self.profile.tables.records.get(schema_id);
         let party = table.and_then(|t| t.party.as_ref());
+        let limits = if schema_id == "map_events" {
+            let (maps, events, _) = self.map_events_ctx()?;
+            person_limits(rom, maps, events, &record)
+        } else {
+            party.map_or_else(BTreeMap::new, |p| party_limits(p, &record))
+        };
         Ok(RecordView {
             names: names.of(&record),
-            limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
+            limits,
             outcome: table.and_then(|t| outcome(t, names, pictures, &record)),
             record,
             shared: None,
         })
+    }
+
+    fn stage_person(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        let (maps, events, trainers) = self.map_events_ctx()?;
+        let schema = self.schemas.iter().find(|s| s.id == edit.schema_id);
+        let schema = schema.ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
+        let checked = |(field, patch): (&str, BytePatch)| {
+            reject_signature_overlap(&self.checks, field, patch.offset, &patch.bytes)?;
+            Ok(patch)
+        };
+        let patches = stage_person(rom, maps, events, schema, trainers, edit)?;
+        patches.into_iter().map(checked).collect()
     }
 
     /// Callers must have passed `verify_rom_bytes` for this ROM first.
@@ -708,9 +726,10 @@ impl Gen3Adapter {
         rom: &[u8],
         edit: &StagedEdit,
     ) -> Result<Vec<BytePatch>, AdapterError> {
-        if (edit.schema_id == "maps" && self.profile.tables.maps.is_some())
-            || (edit.schema_id == "map_events" && self.profile.tables.map_events.is_some())
-        {
+        if edit.schema_id == "map_events" {
+            return self.stage_person(rom, edit);
+        }
+        if edit.schema_id == "maps" && self.profile.tables.maps.is_some() {
             return Err(AdapterError::ConstraintViolation {
                 field: "*".into(),
                 message: "These records can't be changed".into(),
@@ -722,12 +741,7 @@ impl Gen3Adapter {
             .records
             .get(&edit.schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
-        if edit.changes.is_empty() {
-            return Err(AdapterError::ConstraintViolation {
-                field: "*".into(),
-                message: "There is nothing to change".into(),
-            });
-        }
+        require_changes(edit)?;
         let idx = parse_entity_index(&edit.schema_id, &edit.id, table.count)?;
         let (start, end) = record_span(rom.len(), table, &edit.schema_id, idx)?;
         let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
@@ -929,6 +943,16 @@ impl Gen3Adapter {
         patches.sort_by_key(|p| p.offset);
         Ok(patches)
     }
+}
+
+pub(crate) fn require_changes(edit: &StagedEdit) -> Result<(), AdapterError> {
+    if edit.changes.is_empty() {
+        return Err(AdapterError::ConstraintViolation {
+            field: "*".into(),
+            message: "There is nothing to change".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) struct ResolvedParty {
@@ -1295,7 +1319,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
         schemas.push(map_schema(maps));
     }
     if let Some(ref events) = profile.tables.map_events {
-        schemas.push(map_events_schema(events));
+        schemas.push(map_events_schema(events, &profile.picture_sets));
     }
     schemas
 }
@@ -1657,7 +1681,7 @@ fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, A
     }
 }
 
-fn check_int_bounds(
+pub(crate) fn check_int_bounds(
     field: &str,
     val: i64,
     min: Option<i64>,
@@ -1901,8 +1925,8 @@ pub(crate) mod tests {
             .expect("list events");
         let battle_of = |event: &EntitySummary| {
             let event = adapter.read_entity(&rom, "map_events", &event.id);
-            match event.expect("read event").fields.get("linked_trainer_id") {
-                Some(FieldValue::Text(id)) if !id.is_empty() => format!("(trainer {id})"),
+            match event.expect("read event").fields.get("linked_trainer") {
+                Some(FieldValue::EntityRef(id)) => format!("(trainer {id})"),
                 _ => String::new(),
             }
         };
@@ -2501,7 +2525,7 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 10);
+        assert_eq!(named.len(), 11);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
             let in_game = list.table.as_ref().map(|table| table.count);

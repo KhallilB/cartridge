@@ -214,4 +214,4 @@ fn sign_mark(sign: &[u8; SIGN_SIZE]) -> Option<MapMark> {
 
 #[cfg(test)]
 #[path = "map_look_test.rs"]
-mod tests;
+pub(super) mod tests;

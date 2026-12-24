@@ -112,7 +112,8 @@ describe("records that aren't built like a patrol", () => {
     const result = within(await screen.findByRole("region", { name: "Result" }));
     const trade = result.getByText(/^Trade/).closest("li");
     expect(trade?.textContent).toBe("Trade Courier (0) → to Mason");
-    expect(screen.getByRole("combobox", { name: "Trade" }).textContent).toBe("Mason");
+    const row = await screen.findByRole("combobox", { name: "Trade" });
+    expect(row.textContent).toBe("Mason");
     expect(screen.getByRole("button", { name: "Put trade back to Courier (0)" })).toBeTruthy();
   });
 

@@ -1,0 +1,169 @@
+//! Finds which typed fields a set of ROM bytes belongs to.
+
+use std::ops::Range;
+
+use crate::adapters::gen3::events::{
+    event_label, resolve_object_events, resolve_trainer_from_script, MapEventsConfig,
+    OBJECT_EVENT_SIZE,
+};
+use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
+use crate::adapters::gen3_engine::{record_label, record_span, resolve_party, TableDescriptor};
+use crate::sdk::{AdapterError, EntityId, FieldLocation};
+
+/// (field, offset, length) in a map header. Shared art and layouts are left unnamed.
+const MAP_HEADER_FIELDS: &[(&str, usize, usize)] = &[
+    ("music", 0x10, 2),
+    ("layout_id", 0x12, 2),
+    ("region_map_section_id", 0x14, 1),
+];
+
+/// (field, offset, length) in a character record.
+const OBJECT_EVENT_FIELDS: &[(&str, usize, usize)] = &[
+    ("local_id", 0, 1),
+    ("graphics_id", 1, 1),
+    ("x", 4, 2),
+    ("y", 6, 2),
+    ("elevation", 8, 1),
+    ("movement_type", 9, 1),
+    ("trainer_type", 0x0C, 2),
+    ("trainer_range", 0x0E, 2),
+    ("script_ptr", 0x10, 4),
+    // Pointing at another script can also change who the character battles.
+    ("linked_trainer_id", 0x10, 4),
+    ("flag_id", 0x14, 2),
+];
+/// Opcode and battle type, which decide if a trainer is linked; its id follows.
+const BATTLE_PREFIX_LEN: usize = 2;
+const TRAINER_ID_LEN: usize = 2;
+
+fn touches(ranges: &[Range<usize>], start: usize, len: usize) -> bool {
+    let next = ranges.partition_point(|r| r.end <= start);
+    ranges
+        .get(next)
+        .is_some_and(|r| r.start < start.saturating_add(len))
+}
+
+/// Keeps the parts of one record that are in `ranges`.
+struct Record<'a> {
+    ranges: &'a [Range<usize>],
+    hits: Vec<(String, Range<usize>, bool)>,
+}
+
+impl<'a> Record<'a> {
+    fn new(ranges: &'a [Range<usize>]) -> Self {
+        Self {
+            ranges,
+            hits: Vec::new(),
+        }
+    }
+
+    fn field(&mut self, name: impl Into<String>, start: usize, len: usize) {
+        self.hit(name, start, len, true);
+    }
+
+    fn hit(&mut self, name: impl Into<String>, start: usize, len: usize, stored: bool) {
+        if touches(self.ranges, start, len) {
+            self.hits
+                .push((name.into(), start..start.saturating_add(len), stored));
+        }
+    }
+
+    fn fields(&mut self, layout: &[(&str, usize, usize)], record_start: usize) {
+        for &(name, offset, len) in layout {
+            self.field(name, record_start.saturating_add(offset), len);
+        }
+    }
+
+    fn finish(self, schema_id: &str, id: String, label: String, out: &mut Vec<FieldLocation>) {
+        for (field, bytes, stored) in self.hits {
+            out.push(FieldLocation {
+                schema_id: schema_id.to_owned(),
+                id: EntityId::from(id.as_str()),
+                entity_label: label.clone(),
+                field,
+                bytes,
+                stored,
+            });
+        }
+    }
+}
+
+pub(crate) fn locate_record_fields(
+    rom: &[u8],
+    schema_id: &str,
+    table: &TableDescriptor,
+    ranges: &[Range<usize>],
+    out: &mut Vec<FieldLocation>,
+) -> Result<(), AdapterError> {
+    for idx in 0..table.count {
+        let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+        let rec = rom.get(start..end).unwrap_or_default();
+        let mut record = Record::new(ranges);
+        for f in &table.fields {
+            record.field(f.name.as_str(), start.saturating_add(f.offset), f.length);
+        }
+        if let Some(party) = &table.party {
+            let members = resolve_party(rom, rec, table, party, start)?;
+            for slot in 0..usize::from(members.size) {
+                let member = members
+                    .offset
+                    .saturating_add(slot.saturating_mul(members.stride));
+                let (lvl, species) = (party.lvl_offset, party.species_offset);
+                record.field(format!("party_{slot}_lvl"), member.saturating_add(lvl), 1);
+                record.field(
+                    format!("party_{slot}_species"),
+                    member.saturating_add(species),
+                    2,
+                );
+            }
+        }
+        if !record.hits.is_empty() {
+            let label = record_label(rec, table, idx, rom.len(), start)?;
+            record.finish(schema_id, idx.to_string(), label, out);
+        }
+    }
+    Ok(())
+}
+
+/// `events` is the character table's settings and the number of trainers it can link to.
+pub(crate) fn locate_map_fields(
+    rom: &[u8],
+    maps: &MapTableConfig,
+    events: Option<(&MapEventsConfig, usize)>,
+    ranges: &[Range<usize>],
+    out: &mut Vec<FieldLocation>,
+) -> Result<(), AdapterError> {
+    for (bank, &count) in maps.bank_sizes.iter().enumerate() {
+        for map_idx in 0..count {
+            let header = resolve_map_header_offset(rom, maps, bank, map_idx)?;
+            let id = format!("{bank}:{map_idx}");
+            let mut record = Record::new(ranges);
+            record.fields(MAP_HEADER_FIELDS, header);
+            record.finish("maps", id.clone(), format!("Map {id}"), out);
+
+            let Some((cfg, trainer_count)) = events else {
+                continue;
+            };
+            let (first, bytes) = resolve_object_events(rom, maps, bank, map_idx)?;
+            let events = bytes.as_chunks::<OBJECT_EVENT_SIZE>().0;
+            for (ev_idx, event) in events.iter().enumerate() {
+                let start = first.saturating_add(ev_idx.saturating_mul(OBJECT_EVENT_SIZE));
+                let (script, battle) =
+                    resolve_trainer_from_script(rom, u32_at(event, 0x10)?, cfg, trainer_count);
+                let mut record = Record::new(ranges);
+                record.fields(OBJECT_EVENT_FIELDS, start);
+                if let Some(battle) = &battle {
+                    // Any byte up to the id can stop the script from reaching this battle.
+                    let script = script as usize;
+                    let lead_in = battle.script_pos.saturating_add(BATTLE_PREFIX_LEN);
+                    let id_at = script.saturating_add(lead_in);
+                    record.hit("linked_trainer_id", script, lead_in, false);
+                    record.field("linked_trainer_id", id_at, TRAINER_ID_LEN);
+                }
+                let label = event_label(bank, map_idx, event[0], battle.as_ref());
+                record.finish("map_events", format!("{id}:{ev_idx}"), label, out);
+            }
+        }
+    }
+    Ok(())
+}

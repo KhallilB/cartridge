@@ -107,7 +107,7 @@ pub fn decode_4bpp(
     // Can't overflow: a row is never longer than `tiles`.
     for row in tiles.chunks_exact(tiles_wide * BYTES_PER_4BPP_TILE) {
         for line in 0..TILE_SIDE {
-            for tile in row.chunks_exact(BYTES_PER_4BPP_TILE) {
+            for tile in row.as_chunks::<BYTES_PER_4BPP_TILE>().0 {
                 for pair in tile.as_chunks::<4>().0.get(line).into_iter().flatten() {
                     rgba.extend_from_slice(colour(pair & 0x0F)?);
                     rgba.extend_from_slice(colour(pair >> 4)?);

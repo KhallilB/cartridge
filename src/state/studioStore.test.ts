@@ -507,7 +507,7 @@ describe("StudioStore", () => {
     expect(store.getSnapshot().selection).toEqual({
       schemaId: "records",
       entityId: "rec-a",
-      label: "Record A",
+      label: null,
     });
 
     fake.emit({
@@ -535,5 +535,77 @@ describe("StudioStore", () => {
     await store.connect("proj-2");
     expect(store.getSnapshot().agentFocus).toBeNull();
     expect(store.getSnapshot().selection).toBeNull();
+  });
+
+  async function followed(canFollow = () => true) {
+    const fake = createFakeClient();
+    const store = createStudioStore(fake.client, { canFollow });
+    await store.connect("proj-1");
+    store.setFollowAgent(true);
+    const send = (seq: number, kind: string, payload: unknown) =>
+      fake.emit({ seq, project_id: "proj-1", kind, payload, timestamp_ms: seq });
+    return { store, send };
+  }
+
+  it("never takes the agent's note as a record's name, and keeps a name it has", async () => {
+    const { store, send } = await followed();
+    const focus = { entity_type: "records", entity_id: "rec-a", summary: "Too strong for room 2" };
+    send(1, "agent.focus", focus);
+    expect(store.getSnapshot().selection?.label).toBeNull();
+    expect(store.getSnapshot().agentFocus?.summary).toBe("Too strong for room 2");
+
+    const named = { schemaId: "records", entityId: "rec-a", label: "Moss Guard" };
+    store.selectEntity(named);
+    send(2, "agent.focus", focus);
+    expect(store.getSnapshot().selection).toEqual(named);
+  });
+
+  it("takes the pane an agent points to, and its record, while following", async () => {
+    const { store, send } = await followed();
+    send(1, "ui.navigate", { pane: "map", entity_type: null, entity_id: null });
+    expect(store.getSnapshot().agentPane).toEqual({ tool: "map", record: null, seq: 1 });
+    expect(store.getSnapshot().selection).toBeNull();
+
+    send(2, "ui.navigate", { pane: "records", entity_type: "records", entity_id: "rec-a" });
+    expect(store.getSnapshot().agentPane).toMatchObject({ tool: "entities", seq: 2 });
+    const selection = { schemaId: "records", entityId: "rec-a", label: null };
+    expect(store.getSnapshot().selection).toEqual(selection);
+
+    // The same event again, and an older one.
+    send(2, "ui.navigate", { pane: "bytes" });
+    send(1, "ui.navigate", { pane: "bytes" });
+    expect(store.getSnapshot().agentPane).toMatchObject({ tool: "entities", seq: 2 });
+  });
+
+  it("leaves the pane and record alone when it isn't following, or can't", async () => {
+    let canFollow = false;
+    const { store, send } = await followed(() => canFollow);
+    const target = { pane: "records", entity_type: "records", entity_id: "rec-a" };
+    send(1, "ui.navigate", target);
+    canFollow = true;
+    store.setFollowAgent(false);
+    send(2, "ui.navigate", target);
+    store.setFollowAgent(true);
+    expect(store.getSnapshot()).toMatchObject({ agentPane: null, selection: null });
+
+    send(3, "ui.navigate", { pane: "map" });
+    store.setFollowAgent(false);
+    store.setFollowAgent(true);
+    expect(store.getSnapshot().agentPane).toBeNull();
+  });
+
+  it.each([
+    null,
+    "map",
+    {},
+    { pane: "entities" },
+    { pane: "constructor" },
+    { pane: "records", entity_type: "records" },
+    { pane: "records", entity_type: "records", entity_id: 4 },
+    { pane: "map", entity_type: "records", entity_id: "rec-a" },
+  ])("ignores a pane it can't read: %j", async (payload) => {
+    const { store, send } = await followed();
+    send(1, "ui.navigate", payload);
+    expect(store.getSnapshot()).toMatchObject({ lastSeq: 1, agentPane: null, selection: null });
   });
 });

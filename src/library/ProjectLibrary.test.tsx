@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { Dialog } from "@kb.ui/react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { ProjectLibrary } from "./ProjectLibrary";
 
 afterEach(cleanup);
@@ -188,7 +189,7 @@ describe("ProjectLibrary", () => {
     expect(onOpenAiSetup).toHaveBeenCalledTimes(1);
   });
 
-  it("groups projects by shared base ROM with short SHA, layer badge, and revision count", async () => {
+  it("groups projects by game with short SHA, layer badge, and revision count", async () => {
     setup();
 
     const groupA = await screen.findByRole("region", { name: /CLEAN_HB_A/i });
@@ -289,13 +290,12 @@ describe("ProjectLibrary", () => {
     expect(screen.getByText("Hard Mode")).toBeTruthy();
   });
 
-  it("requires confirmation before deleting and states shared base ROM stays intact", async () => {
+  it("requires confirmation before deleting and says the game file stays", async () => {
     const { invokeCommand } = setup();
     fireEvent.click(await screen.findByRole("button", { name: "Delete Hard Mode" }));
 
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toMatch(/shared base ROM/i);
-    expect(dialog.textContent).toMatch(/sibling projects/i);
+    expect(dialog.textContent).toContain("The game file and its other projects stay.");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     expect(invokeCommand).not.toHaveBeenCalledWith("project_delete", expect.anything());
@@ -309,5 +309,28 @@ describe("ProjectLibrary", () => {
     );
     await waitFor(() => expect(screen.queryByText("Hard Mode")).toBeNull());
     expect(screen.getByText("Balanced Run")).toBeTruthy();
+  });
+
+  it("closes the gap a deleted project leaves, down to the next game", async () => {
+    const motion = stubMotion();
+    stubPlaces((el) => ({
+      top: Math.max(0, [...document.querySelectorAll<HTMLElement>("li")].indexOf(el)) * 30,
+    }));
+    setup();
+    const remove = await screen.findByRole("button", { name: "Delete Hard Mode" });
+    const row = (name: string) => screen.getByText(name).closest("li");
+    const [stays, goes, below] = [row("Balanced Run"), row("Hard Mode"), row("Generic Probe")];
+    act(motion.layout);
+    expect(motion.running(below)).toEqual([]);
+
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+    await waitFor(() => expect(goes?.inert).toBe(true));
+    act(motion.layout);
+    expect(motion.running(below)[0]?.frames[0]?.translate).toBe("0px 30px");
+    expect(motion.running(stays)).toEqual([]);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

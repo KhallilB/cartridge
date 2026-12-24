@@ -2,13 +2,15 @@ import { Button } from "@kb.ui/react";
 import { useState } from "react";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
+import { RoomyList } from "../ui/RoomyList";
 import { SlimAlert } from "../ui/SlimAlert";
 import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { restoreRevision } from "./versionActions";
+import { VersionLine } from "./VersionLine";
+import type { VersionNames } from "./useVersionNames";
+import { restoreRevision, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
 const MAX_TIMELINE_ROWS = 12;
@@ -17,6 +19,7 @@ export interface RevisionTimelineProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly client: StudioClient;
+  readonly names: VersionNames;
   readonly scheme?: SchemeId;
   readonly onCompareRevision: (rev: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -28,6 +31,7 @@ export function RevisionTimeline({
   projectId,
   headRev,
   client,
+  names,
   scheme = DEFAULT_SCHEME_ID,
   onCompareRevision,
   onCommitted,
@@ -38,7 +42,7 @@ export function RevisionTimeline({
   const [error, setError] = useState<string | null>(null);
 
   if (headRev === 0) {
-    return <p className="wb-empty">Nothing has changed yet. Original is the unmodified game.</p>;
+    return <p className="wb-empty">Nothing has changed yet. This is the original game.</p>;
   }
 
   const entries: RevisionEntry[] = Array.from({ length: headRev }, (_, i) => ({
@@ -65,7 +69,7 @@ export function RevisionTimeline({
         type: "success",
       });
     } catch (err) {
-      setError(parseErrorPayload(err).message);
+      setError(whyNotSaved(err));
     } finally {
       setRestoringRev(null);
     }
@@ -80,13 +84,12 @@ export function RevisionTimeline({
       )}
       <div className="crt-timeline">
         <CoreSample side="left" ridges={ridges} showFineDetail />
-        <ol className="crt-timeline-list">
+        <RoomyList className="crt-timeline-list">
           {visibleRevs.map((rev) => {
             const ver = formatVersionLabel(rev);
-            const label = rev === headRev ? `${ver} · current` : ver;
             return (
               <li key={rev} className="crt-timeline-row">
-                <span className="crt-voice-counts">{label}</span>
+                <VersionLine rev={rev} names={names} isCurrent={rev === headRev} />
                 {rev < headRev && (
                   <div className="crt-inspector-buttons">
                     <Button
@@ -107,14 +110,14 @@ export function RevisionTimeline({
                       loading={restoringRev === rev}
                       onClick={() => onBeforeRestore(() => void restore(rev))}
                     >
-                      Restore {ver}
+                      Restore
                     </Button>
                   </div>
                 )}
               </li>
             );
           })}
-        </ol>
+        </RoomyList>
       </div>
     </section>
   );

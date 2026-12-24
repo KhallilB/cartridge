@@ -1,12 +1,11 @@
-import { Input, Select, Switch } from "@kb.ui/react";
+import { Input, NumberField, Select, type SurfaceState, Switch } from "@kb.ui/react";
 import { type ReactElement, useRef, useState } from "react";
 import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
-import { CastValue } from "../ui/cast/CastValue";
-import type { SchemeId } from "../ui/schemes";
 import {
   type FieldValue,
   formatBytes,
   formatPointer,
+  isNumberKind,
   parseBytesText,
   parsePointerText,
   resolveIntBounds,
@@ -19,7 +18,7 @@ export type FieldRendererProps = {
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
   readonly onRawError?: (name: string, err: string | null) => void;
-  readonly scheme?: SchemeId;
+  readonly surfaceState?: SurfaceState;
 };
 export type FieldRenderer = (props: FieldRendererProps) => ReactElement;
 
@@ -51,6 +50,7 @@ function ParsedInput(args: {
       value={text}
       size="sm"
       classNames={MONO}
+      surfaceState={p.surfaceState}
       description={description}
       readOnly={p.readOnly || p.field.constraints.readonly}
       error={err ?? p.error}
@@ -72,35 +72,40 @@ function ParsedInput(args: {
   );
 }
 
-const renderInt: FieldRenderer = ({ field, value, error, readOnly, onChange, scheme }) => {
-  const locked = readOnly || field.constraints.readonly;
+function NumberBox(p: FieldRendererProps) {
+  const [drawn, setDrawn] = useState(0);
+  const { field, value, error, readOnly, onChange, surfaceState } = p;
   const b = resolveIntBounds(field);
-  const k =
-    field.field_type.kind === "u8" || field.field_type.kind === "u16"
-      ? field.field_type.kind
-      : "u32";
-  const num =
-    value.kind === "u8" || value.kind === "u16" || value.kind === "u32" ? value.value : null;
+  const { kind } = field.field_type;
+  const num = isNumberKind(value.kind) && typeof value.value === "number" ? value.value : null;
   return (
-    <CastValue
+    <NumberField
+      key={drawn}
       label={field.label}
+      size="sm"
+      classNames={{ input: "crt-voice-counts" }}
       value={num}
-      step={1}
       min={b?.min}
       max={b?.max}
-      status={locked ? "sealed" : "approved"}
-      readOnly={locked}
+      readOnly={readOnly || field.constraints.readonly}
       error={error}
-      scheme={scheme}
-      onValueChange={(n) => n !== null && onChange({ kind: k, value: n })}
+      surfaceState={surfaceState}
+      onValueChange={(n) => n !== null && isNumberKind(kind) && onChange({ kind, value: n })}
+      // A minus left on its own isn't a value, and kbui would keep showing it.
+      onBlur={({ target }) => {
+        if (target instanceof HTMLInputElement && target.value.trim() === "-") setDrawn(drawn + 1);
+      }}
     />
   );
-};
+}
+const renderInt: FieldRenderer = (p) => <NumberBox {...p} />;
 
 export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>> = {
   u8: renderInt,
   u16: renderInt,
   u32: renderInt,
+  i8: renderInt,
+  i16: renderInt,
   bool: ({ field, value, error, readOnly, onChange }) => (
     <Switch
       label={field.label}
@@ -112,15 +117,18 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       onCheckedChange={(v) => onChange({ kind: "bool", value: v })}
     />
   ),
-  text: ({ field, value, error, readOnly, onChange }) => (
+  text: ({ field, value, error, readOnly, onChange, surfaceState }) => (
     <Input
       label={field.label}
       size="sm"
+      surfaceState={surfaceState}
       value={value.kind === "text" ? value.value : ""}
       error={error}
       readOnly={readOnly || field.constraints.readonly}
       description={
-        field.field_type.kind === "text" ? `Max ${field.field_type.max_len} characters` : undefined
+        field.field_type.kind === "text"
+          ? `Up to ${field.field_type.max_len} characters`
+          : undefined
       }
       onChange={(e) => onChange({ kind: "text", value: e.currentTarget.value })}
     />
@@ -129,13 +137,22 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
     <ParsedInput
       p={p}
       format={(v) => (v.kind === "pointer" ? formatPointer(v.value) : "0x00000000")}
-      description="32-bit hex address"
+      description="An address in the game, in hex"
       parse={parsePointerText}
     />
   ),
-  enum: ({ field, value, error, readOnly, onChange }) => (
+  entity_ref: ({ field, value }) => (
+    <Input
+      label={field.label}
+      size="sm"
+      value={value.kind === "entity_ref" ? value.value : ""}
+      readOnly
+    />
+  ),
+  enum: ({ field, value, error, readOnly, onChange, surfaceState }) => (
     <Select
       label={field.label}
+      surfaceState={surfaceState}
       value={value.kind === "enum" ? value.value : null}
       error={error}
       options={(field.field_type.kind === "enum" ? field.field_type.variants : []).map((v) => ({
@@ -144,6 +161,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       }))}
       readOnly={readOnly || field.constraints.readonly}
       disabled={readOnly || field.constraints.readonly}
+      container={document.body}
       onValueChange={(v) => v !== null && onChange({ kind: "enum", value: v })}
     />
   ),
@@ -153,7 +171,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       <ParsedInput
         p={p}
         format={(v) => (v.kind === "bytes" ? formatBytes(v.value) : "")}
-        description={`${len} bytes (hex)`}
+        description={`${len} bytes, in hex`}
         parse={(t) => parseBytesText(t, len)}
       />
     );

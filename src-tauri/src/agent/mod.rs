@@ -1,5 +1,6 @@
 pub mod config;
 pub mod conversation;
+pub mod guidance;
 pub mod host;
 pub mod local;
 pub mod providers;

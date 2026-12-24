@@ -9,8 +9,9 @@ import { CommandPalette } from "./CommandPalette";
 import { WorkbenchShell, type WorkbenchShellProps } from "./WorkbenchShell";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
 
-function Shell(props: Omit<WorkbenchShellProps, "layout">) {
-  return <WorkbenchShell {...props} layout={useWorkspaceLayout()} />;
+const shellClient = createPreviewStudioClient();
+function Shell(props: Omit<WorkbenchShellProps, "layout" | "client">) {
+  return <WorkbenchShell {...props} client={shellClient} layout={useWorkspaceLayout()} />;
 }
 
 beforeEach(() => {
@@ -101,14 +102,14 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
           query: "Title",
         }),
       );
-      expect(screen.getByText("ROM Title Block")).toBeTruthy();
+      expect(screen.getByText("Game title")).toBeTruthy();
     });
 
     fireEvent.keyDown(input, { key: "Enter" });
     expect(onSelect).toHaveBeenCalledWith({
       schemaId: "rom_sections",
       entityId: "hdr-title",
-      label: "ROM Title Block",
+      label: "Game title",
     });
 
     // Escape closes and restores focus to trigger button.
@@ -137,7 +138,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const store = createStudioStore(client);
     await store.connect(PREVIEW_PROJECT_ID);
 
-    const { rerender } = render(<ActivityStrip state={store.getSnapshot()} />);
+    const { rerender } = render(<ActivityStrip client={client} state={store.getSnapshot()} />);
     expect(screen.getByText("Nothing has happened yet.")).toBeTruthy();
 
     act(() => {
@@ -161,10 +162,67 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       });
     });
 
-    rerender(<ActivityStrip state={store.getSnapshot()} />);
+    rerender(<ActivityStrip client={client} state={store.getSnapshot()} />);
     expect(screen.getByText("#0001")).toBeTruthy();
     expect(screen.getByText("#0002")).toBeTruthy();
     expect(screen.getByText("Inspecting header title")).toBeTruthy();
+  });
+
+  it("names a suggestion by what the agent says it changes", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const patches = [{ offset: 16, bytes: [5] }];
+    const parts = [{ name: "Lives", number: true, can_be_negative: false }];
+    const words = { what_changes: "You start with 5 lives.", parts };
+    for (const [seq, said] of [
+      [1, words],
+      [2, {}],
+    ] as const)
+      client.emitPreviewEvent?.({
+        seq,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "proposal.created",
+        payload: {
+          id: `prop-${seq}`,
+          project_id: PREVIEW_PROJECT_ID,
+          request_id: `agent-${seq}`,
+          expected_revision: 0,
+          status: "pending",
+          reject_reason: null,
+          expires_at: 0,
+          created_at: 0,
+          patch_json: JSON.stringify({ kind: "byte_patches", patches, ...said }),
+        },
+        timestamp_ms: 1,
+      });
+    render(<ActivityStrip client={client} state={store.getSnapshot()} />);
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual([
+      "#0002SuggestionThis suggestion doesn't say what it changes.",
+      "#0001SuggestionYou start with 5 lives.",
+    ]);
+    expect(screen.getByText("You start with 5 lives.").tagName).toBe("BDI");
+  });
+
+  it("names the pane an agent opened as the panel does", async () => {
+    const client = createPreviewStudioClient();
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    for (const [seq, pane] of [
+      [1, "bytes"],
+      [2, "records"],
+    ] as const)
+      client.emitPreviewEvent?.({
+        seq,
+        project_id: PREVIEW_PROJECT_ID,
+        kind: "ui.navigate",
+        payload: { pane, entity_type: null, entity_id: null },
+        timestamp_ms: 1,
+      });
+    render(<ActivityStrip client={client} state={store.getSnapshot()} />);
+    const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
+    expect(rows).toEqual(["#0002Agent openedRecords", "#0001Agent openedBytes"]);
   });
 
   it("keeps desktop Tauri App in idle unopened-project state instead of requesting preview-homebrew", () => {
@@ -315,7 +373,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     field.focus();
 
     fireEvent.keyDown(window, { key: "k", metaKey: true });
-    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Game title/ }));
     await waitFor(() => expect(field.isConnected).toBe(false));
     const drawer = screen.getByRole("complementary", { name: "Records panel" });
     await waitFor(() => expect(document.activeElement).toBe(drawer));
@@ -395,6 +453,29 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(screen.getByText("Open a game to search its records.")).toBeTruthy();
   });
 
+  it("says why a game has no records to find, as the project reports it", async () => {
+    const client = createPreviewStudioClient("unknown");
+    const store = createStudioStore(client);
+    await store.connect(PREVIEW_PROJECT_ID);
+    const state = store.getSnapshot();
+    if (state.connection.status !== "ready") throw new Error("not connected");
+    const reason =
+      "Cartridge knows a different version of Lantern Keep. Start a project from that version to see its records";
+    const capabilities = [{ kind: "entity_read" as const, available: false, reason }];
+    const project = { ...state.connection.project, capabilities };
+    render(
+      <CommandPalette
+        open={true}
+        client={client}
+        state={{ ...state, connection: { ...state.connection, project } }}
+        onSelect={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText(new RegExp(`^${reason}. You can still play it`))).toBeTruthy();
+    expect(screen.queryByText(/doesn't know this game/)).toBeNull();
+  });
+
   it("traps Tab and Shift+Tab focus inside the open CommandPalette", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);
@@ -415,10 +496,10 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     const input = screen.getByRole("combobox", { name: "Search records" });
     await waitFor(() => {
-      expect(screen.getByText("Header Complement Check")).toBeTruthy();
+      expect(screen.getByText("Salt Road Caravan")).toBeTruthy();
     });
 
-    const lastOption = screen.getByRole("button", { name: /Header Complement Check/i });
+    const lastOption = screen.getByRole("button", { name: /Salt Road Caravan/i });
     expect(document.activeElement).toBe(input);
 
     // Shift+Tab from input wraps to last option inside dialog.
@@ -430,7 +511,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     expect(document.activeElement).toBe(input);
 
     // ArrowDown scrolls the newly active option into view.
-    const secondOption = screen.getByRole("button", { name: /ROM Title Block/i });
+    const secondOption = screen.getByRole("button", { name: /Game title/i });
     const scrollSpy = vi.fn();
     secondOption.scrollIntoView = scrollSpy;
     fireEvent.keyDown(input, { key: "ArrowDown" });

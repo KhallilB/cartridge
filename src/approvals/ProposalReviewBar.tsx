@@ -1,24 +1,33 @@
-import type { ProposalSummary } from "../ipc/types";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import type { EntityRecord } from "../inspector/model";
+import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { ProposalCard, type ProposalCardProps } from "./ProposalCard";
-import { parseProposalPayload } from "./model";
+import { isEditTo, parseProposalPayload, recordEditsIn } from "./model";
 
-export interface ProposalReviewBarProps extends Omit<ProposalCardProps, "proposal" | "links"> {
+type CardProps = Omit<
+  ProposalCardProps,
+  "proposal" | "links" | "schemas" | "openRecord" | "onBeforeApprove" | "onInUse"
+>;
+
+export interface ProposalReviewBarProps extends CardProps {
+  /** The open record and its kind. */
+  readonly schema?: EntitySchema;
+  readonly record?: EntityRecord;
+  /** Every kind, to label a suggestion's other records. */
+  readonly schemas?: readonly EntitySchema[];
   readonly proposals: readonly ProposalSummary[];
+  readonly onBeforeApprove?: (proposalId: string, run: () => void) => void;
 }
 
-/** Suggestions still waiting for the open record; the chat holds the project-wide ones. */
-export function ProposalReviewBar({ proposals, ...card }: ProposalReviewBarProps) {
-  const { schema, record } = card;
-  const visible = proposals.filter((p) => {
-    if (p.status !== "pending") return false;
-    const parsed = parseProposalPayload(p.patch_json);
-    if (!parsed.ok || parsed.value.kind !== "entity_fields") return false;
-    const { schemaId, entityId } = parsed.value;
-    return schemaId === schema?.id && entityId === record?.id;
-  });
-  if (visible.length === 0) return null;
+const editsOf = (patchJson: string) => recordEditsIn(parseProposalPayload(patchJson));
+
+function Waiting({ children }: { readonly children: ReactNode }) {
+  const list = useRef<HTMLElement>(null);
+  useMakeRoom(list);
   return (
     <section
+      ref={list}
       className="crt-proposal-list"
       aria-label="Waiting for you"
       onKeyDown={(e) => {
@@ -26,9 +35,46 @@ export function ProposalReviewBar({ proposals, ...card }: ProposalReviewBarProps
         if (e.key === "Enter" && e.target instanceof HTMLInputElement) e.preventDefault();
       }}
     >
-      {visible.map((proposal) => (
-        <ProposalCard key={proposal.id} {...card} proposal={proposal} />
-      ))}
+      {children}
     </section>
+  );
+}
+
+/**
+ * Suggestions still waiting for the open record; the chat holds the project-wide ones. One made for
+ * another version can't be approved, so it only stays while the person's edits or answer are in it.
+ */
+export function ProposalReviewBar(props: ProposalReviewBarProps) {
+  const { proposals, schema, record, schemas, onBeforeApprove, ...card } = props;
+  const known = useMemo(() => schemas ?? (schema && [schema]), [schemas, schema]);
+  const [inUse, setInUse] = useState<ReadonlySet<string>>(new Set());
+  const onInUse = useCallback((id: string, isInUse: boolean) => {
+    setInUse((all) => {
+      if (all.has(id) === isInUse) return all;
+      const others = [...all].filter((other) => other !== id);
+      return new Set(isInUse ? [...others, id] : others);
+    });
+  }, []);
+  const visible = proposals.filter(
+    (p) =>
+      p.status === "pending" &&
+      (p.expected_revision === props.headRev || inUse.has(p.id)) &&
+      editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
+  );
+  if (!record || visible.length === 0) return null;
+  return (
+    <Waiting>
+      {visible.map((proposal) => (
+        <ProposalCard
+          key={proposal.id}
+          {...card}
+          proposal={proposal}
+          schemas={known}
+          openRecord={record}
+          onInUse={onInUse}
+          onBeforeApprove={onBeforeApprove && ((run) => onBeforeApprove(proposal.id, run))}
+        />
+      ))}
+    </Waiting>
   );
 }

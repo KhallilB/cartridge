@@ -4,6 +4,7 @@ export const STUDIO_EVENT_CHANNEL = "studio-event";
 
 export type KnownStudioEventKind =
   | "agent.focus"
+  | "ui.navigate"
   | "proposal.created"
   | "proposal.rejected"
   | "revision.committed"
@@ -136,15 +137,16 @@ export interface ExportedPatch {
   readonly size: number;
 }
 
+export type NumberKind = "u8" | "u16" | "u32" | "i8" | "i16";
+
 export type FieldType =
-  | { readonly kind: "u8" }
-  | { readonly kind: "u16" }
-  | { readonly kind: "u32" }
+  | { readonly kind: NumberKind }
   | { readonly kind: "bool" }
   | { readonly kind: "text"; readonly max_len: number }
   | { readonly kind: "pointer" }
   | { readonly kind: "enum"; readonly variants: readonly string[] }
-  | { readonly kind: "bytes"; readonly len: number };
+  | { readonly kind: "bytes"; readonly len: number }
+  | { readonly kind: "entity_ref"; readonly target_schema: string };
 
 export interface FieldConstraints {
   readonly min: number | null;
@@ -152,11 +154,22 @@ export interface FieldConstraints {
   readonly readonly: boolean;
 }
 
+/** How a value is shown. Ids and groups come from the game's profile. */
+export interface FieldDisplay {
+  readonly short_label: string | null;
+  readonly group: string | null;
+  readonly member: number | null;
+  readonly names: string | null;
+  readonly picture: string | null;
+  readonly technical: boolean;
+}
+
 export interface FieldDescriptor {
   readonly name: string;
   readonly label: string;
   readonly field_type: FieldType;
   readonly constraints: FieldConstraints;
+  readonly display?: FieldDisplay;
 }
 
 export interface EntitySchema {
@@ -212,6 +225,14 @@ export interface CheckpointRecord {
   readonly summary: string;
   readonly blob_sha256: string;
   readonly created_at: number;
+}
+
+/** What a saved version is called, as the runtime decides it. */
+export interface VersionName {
+  readonly rev: number;
+  readonly name: string;
+  /** An agent's own sentence, which Cartridge can't check. */
+  readonly byAgent: boolean;
 }
 
 export type CheckpointPinnedEvent = StudioEvent & {

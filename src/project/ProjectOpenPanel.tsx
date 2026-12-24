@@ -32,16 +32,14 @@ type Projects =
 
 const IDLE: Action = { status: "idle" };
 
-/** Strips the runtime's error-class prefix, which means nothing to a reader. */
-const reason = (err: unknown) =>
-  parseErrorPayload(err).message.replace(/^invalid (params|input): /, "");
+const reason = (err: unknown) => parseErrorPayload(err).message;
 
 function importFailure(err: unknown, path: string | null): Action {
   if (parseErrorPayload(err).code === "ROM_ALREADY_IMPORTED") {
     return {
       status: "failed",
       title: "You already have this game",
-      message: `Open it from the list instead: ${reason(err)}.`,
+      message: `${reason(err)}. Open it from the list.`,
     };
   }
   const title = path ? `${fileName(path)} can't be opened` : "The file picker didn't open";
@@ -150,7 +148,7 @@ export function ProjectOpenPanel({
           focusableWhenDisabled
           onClick={() => void openRom()}
         >
-          Open a ROM
+          Open a game
         </Button>
       </div>
 

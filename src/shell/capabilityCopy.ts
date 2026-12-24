@@ -1,6 +1,6 @@
-import type { CapabilityKind } from "../ipc/types";
+import type { CapabilityDescriptor } from "../ipc/types";
 
-const descriptions: Record<CapabilityKind, readonly [string, string]> = {
+const descriptions: Readonly<Record<string, readonly [string, string]>> = {
   hex_inspect: ["bytes", "Read the game's bytes"],
   byte_diff: ["comparison", "See what changed between versions"],
   entity_read: ["records", "Browse records"],
@@ -10,7 +10,14 @@ const descriptions: Record<CapabilityKind, readonly [string, string]> = {
   playtest: ["emulator", "Play the game"],
 };
 
-export function capabilityCopy(kind: CapabilityKind) {
-  if (Object.hasOwn(descriptions, kind)) return descriptions[kind];
+export function capabilityCopy(kind: string) {
+  const known = Object.hasOwn(descriptions, kind) ? descriptions[kind] : undefined;
+  if (known) return known;
   return [kind.replace(/[_-]+/g, " ").trim() || "unknown feature", null] as const;
+}
+
+/** Why this game shows no records, then what a person can do anyway. */
+export function whyNoRecords(capabilities: readonly CapabilityDescriptor[]): string {
+  const reason = capabilities.find(({ kind }) => kind === "entity_read")?.reason;
+  return `${reason ?? "This game has no records to show"}. You can still play it and look at its bytes. You can ask an agent for a change in your own words, once you connect one.`;
 }

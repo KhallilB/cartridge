@@ -1,0 +1,35 @@
+/*
+ * A square whose size is known before the picture is. The padding centres a picture of any shape,
+ * with every dot the same whole number of pixels when there is room for that.
+ */
+.crt-sprite {
+  --crt-sprite-size: 64px;
+  --crt-sprite-fit: calc(
+    var(--crt-sprite-size) /
+    max(var(--crt-sprite-columns), var(--crt-sprite-rows))
+  );
+  --crt-sprite-dot: max(round(down, var(--crt-sprite-fit), 1px), min(var(--crt-sprite-fit), 1px));
+  display: block;
+  flex: none;
+  box-sizing: border-box;
+  width: var(--crt-sprite-size);
+  height: var(--crt-sprite-size);
+  padding: calc((var(--crt-sprite-size) - var(--crt-sprite-rows) * var(--crt-sprite-dot)) / 2)
+    calc((var(--crt-sprite-size) - var(--crt-sprite-columns) * var(--crt-sprite-dot)) / 2);
+  object-fit: contain;
+  image-rendering: pixelated;
+  background: #2f3239;
+  border-radius: var(--crt-radius-control);
+}
+.crt-sprite[data-scale="2"] {
+  --crt-sprite-size: 128px;
+}
+.crt-sprite[data-scale="0.5"] {
+  --crt-sprite-size: 32px;
+  border-radius: var(--crt-radius-mark);
+}
+/* Hard edges on a picture that shrinks would drop dots on a screen that isn't Retina. */
+.crt-sprite[data-dots="many"],
+.crt-sprite[data-scale="0.5"]:not([data-dots="few"]) {
+  image-rendering: auto;
+}

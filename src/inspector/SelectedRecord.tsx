@@ -3,21 +3,25 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
+import type { RecordView } from "../outcome/model";
+import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
-import { type EntityRecord, parseEntityGetResponse } from "./model";
+import { recordLabel } from "./model";
+import { readRecord } from "./readRecords";
+import { useListedName } from "./useListedName";
+import type { EditGuard } from "./useUnsavedEdits";
 
+type Loaded = {
+  readonly status: "ready";
+  readonly entityKey: string;
+  readonly rev: number;
+} & RecordView;
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly entityKey: string;
-      readonly rev: number;
-      readonly record: EntityRecord;
-    };
+  | Loaded;
 
 /** Loads the selected record at the latest version and keeps its editor mounted across reloads. */
 export function SelectedRecord({
@@ -31,7 +35,7 @@ export function SelectedRecord({
   onUnsavedChange,
   agentFocus,
   followAgent,
-  scheme,
+  canFollow,
   title,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
@@ -39,85 +43,66 @@ export function SelectedRecord({
   readonly entityId: string;
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
-  readonly onBeforeCommit: (run: () => void) => void;
+  readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   readonly onNotify: (notice: InspectorNotice) => void;
-  readonly onUnsavedChange: (unsaved: boolean) => void;
+  readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
-  readonly scheme: SchemeId;
-  readonly title: string;
+  readonly canFollow?: () => boolean;
+  /** Shown until the list says what it calls this record. Null when an agent picked it. */
+  readonly title: string | null;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
   const [load, setLoad] = useState<LoadState>({ status: "loading", entityKey });
   useEffect(() => {
     let active = true;
-    // Keep the loaded inspector mounted while refreshing a new revision of the same entity.
-    setLoad((prev) =>
-      prev.status === "ready" && prev.entityKey === entityKey
-        ? prev
-        : { status: "loading", entityKey },
+    setLoad({ status: "loading", entityKey });
+    void readRecord(client, projectId, schema.id, entityId, rev).then(
+      (view) => active && setLoad({ status: "ready", entityKey, rev, ...view }),
+      (e) =>
+        active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
     );
-    void client
-      .invokeCommand("entity_get", {
-        project_id: projectId,
-        schema_id: schema.id,
-        entity_id: entityId,
-        rev,
-      })
-      .then((raw) => {
-        if (!active) return;
-        const parsed = parseEntityGetResponse(raw);
-        if (!parsed.ok) {
-          setLoad({ status: "error", entityKey, message: parsed.error });
-          return;
-        }
-        const { project_id, rev: loadedRev, record } = parsed.value;
-        if (
-          project_id !== projectId ||
-          loadedRev !== rev ||
-          record.schema_id !== schema.id ||
-          record.id !== entityId
-        ) {
-          setLoad({
-            status: "error",
-            entityKey,
-            message: "The reply was for a different record",
-          });
-          return;
-        }
-        setLoad({ status: "ready", entityKey, rev: loadedRev, record });
-      })
-      .catch(
-        (e) =>
-          active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
-      );
     return () => {
       active = false;
     };
   }, [client, entityId, entityKey, projectId, rev, schema.id]);
-  if (load.entityKey !== entityKey || load.status === "loading")
-    return <p className="wb-empty">Loading…</p>;
-  if (load.status === "error")
+  const listedName = useListedName(client, projectId, schema.id, entityId, rev);
+  const lists = schema.fields.flatMap((field) => field.display?.names ?? []);
+  const names = useNames(client, projectId, rev, lists);
+  // A record and its names change together, so the last pair stays until the next is complete.
+  const [shown, setShown] = useState<{ readonly record: Loaded; readonly names: Names } | null>(
+    null,
+  );
+  if (load.status === "ready" && load.entityKey === entityKey && load.rev === rev && names) {
+    if (shown?.record !== load || shown.names !== names) setShown({ record: load, names });
+  }
+  if (load.status === "error" && load.entityKey === entityKey)
     return (
       <SlimAlert tone="danger" title="This record can't be read.">
         {load.message}
       </SlimAlert>
     );
+  if (shown?.record.entityKey !== entityKey) return <p className="wb-empty">Loading…</p>;
   return (
     <SchemaInspector
       projectId={projectId}
-      rev={load.rev}
-      refreshing={load.rev !== rev}
+      rev={shown.record.rev}
+      refreshing={shown.record.rev !== rev}
       schema={schema}
-      record={load.record}
-      title={title}
-      scheme={scheme}
+      schemas={ready.schemas}
+      record={shown.record.record}
+      limits={shown.record.limits}
+      outcome={shown.record.outcome}
+      names={shown.names}
+      ownNames={shown.record.names}
+      title={listedName ?? title ?? recordLabel(schema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}
       agentFocus={agentFocus}
       followAgent={followAgent}
+      canFollow={canFollow}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
       onReload={() => {

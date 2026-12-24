@@ -21,7 +21,7 @@ async fn setup(label: &str) -> (Arc<EmulatorService>, Arc<CommandRegistry>, Comm
     ));
     let _ = std::fs::remove_dir_all(&dir);
     let events = EventBus::default();
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let rom = build_battery_rom(b"CHB0");
     writer

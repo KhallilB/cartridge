@@ -14,6 +14,8 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
 - **Canonical design language (ADR-0006):** All WebView UI (`src/`) builds on `@kb.ui/*` `0.15` plus Cartridge's cast layer per `docs/design-language.md` ("you can see into it; colour means decided"). Never rebuild standard `kbui` controls or violate the six "Where to hold back" rules.
 - **ADR precedence:** Any consequential change to process topology, trust boundaries, SQLite/profile schemas, or major dependencies requires an ADR in `docs/adrs/` following `docs/adrs/README.md` and `docs/adrs/TEMPLATE.md`.
 - **No retail ROMs in git:** Never commit `.gba`, `.sav`, `.bps`, or copyrighted game assets. All automated tests use original clean-room homebrew fixtures.
+  - A real-game test is allowed only as an opt-in extra: `#[ignore]`d, path from an env var such as `CARTRIDGE_EMERALD_ROM`, never run in CI, with a made-up game covering the same behavior on every build.
+  - Never copy values, names, or text from a real game into tests, commit messages, pull requests, or docs.
 
 ## Verification
 

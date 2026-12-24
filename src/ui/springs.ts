@@ -96,3 +96,30 @@ export function stepSpring(
     ? { value: target, velocity: 0, settled: true }
     : { value: target + y, velocity: v, settled: false };
 }
+
+const FRAME = 1 / 60;
+const MAX_FRAMES = 90;
+
+/** Where a spring on its way to 0 is at each frame. It ends on 0 once within `unseen` of it. */
+export function springPath(
+  from: SpringState,
+  config: SpringConfig,
+  unseen: number,
+): readonly number[] {
+  const path = [from.value];
+  let state = from;
+  while (path.length < MAX_FRAMES) {
+    state = stepSpring(state, 0, config, FRAME, false);
+    if (Math.abs(state.value) < unseen && Math.abs(state.velocity * FRAME) < unseen) break;
+    path.push(state.value);
+  }
+  return [...path, 0];
+}
+
+/** The same spring after `seconds`, however long that is. */
+export function springAfter(from: SpringState, config: SpringConfig, seconds: number): SpringState {
+  let state = from;
+  for (let left = seconds; left > 0; left -= 0.1)
+    state = stepSpring(state, 0, config, Math.min(left, 0.1), false);
+  return state;
+}

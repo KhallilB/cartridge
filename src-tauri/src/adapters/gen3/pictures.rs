@@ -6,7 +6,7 @@ use crate::adapters::gba_codec::{
     add_off, codec, decode_4bpp, decode_bgr555_palette, decompress_lz77, rom_slice,
     BYTES_PER_PALETTE, LZ77_MAGIC, TILE_SIDE,
 };
-use crate::adapters::gen3::map::{u16_at, u32_at};
+use crate::adapters::gen3::map::{read_u32, u16_at, u32_at};
 use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError};
 use crate::sdk::{AdapterError, Picture};
 
@@ -15,12 +15,21 @@ const ENTRY_SIZE: usize = 8;
 /// The screen is 240 by 160, so a larger picture is a mistake.
 const MAX_SIDE: u16 = 256;
 
+const ADDRESS_SIZE: usize = 4;
+/// Every sprite's entry starts with this, so a list without it is the wrong list.
+const SPRITE_MARKER: u16 = 0xFFFF;
+const SPRITE_SIZE: usize = 36;
+/// A sprite gives its own size, so a larger one is damage.
+const MAX_SPRITE_SIDE: u16 = 128;
+
 /// Pictures behind a field's numbers. Each format says how its pictures are stored.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "format")]
 pub enum PictureSetConfig {
     #[serde(rename = "lz77_4bpp")]
     CompressedTiles(CompressedTiles),
+    #[serde(rename = "object_sprites")]
+    ObjectSprites(ObjectSprites),
 }
 
 /// Two tables of numbered entries, one for tiles and one for colours.
@@ -72,6 +81,96 @@ impl CompressedTiles {
     }
 }
 
+/// A list of addresses of sprites, and a table of colours that each sprite picks from by tag.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ObjectSprites {
+    pub sprites: usize,
+    pub count: usize,
+    pub palettes: usize,
+    pub palette_count: usize,
+}
+
+/// A sprite whose size, first frame and colours are all in the file.
+struct Sprite<'a> {
+    width: u16,
+    height: u16,
+    tiles: &'a [u8],
+    colours: &'a [u8],
+}
+
+impl ObjectSprites {
+    fn check(&self, rom: &[u8]) -> Result<(), AdapterError> {
+        self.palette_table(rom)?;
+        for index in 0..self.count {
+            self.entry(rom, index)?;
+        }
+        Ok(())
+    }
+
+    fn entry<'a>(&self, rom: &'a [u8], index: usize) -> Result<&'a [u8], AdapterError> {
+        let address_at = add_off(self.sprites, index.saturating_mul(ADDRESS_SIZE))?;
+        let entry = pointed_at(rom, read_u32(rom, address_at)?, SPRITE_SIZE)?;
+        if u16_at(entry, 0)? != SPRITE_MARKER {
+            return Err(codec(format!("sprite {index} has no marker")));
+        }
+        Ok(entry)
+    }
+
+    /// Checks everything a drawing needs without decoding a pixel.
+    fn sprite<'a>(&self, rom: &'a [u8], index: usize) -> Result<Sprite<'a>, AdapterError> {
+        let entry = self.entry(rom, index)?;
+        let (width, height) = (u16_at(entry, 8)?, u16_at(entry, 10)?);
+        if !whole_tiles(width, MAX_SPRITE_SIDE) || !whole_tiles(height, MAX_SPRITE_SIDE) {
+            return Err(codec(format!(
+                "sprite {index} can't be {width} by {height}"
+            )));
+        }
+        let len = usize::from(width) * usize::from(height) / 2;
+        let frame = pointed_at(rom, u32_at(entry, 28)?, ENTRY_SIZE)?;
+        if usize::from(u16_at(frame, 4)?) < len {
+            return Err(codec(format!(
+                "sprite {index}'s first frame is shorter than its size needs"
+            )));
+        }
+        Ok(Sprite {
+            width,
+            height,
+            tiles: pointed_at(rom, u32_at(frame, 0)?, len)?,
+            colours: self.colours(rom, u16_at(entry, 2)?)?,
+        })
+    }
+
+    fn palette_table<'a>(&self, rom: &'a [u8]) -> Result<&'a [[u8; ENTRY_SIZE]], AdapterError> {
+        let len = self.palette_count.saturating_mul(ENTRY_SIZE);
+        Ok(rom_slice(rom, self.palettes, len)?.as_chunks().0)
+    }
+
+    /// The first match, as in the game.
+    fn colours<'a>(&self, rom: &'a [u8], tag: u16) -> Result<&'a [u8], AdapterError> {
+        let mut palettes = self.palette_table(rom)?.iter();
+        let tagged =
+            palettes.find(|&&[.., low, high, _, _]| u16::from_le_bytes([low, high]) == tag);
+        let palette = tagged.ok_or_else(|| codec(format!("no colours have the tag {tag}")))?;
+        pointed_at(rom, u32_at(palette, 0)?, BYTES_PER_PALETTE)
+    }
+
+    fn draw(&self, rom: &[u8], index: usize) -> Result<Picture, AdapterError> {
+        let sprite = self.sprite(rom, index)?;
+        let colours = decode_bgr555_palette(sprite.colours)?;
+        let tiles_wide = usize::from(sprite.width) / TILE_SIDE;
+        Ok(Picture {
+            width: sprite.width,
+            height: sprite.height,
+            rgba: decode_4bpp(sprite.tiles, &colours, tiles_wide)?,
+        })
+    }
+}
+
+fn pointed_at(rom: &[u8], address: u32, len: usize) -> Result<&[u8], AdapterError> {
+    rom_slice(rom, gba_ptr_to_offset(address, rom.len())?, len)
+}
+
 /// Where entry `index`'s data starts, once the entry holds its own number and its data is compressed.
 fn entry_data(
     rom: &[u8],
@@ -100,21 +199,32 @@ pub(crate) fn validate_picture_sets(
     sets: &BTreeMap<String, PictureSetConfig>,
     rom_size: usize,
 ) -> Result<(), ProfileLoadError> {
-    for (id, PictureSetConfig::CompressedTiles(set)) in sets {
-        let len = set.count.checked_mul(ENTRY_SIZE).filter(|&len| len > 0);
-        let fits = |table: usize| {
-            len.and_then(|len| table.checked_add(len))
+    for (id, config) in sets {
+        // Each table's start, entries and entry size.
+        let tables = match config {
+            PictureSetConfig::CompressedTiles(set) => [
+                (set.pictures, set.count, ENTRY_SIZE),
+                (set.palettes, set.count, ENTRY_SIZE),
+            ],
+            PictureSetConfig::ObjectSprites(set) => [
+                (set.sprites, set.count, ADDRESS_SIZE),
+                (set.palettes, set.palette_count, ENTRY_SIZE),
+            ],
+        };
+        let fits = |(start, count, size): (usize, usize, usize)| {
+            let len = count.checked_mul(size).filter(|&len| len > 0);
+            len.and_then(|len| start.checked_add(len))
                 .is_some_and(|end| end <= rom_size)
         };
-        if !fits(set.pictures) || !fits(set.palettes) {
+        if !tables.into_iter().all(fits) {
             return Err(ProfileLoadError(format!(
                 "picture set '{id}' table is empty or exceeds rom_size {rom_size}"
             )));
         }
-        let fits_tiles = |side: u16| {
-            (1..=MAX_SIDE).contains(&side) && usize::from(side).is_multiple_of(TILE_SIDE)
+        let PictureSetConfig::CompressedTiles(set) = config else {
+            continue;
         };
-        if !fits_tiles(set.width) || !fits_tiles(set.height) {
+        if !whole_tiles(set.width, MAX_SIDE) || !whole_tiles(set.height, MAX_SIDE) {
             return Err(ProfileLoadError(format!(
                 "picture set '{id}' width and height must be multiples of 8, up to {MAX_SIDE}"
             )));
@@ -123,12 +233,16 @@ pub(crate) fn validate_picture_sets(
     Ok(())
 }
 
+fn whole_tiles(side: u16, most: u16) -> bool {
+    (1..=most).contains(&side) && usize::from(side).is_multiple_of(TILE_SIDE)
+}
+
 /// A set ready to draw from. Opening it checks every entry once for all its pictures.
 #[derive(Clone, Copy)]
 pub(crate) struct PictureReader<'a> {
     rom: &'a [u8],
     id: &'a str,
-    set: &'a CompressedTiles,
+    set: &'a PictureSetConfig,
 }
 
 impl<'a> PictureReader<'a> {
@@ -137,17 +251,27 @@ impl<'a> PictureReader<'a> {
         id: &'a str,
         config: &'a PictureSetConfig,
     ) -> Result<Self, AdapterError> {
-        let PictureSetConfig::CompressedTiles(set) = config;
-        set.check(rom)?;
-        Ok(Self { rom, id, set })
+        match config {
+            PictureSetConfig::CompressedTiles(set) => set.check(rom),
+            PictureSetConfig::ObjectSprites(set) => set.check(rom),
+        }?;
+        Ok(Self {
+            rom,
+            id,
+            set: config,
+        })
     }
 
     pub(crate) fn id(&self) -> &'a str {
         self.id
     }
 
+    /// Cheap enough to ask for everyone on a map.
     pub(crate) fn has(&self, picture: u32) -> bool {
-        self.index(picture).is_some()
+        self.index(picture).is_some_and(|index| match self.set {
+            PictureSetConfig::CompressedTiles(_) => true,
+            PictureSetConfig::ObjectSprites(set) => set.sprite(self.rom, index).is_ok(),
+        })
     }
 
     pub(crate) fn draw(&self, picture: u32) -> Result<Picture, AdapterError> {
@@ -157,12 +281,19 @@ impl<'a> PictureReader<'a> {
                 set: self.id.to_owned(),
                 id: picture,
             })?;
-        self.set.draw(self.rom, index)
+        match self.set {
+            PictureSetConfig::CompressedTiles(set) => set.draw(self.rom, index),
+            PictureSetConfig::ObjectSprites(set) => set.draw(self.rom, index),
+        }
     }
 
     fn index(&self, picture: u32) -> Option<usize> {
         let index = usize::try_from(picture).ok()?;
-        (index < self.set.count).then_some(index)
+        let count = match self.set {
+            PictureSetConfig::CompressedTiles(set) => set.count,
+            PictureSetConfig::ObjectSprites(set) => set.count,
+        };
+        (index < count).then_some(index)
     }
 }
 
@@ -188,7 +319,7 @@ mod tests {
     const DATA_AT: usize = 0x0D80;
     const UNUSED_AT: usize = 0x0600;
 
-    const CLEAR: [u8; 4] = [0, 0, 0, 0];
+    pub(super) const CLEAR: [u8; 4] = [0, 0, 0, 0];
 
     /// Compressed data that never refers back to earlier bytes.
     fn compress(bytes: &[u8]) -> Vec<u8> {
@@ -202,7 +333,7 @@ mod tests {
     }
 
     /// Colour 1 is red, 2 green, 3 blue.
-    fn palette() -> Vec<u8> {
+    pub(super) fn palette() -> Vec<u8> {
         let mut raw = vec![0; 32];
         for (i, colour) in [0x001Fu16, 0x03E0, 0x7C00].iter().enumerate() {
             raw[2 + i * 2..4 + i * 2].copy_from_slice(&colour.to_le_bytes());
@@ -210,17 +341,17 @@ mod tests {
         raw
     }
 
-    fn opaque(index: u8) -> [u8; 4] {
+    pub(super) fn opaque(index: u8) -> [u8; 4] {
         let mut rgba = [0, 0, 0, 255];
         rgba[usize::from(index) - 1] = 255;
         rgba
     }
 
-    fn one_colour_tile(index: u8) -> [u8; 32] {
+    pub(super) fn one_colour_tile(index: u8) -> [u8; 32] {
         [index << 4 | index; 32]
     }
 
-    fn point_to(rom: &mut [u8], entry: usize, data: usize) {
+    pub(super) fn point_to(rom: &mut [u8], entry: usize, data: usize) {
         let address = GBA_ROM_BASE_ADDR + u32::try_from(data).expect("offset");
         rom[entry..entry + 4].copy_from_slice(&address.to_le_bytes());
     }
@@ -397,7 +528,9 @@ mod tests {
         let resize = |change: fn(&mut CompressedTiles)| {
             load(&|p| {
                 let set = p.picture_sets.get_mut("trainers").expect("set");
-                let PictureSetConfig::CompressedTiles(set) = set;
+                let PictureSetConfig::CompressedTiles(set) = set else {
+                    panic!("expected compressed tiles");
+                };
                 change(set);
             })
         };
@@ -472,3 +605,7 @@ mod tests {
         assert_eq!((trainers, members), (855, 1825));
     }
 }
+
+#[cfg(test)]
+#[path = "sprites_test.rs"]
+pub(super) mod sprite_tests;

@@ -5,6 +5,9 @@ use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3::events::tests::write_ptr;
 use crate::adapters::gen3::events::LookConfig;
 use crate::adapters::gen3::map_names::tests::{ship as named_ship, BYSTANDER, FIGHTER};
+use crate::adapters::gen3::names::NameListConfig;
+use crate::adapters::gen3::pictures::sprite_tests::{put_colours, put_sprite};
+use crate::adapters::gen3::pictures::{ObjectSprites, PictureSetConfig};
 use crate::adapters::gen3_engine::tests::retail_emerald;
 use crate::adapters::gen3_engine::{Gen3Adapter, Gen3Profile, ProfileLoadError};
 use Direction::{Down, Left, Right, Up};
@@ -16,6 +19,14 @@ const GRID: usize = 0x1300;
 const DOORS_AT: usize = 0x1380;
 const SIGNS_AT: usize = 0x13A0;
 const STEP_TRIGGERS: usize = 0x13E0;
+const SPRITE_LIST: usize = 0x1500;
+const SPRITE_COLOURS: usize = 0x16C0;
+const COMMON_SPRITE: usize = 0x1700;
+const BYSTANDER_SPRITE: usize = 0x1800;
+
+const RUNTIME_SPRITES_FROM: u8 = 100;
+/// More than `RUNTIME_SPRITES_FROM`, so the list's end never decides who has a picture.
+const SPRITE_COUNT: usize = 105;
 
 const FIGHTS: u16 = 5;
 const FIGHTS_ALL_WAYS: u16 = 6;
@@ -27,6 +38,7 @@ fn put16(rom: &mut [u8], at: usize, value: u16) {
 }
 
 /// The named ship, with 8 by 4 open squares, a door, a step trigger and four signs on 0:0.
+/// Every sprite can be drawn. The fighter's is number 7, "Cook", and the bystander's is 3, "Diver".
 fn ship() -> (Vec<u8>, Gen3Adapter) {
     let (mut rom, adapter) = named_ship();
     let mut profile = adapter.profile().clone();
@@ -61,11 +73,35 @@ fn ship() -> (Vec<u8>, Gen3Adapter) {
     events.sight_types = vec![FIGHTS, FIGHTS_ALL_WAYS];
     events.sight_all_ways_types = vec![FIGHTS_ALL_WAYS];
     events.max_sight = MAX_SIGHT;
-    events.runtime_sprites_from = Some(100);
+    events.runtime_sprites_from = Some(RUNTIME_SPRITES_FROM);
+    events.sprite_picture = Some("crew".into());
+    events.sprite_names = Some("crew_looks".into());
     events.directions = vec![LookConfig {
         moves: vec![PACES, PACES + 1],
         look: vec![Up, Left],
     }];
+
+    put_sprite(&mut rom, COMMON_SPRITE, 1);
+    put_sprite(&mut rom, BYSTANDER_SPRITE, 1);
+    put_colours(&mut rom, SPRITE_COLOURS, 1, SPRITE_COLOURS + 8);
+    for sprite in 0..SPRITE_COUNT {
+        write_ptr(&mut rom, SPRITE_LIST + sprite * 4, COMMON_SPRITE);
+    }
+    write_ptr(&mut rom, SPRITE_LIST + 3 * 4, BYSTANDER_SPRITE);
+    let crew = PictureSetConfig::ObjectSprites(ObjectSprites {
+        sprites: SPRITE_LIST,
+        count: SPRITE_COUNT,
+        palettes: SPRITE_COLOURS,
+        palette_count: 1,
+    });
+    profile.picture_sets.insert("crew".into(), crew);
+    let looks = ["A", "B", "C", "Diver", "D", "E", "F", "Cook"];
+    let looks = NameListConfig {
+        table: None,
+        labels: Some(looks.map(String::from).to_vec()),
+        title_case: false,
+    };
+    profile.name_lists.insert("crew_looks".into(), looks);
 
     let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
     profile.base_sha256 = header.sha256;
@@ -277,13 +313,86 @@ fn a_range_of_none_or_past_the_furthest_has_no_reach() {
     }
 }
 
+fn crew(id: u32, label: &str) -> Option<OutcomePicture> {
+    Some(OutcomePicture {
+        set: "crew".into(),
+        id,
+        label: label.into(),
+        field: Some("graphics_id".into()),
+    })
+}
+
+/// The fighter's picture and the bystander's, once everything else has none.
+fn pictures(rom: &[u8], adapter: &Gen3Adapter) -> [Option<OutcomePicture>; 2] {
+    let marks = look(rom, adapter).marks;
+    assert_eq!(names(&marks), EVERYONE_AND_EVERYTHING);
+    let mut pictures = marks.into_iter().map(|m| m.picture);
+    let people = [(); 2].map(|()| pictures.next().flatten());
+    assert!(pictures.all(|p| p.is_none()));
+    people
+}
+
+#[test]
+fn people_name_the_picture_of_their_sprite() {
+    let (mut rom, adapter) = ship();
+    let (fighter, bystander) = (crew(7, "Cook"), crew(3, "Diver"));
+    assert_eq!(pictures(&rom, &adapter), [fighter, bystander.clone()]);
+    assert!(adapter.picture(&rom, "crew", 7).is_ok());
+
+    rom[FIGHTER + 1] = 8;
+    let unnamed = crew(8, "8, Unknown");
+    assert_eq!(pictures(&rom, &adapter), [unnamed, bystander]);
+
+    let events =
+        |p: &mut Gen3Profile| p.tables.map_events.as_mut().expect("events").sprite_names = None;
+    let no_names = changed(events).expect("load");
+    assert_eq!(pictures(&rom, &no_names), [crew(8, "8"), crew(3, "3")]);
+}
+
+#[test]
+fn a_sprite_that_cannot_be_drawn_leaves_its_people_without_a_picture() {
+    let (mut rom, adapter) = ship();
+    put16(&mut rom, BYSTANDER_SPRITE + 2, 99);
+    assert_eq!(pictures(&rom, &adapter), [crew(7, "Cook"), None]);
+}
+
+#[test]
+fn a_sprite_set_that_is_missing_or_wrong_leaves_everyone_without_a_picture() {
+    let (mut rom, adapter) = ship();
+    let no_set = changed(|p| {
+        p.picture_sets.remove("crew");
+        let events = p.tables.map_events.as_mut().expect("events");
+        events.sprite_picture = None;
+    });
+    assert_eq!(pictures(&rom, &no_set.expect("load")), [None, None]);
+
+    // Nobody here uses the last sprite, but the list can't be the right one.
+    rom[SPRITE_LIST + (SPRITE_COUNT - 1) * 4..][..4].fill(0);
+    assert_eq!(pictures(&rom, &adapter), [None, None]);
+}
+
 #[test]
 fn sprites_picked_while_running_have_no_picture() {
     let (mut rom, adapter) = ship();
-    rom[FIGHTER + 1] = 100;
-    let marks = look(&rom, &adapter).marks;
-    let fighter = marks.iter().find(|m| m.name == "NELL");
-    assert_eq!(fighter.expect("the fighter").picture, None);
+    let mut fighter = |sprite: u8| {
+        rom[FIGHTER + 1] = sprite;
+        // The set itself can draw either one.
+        assert!(adapter.picture(&rom, "crew", sprite.into()).is_ok());
+        let [fighter, _] = pictures(&rom, &adapter);
+        fighter
+    };
+    assert_eq!(fighter(RUNTIME_SPRITES_FROM - 1), crew(99, "99, Unknown"));
+    assert_eq!(fighter(RUNTIME_SPRITES_FROM), None);
+    assert_eq!(fighter(RUNTIME_SPRITES_FROM + 1), None);
+}
+
+#[test]
+fn a_profile_that_misnames_the_sprites_is_refused() {
+    let refused = |make: fn(&mut MapEventsConfig)| {
+        changed(|p| make(p.tables.map_events.as_mut().expect("events"))).is_err()
+    };
+    assert!(refused(|e| e.sprite_picture = Some("nope".into())));
+    assert!(refused(|e| e.sprite_names = Some("nope".into())));
 }
 
 #[test]
@@ -380,7 +489,13 @@ fn every_retail_map_can_be_looked_at() {
     let tables = &adapter.profile().tables;
     let maps = tables.maps.as_ref().expect("maps");
     let sight_types = &tables.map_events.as_ref().expect("events").sight_types;
+    let runtime_sprites_from = tables
+        .map_events
+        .as_ref()
+        .and_then(|e| e.runtime_sprites_from);
+    let runtime_sprites_from = runtime_sprites_from.expect("runtime sprites");
     let (mut people, mut left_out, mut on_watch, mut with_reach) = (0, 0, 0, 0);
+    let (mut fixed_look, mut with_picture) = (0, 0);
     let mut kinds = BTreeSet::new();
     for (bank, index) in maps.places() {
         let id = format!("{bank}:{index}");
@@ -408,12 +523,20 @@ fn every_retail_map_can_be_looked_at() {
                 on_watch += 1;
                 with_reach += usize::from(mark.reach.is_some());
             }
+            if person[1] < runtime_sprites_from {
+                fixed_look += 1;
+                with_picture += usize::from(mark.picture.is_some());
+            } else {
+                assert_eq!(mark.picture, None, "{id}");
+            }
         }
     }
     println!(
         "{people} people, {left_out} left out, {on_watch} on watch, {with_reach} with a reach"
     );
+    println!("{fixed_look} with a sprite of their own, {with_picture} with a picture");
     assert_eq!(kinds.len(), 4, "every kind of mark should turn up");
     assert!(left_out * 20 < people + left_out, "too many left out");
     assert!(on_watch > 0 && with_reach * 20 >= on_watch * 19);
+    assert!(fixed_look > 0 && with_picture * 20 >= fixed_look * 19);
 }

@@ -6,16 +6,64 @@ use crate::adapters::gen3::events::{
 };
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::names::NameReader;
+use crate::adapters::gen3::outcome::shown_or_number;
+use crate::adapters::gen3::pictures::PictureReader;
+use crate::adapters::gen3_engine::Gen3Profile;
 use crate::sdk::*;
 
 /// The bits of a square that say whether it can be walked on. Any of them makes it solid.
 const COLLISION_BITS: u16 = 0x0C00;
 
-/// `people` is the character table's settings and the number of trainers it can link to.
+/// What it takes to describe the people on a map.
+pub(crate) struct People<'a> {
+    cfg: &'a MapEventsConfig,
+    /// How many trainers there are to link to.
+    trainers: usize,
+    /// `None` when the profile has no set, or the set fails its check.
+    sprites: Option<PictureReader<'a>>,
+    sprite_names: Option<NameReader<'a>>,
+}
+
+impl<'a> People<'a> {
+    pub(crate) fn open(
+        rom: &'a [u8],
+        profile: &'a Gen3Profile,
+        cfg: &'a MapEventsConfig,
+        trainers: usize,
+    ) -> Self {
+        let set = cfg.sprite_picture.as_ref();
+        let set = set.and_then(|id| profile.picture_sets.get_key_value(id));
+        let list = cfg.sprite_names.as_ref();
+        let list = list.and_then(|id| profile.name_lists.get(id));
+        Self {
+            cfg,
+            trainers,
+            sprites: set.and_then(|(id, set)| PictureReader::open(rom, id, set).ok()),
+            sprite_names: list.and_then(|list| NameReader::open(rom, list).ok()),
+        }
+    }
+
+    fn picture(&self, sprite: u8) -> Option<OutcomePicture> {
+        let picked_later = |from| sprite >= from;
+        if self.cfg.runtime_sprites_from.is_some_and(picked_later) {
+            return None;
+        }
+        let id = u32::from(sprite);
+        let set = self.sprites.filter(|set| set.has(id))?;
+        Some(OutcomePicture {
+            set: set.id().to_owned(),
+            id,
+            label: shown_or_number(self.sprite_names.as_ref(), id),
+            field: Some("graphics_id".into()),
+        })
+    }
+}
+
 pub(crate) fn map_look(
     rom: &[u8],
     maps: &MapTableConfig,
-    people: Option<(&MapEventsConfig, usize)>,
+    people: Option<&People<'_>>,
     names: &MapNames,
     id: &EntityId,
 ) -> Result<MapLook, AdapterError> {
@@ -25,7 +73,7 @@ pub(crate) fn map_look(
     let (width, height) = (side(layout.width)?, side(layout.height)?);
 
     let mut marks = match people {
-        Some((cfg, trainers)) => people_on(rom, maps, cfg, trainers, names, (bank, index))?,
+        Some(people) => people_on(rom, maps, people, names, (bank, index))?,
         None => Vec::new(),
     };
     // Nothing else reads these two lists, so damage in one hides only what it holds.
@@ -66,16 +114,16 @@ fn record_ref(schema_id: &str, id: String) -> RecordRef {
 fn people_on(
     rom: &[u8],
     maps: &MapTableConfig,
-    cfg: &MapEventsConfig,
-    trainer_count: usize,
+    people: &People<'_>,
     names: &MapNames,
     (bank, index): (usize, usize),
 ) -> Result<Vec<MapMark>, AdapterError> {
-    let (_, people) = resolve_object_events(rom, maps, bank, index)?;
-    let people = people.as_chunks::<OBJECT_EVENT_SIZE>().0.iter();
+    let cfg = people.cfg;
+    let (_, stored) = resolve_object_events(rom, maps, bank, index)?;
+    let stored = stored.as_chunks::<OBJECT_EVENT_SIZE>().0.iter();
     let mark = |(nth, person): (usize, &[u8; OBJECT_EVENT_SIZE])| {
         let script = u32_at(person, 0x10)?;
-        let (_, battle) = resolve_trainer_from_script(rom, script, cfg, trainer_count);
+        let (_, battle) = resolve_trainer_from_script(rom, script, cfg, people.trainers);
         let fight = |b: &FixedBattle| record_ref(&cfg.linked_trainer_schema, b.trainer.to_string());
         Ok(MapMark {
             kind: MarkKind::Person,
@@ -84,13 +132,13 @@ fn people_on(
             y: u16_at(person, 6)?,
             record: Some(record_ref("map_events", format!("{bank}:{index}:{nth}"))),
             linked: battle.as_ref().map(fight),
-            picture: None,
+            picture: people.picture(person[1]),
             reach: reach(cfg, u16_at(person, 0x0C)?, u16_at(person, 0x0E)?, person[9]),
             leads_to: None,
             note: None,
         })
     };
-    people.enumerate().map(mark).collect()
+    stored.enumerate().map(mark).collect()
 }
 
 /// `None` for anyone who won't start a fight, or whose movement the profile doesn't list.

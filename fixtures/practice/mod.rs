@@ -27,11 +27,18 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
 pub(crate) fn place_picture_tables(profile: &mut Gen3Profile, start: usize) {
     for (i, set) in ["trainers", "species"].into_iter().enumerate() {
         let set = profile.picture_sets.get_mut(set).expect("picture set");
-        let PictureSetConfig::CompressedTiles(tiles) = set;
+        let PictureSetConfig::CompressedTiles(tiles) = set else {
+            panic!("expected compressed tiles");
+        };
         tiles.pictures = start + i * 48;
         tiles.palettes = tiles.pictures + 24;
         tiles.count = 3;
         (tiles.width, tiles.height) = (8, 8);
+    }
+    // The shipped sprite tables sit past the end of a small test ROM.
+    profile.picture_sets.remove("map_people");
+    if let Some(people) = &mut profile.tables.map_events {
+        people.sprite_picture = None;
     }
 }
 

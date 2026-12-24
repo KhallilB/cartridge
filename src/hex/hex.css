@@ -24,7 +24,7 @@
 .hex-versions > * {
   flex: 1 1 200px;
 }
-/* The number stays in sight however long the name is. */
+/* One line of the name, with its number always in sight. The open list has it in full. */
 .hex-versions .crt-version {
   display: flex;
   align-items: baseline;
@@ -32,6 +32,9 @@
   text-align: start;
 }
 .hex-versions .crt-version-name {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
   -webkit-line-clamp: 1;
 }
 

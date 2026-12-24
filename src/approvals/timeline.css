@@ -76,11 +76,7 @@
 }
 .crt-version-name,
 .crt-checkpoint-name {
-  display: -webkit-box;
-  overflow: hidden;
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 .crt-version-number,
 .crt-checkpoint .crt-version {

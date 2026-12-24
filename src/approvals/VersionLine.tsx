@@ -22,7 +22,7 @@ export interface VersionLineProps {
   readonly isCurrent?: boolean;
 }
 
-/** What changed in a version, then its number. Cut only on screen, so it is always read in full. */
+/** What changed in a version, then its number. */
 export function VersionLine({ rev, names, isCurrent = false }: VersionLineProps) {
   const version = names.get(rev);
   const number = version && rev === 0 ? "" : formatVersionLabel(rev);

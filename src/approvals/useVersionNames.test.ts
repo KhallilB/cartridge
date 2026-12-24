@@ -52,6 +52,44 @@ describe("useVersionNames", () => {
     expect(asked().slice(3)).toEqual([[453, 2]]);
   });
 
+  it("keeps a first answer that comes after more versions were saved", async () => {
+    const { result, asked, rerender, first } = setup(450);
+    rerender({ ...first, headRev: 451 });
+    rerender({ ...first, headRev: 452 });
+    await waitFor(() => expect(result.current.size).toBe(453));
+    expect(asked()).toEqual([
+      [451, 200],
+      [453, 2],
+      [251, 200],
+      [51, 51],
+    ]);
+  });
+
+  it("keeps an answer that comes while nothing shows them", async () => {
+    const { result, asked, rerender, first } = setup(2);
+    rerender({ ...first, isShown: false });
+    await waitFor(() => expect(result.current.size).toBe(3));
+    rerender(first);
+    expect(asked()).toHaveLength(1);
+  });
+
+  it("asks again for a version saved while a request was failing", async () => {
+    let failing = true;
+    const { result, asked, rerender, first } = setup(1, {
+      answer: (reply) => {
+        if (!failing) return reply;
+        failing = false;
+        throw new Error("offline");
+      },
+    });
+    rerender({ ...first, headRev: 2 });
+    await waitFor(() => expect(result.current.size).toBe(3));
+    expect(asked()).toEqual([
+      [2, 2],
+      [3, 3],
+    ]);
+  });
+
   it("asks for nothing until a place shows them", async () => {
     const { result, asked, rerender, first } = setup(2);
     await waitFor(() => expect(result.current.size).toBe(3));

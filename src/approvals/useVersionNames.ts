@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseVersionNames } from "../ipc/contracts";
 import type { VersionName } from "../ipc/types";
@@ -30,28 +30,41 @@ export function useVersionNames(
 ): VersionNames {
   const [held, setHeld] = useState({ projectId, names: NO_VERSION_NAMES });
   const names = held.projectId === projectId ? held.names : NO_VERSION_NAMES;
-  const { newest, count } = missingFrom(names, headRev);
+  // The project a request is out for. A save during it waits, so its answer is never thrown away.
+  const asking = useRef<string | null>(null);
+  const lastPage = useRef("");
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `held` is new after every answer, even an empty one.
   useEffect(() => {
-    if (!isShown || count === 0) return;
-    let active = true;
-    const page = { project_id: projectId, before_rev: newest + 1, limit: count };
+    if (!isShown) {
+      lastPage.current = "";
+      return;
+    }
+    const { newest, count } = missingFrom(names, headRev);
+    const page = `${projectId} ${newest} ${count}`;
+    // An answer that named nothing isn't asked for again.
+    if (asking.current === projectId || count === 0 || lastPage.current === page) return;
+    asking.current = projectId;
+    lastPage.current = page;
     client
-      .invokeCommand("revision_list", page)
-      .then((raw) => {
-        const read = parseVersionNames(raw);
-        if (!active || !read.ok) return;
+      .invokeCommand("revision_list", {
+        project_id: projectId,
+        before_rev: newest + 1,
+        limit: count,
+      })
+      .then(parseVersionNames)
+      .then((read) => (read.ok ? read.value : []))
+      .catch(() => [])
+      .then((versions) => {
+        if (asking.current !== projectId) return;
+        asking.current = null;
         setHeld((prev) => {
           const known = prev.projectId === projectId ? prev.names : NO_VERSION_NAMES;
-          const added = read.value.map((version) => [version.rev, version] as const);
+          const added = versions.map((version) => [version.rev, version] as const);
           return { projectId, names: new Map([...known, ...added]) };
         });
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [client, projectId, newest, count, isShown]);
+      });
+  }, [client, projectId, headRev, isShown, held]);
 
   return names;
 }

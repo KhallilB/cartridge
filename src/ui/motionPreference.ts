@@ -43,3 +43,18 @@ export function useMotionPreference() {
   }, [reduced]);
   return { reduced, system, toggle };
 }
+
+function subscribeToEither(listener: () => void) {
+  const stop = subscribe(listener);
+  const root = new MutationObserver(listener);
+  root.observe(document.documentElement, { attributeFilter: ["data-motion"] });
+  return () => {
+    stop();
+    root.disconnect();
+  };
+}
+
+/** For what is drawn by hand: also changes while something is already moving. */
+export function useReducedMotion() {
+  return useSyncExternalStore(subscribeToEither, prefersReducedMotion);
+}

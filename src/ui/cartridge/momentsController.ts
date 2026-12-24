@@ -1,13 +1,10 @@
 import type { ProposalSummary, StudioEvent } from "../../ipc/types";
+import { prefersReducedMotion } from "../motionPreference";
 import { SPRINGS, type SpringName, type SpringState, stepSpring } from "../springs";
 
 type Moment = "Open" | "Offer" | "Take in" | "Seat" | "Look inside";
 
 const rest: SpringState = { value: 0, velocity: 0, settled: true };
-
-function prefersReducedMotion() {
-  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
 
 // Scope one controller to a project stream. The renderer advances it until done.
 export function createMomentsController(

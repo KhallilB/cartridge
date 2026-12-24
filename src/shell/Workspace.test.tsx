@@ -577,7 +577,13 @@ describe("tuning", () => {
     );
     await waitFor(() => expect(controller()).toContain("1 suggestion waiting"), patient);
 
-    fireEvent.click(await screen.findByRole("button", { name: "Approve" }, patient));
+    const approveIt = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: "Approve" },
+      patient,
+    );
+    await waitFor(() => expect(approveIt.disabled).toBe(false), patient);
+    fireEvent.click(approveIt);
     await screen.findByRole("heading", { name: "Lantern Keep · v1" }, patient);
     expect(controller()).not.toContain("suggestion");
     expect(cartridge()).toContain("Latest version loaded, 0 saved versions");

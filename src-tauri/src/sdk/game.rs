@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
@@ -161,6 +162,18 @@ impl AuthoringDiagnostic {
     }
 }
 
+/// Where one typed field is stored in a ROM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldLocation {
+    pub schema_id: String,
+    pub id: EntityId,
+    pub entity_label: String,
+    pub field: String,
+    pub bytes: Range<usize>,
+    /// False when the bytes can change the value but do not hold it; they are still unnamed.
+    pub stored: bool,
+}
+
 /// Pure byte-patch intent returned by GameAdapter; only runtime commits bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BytePatch {
@@ -307,6 +320,18 @@ pub trait GameAdapter: Send + Sync {
         schema_id: &str,
         id: &EntityId,
     ) -> Result<EntityRecord, AdapterError>;
+
+    /// Fields stored in any of `ranges`, which are sorted and disjoint, on a matched ROM.
+    /// Changed bytes left out here are reported as unnamed, so never return a guess.
+    fn locate_fields(
+        &self,
+        rom: &[u8],
+        ranges: &[Range<usize>],
+    ) -> Result<Vec<FieldLocation>, AdapterError> {
+        let _ = (rom, ranges);
+        Ok(Vec::new())
+    }
+
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError>;
 
     /// Stage an edit against a descendant ROM with verified rev-0 base provenance.

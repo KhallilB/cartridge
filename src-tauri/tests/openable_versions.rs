@@ -108,6 +108,13 @@ fn bytes_at(offset: usize, bytes: &[u8]) -> Value {
     json!({"kind": "byte_patches", "patches": [{"offset": offset, "bytes": bytes}]})
 }
 
+/// Changes the game outside its header.
+fn harmless() -> Value {
+    let game = build_homebrew_rom();
+    let last = game.len() - 1;
+    bytes_at(last, &[game[last] ^ 1])
+}
+
 fn new_title() -> Value {
     bytes_at(TITLE, b"ZZ")
 }
@@ -189,7 +196,7 @@ async fn going_back_to_a_version_that_does_not_open_is_refused() {
 #[tokio::test]
 async fn a_locked_project_names_the_version_that_opens_and_can_go_back_to_it() {
     let mut studio = Studio::unchecked("locked").await;
-    studio.save("fine", 0, bytes_at(0xC0, &[1])).await;
+    studio.save("fine", 0, harmless()).await;
     studio.save("title", 1, new_title()).await;
     studio.save("more", 2, bytes_at(0xC1, &[2])).await;
     studio.update();
@@ -216,4 +223,17 @@ async fn a_locked_project_names_the_version_that_opens_and_can_go_back_to_it() {
     let versions = studio.writer.list_revisions("p1").await.expect("versions");
     assert_eq!(versions.len(), 5);
     assert_eq!(versions[4].blob_sha256, versions[1].blob_sha256);
+}
+
+#[tokio::test]
+async fn asking_again_for_a_stored_suggestion_still_answers_with_it() {
+    let mut studio = Studio::unchecked("again").await;
+    let waiting = studio.suggest("waiting", 0, new_title()).await;
+    studio.save("saved", 0, new_title()).await;
+    studio.update();
+
+    let again = studio.suggest("waiting", 0, new_title()).await;
+    assert_eq!(again.expect("waiting"), waiting.expect("stored"));
+    let again = studio.suggest("saved", 0, new_title()).await;
+    assert_eq!(again.expect("saved").status, "committed");
 }

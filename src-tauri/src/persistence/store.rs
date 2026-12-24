@@ -362,8 +362,13 @@ impl ProjectStore {
         if fields.iter().any(|s| s.trim().is_empty()) {
             return Err(E::InvalidInput("empty proposal field".into()));
         }
-        if let Some(rom) = self.rule.result_of(self, &p) {
-            self.rule.check(&rom)?;
+        // A repeat gets the suggestion it already made, which approving checks.
+        let request = (&p.project_id, &p.request_id);
+        let is_new = !self.conn.prepare(SEL_PROP_REQ)?.exists(request)?;
+        if is_new {
+            if let Some(rom) = self.rule.result_of(self, &p) {
+                self.rule.check(&rom)?;
+            }
         }
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);

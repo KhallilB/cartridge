@@ -82,6 +82,8 @@ sight_types = [1, 3]
 sight_all_ways_types = [3]
 max_sight = 7
 runtime_sprites_from = 240
+sprite_picture = "map_people"
+sprite_names = "map_people"
 directions = [
   { moves = [7], look = ["up"] }, { moves = [8], look = ["down"] },
   { moves = [9], look = ["left"] }, { moves = [10], look = ["right"] },
@@ -131,6 +133,35 @@ labels = [
   "Leaf", "Brendan (Ruby and Sapphire)", "May (Ruby and Sapphire)",
 ]
 
+# OBJ_EVENT_GFX_* order, ten to a row.
+[name_lists.map_people]
+labels = [
+  "Brendan", "Brendan, Mach Bike", "Brendan, surfing", "Brendan, using a field move", "Plump Person (unused)", "Ninja Boy", "Twin", "Boy 1", "Girl 1", "Boy 2",
+  "Girl 2", "Little Boy 1", "Little Girl", "Boy 3", "Girl 3", "Rich Boy", "Woman 1", "Fat Man", "Pokéfan, female", "Man 1",
+  "Woman 2", "Expert, male", "Expert, female", "Man 2", "Woman 3", "Pokéfan, male", "Woman 4", "Cook", "Cable Club Receptionist", "Old Man",
+  "Old Woman", "Camper", "Picnicker", "Man 3", "Woman 5", "Youngster", "Bug Catcher", "Psychic, male", "School Kid, male", "Maniac",
+  "Hex Maniac", "Rayquaza, still", "Swimmer, male", "Swimmer, female", "Black Belt", "Beauty", "Scientist 1", "Lass", "Gentleman", "Sailor",
+  "Fisherman", "Running Triathlete, male", "Running Triathlete, female", "Tuber, female", "Tuber, male", "Hiker", "Cycling Triathlete, male", "Cycling Triathlete, female", "Nurse", "Item Ball",
+  "Berry Tree", "Berry Tree, early growth", "Berry Tree, late growth", "Brendan, Acro Bike", "Professor Birch", "Man 4", "Man 5", "Reporter, male", "Reporter, female", "Bard",
+  "Anabel", "Tucker", "Greta", "Spenser", "Noland", "Lucy", "Natu Doll (unused)", "Magnemite Doll (unused)", "Squirtle Doll (unused)", "Wooper Doll (unused)",
+  "Pikachu Doll (unused)", "Porygon2 Doll (unused)", "Tree to Cut", "Shop Clerk", "Rooftop Sale Clerk", "Teala, receptionist", "Rock to Smash", "Boulder to Push", "Mr. Briney's Boat", "May",
+  "May, Mach Bike", "May, Acro Bike", "May, surfing", "May, using a field move", "Moving Truck", "Vigoroth, carrying a box", "Vigoroth, facing away", "Professor Birch's Bag", "Zigzagoon 1", "Artist",
+  "Rival Brendan", "Rival Brendan, Mach Bike", "Rival Brendan, Acro Bike", "Rival Brendan, surfing", "Rival Brendan, using a field move", "Rival May", "Rival May, Mach Bike", "Rival May, Acro Bike", "Rival May, surfing", "Rival May, using a field move",
+  "Cameraman", "Brendan, underwater", "May, underwater", "Moving Box", "Cable Car", "Scientist 2", "Devon Employee", "Aqua Grunt, male", "Aqua Grunt, female", "Magma Grunt, male",
+  "Magma Grunt, female", "Sidney", "Phoebe", "Glacia", "Drake", "Roxanne", "Brawly", "Wattson", "Flannery", "Norman",
+  "Winona", "Liza", "Tate", "Wallace", "Steven", "Wally", "Little Boy 2", "Brendan, fishing", "May, fishing", "Old Woman, hot spring",
+  "S.S. Tidal", "Submarine Shadow", "Pichu Doll", "Pikachu Doll", "Marill Doll", "Togepi Doll", "Cyndaquil Doll", "Chikorita Doll", "Totodile Doll", "Jigglypuff Doll",
+  "Meowth Doll", "Clefairy Doll", "Ditto Doll", "Smoochum Doll", "Treecko Doll", "Torchic Doll", "Mudkip Doll", "Duskull Doll", "Wynaut Doll", "Baltoy Doll",
+  "Kecleon Doll", "Azurill Doll", "Skitty Doll", "Swablu Doll", "Gulpin Doll", "Lotad Doll", "Seedot Doll", "Pika Cushion", "Round Cushion", "Kiss Cushion",
+  "Zigzag Cushion", "Spin Cushion", "Diamond Cushion", "Ball Cushion", "Grass Cushion", "Fire Cushion", "Water Cushion", "Big Snorlax Doll", "Big Rhydon Doll", "Big Lapras Doll",
+  "Big Venusaur Doll", "Big Charizard Doll", "Big Blastoise Doll", "Big Wailmer Doll", "Big Regirock Doll", "Big Regice Doll", "Big Registeel Doll", "Latias", "Latios", "Game Boy Kid",
+  "Contest Judge", "Brendan, watering", "May, watering", "Brendan, decorating", "May, decorating", "Archie", "Maxie", "Kyogre, facing front", "Groudon, facing front", "Fossil",
+  "Regirock", "Regice", "Registeel", "Skitty", "Kecleon", "Kyogre, asleep", "Groudon, asleep", "Rayquaza", "Zigzagoon 2", "Pikachu",
+  "Azumarill", "Wingull", "Kecleon's Shadow, on a bridge", "Tuber, male, swimming", "Azurill", "Mom", "Brendan, linked player", "May, linked player", "Juan", "Scott",
+  "Poochyena", "Kyogre, side view", "Groudon, side view", "Mystery Gift Deliveryman", "Trick House Statue", "Kirlia", "Dusclops", "Union Room Attendant", "Sudowoodo", "Mew",
+  "Red", "Leaf", "Deoxys", "Deoxys, as a triangle", "Brandon", "Brendan (Ruby and Sapphire)", "May (Ruby and Sapphire)", "Lugia", "Ho-Oh",
+]
+
 # Pictures for a field's numbers, read from the game.
 [picture_sets.trainers]
 format = "lz77_4bpp"
@@ -147,3 +178,11 @@ palettes = 0x303678
 count = 412
 width = 64
 height = 64
+
+# The people and things that stand on maps, each found by its address.
+[picture_sets.map_people]
+format = "object_sprites"
+sprites = 0x505620
+count = 239
+palettes = 0x50BBC8
+palette_count = 35

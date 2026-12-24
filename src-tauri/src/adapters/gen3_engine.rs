@@ -12,7 +12,7 @@ use crate::adapters::gen3::events::{
 };
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
-use crate::adapters::gen3::map_look::map_look;
+use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -493,8 +493,9 @@ impl GameAdapter for Gen3Adapter {
         let Some(maps) = &self.profile.tables.maps else {
             return Err(AdapterError::maps_unsupported(map));
         };
-        let people = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
-        map_look(rom, maps, people, &self.map_names(rom, maps), map)
+        let people = self.map_events_ctx().ok();
+        let people = people.map(|(_, cfg, n)| People::open(rom, &self.profile, cfg, n));
+        map_look(rom, maps, people.as_ref(), &self.map_names(rom, maps), map)
     }
 
     fn list_entities(
@@ -1185,6 +1186,19 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             "table 'maps' uses unknown name list '{list}'"
         )));
     }
+    let people = profile.tables.map_events.as_ref();
+    let sprite_names = people.and_then(|p| p.sprite_names.as_ref());
+    if let Some(list) = sprite_names.filter(|list| !profile.name_lists.contains_key(*list)) {
+        return Err(ProfileLoadError(format!(
+            "table 'map_events' uses unknown name list '{list}'"
+        )));
+    }
+    let sprites = people.and_then(|p| p.sprite_picture.as_ref());
+    if let Some(set) = sprites.filter(|set| !profile.picture_sets.contains_key(*set)) {
+        return Err(ProfileLoadError(format!(
+            "table 'map_events' uses unknown picture set '{set}'"
+        )));
+    }
     let table_names: BTreeSet<&str> = profile.tables.records.keys().map(String::as_str).collect();
     validate_map_configs(
         profile.tables.maps.as_ref(),
@@ -1741,6 +1755,28 @@ pub(crate) mod tests {
         assert_eq!(decode_gen3_text(&possessive), "COOK’S");
         assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
         assert!(encode_gen3_text("Bad@Name", 12).is_err());
+    }
+
+    #[test]
+    fn every_map_sprite_has_a_label_of_its_own() {
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let profile = adapter.profile();
+        let people = profile.tables.map_events.as_ref().expect("map events");
+        let set = people.sprite_picture.as_ref().expect("sprite set");
+        let PictureSetConfig::ObjectSprites(set) = &profile.picture_sets[set] else {
+            panic!("expected sprites");
+        };
+        let list = people.sprite_names.as_ref().expect("sprite names");
+        let labels = profile.name_lists[list].labels.as_ref().expect("labels");
+        assert_eq!(labels.len(), set.count);
+        assert!(labels.iter().all(|label| !label.trim().is_empty()));
+        let mut seen = BTreeSet::new();
+        for label in labels {
+            assert!(
+                seen.insert(label.to_lowercase()),
+                "'{label}' is there twice"
+            );
+        }
     }
 
     /// The real game, for ignored tests. Nothing read from it may be written to disk.

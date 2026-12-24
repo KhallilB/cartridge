@@ -119,14 +119,18 @@ impl<'a> FieldNames<'a> {
         }
     }
 
-    /// The Records panel says "Unknown" in the same way.
     fn shown_or_number(&self, field: &str, value: u32) -> String {
-        match self.list(field) {
-            Some(names) => names
-                .shown(value)
-                .unwrap_or_else(|| format!("{value}, Unknown")),
-            None => value.to_string(),
-        }
+        shown_or_number(self.list(field), value)
+    }
+}
+
+/// The Records panel says "Unknown" in the same way.
+pub(super) fn shown_or_number(names: Option<&NameReader<'_>>, value: u32) -> String {
+    match names {
+        Some(names) => names
+            .shown(value)
+            .unwrap_or_else(|| format!("{value}, Unknown")),
+        None => value.to_string(),
     }
 }
 

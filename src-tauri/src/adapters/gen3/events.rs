@@ -55,6 +55,10 @@ pub struct MapEventsConfig {
     pub max_sight: u16,
     /// From this number up, the game picks the sprite while it runs.
     pub runtime_sprites_from: Option<u8>,
+    /// Picture set id.
+    pub sprite_picture: Option<String>,
+    /// Name list id.
+    pub sprite_names: Option<String>,
     #[serde(default)]
     pub directions: Vec<LookConfig>,
 }

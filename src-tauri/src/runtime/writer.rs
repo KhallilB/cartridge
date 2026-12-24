@@ -220,7 +220,8 @@ pub struct StagedPatch {
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 300;
+/// One day. The version check, not this, keeps an old suggestion from saving over newer work.
+pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Proposal metadata supplied by callers; `expires_at` is derived from the runtime clock.
 #[derive(Debug, Clone, PartialEq, Eq)]

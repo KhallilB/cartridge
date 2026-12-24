@@ -426,7 +426,7 @@ async fn proposal_get_checks_project_scope_expiry_and_replace_rom_summary() {
     assert!(detail["patch_summary"]["capabilities_lost"].is_array());
     assert!(detail["patch_summary"].get("rom_bytes").is_none());
 
-    now.store(500, Ordering::SeqCst);
+    now.store(100 + 24 * 60 * 60, Ordering::SeqCst);
     let expired = reg
         .dispatch(
             "proposal_get",

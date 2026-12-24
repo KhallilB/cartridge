@@ -94,7 +94,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
         {items.map((item) => (
           <li key={item.id} className="crt-timeline-row">
             <span>
-              {item.label}{" "}
+              <bdi>{item.label}</bdi>{" "}
               <span className="wb-palette-meta crt-voice-counts">
                 {formatVersionLabel(item.rev)}
               </span>

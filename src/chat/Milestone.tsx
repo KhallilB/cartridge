@@ -2,7 +2,7 @@ import { Button, Input } from "@kb.ui/react";
 import { type FormEvent, type ReactNode, useState } from "react";
 
 export interface MilestoneProps {
-  readonly label: string;
+  readonly label: ReactNode;
   /** Reports its own failure; the button only has to come back for another try. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly restore?: { readonly label: string; readonly run: () => void };

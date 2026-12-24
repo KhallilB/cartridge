@@ -326,7 +326,9 @@ describe("what a suggestion changes", () => {
 
   it("is named by its words once it is turned down", () => {
     show(suggest([LIVES], SENTENCE, { status: "rejected" }));
-    expect(screen.getByTitle(SENTENCE).textContent).toBe(`Suggestion rejected: ${SENTENCE}`);
+    expect(screen.getByText(SENTENCE).closest("p")?.textContent).toBe(
+      `Suggestion rejected: ${SENTENCE}`,
+    );
   });
 
   it.each([

@@ -514,6 +514,8 @@ describe("ChatProposalCard", () => {
   it("can't be edited or approved when out of date, and says why", async () => {
     show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 2 });
     expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    // The game may hold something else by now.
+    expect((await side("Before")).getByText("Lv 12")).toBeTruthy();
     expect(
       screen.getByText(/^It was made for the original game, but the game is now v2/),
     ).toBeTruthy();
@@ -666,6 +668,21 @@ describe("ChatProposalCard", () => {
     expect(await screen.findByText("Suggestion for MARA approved with your edits")).toBeTruthy();
   });
 
+  it("shows all of a long sentence once it is no longer waiting", () => {
+    const what_changes = "You start with 5 lives, ".repeat(8).trim();
+    const parts = [{ name: "Lives", number: true, can_be_negative: false }];
+    const patch_json = JSON.stringify({
+      kind: "byte_patches",
+      patches: PATCHES,
+      what_changes,
+      parts,
+    });
+    show(suggest({}, { patch_json, status: "rejected" }));
+    const line = screen.getByText(what_changes).closest("p");
+    expect(line?.className).toBe("crt-chat-aside");
+    expect(line?.title).toBe("");
+  });
+
   it("shows the bytes when it changes a kind of record this game doesn't list", async () => {
     const answer = (name: string, { rev, offset, len }: Record<string, unknown>) =>
       name === "rom_read_region" ? { rev, offset, len, bytes: [9] } : undefined;
@@ -684,7 +701,10 @@ describe("ChatProposalCard", () => {
     const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
     const patch_json = JSON.stringify({ kind: "checkpoint_pin", rev: 2, label: "Start" });
     show(suggest({}, { patch_json, status: "committed" }), makeStudio(), { links });
-    expect(screen.getByText(/checkpoint "Start"/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "A checkpoint" })).toBeTruthy();
+    // An agent's name for it can't turn the words around it.
+    expect(screen.getByText("Start").tagName).toBe("BDI");
+    expect(screen.getByRole("article").textContent).toContain('v2 as the checkpoint "Start"');
     expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
   });
 

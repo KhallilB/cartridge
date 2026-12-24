@@ -170,7 +170,7 @@ function ChangeList({
   return (
     <>
       {error && (
-        <ReadFailure title="These versions can't be compared" message={error} onRetry={retry} />
+        <ReadFailure title="These versions can't be compared." message={error} onRetry={retry} />
       )}
       {diff && (
         <Table density="dense" className="hex-table crt-voice-counts">

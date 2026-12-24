@@ -12,6 +12,8 @@ export interface SuggestedRecordListProps {
   /** True when `locked` only lasts until a save finishes. */
   readonly waiting: boolean;
   readonly saved: boolean;
+  /** As in `RecordChangeProps`. */
+  readonly outdated: boolean;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
 }
 
@@ -70,6 +72,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
               locked={p.locked || listed.size === 0}
               waiting={p.waiting}
               saved={saved}
+              outdated={p.outdated}
               onChange={(field, value) => suggestion.onChange(record, field, value)}
               onRawError={(field, error) => suggestion.onRawError(record, field, error)}
             />

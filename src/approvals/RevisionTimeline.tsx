@@ -107,7 +107,7 @@ export function RevisionTimeline({
                       loading={restoringRev === rev}
                       onClick={() => onBeforeRestore(() => void restore(rev))}
                     >
-                      Restore {ver}
+                      Restore
                     </Button>
                   </div>
                 )}

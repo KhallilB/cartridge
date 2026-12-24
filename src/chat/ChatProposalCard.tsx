@@ -40,7 +40,7 @@ export interface ChatProposalCardProps {
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
-/** A suggestion that was turned down or replaced, in one line. */
+/** A suggestion that was turned down or replaced. */
 function ClosedSuggestion(
   p: ChatProposalCardProps & { readonly line: RefObject<HTMLParagraphElement | null> },
 ) {
@@ -53,7 +53,7 @@ function ClosedSuggestion(
   const words = whatChangesIn(parsed);
   if (words)
     return (
-      <p ref={line} tabIndex={-1} className="crt-chat-aside crt-one-line" title={words}>
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
         Suggestion {status}: <bdi>{words}</bdi>
       </p>
     );

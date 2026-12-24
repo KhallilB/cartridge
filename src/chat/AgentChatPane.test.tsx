@@ -326,7 +326,9 @@ describe("AgentChatPane", () => {
       />,
     );
 
-    expect(await screen.findByText("Saved checkpoint · v1")).toBeTruthy();
+    const name = await screen.findByText("Saved checkpoint");
+    expect(name.tagName).toBe("BDI");
+    expect(name.parentElement?.textContent).toBe("Saved checkpoint · v1");
     fireEvent.click(screen.getByRole("button", { name: "Restore Saved checkpoint" }));
     expect(guard).toHaveBeenCalledTimes(1);
     expect(invoke.mock.calls.filter(([n]) => n === "checkpoint_rewind")).toHaveLength(0);

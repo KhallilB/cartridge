@@ -110,7 +110,7 @@ export function BytesPanel({
           Your latest version is {formatVersionLabel(headRev)}.
         </SlimAlert>
       )}
-      {error && <ReadFailure title="These bytes can't be read" message={error} onRetry={retry} />}
+      {error && <ReadFailure title="These bytes can't be read." message={error} onRetry={retry} />}
       {region && (
         <Table density="dense" className="hex-table crt-voice-counts">
           <Table.Caption>

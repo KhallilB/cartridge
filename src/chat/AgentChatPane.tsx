@@ -325,7 +325,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         const { id, rev, label } = row.checkpoint;
         return (
           <Milestone
-            label={`${label} · ${formatVersionLabel(rev)}`}
+            label={
+              <>
+                <bdi>{label}</bdi> · {formatVersionLabel(rev)}
+              </>
+            }
             busy={busy}
             restore={
               rev < headRev

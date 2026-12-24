@@ -122,6 +122,7 @@ describe("parseProposalPayload", () => {
     ["empty", "[]"],
     ["a record with no id", '[{"schema_id":"enemies","changes":{"hp":{"kind":"u8","value":1}}}]'],
     ["no changes", '[{"schema_id":"enemies","id":"7"}]'],
+    ["an empty change", '[{"schema_id":"enemies","id":"7","changes":{}}]'],
     [
       "one unreadable value among good ones",
       '[{"schema_id":"enemies","id":"7","changes":{"hp":{"kind":"u8","value":1}}},{"schema_id":"enemies","id":"8","changes":{"hp":{"kind":"u8","value":900}}}]',
@@ -139,7 +140,7 @@ describe("parseProposalPayload", () => {
     expect(judge(patch_json)).toEqual(judge(damagedFields));
   });
 
-  it.each(["7", '"hp"', "[]", "false"])(
+  it.each(["7", '"hp"', "[]", "{}", "false"])(
     "shows the bytes but refuses approval when one record's fields are %s",
     (fields) => {
       const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields}}`;

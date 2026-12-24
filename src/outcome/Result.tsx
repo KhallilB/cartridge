@@ -245,7 +245,8 @@ export interface ResultProps {
   readonly failed: string | null;
   /** True once a change has an After, or a reason it can't be shown. */
   readonly split: boolean;
-  readonly saved: boolean;
+  /** True when Now is no longer what the game has. */
+  readonly past: boolean;
   /** Where the outcome's pictures are read from. Without it there are none. */
   readonly pictures?: PictureSource;
   /** A suggestion isn't decided yet, so its frame is clear. */
@@ -275,7 +276,7 @@ export function Result(p: ResultProps) {
       data-state={p.state}
     >
       {split && (
-        <Side {...shared} element={sides.now} caption={p.saved ? "Before" : "Now"} outcome={now} />
+        <Side {...shared} element={sides.now} caption={p.past ? "Before" : "Now"} outcome={now} />
       )}
       {split && (
         <span className="crt-result-arrow" aria-hidden="true">

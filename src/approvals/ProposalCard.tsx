@@ -73,20 +73,27 @@ type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
 function summarize(
   payload: Exclude<ParsedProposalPayload, { kind: "record_edits" | "byte_patches" }>,
   checkpoints: readonly CheckpointRecord[] = [],
-): string {
+): ReactNode {
   switch (payload.kind) {
     case "replace_rom":
       return `Replaces the whole game with a changed copy of ${versionInWords(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
       return `Restores ${versionInWords(payload.targetRevision)} as a new version`;
     case "checkpoint_pin":
-      return `Saves ${versionInWords(payload.rev)} as the checkpoint "${payload.label}"`;
+      return (
+        <>
+          Saves {versionInWords(payload.rev)} as the checkpoint "<bdi>{payload.label}</bdi>"
+        </>
+      );
     case "checkpoint_rewind": {
       const saved = checkpoints.find((c) => c.id === payload.checkpointId);
-      const name = saved
-        ? `the checkpoint "${saved.label}" (${formatVersionLabel(saved.rev)})`
-        : "a checkpoint";
-      return `Restores ${name} as a new version`;
+      if (!saved) return "Restores a checkpoint as a new version";
+      return (
+        <>
+          Restores the checkpoint "<bdi>{saved.label}</bdi>" ({formatVersionLabel(saved.rev)}) as a
+          new version
+        </>
+      );
     }
   }
 }
@@ -186,13 +193,11 @@ export function ProposalCard(p: ProposalCardProps) {
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const subject =
-    severalRecords(recordEdits) ??
-    p.subject ??
-    records[0]?.label ??
-    (payload ? SUBJECTS[payload.kind] : "this game");
+  const named = severalRecords(recordEdits) ?? p.subject ?? records[0]?.label;
+  const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
+  const subject = named ?? unnamed;
   const words = description?.whatChanges;
-  const title = words ?? subject;
+  const title = words ?? named ?? unnamed.charAt(0).toUpperCase() + unnamed.slice(1);
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
 
@@ -375,6 +380,7 @@ export function ProposalCard(p: ProposalCardProps) {
           locked={!open || busy || !eligibility.eligible}
           waiting={busy}
           saved={saved}
+          outdated={outOfDate && eligibility.reason === "stale"}
           onOpenRecord={p.onOpenRecord}
         />
       )}

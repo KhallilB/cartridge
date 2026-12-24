@@ -458,6 +458,7 @@ describe("ProposalReviewBar", () => {
     const { rerender } = render(<ProposalCard {...props} />);
     expect(screen.getByText(/^Restores a checkpoint as a new version$/)).toBeTruthy();
     rerender(<ProposalCard {...props} checkpoints={[checkpoint]} />);
-    expect(screen.getByText(/"Before the boss" \(v2\)/)).toBeTruthy();
+    const words = 'Restores the checkpoint "Before the boss" (v2) as a new version';
+    expect(screen.getByRole("article").textContent).toContain(words);
   });
 });

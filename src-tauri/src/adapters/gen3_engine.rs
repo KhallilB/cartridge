@@ -1450,83 +1450,14 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub(crate) mod tests {
     use super::*;
     use crate::adapters::gba_platform::GbaPlatformAdapter;
+    pub(crate) use crate::practice_fixture::{
+        build_practice_game as synthetic_emerald_fixture, place_name_tables,
+    };
     use crate::sdk::PlatformAdapter;
-
-    fn compute_gba_checksum(rom: &[u8]) -> u8 {
-        let sum = rom[0xA0..=0xBC]
-            .iter()
-            .fold(0u8, |acc, &b| acc.wrapping_add(b));
-        0u8.wrapping_sub(sum.wrapping_add(0x19))
-    }
 
     thread_local! {
         /// Full ROM checks on this thread; each one hashes the whole image.
         pub(crate) static ROM_VERIFICATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    }
-
-    /// The shipped name tables sit past the end of a small test ROM.
-    pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, species: usize) {
-        for (list, offset) in [("trainer_classes", classes), ("species", species)] {
-            let names = profile.name_lists.get_mut(list).expect("name list");
-            let table = names.table.as_mut().expect("name table");
-            table.offset = offset;
-            table.count = 3;
-        }
-    }
-
-    pub(crate) fn synthetic_emerald_fixture() -> (Vec<u8>, Gen3Adapter) {
-        let mut rom = vec![0u8; 0x1000];
-        rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
-        rom[0xBD] = compute_gba_checksum(&rom);
-
-        // Trainer 0: empty sentinel (TRAINER_NONE: party_size=0, party_ptr=0).
-        // Trainer 1: "MAY", default moves (party_flags=0, stride=8), party_size=2 at 0x0800.
-        let t1 = 0x0400 + 40;
-        rom[t1] = 0x00;
-        rom[t1 + 1] = 0x15;
-        rom[t1 + 4..t1 + 8].copy_from_slice(&[0xC7, 0xBB, 0xD3, 0xFF]); // "MAY"
-        rom[t1 + 32] = 2;
-        rom[t1 + 36..t1 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0800).to_le_bytes());
-
-        rom[0x0800 + 2] = 15;
-        rom[0x0800 + 4..0x0800 + 6].copy_from_slice(&277u16.to_le_bytes());
-        rom[0x0808 + 2] = 17;
-        rom[0x0808 + 4..0x0808 + 6].copy_from_slice(&280u16.to_le_bytes());
-
-        // Trainer 2: "STEVEN", custom moves + item (party_flags=3, stride=16), party_size=1 at 0x0900.
-        let t2 = 0x0400 + 80;
-        rom[t2] = 0x03;
-        rom[t2 + 1] = 0x33;
-        rom[t2 + 4..t2 + 11].copy_from_slice(&[0xCD, 0xCE, 0xBF, 0xD0, 0xBF, 0xC8, 0xFF]); // "STEVEN"
-        rom[t2 + 32] = 1;
-        rom[t2 + 36..t2 + 40].copy_from_slice(&(GBA_ROM_BASE_ADDR + 0x0900).to_le_bytes());
-        rom[0x0900 + 2] = 77;
-        rom[0x0900 + 4..0x0900 + 6].copy_from_slice(&376u16.to_le_bytes());
-
-        let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
-        let mut profile: Gen3Profile =
-            toml::from_str(EMERALD_EN_1_0_TOML).expect("parse emerald toml");
-        profile.id = "synthetic-emerald".into();
-        profile.base_sha256 = header.sha256;
-        profile.signatures.rom_size = rom.len();
-        profile.signatures.checks[2] = SignatureCheck {
-            name: "trainer_table_sentinel".into(),
-            offset: 0x0400,
-            expected_hex: "00000000".into(),
-        };
-        let trainers = profile
-            .tables
-            .records
-            .get_mut("trainers")
-            .expect("trainers table");
-        trainers.offset = 0x0400;
-        trainers.count = 3;
-        place_name_tables(&mut profile, 0x0A00, 0x0C00);
-        profile.tables.maps = None;
-        profile.tables.map_events = None;
-
-        let adapter = Gen3Adapter::from_profile(profile).expect("build adapter");
-        (rom, adapter)
     }
 
     #[test]

@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use serde_json::{json, Value};
 
 use crate::persistence::store::PersistenceError as Pe;
 use crate::runtime::project::layer1_capabilities;
@@ -198,6 +198,7 @@ struct EntityProposeParams {
     expected_revision: i64,
     schema_id: String,
     entity_id: String,
+    #[serde(deserialize_with = "typed_fields")]
     fields: BTreeMap<String, FieldValue>,
 }
 
@@ -206,6 +207,7 @@ struct EntityProposeParams {
 struct EntityEditItem {
     schema_id: String,
     entity_id: String,
+    #[serde(deserialize_with = "typed_fields")]
     fields: BTreeMap<String, FieldValue>,
 }
 
@@ -216,6 +218,41 @@ struct EntityBatchProposeParams {
     request_id: String,
     expected_revision: i64,
     edits: Vec<EntityEditItem>,
+}
+
+const FIELD_EXAMPLE: &str = r#"{"kind": "u8", "value": 20}"#;
+
+/// Tells agents the shape of `fields`, since `kind` depends on the game's own schema.
+fn fields_schema() -> Value {
+    json!({
+        "type": "object", "minProperties": 1,
+        "description": format!(
+            "New values by field name. Write each as {FIELD_EXAMPLE}, using the kind entity_get shows for that field."
+        ),
+        "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "value"],
+            "properties": {"kind": {"type": "string"}, "value": {}}
+        }
+    })
+}
+
+/// Names the field in each error, so an agent can correct it without another lookup.
+fn typed_fields<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<BTreeMap<String, FieldValue>, D::Error> {
+    BTreeMap::<String, Value>::deserialize(input)?
+        .into_iter()
+        .map(|(name, raw)| {
+            if raw.get("kind").is_none() || raw.get("value").is_none() {
+                return Err(D::Error::custom(format!(
+                    "field {name} must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
+                )));
+            }
+            let typed = serde_json::from_value(raw)
+                .map_err(|e| D::Error::custom(format!("field {name}: {e}")))?;
+            Ok((name, typed))
+        })
+        .collect()
 }
 
 pub fn register_entity_commands(
@@ -490,7 +527,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
-                "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}
+                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema()
             }
         }),
         move |p, c| {
@@ -581,7 +618,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema()}}}
             }
         }),
         move |p, c| {

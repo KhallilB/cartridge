@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::platform::RomHeader;
 use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
+use super::view::{NameEntry, OutcomeNote, Picture, RecordView};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -213,6 +214,11 @@ pub enum AdapterError {
         id: EntityId,
         source: Box<AdapterError>,
     },
+    UnknownNameList(String),
+    UnknownPicture {
+        set: String,
+        id: u32,
+    },
 }
 
 impl AdapterError {
@@ -222,6 +228,8 @@ impl AdapterError {
             Self::DowngradedToLayer1(_)
             | Self::UnknownSchema(_)
             | Self::UnknownEntity { .. }
+            | Self::UnknownNameList(_)
+            | Self::UnknownPicture { .. }
             | Self::UnsupportedCapability { .. }
             | Self::InRecord { .. } => self,
             other => Self::InRecord {
@@ -269,6 +277,8 @@ impl fmt::Display for AdapterError {
                 id,
                 source,
             } => write!(f, "{schema_id} {id}: {source}"),
+            Self::UnknownNameList(list) => write!(f, "unknown name list: {list}"),
+            Self::UnknownPicture { set, id } => write!(f, "unknown picture {id} in set {set}"),
         }
     }
 }
@@ -349,6 +359,59 @@ pub trait GameAdapter: Send + Sync {
             );
         }
         Ok(patches)
+    }
+
+    /// Stage each edit on its own; the outer error means the whole ROM was refused.
+    fn stage_each_with_base(
+        &self,
+        rom: &[u8],
+        edits: &[StagedEdit],
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
+        let mut staged = Vec::with_capacity(edits.len());
+        for edit in edits {
+            match self.stage_edit_with_base(rom, edit, base) {
+                Err(e @ AdapterError::DowngradedToLayer1(_)) => return Err(e),
+                result => staged.push(result),
+            }
+        }
+        Ok(staged)
+    }
+
+    /// The names behind a list's numbers.
+    fn name_list(&self, rom: &[u8], list: &str) -> Result<Vec<NameEntry>, AdapterError> {
+        let _ = rom;
+        Err(AdapterError::UnknownNameList(list.to_string()))
+    }
+
+    /// A record with its names, limits and outcome.
+    fn view_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<RecordView, AdapterError> {
+        Ok(RecordView {
+            record: self.read_entity(rom, schema_id, id)?,
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+        })
+    }
+
+    /// Short facts about a change. A note never blocks saving.
+    fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
+        let _ = (rom, before, after);
+        Vec::new()
+    }
+
+    /// Pixels for one picture in a set.
+    fn picture(&self, rom: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
+        let _ = rom;
+        Err(AdapterError::UnknownPicture {
+            set: set.to_string(),
+            id,
+        })
     }
 
     /// Validate a typed authoring mutation; fails closed unless overridden.

@@ -3,8 +3,9 @@ use std::collections::BTreeMap;
 use super::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, FieldConstraints, FieldDescriptor, FieldType, FieldValue, GameAdapter,
-    PlatformAdapter, PlatformError, ProfileMatch, RomHeader, SchemaOperation, StagedEdit,
+    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType, FieldValue,
+    GameAdapter, PlatformAdapter, PlatformError, ProfileMatch, RomHeader, SchemaOperation,
+    StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -87,6 +88,7 @@ impl SyntheticShipAdapter {
                             max: Some(999),
                             readonly: false,
                         },
+                        display: FieldDisplay::default(),
                     },
                     FieldDescriptor {
                         name: "class".to_string(),
@@ -95,6 +97,7 @@ impl SyntheticShipAdapter {
                             variants: vec!["scout".to_string(), "cruiser".to_string()],
                         },
                         constraints: FieldConstraints::default(),
+                        display: FieldDisplay::default(),
                     },
                 ],
                 operations: Vec::new(),
@@ -175,6 +178,9 @@ impl GameAdapter for SyntheticShipAdapter {
     }
 
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        if rom.get(16..20) != Some(b"SHIP") {
+            return Err(AdapterError::DowngradedToLayer1("no SHIP tag".into()));
+        }
         if edit.schema_id != "ships" {
             return Err(AdapterError::UnknownSchema(edit.schema_id.clone()));
         }
@@ -308,12 +314,14 @@ fn wire_contracts_round_trip_deterministically_as_json() {
                     max: None,
                     readonly: true,
                 },
+                display: FieldDisplay::default(),
             },
             FieldDescriptor {
                 name: "raw".to_string(),
                 label: "Raw Tag".to_string(),
                 field_type: FieldType::Bytes { len: 4 },
                 constraints: FieldConstraints::default(),
+                display: FieldDisplay::default(),
             },
         ],
         operations: Vec::new(),
@@ -392,6 +400,7 @@ fn entity_schema_backwards_compat_and_entity_ref_round_trip() {
                 target_schema: "pilots".to_string(),
             },
             constraints: FieldConstraints::default(),
+            display: FieldDisplay::default(),
         }],
         operations: vec![
             SchemaOperation::Read,
@@ -544,4 +553,64 @@ fn default_game_adapter_mutation_methods_fail_closed_with_diagnostic() {
             }
         }
     }
+}
+
+fn ship_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 32];
+    rom[16..20].copy_from_slice(b"SHIP");
+    rom[20..22].copy_from_slice(&120u16.to_le_bytes());
+    rom
+}
+
+fn hull_edit(hull: u16) -> StagedEdit {
+    StagedEdit {
+        schema_id: "ships".to_string(),
+        id: "0".into(),
+        changes: BTreeMap::from([("hull".to_string(), FieldValue::U16(hull))]),
+    }
+}
+
+#[test]
+fn an_adapter_without_views_still_answers() {
+    let adapter = SyntheticShipAdapter::new();
+    let rom = ship_rom();
+    let view = adapter
+        .view_entity(&rom, "ships", &"0".into())
+        .expect("view");
+    assert_eq!(
+        view.record,
+        adapter
+            .read_entity(&rom, "ships", &"0".into())
+            .expect("read")
+    );
+    assert!(view.names.is_empty() && view.limits.is_empty() && view.outcome.is_none());
+    assert_eq!(
+        adapter.name_list(&rom, "nope"),
+        Err(AdapterError::UnknownNameList("nope".into()))
+    );
+}
+
+#[test]
+fn descriptors_saved_before_display_hints_still_open() {
+    let old = r#"{"name":"hp","label":"HP","field_type":{"kind":"u8"},"constraints":{"min":null,"max":null,"readonly":false}}"#;
+    let field: FieldDescriptor = serde_json::from_str(old).expect("old descriptor");
+    assert_eq!(field.display, FieldDisplay::default());
+}
+
+#[test]
+fn staging_each_edit_keeps_the_good_ones() {
+    let adapter = SyntheticShipAdapter::new();
+    let rom = ship_rom();
+    let (good, bad) = (hull_edit(250), hull_edit(0));
+    let staged = adapter
+        .stage_each_with_base(&rom, &[good, bad], None)
+        .expect("rom is fine");
+    assert!(staged[0].is_ok() && staged[1].is_err());
+}
+
+#[test]
+fn staging_each_edit_fails_whole_on_an_unverified_rom() {
+    let adapter = SyntheticShipAdapter::new();
+    let staged = adapter.stage_each_with_base(&[0u8; 32], &[hull_edit(250)], None);
+    assert!(matches!(staged, Err(AdapterError::DowngradedToLayer1(_))));
 }

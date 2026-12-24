@@ -5,6 +5,16 @@ use crate::adapters::gen3_engine::{
 use crate::homebrew_fixture::compute_header_checksum;
 use crate::sdk::PlatformAdapter;
 
+/// The shipped name tables sit past the end of a small test ROM.
+pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, species: usize) {
+    for (list, offset) in [("trainer_classes", classes), ("species", species)] {
+        let names = profile.name_lists.get_mut(list).expect("name list");
+        let table = names.table.as_mut().expect("name table");
+        table.offset = offset;
+        table.count = 3;
+    }
+}
+
 /// Made-up trainer game that uses the Emerald layout but holds no retail data.
 pub fn build_practice_game() -> (Vec<u8>, Gen3Adapter) {
     let mut rom = vec![0u8; 0x1000];
@@ -52,6 +62,7 @@ pub fn build_practice_game() -> (Vec<u8>, Gen3Adapter) {
         .expect("trainers table");
     trainers.offset = 0x0400;
     trainers.count = 3;
+    place_name_tables(&mut profile, 0x0A00, 0x0C00);
     profile.tables.maps = None;
     profile.tables.map_events = None;
 

@@ -21,7 +21,7 @@ count = 855
 label_field = "trainer_name"
 fields = [
   { name = "party_flags", label = "Party Flags", kind = "u8", offset = 0, length = 1, readonly = true },
-  { name = "trainer_class", label = "Trainer Class", kind = "u8", offset = 1, length = 1 },
+  { name = "trainer_class", label = "Trainer Class", short_label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1 },
   { name = "encounter_music_gender", label = "Encounter Music / Gender", kind = "u8", offset = 2, length = 1 },
   { name = "trainer_pic", label = "Trainer Sprite", kind = "u8", offset = 3, length = 1 },
   { name = "trainer_name", label = "Trainer Name", kind = "gen3_text", offset = 4, length = 12 },
@@ -60,3 +60,33 @@ linked_trainer_schema = "trainers"
 # Left out: rematches (5, 7), Battle Pyramid (9), two-trainer setup (10, 11), Trainer Hill (12).
 fixed_opponent_battle_types = [0, 1, 2, 3, 4, 6, 8]
 max_script_scan_bytes = 64
+
+# Shown for a field's numbers. A `table` is read from the game; `labels` are written for this profile.
+[name_lists.trainer_classes]
+table = { offset = 0x30FCD4, stride = 13, count = 66 }
+title_case = true
+
+[name_lists.species]
+table = { offset = 0x3185C8, stride = 11, count = 412 }
+title_case = true
+
+[name_lists.encounter_music]
+labels = ["Male", "Female", "Girl", "Suspicious", "Intense", "Cool", "Aqua", "Magma", "Swimmer", "Twins", "Elite Four", "Hiker", "Interviewer", "Rich"]
+
+[name_lists.gender]
+labels = ["Male", "Female"]
+
+# TRAINER_PIC_* order, ten to a row.
+[name_lists.trainer_pictures]
+labels = [
+  "Hiker", "Aqua Grunt, male", "Breeder, female", "Cooltrainer, male", "Bird Keeper", "Collector", "Aqua Grunt, female", "Swimmer, male", "Magma Grunt, male", "Expert, male",
+  "Aqua Admin, male", "Black Belt", "Aqua Admin, female", "Archie", "Hex Maniac", "Aroma Lady", "Ruin Maniac", "Interviewer", "Tuber, female", "Tuber, male",
+  "Cooltrainer, female", "Lady", "Beauty", "Rich Boy", "Expert, female", "Pokémaniac", "Magma Grunt, female", "Guitarist", "Kindler", "Camper",
+  "Picnicker", "Bug Maniac", "Breeder, male", "Psychic, male", "Psychic, female", "Gentleman", "Sidney", "Phoebe", "Glacia", "Drake",
+  "Roxanne", "Brawly", "Wattson", "Flannery", "Norman", "Winona", "Tate and Liza", "Juan", "School Kid, male", "School Kid, female",
+  "Sr. and Jr.", "Pokéfan, male", "Pokéfan, female", "Youngster", "Wallace", "Fisherman", "Cycling Triathlete, male", "Cycling Triathlete, female", "Running Triathlete, male", "Running Triathlete, female",
+  "Swimming Triathlete, male", "Swimming Triathlete, female", "Dragon Tamer", "Ninja Boy", "Battle Girl", "Parasol Lady", "Swimmer, female", "Twins", "Sailor", "Magma Admin",
+  "Wally", "Brendan", "May", "Bug Catcher", "Ranger, male", "Ranger, female", "Maxie", "Lass", "Young Couple", "Old Couple",
+  "Sis and Bro", "Steven", "Anabel", "Tucker", "Spenser", "Greta", "Noland", "Lucy", "Brandon", "Red",
+  "Leaf", "Brendan (Ruby and Sapphire)", "May (Ruby and Sapphire)",
+]

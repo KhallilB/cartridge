@@ -357,6 +357,7 @@ pub(crate) fn ro(name: &str, label: &str, field_type: FieldType) -> FieldDescrip
             max: None,
             readonly: true,
         },
+        display: FieldDisplay::default(),
     }
 }
 

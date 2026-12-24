@@ -28,6 +28,23 @@ pub struct FieldDescriptor {
     pub label: String,
     pub field_type: FieldType,
     pub constraints: FieldConstraints,
+    #[serde(default)]
+    pub display: FieldDisplay,
+}
+
+/// How a value is shown. Every hint is optional.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FieldDisplay {
+    pub short_label: Option<String>,
+    pub group: Option<String>,
+    /// Which outcome member this value belongs to.
+    pub member: Option<u8>,
+    /// Name list id.
+    pub names: Option<String>,
+    /// Picture set id.
+    pub picture: Option<String>,
+    pub technical: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

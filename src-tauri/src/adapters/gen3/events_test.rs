@@ -8,6 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::adapters::gba_platform::GbaPlatformAdapter;
+use crate::adapters::gen3_engine::tests::place_name_tables;
 use crate::adapters::gen3_engine::{
     Gen3Adapter, Gen3Profile, SignatureCheck, EMERALD_EN_1_0_TOML, GBA_ROM_BASE_ADDR,
 };
@@ -127,6 +128,7 @@ fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
         tiles_per_primary: 1,
         tiles_per_secondary: 1,
     });
+    place_name_tables(&mut profile, 0x1000, 0x1100);
 
     let adapter = Gen3Adapter::from_profile(profile).expect("build map adapter");
     (rom, adapter)

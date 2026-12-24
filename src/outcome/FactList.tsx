@@ -78,6 +78,10 @@ export interface FactListProps {
 
 const isAnyChanged = (fact: Fact): boolean => isChanged(fact) || (fact.more ?? []).some(isChanged);
 
+/** What it is after, smaller facts too, to tell when it changes. */
+const readingOf = (fact?: Fact) =>
+  JSON.stringify([fact?.after, ...(fact?.more ?? []).map(({ label, after }) => [label, after])]);
+
 /** The height of the fade at an edge, as in factList.css. */
 const FADE = 18;
 
@@ -98,19 +102,21 @@ function markEdges(box: HTMLElement) {
 export function FactList({ facts, compared = false, links, outOfDate, side }: FactListProps) {
   const list = useRef<HTMLUListElement>(null);
   const keys = keysOf(facts);
-  const changed = compared ? keys.filter((_, i) => facts[i] && isAnyChanged(facts[i])) : [];
-  const [first] = changed;
-  const changedNow = changed.join();
-  const changedBefore = useRef("");
+  const readings = new Map(keys.map((key, i) => [key, readingOf(facts[i])]));
+  /** What each line said last time. Null until it is first shown. */
+  const before = useRef<ReadonlyMap<string, string> | null>(null);
   useLayoutEffect(() => {
     const box = list.current;
     if (!box) return;
-    // The list keeps its height, so what changed could be out of sight.
-    const row = first === undefined ? undefined : box.children[keys.indexOf(first)];
-    const isNew = changedBefore.current !== changedNow;
-    changedBefore.current = changedNow;
-    if (isNew && row instanceof HTMLElement && box.scrollHeight > box.clientHeight)
-      bringIntoView(box, row);
+    // The list keeps its height, so what just changed could be out of sight.
+    const last = before.current;
+    const latest = facts.findIndex((fact, i) => {
+      const key = keys[i] ?? "";
+      return last?.has(key) ? last.get(key) !== readings.get(key) : isAnyChanged(fact);
+    });
+    before.current = readings;
+    const row = compared ? box.children[latest] : undefined;
+    if (row instanceof HTMLElement && box.scrollHeight > box.clientHeight) bringIntoView(box, row);
     markEdges(box);
   });
   return (

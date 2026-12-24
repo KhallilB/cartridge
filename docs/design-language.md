@@ -454,7 +454,8 @@ In Records and on suggestion cards, with made-up games:
 - Changing one value 40 times, 70ms apart, on a record with six members: at most one frame over 25ms in Chromium at 60 fps. After followed within 110ms.
 - The same in a macOS web view: After followed within 135ms and no frame took longer than 51ms. Low Power Mode held it to 30 fps, so 60 fps there is still to be checked.
 - The result keeps its height when it splits, at 280, 380 and 480px, with two members and with six.
-- Facts keep that rule too. At most 45% of the pane's height stays taken by them while values scroll by. A taller result scrolls away.
+- A result with facts stays in view in windows 720px and taller, and leaves the values half of the pane. Its list gives way first and scrolls to the latest change, then its large picture. A team whose pictures alone take more than that scrolls away. Checked at 720, 800, 900 and 1000px, with 280 and 380px panels, mouse and touch.
+- An answer that takes over a second is marked "updating…" and what it was is muted. A quicker one changes nothing on the way.
 
 ## Not checked
 

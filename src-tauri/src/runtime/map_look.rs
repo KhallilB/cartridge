@@ -53,6 +53,7 @@ pub(super) fn register_map_command(
     catalog: AdapterCatalog,
 ) -> Result<(), RuntimeError> {
     let whole = |about: &str| json!({"type": "integer", "minimum": 0, "description": about});
+    let side = |about: &str| json!({"type": "integer", "minimum": 1, "maximum": MAX_WINDOW_SIDE, "description": about});
     add(
         reg,
         "map_look",
@@ -67,8 +68,8 @@ pub(super) fn register_map_command(
                 "rev": {"type": "integer", "minimum": 0},
                 "x": whole("The window's left edge, in squares. Leave it out for 0."),
                 "y": whole("The window's top edge, in squares. Leave it out for 0."),
-                "width": whole("Squares across, 1 to 128. Leave it out to reach the map's right edge."),
-                "height": whole("Squares down, 1 to 128. Leave it out to reach the map's bottom edge.")
+                "width": side("Squares across, 1 to 128. Leave it out to reach the map's right edge."),
+                "height": side("Squares down, 1 to 128. Leave it out to reach the map's bottom edge.")
             }
         }),
         move |p, c| {
@@ -96,9 +97,9 @@ pub(super) fn register_map_command(
                     window,
                 })?;
                 if reply.to_string().len() > MAX_ENTITY_BATCH_RESPONSE_BYTES {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "This part of the map holds more than {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes; ask for a smaller window"
-                    )));
+                    return Err(RuntimeError::InvalidParams(
+                        "This part of the map holds too much to show at once. Ask for a smaller window.".into(),
+                    ));
                 }
                 Ok(reply)
             }
@@ -137,6 +138,10 @@ fn window_of(
     let refuse = |why: String| Err(RuntimeError::InvalidParams(why));
     if width == Some(0) || height == Some(0) {
         return refuse("width and height must be at least 1".into());
+    }
+    let too_big = |side: Option<u16>| side.is_some_and(|side| side > MAX_WINDOW_SIDE);
+    if too_big(width) || too_big(height) {
+        return refuse(format!("width and height can be at most {MAX_WINDOW_SIDE}"));
     }
     let (wide, tall) = (width.unwrap_or(across), height.unwrap_or(down));
     if wide > MAX_WINDOW_SIDE || tall > MAX_WINDOW_SIDE {

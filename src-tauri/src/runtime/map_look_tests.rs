@@ -265,8 +265,20 @@ async fn a_window_is_at_most_128_by_128_and_inside_the_map() {
             format!("This map is {size} squares, and you can see at most 128 by 128 at once. Ask for a window with x, y, width and height.")
         );
     }
-    let asked = json!({"map_id": "hold", "width": 129});
-    assert!(refusal(&studio, asked).await.contains("Ask for a window"));
+    for asked in [
+        json!({"map_id": "deck", "width": 129}),
+        json!({"map_id": "deck", "height": 129}),
+        json!({"map_id": "hold", "width": 129}),
+    ] {
+        let why = refusal(&studio, asked).await;
+        assert_eq!(why, "width and height can be at most 128");
+    }
+    let asked = json!({"map_id": "hold", "height": 3});
+    let why = refusal(&studio, asked).await;
+    assert!(
+        why.ends_with("Ask for a window with x, y, width and height."),
+        "{why}"
+    );
     let asked = json!({"map_id": "largest"});
     let reply = look(&studio, asked).await.expect("look");
     assert_eq!(reply.window, window(0, 0, 128, 128));
@@ -322,8 +334,11 @@ async fn a_map_that_is_not_there_or_not_readable_says_so() {
     let studio = ship("map-missing").await;
     let why = refusal(&studio, json!({"map_id": "bilge"})).await;
     assert_eq!(why, "There is no record bilge in decks");
-    for params in [json!({"map_id": " "}), json!({"map_id": "deck", "rev": -1})] {
-        refusal(&studio, params).await;
+    for (params, wanted) in [
+        (json!({"map_id": " "}), "map_id can't be empty"),
+        (json!({"map_id": "deck", "rev": -1}), "rev can't be below 0"),
+    ] {
+        assert_eq!(refusal(&studio, params).await, wanted);
     }
 
     let dungeon = Arc::new(DungeonAdapter::default());
@@ -344,7 +359,10 @@ async fn a_map_that_is_not_there_or_not_readable_says_so() {
 async fn more_marks_than_one_reply_holds_are_refused() {
     let studio = ship("map-crowd").await;
     let why = refusal(&studio, json!({"map_id": "crowd"})).await;
-    assert!(why.ends_with("ask for a smaller window"), "{why}");
+    assert_eq!(
+        why,
+        "This part of the map holds too much to show at once. Ask for a smaller window."
+    );
 }
 
 #[test]

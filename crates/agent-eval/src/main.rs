@@ -1,3 +1,5 @@
+use std::fs::File;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -182,16 +184,27 @@ fn parse(args: &[String]) -> Result<Options> {
     })
 }
 
+/// Never replaces a report: runs that finish in the same second get a number added.
 fn save(root: &Path, finished: u64, report: &serde_json::Value) -> Result<PathBuf> {
     let dir = root.join("target/agent-eval");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let path = dir
-        .canonicalize()
-        .map_err(|e| e.to_string())?
-        .join(format!("{finished}.json"));
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
     let text = serde_json::to_string_pretty(report).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| e.to_string())?;
-    Ok(path)
+    let mut path = dir.join(format!("{finished}.json"));
+    let mut copy = 1;
+    loop {
+        match File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                copy += 1;
+                path = dir.join(format!("{finished}-{copy}.json"));
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
 }
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
@@ -204,4 +217,17 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_that_finish_in_the_same_second_keep_both_reports() {
+        let root = tempfile::tempdir().expect("dir");
+        let paths = ["first", "second"].map(|r| save(root.path(), 7, &json!(r)).expect("save"));
+        let saved = paths.map(|p| std::fs::read_to_string(p).expect("report"));
+        assert_eq!(saved, ["\"first\"", "\"second\""]);
+    }
 }

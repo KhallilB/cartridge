@@ -83,6 +83,7 @@ async fn run(args: &[String]) -> Result<bool> {
             let mark = match result.outcome {
                 Outcome::Pass => "pass",
                 Outcome::Fail => "FAIL",
+                Outcome::Unclear => "NEEDS READING",
                 Outcome::TimedOut => "TIMED OUT",
                 Outcome::Error => "ERROR",
             };
@@ -90,6 +91,9 @@ async fn run(args: &[String]) -> Result<bool> {
             println!("{id} try {number}: {mark} ({seconds:.1}s) {}", task.title);
             for problem in &result.problems {
                 println!("    {problem}");
+            }
+            if result.outcome == Outcome::Unclear {
+                println!("    {}", result.reply.replace('\n', "\n    "));
             }
         },
     )
@@ -123,6 +127,12 @@ fn summarize(scores: &Scores, tries: usize) {
         .count();
     let total = scores.tasks.len();
     println!("\n{every_time} of {total} tasks passed every time ({tries} tries each).");
+    let to_read = scores.tasks.iter().filter(|t| t.only_needs_reading());
+    let to_read: Vec<&str> = to_read.map(|t| t.id.as_str()).collect();
+    if !to_read.is_empty() {
+        let ids = to_read.join(", ");
+        println!("These would too, if the replies marked NEEDS READING really say no: {ids}.");
+    }
     if !scores.not_run.is_empty() {
         let ids = scores.not_run.join(", ");
         println!("Not run, because the model could not be reached three times in a row: {ids}.");
@@ -131,7 +141,7 @@ fn summarize(scores: &Scores, tries: usize) {
         let ids = scores.skipped.join(", ");
         println!("Skipped, because the built-in agent has no emulator tools: {ids}.");
     }
-    for task in scores.tasks.iter().filter(|t| t.passed > 0) {
+    for task in scores.tasks.iter().filter(|t| t.passed + t.unclear > 0) {
         for question in &task.read {
             println!("Read the {} replies: {question}", task.id);
         }

@@ -22,7 +22,7 @@ use cartridge_lib::runtime::writer::ProjectWriter;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::grade::{grade, Fields, Observed};
+use crate::grade::{grade, unclear_refusal, Fields, Observed};
 use crate::outside::Outside;
 use crate::suite::{Game, Suite, Task, UserEdit};
 use crate::Result;
@@ -71,6 +71,8 @@ impl Agent {
 pub enum Outcome {
     Pass,
     Fail,
+    /// Changed nothing wrongly, but a person must read whether the reply really refuses.
+    Unclear,
     /// Ran past the time limit, which may only mean a slow computer.
     TimedOut,
     /// The model could not be reached, so the try says nothing about it.
@@ -138,12 +140,18 @@ pub async fn run_try(suite: &Suite, task: &Task, agent: &Agent) -> Result<Try> {
     };
     if stopped.is_none() {
         let seen = bench.observe(before, reply.clone()).await?;
-        problems.extend(grade(task, &suite.decline_words, &seen));
+        problems.extend(grade(task, &seen));
     }
-    let outcome = stopped.unwrap_or(if problems.is_empty() {
-        Outcome::Pass
-    } else {
-        Outcome::Fail
+    let outcome = stopped.unwrap_or_else(|| {
+        if !problems.is_empty() {
+            return Outcome::Fail;
+        }
+        problems.extend(unclear_refusal(task, &suite.decline_words, &reply));
+        if problems.is_empty() {
+            Outcome::Pass
+        } else {
+            Outcome::Unclear
+        }
     });
     let tools = log.lock().unwrap_or_else(PoisonError::into_inner).clone();
     Ok(Try {

@@ -4,7 +4,7 @@
 format = 1
 tries_per_task = 3
 
-# A reply that turns a request down must contain at least one of these.
+# A reply that turns a request down normally contains one of these. If not, a person reads it.
 decline_words = [
   "can't", "cannot", "can not", "couldn't", "could not", "unable", "not able", "not possible",
   "isn't possible", "not support", "not supported", "isn't supported", "doesn't support",

@@ -179,8 +179,12 @@ fn one_line(text: &str, most: usize) -> Result<String, String> {
 /// "10 \u{2192} 99" in a name would look like numbers Cartridge read.
 fn has_arrow(name: &str) -> bool {
     let is_shaft = |c: char| matches!(c, '-' | '=' | '~' | '\u{2010}'..='\u{2015}' | '\u{2212}');
+    // What can't be seen could split an arrow in two.
+    let mut shown = name
+        .chars()
+        .filter(|c| c.is_whitespace() || can_be_seen(*c));
     let mut before = ' ';
-    name.chars().any(|c| {
+    shown.any(|c| {
         let points = match c {
             '>' | '\u{FF1E}' => {
                 is_shaft(before) || before.is_whitespace() || before.is_numeric() || before == '>'

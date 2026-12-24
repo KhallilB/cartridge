@@ -298,6 +298,10 @@ async fn a_name_cannot_look_like_a_reading() {
         "Coins 10 \u{2013}\u{FF1E} 99",
         "Coins 10 \u{FFEB} 99",
         "Coins 10 \u{25B6} 99",
+        // Nobody sees what is between the two halves.
+        "Coins 10 -\u{200B}> 99, Lives",
+        "Coins 10 -\u{200D}> 99, Lives",
+        "Coins 99 <\u{2060}- 10",
     ] {
         let changed = json!({"patches": [part(name, LOOSE_AT, &[7])]});
         assert_eq!(
@@ -306,7 +310,13 @@ async fn a_name_cannot_look_like_a_reading() {
             "{name}"
         );
     }
-    let allowed = ["Level 5 boss", "Coins 10-99", "<b>Boss</b>", "Door (left)"];
+    let allowed = [
+        "Level 5 boss",
+        "Coins 10-99",
+        "<b>Boss</b>",
+        "Door (left)",
+        "\u{1F468}\u{200D}\u{1F469} house",
+    ];
     for (nth, name) in allowed.into_iter().enumerate() {
         let changed = json!({"patches": [part(name, LOOSE_AT, &[7])]});
         studio.suggest(&nth.to_string(), changed).await.expect(name);

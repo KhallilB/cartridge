@@ -51,5 +51,6 @@ Defends against UI accessibility regressions (broken focus traps, unlabeled cont
 
 ## Links
 - Canonical specification: [docs/design-language.md](../design-language.md)
+- Amended by [ADR-0015](ADR-0015-play-controller.md), which adds a third shader and a second meaning for clear glass.
 - Related ADRs: [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md), [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md), [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md)
 - Tracking tickets: `CRT-029`, `CRT-033`, `CRT-034`, `CRT-035`, `CRT-036`, `CRT-037`

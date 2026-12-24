@@ -1,6 +1,5 @@
 import {
   type KeyboardEvent,
-  type ReactNode,
   type RefObject,
   useCallback,
   useEffect,
@@ -30,7 +29,6 @@ export interface EmulatorStageProps {
   /** Releases everything and ignores the controls, such as while they are being set up. */
   readonly inputSuspended?: boolean;
   readonly onHumanInput?: () => void;
-  readonly overlay?: ReactNode;
 }
 
 export function EmulatorStage({
@@ -45,7 +43,6 @@ export function EmulatorStage({
   projectId = null,
   inputSuspended = false,
   onHumanInput,
-  overlay,
 }: EmulatorStageProps) {
   const [frameError, setFrameError] = useState<string | null>(null);
   const heldRef = useRef(0);
@@ -147,8 +144,11 @@ export function EmulatorStage({
   // Switching apps can leave the game focused, so its own blur is not enough.
   useEffect(() => {
     const release = () => {
-      input?.keyboard.clear();
-      input?.releaseHotkeys();
+      if (input) {
+        input.keyboard.clear();
+        input.screenKeys = 0;
+        input.releaseHotkeys();
+      }
       hold(0);
     };
     const onBlur = () => {
@@ -214,7 +214,6 @@ export function EmulatorStage({
         }}
       >
         <canvas ref={canvasRef} width={GBA_WIDTH} height={GBA_HEIGHT} className="emu-canvas" />
-        {overlay}
       </div>
       {frameError && (
         <p role="alert" className="emu-note">

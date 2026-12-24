@@ -489,16 +489,16 @@ impl ProjectWriter {
         .await
     }
 
-    /// Reads two verified revision blobs; returns `None` for the second if both share one SHA-256.
+    /// Reads a project and two verified revision blobs; the second is `None` if both are identical.
     pub async fn read_revision_pair(
         &self,
         pid: &str,
         from_rev: i64,
         to_rev: i64,
-    ) -> Result<(Vec<u8>, Option<Vec<u8>>), RuntimeError> {
+    ) -> Result<(Project, Vec<u8>, Option<Vec<u8>>), RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| {
-            let _ = s.get_project(&pid)?;
+            let proj = s.get_project(&pid)?;
             let revs = s.list_revisions(&pid)?;
             let from = revs
                 .iter()
@@ -507,10 +507,10 @@ impl ProjectWriter {
             let to = revs.iter().find(|r| r.rev == to_rev).ok_or(Pe::NotFound)?;
             let from_bytes = s.blobs().read_verified(&from.blob_sha256)?;
             if from.blob_sha256 == to.blob_sha256 {
-                return Ok((from_bytes, None));
+                return Ok((proj, from_bytes, None));
             }
             let to_bytes = s.blobs().read_verified(&to.blob_sha256)?;
-            Ok((from_bytes, Some(to_bytes)))
+            Ok((proj, from_bytes, Some(to_bytes)))
         })
         .await
     }

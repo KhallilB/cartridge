@@ -1,6 +1,7 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
+use std::ops::Range;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -9,6 +10,7 @@ use crate::adapters::gen3::events::{
     list_map_events, map_events_schema, read_map_event, validate_map_configs, verify_map_groups,
     MapEventsConfig,
 };
+use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -18,8 +20,8 @@ use crate::adapters::gen3::outcome::{
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, ProfileMatch, RecordView,
-    RomHeader, StagedEdit,
+    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, ProfileMatch,
+    RecordView, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -470,10 +472,6 @@ impl GameAdapter for Gen3Adapter {
             .records
             .get(schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
-        let label_field = table
-            .label_field
-            .as_deref()
-            .and_then(|name| table.fields.iter().find(|f| f.name == name));
         let mut out = Vec::with_capacity(table.count);
         for idx in 0..table.count {
             let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
@@ -482,19 +480,9 @@ impl GameAdapter for Gen3Adapter {
                 len: table.record_size,
                 rom_len: rom.len(),
             })?;
-            let label = match label_field {
-                Some(f) => {
-                    let text = match read_profile_field(rec, f, rom.len(), start)? {
-                        FieldValue::Text(s) if !s.trim().is_empty() => s,
-                        _ => format!("#{idx}"),
-                    };
-                    text
-                }
-                None => format!("#{idx}"),
-            };
             out.push(EntitySummary {
                 id: EntityId::from(idx.to_string()),
-                label,
+                label: record_label(rec, table, idx, rom.len(), start)?,
             });
         }
         Ok(out)
@@ -588,6 +576,22 @@ impl GameAdapter for Gen3Adapter {
             id: id.clone(),
             fields,
         })
+    }
+
+    fn locate_fields(
+        &self,
+        rom: &[u8],
+        ranges: &[Range<usize>],
+    ) -> Result<Vec<FieldLocation>, AdapterError> {
+        let mut out = Vec::new();
+        for (schema_id, table) in &self.profile.tables.records {
+            locate_record_fields(rom, schema_id, table, ranges, &mut out)?;
+        }
+        if let Some(maps) = &self.profile.tables.maps {
+            let events = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
+            locate_map_fields(rom, maps, events, ranges, &mut out)?;
+        }
+        Ok(out)
     }
 
     fn stage_edit(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
@@ -886,12 +890,12 @@ impl Gen3Adapter {
     }
 }
 
-struct ResolvedParty {
+pub(crate) struct ResolvedParty {
     ptr: u32,
     flags: u8,
-    offset: usize,
-    size: u8,
-    stride: usize,
+    pub(crate) offset: usize,
+    pub(crate) size: u8,
+    pub(crate) stride: usize,
 }
 
 fn reject_signature_overlap(
@@ -1265,7 +1269,7 @@ fn verify_table_integrity(
     Ok(())
 }
 
-fn resolve_party(
+pub(crate) fn resolve_party(
     rom: &[u8],
     rec: &[u8],
     table: &TableDescriptor,
@@ -1383,7 +1387,25 @@ fn parse_entity_index(schema_id: &str, id: &EntityId, count: usize) -> Result<us
         })
 }
 
-fn record_span(
+pub(crate) fn record_label(
+    rec: &[u8],
+    table: &TableDescriptor,
+    idx: usize,
+    rom_len: usize,
+    rec_start: usize,
+) -> Result<String, AdapterError> {
+    if let Some(name) = &table.label_field {
+        let field = find_field(table, name)?;
+        if let FieldValue::Text(text) = read_profile_field(rec, field, rom_len, rec_start)? {
+            if !text.trim().is_empty() {
+                return Ok(text);
+            }
+        }
+    }
+    Ok(format!("#{idx}"))
+}
+
+pub(crate) fn record_span(
     rom_len: usize,
     table: &TableDescriptor,
     schema_id: &str,

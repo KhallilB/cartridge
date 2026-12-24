@@ -1,7 +1,16 @@
 import { Button, Select, ToggleButton, ToggleGroup, Toolbar, Tooltip } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   ControlsModal,
   GamepadInputSource,
@@ -13,15 +22,17 @@ import {
   saveProfileStore,
 } from "../input";
 import type { StudioClient } from "../ipc/client";
-import type { ErrorPayload, ProjectSnapshot } from "../ipc/types";
+import type { ErrorPayload, ProjectSnapshot, ProposalSummary } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { CartridgeDock, type RevisionEntry } from "../ui/cartridge";
 import { DIALOG, inDialog } from "../ui/inDialog";
-import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
+import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { AgentInputOverlay } from "./AgentInputOverlay";
 import { EmulatorStage } from "./EmulatorStage";
+import { PlayController } from "./controller/PlayController";
+import { NO_WORK, followSuggestions } from "./controller/agentWork";
+import { createControllerMotion } from "./controller/motion";
 import { type FetchFrame, fetchTauriFrame, isBlankFrame } from "./frames";
 import {
   GBA_HEIGHT,
@@ -34,7 +45,6 @@ import {
 import { type CommandResult, useEmulatorSession } from "./useEmulatorSession";
 import "./emulator.css";
 
-const DOCK_WIDTH_PX = 88;
 const SPEEDS = ["1", "2", "4"] as const;
 // Numbered from 0 so the pane and MCP clients name the same slot.
 const SLOTS = Array.from({ length: 10 }, (_, i) => ({ value: `${i}`, label: `Slot ${i}` }));
@@ -59,6 +69,9 @@ export interface EmulatorPaneProps {
   readonly escapeCloses?: boolean;
   /** Supplied by App so studioStore remains the sole studio-event subscriber. */
   readonly agentKeys?: number;
+  /** Records the agent has read in this turn. */
+  readonly agentReads?: number;
+  readonly proposals?: readonly ProposalSummary[];
 }
 
 interface Problem {
@@ -73,6 +86,9 @@ const problem = (title: string, { code, message }: ErrorPayload): Problem => ({
   tone: code === "STATE_INCOMPATIBLE" || code === "NOT_FOUND" ? "warning" : "danger",
 });
 
+const NO_PROPOSALS: readonly ProposalSummary[] = [];
+/** Past the second it expires in, which is all the runtime stores. */
+const EXPIRY_MARGIN_MS = 1000;
 const KEY_PROBLEM = "Button press not sent";
 
 export function EmulatorPane({
@@ -86,6 +102,8 @@ export function EmulatorPane({
   onLookInside,
   escapeCloses = false,
   agentKeys = 0,
+  agentReads = 0,
+  proposals = NO_PROPOSALS,
 }: EmulatorPaneProps) {
   const projectId = project?.project.id ?? null;
   const headRev = project?.project.head_rev ?? 0;
@@ -115,6 +133,13 @@ export function EmulatorPane({
         store: loadProfileStore(),
       }),
     [],
+  );
+  const [controller] = useState(() => createControllerMotion());
+  const pressOnScreen = useCallback(
+    (keys: number) => {
+      input.screenKeys = keys;
+    },
+    [input],
   );
   useEffect(() => {
     input.gamepad.attach();
@@ -157,9 +182,10 @@ export function EmulatorPane({
       const res = await handOver(owner);
       if (res.ok) return;
       inputOwnerRef.current = previous;
+      controller.setOwner(previous);
       setIssue(problem("Controller handoff failed", res.error));
     },
-    [handOver],
+    [controller, handOver],
   );
 
   const revokeAgentLease = useCallback(() => {
@@ -179,6 +205,25 @@ export function EmulatorPane({
       rev: headRev,
       sha256: project.head_blob_sha256,
     });
+
+  const [lastStory, setStory] = useState(NO_WORK);
+  const story = followSuggestions(lastStory, { projectId, headRev, proposals });
+  if (story !== lastStory) setStory(story);
+  const [, checkAgain] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const ends = proposals
+      .filter((p) => p.expires_at > 0 && story.offered.includes(p.id))
+      .map((p) => p.expires_at * 1000);
+    if (ends.length === 0) return;
+    const left = Math.min(...ends) - Date.now() + EXPIRY_MARGIN_MS;
+    const timer = setTimeout(checkAgain, left);
+    return () => clearTimeout(timer);
+  }, [proposals, story.offered]);
+  const sheetsIn = useSyncExternalStore(controller.subscribe, controller.sheetsIn);
+  // One big movement at a time: the new ridge and the lift wait for the sheet to go in.
+  const goingIn = story.taken > sheetsIn;
+  const shownRev = goingIn ? story.revBefore : headRev;
+  const shownSeated = goingIn ? loadedRev === shownRev : seated;
 
   const report = useCallback((title: string, result: CommandResult) => {
     setIssue(result.ok ? null : problem(title, result.error));
@@ -322,22 +367,23 @@ export function EmulatorPane({
 
   const onKeys = useCallback(
     async (keys: number) => {
+      controller.holdKeys("human", keys);
       const sent = await run("emu_input", { keys });
       if (!sent.ok) setIssue(problem(KEY_PROBLEM, sent.error));
       else setIssue((prev) => (prev?.title === KEY_PROBLEM ? null : prev));
       return sent.ok;
     },
-    [run],
+    [controller, run],
   );
 
   const revisions = useMemo<readonly RevisionEntry[]>(
     () =>
-      Array.from({ length: headRev }, (_, i) => ({
+      Array.from({ length: shownRev }, (_, i) => ({
         id: `r${i + 1}`,
         index: i + 1,
         provenance: "unknown",
       })),
-    [headRev],
+    [shownRev],
   );
 
   const saveState = useCallback(async () => {
@@ -422,6 +468,7 @@ export function EmulatorPane({
       : status.paused
         ? `Paused · ${formatVersionLabel(status.rev)} (frame ${status.frame})`
         : `Playing · ${formatVersionLabel(status.rev)}`;
+  const picture = art?.projectId === projectId ? art.src : null;
   const waiting = seated ? null : status === null ? "Not loaded yet." : "A newer version is ready.";
   const restartLabel = seated ? "Restart game" : "Load latest version";
   return (
@@ -446,7 +493,6 @@ export function EmulatorPane({
           projectId={projectId}
           inputSuspended={controlsOpen}
           onHumanInput={revokeAgentLease}
-          overlay={inputOwner === "agent" ? <AgentInputOverlay keys={agentKeys} /> : null}
         />
       )}
 
@@ -573,23 +619,6 @@ export function EmulatorPane({
           </svg>
           <span>{controllerId ? `Gamepad: ${controllerId}` : "Keyboard only"}</span>
         </span>
-        <ToggleGroup
-          aria-label="Controller owner"
-          className="emu-handoff"
-          disabled={status === null}
-          value={[inputOwner]}
-          onValueChange={(next) => {
-            const picked = next.find((v) => v !== inputOwner);
-            if (picked === "human" || picked === "agent") void changeInputOwner(picked);
-          }}
-        >
-          <ToggleButton value="human" size="sm">
-            Human
-          </ToggleButton>
-          <ToggleButton value="agent" size="sm">
-            Agent
-          </ToggleButton>
-        </ToggleGroup>
         <Button
           variant="ghost"
           size="sm"
@@ -624,16 +653,33 @@ export function EmulatorPane({
       {alert}
 
       <div className="emu-deck">
-        <div className="emu-dock">
-          <CartridgeDock
-            name={project.project.title}
-            artSrc={art?.projectId === projectId ? art.src : null}
-            scheme={scheme}
-            revisions={revisions}
-            seated={seated}
-            widthPx={DOCK_WIDTH_PX}
-            onActivate={onLookInside}
-          />
+        <PlayController
+          motion={controller}
+          projectId={projectId}
+          owner={inputOwner}
+          agentKeys={agentKeys}
+          agentReads={agentReads}
+          suggestions={story.offered.length}
+          taken={story.taken}
+          raised={!shownSeated}
+          scheme={picture === null ? EMPTY_SCHEME_ID : scheme}
+          disabled={status === null}
+          onKeys={pressOnScreen}
+          onOwnerChange={(owner) => void changeInputOwner(owner)}
+        >
+          {(dockWidthPx) => (
+            <CartridgeDock
+              name={project.project.title}
+              artSrc={picture}
+              scheme={scheme}
+              revisions={revisions}
+              seated={shownSeated}
+              widthPx={dockWidthPx}
+              onActivate={onLookInside}
+            />
+          )}
+        </PlayController>
+        <div className="emu-deck-foot">
           <div className="emu-dock-meta">
             <output className="emu-note">{[waiting, now].filter(Boolean).join(" ")}</output>
             <p className="emu-hint">
@@ -645,23 +691,22 @@ export function EmulatorPane({
                   : "loads the latest version"}
             </p>
           </div>
-        </div>
-
-        <div className="emu-states">
-          <Select
-            label="Save slot"
-            classNames={{ label: "crt-sr-only" }}
-            value={slot}
-            options={SLOTS}
-            disabled={status === null}
-            onValueChange={(next) => next !== null && setSlot(next)}
-          />
-          <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
-            Save state
-          </Button>
-          <Button variant="secondary" size="sm" disabled={status === null} onClick={loadState}>
-            Load state
-          </Button>
+          <div className="emu-states">
+            <Select
+              label="Save slot"
+              classNames={{ label: "crt-sr-only" }}
+              value={slot}
+              options={SLOTS}
+              disabled={status === null}
+              onValueChange={(next) => next !== null && setSlot(next)}
+            />
+            <Button variant="secondary" size="sm" disabled={status === null} onClick={saveState}>
+              Save state
+            </Button>
+            <Button variant="secondary" size="sm" disabled={status === null} onClick={loadState}>
+              Load state
+            </Button>
+          </div>
         </div>
       </div>
 

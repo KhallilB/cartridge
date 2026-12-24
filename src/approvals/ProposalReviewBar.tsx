@@ -1,4 +1,4 @@
-import { type ReactNode, useMemo, useRef } from "react";
+import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
 import type { EntityRecord } from "../inspector/model";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
@@ -7,7 +7,7 @@ import { isEditTo, parseProposalPayload, recordEditsIn } from "./model";
 
 type CardProps = Omit<
   ProposalCardProps,
-  "proposal" | "links" | "schemas" | "openRecord" | "onBeforeApprove"
+  "proposal" | "links" | "schemas" | "openRecord" | "onBeforeApprove" | "onInUse"
 >;
 
 export interface ProposalReviewBarProps extends CardProps {
@@ -40,12 +40,26 @@ function Waiting({ children }: { readonly children: ReactNode }) {
   );
 }
 
-/** Suggestions still waiting for the open record; the chat holds the project-wide ones. */
+/**
+ * Suggestions still waiting for the open record; the chat holds the project-wide ones. One made for
+ * another version can't be approved, so it only stays while the person's edits or answer are in it.
+ */
 export function ProposalReviewBar(props: ProposalReviewBarProps) {
   const { proposals, schema, record, schemas, onBeforeApprove, ...card } = props;
   const known = useMemo(() => schemas ?? (schema && [schema]), [schemas, schema]);
+  const [inUse, setInUse] = useState<ReadonlySet<string>>(new Set());
+  const onInUse = useCallback((id: string, isInUse: boolean) => {
+    setInUse((all) => {
+      if (all.has(id) === isInUse) return all;
+      const others = [...all].filter((other) => other !== id);
+      return new Set(isInUse ? [...others, id] : others);
+    });
+  }, []);
   const visible = proposals.filter(
-    (p) => p.status === "pending" && editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
+    (p) =>
+      p.status === "pending" &&
+      (p.expected_revision === props.headRev || inUse.has(p.id)) &&
+      editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
   );
   if (!record || visible.length === 0) return null;
   return (
@@ -57,6 +71,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
           proposal={proposal}
           schemas={known}
           openRecord={record}
+          onInUse={onInUse}
           onBeforeApprove={onBeforeApprove && ((run) => onBeforeApprove(proposal.id, run))}
         />
       ))}

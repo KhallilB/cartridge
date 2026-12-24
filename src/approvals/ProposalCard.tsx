@@ -3,6 +3,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useReducer,
   useRef,
@@ -56,7 +57,7 @@ export interface ProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
   readonly links?: ReactNode;
-  /** Takes keyboard focus if deciding here makes the whole card go away. */
+  /** Takes keyboard focus if the card goes away with it, or by a decision made here. */
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
   readonly onOpenBytes?: (offset: number) => void;
@@ -65,6 +66,8 @@ export interface ProposalCardProps {
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports whether the card going away would lose the person's edits. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
+  /** Reports whether it holds the person's edits, or what came of a button they pressed. */
+  readonly onInUse?: (proposalId: string, inUse: boolean) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
@@ -111,9 +114,16 @@ const MAX_WAIT = 2 ** 31 - 1;
 function useExpiry({ status, expires_at }: ProposalSummary): () => void {
   const [, draw] = useReducer((times: number) => times + 1, 0);
   useEffect(() => {
-    const left = expires_at * 1000 - Date.now();
-    if (status !== "pending" || left <= 0 || left > MAX_WAIT) return;
-    const timer = setTimeout(draw, left);
+    if (status !== "pending") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = () => {
+      const left = expires_at * 1000 - Date.now();
+      if (left > 0) timer = setTimeout(check, Math.min(left, MAX_WAIT));
+      return left > 0;
+    };
+    // A timer can go off a little before the clock gets there.
+    const check = () => wait() || draw();
+    wait();
     return () => clearTimeout(timer);
   }, [status, expires_at]);
   return draw;
@@ -125,6 +135,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The last press on a button here came to nothing, and the card says why. */
+  const [notDone, setNotDone] = useState(false);
   const [wasWaiting] = useState(proposal.status === "pending");
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
@@ -185,6 +197,12 @@ export function ProposalCard(p: ProposalCardProps) {
     onUnsavedChange?.(proposal.id, unsaved, subject);
     return () => onUnsavedChange?.(proposal.id, false, subject);
   }, [onUnsavedChange, proposal.id, unsaved, subject]);
+  const { onInUse } = p;
+  const inUse = open && (suggestion.touched || busy || notDone);
+  useEffect(() => {
+    onInUse?.(proposal.id, inUse);
+    return () => onInUse?.(proposal.id, false);
+  }, [onInUse, proposal.id, inUse]);
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
@@ -221,6 +239,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const run = async (client: StudioClient, accept: boolean) => {
     decidedHere.current = true;
     setError(null);
+    setNotDone(false);
     setPhase(accept ? "approving" : "rejecting");
     try {
       if (accept) {
@@ -234,6 +253,7 @@ export function ProposalCard(p: ProposalCardProps) {
       }
     } catch (err) {
       setPhase("idle");
+      setNotDone(true);
       // The card itself says when it has expired.
       if (accept && evaluateProposal(proposal, headRev, nowMs).reason === "expired") checkAgain();
       else setError(whyNotSaved(err));
@@ -267,9 +287,17 @@ export function ProposalCard(p: ProposalCardProps) {
     if (!busy && decidedHere.current) keepFocus(card);
   }, [busy]);
   const { focusAfter } = p;
+  const tookFocus = useRef(false);
+  // Only a layout effect still finds the card, and its focus, on the page.
+  useLayoutEffect(
+    () => () => {
+      tookFocus.current = card.current?.contains(document.activeElement) ?? false;
+    },
+    [],
+  );
   useEffect(
     () => () => {
-      if (decidedHere.current) keepFocus(focusAfter);
+      if (decidedHere.current || tookFocus.current) keepFocus(focusAfter);
     },
     [focusAfter],
   );

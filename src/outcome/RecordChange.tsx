@@ -15,6 +15,7 @@ import {
   withTitles,
 } from "./model";
 import { useHighlight } from "./useHighlight";
+import { useSlow } from "./useSlow";
 
 export interface RecordChangeProps
   extends Pick<
@@ -33,7 +34,7 @@ export interface RecordChangeProps
   readonly preview: PreviewRecord;
   /** Why the change can't be shown, when previewing itself failed. */
   readonly failed: string | null;
-  /** True while `preview` still answers an earlier change. */
+  /** True while `preview` still answers an earlier change, or none yet. */
   readonly updating?: boolean;
   /** True when `locked` only lasts until a save or refresh finishes. */
   readonly waiting?: boolean;
@@ -64,6 +65,7 @@ export function RecordChange(p: RecordChangeProps) {
   const { before, after } = preview;
   const error = failed === null ? preview.error : null;
   const highlight = useHighlight();
+  const slow = useSlow(updating, JSON.stringify(p.values));
   const [opening, setOpening] = useState<{ readonly field: string } | null>(null);
 
   const base = before.record.fields;
@@ -168,6 +170,7 @@ export function RecordChange(p: RecordChangeProps) {
               state={p.source === "agent" && !p.saved ? "proposed" : "committed"}
               outOfDate={error !== null && next !== null}
               updating={updating}
+              slow={slow}
               savedAt={p.savedAt}
               links={locked && !waiting ? undefined : links}
             />

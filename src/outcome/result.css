@@ -12,11 +12,13 @@
 }
 :where(.crt-record-change) > * {
   --crt-result-line: 24px;
-  --crt-result-picture: 0px;
+  --crt-result-portrait: 0px;
+  --crt-result-picture: var(--crt-result-portrait);
   --crt-result-title: 40px;
   --crt-result-member: 40px;
   --crt-result-small: 36px;
-  --crt-result-facts: 0px;
+  --crt-result-lines: 0px;
+  --crt-result-facts: var(--crt-result-lines);
   --crt-result-height: calc(
     18px +
     2 *
@@ -29,15 +31,15 @@
   );
 }
 :where(.crt-record-change[data-portrait]) > * {
-  --crt-result-picture: 136px;
+  --crt-result-portrait: 136px;
 }
 /* With many members the large picture would leave its values no room. */
 :where(.crt-record-change[data-portrait][data-many]) > * {
-  --crt-result-picture: 72px;
+  --crt-result-portrait: 72px;
 }
 /* One line for each fact. */
 :where(.crt-record-change[data-facts]) > * {
-  --crt-result-facts: calc(var(--crt-facts) * var(--crt-result-line) + var(--crt-space-1));
+  --crt-result-lines: calc(var(--crt-facts) * var(--crt-result-line) + var(--crt-space-1));
 }
 @media (pointer: coarse), (width <= 580px) {
   :where(.crt-record-change) > * {
@@ -48,7 +50,7 @@
 /* Too narrow for a name beside its details twice over, so they go under it. */
 @container crt-record (width < 296px) {
   :where(.crt-record-change[data-portrait]) > * {
-    --crt-result-picture: 72px;
+    --crt-result-portrait: 72px;
   }
   :where(.crt-record-change[data-details="1"]) > * {
     --crt-result-title: calc(2 * var(--crt-result-line));
@@ -58,7 +60,7 @@
   }
   /* Smaller facts go under theirs. */
   :where(.crt-record-change[data-facts]) > * {
-    --crt-result-facts: calc(
+    --crt-result-lines: calc(
       (var(--crt-facts) + var(--crt-facts-with-more)) *
       var(--crt-result-line) +
       var(--crt-space-1)
@@ -562,32 +564,85 @@ button.crt-result-part:not([aria-disabled]) {
   }
 }
 /*
- * With facts it goes by the pane instead: it stays only while it takes at most 45% of it. A top far
- * above the pane is one it never reaches, so then it scrolls away. That is only true of a sticky one.
+ * With facts it goes by the pane instead, and leaves the values half of it. Its list gives way first,
+ * down to a few lines, then its large picture. A top far above the pane is one it never reaches, so
+ * without room even then it is whole and scrolls away. That is only true of a sticky one.
  */
 @media (height >= 720px) {
   .crt-inspector > .crt-record-change[data-facts] {
     > * {
-      --crt-result-spare: calc(
-        45cqh -
-        var(--crt-result-height) -
-        var(--crt-result-reason, 0px) -
+      /* 53px is the footer. */
+      --crt-result-most: calc(50cqh - 53px);
+      --crt-result-few: min(var(--crt-result-lines), 2.5 * var(--crt-result-line));
+      --crt-result-room: calc(
+        var(--crt-result-most) -
         var(--crt-space-1) -
-        var(--crt-space-2)
+        var(--crt-space-2) -
+        18px -
+        2 *
+        var(--crt-space-2) -
+        var(--crt-result-title) -
+        var(--crt-result-members) *
+        var(--crt-result-member)
+      );
+      --crt-result-spare: calc(
+        var(--crt-result-room) -
+        var(--crt-result-few) -
+        min(72px, var(--crt-result-portrait))
+      );
+      --crt-result-picture: max(
+        min(72px, var(--crt-result-portrait)),
+        min(
+          var(--crt-result-portrait),
+          9999 *
+          (var(--crt-result-room) - var(--crt-result-few) - var(--crt-result-portrait))
+        ),
+        min(var(--crt-result-portrait), -9999 * var(--crt-result-spare))
+      );
+      --crt-result-facts: max(
+        min(
+          var(--crt-result-lines),
+          max(var(--crt-result-few), var(--crt-result-room) - var(--crt-result-picture))
+        ),
+        min(var(--crt-result-lines), -9999 * var(--crt-result-spare))
       );
     }
     > .crt-result-block {
       position: sticky;
       top: min(-1 * var(--crt-space-1), 9999 * var(--crt-result-spare));
+      display: flex;
+      flex-direction: column;
+      max-height: max(var(--crt-result-most), -9999 * var(--crt-result-spare));
+      box-sizing: border-box;
+    }
+    /* A reason under it takes its room from the list, so it doesn't cover more of the values. */
+    .crt-result {
+      flex: 0 1 auto;
+      grid-template-rows: auto minmax(0, 1fr);
+      min-height: 0;
+    }
+    .crt-facts {
+      height: auto;
+      min-height: 0;
+    }
+    .crt-result-reason {
+      flex: none;
+    }
+    .crt-result-picture .crt-sprite {
+      --crt-sprite-size: calc(var(--crt-result-picture) - 8px);
     }
     .crt-value-row :is(button, input) {
       scroll-margin-top: clamp(
         0px,
         9999 *
-        var(--crt-result-spare),
-        var(--crt-result-height) +
-        var(--crt-result-reason, 0px) +
-        var(--crt-space-5)
+        (var(--crt-result-spare) + 1px),
+        min(
+          var(--crt-result-height) +
+          var(--crt-result-reason, 0px) +
+          var(--crt-space-5),
+          var(--crt-result-most) +
+          var(--crt-space-2)
+        )
       );
     }
   }

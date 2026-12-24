@@ -39,11 +39,7 @@ interface FieldChange {
 const shownIn = ({ record, names }: NamedRecord, field: string) =>
   names[field] ?? formatFieldValue(record.fields[field]);
 
-interface Changes {
-  readonly found: readonly FieldChange[];
-  /** Records whose name another one in the game has. */
-  readonly shared: ReadonlySet<EntityRecord>;
-}
+const keyOf = ({ schema_id, id }: EntityRecord) => `${schema_id}:${id}`;
 
 export interface FieldChangesProps {
   readonly client: StudioClient;
@@ -58,7 +54,9 @@ export interface FieldChangesProps {
 /** Reads each touched field at both versions, so undone edits drop out by themselves. */
 export function FieldChanges(props: FieldChangesProps) {
   const { client, projectId, fromRev, toRev, edited, schemas, onOpenEntity } = props;
-  const [changes, setChanges] = useState<Changes | null>(null);
+  const [changes, setChanges] = useState<readonly FieldChange[] | null>(null);
+  /** Records whose name another one in the game has. Kept until the next answer. */
+  const [shared, setShared] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const kinds = useMemo(() => [...edited], [edited]);
 
@@ -66,7 +64,6 @@ export function FieldChanges(props: FieldChangesProps) {
     let active = true;
     const load = async () => {
       const found: FieldChange[] = [];
-      const shared = new Set<EntityRecord>();
       for (const [schemaId, records] of kinds) {
         const ids = [...records.keys()];
         const schema = schemas.find((s) => s.id === schemaId);
@@ -89,17 +86,20 @@ export function FieldChanges(props: FieldChangesProps) {
             });
           }
         }
-        if (!schema) continue;
-        const here = new Set(
-          found.flatMap((c) => (c.record.schema_id === schemaId ? c.record : [])),
-        );
-        // Without an answer the names go as they are.
-        const same = withSharedNames(client, projectId, schema, [...here], toRev).catch(() => []);
-        for (const record of await same) shared.add(record);
       }
       if (!active) return;
       setError(null);
-      setChanges({ found, shared });
+      setChanges(found);
+      // Looking for others with the same name can take seconds in a big game.
+      const answers = kinds.map(([schemaId]) => {
+        const schema = schemas.find((s) => s.id === schemaId);
+        const here = new Set(found.flatMap(({ record: r }) => (r.schema_id === schemaId ? r : [])));
+        if (!schema || here.size === 0) return [];
+        // Without an answer the names go as they are.
+        return withSharedNames(client, projectId, schema, [...here], toRev).catch(() => []);
+      });
+      const same = (await Promise.all(answers)).flat();
+      if (active) setShared(new Set(same.map(keyOf)));
     };
     load().catch((err) => active && setError(parseErrorPayload(err).message));
     return () => {
@@ -115,7 +115,7 @@ export function FieldChanges(props: FieldChangesProps) {
     );
   }
   if (!changes) return null;
-  if (changes.found.length === 0) {
+  if (changes.length === 0) {
     return (
       <p className="wb-empty">
         No edited values differ between these versions. Other values may have changed. Turn on "Show
@@ -123,9 +123,13 @@ export function FieldChanges(props: FieldChangesProps) {
       </p>
     );
   }
-  const records = [...new Set(changes.found.map((c) => c.record))];
-  const labels = recordLabels(schemas, records, changes.shared);
-  const shown = new Map(records.map((record, i) => [record, labels[i]]));
+  const records = [...new Set(changes.map((c) => c.record))];
+  const labels = (numbered: readonly EntityRecord[]) => {
+    const all = recordLabels(schemas, records, new Set(numbered));
+    return new Map(records.map((record, i) => [record, all[i]]));
+  };
+  const shown = labels(records.filter((record) => shared.has(keyOf(record))));
+  const longest = labels(records);
   const open = (record: EntityRecord) => {
     const schema = schemas.find((s) => s.id === record.schema_id);
     const label = recordLabel(schema, record);
@@ -145,16 +149,19 @@ export function FieldChanges(props: FieldChangesProps) {
         </Table.Row>
       </Table.Head>
       <Table.Body>
-        {changes.found.map((c) => (
-          <Table.Row key={`${c.record.schema_id}:${c.record.id}:${c.field}`}>
+        {changes.map((c) => (
+          <Table.Row key={`${keyOf(c.record)}:${c.field}`}>
             <Table.RowHeader>
               <Button
                 variant="ghost"
                 size="sm"
+                className="hex-record-open"
                 aria-label={`Open ${shown.get(c.record)}`}
                 onClick={() => open(c.record)}
               >
-                {shown.get(c.record)}
+                <span className="hex-record-name" data-longest={longest.get(c.record)}>
+                  <span>{shown.get(c.record)}</span>
+                </span>
               </Button>
             </Table.RowHeader>
             <Table.Cell>{c.field}</Table.Cell>

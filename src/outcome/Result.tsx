@@ -148,25 +148,26 @@ interface SideProps {
   readonly failed?: string | null;
   readonly was?: Outcome;
   readonly links?: PartLinks;
-  readonly outOfDate?: boolean;
+  /** Why what it shows is old, to follow the caption. */
+  readonly stale?: string | null;
   readonly updating?: boolean;
 }
 
 function Side(p: SideProps) {
-  const { caption, pictures, outcome, failed, was, links, outOfDate, updating } = p;
+  const { caption, pictures, outcome, failed, was, links, stale, updating } = p;
   return (
     <figure
       ref={p.element}
       className="crt-result-side"
       aria-label={caption}
       aria-busy={updating || undefined}
-      data-out-of-date={outOfDate || undefined}
+      data-out-of-date={!!stale || undefined}
     >
       <figcaption>
         <span>{caption}</span>
-        {outOfDate && (
+        {stale && (
           <>
-            , <span>not updated</span>
+            , <span>{stale}</span>
           </>
         )}
       </figcaption>
@@ -253,6 +254,8 @@ export interface ResultProps {
   readonly state: "proposed" | "committed";
   readonly outOfDate: boolean;
   readonly updating: boolean;
+  /** True once updating has taken long enough to say so. */
+  readonly slow: boolean;
   /** Changes once the change it showed was saved and is what Now shows. */
   readonly savedAt?: number;
   /** Missing when nothing can be changed. */
@@ -268,6 +271,7 @@ export function Result(p: ResultProps) {
     split && after && links && !outOfDate ? `After: ${inWords(after, pictured, facts)}` : "";
   const announced = useSettled(updating ? null : news);
   const sides = useSplit(split, p.savedAt);
+  const stale = p.slow ? "updating…" : split && outOfDate ? "not updated" : null;
   return (
     <section
       className="crt-result"
@@ -287,20 +291,20 @@ export function Result(p: ResultProps) {
       <Side
         {...shared}
         element={sides.live}
-        caption={split ? "After" : links ? "Select anything to change it" : "Now"}
+        caption={split ? "After" : links && !stale ? "Select anything to change it" : "Now"}
         outcome={split ? after : now}
         failed={split ? p.failed : null}
         was={split ? now : undefined}
         links={links}
-        outOfDate={split && outOfDate}
-        updating={split && updating}
+        stale={stale}
+        updating={updating}
       />
       {facts.length > 0 && (
         <FactList
           facts={facts}
           compared={split && after !== null}
           links={links}
-          outOfDate={split && outOfDate}
+          outOfDate={split && stale !== null}
         />
       )}
       <output className="crt-sr-only">{announced}</output>

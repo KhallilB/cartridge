@@ -586,6 +586,31 @@ describe("SchemaInspector", () => {
     expect(spell.value).toBe("Spell B");
   });
 
+  it("says it is updating when the first change takes long to work out", async () => {
+    const outcome = {
+      main: { picture: null, title: { text: "Moss Guard", field: null }, details: [] },
+      members: [],
+    };
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={0}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        outcome={outcome}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn(() => new Promise(() => {})))}
+      />,
+    );
+    const [box] = screen.getAllByRole<HTMLInputElement>("textbox");
+    const caption = () => document.querySelector("figcaption")?.textContent;
+    expect(caption()).toBe("Select anything to change it");
+    fireEvent.change(box as HTMLInputElement, { target: { value: "2" } });
+    fireEvent.blur(box as HTMLInputElement);
+    expect(caption()).toBe("Select anything to change it");
+    await waitFor(() => expect(caption()).toBe("Now, updating…"), { timeout: 3000 });
+  });
+
   it("says a read-only record is updating too", () => {
     render(
       <SchemaInspector

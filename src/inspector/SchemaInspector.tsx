@@ -142,7 +142,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     error: null,
     edits: {},
   };
-  const updating = preview.status !== "loading" && preview.updating;
+  const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
   const errors = Object.fromEntries(
@@ -193,7 +193,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
-    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT);
+    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT, statusRef);
   };
 
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
@@ -240,7 +240,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   // Only what After shows is saved. If it can't be shown at all, every edit is.
   useEffect(() => {
-    if (saveState.kind !== "waiting" || preview.status === "loading" || updating) return;
+    if (saveState.kind !== "waiting" || updating) return;
     if (hasErrs || !p.client) setSaveState({ kind: "idle" });
     else void save(p.client, preview.status === "ready" ? shown.edits : edited);
   });
@@ -313,7 +313,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={(id, run) => onBeforeCommit(run, id)}
+          onBeforeApprove={(id, run) => onBeforeCommit(run, id, statusRef)}
           onUnsavedChange={onUnsavedChange}
           focusAfter={statusRef}
           onRejected={() => p.onReload?.()}

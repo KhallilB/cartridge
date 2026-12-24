@@ -131,8 +131,10 @@ describe("ValueRows", () => {
     await choose("Kind", "Guard (0)");
 
     const back = screen.getByRole("button", { name: "Put kind back to Beast" });
-    expect(back.title).toBe("Beast");
-    back.focus();
+    // A narrow pane cuts it short, and a native hint can't be reached by keyboard.
+    expect(back.hasAttribute("title")).toBe(false);
+    act(() => back.focus());
+    expect(await screen.findByText("Put back to Beast")).toBeTruthy();
     fireEvent.click(back);
 
     expect(onChange).toHaveBeenLastCalledWith("kind", num(1));
@@ -241,6 +243,25 @@ describe("ValueRows", () => {
     input.focus();
     fireEvent.keyDown(input, { key: "Escape" });
     expect(input.value).toBe("Spell B");
+    expect(onEscape).toHaveBeenCalledTimes(1);
+    document.removeEventListener("keydown", onEscape);
+  });
+
+  it("only brings the name back when Escape follows a search", () => {
+    const onEscape = vi.fn();
+    document.addEventListener("keydown", onEscape);
+    show([SPELL], { spell: num(1) });
+    const input = control("Spell") as HTMLInputElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: "" }, inputType: "deleteContentBackward" });
+    if (input.getAttribute("aria-expanded") === "true") fireEvent.keyDown(input, { key: "Escape" });
+    expect([input.value, input.getAttribute("aria-expanded")]).toEqual(["", "false"]);
+    onEscape.mockClear();
+
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(input.value).toBe("Spell B");
+    expect(onEscape).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: "Escape" });
     expect(onEscape).toHaveBeenCalledTimes(1);
     document.removeEventListener("keydown", onEscape);
   });

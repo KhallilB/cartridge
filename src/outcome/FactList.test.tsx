@@ -84,7 +84,7 @@ describe("when it has more lines than room", () => {
     return top >= 0 && top + LINE <= ROOM;
   };
 
-  it("brings the first change into view, not the last line to appear", () => {
+  it("brings the first of several changes into view, not the last line to appear", () => {
     const { rerender } = render(<FactList facts={factsWith({})} />);
     list().scrollTop = 60;
     const added = { label: "Breath", now: null, after: "26", opens: "trade" };
@@ -92,13 +92,23 @@ describe("when it has more lines than room", () => {
     expect(isSeen("Wit")).toBe(true);
   });
 
-  it("stays where it was scrolled to until something else changes", () => {
+  it("keeps the latest change in view, whatever else has changed", () => {
     const { rerender } = render(<FactList facts={factsWith({ Wit: "20" })} compared />);
-    list().scrollTop = 60;
-    rerender(<FactList facts={factsWith({ Wit: "21" })} compared />);
-    expect(list().scrollTop).toBe(60);
+    expect(isSeen("Wit")).toBe(true);
+    rerender(<FactList facts={factsWith({ Wit: "20", Calm: "9" })} compared />);
+    expect(isSeen("Calm")).toBe(true);
     rerender(<FactList facts={factsWith({ Wit: "21", Calm: "9" })} compared />);
     expect(isSeen("Wit")).toBe(true);
+    // Put back is a change as well.
+    rerender(<FactList facts={factsWith({ Wit: "21" })} compared />);
+    expect(isSeen("Calm")).toBe(true);
+  });
+
+  it("stays where it was scrolled to until something changes", () => {
+    const { rerender } = render(<FactList facts={factsWith({ Wit: "20" })} compared />);
+    list().scrollTop = 60;
+    rerender(<FactList facts={factsWith({ Wit: "20" })} compared outOfDate />);
+    expect(list().scrollTop).toBe(60);
   });
 
   it("says at which edge there is more", () => {

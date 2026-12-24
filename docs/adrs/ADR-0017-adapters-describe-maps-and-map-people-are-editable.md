@@ -18,7 +18,7 @@ Named format and tool changes:
 
 | Where | Change |
 | --- | --- |
-| Adapter contract | `GameAdapter::map_look`, unsupported by default; `Outcome.place`, `Outcome.linked`, `RecordView.shared` |
+| Adapter contract | `GameAdapter::map_look`, unsupported by default; `Outcome.place`, `Outcome.linked`, `Outcome.link_problem`, `RecordView.shared` |
 | Command and agent tool | New read-only `map_look` |
 | Profile, names | `[name_lists.map_areas]` with `pointer_at`; `area_names` on `[tables.maps]` |
 | Profile, map events | `sight_types`, `sight_all_ways_types`, `max_sight`, `runtime_sprites_from`, `directions`, `[tables.map_events.place_notes]` |
@@ -50,6 +50,7 @@ Where the editor sits is a screen choice, not part of this commitment. The desig
 - A shape check does not show that names, sprites or sight directions are right for a patched game.
 - A solid square, a doorway or a taken square gives a note and never blocks.
 - Squares that start scripts are not shown, so a move onto one is not flagged.
+- The app shows a map over 128 squares on a side as art without marks. No supported game has one.
 - Saving does not change the running game. It keeps the version it loaded.
 
 ## Threat model

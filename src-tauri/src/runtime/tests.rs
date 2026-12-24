@@ -14,7 +14,7 @@ use crate::runtime::registry::{
 };
 use crate::runtime::writer::ProjectWriter;
 
-struct TempDir(PathBuf);
+pub(super) struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(label: &str) -> Self {
@@ -64,7 +64,7 @@ async fn setup_runtime_with_clock(
     (dir, Arc::new(registry), ctx)
 }
 
-async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
+pub(super) async fn setup_runtime(label: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
     setup_runtime_with_clock(label, Arc::new(AtomicI64::new(100))).await
 }
 

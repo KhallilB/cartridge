@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::runtime::edit_reasons::find_field;
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
+use crate::runtime::names::RecordNames;
 use crate::sdk::{
     AdapterError, BaseProvenance, ByteDiffHunk, EntityId, FieldValue, GameAdapter, PlatformAdapter,
 };
@@ -25,6 +27,11 @@ pub struct FieldChange {
     /// `None` when the record has no such field in that version.
     pub before: Option<FieldValue>,
     pub after: Option<FieldValue>,
+    /// What this version calls the value, when it has a name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,10 +128,11 @@ fn changed_fields(
         .collect();
 
     // Either version may hold a field the other lacks; the later version's label wins.
-    let mut touched: BTreeMap<(String, EntityId), TouchedRecord> = BTreeMap::new();
+    let mut touched: BTreeMap<String, BTreeMap<EntityId, TouchedRecord>> = BTreeMap::new();
     for rom in [from, to] {
         for at in adapter.locate_fields(rom, &ranges)? {
-            let record = touched.entry((at.schema_id, at.id)).or_default();
+            let records = touched.entry(at.schema_id).or_default();
+            let record = records.entry(at.id).or_default();
             record.label = at.entity_label;
             let spans = record.fields.entry(at.field).or_default();
             spans.push((at.bytes, at.stored));
@@ -133,29 +141,38 @@ fn changed_fields(
 
     let mut changes = BudgetedChanges::default();
     let mut explained: Vec<Range<usize>> = Vec::new();
-    for ((schema_id, id), record) in touched {
-        let read = |rom| adapter.read_entity(rom, &schema_id, &id);
-        // One unreadable record leaves its own bytes unnamed, not the whole page.
-        let (Ok(before), Ok(after)) = (read(from), read(to)) else {
-            continue;
-        };
-        let (mut before, mut after) = (before.fields, after.fields);
-        for (field, spans) in record.fields {
-            let (before, after) = (before.remove(&field), after.remove(&field));
-            if before == after {
+    let mut names_before = RecordNames::new(adapter, from);
+    let mut names_after = RecordNames::new(adapter, to);
+    for (schema_id, records) in touched {
+        let ids: Vec<EntityId> = records.keys().cloned().collect();
+        let before = read_named_values(adapter, from, &schema_id, &ids, &mut names_before);
+        let after = read_named_values(adapter, to, &schema_id, &ids, &mut names_after);
+        for ((id, record), read) in records.into_iter().zip(before.zip(after)) {
+            // One unreadable record leaves its own bytes unnamed, not the whole page.
+            let (Some(mut before), Some(mut after)) = read else {
                 continue;
+            };
+            for (field, spans) in record.fields {
+                let (before, before_name) = before.take(&field);
+                let (after, after_name) = after.take(&field);
+                if before == after {
+                    continue;
+                }
+                changes.add(FieldChange {
+                    schema_id: schema_id.clone(),
+                    entity_id: id.0.clone(),
+                    entity_label: record.label.clone(),
+                    field_label: find_field(adapter.schemas(), &schema_id, &field)
+                        .map_or_else(|| field.clone(), |f| f.label.clone()),
+                    field,
+                    offset: spans.iter().map(|(s, _)| s.start).min().unwrap_or_default(),
+                    before,
+                    after,
+                    before_name,
+                    after_name,
+                })?;
+                explained.extend(spans.into_iter().filter(|s| s.1).map(|s| s.0));
             }
-            changes.add(FieldChange {
-                schema_id: schema_id.clone(),
-                entity_id: id.0.clone(),
-                entity_label: record.label.clone(),
-                field_label: field_label(adapter, &schema_id, &field),
-                field,
-                offset: spans.iter().map(|(s, _)| s.start).min().unwrap_or_default(),
-                before,
-                after,
-            })?;
-            explained.extend(spans.into_iter().filter(|s| s.1).map(|s| s.0));
         }
     }
     explained.sort_unstable_by_key(|s| s.start);
@@ -167,13 +184,44 @@ fn changed_fields(
     })
 }
 
-fn field_label(adapter: &dyn GameAdapter, schema_id: &str, field: &str) -> String {
-    adapter
-        .schemas()
-        .iter()
-        .find(|s| s.id == schema_id)
-        .and_then(|s| s.fields.iter().find(|f| f.name == field))
-        .map_or_else(|| field.to_owned(), |f| f.label.clone())
+/// A record's values, and the names of those that have one.
+struct Values {
+    fields: BTreeMap<String, FieldValue>,
+    names: BTreeMap<String, String>,
+}
+
+impl Values {
+    fn take(&mut self, field: &str) -> (Option<FieldValue>, Option<String>) {
+        (self.fields.remove(field), self.names.remove(field))
+    }
+}
+
+/// One answer for each of `ids`, `None` when the record can't be read.
+fn read_named_values<'a, 'n>(
+    adapter: &'a dyn GameAdapter,
+    rom: &'a [u8],
+    schema_id: &'a str,
+    ids: &'a [EntityId],
+    names: &'a mut RecordNames<'n>,
+) -> impl Iterator<Item = Option<Values>> + use<'a, 'n> {
+    let mut views = adapter.view_entities(rom, schema_id, ids);
+    ids.iter().map(move |id| {
+        let view = views.next().and_then(Result::ok);
+        // An adapter that skips a record would name the wrong one.
+        if let Some(view) = view.filter(|view| view.record.id == *id) {
+            let view = names.tell_apart(view);
+            return Some(Values {
+                fields: view.record.fields,
+                names: view.names,
+            });
+        }
+        // The change still counts when only its names can't be read.
+        let record = adapter.read_entity(rom, schema_id, id).ok()?;
+        Some(Values {
+            fields: record.fields,
+            names: BTreeMap::new(),
+        })
+    })
 }
 
 /// Keeps the changes at the lowest offsets that fit the budget, and only counts the rest.

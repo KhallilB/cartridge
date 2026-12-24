@@ -1459,6 +1459,49 @@ async fn an_agent_can_tell_choices_with_one_name_apart() {
 
 /// The guild's own code checks no limits, so only Cartridge can refuse these.
 #[tokio::test]
+async fn an_agent_comparing_versions_reads_the_names_of_what_changed() {
+    let game = Arc::new(GuildAdapter::new());
+    let studio = LampStudio::with_game("compare", game, &guild_rom()).await;
+    let edit = json!({
+        "project_id": "p1", "request_id": "r1", "expected_revision": 0,
+        "schema_id": "people", "entity_id": "0",
+        "fields": {"trade": {"kind": "u8", "value": 2}, "pace": {"kind": "i8", "value": -7}}
+    });
+    let suggestion = studio.read("entity_propose", edit).await;
+    let approve = json!({"project_id": "p1", "proposal_id": suggestion["id"]});
+    let commands = &studio.registry;
+    let approved = commands.dispatch("changes_commit", approve, &studio.person);
+    approved.await.expect("the person approves");
+
+    let versions = json!({"project_id": "p1", "from_rev": 0, "to_rev": 1});
+    let compared = studio.read("rom_diff", versions).await;
+    let person = json!({
+        "schema_id": "people", "entity_id": "0", "entity_label": "Tamsin Vole"
+    });
+    let change = |more: Value| {
+        let mut change = person.clone();
+        for (key, value) in more.as_object().expect("object") {
+            change[key] = value.clone();
+        }
+        change
+    };
+    assert_eq!(
+        compared["fields"]["changes"],
+        json!([
+            change(json!({
+                "field": "trade", "field_label": "Trade", "offset": 0xC0,
+                "before": {"kind": "u8", "value": 0}, "before_name": "Courier (0)",
+                "after": {"kind": "u8", "value": 2}, "after_name": "Courier (2)"
+            })),
+            change(json!({
+                "field": "pace", "field_label": "Pace bonus", "offset": 0xC4,
+                "before": {"kind": "i8", "value": -5}, "after": {"kind": "i8", "value": -7}
+            }))
+        ])
+    );
+}
+
+#[tokio::test]
 async fn an_agent_is_held_to_each_values_limits() {
     let mut rom = guild_rom();
     let calm_at = 0xC7;

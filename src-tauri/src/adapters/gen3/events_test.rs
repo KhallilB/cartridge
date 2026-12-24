@@ -418,3 +418,67 @@ fn every_map_and_character_field_a_byte_changes_is_located() {
         }
     }
 }
+
+/// Names the changes between two versions of the map fixture, given as (offset, byte) edits.
+fn named_changes(from_edits: &[(usize, u8)], to_edits: &[(usize, u8)]) -> serde_json::Value {
+    let (base, adapter) = synthetic_map_adapter_fixture();
+    let platform = GbaPlatformAdapter::new();
+    let edited = |rom: &[u8], edits: &[(usize, u8)]| {
+        let mut rom = rom.to_vec();
+        for &(offset, byte) in edits {
+            rom[offset] = byte;
+        }
+        rom
+    };
+    let from = edited(&base, from_edits);
+    let to = edited(&from, to_edits);
+    let sha256 = platform.probe_header(&base).expect("probe base").sha256;
+    let diff = crate::runtime::field_diff::name_changes(
+        &platform,
+        &AdapterCatalog::new(vec![Arc::new(adapter)]),
+        BaseProvenance {
+            sha256: &sha256,
+            rom: &base,
+        },
+        &from,
+        &to,
+        &platform.diff(&from, &to).expect("diff"),
+    );
+    let diff = serde_json::to_value(diff).expect("serialize diff");
+    let names: Vec<_> = diff["changes"]
+        .as_array()
+        .expect("named changes")
+        .iter()
+        .map(|c| json!([c["field"], c["before"]["value"], c["after"]["value"]]))
+        .collect();
+    json!({"changes": names, "unnamed": diff["unnamed"]})
+}
+
+#[test]
+fn a_battle_type_change_is_never_hidden_behind_the_linked_trainer() {
+    for (why, edits, linked_after) in [
+        ("still linked", vec![(0x0E03, 4u8), (0x0E04, 2)], "2"),
+        ("no longer linked", vec![(0x0E03, 5)], ""),
+    ] {
+        assert_eq!(
+            named_changes(&[], &edits),
+            json!({
+                "changes": [["linked_trainer_id", "1", linked_after]],
+                "unnamed": [{"offset": 0x0E03, "len": 1}]
+            }),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn one_unreadable_map_does_not_hide_other_named_changes() {
+    // Damaged tile art makes the map unreadable; its music and a trainer's level then change.
+    assert_eq!(
+        named_changes(&[(0x0700, 0x11)], &[(0x0502, 20), (0x0630, 0x60)]),
+        json!({
+            "changes": [["party_0_lvl", 15, 20]],
+            "unnamed": [{"offset": 0x0630, "len": 1}]
+        })
+    );
+}

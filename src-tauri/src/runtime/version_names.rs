@@ -135,16 +135,22 @@ impl Reader<'_> {
         is_it: impl Fn(&Checkpoint) -> bool,
     ) -> String {
         let same = |sha256: &str, rev| sha256 == version.blob_sha256 && rev < version.rev;
-        let mut pinned = self.history.checkpoints.iter();
-        let pinned = pinned.find(|c| {
+        let pinned = self.history.checkpoints.iter();
+        let mut pinned = pinned.filter(|c| {
             same(&c.blob_sha256, c.rev) && c.created_at <= version.created_at && is_it(c)
         });
+        if let Some(first) = pinned.next() {
+            // Two that share a label can't be told apart afterwards.
+            return match pinned.any(|c| c.rev != first.rev) {
+                true => seen(Some(&first.label)).map_or_else(unknown, |label| {
+                    format!("Back to checkpoint \"{}\"", tidy(label, MAX_RECORD_NAME))
+                }),
+                false => back_to(first.rev),
+            };
+        }
         let mut newest = self.history.versions.iter().rev();
-        let rev = pinned.map(|c| c.rev).or_else(|| {
-            let newest = newest.find(|v| same(&v.blob_sha256, v.rev));
-            newest.map(|v| v.rev)
-        });
-        rev.map_or_else(unknown, back_to)
+        let newest = newest.find(|v| same(&v.blob_sha256, v.rev));
+        newest.map_or_else(unknown, |v| back_to(v.rev))
     }
 
     fn changed(

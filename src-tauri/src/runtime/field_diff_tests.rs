@@ -230,23 +230,38 @@ async fn later_versions_compare_with_one_verification_each() {
 }
 
 #[test]
-fn named_changes_stop_at_the_byte_budget_and_count_the_rest() {
-    let change = |text: usize| super::FieldChange {
+fn changes_past_the_byte_budget_are_counted_but_never_held() {
+    let change = |offset: usize, text: usize| super::FieldChange {
         schema_id: "trainers".into(),
         entity_id: "1".into(),
         entity_label: "MAY".into(),
         field: "trainer_name".into(),
         field_label: "Trainer Name".into(),
-        offset: 0,
+        offset,
         before: None,
         after: Some(crate::sdk::FieldValue::Text("A".repeat(text))),
     };
-    let (kept, omitted) = super::within_budget(vec![
-        change(1),
-        change(super::MAX_FIELD_CHANGE_BYTES),
-        change(2),
-    ])
-    .expect("budget");
-    assert_eq!(kept, [change(1), change(2)]);
-    assert_eq!(omitted, 1);
+    let third = super::MAX_FIELD_CHANGE_BYTES / 3;
+    let arrivals = [
+        change(40, third),
+        change(30, third),
+        change(5, super::MAX_FIELD_CHANGE_BYTES),
+        change(20, third),
+        change(10, third),
+        // Would fit in the space left, but sits past changes already left out.
+        change(50, 1),
+    ];
+    let mut changes = super::BudgetedChanges::default();
+    for arrival in arrivals {
+        changes.add(arrival).expect("add");
+        let held: usize = changes
+            .kept
+            .values()
+            .map(|(c, _)| serde_json::to_vec(c).expect("json").len())
+            .sum();
+        assert!(held <= super::MAX_FIELD_CHANGE_BYTES, "held {held} bytes");
+    }
+    let (kept, omitted) = changes.finish();
+    assert_eq!(kept, [change(10, third), change(20, third)]);
+    assert_eq!(omitted, 4);
 }

@@ -131,7 +131,7 @@ fn changed_fields(
         }
     }
 
-    let mut changes = Vec::new();
+    let mut changes = BudgetedChanges::default();
     let mut explained: Vec<Range<usize>> = Vec::new();
     for ((schema_id, id), record) in touched {
         let read = |rom| adapter.read_entity(rom, &schema_id, &id);
@@ -145,7 +145,7 @@ fn changed_fields(
             if before == after {
                 continue;
             }
-            changes.push(FieldChange {
+            changes.add(FieldChange {
                 schema_id: schema_id.clone(),
                 entity_id: id.0.clone(),
                 entity_label: record.label.clone(),
@@ -154,13 +154,12 @@ fn changed_fields(
                 offset: spans.iter().map(|(s, _)| s.start).min().unwrap_or_default(),
                 before,
                 after,
-            });
+            })?;
             explained.extend(spans.into_iter().filter(|s| s.1).map(|s| s.0));
         }
     }
-    changes.sort_by_key(|c| c.offset);
     explained.sort_unstable_by_key(|s| s.start);
-    let (changes, omitted) = within_budget(changes)?;
+    let (changes, omitted) = changes.finish();
     Ok(FieldDiff::Available {
         changes,
         omitted,
@@ -177,21 +176,43 @@ fn field_label(adapter: &dyn GameAdapter, schema_id: &str, field: &str) -> Strin
         .map_or_else(|| field.to_owned(), |f| f.label.clone())
 }
 
-fn within_budget(changes: Vec<FieldChange>) -> Result<(Vec<FieldChange>, usize), AdapterError> {
-    let total = changes.len();
-    let mut used = 0usize;
-    let mut kept = Vec::new();
-    for change in changes {
+/// Keeps the changes at the lowest offsets that fit the budget, and only counts the rest.
+#[derive(Default)]
+struct BudgetedChanges {
+    /// Keyed by offset, then arrival; holds each change with its JSON size.
+    kept: BTreeMap<(usize, usize), (FieldChange, usize)>,
+    used: usize,
+    seen: usize,
+    /// Lowest change left out for space; everything past it is left out too, whatever its size.
+    cutoff: Option<(usize, usize)>,
+}
+
+impl BudgetedChanges {
+    fn add(&mut self, change: FieldChange) -> Result<(), AdapterError> {
         let size = serde_json::to_vec(&change)
             .map_err(|e| AdapterError::CodecError(e.to_string()))?
             .len();
-        if used.saturating_add(size) <= MAX_FIELD_CHANGE_BYTES {
-            used = used.saturating_add(size);
-            kept.push(change);
+        let key = (change.offset, self.seen);
+        self.seen = self.seen.saturating_add(1);
+        if size > MAX_FIELD_CHANGE_BYTES || self.cutoff.is_some_and(|cutoff| key >= cutoff) {
+            return Ok(());
         }
+        self.used = self.used.saturating_add(size);
+        self.kept.insert(key, (change, size));
+        while self.used > MAX_FIELD_CHANGE_BYTES {
+            let Some((last, (_, size))) = self.kept.pop_last() else {
+                break;
+            };
+            self.used = self.used.saturating_sub(size);
+            self.cutoff = Some(last);
+        }
+        Ok(())
     }
-    let omitted = total.saturating_sub(kept.len());
-    Ok((kept, omitted))
+
+    fn finish(self) -> (Vec<FieldChange>, usize) {
+        let omitted = self.seen.saturating_sub(self.kept.len());
+        (self.kept.into_values().map(|(c, _)| c).collect(), omitted)
+    }
 }
 
 /// Parts of `ranges` outside every span in `explained`; both are sorted by start.

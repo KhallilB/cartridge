@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import type { StudioClient } from "../ipc/client";
+import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SchemaInspector } from "./SchemaInspector";
 import type { EntityRecord } from "./model";
@@ -104,6 +104,52 @@ const HOMEBREW_RECORD: EntityRecord = {
     magic: { kind: "bytes", value: [0xde, 0xad] },
   },
 };
+
+const SPELL_SCHEMA: EntitySchema = {
+  id: "enemies",
+  label: "Enemies",
+  fields: [
+    {
+      name: "spell",
+      label: "Spell",
+      field_type: { kind: "u8" },
+      constraints: { min: 0, max: 255, readonly: false },
+      display: {
+        short_label: null,
+        group: null,
+        member: null,
+        names: "spells",
+        picture: null,
+        technical: false,
+      },
+    },
+    {
+      name: "level",
+      label: "Level",
+      field_type: { kind: "u8" },
+      constraints: { min: 1, max: 100, readonly: false },
+    },
+  ],
+};
+const SPELL_RECORD: EntityRecord = {
+  schema_id: "enemies",
+  id: "0",
+  fields: { spell: { kind: "u8", value: 1 }, level: { kind: "u8", value: 8 } },
+};
+const SPELL_NAMES = new Map([
+  [
+    "spells",
+    Array.from({ length: 20 }, (_, value) => ({
+      value,
+      name: `Spell ${String.fromCharCode(65 + value)}`,
+    })),
+  ],
+]);
+
+/** A browser submits the form on Enter unless the key press is cancelled. */
+function pressEnter(input: HTMLInputElement) {
+  if (fireEvent.keyDown(input, { key: "Enter" }) && input.form) fireEvent.submit(input.form);
+}
 
 function makeClient(invokeCommand = vi.fn()): StudioClient {
   return {
@@ -264,7 +310,7 @@ describe("SchemaInspector", () => {
   });
 
   it("renders non-colour-only Layer 1 read-only banner with exact capability reason and seals controls", () => {
-    const { container } = render(
+    render(
       <SchemaInspector
         projectId="p1"
         rev={0}
@@ -278,12 +324,9 @@ describe("SchemaInspector", () => {
     expect(banner.textContent).toContain("Read only");
     expect(banner.textContent).toContain("Unverified ROM: Layer 1 read-only mode");
 
-    expect(container.querySelector("[data-cast-state]")?.getAttribute("data-cast-state")).toBe(
-      "sealed",
-    );
     expect((screen.getByLabelText("Lead Level") as HTMLInputElement).readOnly).toBe(true);
     expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(true);
-    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 
   it("blocks Save and displays inline validation error when a field violates schema bounds", () => {
@@ -377,23 +420,125 @@ describe("SchemaInspector", () => {
     );
 
     const ptrInput = screen.getByLabelText("Entry Pointer") as HTMLInputElement;
-    const discardBtn = screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement;
     expect(ptrInput.value).toBe("0x080000C0");
-    expect(discardBtn.disabled).toBe(true);
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
 
     fireEvent.change(ptrInput, { target: { value: "not-hex" } });
     expect(ptrInput.value).toBe("not-hex");
     expect(screen.getByText(/Not a hex number/i)).toBeTruthy();
-    expect(discardBtn.disabled).toBe(false);
+    expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
     expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
 
+    const discardBtn = screen.getByRole("button", { name: "Discard" });
+    discardBtn.focus();
     fireEvent.click(discardBtn);
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
     expect(screen.queryByText(/Not a hex number/i)).toBeNull();
     expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
-    expect((screen.getByRole("button", { name: "Discard" }) as HTMLButtonElement).disabled).toBe(
-      true,
+    expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
+    // The pressed button is gone, so focus stays in the footer instead of leaving the panel.
+    expect(document.activeElement).toBe(screen.getByText("No changes"));
+  });
+
+  it("drops the text error when the old value is put back", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={0}
+        schema={HOMEBREW_SCHEMA}
+        record={HOMEBREW_RECORD}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn())}
+      />,
     );
+    const pointer = screen.getByLabelText<HTMLInputElement>("Entry Pointer");
+    fireEvent.change(pointer, { target: { value: "0x20" } });
+    fireEvent.change(pointer, { target: { value: "zz" } });
+    fireEvent.click(screen.getByRole("button", { name: "Put entry pointer back to 0x080000C0" }));
+    expect(pointer.value).toBe("0x080000C0");
+    expect(screen.queryByText(/Not a hex number/i)).toBeNull();
+    expect(screen.getByText("No changes")).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Section Offset"), { target: { value: "512" } });
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(false);
+  });
+
+  it("never saves on Enter while a searchable list is open", async () => {
+    const invoke = vi.fn().mockResolvedValue({});
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={SPELL_SCHEMA}
+        record={SPELL_RECORD}
+        names={SPELL_NAMES}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Level"), { target: { value: "9" } });
+    const spell = screen.getByRole<HTMLInputElement>("combobox", { name: "Spell" });
+    spell.focus();
+    const type = (value: string) =>
+      fireEvent.input(spell, { target: { value }, inputType: "insertText" });
+
+    // Several matches: Enter picks none of them.
+    type("spell");
+    expect((await screen.findAllByRole("option")).length).toBe(20);
+    pressEnter(spell);
+    expect(spell.value).toBe("spell");
+    expect(screen.getByText("1 change, not saved")).toBeTruthy();
+
+    type("zzz");
+    await waitFor(() => expect(screen.queryAllByRole("option")).toHaveLength(0));
+    pressEnter(spell);
+    expect(spell.value).toBe("zzz");
+
+    type("ll t");
+    await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(1));
+    pressEnter(spell);
+    await waitFor(() => expect(spell.getAttribute("aria-expanded")).toBe("false"));
+    expect(spell.value).toBe("Spell T");
+    expect(screen.getByText("2 changes, not saved")).toBeTruthy();
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("shows the record's value after a reset, not the last choice", async () => {
+    const at = (rev: number) => (
+      <SchemaInspector
+        projectId="p1"
+        rev={rev}
+        schema={SPELL_SCHEMA}
+        record={SPELL_RECORD}
+        names={SPELL_NAMES}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(vi.fn())}
+      />
+    );
+    const { rerender } = render(at(2));
+    const spell = screen.getByRole<HTMLInputElement>("combobox", { name: "Spell" });
+    spell.focus();
+    fireEvent.input(spell, { target: { value: "ll t" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option"));
+    expect(spell.value).toBe("Spell T");
+
+    rerender(at(3));
+    expect(document.activeElement).toBe(spell);
+    expect(spell.value).toBe("Spell B");
+  });
+
+  it("says a read-only record is updating too", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        refreshing
+        schema={TRAINER_LIKE_SCHEMA}
+        record={TRAINER_LIKE_RECORD}
+        capabilities={LAYER1_CAPS}
+      />,
+    );
+    expect(screen.getByText("Updating record…")).toBeTruthy();
   });
 
   it("resets raw pointer input buffer when revision changes", () => {
@@ -603,7 +748,60 @@ describe("SchemaInspector", () => {
       expect((screen.getByLabelText("Display Name") as HTMLInputElement).readOnly).toBe(false);
       expect(form().textContent).toContain("v3");
     });
-    expect(screen.getByText("No unsaved edits")).toBeTruthy();
+    expect(screen.getByText("No changes")).toBeTruthy();
+  });
+
+  it("lets other values save when one already breaks its limit", async () => {
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ id: "prop-limit" })
+      .mockResolvedValueOnce({ rev: 3 });
+    const record: EntityRecord = {
+      ...TRAINER_LIKE_RECORD,
+      fields: { ...TRAINER_LIKE_RECORD.fields, party_0_lvl: { kind: "u8", value: 0 } },
+    };
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={TRAINER_LIKE_SCHEMA}
+        record={record}
+        limits={{ party_0_species: { min: 1, max: 30, reason: "Only 30 are known" } }}
+        capabilities={EDITABLE_CAPS}
+        client={makeClient(invoke)}
+      />,
+    );
+    const level = screen.getByLabelText<HTMLInputElement>("Lead Level");
+    level.focus();
+    fireEvent.blur(level);
+    expect(level.value).toBe("0");
+
+    // The record's own limit counts, not the schema's 500.
+    const species = screen.getByLabelText<HTMLInputElement>("Lead Species");
+    const save = () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+    fireEvent.change(species, { target: { value: "31" } });
+    expect(save().disabled).toBe(true);
+    const error = screen.getByText("Must be between 1 and 30. Only 30 are known");
+    expect(species.getAttribute("aria-describedby")).toContain(error.id);
+
+    fireEvent.change(species, { target: { value: "26" } });
+    fireEvent.click(save());
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith(
+        "entity_propose",
+        expect.objectContaining({ fields: { party_0_species: { kind: "u16", value: 26 } } }),
+      ),
+    );
+  });
+
+  it("names values and applies the record's limits once it is open", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Find record/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+
+    const kind = await screen.findByRole("combobox", { name: "Kind" });
+    expect(kind.textContent).toBe("Text");
+    expect(screen.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
   });
 
   it("emits a transient Toast on save instead of an inline alert", async () => {

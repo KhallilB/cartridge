@@ -17,6 +17,7 @@ const COPY = new Map<string, ToolCopy>([
   ["entity_search", { running: "Searching…", done: "Searched" }],
   ["entity_get", { running: "Reading records…", done: "Read a record" }],
   ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
+  ["entity_names", { running: "Looking up names…", done: "Looked up names" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["rom_read_region", { running: "Reading bytes…", done: "Read bytes" }],
   ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],

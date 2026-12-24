@@ -24,7 +24,7 @@ async function editTitleBlock() {
   const field = await offset();
   field.focus();
   fireEvent.change(field, { target: { value: "200" } });
-  await screen.findByText("1 unsaved");
+  await screen.findByText("1 change, not saved");
 }
 
 describe("leaving unsaved inspector edits", () => {
@@ -45,7 +45,7 @@ describe("leaving unsaved inspector edits", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
     expect(prompt()).toBeNull();
-    expect(screen.queryByText("1 unsaved")).toBeNull();
+    expect(screen.queryByText("1 change, not saved")).toBeNull();
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Records" })),
     );

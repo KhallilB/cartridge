@@ -144,7 +144,8 @@ export type FieldType =
   | { readonly kind: "text"; readonly max_len: number }
   | { readonly kind: "pointer" }
   | { readonly kind: "enum"; readonly variants: readonly string[] }
-  | { readonly kind: "bytes"; readonly len: number };
+  | { readonly kind: "bytes"; readonly len: number }
+  | { readonly kind: "entity_ref"; readonly target_schema: string };
 
 export interface FieldConstraints {
   readonly min: number | null;
@@ -152,11 +153,22 @@ export interface FieldConstraints {
   readonly readonly: boolean;
 }
 
+/** How a value is shown. Ids and groups come from the game's profile. */
+export interface FieldDisplay {
+  readonly short_label: string | null;
+  readonly group: string | null;
+  readonly member: number | null;
+  readonly names: string | null;
+  readonly picture: string | null;
+  readonly technical: boolean;
+}
+
 export interface FieldDescriptor {
   readonly name: string;
   readonly label: string;
   readonly field_type: FieldType;
   readonly constraints: FieldConstraints;
+  readonly display?: FieldDisplay;
 }
 
 export interface EntitySchema {

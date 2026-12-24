@@ -66,8 +66,8 @@ export interface ProposalCardProps {
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports whether the card going away would lose the person's edits. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
-  /** Reports whether it holds the person's edits, even once they can't be saved. */
-  readonly onEdited?: (proposalId: string, edited: boolean) => void;
+  /** Reports whether it holds the person's edits, or what came of a button they pressed. */
+  readonly onInUse?: (proposalId: string, inUse: boolean) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
@@ -135,6 +135,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The last press on a button here came to nothing, and the card says why. */
+  const [notDone, setNotDone] = useState(false);
   const [wasWaiting] = useState(proposal.status === "pending");
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
@@ -195,12 +197,12 @@ export function ProposalCard(p: ProposalCardProps) {
     onUnsavedChange?.(proposal.id, unsaved, subject);
     return () => onUnsavedChange?.(proposal.id, false, subject);
   }, [onUnsavedChange, proposal.id, unsaved, subject]);
-  const { onEdited } = p;
-  const { touched } = suggestion;
+  const { onInUse } = p;
+  const inUse = open && (suggestion.touched || busy || notDone);
   useEffect(() => {
-    onEdited?.(proposal.id, touched);
-    return () => onEdited?.(proposal.id, false);
-  }, [onEdited, proposal.id, touched]);
+    onInUse?.(proposal.id, inUse);
+    return () => onInUse?.(proposal.id, false);
+  }, [onInUse, proposal.id, inUse]);
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
@@ -237,6 +239,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const run = async (client: StudioClient, accept: boolean) => {
     decidedHere.current = true;
     setError(null);
+    setNotDone(false);
     setPhase(accept ? "approving" : "rejecting");
     try {
       if (accept) {
@@ -250,6 +253,7 @@ export function ProposalCard(p: ProposalCardProps) {
       }
     } catch (err) {
       setPhase("idle");
+      setNotDone(true);
       // The card itself says when it has expired.
       if (accept && evaluateProposal(proposal, headRev, nowMs).reason === "expired") checkAgain();
       else setError(whyNotSaved(err));

@@ -7,7 +7,7 @@ import type { StudioClient } from "../ipc/client";
 import { type MadeUpRecord, previewMadeUp } from "../ipc/madeUpPatrols";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard } from "./ProposalCard";
-import { ProposalReviewBar } from "./ProposalReviewBar";
+import { ProposalReviewBar, type ProposalReviewBarProps } from "./ProposalReviewBar";
 
 afterEach(cleanup);
 
@@ -284,7 +284,12 @@ describe("ProposalReviewBar", () => {
 
   describe("when the game moves on", () => {
     const after = createRef<HTMLOutputElement>();
-    const at = (headRev: number, client: StudioClient, proposals = [makeProposal()]) => (
+    const at = (
+      headRev: number,
+      client: StudioClient,
+      proposals = [makeProposal()],
+      more: Partial<ProposalReviewBarProps> = {},
+    ) => (
       <>
         <ProposalReviewBar
           projectId="proj-1"
@@ -295,6 +300,7 @@ describe("ProposalReviewBar", () => {
           client={client}
           nowMs={1_900_000}
           focusAfter={after}
+          {...more}
         />
         <output ref={after} tabIndex={-1} />
         <button type="button">Elsewhere</button>
@@ -336,6 +342,69 @@ describe("ProposalReviewBar", () => {
       expect(kept.getByText(/made for v3, but the game is/)).toBeTruthy();
       expect(kept.getByRole<HTMLButtonElement>("button", { name: "Reject" }).disabled).toBe(false);
       rerender(at(4, client, [makeProposal({ status: "rejected" }), other]));
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+
+    /** Presses Approve, and answers only when told to. */
+    async function approving(more: Partial<ProposalReviewBarProps> = {}) {
+      let settle = { yes: (_: object) => {}, no: (_: object) => {} };
+      const answer = new Promise<object>((yes, no) => {
+        settle = { yes, no };
+      });
+      const invokeCommand = vi.fn(() => answer);
+      const client = makeClient(invokeCommand as StudioClient["invokeCommand"]);
+      const { rerender } = render(at(3, client, undefined, more));
+      const approve = await screen.findByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      await waitFor(() => expect(invokeCommand).toHaveBeenCalled());
+      const moveOn = () => rerender(at(4, client, undefined, more));
+      return { ...settle, moveOn };
+    }
+
+    it("keeps one that is being approved, and says why if that fails", async () => {
+      const onUnsavedChange = vi.fn();
+      const { no, moveOn } = await approving({ onUnsavedChange });
+      moveOn();
+      expect(screen.getByText("Saving")).toBeTruthy();
+      await act(async () => no({ code: "REVISION_CONFLICT", message: "the game moved on" }));
+      expect(screen.getByText("That didn't work.")).toBeTruthy();
+      expect(screen.getByText(/made for v3, but the game is/)).toBeTruthy();
+      expect(onUnsavedChange.mock.calls.filter(([, unsaved]) => unsaved)).toEqual([]);
+    });
+
+    it("keeps one whose approval failed because it had expired", async () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1_900_000);
+      const { no, moveOn } = await approving({ nowMs: undefined });
+      clock.mockReturnValue(2_100_000);
+      moveOn();
+      await act(async () => no({ code: "PROPOSAL_EXPIRED", message: "expired" }));
+      expect(screen.getByText("Expired")).toBeTruthy();
+      expect(screen.getByText(/^It has expired\b/)).toBeTruthy();
+      expect(screen.queryByText("That didn't work.")).toBeNull();
+      clock.mockRestore();
+    });
+
+    it("lets one go that was approved", async () => {
+      const { yes, moveOn } = await approving();
+      moveOn();
+      expect(screen.getByRole("article")).toBeTruthy();
+      await act(async () => yes({ rev: 4 }));
+      expect(screen.queryByRole("article")).toBeNull();
+    });
+
+    it("lets one go that was approved with edits, even before its original is turned down", async () => {
+      const invokeCommand = vi.fn(async (name: string) => {
+        if (name === "changes_reject") throw { code: "INTERNAL", message: "busy" };
+        return name === "entity_propose" ? { id: "prop-own" } : { rev: 4 };
+      });
+      const client = makeClient(invokeCommand as StudioClient["invokeCommand"]);
+      const { rerender } = render(at(3, client));
+      const box = await screen.findByRole("textbox", { name: "Offset" });
+      fireEvent.change(box, { target: { value: "200" } });
+      fireEvent.click(screen.getByRole("button", { name: "Approve with edits" }));
+      await screen.findByText("Approved");
+      rerender(at(4, client));
       expect(screen.queryByRole("article")).toBeNull();
     });
   });

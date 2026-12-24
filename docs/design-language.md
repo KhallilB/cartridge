@@ -292,7 +292,7 @@ Each matches kbui's published curve to within 0.3%.
 | A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Only once this edit is saved does it take Now's place, Settle |
 | A fact | It and its value light together, Arrive | Sinks, Press | What it is now stays put, and what it becomes takes a plate, Settle. The first change scrolls into view, as the list keeps its height, and an edge fades while there is more past it |
 | A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
-| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle. Above a record it lifts away instead, unless it holds edits that aren't saved |
+| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle. Above a record it lifts away instead, unless it holds edits that aren't saved, is still saving, or says why that failed |
 | Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
 | A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |

@@ -59,7 +59,7 @@ Owned by `src-tauri/src/sdk/`, `src-tauri/src/adapters/gen3/` and `src-tauri/pro
 
 ## Validation
 - **Checked by tests:** For each editable field, After equals the record read back after saving. A made-up game that isn't Pokémon gets names, a picture and an outcome with no change to the runtime or screens. A damaged table gives raw numbers or no picture.
-- **Executed:** The Emerald name and picture tables were checked read-only against an English 1.0 file on 2026-12-22, and every entry had the expected shape. The design lists them. On 2026-12-23, on Emerald in a release build on a busy machine, a preview of one or a hundred trainers took about 70 to 135 ms and a suggestion about 130 to 160 ms, within the 150 ms target for a preview.
+- **Executed:** The Emerald name and picture tables were checked read-only against an English 1.0 file on 2026-12-22, and every entry had the expected shape. The design lists them. On 2026-12-23, on Emerald in a release build on a busy machine, a preview of one or a hundred trainers took about 70 to 135 ms, inside the 150 ms target, and a suggestion about 130 to 160 ms.
 
 ## Links
 - Extends the profile format and adapter contract in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).

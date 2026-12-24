@@ -46,6 +46,17 @@ max_species = 411
 group = "Party"
 species_names = "species"
 
+[tables.trainers.outcome]
+picture = "trainer_pic"
+title = ["trainer_class", "trainer_name"]
+title_field = "trainer_class"
+
+[[tables.trainers.notes]]
+when_changed = "trainer_class"
+unchanged = "trainer_pic"
+text = "Still the {name} picture."
+offer = "Use {name}"
+
 [tables.maps]
 label = "Maps"
 groups_offset = 0x486578

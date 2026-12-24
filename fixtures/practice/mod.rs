@@ -7,7 +7,7 @@ use crate::homebrew_fixture::compute_header_checksum;
 use crate::sdk::PlatformAdapter;
 
 pub(crate) const CLASS_NAMES_AT: usize = 0x0A00;
-const SPECIES_NAMES_AT: usize = 0x0C00;
+pub(crate) const SPECIES_NAMES_AT: usize = 0x0C00;
 
 /// The shipped name tables sit past the end of a small test ROM.
 pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, species: usize) {

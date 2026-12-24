@@ -12,12 +12,14 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
-use crate::adapters::gen3::outcome::{party_limits, FieldNames};
+use crate::adapters::gen3::outcome::{
+    notes, outcome, party_limits, validate_outcome, FieldNames, NoteConfig, OutcomeConfig,
+};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, ProfileMatch, RecordView,
-    RomHeader, StagedEdit,
+    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, ProfileMatch,
+    RecordView, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -31,6 +33,7 @@ const PUNCT: &[(char, u8)] = &[
     ('?', 0xAC),
     ('.', 0xAD),
     ('-', 0xAE),
+    ('&', 0x2D),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -79,6 +82,9 @@ pub struct TableDescriptor {
     pub label_field: Option<String>,
     pub fields: Vec<ProfileField>,
     pub party: Option<PartyLayout>,
+    pub outcome: Option<OutcomeConfig>,
+    #[serde(default)]
+    pub notes: Vec<NoteConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -418,6 +424,14 @@ impl GameAdapter for Gen3Adapter {
         )
     }
 
+    fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
+        let table = self.profile.tables.records.get(&after.schema_id);
+        table.map_or_else(Vec::new, |t| {
+            let read = |id: &EntityId| self.read_entity(rom, &after.schema_id, id).ok();
+            notes(rom, t, &self.profile.name_lists, before, after, read)
+        })
+    }
+
     fn list_entities(
         &self,
         rom: &[u8],
@@ -612,7 +626,7 @@ impl Gen3Adapter {
         Ok(RecordView {
             names: names.of(&record),
             limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
-            outcome: None,
+            outcome: table.and_then(|t| outcome(t, names, &record)),
             record,
         })
     }
@@ -1046,6 +1060,7 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
                 )));
             }
         }
+        validate_outcome(tid, t)?;
         if let Some(party) = &t.party {
             let has_kind = |name: &str, kind: ProfileFieldKind| {
                 t.fields.iter().any(|f| f.name == name && f.kind == kind)
@@ -1331,7 +1346,7 @@ pub(crate) fn gba_ptr_to_offset(ptr: u32, rom_len: usize) -> Result<usize, Adapt
     Ok(offset)
 }
 
-fn find_field<'a>(
+pub(crate) fn find_field<'a>(
     table: &'a TableDescriptor,
     name: &str,
 ) -> Result<&'a ProfileField, AdapterError> {
@@ -1594,6 +1609,7 @@ pub(crate) mod tests {
     use crate::adapters::gba_platform::GbaPlatformAdapter;
     pub(crate) use crate::practice_fixture::{
         build_practice_game as synthetic_emerald_fixture, place_name_tables, CLASS_NAMES_AT,
+        SPECIES_NAMES_AT,
     };
     use crate::sdk::PlatformAdapter;
 
@@ -1634,17 +1650,25 @@ pub(crate) mod tests {
 
         let enc = encode_gen3_text("Brendan 1!", 12).expect("encode text");
         assert_eq!(decode_gen3_text(&enc), "Brendan 1!");
+        let pair = encode_gen3_text("Tim & Sue", 12).expect("encode a pair");
+        assert_eq!(decode_gen3_text(&pair), "Tim & Sue");
         assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
         assert!(encode_gen3_text("Bad@Name", 12).is_err());
+    }
+
+    /// The real game, for ignored tests. Nothing read from it may be written to disk.
+    pub(crate) fn retail_emerald() -> (Vec<u8>, Gen3Adapter) {
+        let path = std::env::var("CARTRIDGE_EMERALD_ROM").expect("CARTRIDGE_EMERALD_ROM");
+        let rom = std::fs::read(path).expect("read ROM");
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        (rom, adapter)
     }
 
     // Synthetic fixtures replace base_sha256, so only a real ROM can prove the shipped hash.
     #[test]
     #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
     fn builtin_emerald_profile_matches_retail_rom() {
-        let path = std::env::var("CARTRIDGE_EMERALD_ROM").expect("CARTRIDGE_EMERALD_ROM");
-        let rom = std::fs::read(path).expect("read ROM");
-        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let (rom, adapter) = retail_emerald();
         let header = GbaPlatformAdapter::new()
             .probe_header(&rom)
             .expect("probe ROM");
@@ -1674,6 +1698,33 @@ pub(crate) mod tests {
             Some("Black Belt")
         );
         assert_eq!(name_of("species", 74).as_deref(), Some("Geodude"));
+
+        let sawyer = adapter
+            .view_entity(&rom, "trainers", &EntityId::from("1"))
+            .expect("view trainer 1");
+        let outcome = sawyer.outcome.expect("outcome");
+        assert_eq!(outcome.main.title.text, "HIKER SAWYER");
+        let members: Vec<_> = outcome
+            .members
+            .iter()
+            .map(|m| (m.title.text.as_str(), m.details[0].text.as_str()))
+            .collect();
+        assert_eq!(members, [("Geodude", "Lv 21")]);
+
+        let mut fighter = sawyer.record.clone();
+        fighter
+            .fields
+            .insert("trainer_class".into(), FieldValue::U8(12));
+        let notes = adapter.notes(&rom, &sawyer.record, &fighter);
+        let [note] = &notes[..] else {
+            panic!("expected one note, got {notes:?}");
+        };
+        assert_eq!(note.text, "Still the Hiker picture.");
+        let offer = note.offer.as_ref().expect("offer");
+        assert_eq!(
+            (offer.label.as_str(), &offer.value),
+            ("Use Black Belt", &FieldValue::U8(11))
+        );
 
         // 64 Battle Pyramid characters name trainer 494 as a placeholder; one real battle uses it.
         let events = adapter

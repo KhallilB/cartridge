@@ -209,6 +209,7 @@ impl GameAdapter for HarbourAdapter {
             names: class.into_iter().collect(),
             limits: BTreeMap::new(),
             outcome: None,
+            shared: None,
         })
     }
 

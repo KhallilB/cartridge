@@ -207,8 +207,12 @@ impl GameAdapter for BoatAdapter {
                     details: Vec::new(),
                 },
                 members: cargo.into(),
+                place: None,
+                linked: None,
+                link_problem: None,
             }),
             record,
+            shared: None,
         })
     }
 

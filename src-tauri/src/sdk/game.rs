@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use serde::{Deserialize, Serialize};
 
+use super::map_look::MapLook;
 use super::platform::RomHeader;
 use super::schema::{CapabilityDescriptor, CapabilityKind, EntitySchema, FieldValue};
 use super::view::{NameEntry, OutcomeNote, Picture, RecordView};
@@ -381,6 +382,7 @@ pub trait GameAdapter: Send + Sync {
             names: BTreeMap::new(),
             limits: BTreeMap::new(),
             outcome: None,
+            shared: None,
         })
     }
 
@@ -412,6 +414,18 @@ pub trait GameAdapter: Send + Sync {
         let notes =
             |(before, after): &(&EntityRecord, &EntityRecord)| self.notes(rom, before, after);
         changes.iter().map(notes).collect()
+    }
+
+    /// The whole of one map: its squares and what stands on them.
+    fn map_look(&self, rom: &[u8], map: &EntityId) -> Result<MapLook, AdapterError> {
+        let _ = rom;
+        let capability = CapabilityKind::MapView;
+        let mut diagnostic = AuthoringDiagnostic::unsupported_capability(capability, map.as_str());
+        diagnostic.message = "Cartridge can't show maps for this game".to_string();
+        Err(AdapterError::UnsupportedCapability {
+            capability,
+            diagnostic: Box::new(diagnostic),
+        })
     }
 
     /// Pixels for one picture in a set.

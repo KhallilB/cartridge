@@ -4,8 +4,8 @@ use super::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
     EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
-    FieldValue, GameAdapter, OutcomePart, PlatformAdapter, PlatformError, ProfileMatch, RomHeader,
-    SchemaOperation, StagedEdit,
+    FieldValue, GameAdapter, Outcome, OutcomePart, PlatformAdapter, PlatformError, ProfileMatch,
+    RecordView, RomHeader, SchemaOperation, StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -663,4 +663,38 @@ fn staging_each_edit_fails_whole_on_an_unverified_rom() {
     let adapter = SyntheticShipAdapter::new();
     let staged = adapter.stage_each_with_base(&[0u8; 32], &[hull_edit(250)], None);
     assert!(matches!(staged, Err(AdapterError::DowngradedToLayer1(_))));
+}
+
+#[test]
+fn map_look_is_refused_by_an_adapter_without_maps() {
+    let error = SyntheticShipAdapter::new()
+        .map_look(&ship_rom(), &EntityId::from("deck"))
+        .expect_err("no maps");
+    assert!(matches!(
+        error,
+        AdapterError::UnsupportedCapability {
+            capability: CapabilityKind::MapView,
+            ..
+        }
+    ));
+    assert_eq!(
+        error.to_string(),
+        "UNSUPPORTED_CAPABILITY: Cartridge can't show maps for this game"
+    );
+}
+
+#[test]
+fn outcomes_saved_before_map_look_still_open() {
+    let piece = r#"{"picture":null,"title":{"text":"Scout","field":null},"details":[]}"#;
+    let old = format!(r#"{{"main":{piece},"members":[]}}"#);
+    let outcome: Outcome = serde_json::from_str(&old).expect("old outcome");
+    assert_eq!(
+        (outcome.place, outcome.linked, outcome.link_problem),
+        (None, None, None)
+    );
+    let old = format!(
+        r#"{{"record":{{"schema_id":"ships","id":"1","fields":{{}}}},"names":{{}},"limits":{{}},"outcome":{old}}}"#
+    );
+    let view: RecordView = serde_json::from_str(&old).expect("old view");
+    assert_eq!(view.shared, None);
 }

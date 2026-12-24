@@ -1,4 +1,5 @@
 pub mod game;
+pub mod map_look;
 pub mod platform;
 pub mod schema;
 pub mod view;
@@ -8,6 +9,7 @@ pub use game::{
     DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, FieldLocation, GameAdapter,
     ProfileMatch, StagedEdit, UNKNOWN_GAME,
 };
+pub use map_look::{Direction, MapLook, MapMark, MarkKind, Reach, RecordRef};
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{
     CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints, FieldDescriptor,
@@ -15,7 +17,7 @@ pub use schema::{
 };
 pub use view::{
     FieldLimit, FieldOffer, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture,
-    OutcomePiece, Picture, RecordView,
+    OutcomePiece, OutcomePlace, Picture, RecordView, Shared,
 };
 
 #[cfg(test)]

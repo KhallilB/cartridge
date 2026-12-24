@@ -211,6 +211,9 @@ pub(crate) fn outcome(
             .party
             .as_ref()
             .map_or_else(Vec::new, |party| members(party, names, pictures, record)),
+        place: None,
+        linked: None,
+        link_problem: None,
     })
 }
 

@@ -5,8 +5,8 @@ pub mod view;
 
 pub use game::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, BaseProvenance, BytePatch,
-    DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, GameAdapter, ProfileMatch,
-    StagedEdit,
+    DiagnosticSeverity, EntityId, EntityRecord, EntitySummary, FieldLocation, GameAdapter,
+    ProfileMatch, StagedEdit,
 };
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{

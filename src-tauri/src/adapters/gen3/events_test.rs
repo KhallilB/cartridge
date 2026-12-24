@@ -377,3 +377,111 @@ fn downgrades_descendant_rom_when_nested_map_pointers_diverge() {
         ));
     }
 }
+
+#[test]
+fn every_map_and_character_field_a_byte_changes_is_located() {
+    let (before, adapter) = synthetic_map_adapter_fixture();
+    // The map header past its pointers, both characters, and the first one's script.
+    for (schema, id, bytes) in [
+        ("maps", "0:0", 0x0630..0x063C),
+        ("map_events", "0:0:0", 0x0D00..0x0D18),
+        ("map_events", "0:0:1", 0x0D18..0x0D30),
+        ("map_events", "0:0:0", 0x0E00..0x0E06),
+    ] {
+        for offset in bytes {
+            let changed = offset..offset + 1;
+            let mut after = before.clone();
+            after[offset] ^= 2;
+            let read = |rom: &[u8]| {
+                adapter
+                    .read_entity(rom, schema, &EntityId::from(id))
+                    .expect("read entity")
+                    .fields
+            };
+            let located: BTreeSet<String> = [&before, &after]
+                .into_iter()
+                .flat_map(|rom| {
+                    let hits = adapter.locate_fields(rom, std::slice::from_ref(&changed));
+                    hits.expect("locate fields")
+                })
+                .filter(|at| at.schema_id == schema && at.id.as_str() == id)
+                .map(|at| at.field)
+                .collect();
+            let old = read(&before);
+            for (field, value) in read(&after) {
+                // Both follow from script_ptr and linked_trainer_id, which are located.
+                if ["script_offset", "linked_trainer_schema"].contains(&field.as_str()) {
+                    continue;
+                }
+                assert!(
+                    old.get(&field) == Some(&value) || located.contains(&field),
+                    "0x{offset:X} changes {field}, located {located:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Names the changes between two versions of the map fixture, given as (offset, byte) edits.
+fn named_changes(from_edits: &[(usize, u8)], to_edits: &[(usize, u8)]) -> serde_json::Value {
+    let (base, adapter) = synthetic_map_adapter_fixture();
+    let platform = GbaPlatformAdapter::new();
+    let edited = |rom: &[u8], edits: &[(usize, u8)]| {
+        let mut rom = rom.to_vec();
+        for &(offset, byte) in edits {
+            rom[offset] = byte;
+        }
+        rom
+    };
+    let from = edited(&base, from_edits);
+    let to = edited(&from, to_edits);
+    let sha256 = platform.probe_header(&base).expect("probe base").sha256;
+    let diff = crate::runtime::field_diff::name_changes(
+        &platform,
+        &AdapterCatalog::new(vec![Arc::new(adapter)]),
+        BaseProvenance {
+            sha256: &sha256,
+            rom: &base,
+        },
+        &from,
+        &to,
+        &platform.diff(&from, &to).expect("diff"),
+    );
+    let diff = serde_json::to_value(diff).expect("serialize diff");
+    let names: Vec<_> = diff["changes"]
+        .as_array()
+        .expect("named changes")
+        .iter()
+        .map(|c| json!([c["field"], c["before"]["value"], c["after"]["value"]]))
+        .collect();
+    json!({"changes": names, "unnamed": diff["unnamed"]})
+}
+
+#[test]
+fn a_battle_type_change_is_never_hidden_behind_the_linked_trainer() {
+    for (why, edits, linked_after) in [
+        ("still linked", vec![(0x0E03, 4u8), (0x0E04, 2)], "2"),
+        ("no longer linked", vec![(0x0E03, 5)], ""),
+    ] {
+        assert_eq!(
+            named_changes(&[], &edits),
+            json!({
+                "changes": [["linked_trainer_id", "1", linked_after]],
+                "unnamed": [{"offset": 0x0E03, "len": 1}]
+            }),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn one_unreadable_map_does_not_hide_other_named_changes() {
+    // Damaged tile art makes the map unreadable; its music and a trainer's level then change.
+    assert_eq!(
+        named_changes(&[(0x0700, 0x11)], &[(0x0502, 20), (0x0630, 0x60)]),
+        json!({
+            "changes": [["party_0_lvl", 15, 20]],
+            "unnamed": [{"offset": 0x0630, "len": 1}]
+        })
+    );
+}

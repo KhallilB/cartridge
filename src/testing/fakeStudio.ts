@@ -194,11 +194,16 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     return { project_id: FAKE_PROJECT_ID, rev: head() };
   };
 
-  const stage = (id: string, patch: unknown, expected: number): ProposalSummary => {
+  const stage = (
+    id: string,
+    patch: unknown,
+    expected: number,
+    requestId: unknown,
+  ): ProposalSummary => {
     const proposal: ProposalSummary = {
       id,
       project_id: FAKE_PROJECT_ID,
-      request_id: `req-${id}`,
+      request_id: String(requestId ?? `req-${id}`),
       expected_revision: expected,
       patch_json: JSON.stringify(patch),
       status: "pending",
@@ -244,10 +249,10 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     capabilities,
   });
 
-  const settle = (id: unknown, status: string) => {
+  const settle = (id: unknown, status: string, reason: unknown = null) => {
     const found = proposals.get(String(id)) ?? fail("NOT_FOUND", "no such proposal");
     if (found.status !== "pending") fail("PROPOSAL_CONSUMED", `already ${found.status}`);
-    const next = { ...found, status };
+    const next = { ...found, status, reject_reason: reason === null ? null : String(reason) };
     proposals.set(found.id, next);
     return next;
   };
@@ -316,12 +321,14 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
           patches: [{ offset: levelOffset(String(p.entity_id)), bytes: [0] }],
         },
         Number(p.expected_revision),
+        p.request_id,
       ),
     changes_revert_propose: (p) =>
       stage(
         String(p.id),
         { kind: "revert_to_revision", target_revision: p.target_revision },
         Number(p.expected_revision),
+        p.request_id,
       ),
     changes_commit: (p) => {
       const found = proposals.get(String(p.proposal_id)) ?? fail("NOT_FOUND", "no such proposal");
@@ -335,7 +342,7 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       return commit(new Map(at(head())).set(key, after));
     },
     changes_reject: (p) => {
-      const next = settle(p.proposal_id, "rejected");
+      const next = settle(p.proposal_id, "rejected", p.reason);
       emit("proposal.rejected", next);
       return next;
     },

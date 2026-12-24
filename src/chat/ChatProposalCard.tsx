@@ -1,9 +1,10 @@
 import { Button } from "@kb.ui/react";
 import { type RefObject, useMemo, useRef } from "react";
-import { APPROVED_WITH_EDITS, ProposalCard, severalRecords } from "../approvals/ProposalCard";
+import { ProposalCard, severalRecords } from "../approvals/ProposalCard";
 import { firstPatchOffset, parseProposalPayload, recordEditsIn } from "../approvals/model";
 import { useEditedRecords } from "../approvals/useEditedRecords";
 import { editedRecordLabels } from "../approvals/useSuggestedRecords";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";

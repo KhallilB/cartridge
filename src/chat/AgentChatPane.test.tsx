@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { APPROVED_WITH_EDITS } from "../approvals/ProposalCard";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { AgentAccess, StudioClient } from "../ipc/client";
 import type { AgentStatus, AgentTurnReply, ProposalSummary, StudioEvent } from "../ipc/types";
 import { AgentChatPane } from "./AgentChatPane";

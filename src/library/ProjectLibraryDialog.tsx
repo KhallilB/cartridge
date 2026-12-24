@@ -12,6 +12,7 @@ export function ProjectLibraryDialog({
   onClose,
   onOpened,
   onNewProject,
+  onOpenMcp,
   onOpenAiSetup,
   ...rest
 }: ProjectLibraryDialogProps) {
@@ -28,6 +29,14 @@ export function ProjectLibraryDialog({
                 ? () => {
                     onClose();
                     onNewProject();
+                  }
+                : undefined
+            }
+            onOpenMcp={
+              onOpenMcp
+                ? () => {
+                    onClose();
+                    onOpenMcp();
                   }
                 : undefined
             }

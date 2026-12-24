@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use crate::runtime::entities::{map_adapter_error, EntityEditItem};
+use crate::runtime::entities::{map_adapter_error, EntityEditItem, FIELD_EXAMPLE};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     AdapterError, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType, FieldValue,
@@ -40,6 +40,12 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
     let label = &field.label;
     if field.constraints.readonly {
         return format!("{label}: can't be changed");
+    }
+    // An agent may send the bare value.
+    if value.get("kind").is_none() || value.get("value").is_none() {
+        return format!(
+            "{label}: must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
+        );
     }
     let largest = match field.field_type {
         FieldType::U8 => Some(u64::from(u8::MAX)),

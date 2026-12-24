@@ -249,6 +249,22 @@ struct EntityBatchProposeParams {
     edits: Vec<EntityEditItem>,
 }
 
+pub(super) const FIELD_EXAMPLE: &str = r#"{"kind":"u8","value":20}"#;
+
+/// Tells agents the shape of `fields`, since `kind` depends on the game's own schema.
+pub(super) fn fields_schema(at_least: usize) -> Value {
+    json!({
+        "type": "object", "minProperties": at_least,
+        "description": format!(
+            "New values by field name. Write each as {FIELD_EXAMPLE}, using the kind entity_get shows for that field."
+        ),
+        "additionalProperties": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "value"],
+            "properties": {"kind": {"type": "string"}, "value": {}}
+        }
+    })
+}
+
 pub fn register_entity_commands(
     reg: &mut CommandRegistry,
     platform: Arc<dyn PlatformAdapter>,
@@ -564,7 +580,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
-                "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}
+                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)
             }
         }),
         move |p, c| {
@@ -651,7 +667,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "minProperties": 1}}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)}}}
             }
         }),
         move |p, c| {

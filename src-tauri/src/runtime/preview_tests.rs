@@ -1085,10 +1085,14 @@ impl GameAdapter for DungeonAdapter {
             outcome: monster.as_ref().map(|name| Outcome {
                 main: piece(format!("Room of the {}", name.trim())),
                 members: seen.iter().map(|name| piece(name.trim().into())).collect(),
+                place: None,
+                linked: None,
+                link_problem: None,
             }),
             names: monster.map(|m| ("monster".into(), m)).into_iter().collect(),
             limits: BTreeMap::new(),
             record,
+            shared: None,
         })
     }
 

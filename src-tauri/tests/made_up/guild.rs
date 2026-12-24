@@ -272,8 +272,12 @@ impl GameAdapter for GuildAdapter {
                     ],
                 },
                 members: stats.collect(),
+                place: None,
+                linked: None,
+                link_problem: None,
             }),
             record,
+            shared: None,
         })
     }
 }

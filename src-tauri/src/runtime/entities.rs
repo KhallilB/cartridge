@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::runtime::edit_reasons::{edited_names, listed_names, refuse};
+use crate::runtime::map_look::register_map_command;
 use crate::runtime::names::{name_list, RecordNames};
 use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
@@ -540,6 +541,7 @@ pub fn register_entity_commands(
     )?;
 
     register_preview_command(reg, Arc::clone(&platform), catalog.clone())?;
+    register_map_command(reg, Arc::clone(&platform), catalog.clone())?;
 
     let (p_batch, c_batch) = (Arc::clone(&platform), catalog.clone());
     add(

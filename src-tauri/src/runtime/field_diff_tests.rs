@@ -430,6 +430,7 @@ impl GameAdapter for CrewAdapter {
             limits: BTreeMap::new(),
             outcome: None,
             record,
+            shared: None,
         })
     }
 }

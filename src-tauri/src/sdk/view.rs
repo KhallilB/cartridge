@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::game::EntityRecord;
+use super::map_look::{Reach, RecordRef};
 use super::schema::FieldValue;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +47,35 @@ pub struct OutcomePiece {
 pub struct Outcome {
     pub main: OutcomePiece,
     pub members: Vec<OutcomePiece>,
+    #[serde(default)]
+    pub place: Option<OutcomePlace>,
+    #[serde(default)]
+    pub linked: Option<RecordRef>,
+    /// Why a link that should exist can't be shown.
+    #[serde(default)]
+    pub link_problem: Option<String>,
+}
+
+/// Where a record stands on a map, and which of its values say so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutcomePlace {
+    pub map: RecordRef,
+    pub map_name: String,
+    pub x: u16,
+    pub y: u16,
+    pub x_field: String,
+    pub y_field: String,
+    #[serde(default)]
+    pub reach: Option<Reach>,
+    #[serde(default)]
+    pub reach_field: Option<String>,
+}
+
+/// Other records that change along with this one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    pub text: String,
+    pub records: Vec<RecordRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +97,8 @@ pub struct RecordView {
     pub names: BTreeMap<String, String>,
     pub limits: BTreeMap<String, FieldLimit>,
     pub outcome: Option<Outcome>,
+    #[serde(default)]
+    pub shared: Option<Shared>,
 }
 
 /// Decoded pixels. No serde: pictures never travel as JSON.

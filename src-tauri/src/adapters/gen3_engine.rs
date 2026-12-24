@@ -676,6 +676,7 @@ impl Gen3Adapter {
             limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
             outcome: table.and_then(|t| outcome(t, names, pictures, &record)),
             record,
+            shared: None,
         })
     }
 

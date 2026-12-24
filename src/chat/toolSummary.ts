@@ -23,6 +23,7 @@ const COPY = new Map<string, ToolCopy>([
   ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
   ["entity_names", { running: "Looking up names…", done: "Looked up names" }],
   ["change_preview", { running: "Checking a change…", done: "Checked a change" }],
+  ["map_look", { running: "Looking at a map…", done: "Looked at a map" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["entity_batch_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["rom_read_region", { running: "Looking inside the game…", done: "Looked inside the game" }],

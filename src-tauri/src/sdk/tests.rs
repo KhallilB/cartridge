@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use super::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType, FieldValue,
-    GameAdapter, PlatformAdapter, PlatformError, ProfileMatch, RomHeader, SchemaOperation,
-    StagedEdit,
+    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
+    FieldValue, GameAdapter, OutcomePart, PlatformAdapter, PlatformError, ProfileMatch, RomHeader,
+    SchemaOperation, StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -595,6 +595,56 @@ fn descriptors_saved_before_display_hints_still_open() {
     let old = r#"{"name":"hp","label":"HP","field_type":{"kind":"u8"},"constraints":{"min":null,"max":null,"readonly":false}}"#;
     let field: FieldDescriptor = serde_json::from_str(old).expect("old descriptor");
     assert_eq!(field.display, FieldDisplay::default());
+}
+
+#[test]
+fn numbers_below_zero_keep_their_sign_as_json() {
+    for (value, json) in [
+        (FieldValue::I8(-3), r#"{"kind":"i8","value":-3}"#),
+        (FieldValue::I16(-500), r#"{"kind":"i16","value":-500}"#),
+    ] {
+        assert_eq!(serde_json::to_string(&value).expect("write"), json);
+        assert_eq!(
+            serde_json::from_str::<FieldValue>(json).expect("read"),
+            value
+        );
+    }
+    let limit = r#"{"min":-20,"max":-1,"reason":null}"#;
+    let limit: FieldLimit = serde_json::from_str(limit).expect("limit");
+    assert_eq!((limit.min, limit.max), (Some(-20), Some(-1)));
+    assert!(serde_json::from_str::<FieldValue>(r#"{"kind":"i8","value":200}"#).is_err());
+}
+
+#[test]
+fn values_and_limits_saved_before_numbers_had_signs_still_open() {
+    let old = r#"{"schema_id":"ships","id":"0","changes":{
+        "hp":{"kind":"u8","value":255},"hull":{"kind":"u16","value":65535},
+        "price":{"kind":"u32","value":4294967295},"at":{"kind":"pointer","value":134217728}}}"#;
+    let edit: StagedEdit = serde_json::from_str(old).expect("old suggestion");
+    let values: Vec<_> = edit.changes.into_values().collect();
+    let was = [
+        FieldValue::Pointer(0x0800_0000),
+        FieldValue::U8(255),
+        FieldValue::U16(65535),
+        FieldValue::U32(u32::MAX),
+    ];
+    assert_eq!(values, was);
+    let old = r#"{"min":0,"max":4294967295,"reason":"Full"}"#;
+    let limit: FieldLimit = serde_json::from_str(old).expect("old limit");
+    assert_eq!(limit.max, Some(i64::from(u32::MAX)));
+}
+
+#[test]
+fn an_outcome_saved_before_labels_still_opens() {
+    let old = r#"{"text":"9","field":"pace"}"#;
+    let part: OutcomePart = serde_json::from_str(old).expect("old part");
+    assert_eq!(part.label, None);
+    let new = OutcomePart {
+        label: Some("Pace".into()),
+        ..part
+    };
+    let json = serde_json::to_string(&new).expect("write");
+    assert_eq!(json, r#"{"text":"9","field":"pace","label":"Pace"}"#);
 }
 
 #[test]

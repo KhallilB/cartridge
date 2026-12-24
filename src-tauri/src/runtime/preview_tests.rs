@@ -114,8 +114,8 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
         ];
     }
     let (now, widest) = match *current {
-        FieldValue::U8(v) => (u64::from(v), u64::from(u8::MAX)),
-        FieldValue::U16(v) => (u64::from(v), u64::from(u16::MAX)),
+        FieldValue::U8(v) => (i64::from(v), i64::from(u8::MAX)),
+        FieldValue::U16(v) => (i64::from(v), i64::from(u16::MAX)),
         _ => panic!("no test values for {}", field.name),
     };
     let limit = view.limits.get(&field.name);
@@ -123,7 +123,7 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
     let max = limit
         .map_or(field.constraints.max, |l| l.max)
         .unwrap_or(widest);
-    let mut values = vec![min, max, (now + 1).min(max), now.saturating_sub(1).max(min)];
+    let mut values = vec![min, max, (now + 1).min(max), (now - 1).max(min)];
     values.sort_unstable();
     values.dedup();
     values.retain(|v| *v != now);
@@ -236,7 +236,7 @@ async fn one_bad_edit_does_not_hide_the_others() {
     assert_eq!(bad["before"]["record"]["fields"]["party_size"]["value"], 1);
     assert_eq!(bad["after"], Value::Null);
     assert_eq!(bad["notes"], json!([]));
-    assert_eq!(bad["error"], "Party size: can't grow past 1 yet");
+    assert_eq!(bad["error"], "Party size: 1 of 1, can't grow yet");
 }
 
 #[tokio::test]
@@ -247,13 +247,13 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_size",
             json!({"kind": "u8", "value": 0}),
-            "Party size: must be at least 1",
+            "Party size: must be 1 to 2",
         ),
         (
             "0",
             "party_size",
             json!({"kind": "u8", "value": 1}),
-            "Party size: there is no party to change",
+            "Party size: No party",
         ),
         (
             "1",
@@ -990,7 +990,11 @@ impl GameAdapter for DungeonAdapter {
         let behind = usize::from(Self::room_of(record.fields.get("door")));
         let piece = |text: String| OutcomePiece {
             picture: None,
-            title: OutcomePart { text, field: None },
+            title: OutcomePart {
+                text,
+                field: None,
+                label: None,
+            },
             details: Vec::new(),
         };
         let seen = self.monster(rom[ROOMS_AT + behind * 2]);

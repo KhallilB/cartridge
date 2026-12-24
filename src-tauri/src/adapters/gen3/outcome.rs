@@ -203,6 +203,7 @@ pub(crate) fn outcome(
             title: OutcomePart {
                 text: title,
                 field: cfg.title_field.clone(),
+                label: None,
             },
             details: Vec::new(),
         },
@@ -226,12 +227,14 @@ fn members(
         let details = vec![OutcomePart {
             text: format!("Lv {}", number(record.fields.get(&level)?)?),
             field: Some(level),
+            label: None,
         }];
         Some(OutcomePiece {
             picture: pictures.of(&species, names, record),
             title: OutcomePart {
                 text: names.shown_or_number(&species, value),
                 field: Some(species),
+                label: None,
             },
             details,
         })
@@ -337,8 +340,8 @@ pub(crate) fn party_limits(
         return BTreeMap::new();
     }
     let limit = FieldLimit {
-        min: Some(u64::from(size.min(1))),
-        max: Some(u64::from(size)),
+        min: Some(i64::from(size.min(1))),
+        max: Some(i64::from(size)),
         reason: Some(match size {
             0 => "No party".into(),
             1 => "1 of 1, can't grow yet".into(),
@@ -371,7 +374,7 @@ mod tests {
             .expect("view")
     }
 
-    fn limit(min: u64, max: u64, reason: &str) -> Option<FieldLimit> {
+    fn limit(min: i64, max: i64, reason: &str) -> Option<FieldLimit> {
         Some(FieldLimit {
             min: Some(min),
             max: Some(max),
@@ -418,6 +421,7 @@ mod tests {
         OutcomePart {
             text: text.into(),
             field: Some(field.into()),
+            label: None,
         }
     }
 

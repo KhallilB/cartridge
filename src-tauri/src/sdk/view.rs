@@ -13,8 +13,8 @@ pub struct NameEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FieldLimit {
-    pub min: Option<u64>,
-    pub max: Option<u64>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
     pub reason: Option<String>,
 }
 
@@ -22,6 +22,9 @@ pub struct FieldLimit {
 pub struct OutcomePart {
     pub text: String,
     pub field: Option<String>,
+    /// What the text is about, as "Pace" is for "35".
+    #[serde(default)]
+    pub label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

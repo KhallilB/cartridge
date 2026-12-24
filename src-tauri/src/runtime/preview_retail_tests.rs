@@ -285,6 +285,9 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
     ];
     assert_eq!(by_size, expected.into());
 
+    // A full party has no limit of its own, so the field's answers.
+    const FULL_PARTY: &str = "Party size: must be 1 to 6";
+    const ONLY_MEMBER: &str = "Party size: 1 of 1, can't grow yet";
     /// What is tried, on which field and with what value, and the reason, all by party size.
     type Case = (
         &'static str,
@@ -296,8 +299,10 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
             "one more member",
             |n| ("party_size".into(), n + 1),
             |n| match n {
-                0 => "Party size: there is no party to change".into(),
-                _ => format!("Party size: can't grow past {n} yet"),
+                0 => "Party size: No party".into(),
+                1 => ONLY_MEMBER.into(),
+                6 => FULL_PARTY.into(),
+                _ => format!("Party size: Can't grow past {n} yet"),
             },
         ),
         (
@@ -305,7 +310,8 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
             |_| ("party_size".into(), 0),
             |n| match n {
                 0 => "Party size: there is no party to change".into(),
-                _ => "Party size: must be at least 1".into(),
+                1 => ONLY_MEMBER.into(),
+                n => format!("Party size: must be 1 to {n}"),
             },
         ),
         ("level 0", |_| ("party_0_lvl".into(), 0), level_reason),

@@ -35,6 +35,9 @@ use cartridge_lib::sdk::{
 #[path = "made_up/lamps.rs"]
 mod lamps;
 use lamps::{lamp_rom, LampAdapter};
+#[path = "made_up/guild.rs"]
+mod guild;
+use guild::{guild_rom, GuildAdapter};
 
 struct TempDir(PathBuf);
 
@@ -1406,6 +1409,59 @@ async fn a_refused_edit_comes_back_as_a_readable_tool_result() {
         .read("project_get", json!({"project_id": "p1"}))
         .await;
     assert_eq!(project["project"]["head_rev"], 0);
+}
+
+/// The guild's own code checks no limits, so only Cartridge can refuse these.
+#[tokio::test]
+async fn an_agent_is_held_to_each_values_limits() {
+    let mut rom = guild_rom();
+    let calm_at = 0xC7;
+    rom[calm_at] = 50; // Past its limit of 20 from the start.
+    let studio = LampStudio::with_game("limits", Arc::new(GuildAdapter::new()), &rom).await;
+    let params = |fields: &Value| {
+        json!({
+            "project_id": "p1", "request_id": "r1", "expected_revision": 0,
+            "schema_id": "people", "entity_id": "0", "fields": fields
+        })
+    };
+    let edits =
+        |fields: &Value| json!([{"schema_id": "people", "entity_id": "0", "fields": fields}]);
+    let preview = async |fields: &Value| {
+        let asked = json!({"project_id": "p1", "edits": edits(fields)});
+        studio.read("change_preview", asked).await["records"][0].clone()
+    };
+    for (field, kind, value, reason) in [
+        ("pace", "i8", 21, "Pace bonus: must be -20 to 20"),
+        ("pace", "i8", -21, "Pace bonus: must be -20 to 20"),
+        ("coins", "i16", -501, "Coins: must be -500 to 500"),
+        ("trade", "u8", 4, "Trade: must be 0 to 3"),
+        ("calm", "i8", 51, "Calm bonus: must be -20 to 20"),
+        // This record's own limit, which its trade sets.
+        ("heft", "i8", 5, "Heft bonus: Couriers travel light"),
+        ("heft", "i8", -21, "Heft bonus: must be -20 to 4"),
+    ] {
+        let fields = json!({field: {"kind": kind, "value": value}});
+        let shown = preview(&fields).await;
+        assert_eq!(
+            (&shown["error"], &shown["after"]),
+            (&json!(reason), &Value::Null)
+        );
+        let (failed, answer) = studio.call("entity_propose", params(&fields)).await;
+        assert!(failed, "{answer}");
+        assert_eq!(answer["message"], reason);
+        let batch = json!({
+            "project_id": "p1", "request_id": "r1", "expected_revision": 0, "edits": edits(&fields)
+        });
+        let (failed, answer) = studio.call("entity_batch_propose", batch).await;
+        assert!(failed, "{answer}");
+        assert_eq!(answer["message"], format!("Tamsin Vole: {reason}"));
+    }
+    // What the game already holds is never an error, so the rest can still change.
+    let fields = json!({
+        "calm": {"kind": "i8", "value": 50}, "pace": {"kind": "i8", "value": -20}
+    });
+    assert_eq!(preview(&fields).await["error"], Value::Null);
+    studio.read("entity_propose", params(&fields)).await;
 }
 
 #[tokio::test]

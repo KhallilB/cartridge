@@ -320,6 +320,16 @@ describe("usePreview", () => {
     expect(p.state()).toMatchObject({ records: [{ edits: { size: u8(1), level_0: u8(9) } }] });
   });
 
+  it("shows a value put back as it was as no change, not as a mistake", async () => {
+    const p = start(edit({ level_0: u8(5) }), PACKS);
+    await p.wait(80);
+    await p.answer(0, reply(null, "This changes nothing"));
+    await p.answer(1, reply(BEFORE));
+    expect(p.asked.map(({ fields: sent }) => sent)).toEqual([{ level_0: u8(5) }, {}]);
+    expect(p.after()).toEqual(BEFORE);
+    expect(p.state()).toMatchObject({ records: [{ edits: {}, error: null }] });
+  });
+
   it("gives the reason that still stands without the removed member", async () => {
     const p = start(edit({ size: u8(0), level_1: u8(60) }), PACKS);
     await p.wait(80);

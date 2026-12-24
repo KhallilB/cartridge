@@ -523,9 +523,11 @@ fn every_named_retail_trainer_value_is_compared_by_name() {
             })
         };
         let edits: Vec<StagedEdit> = trainers.iter().enumerate().filter_map(edit).collect();
-        let patches = adapter.stage_edits_with_base(&rom, &edits, Some(base));
+        let staged = adapter.stage_each_with_base(&rom, &edits, Some(base));
+        let staged: Result<Vec<_>, _> = staged.expect("the real game").into_iter().collect();
         let mut saved = rom.clone();
-        crate::runtime::writer::apply_patches(&mut saved, &patches.expect("stage")).expect("save");
+        let patches = staged.expect("stage").concat();
+        crate::runtime::writer::apply_patches(&mut saved, &patches).expect("save");
 
         let mut found: BTreeMap<String, [Option<String>; 2]> = BTreeMap::new();
         let mut next = Some(0);

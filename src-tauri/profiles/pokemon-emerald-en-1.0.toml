@@ -22,8 +22,8 @@ label_field = "trainer_name"
 fields = [
   { name = "party_flags", label = "Party flags", kind = "u8", offset = 0, length = 1, readonly = true, technical = true },
   { name = "trainer_name", label = "Name", kind = "gen3_text", offset = 4, length = 12, group = "In battle" },
-  { name = "trainer_class", label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, group = "In battle" },
-  { name = "trainer_pic", label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, group = "In battle" },
+  { name = "trainer_class", label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, max = 65, group = "In battle" },
+  { name = "trainer_pic", label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, max = 92, group = "In battle" },
   { name = "encounter_music_gender", label = "Music and gender", kind = "u8", offset = 2, length = 1, readonly = true, technical = true },
   { name = "encounter_music", label = "Encounter music", short_label = "Music", kind = "u8", offset = 2, length = 1, bits = [0, 7], max = 13, group = "When they spot you", names = "encounter_music" },
   { name = "gender", label = "Gender", kind = "u8", offset = 2, length = 1, bits = [7, 1], max = 1, group = "When they spot you", names = "gender" },

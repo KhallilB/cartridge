@@ -185,7 +185,8 @@ export function ProposalCard(p: ProposalCardProps) {
     open &&
     !loading &&
     refused === null &&
-    (!edited || (changes > 0 && editsToSave.length > 0)) &&
+    (records.length === 0 || changes > 0) &&
+    (!edited || editsToSave.length > 0) &&
     (payload?.kind !== "replace_rom" || acked);
 
   const { onUnsavedChange } = p;

@@ -250,6 +250,23 @@ describe("ChatProposalCard", () => {
     expect(button("Approve with edits").disabled).toBe(true);
   });
 
+  it("calmly says no changes when what is left is what the game has", async () => {
+    const same = PATROL.fields.rank as FieldValue;
+    show(suggest({ 0: { ...LEVEL, rank: same } }));
+    await side("After");
+    fireEvent.click(button("Put level back to 12"));
+    await waitFor(() => expect(screen.getByText("No changes")).toBeTruthy());
+    await act(() => new Promise((done) => setTimeout(done, 200)));
+    expect(document.body.textContent).not.toContain("changes nothing");
+    expect(button("Approve with edits").disabled).toBe(true);
+  });
+
+  it("can't approve a suggestion that would change nothing", async () => {
+    show(suggest({ 0: { rank: PATROL.fields.rank as FieldValue } }));
+    expect(await screen.findByText("No changes")).toBeTruthy();
+    expect(button("Approve").disabled).toBe(true);
+  });
+
   it("approves edits to several records as one suggestion", async () => {
     const studio = makeStudio();
     const onCommitted = vi.fn();

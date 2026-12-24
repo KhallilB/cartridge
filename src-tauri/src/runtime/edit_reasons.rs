@@ -1,13 +1,10 @@
 //! Why an edit can't be made, in words for the person making it. Previewing and saving share them.
 
-use std::cell::LazyCell;
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::runtime::entities::{
-    map_adapter_error, reject_overlapping_patches, EntityEditItem, OVERLAPS,
-};
+use crate::runtime::entities::{map_adapter_error, reject_overlapping_patches, EntityEditItem};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
     AdapterError, BytePatch, EntityId, EntitySchema, FieldDescriptor, FieldLimit, FieldType,
@@ -15,24 +12,27 @@ use crate::sdk::{
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
-/// `view` reads the record as it is. It may set limits of its own, and what it holds is never wrong.
+/// `before` is the record as it is, if it can be read. It may set limits of its own.
 pub(super) fn read_values(
     edit: &EntityEditItem,
     schemas: &[EntitySchema],
-    view: impl Fn() -> Option<RecordView>,
+    before: Option<&RecordView>,
 ) -> Result<StagedEdit, String> {
-    let view = LazyCell::new(view);
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
         let known = find_field(schemas, &edit.schema_id, field);
+        let held = before.and_then(|v| v.record.fields.get(field));
+        let limit = before.and_then(|v| v.limits.get(field));
+        let can_be = |read: &FieldValue| match (held, known) {
+            // What the record already holds is never an error.
+            (Some(held), _) if held == read => true,
+            (_, Some(f)) if f.constraints.readonly => false,
+            (Some(_), Some(f)) => fits_number(&f.field_type, read) && in_range(f, limit, read),
+            // The adapter explains a value the record lacks.
+            _ => true,
+        };
         let read = serde_json::from_value::<FieldValue>(value.clone()).ok();
-        let limit = view.as_ref().and_then(|v| v.limits.get(field));
-        let read = read.filter(|read| {
-            let is_fine =
-                known.is_none_or(|f| fits_number(&f.field_type, read) && in_range(f, limit, read));
-            is_fine || view.as_ref().is_none_or(|v| is_for_adapter(v, field, read))
-        });
-        let Some(read) = read else {
+        let Some(read) = read.filter(can_be) else {
             return Err(known.map_or_else(|| no_such_field(field), |f| bad_value(f, value, limit)));
         };
         changes.insert(field.clone(), read);
@@ -44,10 +44,23 @@ pub(super) fn read_values(
     })
 }
 
-/// The adapter explains a value the record lacks. What the record already holds is never an error.
-fn is_for_adapter(view: &RecordView, field: &str, value: &FieldValue) -> bool {
-    let held = view.record.fields.get(field);
-    held.is_none_or(|held| held == value)
+/// A limit the change brings also binds the values changed with it.
+pub(super) fn check_limits_after(
+    edit: &StagedEdit,
+    before: Option<&RecordView>,
+    after: &RecordView,
+    schemas: &[EntitySchema],
+) -> Result<(), String> {
+    for (field, value) in &edit.changes {
+        let held = before.and_then(|v| v.record.fields.get(field));
+        let limit = after.limits.get(field);
+        let known = find_field(schemas, &edit.schema_id, field);
+        let broken = known.filter(|f| held != Some(value) && !in_range(f, limit, value));
+        if let Some(broken) = broken {
+            return Err(bad_value(broken, &json!(value), limit));
+        }
+    }
+    Ok(())
 }
 
 /// False only for a number past its limits: the record's own, or else its field's.
@@ -265,23 +278,18 @@ pub(super) fn edited_names(
     )
 }
 
-/// Names the first record that writes one place twice, or the first two that write the same place.
+/// Names the first two records that write the same place.
 pub(super) fn overlap_reason(staged: &[Vec<BytePatch>], names: &[String]) -> Option<String> {
-    let overlaps = |patches: &[BytePatch]| reject_overlapping_patches(patches).is_err();
-    staged
-        .iter()
-        .zip(names)
-        .enumerate()
-        .find_map(|(nth, (own, name))| {
-            if overlaps(own) {
-                return Some(format!("{name}: {OVERLAPS}"));
-            }
-            let mut earlier = staged.iter().zip(names).take(nth);
-            let (_, other) = earlier.find(|(other, _)| overlaps(&[&other[..], own].concat()))?;
-            Some(format!(
-                "{other} and {name} change the same part of the game. Keep only one of them."
-            ))
-        })
+    let mut later = staged.iter().zip(names).enumerate();
+    later.find_map(|(nth, (own, name))| {
+        let mut earlier = staged.iter().zip(names).take(nth);
+        let clashes =
+            |other: &[BytePatch]| reject_overlapping_patches(&[other, own].concat()).is_err();
+        let (_, other) = earlier.find(|(other, _)| clashes(other))?;
+        Some(format!(
+            "{other} and {name} change the same part of the game. Keep only one of them."
+        ))
+    })
 }
 
 fn no_such_field(field: &str) -> String {

@@ -6,10 +6,9 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::runtime::edit_reasons::{record_names, Listed};
-use crate::runtime::entities::{
-    match_adapter, read_matched_revision, why_not_editable, AdapterCatalog,
-};
+use crate::runtime::entities::{match_adapter, why_not_editable, AdapterCatalog};
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::staged_edits::{changes_nothing, refuse_unrecognised, CHANGES_NOTHING};
 use crate::runtime::writer::{
     apply_patches, PatchPart, ProjectWriter, ProposalDraft, ProposalPayload,
 };
@@ -117,10 +116,8 @@ pub(super) fn register_byte_suggestions(
                     .into_iter()
                     .map(|NamedPatch { offset, bytes, .. }| BytePatch { offset, bytes })
                     .collect();
-                if let Some(games) = &games {
-                    let version = (&*r.project_id, r.expected_revision);
-                    refuse_record_values(&c.writer, games, version, &patches).await?;
-                }
+                let version = (&*r.project_id, &*r.request_id, r.expected_revision);
+                check_bytes(&c.writer, games.as_ref(), version, &patches).await?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
                     patches: patches.clone(),
                     schema_id: None,
@@ -255,40 +252,38 @@ fn read_part(nth: usize, patch: &NamedPatch) -> Result<PatchPart, RuntimeError> 
 }
 
 /// Records show a person more, and check limits, so their values are suggested through them.
-async fn refuse_record_values(
+/// Without a game that has records, only a change that does nothing is refused.
+async fn check_bytes(
     writer: &ProjectWriter,
-    (platform, catalog): &Games,
-    (project_id, rev): (&str, i64),
+    games: Option<&Games>,
+    (project_id, request_id, rev): (&str, &str, i64),
     patches: &[BytePatch],
 ) -> Result<(), RuntimeError> {
-    writer.check_version(project_id, rev).await?;
-    let game = read_matched_revision(writer, &**platform, catalog, project_id, Some(rev)).await;
-    let game = match game {
-        Ok(game) => game,
-        // No records to protect.
-        Err(RuntimeError::GameLacks(_) | RuntimeError::InvalidParams(_)) => return Ok(()),
-        Err(error) => return Err(error),
+    writer.check_version(project_id, request_id, rev).await?;
+    let version = writer.read_project_revision(project_id, Some(rev)).await?;
+    let (project, _, rom, base_rom) = version;
+    if changes_nothing(&rom, patches) {
+        return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
+    }
+    let Some((platform, catalog)) = games else {
+        return Ok(());
     };
-    if why_not_editable(&game.capabilities).is_some() {
+    let base = BaseProvenance {
+        sha256: &project.base_blob_sha256,
+        rom: base_rom.as_deref().unwrap_or(&rom),
+    };
+    let Ok((adapter, _, can)) = match_adapter(&**platform, catalog, &rom, base) else {
+        return Ok(());
+    };
+    if why_not_editable(&can).is_some() {
         return Ok(());
     }
-    let base = BaseProvenance {
-        sha256: &game.base_sha256,
-        rom: game.base_rom.as_deref().unwrap_or(&game.rom),
-    };
-    let mut patched = game.rom.clone();
+    let mut patched = rom.clone();
     apply_patches(&mut patched, patches)?;
-    if let Some(why) = why_use_records(&*game.adapter, &game.rom, &patched, base) {
+    if let Some(why) = why_use_records(&*adapter, &rom, &patched, base) {
         return Err(RuntimeError::EditRefused(why));
     }
-    let after = match_adapter(&**platform, catalog, &patched, base);
-    if after.is_ok_and(|(_, _, can)| why_not_editable(&can).is_none()) {
-        return Ok(());
-    }
-    Err(RuntimeError::EditRefused(
-        "After this, Cartridge couldn't read or change any of this game's records. Leave out the part that does it."
-            .into(),
-    ))
+    refuse_unrecognised(&**platform, catalog, &patched, base)
 }
 
 /// Says which record values differ in `patched`, or `None` when none do.

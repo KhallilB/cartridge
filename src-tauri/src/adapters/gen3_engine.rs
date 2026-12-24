@@ -634,20 +634,6 @@ impl GameAdapter for Gen3Adapter {
         self.stage_on_verified_rom(rom, edit)
     }
 
-    fn stage_edits_with_base(
-        &self,
-        rom: &[u8],
-        edits: &[StagedEdit],
-        base: Option<BaseProvenance<'_>>,
-    ) -> Result<Vec<BytePatch>, AdapterError> {
-        let staged = self.stage_each_with_base(rom, edits, base)?;
-        let mut patches = Vec::new();
-        for (edit, staged) in edits.iter().zip(staged) {
-            patches.extend(staged.map_err(|e| e.in_record(edit))?);
-        }
-        Ok(patches)
-    }
-
     fn stage_each_with_base(
         &self,
         rom: &[u8],
@@ -2518,6 +2504,24 @@ pub(crate) mod tests {
             let group = field.display.group.as_deref().unwrap_or("Trainer");
             let group = group.to_lowercase();
             assert!(!shown.contains(&group), "'{shown}' repeats '{group}'");
+        }
+    }
+
+    /// The game reads past its tables when a number has no name.
+    #[test]
+    fn every_named_number_stops_at_its_lists_last_entry() {
+        let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
+        let fields = adapter.schemas().iter().flat_map(|s| &s.fields);
+        let named: Vec<_> = fields
+            .filter_map(|f| Some((f, f.display.names.as_ref()?)))
+            .collect();
+        assert_eq!(named.len(), 10);
+        for (field, list) in named {
+            let list = &adapter.profile().name_lists[list];
+            let in_game = list.table.as_ref().map(|table| table.count);
+            let count = in_game.or(list.labels.as_ref().map(Vec::len));
+            let last = count.and_then(|count| i64::try_from(count - 1).ok());
+            assert_eq!(field.constraints.max, last, "{}", field.name);
         }
     }
 

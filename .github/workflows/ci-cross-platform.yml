@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "third_party/**"
+      - "rust-toolchain.toml"
       - "src-tauri/build.rs"
       - "src-tauri/wrapper.h"
       - "src-tauri/src/emulator/**"
@@ -15,6 +16,10 @@ on:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
 
 jobs:
   test:
@@ -32,9 +37,8 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
       - uses: Swatinem/rust-cache@v2
       - name: Provision cmake & libclang (macOS)
         if: runner.os == 'macOS'

@@ -17,7 +17,7 @@ use cartridge_lib::runtime::entities::AdapterCatalog;
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::register_all_commands;
 use cartridge_lib::runtime::registry::{CallerKind, CommandContext, CommandRegistry, RiskLevel};
-use cartridge_lib::runtime::writer::ProjectWriter;
+use cartridge_lib::runtime::writer::{MustOpen, ProjectWriter};
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -137,9 +137,10 @@ impl Bench {
             Game::Homebrew => build_homebrew_rom(),
         };
         let events = EventBus::default();
+        let rule = Arc::new(MustOpen(Arc::new(GbaPlatformAdapter::new())));
         // A still clock keeps proposals from expiring while a slow model thinks.
         let writer = ProjectWriter::spawn_with_clock(
-            ProjectStore::open(dir).map_err(text)?,
+            ProjectStore::open(dir, rule).map_err(text)?,
             events.clone(),
             Arc::new(|| 0),
         )

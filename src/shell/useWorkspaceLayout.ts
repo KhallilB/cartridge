@@ -56,6 +56,25 @@ const focusedElement = () =>
     ? document.activeElement
     : null;
 
+/** Whether this is in a list or picture grid that the drawer opened over the page. */
+function isInDrawerPopup(focused: Element | null): boolean {
+  if (!focused || focused.closest(`#${DRAWER_ID}`)) return false;
+  const openers = document.querySelectorAll(`#${DRAWER_ID} [aria-expanded="true"][aria-controls]`);
+  return [...openers].some((opener) =>
+    document.getElementById(opener.getAttribute("aria-controls") ?? "")?.contains(focused),
+  );
+}
+
+/**
+ * True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count.
+ * A text box always does: WebKit drops `:focus-visible` while another window is active.
+ */
+export const isKeyboardInDrawer = () => {
+  const focused = document.activeElement;
+  const typing = `#${DRAWER_ID} :focus-visible, #${DRAWER_ID} :read-write`;
+  return focused?.matches(typing) || isInDrawerPopup(focused);
+};
+
 /** Hiding a pane would drop the focus inside it or on its resize handle, so hand it back. */
 function returnFocus(paneId: string, opener: HTMLElement | null, fallbackId: string) {
   const losing = [paneId, handleId(paneId)].some((id) =>

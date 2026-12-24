@@ -53,7 +53,7 @@ fn migrations_validate_and_reject_future_schema_version() {
             .expect("set future user_version");
     }
 
-    let err = match ProjectStore::open(&dir.path) {
+    let err = match ProjectStore::open_unchecked(&dir.path) {
         Ok(_) => panic!("future schema version must fail closed"),
         Err(err) => err,
     };
@@ -67,7 +67,7 @@ fn migrations_validate_and_reject_future_schema_version() {
 fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
     let dir = TempDir::new("wal-reopen");
     {
-        let mut store = ProjectStore::open(&dir.path).expect("open store");
+        let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
         let project = store
             .create_project("proj-1", "Clean Room Demo", b"base-rom-v0")
             .expect("create project");
@@ -109,7 +109,7 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
     drop(conn);
 
     // Reopen through ProjectStore and confirm data and foreign keys persist.
-    let mut reopened = ProjectStore::open(&dir.path).expect("reopen store");
+    let mut reopened = ProjectStore::open_unchecked(&dir.path).expect("reopen store");
     let loaded = reopened
         .get_project("proj-1")
         .expect("get reopened project");
@@ -184,6 +184,10 @@ fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
     let err = blobs
         .read_verified(d1.as_str())
         .expect_err("must detect corruption");
+    assert_eq!(
+        err.to_string(),
+        "Cartridge's copy of this version of the game is damaged, so it can't be opened"
+    );
     assert!(matches!(
         err,
         PersistenceError::BlobIntegrityMismatch { .. }
@@ -193,7 +197,7 @@ fn atomic_blob_store_dedup_integrity_and_path_traversal_rejection() {
 #[test]
 fn proposal_idempotency_expiry_and_consumed_rejection() {
     let dir = TempDir::new("proposals");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
     store
         .create_project("p1", "Test", b"rom-v0")
         .expect("create");
@@ -292,7 +296,7 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
 #[test]
 fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
     let dir = TempDir::new("cas-conflict");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
     store
         .create_project("p1", "CAS Test", b"rom-v0")
         .expect("create");
@@ -356,7 +360,7 @@ fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
 #[test]
 fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
     let dir = TempDir::new("undo");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
     let project = store
         .create_project("p1", "Undo Test", b"rom-v0")
         .expect("create");
@@ -435,7 +439,7 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
         .expect("embedded SQLite migrations must validate cleanly");
 
     let dir = TempDir::new("checkpoints");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
     let proj = store
         .create_project("p1", "Checkpoint Test", b"rom-v0")
         .expect("create p1");
@@ -560,11 +564,12 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
             crate::persistence::store::CheckpointKind::Manual,
             41
         ),
-        Err(PersistenceError::InvalidInput(_))
+        Err(PersistenceError::InvalidInput(why))
+            if why == "A checkpoint needs a name of at most 256 characters"
     ));
     assert!(matches!(
         store.list_checkpoints_page("p1", 0, 201, 64 * 1024),
-        Err(PersistenceError::InvalidInput(_))
+        Err(PersistenceError::InvalidInput(why)) if why == "limit must be 1 to 200"
     ));
 
     // Rewind to c0 creates forward-only rev 2 without duplicating blobs or mutating history.
@@ -609,7 +614,7 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
 #[test]
 fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
     let dir = TempDir::new("atomic-import");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
 
     // Failing checkpoint validation inside the combined transaction rolls back the project row.
     let err = store
@@ -640,7 +645,7 @@ fn create_project_with_checkpoint_rolls_back_atomically_on_failure() {
 #[test]
 fn multi_project_base_blob_sharing_lifecycle_and_distinct_library() {
     let dir = TempDir::new("multi-proj-library");
-    let mut store = ProjectStore::open(&dir.path).expect("open store");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open store");
     let blobs_dir = dir.path.join("blobs").join("sha256");
     let count_blobs = || {
         fs::read_dir(&blobs_dir)

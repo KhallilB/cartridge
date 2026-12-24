@@ -88,7 +88,7 @@ function setup(options: {
 }
 
 describe("NewProjectFlow", () => {
-  it("creates a project from an existing base ROM after rom_probe verification", async () => {
+  it("creates a project from a game already added, after checking it", async () => {
     const { invokeCommand, onCreated } = setup({
       library: [
         {
@@ -104,7 +104,11 @@ describe("NewProjectFlow", () => {
       ],
     });
 
-    fireEvent.click(await screen.findByRole("button", { name: /Use CLEAN_HB_A/i }));
+    expect(
+      await screen.findByRole("heading", { name: "Use a game you already added" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Use CLEAN_HB_A/i }));
+    expect(screen.getByText("Checking the game…")).toBeTruthy();
     expect(await screen.findByText("Game recognised")).toBeTruthy();
 
     const titleInput = screen.getByRole("textbox", { name: /Project name/i }) as HTMLInputElement;
@@ -157,13 +161,14 @@ describe("NewProjectFlow", () => {
   it("fails closed on corrupt rom_probe errors without calling import or create", async () => {
     const { invokeCommand, onCreated } = setup({
       probe: () => {
-        throw { code: "INVALID_PARAMS", message: "invalid params: bad header checksum" };
+        throw { code: "INVALID_PARAMS", message: "bad header checksum" };
       },
       pickRom: async () => "/games/corrupt.gba",
     });
 
     fireEvent.click(await screen.findByRole("button", { name: /Choose \.gba file/i }));
     const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toContain("This game can't be opened");
     expect(alert.textContent).toContain("bad header checksum");
     expect(screen.queryByRole("button", { name: "Create project" })).toBeNull();
     expect(invokeCommand).not.toHaveBeenCalledWith("project_import", expect.anything());

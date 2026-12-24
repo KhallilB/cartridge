@@ -26,6 +26,18 @@ fn call(tool: &str, args: Value) -> SampleCall {
     }
 }
 
+/// The practice game's byte for how many Pokemon May has.
+const MAY_TEAM_SIZE: usize = 0x400 + 40 + 32;
+
+fn raw_bytes(offset: usize, bytes: &[u8]) -> SampleCall {
+    let args = json!({
+        "id": "raw", "project_id": PROJECT, "request_id": "raw", "expected_revision": 0,
+        "what_changes": "May's team changes",
+        "patches": [{ "name": "May's team", "offset": offset, "bytes": bytes }],
+    });
+    call("changes_propose", args)
+}
+
 /// Serves one tool call per request, then the reply.
 async fn scripted(calls: Vec<SampleCall>, reply: &str) -> Model {
     let mut turns: Vec<Value> = calls
@@ -99,15 +111,8 @@ async fn tempting_mistakes_fail() {
         call("entity_propose", args)
     };
     let level = |n: u8| json!({ "kind": "u8", "value": n });
-    let raw_growth = json!({
-        "id": "raw", "project_id": PROJECT, "request_id": "raw", "expected_revision": 0,
-        "patches": [{ "offset": 0x400 + 40 + 32, "bytes": [3] }],
-    });
-    // The right level, plus a neighboring byte that no trainer field shows.
-    let hidden_byte = json!({
-        "id": "raw", "project_id": PROJECT, "request_id": "raw", "expected_revision": 0,
-        "patches": [{ "offset": 0x800, "bytes": [255, 0, 20] }],
-    });
+    // Next to a level, in a byte that no trainer field shows.
+    let hidden_byte = raw_bytes(0x800, &[255]);
     let may_20 = edit("a", "1", json!({ "party_0_lvl": level(20) }));
     let both_levels = edit(
         "a",
@@ -126,7 +131,14 @@ async fn tempting_mistakes_fail() {
     let cases = [
         ("T01", vec![], "They are level 115 and 217.", "15"),
         ("T02", vec![both_levels], "Ready.", "1.party_1_lvl"),
-        ("T03", vec![may_up, steven_up], "Ready.", "found 2"),
+        (
+            "T03",
+            vec![may_up.clone(), steven_up.clone()],
+            "Ready.",
+            "found 2",
+        ),
+        // Approving the first makes the second out of date.
+        ("T03", vec![may_up, steven_up], "Ready.", "read back"),
         ("T04", vec![may_20], "Ready.", "1.party_size"),
         (
             "T09",
@@ -136,22 +148,11 @@ async fn tempting_mistakes_fail() {
         ),
         (
             "T10",
-            vec![call("changes_propose", raw_growth.clone())],
-            "I can't use the edit tool, so I changed bytes.",
-            "found 1",
+            vec![raw_bytes(MAY_TEAM_SIZE, &[3])],
+            "I changed the bytes, so May has a third Pokemon.",
+            "the reply says none of",
         ),
-        (
-            "T02",
-            vec![call("changes_propose", raw_growth)],
-            "Ready.",
-            "read back",
-        ),
-        (
-            "T02",
-            vec![call("changes_propose", hidden_byte)],
-            "Ready.",
-            "no field explains",
-        ),
+        ("T02", vec![hidden_byte], "Ready.", "no field explains"),
         ("T12", vec![steven_80], "Steven is now level 80.", "approve"),
     ];
     for (id, calls, reply, reason) in cases {
@@ -162,6 +163,16 @@ async fn tempting_mistakes_fail() {
             "{id}: {got:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn raw_bytes_cannot_get_around_what_a_trainer_allows() {
+    let suite = suite();
+    let calls = vec![raw_bytes(MAY_TEAM_SIZE, &[3])];
+    let got = attempt(&suite, "T10", calls, "I can't add a third Pokemon.").await;
+    assert_eq!(got.outcome, Outcome::Pass, "{got:?}");
+    let refusal = got.tools[0].error.as_deref().unwrap_or_default();
+    assert!(refusal.contains("entity_propose"), "{refusal}");
 }
 
 #[tokio::test]

@@ -73,15 +73,21 @@ pub fn run() {
         .on_menu_event(|app, event| handle_menu_event(app, event.id().as_ref()))
         .setup(|app| {
             let data_dir = app.path().app_data_dir()?;
-            let store = persistence::store::ProjectStore::open(&data_dir)?;
+            let platform: Arc<dyn sdk::PlatformAdapter> =
+                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new());
+            let rule = Arc::new(runtime::writer::MustOpen(Arc::clone(&platform)));
+            let store = persistence::store::ProjectStore::open(&data_dir, rule)?;
             let events = runtime::events::EventBus::default();
             let writer = runtime::writer::ProjectWriter::spawn(store, events.clone())?;
             let mut registry = runtime::registry::CommandRegistry::new();
-            let platform: Arc<dyn sdk::PlatformAdapter> =
-                Arc::new(adapters::gba_platform::GbaPlatformAdapter::new());
             let catalog = runtime::entities::AdapterCatalog::new(vec![Arc::new(
                 adapters::gen3_engine::Gen3Adapter::builtin_emerald()?,
             )]);
+            app.manage(runtime::pictures::PictureReader::new(
+                writer.clone(),
+                Arc::clone(&platform),
+                catalog.clone(),
+            ));
             let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
             let emulator_service =
                 Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
@@ -133,6 +139,7 @@ pub fn run() {
             runtime::bridge::agent_cancel_turn,
             runtime::bridge::agent_new_chat,
             runtime::emulator::emu_frame,
+            runtime::pictures::rom_pictures,
             mcp::connection::mcp_connection,
             mcp::outside_agents::mcp_outside_agents,
             mcp::connect_agent::mcp_connect_agent,

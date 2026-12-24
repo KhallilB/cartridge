@@ -1,0 +1,427 @@
+/* A row is a 30px control with 3px above and below. Touch keeps kbui's own minimum. */
+:is(.crt-record-change, .crt-values, .crt-show-bytes) {
+  --crt-value-height: 30px;
+  --crt-value-action: 24px;
+  /* The least an old value is given beside a long new one. */
+  --crt-value-old: 44px;
+  color: var(--kb-color-fg);
+  font-size: var(--crt-text-sm);
+}
+@media (pointer: coarse), (width <= 580px) {
+  :is(.crt-record-change, .crt-values, .crt-show-bytes) {
+    --crt-value-height: var(--kb-control-touch-min);
+    --crt-value-action: var(--kb-control-touch-min);
+  }
+}
+.crt-values {
+  position: relative;
+}
+/* Rows are drawn over it because they come later, so a list that opens here isn't held under others. */
+.crt-values > .crt-glide {
+  z-index: 0;
+}
+.crt-values :is(h4, p, dl, dd) {
+  margin: 0;
+}
+.crt-value-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
+  padding: var(--crt-space-4) 0 var(--crt-space-1);
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-values > .crt-glide + div > .crt-value-heading {
+  padding-top: 0;
+}
+.crt-value-heading h4 {
+  font-size: inherit;
+  font-weight: var(--crt-weight-regular);
+}
+.crt-value-row {
+  /* How much of the control the project's colour has yet to cross. */
+  --crt-value-empty: 100%;
+  --crt-value-face: transparent;
+  --crt-value-clear: 0;
+  --crt-value-depth: none;
+  --crt-value-ink: var(--kb-color-fg);
+  /* Emptied by hand it goes at once. After a save it goes slowly, as it became what is saved. */
+  --crt-value-flow: var(--crt-press);
+  /* The same for its glass, its face and its edges, which turn together. */
+  --crt-value-turn: var(--crt-arrive);
+  position: relative;
+  display: grid;
+  grid-template-columns: clamp(80px, 28%, 88px) minmax(0, 1fr);
+  align-items: start;
+  column-gap: var(--crt-space-2);
+  margin-inline: calc(-1 * var(--crt-space-2));
+  padding: 3px var(--crt-space-2);
+  border-radius: var(--crt-radius-control);
+}
+.crt-record-change[data-fresh] .crt-value-row {
+  --crt-value-flow: var(--crt-settle);
+}
+/* Flat stone until it can be pressed. :where() keeps this weaker than the changed states below. */
+.crt-value-row:is([data-pointed], :focus-within):where(:not([data-locked])) {
+  --crt-value-face: var(--crt-face);
+  --crt-value-depth: var(--crt-depth-raised);
+}
+/* Clear means the agent, so nothing tints it. */
+.crt-value-row[data-state="proposed"] {
+  --crt-value-face: transparent;
+  --crt-value-clear: 1;
+  --crt-value-depth: var(--crt-clear-cut);
+}
+/* Out of date: the clear slab has gone milky. */
+[data-out-of-date] .crt-value-row[data-state="proposed"] {
+  --crt-value-face: var(--crt-frosted-face);
+  --crt-value-clear: 0;
+  --crt-value-depth: var(--crt-frosted-cut);
+  --crt-value-turn: var(--crt-settle);
+}
+.crt-value-row[data-state="committed"] {
+  --crt-value-empty: 0%;
+  --crt-value-depth: var(--crt-set-edge);
+  --crt-value-ink: var(--kb-color-action-fg);
+  --crt-value-flow: var(--crt-settle);
+}
+.crt-value-label {
+  display: flex;
+  align-items: center;
+  min-height: var(--crt-value-height);
+  line-height: var(--crt-leading-heading);
+  overflow-wrap: anywhere;
+}
+.crt-value-control {
+  grid-area: 1 / 2;
+  min-width: 0;
+}
+
+/* Every kind of control: text on the left edge, handle on the right. */
+.crt-value-control
+  :is(
+    .kb-select-control,
+    .crt-picture-control,
+    .kb-combobox-shell,
+    .kb-numberfield-group,
+    .kb-switch-field,
+    .kb-input-control
+  ) {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--crt-value-height);
+  min-height: 0;
+  padding: 0 7px 0 10px;
+  --crt-glass: var(--crt-value-clear);
+  background: var(--crt-fill) var(--crt-value-empty) 0 / 250% 100% no-repeat,
+    linear-gradient(
+      170deg,
+      color-mix(in srgb, var(--crt-clear-lit) calc(var(--crt-glass) * 100%), transparent),
+      color-mix(in srgb, var(--crt-clear-dim) calc(var(--crt-glass) * 100%), transparent) 60%
+    )
+    var(--crt-value-face);
+  border: 0;
+  border-radius: var(--crt-radius-control);
+  box-shadow: var(--crt-value-depth);
+  color: var(--crt-value-ink);
+  font-size: var(--crt-text-sm);
+  transition: background-position var(--crt-value-flow), --crt-glass var(--crt-value-turn),
+    background-color var(--crt-value-turn), box-shadow var(--crt-value-turn), translate
+    var(--crt-press);
+}
+.crt-value-row[data-invalid]
+  :is(
+    .kb-select-control,
+    .crt-picture-control,
+    .kb-combobox-shell,
+    .kb-numberfield-group,
+    .kb-switch-field,
+    .kb-input-control
+  ) {
+  outline: 1px solid var(--kb-color-danger);
+  outline-offset: -1px;
+}
+/* What opens a list sinks. A box you type in stays still. */
+.crt-value-row:not([data-locked])
+  :is(.kb-select-control, .crt-picture-control):active:not([aria-disabled="true"]) {
+  translate: 0 2px;
+}
+@media (forced-colors: active) {
+  .crt-value-control
+    :is(
+      .kb-select-control,
+      .crt-picture-control,
+      .kb-combobox-shell,
+      .kb-numberfield-group,
+      .kb-switch-field,
+      .kb-input-control
+    ) {
+    border: 1px solid;
+  }
+}
+/* The row shows the label; the control keeps its own, and its hint, for screen readers. */
+.crt-value-control
+  :is(
+    .kb-select-label,
+    .kb-combobox-label,
+    .kb-numberfield-label,
+    .kb-input-label,
+    .kb-switch-label,
+    .kb-input-description
+  ) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.crt-value-control :is(.kb-combobox-input, .kb-numberfield-input) {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  font-size: inherit;
+  text-align: left;
+}
+.crt-value-control .kb-numberfield-input {
+  order: -1;
+}
+/* The box around these inputs draws the ring. */
+.crt-value-control :is(.kb-combobox-input, .kb-numberfield-input):focus-visible {
+  outline: 0;
+}
+.crt-value-control .kb-numberfield-group:has(input:focus-visible) {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -1px;
+}
+.crt-value-control :is(.kb-numberfield-decrement, .kb-numberfield-increment) {
+  flex: none;
+  width: var(--crt-value-action);
+  height: 100%;
+  min-height: 0;
+  color: inherit;
+}
+.crt-value-control :is(.kb-select-control, .crt-picture-control) > span:first-child {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.crt-value-control .kb-select-icon {
+  display: flex;
+}
+.crt-value-control .kb-switch-target {
+  min-inline-size: 0;
+  min-block-size: 100%;
+}
+/* In words, like every other value. */
+.crt-value-control .kb-switch-field::after {
+  content: "Off";
+  margin-left: var(--crt-space-2);
+}
+.crt-value-control .kb-switch-field:has(:checked)::after {
+  content: "On";
+}
+
+/*
+ * Fixes for kbui 0.15's Combobox, until kbui has them:
+ * 1. it has no surfaceState, so the row's colours above stand in;
+ * 2. its Clear button can't be turned off, and these values are always set;
+ * 3. its text (set above) and its arrow don't match Select's;
+ * 4. it ticks every option, not only the chosen one (its list opens on the page itself);
+ * 5. it grows by its own gap while its list is open.
+ */
+.crt-value-control .kb-combobox-clear,
+.crt-value-control .kb-combobox-trigger > span {
+  display: none;
+}
+.crt-value-control .kb-combobox-trigger {
+  width: 16px;
+  height: 100%;
+  background: none;
+  color: inherit;
+}
+.crt-value-control .crt-picture-control {
+  font-family: inherit;
+  font-variation-settings: inherit;
+  text-align: left;
+}
+.crt-value-control .crt-picture-control:not([aria-disabled]) {
+  cursor: pointer;
+}
+.crt-value-control .crt-picture-control:focus-visible {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -1px;
+}
+.crt-value-control .kb-combobox-trigger::before,
+.crt-value-control .crt-picture-control::after {
+  content: "";
+  width: 16px;
+  height: 16px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+.kb-combobox-popup .kb-combobox-option-indicator:not([data-selected]) {
+  visibility: hidden;
+}
+.crt-value-control .kb-combobox {
+  gap: 0;
+}
+
+/*
+ * The old value sits inside the control, so nothing moves under the pointer when a value changes.
+ * An unseen copy of the new value comes first, so the old one takes only the room that is left.
+ */
+.crt-value-undo {
+  --crt-value-handle: 26px;
+  z-index: 1;
+  grid-area: 1 / 2;
+  display: flex;
+  justify-content: space-between;
+  min-width: 0;
+  height: var(--crt-value-height);
+  margin: 0 var(--crt-value-handle) 0 10px;
+  pointer-events: none;
+}
+.crt-value-undo::before {
+  content: attr(data-value);
+  flex: none;
+  box-sizing: border-box;
+  max-width: calc(100% - var(--crt-value-old));
+  padding-right: var(--crt-space-1);
+  overflow: hidden;
+  white-space: pre;
+  visibility: hidden;
+}
+.crt-value-old {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 6px;
+  background: none;
+  border: 0;
+  border-radius: var(--crt-radius-mark);
+  color: var(--crt-value-ink);
+  font: inherit;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: opacity var(--crt-arrive);
+}
+@starting-style {
+  .crt-value-old {
+    opacity: 0;
+  }
+}
+.crt-value-old:hover:not(:disabled) {
+  text-decoration: underline;
+}
+/* A search can be longer than the value, and would run under it. */
+.crt-value-row:has(input[aria-expanded="true"]) .crt-value-old {
+  opacity: 0;
+  pointer-events: none;
+}
+.crt-value-row:has(.kb-numberfield) .crt-value-undo {
+  --crt-value-handle: calc(2 * var(--crt-value-action) + 8px);
+}
+.crt-value-row:has(.kb-combobox) .crt-value-undo {
+  --crt-value-handle: max(26px, var(--crt-value-action));
+}
+.crt-value-row:has(.kb-input, .kb-switch) .crt-value-undo {
+  --crt-value-handle: 2px;
+}
+.crt-value-row:not([data-state="default"])
+  :is(
+    .kb-combobox-input,
+    .kb-numberfield-input,
+    :is(.kb-select-control, .crt-picture-control) > span:first-child
+  ) {
+  margin-right: var(--crt-value-old);
+}
+.crt-value-row:not([data-state="default"]) .kb-input-control {
+  padding-right: calc(var(--crt-value-old) + var(--crt-space-1));
+}
+.crt-value-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-3);
+  min-width: 0;
+  min-height: var(--crt-value-height);
+  box-sizing: border-box;
+  padding: 3px 10px;
+  border-radius: var(--crt-radius-control);
+  box-shadow: var(--crt-set-edge);
+  color: var(--crt-value-ink);
+  overflow-wrap: anywhere;
+}
+.crt-value-was {
+  font-size: 12px;
+  text-align: right;
+}
+.crt-value-note {
+  grid-column: 2;
+  padding: 0 0 var(--crt-space-1) 10px;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+/* A reason arrives under its value, and the rows below make room. */
+:is(.crt-value-note, .crt-value-control :is(.kb-select-error, [class$="-error"])) {
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
+}
+@starting-style {
+  :is(.crt-value-note, .crt-value-control :is(.kb-select-error, [class$="-error"])) {
+    opacity: 0;
+    translate: 0 -4px;
+  }
+}
+.crt-value-note button {
+  min-height: var(--crt-value-action);
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--kb-color-accent-ink);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+:is(.crt-value-old, .crt-value-note button):focus-visible {
+  outline: 2px solid var(--kb-color-ring);
+  outline-offset: -2px;
+}
+
+/* Bleeds like a row does, so its text lines up with the labels. It clips, so it does the bleeding. */
+.crt-value-details.kb-disclosure {
+  box-sizing: border-box;
+  width: calc(100% + 2 * var(--crt-space-2));
+  margin: var(--crt-space-4) calc(-1 * var(--crt-space-2)) 0;
+  padding: 0;
+  background: none;
+  border: 0;
+}
+.crt-value-details .kb-disclosure-trigger {
+  min-height: calc(var(--crt-value-height) + 6px);
+  padding: 0 var(--crt-space-2);
+  color: var(--kb-color-muted);
+  font-size: 12px;
+  font-weight: var(--crt-weight-regular);
+}
+.crt-value-details .kb-disclosure-panel-content {
+  padding: 0 var(--crt-space-2) var(--crt-space-2);
+  border: 0;
+}
+.crt-value-details dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--crt-space-1) var(--crt-space-4);
+  font-size: 12px;
+}
+.crt-value-details dl > div {
+  display: contents;
+}

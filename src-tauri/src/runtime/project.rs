@@ -12,9 +12,12 @@ use crate::persistence::store::{
 };
 use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::field_diff::{name_changes, FieldDiff};
+use crate::runtime::patch::JobSlot;
 use crate::runtime::registry::{
-    add, parse, to_json, CallerKind, CommandRegistry, RiskLevel, RuntimeError,
+    add, parse, require_between, require_non_empty, require_not_negative, to_json, CallerKind,
+    CommandRegistry, RiskLevel, RuntimeError,
 };
+use crate::runtime::version_names::{name_versions, MAX_REVISION_LIST_LIMIT};
 use crate::runtime::writer::probe_rom_bytes;
 pub use crate::runtime::writer::{
     LayerSummary, PagedList, ProjectListItem, ProjectListResponse, RomLibraryEntry,
@@ -22,6 +25,7 @@ pub use crate::runtime::writer::{
 };
 use crate::sdk::{
     BaseProvenance, ByteDiffHunk, CapabilityDescriptor, CapabilityKind, PlatformAdapter, RomHeader,
+    UNKNOWN_GAME,
 };
 
 /// Maximum bytes returned by a single `rom_read_region` JSON call.
@@ -110,6 +114,14 @@ struct ProjectIdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct RevisionListParams {
+    project_id: String,
+    before_rev: Option<i64>,
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ReadRegionParams {
     project_id: String,
     offset: usize,
@@ -130,13 +142,12 @@ struct DiffParams {
 
 /// Deterministic Layer 1 capability set; Layer 2 profile matching layers on top in CRT-018.
 pub fn layer1_capabilities() -> Vec<CapabilityDescriptor> {
-    const NO_PROFILE: &str = "no Layer 2 game profile matched";
     vec![
         cap(CapabilityKind::HexInspect, true, None),
         cap(CapabilityKind::ByteDiff, true, None),
-        cap(CapabilityKind::EntityRead, false, Some(NO_PROFILE)),
-        cap(CapabilityKind::EntityEdit, false, Some(NO_PROFILE)),
-        cap(CapabilityKind::MapView, false, Some(NO_PROFILE)),
+        cap(CapabilityKind::EntityRead, false, Some(UNKNOWN_GAME)),
+        cap(CapabilityKind::EntityEdit, false, Some(UNKNOWN_GAME)),
+        cap(CapabilityKind::MapView, false, Some(UNKNOWN_GAME)),
         cap(CapabilityKind::PatchExport, true, None),
         cap(CapabilityKind::Playtest, true, None),
     ]
@@ -159,7 +170,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_import",
-        "Import a .gba ROM read-only into an immutable base blob and create rev 0",
+        "Add a .gba file as a new project. Cartridge works on its own copy and never changes the file.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -199,7 +210,7 @@ pub fn register_project_commands_with_adapters(
                 let title = match r.title {
                     Some(t) => t,
                     None if !header.title.trim().is_empty() => header.title.clone(),
-                    None => "Untitled ROM".into(),
+                    None => "Untitled game".into(),
                 };
                 let project = c.writer.import_project(&r.id, &title, rom).await?;
                 let head_sha = project.base_blob_sha256.clone();
@@ -212,7 +223,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_list",
-        "List existing projects with bounded pagination and Layer 1/2 summary, newest first",
+        "List the projects, newest first, and whether Cartridge knows each game.",
         RiskLevel::ReadOnly,
         page_schema(),
         move |p, c| {
@@ -228,7 +239,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_library_list",
-        "List unique imported base ROMs with header info, matched layer/profile, and project count",
+        "List the game files in the library, whether Cartridge knows each one, and how many projects use it.",
         RiskLevel::ReadOnly,
         page_schema(),
         move |p, c| {
@@ -244,7 +255,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_probe",
-        "Dry-run probe a .gba file (UI-only) or stored base_blob_sha256 without mutating state",
+        "Check a game file in the library (base_blob_sha256) without changing anything. Only the app can check a file by path.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -293,7 +304,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_create_from_base",
-        "Create a new named project from an existing verified base_blob_sha256 (rev 0 + auto-checkpoint)",
+        "Start a new project from a game file in the library.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -324,7 +335,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_rename",
-        "Rename an existing project and publish project.renamed",
+        "Rename a project.",
         RiskLevel::CommitMutation,
         json!({
             "type": "object",
@@ -346,7 +357,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_delete",
-        "Delete a project and its metadata while preserving shared base ROM blobs",
+        "Delete a project with its versions and checkpoints. The game file stays in the library.",
         RiskLevel::CommitMutation,
         project_id_schema(),
         |p, c| async move {
@@ -365,7 +376,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_open",
-        "Open an existing project, verify base/head blobs, and emit project.opened",
+        "Open a project, after checking that its game files are intact.",
         RiskLevel::Control,
         project_id_schema(),
         move |p, c| {
@@ -388,7 +399,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "project_get",
-        "Fetch project metadata, verified ROM header, and active capabilities",
+        "Read a project: its game, its latest version (head_rev), and what Cartridge can do with it.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         move |p, c| {
@@ -406,11 +417,32 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
-    let (p_caps, c_diff) = (Arc::clone(&platform), catalog.clone());
+    let p_newest = Arc::clone(&platform);
+    add(
+        reg,
+        "project_newest_openable",
+        "Find the newest version that opens, for a project whose latest version doesn't.",
+        RiskLevel::ReadOnly,
+        project_id_schema(),
+        move |p, c| {
+            let platform = Arc::clone(&p_newest);
+            async move {
+                let r: ProjectIdParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let found = c.writer.newest_openable(&r.project_id, platform).await?;
+                let (head_rev, rev) = found;
+                to_json(&json!({"head_rev": head_rev, "rev": rev}))
+            }
+        },
+    )?;
+
+    let p_caps = Arc::clone(&platform);
+    let games = (platform, catalog.clone());
+    let diff_games = games.clone();
     add(
         reg,
         "project_capabilities",
-        "Return deterministic capability descriptors for a project",
+        "List what Cartridge can do with this game, and why it can't do the rest.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         move |p, c| {
@@ -428,11 +460,11 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
-    let p_read = Arc::clone(&platform);
+    let p_read = Arc::clone(&games.0);
     add(
         reg,
         "rom_read_region",
-        "Read a bounded byte slice from a verified project revision blob",
+        "Read bytes from one version of the game. This works for every game, even one Cartridge doesn't know.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -452,17 +484,14 @@ pub fn register_project_commands_with_adapters(
                 require_non_empty(&r.project_id, "project_id")?;
                 if r.len > MAX_READ_REGION_BYTES {
                     return Err(RuntimeError::InvalidParams(format!(
-                        "len {} exceeds max {MAX_READ_REGION_BYTES} bytes",
-                        r.len
+                        "len can be at most {MAX_READ_REGION_BYTES}"
                     )));
                 }
                 if r.offset.checked_add(r.len).is_none() {
-                    return Err(RuntimeError::InvalidParams("offset + len overflow".into()));
+                    return Err(RuntimeError::InvalidParams("This goes past the end of the game file".into()));
                 }
                 if let Some(rev) = r.rev {
-                    if rev < 0 {
-                        return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
-                    }
+                    require_not_negative(rev, "rev")?;
                 }
                 let (rev, rom) = c.writer.read_revision_blob(&r.project_id, r.rev).await?;
                 let bytes = platform
@@ -482,7 +511,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_diff",
-        "Compare two project revisions. To explain what changed, use fields.changes: it names each changed record and field with its before and after values. hunks holds the same changes as raw bytes. Never guess what bytes mean: say it is unknown for bytes in fields.unnamed, or for all of them when fields.status is unavailable. Results are paged: while next_offset is set, call again with it as start_offset. If fields.omitted is above 0, use a smaller max_hunks or max_bytes.",
+        r#"Compare two versions of the game. Say what changed from "fields.changes", which gives each value that changed, its record, and what it was before and after. Use before_name and after_name for the values that have them. "hunks" lists the same changes as bytes. Don't guess what the bytes in "fields.unnamed" do: say you don't know. The same goes for every byte when "fields.status" is "unavailable". While next_offset is set, call again with it as start_offset. If "fields.omitted" is above 0, ask again with a smaller max_hunks or max_bytes."#,
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -498,27 +527,16 @@ pub fn register_project_commands_with_adapters(
             }
         }),
         move |p, c| {
-            let (platform, catalog) = (Arc::clone(&platform), c_diff.clone());
+            let (platform, catalog) = diff_games.clone();
             async move {
                 let r: DiffParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
-                if r.from_rev < 0 || r.to_rev < 0 {
-                    return Err(RuntimeError::InvalidParams(
-                        "from_rev and to_rev must be >= 0".into(),
-                    ));
-                }
+                require_not_negative(r.from_rev, "from_rev")?;
+                require_not_negative(r.to_rev, "to_rev")?;
                 let max_hunks = r.max_hunks.unwrap_or(MAX_DIFF_HUNKS);
-                if max_hunks == 0 || max_hunks > MAX_DIFF_HUNKS {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "max_hunks must be in 1..={MAX_DIFF_HUNKS}"
-                    )));
-                }
+                require_between(max_hunks, (1, MAX_DIFF_HUNKS), "max_hunks")?;
                 let max_bytes = r.max_bytes.unwrap_or(MAX_DIFF_BYTES);
-                if !(2..=MAX_DIFF_BYTES).contains(&max_bytes) {
-                    return Err(RuntimeError::InvalidParams(format!(
-                        "max_bytes must be in 2..={MAX_DIFF_BYTES}"
-                    )));
-                }
+                require_between(max_bytes, (2, MAX_DIFF_BYTES), "max_bytes")?;
                 let (project, from_rom, to_opt) = c
                     .writer
                     .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
@@ -555,7 +573,14 @@ pub fn register_project_commands_with_adapters(
                             sha256: &project.base_blob_sha256,
                             rom,
                         };
-                        name_changes(&*platform, &catalog, base, &from_rom, to_rom, &bounded.hunks)
+                        name_changes(
+                            &*platform,
+                            &catalog,
+                            base,
+                            &from_rom,
+                            to_rom,
+                            &bounded.hunks,
+                        )
                     }
                     Err(e) => FieldDiff::unavailable(e),
                 };
@@ -573,24 +598,48 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
+    // Each may hold two copies of a game, so a second request waits for the first.
+    let naming = JobSlot::new();
     add(
         reg,
         "revision_list",
-        "List committed project revisions in ascending revision order",
+        "List the saved versions, oldest first, each with a name for what changed in it. The person sees the same names, so use them together with the version number. When name_by_agent is true, the name is an agent's own sentence, which Cartridge hasn't checked. Version 0 is the original game. A long list holds only the newest: if its first rev isn't 0, call again with that rev as before_rev.",
         RiskLevel::ReadOnly,
-        project_id_schema(),
-        |p, c| async move {
-            let r: ProjectIdParams = parse(p)?;
-            require_non_empty(&r.project_id, "project_id")?;
-            let revs = c.writer.list_revisions(&r.project_id).await?;
-            to_json(&revs)
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "before_rev": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_REVISION_LIST_LIMIT}
+            }
+        }),
+        move |p, c| {
+            let (games, naming) = (games.clone(), naming.clone());
+            async move {
+                let r: RevisionListParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let limit = r.limit.unwrap_or(MAX_REVISION_LIST_LIMIT);
+                require_between(limit, (1, MAX_REVISION_LIST_LIMIT), "limit")?;
+                let before = r.before_rev.unwrap_or(i64::MAX);
+                require_not_negative(before, "before_rev")?;
+                let job = async move {
+                    let history = c.writer.read_history(&r.project_id, before, limit).await?;
+                    // Reading many versions of a game takes a while.
+                    let named =
+                        tokio::task::spawn_blocking(move || name_versions(&history, &games));
+                    to_json(&named.await.map_err(|e| RuntimeError::Internal(e.to_string()))?)
+                };
+                naming.run(job).await
+            }
         },
     )?;
 
     add(
         reg,
         "proposal_list",
-        "List project proposals ordered deterministically by created_at ASC, id ASC",
+        "List the suggestions, oldest first, and what the person decided about each.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         |p, c| async move {
@@ -617,25 +666,22 @@ fn page_schema() -> Value {
 fn parse_page(p: Value) -> Result<(usize, usize), RuntimeError> {
     let r: PageParams = parse(p)?;
     let lim = r.limit.unwrap_or(DEFAULT_PROJECT_LIST_LIMIT);
-    if lim == 0 || lim > MAX_PROJECT_LIST_LIMIT {
-        return Err(RuntimeError::InvalidParams(format!(
-            "limit must be in 1..={MAX_PROJECT_LIST_LIMIT}"
-        )));
-    }
+    require_between(lim, (1, MAX_PROJECT_LIST_LIMIT), "limit")?;
     Ok((r.offset.unwrap_or(0), lim))
 }
 
 fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
     // Reject non-regular files (e.g. FIFOs/directories) before open() can block.
     check_rom_metadata(
-        &fs::metadata(&path)
-            .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?,
+        &fs::metadata(&path).map_err(|e| {
+            RuntimeError::InvalidParams(format!("The game file can't be read: {e}"))
+        })?,
     )?;
     let file = File::open(&path)
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot open ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     let meta = file
         .metadata()
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot stat ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     check_rom_metadata(&meta)?;
     let cap = usize::try_from(meta.len()).unwrap_or(0).min(MAX_ROM_BYTES);
     let mut bytes = Vec::with_capacity(cap);
@@ -643,10 +689,10 @@ fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
     let limit = (MAX_ROM_BYTES as u64).saturating_add(1);
     file.take(limit)
         .read_to_end(&mut bytes)
-        .map_err(|e| RuntimeError::InvalidParams(format!("cannot read ROM: {e}")))?;
+        .map_err(|e| RuntimeError::InvalidParams(format!("The game file can't be read: {e}")))?;
     if bytes.len() > MAX_ROM_BYTES {
         return Err(RuntimeError::InvalidParams(format!(
-            "ROM size exceeds max {MAX_ROM_BYTES} bytes"
+            "The game file is larger than {MAX_ROM_BYTES} bytes"
         )));
     }
     Ok(bytes)
@@ -655,13 +701,12 @@ fn read_rom_readonly(path: PathBuf) -> Result<Vec<u8>, RuntimeError> {
 fn check_rom_metadata(meta: &fs::Metadata) -> Result<(), RuntimeError> {
     if !meta.is_file() {
         return Err(RuntimeError::InvalidParams(
-            "ROM path must reference a regular file".into(),
+            "Choose a file, not a folder".into(),
         ));
     }
     if meta.len() > MAX_ROM_BYTES as u64 {
         return Err(RuntimeError::InvalidParams(format!(
-            "ROM size {} exceeds max {MAX_ROM_BYTES} bytes",
-            meta.len()
+            "The game file is larger than {MAX_ROM_BYTES} bytes"
         )));
     }
     Ok(())
@@ -690,15 +735,6 @@ fn project_id_schema() -> Value {
             "project_id": {"type": "string", "minLength": 1}
         }
     })
-}
-
-fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
-    if val.trim().is_empty() {
-        return Err(RuntimeError::InvalidParams(format!(
-            "{field} must be non-empty"
-        )));
-    }
-    Ok(())
 }
 
 fn cap(kind: CapabilityKind, available: bool, reason: Option<&str>) -> CapabilityDescriptor {
@@ -762,7 +798,7 @@ mod tests {
         dir: &Path,
         clock: Arc<AtomicI64>,
     ) -> (Arc<CommandRegistry>, CommandContext) {
-        let store = ProjectStore::open(dir).expect("open store");
+        let store = ProjectStore::open_unchecked(dir).expect("open store");
         let events = EventBus::default();
         let writer = ProjectWriter::spawn_with_clock(
             store,
@@ -1063,7 +1099,8 @@ mod tests {
                 "project_id": "proj-1",
                 "request_id": "req-b",
                 "expected_revision": 0,
-                "patches": [{"offset": 0x10, "bytes": [0xAB, 0xCD]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0x10, "bytes": [0xAB, 0xCD]}]
             }),
             &ctx,
         )
@@ -1076,7 +1113,8 @@ mod tests {
                 "project_id": "proj-1",
                 "request_id": "req-a",
                 "expected_revision": 0,
-                "patches": [{"offset": 0x20, "bytes": [0xEF]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0x20, "bytes": [0xEF]}]
             }),
             &ctx,
         )
@@ -1157,7 +1195,8 @@ mod tests {
                     "project_id": "proj-recover",
                     "request_id": "req-1",
                     "expected_revision": 0,
-                    "patches": [{"offset": 0x40, "bytes": [0xDE, 0xAD, 0xBE, 0xEF]}]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0x40, "bytes": [0xDE, 0xAD, 0xBE, 0xEF]}]
                 }),
                 &ctx,
             )
@@ -1316,10 +1355,11 @@ mod tests {
                 "project_id": "proj-diff",
                 "request_id": "r-3hunks",
                 "expected_revision": 0,
+                "what_changes": "Something in the test game changes",
                 "patches": [
-                    {"offset": 0x100, "bytes": [0x11, 0x22]},
-                    {"offset": 0x200, "bytes": [0x33, 0x44]},
-                    {"offset": 0x300, "bytes": [0x55, 0x66]}
+                    {"name": "Test part", "offset": 0x100, "bytes": [0x11, 0x22]},
+                    {"name": "Test part", "offset": 0x200, "bytes": [0x33, 0x44]},
+                    {"name": "Test part", "offset": 0x300, "bytes": [0x55, 0x66]}
                 ]
             }),
             &ctx,
@@ -1385,9 +1425,10 @@ mod tests {
                 "project_id": "proj-diff",
                 "request_id": "r-huge",
                 "expected_revision": 1,
+                "what_changes": "Something in the test game changes",
                 "patches": [
-                    {"offset": 0x1000, "bytes": vec![0xAAu8; 3000]},
-                    {"offset": 0x2000, "bytes": [0xBE, 0xEF]}
+                    {"name": "Test part", "offset": 0x1000, "bytes": vec![0xAAu8; 3000]},
+                    {"name": "Test part", "offset": 0x2000, "bytes": [0xBE, 0xEF]}
                 ]
             }),
             &ctx,

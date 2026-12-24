@@ -107,7 +107,7 @@ impl AgentError {
 impl fmt::Display for AgentError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
+            Self::InvalidParams(m) => f.write_str(m),
             Self::NotConfigured => f.write_str("agent provider is not configured"),
             Self::Cancelled => f.write_str("agent turn cancelled"),
             Self::Provider(m) | Self::Rejected(m) => write!(f, "provider error: {m}"),

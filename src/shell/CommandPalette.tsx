@@ -2,7 +2,9 @@ import { type RefObject, useEffect, useId, useRef, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/contracts";
 import type { EntitySelection, StudioState } from "../state/studioStore";
+import { Glide } from "../ui/Glide";
 import { useExit } from "../ui/useExit";
+import { whyNoRecords } from "./capabilityCopy";
 import { type EntityHit, useEntitySearch } from "./useEntitySearch";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
@@ -163,45 +165,48 @@ export function CommandPalette({
           }}
           onKeyDown={handleInputKeyDown}
         />
-        <ul id={listboxId} aria-label="Matching records" className="wb-palette-list">
-          {searchState.status === "searching" && (
-            <li className="wb-empty" aria-live="polite">
-              Searching…
-            </li>
-          )}
-          {searchState.status === "error" && (
-            <li className="wb-empty" role="alert">
-              Search failed: {searchState.message}
-            </li>
-          )}
-          {searchState.status === "ready" && hits.length === 0 && (
-            <li className="wb-empty">
-              {ready === null
-                ? "Open a game to search its records."
-                : schemas.length === 0
-                  ? "Cartridge doesn't know this game's data yet, so there are no records to find."
-                  : "No matching records."}
-            </li>
-          )}
-          {hits.map((hit, idx) => (
-            <li key={`${hit.schemaId}:${hit.entityId}`}>
-              <button
-                type="button"
-                id={`${listboxId}-${idx}`}
-                data-active={idx === activeIndex ? "true" : undefined}
-                aria-current={idx === activeIndex ? "true" : undefined}
-                className="wb-palette-option"
-                onMouseEnter={() => setActiveIndex(idx)}
-                onClick={() => chooseHit(hit)}
-              >
-                <span>{hit.label}</span>
-                <span className="wb-palette-meta">
-                  {hit.schemaLabel} · #{hit.entityId}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <div className="wb-palette-list crt-glides">
+          <ul id={listboxId} aria-label="Matching records">
+            {searchState.status === "searching" && (
+              <li className="wb-empty" aria-live="polite">
+                Searching…
+              </li>
+            )}
+            {searchState.status === "error" && (
+              <li className="wb-empty" role="alert">
+                Search failed: {searchState.message}
+              </li>
+            )}
+            {searchState.status === "ready" && hits.length === 0 && (
+              <li className="wb-empty">
+                {ready === null
+                  ? "Open a game to search its records."
+                  : schemas.length === 0
+                    ? whyNoRecords(ready.project.capabilities)
+                    : "No matching records."}
+              </li>
+            )}
+            {hits.map((hit, idx) => (
+              <li key={`${hit.schemaId}:${hit.entityId}`}>
+                <button
+                  type="button"
+                  id={`${listboxId}-${idx}`}
+                  data-active={idx === activeIndex ? "true" : undefined}
+                  aria-current={idx === activeIndex ? "true" : undefined}
+                  className="wb-palette-option crt-press"
+                  onMouseEnter={() => setActiveIndex(idx)}
+                  onClick={() => chooseHit(hit)}
+                >
+                  <span>{hit.label}</span>
+                  <span className="wb-palette-meta">
+                    {hit.schemaLabel} · #{hit.entityId}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          <Glide to="[data-active]" className="wb-palette-mark" />
+        </div>
       </dialog>
     </div>
   );

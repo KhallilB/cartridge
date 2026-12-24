@@ -185,7 +185,7 @@ export function buildChatTimeline(
         if (!proposalId) break;
         items.push({
           kind: "proposal",
-          id: `prop-${proposalId}`,
+          id: suggestionId(proposalId),
           proposalId,
           proposal: byPropId.get(proposalId) ?? null,
         });
@@ -211,4 +211,53 @@ export function buildChatTimeline(
     }
   }
   return items;
+}
+
+/** What each suggestion follows: its own event, another item, or null at the top. */
+export type SuggestionPlaces = ReadonlyMap<string, string | null>;
+
+const suggestionId = (proposalId: string) => `prop-${proposalId}`;
+
+/** Gives each suggestion on show a place it keeps. `places` is null when the chat opens. */
+export function placeSuggestions(
+  places: SuggestionPlaces | null,
+  live: readonly ChatItem[],
+  proposals: readonly ProposalSummary[],
+): SuggestionPlaces {
+  const next = new Map(places);
+  const add = (id: string, after: string | null) => {
+    if (!next.has(id)) next.set(id, after);
+  };
+  for (const item of live) if (item.kind === "proposal") add(item.proposalId, item.id);
+  // One without an event came after all there is, unless it was waiting already.
+  const last = (places && live.at(-1)?.id) ?? null;
+  for (const { id, status } of proposals) if (status === "pending") add(id, last);
+  return places?.size === next.size ? places : next;
+}
+
+/** The live items, with each suggestion once and in its place. */
+export function withSuggestions(
+  live: readonly ChatItem[],
+  proposals: readonly ProposalSummary[],
+  places: SuggestionPlaces,
+): readonly ChatItem[] {
+  const byId = new Map(proposals.map((proposal) => [proposal.id, proposal]));
+  const ids = new Set(live.map((item) => item.id));
+  const top: ChatItem[] = [];
+  const after = new Map<string, ChatItem[]>();
+  const moved = new Set<string>();
+  for (const [proposalId, place] of places) {
+    const id = suggestionId(proposalId);
+    const proposal = byId.get(proposalId);
+    if (!proposal || (place === id && ids.has(id))) continue;
+    moved.add(id);
+    const item = { kind: "proposal", id, proposalId, proposal } as const;
+    if (place === null || !ids.has(place)) top.push(item);
+    else after.set(place, [...(after.get(place) ?? []), item]);
+  }
+  const rest = live.flatMap((item) => [
+    ...(moved.has(item.id) ? [] : [item]),
+    ...(after.get(item.id) ?? []),
+  ]);
+  return [...top, ...rest];
 }

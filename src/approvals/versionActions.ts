@@ -1,4 +1,5 @@
 import type { StudioClient } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
 import type { ProposalSummary } from "../ipc/types";
 import { buildRevertProposePayload } from "./model";
 
@@ -10,6 +11,14 @@ export const revisionOf = (answer: unknown, fallback: number): number =>
 
 export const proposalIdOf = (answer: unknown): string | null =>
   isObj(answer) && typeof answer.id === "string" && answer.id.trim() ? answer.id : null;
+
+/** Why it couldn't be saved, for a person: a version conflict's own text is for agents. */
+export function whyNotSaved(error: unknown): string {
+  const { code, message } = parseErrorPayload(error);
+  return code === "REVISION_CONFLICT"
+    ? "The game changed in the meantime. Look at the latest version, then try again."
+    : message;
+}
 
 let requestSeq = 1;
 export const newRequestId = (prefix: "edit" | "undo") => `${prefix}-${Date.now()}-${requestSeq++}`;
@@ -31,6 +40,14 @@ export async function commitStaged(client: StudioClient, projectId: string, prop
       .catch(() => {});
     throw error;
   }
+}
+
+/** Commits an edit staged a moment ago, given the runtime's answer to staging it. */
+export async function commitEdit(client: StudioClient, projectId: string, staged: unknown) {
+  const id = proposalIdOf(staged);
+  if (!id)
+    throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared. Try again." };
+  return commitStaged(client, projectId, id);
 }
 
 /** Brings an earlier version back as a new one on top. Returns the new version. */

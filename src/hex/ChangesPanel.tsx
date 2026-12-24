@@ -1,5 +1,7 @@
 import { Button, Select, Switch, Table } from "@kb.ui/react";
 import { useMemo, useState } from "react";
+import { VersionLine, versionOption } from "../approvals/VersionLine";
+import type { VersionNames } from "../approvals/useVersionNames";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
@@ -28,6 +30,7 @@ export interface ChangesPanelProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  readonly names: VersionNames;
   readonly comparison: Comparison;
   readonly onCompare: (comparison: Comparison) => void;
   readonly onShowBytes: (offset: number) => void;
@@ -45,6 +48,7 @@ export function ChangesPanel({
   client,
   projectId,
   headRev,
+  names,
   comparison,
   onCompare,
   onShowBytes,
@@ -66,16 +70,19 @@ export function ChangesPanel({
 
   const options = Array.from({ length: headRev + 1 }, (_, rev) => ({
     value: String(rev),
-    label: formatVersionLabel(rev),
+    label: versionOption(rev, names),
   }));
+
+  const shown = ({ value }: { value: string }) => <VersionLine rev={Number(value)} names={names} />;
 
   return (
     <div className="hex-panel">
-      <div className="hex-pager">
+      <div className="hex-pager hex-versions">
         <Select
           label="From"
           options={options}
           value={String(fromRev)}
+          renderValue={shown}
           onValueChange={(value) =>
             onCompare({ ...comparison, fromRev: Number(value), pages: [0] })
           }
@@ -84,6 +91,7 @@ export function ChangesPanel({
           label="To"
           options={options}
           value={String(toRev)}
+          renderValue={shown}
           onValueChange={(value) =>
             onCompare({
               ...comparison,
@@ -94,7 +102,7 @@ export function ChangesPanel({
         />
       </div>
       {edited.size > 0 && (
-        <Switch size="sm" label="Raw bytes" checked={raw} onCheckedChange={setRawChosen} />
+        <Switch size="sm" label="Show bytes" checked={raw} onCheckedChange={setRawChosen} />
       )}
       {!raw && (
         <FieldChanges
@@ -170,7 +178,7 @@ function ChangeList({
   return (
     <>
       {error && (
-        <ReadFailure title="These versions can't be compared" message={error} onRetry={retry} />
+        <ReadFailure title="These versions can't be compared." message={error} onRetry={retry} />
       )}
       {diff && (
         <Table density="dense" className="hex-table crt-voice-counts">
@@ -179,7 +187,7 @@ function ChangeList({
           </Table.Caption>
           <Table.Head>
             <Table.Row>
-              <Table.ColumnHeader>Offset</Table.ColumnHeader>
+              <Table.ColumnHeader>Place</Table.ColumnHeader>
               <Table.ColumnHeader>{formatVersionLabel(fromRev)}</Table.ColumnHeader>
               <Table.ColumnHeader>{formatVersionLabel(toRev)}</Table.ColumnHeader>
             </Table.Row>

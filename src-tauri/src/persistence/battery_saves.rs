@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::persistence::blobs::replace_file;
+use crate::persistence::blobs::{replace_file, sha256_hex};
 use crate::persistence::store::{PersistenceError, StoreResult};
 
 // The last byte is the format version.
@@ -75,7 +75,7 @@ impl BatterySaveStore {
 
 /// Hashed because project ids are caller-supplied and may hold path separators.
 fn file_name(project_id: &str) -> String {
-    format!("{:x}.save", Sha256::digest(project_id))
+    format!("{}.save", sha256_hex(project_id.as_bytes()))
 }
 
 fn decode<'a>(project_id: &str, file: &'a [u8]) -> Option<&'a [u8]> {

@@ -12,6 +12,7 @@ use crate::agent::config::{
     AgentConfig, AgentConfigureInput, AgentError, ProviderKind, SecretStore,
 };
 use crate::agent::conversation::{ActiveTurn, Conversation};
+use crate::agent::guidance::GUIDANCE;
 use crate::agent::host::{AgentHost, AgentSendInput};
 use crate::agent::host_tests::{setup_host, setup_host_with, spawn_mock};
 use crate::agent::providers::ChatMessage;
@@ -139,10 +140,11 @@ async fn an_openai_compatible_follow_up_replays_the_previous_turn() {
         json!({"choices": [{"delta": {"content": "Shall I set it to 40?"}}]}),
     )
     .await;
-    let output = tool_output(&body["messages"][2]["content"]);
+    let output = tool_output(&body["messages"][3]["content"]);
     assert_eq!(
         body["messages"],
         json!([
+            {"role": "system", "content": GUIDANCE},
             {"role": "user", "content": asked("Raise HP")},
             {"role": "assistant", "content": "", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "checkpoint_list", "arguments": "{\"project_id\":\"proj-1\"}"}}]},
             {"role": "tool", "tool_call_id": "call_1", "content": output},
@@ -300,7 +302,10 @@ async fn a_turn_that_failed_after_a_tool_call_is_not_replayed() {
     send(&host, "proj-1", "two").await;
     assert_eq!(
         script.body(2)["messages"],
-        json!([{"role": "user", "content": asked("two")}])
+        json!([
+            {"role": "system", "content": GUIDANCE},
+            {"role": "user", "content": asked("two")},
+        ])
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -450,7 +455,7 @@ async fn serve_rejecting(status: u16, old: &'static str, new: &'static str) -> (
     let app = Router::new()
         .fallback(
             move |State(s): State<Script>, Json(body): Json<Value>| async move {
-                let text = body.to_string();
+                let text = prompts(&body).join(" ");
                 s.bodies.lock().expect("bodies").push(body);
                 if text.contains(old) && text.contains(new) {
                     return Response::builder()

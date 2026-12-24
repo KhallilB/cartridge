@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_TITLE, App } from "./App";
 import {
@@ -8,7 +8,7 @@ import {
   type StudioClient,
   createPreviewStudioClient,
 } from "./ipc/client";
-import type { ProjectSnapshot } from "./ipc/types";
+import type { ProjectSnapshot, ProposalSummary } from "./ipc/types";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -167,6 +167,46 @@ describe("App", () => {
     await waitFor(() => expect(load.hasAttribute("disabled")).toBe(false));
   });
 
+  it("counts the same suggestions in the side bar and inside the cartridge", async () => {
+    const { client, commit } = playableApp();
+    const suggestion = (id: string, overrides: Partial<ProposalSummary> = {}): ProposalSummary => ({
+      id,
+      project_id: PREVIEW_PROJECT_ID,
+      request_id: `req-${id}`,
+      expected_revision: 1,
+      patch_json: JSON.stringify({ kind: "revert_to_revision", target_revision: 0 }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: 0,
+      created_at: 1,
+      ...overrides,
+    });
+    const tooLate = [
+      suggestion("older", { expected_revision: 0 }),
+      suggestion("expired", { expires_at: 1 }),
+    ];
+    let proposals = [suggestion("open"), ...tooLate];
+    const invoke = client.invokeCommand;
+    const suggesting: StudioClient = {
+      ...client,
+      invokeCommand: async (name, params) =>
+        name === "proposal_list" ? proposals : invoke(name, params),
+    };
+    commit();
+    const { container, unmount } = render(<App client={suggesting} />);
+    const cartridge = await screen.findByRole("button", { name: /^Look inside/ });
+    act(() => container.querySelector<HTMLElement>("#ws-rail-changes")?.focus());
+    expect(await screen.findByText("1 waiting for you")).toBeTruthy();
+    fireEvent.click(cartridge);
+    expect(await screen.findByRole("button", { name: "Review 1 suggestion" })).toBeTruthy();
+    unmount();
+
+    proposals = tooLate;
+    const next = render(<App client={suggesting} />);
+    await screen.findByRole("button", { name: /^Look inside/ });
+    expect(next.container.querySelector(".ws-rail-badge")).toBeNull();
+  });
+
   it("keeps Cmd+K from opening the palette over another dialog", async () => {
     const { client } = playableApp();
     render(<App client={client} />);
@@ -309,5 +349,61 @@ describe("App", () => {
     const client = { ...createPreviewStudioClient(), mode: "tauri" as const };
     render(<App client={client} />);
     expect(pressReload()).toBe(false);
+  });
+});
+
+describe("the browser preview's suggestion", () => {
+  it("is approved in the chat, where its before and after stay", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    expect(card.getByRole("button", { name: "Use Key" })).toBeTruthy();
+    const approve = card.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+
+    expect(await card.findByText("3 changes, saved")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: /· v1$/ })).toBeTruthy();
+    const side = (name: string) => card.getByRole("figure", { name }).textContent;
+    await waitFor(() => expect(side("Before")).toContain("CAPTAIN MARA"));
+    expect(side("After")).toContain("WARDEN MARA");
+  });
+
+  it("keeps the last After when a value is past its limit, as the app does", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const card = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    fireEvent.change(card.getByRole("textbox", { name: "Level" }), { target: { value: "300" } });
+    expect(await card.findByText("Must be 1 to 100")).toBeTruthy();
+    const after = card.getByRole("figure", { name: "After" });
+    await waitFor(() => expect(after.hasAttribute("data-out-of-date")).toBe(true));
+    expect(after.textContent).toContain("Lv 20");
+  });
+
+  it("shows what was saved instead when it is approved with edits in Records", async () => {
+    render(<App client={createPreviewStudioClient()} />);
+    const chat = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    fireEvent.click(chat.getByRole("button", { name: "Open record" }));
+    const card = within(await screen.findByRole("region", { name: "Waiting for you" }));
+    fireEvent.change(await card.findByRole("textbox", { name: "Level" }), {
+      target: { value: "33" },
+    });
+    const approve = card.getByRole("button", { name: "Approve with edits" });
+    approve.focus();
+    fireEvent.click(approve);
+
+    expect(await screen.findByText(/approved with your edits$/)).toBeTruthy();
+    const saved = within(
+      await screen.findByRole("article", { name: "Suggestion for Tollgate Patrol" }),
+    );
+    expect(saved.getByText("3 changes, saved")).toBeTruthy();
+    expect(saved.getByRole("figure", { name: "After" }).textContent).toContain("Lv 33");
+    // The card in Records is gone, so focus goes to what is left there.
+    const status = within(screen.getByRole("form")).getByText("No changes");
+    await waitFor(() => expect(document.activeElement).toBe(status));
   });
 });

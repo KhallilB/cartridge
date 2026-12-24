@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::agent::guidance::GUIDANCE;
 use crate::runtime::registry::{ErrorPayload, RuntimeError};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -74,9 +75,12 @@ impl JsonRpcError {
     pub fn from_runtime(err: &RuntimeError) -> Self {
         let code = match err {
             RuntimeError::UnknownCommand(_) => ERR_METHOD_NOT_FOUND,
-            RuntimeError::InvalidParams(_) => ERR_INVALID_PARAMS,
+            RuntimeError::InvalidParams(_) | RuntimeError::EditRefused(_) => ERR_INVALID_PARAMS,
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
-            RuntimeError::CapabilityDenied { .. } => ERR_CAPABILITY_DENIED,
+            RuntimeError::CapabilityDenied { .. }
+            | RuntimeError::GameLacks(_)
+            | RuntimeError::ReadOnlyRecords(_)
+            | RuntimeError::RecordsLost(_) => ERR_CAPABILITY_DENIED,
             RuntimeError::WriterUnavailable | RuntimeError::Internal(_) => ERR_INTERNAL,
             RuntimeError::Persistence(_) | RuntimeError::Emulator(_) => ERR_DOMAIN,
         };
@@ -189,7 +193,8 @@ pub fn initialize_result() -> Value {
     json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "cartridge", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "cartridge", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": GUIDANCE
     })
 }
 

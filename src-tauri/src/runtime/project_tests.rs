@@ -27,7 +27,7 @@ fn build_runtime_with_emerald(
     clock: Arc<AtomicI64>,
 ) -> (Arc<CommandRegistry>, CommandContext, Vec<u8>) {
     let (emerald_rom, adapter) = crate::adapters::gen3_engine::tests::synthetic_emerald_fixture();
-    let store = ProjectStore::open(dir).expect("open store");
+    let store = ProjectStore::open_unchecked(dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn_with_clock(
         store,

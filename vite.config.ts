@@ -10,5 +10,7 @@ export default defineConfig({
   },
   test: {
     setupFiles: ["src/testing/setup.ts"],
+    // Styles are left out of tests, but for the ones a test reads itself.
+    css: { include: /\.css\?raw$/ },
   },
 });

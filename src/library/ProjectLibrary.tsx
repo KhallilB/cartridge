@@ -1,8 +1,10 @@
 import { Badge, Button, Callout, CollectionList, CollectionRow, Dialog, Input } from "@kb.ui/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { restoreRevision } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { ProjectListItem, RomLibraryEntry } from "../ipc/contracts";
 import { failureReason, reopenProject } from "../project/openProject";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
 import {
   deleteProject,
@@ -11,6 +13,7 @@ import {
   listRomLibrary,
   renameProject,
 } from "./libraryApi";
+import { type WayBack, findWayBack } from "./wayBack";
 import "./library.css";
 
 export interface ProjectLibraryProps {
@@ -24,6 +27,9 @@ export interface ProjectLibraryProps {
   readonly onBusyChange?: (busy: boolean) => void;
 }
 
+/** What slides when a project is added or deleted. */
+const ROWS = ".lib-group li, .lib-group-header, .lib-footer-links";
+
 type LoadState =
   | { readonly status: "loading" }
   | {
@@ -32,6 +38,12 @@ type LoadState =
       readonly romLibrary: readonly RomLibraryEntry[];
     }
   | { readonly status: "failed"; readonly message: string };
+
+interface LockedProject extends WayBack {
+  readonly id: string;
+  readonly title: string;
+  readonly why: string;
+}
 
 export function ProjectLibrary(props: ProjectLibraryProps) {
   const {
@@ -45,6 +57,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   } = props;
   const [load, setLoad] = useState<LoadState>({ status: "loading" });
   const [error, setError] = useState<string | null>(null);
+  const [locked, setLocked] = useState<LockedProject | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [editing, setEditing] = useState<{ id: string; title: string; error?: string } | null>(
     null,
@@ -80,6 +93,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   const runAction = async (id: string, task: () => Promise<void>) => {
     setBusyId(id);
     setError(null);
+    setLocked(null);
     props.onBusyChange?.(true);
     try {
       await task();
@@ -91,8 +105,21 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     }
   };
 
-  const handleOpen = (id: string) =>
+  const handleOpen = ({ id, title }: ProjectListItem) =>
     void runAction(id, async () => {
+      try {
+        const openedId = await reopenProject(client, id);
+        if (mountedRef.current) onOpened(openedId);
+      } catch (err) {
+        const wayBack = await findWayBack(client, id).catch(() => null);
+        if (!wayBack) throw err;
+        if (mountedRef.current) setLocked({ id, title, why: failureReason(err), ...wayBack });
+      }
+    });
+
+  const goBack = ({ id, rev, headRev }: LockedProject) =>
+    void runAction(id, async () => {
+      await restoreRevision(client, id, rev, headRev);
       const openedId = await reopenProject(client, id);
       if (mountedRef.current) onOpened(openedId);
     });
@@ -133,6 +160,8 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
     });
   };
 
+  const root = useRef<HTMLDivElement>(null);
+  useMakeRoom(root, ROWS);
   const busy = busyId !== null;
   const editingId = editing?.id ?? null;
   const renameButtons = useRef(new Map<string, HTMLButtonElement>());
@@ -148,12 +177,12 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
   const empty = load.status === "ready" && groups.length === 0;
 
   return (
-    <div className="lib-root">
+    <div ref={root} className="lib-root">
       <div className="lib-header">
         <p className="lib-lead">
           {empty
             ? "No projects yet. Create one from a .gba file to start."
-            : "Projects are grouped by base ROM. Your original file is never modified."}
+            : "Projects are grouped by game. Cartridge never changes your original file."}
         </p>
         {onNewProject && (
           <Button variant="primary" size="sm" disabled={busy} onClick={onNewProject}>
@@ -165,6 +194,23 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
       {error && (
         <Callout role="alert" tone="danger" icon="!" title="Action failed">
           {error}
+        </Callout>
+      )}
+      {locked && (
+        <Callout
+          role="alert"
+          tone="danger"
+          icon="!"
+          title={`${locked.title} can't be opened at ${formatVersionLabel(locked.headRev)}`}
+          actions={
+            <Button variant="secondary" size="sm" onClick={() => goBack(locked)}>
+              Go back to {locked.rev === 0 ? "the original game" : formatVersionLabel(locked.rev)}
+            </Button>
+          }
+        >
+          {locked.rev === 0 ? "The original game" : formatVersionLabel(locked.rev)} still opens.
+          Going back saves it again as the newest version, and nothing is deleted. Why it can't be
+          opened: {locked.why}
         </Callout>
       )}
       {load.status === "failed" && (
@@ -268,7 +314,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
                           loading={busyId === p.id}
                           disabled={busy}
                           focusableWhenDisabled
-                          onClick={() => handleOpen(p.id)}
+                          onClick={() => handleOpen(p)}
                         >
                           Open
                         </Button>
@@ -327,7 +373,7 @@ export function ProjectLibrary(props: ProjectLibraryProps) {
           <Dialog.Body>
             <p className="lib-lead">
               Delete <strong>{deleteTarget?.title}</strong>? Its versions and checkpoints will be
-              removed. The shared base ROM and sibling projects stay untouched.
+              removed. The game file and its other projects stay.
             </p>
           </Dialog.Body>
           <Dialog.Actions>

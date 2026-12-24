@@ -329,14 +329,14 @@ impl Drop for MgbaCore {
 impl EmulatorCore for MgbaCore {
     fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<(), EmulatorError> {
         if rom_bytes.len() < MIN_GBA_ROM_BYTES {
-            return Err(EmulatorError::InvalidRom("ROM smaller than GBA header"));
+            return Err(EmulatorError::InvalidRom("the file is too small"));
         }
 
         unsafe {
             // VFileMemChunk copies the bytes so mGBA owns its backing buffer until unload/deinit.
             let vf = sys::VFileMemChunk(rom_bytes.as_ptr().cast::<c_void>(), rom_bytes.len());
             if vf.is_null() {
-                return Err(EmulatorError::InvalidRom("VFileMemChunk allocation failed"));
+                return Err(EmulatorError::InvalidRom("there isn't enough memory"));
             }
 
             let m = self.raw.as_mut();
@@ -345,7 +345,9 @@ impl EmulatorCore for MgbaCore {
                 if let Some(close_fn) = (*vf).close {
                     close_fn(vf);
                 }
-                return Err(EmulatorError::InvalidRom("not a valid GBA ROM header"));
+                return Err(EmulatorError::InvalidRom(
+                    "it isn't a Game Boy Advance game",
+                ));
             }
 
             // loadROM frees the previous image first, so a failure leaves nothing to run.
@@ -356,7 +358,7 @@ impl EmulatorCore for MgbaCore {
                 if let Some(close_fn) = (*vf).close {
                     close_fn(vf);
                 }
-                return Err(EmulatorError::InvalidRom("mCore::loadROM rejected image"));
+                return Err(EmulatorError::InvalidRom("the emulator refused it"));
             }
         }
 

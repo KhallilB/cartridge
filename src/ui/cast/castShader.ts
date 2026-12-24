@@ -5,8 +5,6 @@ import type {
   CartridgeRendererPort,
   CartridgeShotUniforms,
   CastMaterialDefinition,
-  CastRendererPort,
-  CastUniforms,
   RgbTuple,
 } from "./types";
 
@@ -15,11 +13,6 @@ const MAX_BOXES = 4;
 const MAX_LAYERS = 10;
 const IDENTITY_MAT2 = new Float32Array([1, 0, 0, 1]);
 const DOWN_10_DEG: readonly [number, number] = [0.1676, 0.9859];
-const NEUTRAL_CLEAR: readonly [RgbTuple, RgbTuple, RgbTuple] = [
-  [0.58, 0.6, 0.65],
-  [0.14, 0.16, 0.2],
-  [0.05, 0.06, 0.08],
-];
 
 const SCALAR_UNIFORMS =
   "u_size u_point u_light u_press u_sheen u_matte u_dark u_time u_k u_dens u_wedge u_shape u_art u_layers u_level u_inv u_mid u_cen u_dn u_depth u_ribs u_live u_board u_metal u_see u_lift u_shade u_px u_strata u_fade u_tex u_texbox u_set[0] u_set[1] u_set[2]".split(
@@ -57,10 +50,6 @@ const defaultCompositor = createSharedCompositor();
 
 export function getDefaultCompositor(): SharedWebGL2Compositor {
   return defaultCompositor;
-}
-
-export function registerMaterial(def: CastMaterialDefinition): void {
-  defaultCompositor.registerMaterial(def);
 }
 
 function setBaseJcUniforms(
@@ -101,11 +90,6 @@ function setBaseJcUniforms(
   }
 }
 
-function isDarkCanvas(canvas: HTMLCanvasElement): boolean {
-  const host = canvas.closest?.("[data-theme]");
-  return host ? host.getAttribute("data-theme") !== "light" : true;
-}
-
 function bindBox0(
   gl: WebGL2RenderingContext,
   locs: Readonly<Record<string, WebGLUniformLocation | null>>,
@@ -124,25 +108,16 @@ function bindBox0(
   gl.uniform3fv(locs["u_deep[0]"] ?? null, boxRgb[2]);
 }
 
-function createMountedPort<T>(
+function createMountedPort(
   compositor: SharedWebGL2Compositor,
   onRender: (
     canvas: HTMLCanvasElement,
     ctx2d: CanvasRenderingContext2D,
-    cssW: number,
-    cssH: number,
-    uniforms: T,
+    uniforms: CartridgeShotUniforms,
   ) => void,
-): {
-  mount(canvas: HTMLCanvasElement, onContextLost?: () => void): boolean;
-  resize(width: number, height: number, dpr: number): void;
-  render(uniforms: T): void;
-  dispose(): void;
-} {
+): CartridgeRendererPort {
   let targetCanvas: HTMLCanvasElement | null = null;
   let targetCtx: CanvasRenderingContext2D | null = null;
-  let cssW = 120;
-  let cssH = 44;
   let mounted = false;
   let lostCb: (() => void) | undefined;
 
@@ -159,16 +134,14 @@ function createMountedPort<T>(
     },
     resize(width, height, dpr) {
       if (!targetCanvas || !mounted) return;
-      cssW = Math.max(1, width);
-      cssH = Math.max(1, height);
-      const w = Math.max(1, Math.round(cssW * dpr));
-      const h = Math.max(1, Math.round(cssH * dpr));
+      const w = Math.max(1, Math.round(Math.max(1, width) * dpr));
+      const h = Math.max(1, Math.round(Math.max(1, height) * dpr));
       if (targetCanvas.width !== w) targetCanvas.width = w;
       if (targetCanvas.height !== h) targetCanvas.height = h;
     },
-    render(u: T) {
+    render(u) {
       if (!targetCanvas || !targetCtx || !mounted) return;
-      onRender(targetCanvas, targetCtx, cssW, cssH, u);
+      onRender(targetCanvas, targetCtx, u);
     },
     dispose() {
       if (!mounted) return;
@@ -180,50 +153,10 @@ function createMountedPort<T>(
   };
 }
 
-export function createCastRendererOn(compositor: SharedWebGL2Compositor): CastRendererPort {
-  return createMountedPort<CastUniforms>(compositor, (canvas, ctx2d, cssW, cssH, u) => {
-    const dark = isDarkCanvas(canvas);
-    const isClear = u.state === "clear" || u.fillProgress < 1;
-    const cure = u.state === "clear" ? 0 : u.fillProgress < 1 ? u.fillProgress : 0;
-    const matte = u.state === "sealed" ? 1 : 0;
-    const pad = Math.min(10, Math.min(cssW, cssH) * 0.14);
-    const hw = Math.max(4, cssW * 0.5 - pad);
-    const hh = Math.max(4, cssH * 0.5 - pad);
-    const [hx, hy, hoverEngage] = u.hoverLight ?? [
-      0.5 + u.lightDir[0] * 0.4,
-      0.5 + u.lightDir[1] * 0.4,
-      0.35,
-    ];
-    const setRgb: readonly [RgbTuple, RgbTuple, RgbTuple] = [u.filmRgb, u.bodyRgb, u.deepRgb];
-    compositor.draw(CAST_MATERIAL_ID, canvas, ctx2d, (gl, locs) => {
-      setBaseJcUniforms(gl, locs, cssW, cssH, dark);
-      gl.uniform2f(locs.u_point ?? null, hx, hy);
-      gl.uniform3f(locs.u_light ?? null, hx, hy, hoverEngage);
-      gl.uniform1f(locs.u_sheen ?? null, (hx - 0.5) * hoverEngage * 0.42);
-      gl.uniform1f(locs.u_press ?? null, u.pressProgress);
-      gl.uniform1f(locs.u_matte ?? null, matte);
-      gl.uniform1f(locs.u_dens ?? null, matte > 0.5 ? 1.75 : 1.05);
-      gl.uniform1f(locs.u_shape ?? null, 0);
-      gl.uniform2f(locs.u_ribs ?? null, -1, 0);
-      gl.uniform1f(locs.u_art ?? null, 0);
-      gl.uniform1f(locs.u_live ?? null, 1);
-      gl.uniform3f(locs.u_metal ?? null, 0.86, 0.58, 0.22);
-      bindBox0(
-        gl,
-        locs,
-        [cssW * 0.5, cssH * 0.5, hw, hh],
-        [Math.min(14, hh), isClear ? 1 : 0, cure, 0],
-        setRgb,
-        isClear ? NEUTRAL_CLEAR : setRgb,
-      );
-    });
-  });
-}
-
 export function createCartridgeRendererOn(
   compositor: SharedWebGL2Compositor,
 ): CartridgeRendererPort {
-  return createMountedPort<CartridgeShotUniforms>(compositor, (canvas, ctx2d, _w, _h, u) => {
+  return createMountedPort(compositor, (canvas, ctx2d, u) => {
     const scale = u.halfWidth / 96;
     const clipBottomPx =
       u.floor === undefined ? 0 : Math.max(0, Math.round((u.height - u.floor) * u.dpr));
@@ -273,10 +206,6 @@ export function createCartridgeRendererOn(
       { clipBottomPx, textureSource: u.art?.source ?? null },
     );
   });
-}
-
-export function createWebGL2CastRenderer(): CastRendererPort {
-  return createCastRendererOn(defaultCompositor);
 }
 
 export function createWebGL2CartridgeRenderer(): CartridgeRendererPort {

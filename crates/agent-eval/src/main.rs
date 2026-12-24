@@ -9,8 +9,8 @@ use agent_eval::score::{run_suite, Scores};
 use agent_eval::suite::Suite;
 use agent_eval::Result;
 use cartridge_lib::agent::config::ProviderKind;
+use cartridge_lib::persistence::blobs::sha256_hex;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 
 const HELP: &str = "\
 Runs Cartridge's agent test tasks against a real model and scores them.
@@ -91,7 +91,7 @@ async fn run(args: &[String]) -> Result<bool> {
         "model": model.name,
         "cartridge_commit": git(&root, &["rev-parse", "HEAD"]),
         "uncommitted_changes": git(&root, &["status", "--porcelain"]).map(|s| !s.is_empty()),
-        "task_file_sha256": format!("{:x}", Sha256::digest(&tasks)),
+        "task_file_sha256": sha256_hex(tasks.as_bytes()),
         "tries_per_task": tries,
         "time_limit_seconds": model.time_limit.as_secs(),
         "scores": scores,

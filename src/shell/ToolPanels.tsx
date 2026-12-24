@@ -2,6 +2,7 @@ import { Button } from "@kb.ui/react";
 import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useState } from "react";
 import { CheckpointsPanel } from "../approvals/CheckpointsPanel";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
+import { useVersionNames } from "../approvals/useVersionNames";
 import { BytesPanel } from "../hex/BytesPanel";
 import { ChangesPanel, type Comparison, FIRST_COMPARISON } from "../hex/ChangesPanel";
 import { rowStart } from "../hex/hexModel";
@@ -80,6 +81,8 @@ export function ToolPanels(props: ToolPanelsProps) {
   const { client, projectId, headRev, romSize, capabilities, schemas, proposals, scheme } = props;
   const { tool, views, onViews, onOpenTool, inspector, onSelectEntity } = props;
   const { onCommitted, onBeforeCommit, onNotify } = props;
+  const listsVersions = tool === "changes" || tool === "checkpoints";
+  const names = useVersionNames(client, projectId, headRev, listsVersions);
 
   // The map reads its list again whenever this changes.
   const onMapView = useCallback<Dispatch<SetStateAction<MapView>>>(
@@ -123,6 +126,7 @@ export function ToolPanels(props: ToolPanelsProps) {
             projectId={projectId}
             headRev={headRev}
             client={client}
+            names={names}
             scheme={scheme}
             onCompareRevision={(fromRev) =>
               onViews(() => ({
@@ -139,6 +143,7 @@ export function ToolPanels(props: ToolPanelsProps) {
             client={client}
             projectId={projectId}
             headRev={headRev}
+            names={names}
             comparison={views.comparison}
             onCompare={(comparison) => onViews(() => ({ comparison }))}
             onShowBytes={(target) => {
@@ -157,6 +162,7 @@ export function ToolPanels(props: ToolPanelsProps) {
         client={client}
         projectId={projectId}
         headRev={headRev}
+        names={names}
         activity={props.activity}
         onCommitted={onCommitted}
         onBeforeCommit={onBeforeCommit}
@@ -197,6 +203,7 @@ export function ToolPanels(props: ToolPanelsProps) {
               projectId={projectId}
               headRev={headRev}
               schemas={schemas}
+              capabilities={capabilities}
               view={views.explorer}
               onViewChange={(explorer) => onViews(() => ({ explorer }))}
               onSelect={onSelectEntity}

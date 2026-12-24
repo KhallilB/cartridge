@@ -2,7 +2,7 @@ import { Button, Table } from "@kb.ui/react";
 import { useEffect, useMemo, useState } from "react";
 import { formatFieldValue, parseProposalPayload, recordEditsIn } from "../approvals/model";
 import { type EntityRecord, fieldValuesEqual, recordLabel, recordLabels } from "../inspector/model";
-import { type NamedRecord, readRecords } from "../inspector/readRecords";
+import { type NamedRecord, readRecords, withSharedNames } from "../inspector/readRecords";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
@@ -39,6 +39,12 @@ interface FieldChange {
 const shownIn = ({ record, names }: NamedRecord, field: string) =>
   names[field] ?? formatFieldValue(record.fields[field]);
 
+interface Changes {
+  readonly found: readonly FieldChange[];
+  /** Records whose name another one in the game has. */
+  readonly shared: ReadonlySet<EntityRecord>;
+}
+
 export interface FieldChangesProps {
   readonly client: StudioClient;
   readonly projectId: string;
@@ -52,7 +58,7 @@ export interface FieldChangesProps {
 /** Reads each touched field at both versions, so undone edits drop out by themselves. */
 export function FieldChanges(props: FieldChangesProps) {
   const { client, projectId, fromRev, toRev, edited, schemas, onOpenEntity } = props;
-  const [changes, setChanges] = useState<readonly FieldChange[] | null>(null);
+  const [changes, setChanges] = useState<Changes | null>(null);
   const [error, setError] = useState<string | null>(null);
   const kinds = useMemo(() => [...edited], [edited]);
 
@@ -60,6 +66,7 @@ export function FieldChanges(props: FieldChangesProps) {
     let active = true;
     const load = async () => {
       const found: FieldChange[] = [];
+      const shared = new Set<EntityRecord>();
       for (const [schemaId, records] of kinds) {
         const ids = [...records.keys()];
         const schema = schemas.find((s) => s.id === schemaId);
@@ -82,10 +89,17 @@ export function FieldChanges(props: FieldChangesProps) {
             });
           }
         }
+        if (!schema) continue;
+        const here = new Set(
+          found.flatMap((c) => (c.record.schema_id === schemaId ? c.record : [])),
+        );
+        // Without an answer the names go as they are.
+        const same = withSharedNames(client, projectId, schema, [...here], toRev).catch(() => []);
+        for (const record of await same) shared.add(record);
       }
       if (!active) return;
       setError(null);
-      setChanges(found);
+      setChanges({ found, shared });
     };
     load().catch((err) => active && setError(parseErrorPayload(err).message));
     return () => {
@@ -101,7 +115,7 @@ export function FieldChanges(props: FieldChangesProps) {
     );
   }
   if (!changes) return null;
-  if (changes.length === 0) {
+  if (changes.found.length === 0) {
     return (
       <p className="wb-empty">
         No record values differ between these versions. Turn on "Show bytes" to see any other
@@ -109,8 +123,8 @@ export function FieldChanges(props: FieldChangesProps) {
       </p>
     );
   }
-  const records = [...new Set(changes.map((c) => c.record))];
-  const labels = recordLabels(schemas, records);
+  const records = [...new Set(changes.found.map((c) => c.record))];
+  const labels = recordLabels(schemas, records, changes.shared);
   const shown = new Map(records.map((record, i) => [record, labels[i]]));
   const open = (record: EntityRecord) => {
     const schema = schemas.find((s) => s.id === record.schema_id);
@@ -129,7 +143,7 @@ export function FieldChanges(props: FieldChangesProps) {
         </Table.Row>
       </Table.Head>
       <Table.Body>
-        {changes.map((c) => (
+        {changes.found.map((c) => (
           <Table.Row key={`${c.record.schema_id}:${c.record.id}:${c.field}`}>
             <Table.RowHeader>
               <Button

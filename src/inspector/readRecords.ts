@@ -1,7 +1,14 @@
 import type { StudioClient } from "../ipc/client";
+import { parseEntitySearchResponse } from "../ipc/contracts";
+import type { EntitySchema } from "../ipc/types";
 import type { RecordView } from "../outcome/model";
 import { previewEdits } from "../outcome/usePreview";
-import { type EntityRecord, parseEntityGetBatchResponse, parseEntityGetResponse } from "./model";
+import {
+  type EntityRecord,
+  parseEntityGetBatchResponse,
+  parseEntityGetResponse,
+  recordLabel,
+} from "./model";
 
 export interface NamedRecord {
   readonly record: EntityRecord;
@@ -34,6 +41,28 @@ export async function readRecords(
     read.forEach((record, i) => records.set(record.id, { record, names: names[i] ?? {} }));
   }
   return records;
+}
+
+/** Those of one kind whose name another record of that kind has too, in the game at `rev`. */
+export async function withSharedNames(
+  client: StudioClient,
+  projectId: string,
+  schema: EntitySchema,
+  records: readonly EntityRecord[],
+  rev: number,
+): Promise<readonly EntityRecord[]> {
+  const names = [...new Set(records.map((record) => recordLabel(schema, record)))];
+  const uses = await Promise.all(
+    names.map(async (query) => {
+      const request = { project_id: projectId, schema_id: schema.id, query, rev, limit: BATCH_IDS };
+      const answer = parseEntitySearchResponse(
+        await client.invokeCommand("entity_search", request),
+      );
+      return answer.ok ? answer.value.items.filter(({ label }) => label === query).length : 0;
+    }),
+  );
+  const shared = new Set(names.filter((_, i) => (uses[i] ?? 0) > 1));
+  return records.filter((record) => shared.has(recordLabel(schema, record)));
 }
 
 /** One record as it is. If its outcome can't be worked out, its values still open. */

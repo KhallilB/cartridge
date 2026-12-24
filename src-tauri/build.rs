@@ -1,4 +1,5 @@
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 
 fn main() {
@@ -23,36 +24,25 @@ fn build_libmgba() {
         "third_party/mgba submodule is missing; run `git submodule update --init --recursive`"
     );
 
+    // ios/scripts/build-core.sh reads the same file, so both apps run the same emulator.
+    let settings = mgba_dir.with_file_name("mgba-build.txt");
+    println!("cargo:rerun-if-changed={}", settings.display());
+    let settings = fs::read_to_string(settings).expect("read third_party/mgba-build.txt");
+    let mut lines = settings.lines();
+    let commit = lines
+        .next()
+        .and_then(|line| line.strip_prefix("commit "))
+        .expect("line 1 of third_party/mgba-build.txt must be `commit <hash>`");
+    println!("cargo:rustc-env=MGBA_COMMIT={commit}");
+
     let mut cfg = cmake::Config::new(&mgba_dir);
-    cfg.define("CMAKE_POLICY_VERSION_MINIMUM", "3.5")
-        .define("LIBMGBA_ONLY", "ON")
-        .define("DISABLE_FRONTENDS", "ON")
-        .define("DISABLE_DEPS", "ON")
-        .define("BUILD_STATIC", "ON")
-        .define("BUILD_SHARED", "OFF")
-        .define("BUILD_QT", "OFF")
-        .define("BUILD_SDL", "OFF")
-        .define("BUILD_GL", "OFF")
-        .define("BUILD_GLES2", "OFF")
-        .define("BUILD_GLES3", "OFF")
-        .define("BUILD_PYTHON", "OFF")
-        .define("BUILD_LTO", "OFF")
-        .define("M_CORE_GBA", "ON")
-        .define("M_CORE_GB", "OFF")
-        .define("USE_DEBUGGERS", "OFF")
-        .define("USE_GDB_STUB", "OFF")
-        .define("USE_FFMPEG", "OFF")
-        .define("USE_ZLIB", "OFF")
-        .define("USE_MINIZIP", "OFF")
-        .define("USE_PNG", "OFF")
-        .define("USE_LIBZIP", "OFF")
-        .define("USE_SQLITE3", "OFF")
-        .define("USE_ELF", "OFF")
-        .define("USE_LUA", "OFF")
-        .define("USE_LZMA", "OFF")
-        .define("USE_DISCORD_RPC", "OFF")
-        .define("ENABLE_SCRIPTING", "OFF")
-        .define("CMAKE_INSTALL_LIBDIR", "lib")
+    for line in lines {
+        let (name, value) = line.split_once('=').unwrap_or_else(|| {
+            panic!("third_party/mgba-build.txt: `{line}` must be NAME=VALUE");
+        });
+        cfg.define(name, value);
+    }
+    cfg.define("CMAKE_INSTALL_LIBDIR", "lib")
         .define("CMAKE_INSTALL_INCLUDEDIR", "include")
         .build_target("mgba");
 

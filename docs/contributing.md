@@ -27,7 +27,7 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 
 ## 3. Rules to keep the repo healthy
 
-- **Never commit retail ROMs, saves, or patches.** `.gitignore` blocks `*.gba`, `*.sav`, and `*.bps`. All automated tests use original clean-room homebrew fixtures in `fixtures/`.
+- **Never commit retail ROMs, saves, or patches.** `.gitignore` blocks `*.gba`, `*.sav`, and `*.bps`. All automated tests use original clean-room homebrew fixtures in `fixtures/`; see `AGENTS.md` for opt-in real-game tests.
 - **Respect seams in `waveboard.json`:** Do not run two parallel branches that edit the same seam (`command-registry`, `sqlite-schema`, or `web-shell`).
 - **Keep PRs small:** Target under 400 production lines per PR and fill out `.github/PULL_REQUEST_TEMPLATE.md` with `Closes: CRT-<id>`. When merging a stacked PR with `gh pr merge --delete-branch`, retarget the child PR's base to `main` first so GitHub does not auto-close it.
 - **Sync `@kb.ui/*` `0.15` prereleases:** Run `npm run kbui:sync` followed by `npm run typecheck && npm run lint && npm test && npm run build` whenever `kbui` publishes a new `0.15.0-next.N`.

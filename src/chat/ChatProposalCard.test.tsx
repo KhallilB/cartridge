@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { FieldValue } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
@@ -14,6 +14,7 @@ import {
   previewMadeUp,
 } from "../ipc/madeUpPatrols";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import { stubMotion } from "../testing/fakeMotion";
 import { ChatProposalCard, type ChatProposalCardProps } from "./ChatProposalCard";
 
 afterEach(() => {
@@ -616,5 +617,83 @@ describe("ChatProposalCard", () => {
     show(suggest({}, { patch_json, status: "committed" }), makeStudio(), { links });
     expect(screen.getByText(/checkpoint "Start"/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
+  });
+
+  describe("while it moves", () => {
+    let motion: ReturnType<typeof stubMotion>;
+    beforeEach(() => {
+      motion = stubMotion();
+    });
+    afterEach(() => {
+      motion.restore();
+      vi.unstubAllGlobals();
+    });
+    const card = () => document.querySelector<HTMLElement>("article");
+    const finish = () =>
+      act(async () => {
+        for (const one of motion.running()) one.finish();
+      });
+
+    it("lifts a rejected card away, which nobody can press or hear, and moves focus on", async () => {
+      const proposal = suggest({ 0: LEVEL });
+      const { update } = show(proposal);
+      await side("After");
+      fireEvent.click(button("Reject"));
+      await waitFor(() => expect(button("Reject").disabled).toBe(false));
+      update({ ...proposal, status: "rejected" });
+      act(motion.layout);
+
+      expect(card()?.inert).toBe(true);
+      expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+      expect(document.activeElement?.textContent).toMatch(/^Suggestion/);
+      expect(motion.running(card()).map(({ frames }) => frames.at(-1))).toEqual([
+        { translate: "0px -24px" },
+        { opacity: 0 },
+      ]);
+      await finish();
+      expect(card()).toBeNull();
+    });
+
+    it("turns milky only when it goes out of date in front of the person", async () => {
+      const { update } = show(suggest({ 0: LEVEL }));
+      await side("After");
+      expect(card()?.dataset.justOutdated).toBeUndefined();
+      update(suggest({ 0: LEVEL }), 1);
+      expect(card()?.dataset.justOutdated).toBe("true");
+      cleanup();
+
+      show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 1 });
+      expect(await screen.findByText("Out of date")).toBeTruthy();
+      expect(card()?.dataset.justOutdated).toBeUndefined();
+    });
+
+    it("moves nothing when it couldn't be saved", async () => {
+      const answer = (name: string) => {
+        if (name === "changes_commit") throw { code: "INTERNAL", message: "The disk is full" };
+      };
+      show(suggest({ 0: LEVEL }), makeStudio({ answer }));
+      await side("After");
+      fireEvent.click(button("Approve"));
+      expect(await screen.findByText(/The disk is full/)).toBeTruthy();
+      expect(motion.running()).toEqual([]);
+      expect(card()?.dataset.justSaved).toBeUndefined();
+      expect(row("level_0").dataset.state).toBe("proposed");
+    });
+
+    it("saves the latest value when it is approved while After is still moving", async () => {
+      const onCommitted = vi.fn();
+      const studio = makeStudio();
+      show(suggest({ 0: LEVEL }), studio, { onCommitted });
+      await side("After");
+      type("Level", "33");
+      await waitFor(() => expect(motion.running().length).toBeGreaterThan(0));
+      fireEvent.click(button("Approve with edits"));
+      await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(1));
+      expect(studio.sent()[0]?.[1].fields).toEqual({ level_0: u8(33) });
+      await finish();
+      expect((await side("After")).getByText("Lv 33")).toBeTruthy();
+      expect((await side("After")).queryByText("Lv 20")).toBeNull();
+      expect(card()?.dataset.justSaved).toBe("true");
+    });
   });
 });

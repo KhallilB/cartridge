@@ -127,6 +127,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
+  const [wasEligible] = useState(eligibility.eligible);
   const saving = phase === "waiting" || phase === "approving";
   const busy = saving || phase === "rejecting";
   const saved = phase === "approved" || proposal.status === "committed";
@@ -281,6 +282,7 @@ export function ProposalCard(p: ProposalCardProps) {
       : eligibility.eligible
         ? "nothing saved yet"
         : "not saved";
+  const outOfDate = open && !busy && !eligibility.eligible;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
 
   return (
@@ -289,6 +291,10 @@ export function ProposalCard(p: ProposalCardProps) {
       tabIndex={-1}
       className="crt-proposal-card"
       aria-label={`Suggestion for ${subject}`}
+      // Turned down, it lifts away. Approved, it goes into the game below it.
+      data-leave={saved ? "sink" : "lift"}
+      data-out-of-date={outOfDate || undefined}
+      data-just-outdated={(outOfDate && wasEligible) || undefined}
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">

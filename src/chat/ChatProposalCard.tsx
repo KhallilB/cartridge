@@ -14,6 +14,7 @@ import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
+import { useMakeRoom } from "../ui/useMakeRoom";
 
 /** Jumps from the chat into the drawer. */
 export interface ChatLinks {
@@ -53,8 +54,19 @@ function ClosedSuggestion(
   );
 }
 
-/** A suggestion in the conversation, read against the version it was made for. */
+/** A suggestion in the conversation. Turned down, its card lifts away from the line it becomes. */
 export function ChatProposalCard(props: ChatProposalCardProps) {
+  const place = useRef<HTMLDivElement>(null);
+  useMakeRoom(place);
+  return (
+    <div ref={place} className="crt-chat-suggestion">
+      <Suggestion {...props} />
+    </div>
+  );
+}
+
+/** Read against the version it was made for. */
+function Suggestion(props: ChatProposalCardProps) {
   const { proposal, headRev, links, onCommitted, ...card } = props;
   const { status, patch_json, expected_revision: madeFor } = proposal;
   const line = useRef<HTMLParagraphElement>(null);

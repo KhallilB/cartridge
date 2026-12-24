@@ -56,7 +56,8 @@ const fixKeys = (event: KeyboardEvent<HTMLDivElement>) => {
   if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
     event.preventDefault();
     event.stopPropagation();
-    const [match, ...others] = currentTarget.querySelectorAll<HTMLElement>('[role="option"]');
+    const list = document.getElementById(target.getAttribute("aria-controls") ?? "");
+    const [match, ...others] = list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [];
     if (others.length === 0) match?.click();
   }
   if (key !== "Escape" || open) return;
@@ -88,12 +89,13 @@ function NamedValue(p: NamedValueProps) {
   const name = options.find((option) => option.value === shared.value)?.label ?? "";
   // Leaving, or a new value, drops the search. Otherwise a cleared box would look like no value.
   if (search && search.over !== name) setSearch(null);
-  // Inside the pane, a list would scroll it on opening, before the list is in its place.
+  // Inside the pane, a list would scroll it on opening, and lie under its footer.
   if (names.length <= LONG_LIST)
     return <Select {...shared} surfaceState={surfaceState} container={document.body} />;
   return (
     <Combobox
       {...shared}
+      container={document.body}
       size="sm"
       inputValue={search?.text ?? name}
       onInputValueChange={(text) => setSearch({ over: name, text })}
@@ -156,6 +158,7 @@ export function ValueRow(p: ValueRowProps) {
       data-invalid={error ? true : undefined}
       data-locked={locked || undefined}
       data-pointed={highlight.has(field.name) || undefined}
+      data-glide={highlight.at === field.name || undefined}
       onPointerEnter={() => highlight.onHover(field.name)}
       onPointerLeave={() => highlight.onHover(null)}
       onFocus={() => highlight.onFocus(field.name)}
@@ -219,7 +222,7 @@ export function SavedRow({ field, base, value, names }: SavedRowProps) {
   return (
     <div className="crt-value-row" data-field={field.name} data-state="committed">
       <span className="crt-value-label">{field.label}</span>
-      <span className="crt-value-saved">
+      <span className="crt-value-saved crt-filled">
         <span>{shownValue(value, names)}</span>
         {changed && <span className="crt-value-was">was {shownValue(base, names)}</span>}
       </span>

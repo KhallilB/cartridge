@@ -21,8 +21,10 @@ function subscribe(listener: () => void) {
   return () => media?.removeEventListener("change", listener);
 }
 
+/** What the stylesheets go by, which already counts the system setting. */
 export function prefersReducedMotion() {
-  return readPreference() === "reduced" || systemReduced();
+  const { motion } = document.documentElement.dataset;
+  return motion === undefined ? systemReduced() : motion === "reduced";
 }
 
 export function useMotionPreference() {

@@ -6,6 +6,8 @@
   backdrop-filter: none;
 }
 .crt-picture-grid {
+  position: relative;
+  isolation: isolate;
   display: grid;
   gap: var(--crt-space-1);
 }
@@ -26,12 +28,20 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.crt-picture-grid > button:hover {
-  background: var(--crt-stone-border);
+.crt-picture-grid > button:hover:not([aria-selected="true"]) {
+  background: var(--crt-face);
+  box-shadow: var(--crt-depth-raised);
 }
 .crt-picture-grid > button[aria-selected="true"] {
-  background: var(--crt-lead-body);
   color: var(--kb-color-action-fg);
+}
+/* The chosen cell's mark slides to the next one. */
+.crt-picture-grid > .crt-glide {
+  background: var(--crt-lead-body);
+  box-shadow: var(--crt-set-edge);
+}
+.crt-picture-grid > .crt-glide[data-shown] {
+  transition: opacity var(--crt-land), translate var(--crt-land);
 }
 .crt-picture-grid > button:focus-visible {
   outline: 2px solid var(--kb-color-ring);

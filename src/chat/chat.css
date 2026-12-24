@@ -74,6 +74,29 @@
   min-width: 0;
 }
 
+.crt-chat-suggestion {
+  position: relative;
+}
+
+/* It lifts off what comes after it, too. */
+.crt-chat-suggestion > .crt-leaving {
+  z-index: 1;
+}
+
+/* The line it becomes waits until its words are gone. */
+.crt-chat-suggestion > .crt-chat-aside {
+  transition: opacity var(--crt-arrive) 0.12s;
+}
+
+@starting-style {
+  :root:not([data-motion="reduced"])
+    .crt-chat-feed[data-live="true"]
+    .crt-chat-suggestion
+    > .crt-chat-aside {
+    opacity: 0;
+  }
+}
+
 .crt-chat-feed > :is(.crt-chat-row, .crt-chat-aside) {
   transition: opacity var(--crt-arrive), translate var(--crt-arrive);
 }
@@ -224,6 +247,7 @@
 }
 
 .crt-mentions {
+  isolation: isolate;
   position: absolute;
   right: 0;
   bottom: calc(100% + var(--crt-space-1));
@@ -235,7 +259,7 @@
   background: var(--crt-stone-graphite);
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-value);
-  box-shadow: 0 12px 40px rgb(0 0 0 / 0.5);
+  box-shadow: var(--crt-depth-over);
 }
 
 .crt-mention {
@@ -246,14 +270,14 @@
   padding: 6px var(--crt-space-3);
   border-radius: var(--crt-radius-control);
   cursor: pointer;
-  transition: background-color var(--crt-arrive);
 }
 
-.crt-mention:is(:hover, [aria-selected="true"]) {
+.crt-mention:hover:not([aria-selected="true"]) {
+  background: color-mix(in oklch, var(--kb-color-fg) 4%, transparent);
+}
+
+.crt-mention-mark {
   background: var(--crt-stone-border);
-}
-
-.crt-mention[aria-selected="true"] {
   box-shadow: inset 2px 0 var(--crt-lead-film);
 }
 

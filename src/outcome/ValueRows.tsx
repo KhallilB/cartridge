@@ -2,6 +2,7 @@ import { Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { type FieldValue, formatBytes, withLimit } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
+import { Glide } from "../ui/Glide";
 import { SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
 import {
   type FieldLimit,
@@ -155,6 +156,7 @@ export function ValueRows(p: ValueRowsProps) {
 
   return (
     <div ref={root} className="crt-values">
+      <Glide to="[data-glide]" />
       {groups.map(({ key, title, fixed, fields }, i) => (
         <div
           key={key}

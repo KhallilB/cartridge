@@ -24,6 +24,13 @@
   initial-value: oklch(0.76 0.095 80);
 }
 
+/* How much of the clear glass is there, so that it can turn milky instead of jumping. */
+@property --crt-glass {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 0;
+}
+
 /* The house scheme. WorkbenchShell puts the project's own over it, for dialogs and lists too. */
 :root {
   --crt-lead-film: oklch(0.8 0.11127 248);
@@ -77,11 +84,9 @@
   --crt-set-edge:
     inset 0 1px 0 color-mix(in oklab, var(--crt-lead-film) 80%, white), inset 0 -1px 0
     var(--crt-lead-deep), 0 1px 2px var(--crt-shade), 1px 4px 10px -3px var(--crt-lead-body);
-  --crt-clear-face: linear-gradient(
-    170deg,
-    light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.14)),
-    light-dark(rgb(255 255 255 / 0.35), rgb(255 255 255 / 0.04)) 60%
-  );
+  --crt-clear-lit: light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.14));
+  --crt-clear-dim: light-dark(rgb(255 255 255 / 0.35), rgb(255 255 255 / 0.04));
+  --crt-clear-face: linear-gradient(170deg, var(--crt-clear-lit), var(--crt-clear-dim) 60%);
   --crt-clear-cut: inset 0 1px 0 light-dark(#ffffff, rgb(255 255 255 / 0.9)), inset 0 -1px 0
     light-dark(rgb(36 40 49 / 0.55), rgb(255 255 255 / 0.4)), inset 1px 0 0
     light-dark(#5b8fc4, #93c5fd), inset -1px 0 0 light-dark(#c0719b, #f9a8d4);

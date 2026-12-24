@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { RevisionTimeline } from "./RevisionTimeline";
 
 afterEach(cleanup);
@@ -101,5 +102,30 @@ describe("RevisionTimeline", () => {
 
     expect(screen.getByText(/This is the original game/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Undo to/i })).toBeNull();
+  });
+
+  it("still makes room once the oldest version drops off the list", () => {
+    const motion = stubMotion();
+    stubPlaces(placeInList);
+    const at = (headRev: number) => (
+      <RevisionTimeline
+        projectId="proj-1"
+        headRev={headRev}
+        client={makeClient()}
+        onCompareRevision={() => {}}
+      />
+    );
+    const row = (text: RegExp) => screen.getByText(text).closest("li");
+    const { rerender } = render(at(12));
+    act(motion.layout);
+    const oldest = row(/^v1$/);
+    rerender(at(13));
+    act(motion.layout);
+    expect(motion.running(row(/^v12$/))[0]?.frames[0]?.translate).toBe("0px -30px");
+    expect(motion.running(row(/^v13/))).toHaveLength(1);
+    expect(oldest?.inert).toBe(true);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

@@ -289,9 +289,9 @@ Each matches kbui's published curve to within 0.3%.
 | Buttons, switches, tabs | kbui's light follows | Sinks, Press | Selection slides, Land |
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
-| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Once saved it takes Now's place, Settle |
+| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Only once this edit is saved does it take Now's place, Settle |
 | A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
-| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle |
+| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle |
 | Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
 | A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
@@ -445,6 +445,13 @@ On one Mac, on the sample page only:
 - Reduced motion skips to the end state of all five moments.
 - Corners, text sizes, weights and line heights were read back from the browser. All of Cartridge's are on the lists above.
 - No sideways scrolling at 390, 720 or 1280px wide.
+
+In Records and on suggestion cards, with made-up games:
+
+- Text is at least 6.1:1 in all eight schemes on the dark theme. With the light values and chalk stone it is at least 4.9:1. The app itself only shows the dark theme.
+- Changing one value 40 times, 70ms apart, on a record with six members: at most one frame over 25ms in Chromium at 60 fps. After followed within 110ms.
+- The same in a macOS web view: After followed within 135ms and no frame took longer than 51ms. Low Power Mode held it to 30 fps, so 60 fps there is still to be checked.
+- The result keeps its height when it splits, at 280, 380 and 480px, with two members and with six.
 
 ## Not checked
 

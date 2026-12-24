@@ -1,5 +1,5 @@
 /* A row is a 30px control with 3px above and below. Touch keeps kbui's own minimum. */
-.crt-values {
+:is(.crt-record-change, .crt-values) {
   --crt-value-height: 30px;
   --crt-value-action: 24px;
   /* The least an old value is given beside a long new one. */
@@ -8,10 +8,17 @@
   font-size: var(--crt-text-sm);
 }
 @media (pointer: coarse), (width <= 580px) {
-  .crt-values {
+  :is(.crt-record-change, .crt-values) {
     --crt-value-height: var(--kb-control-touch-min);
     --crt-value-action: var(--kb-control-touch-min);
   }
+}
+.crt-values {
+  position: relative;
+}
+/* Rows are drawn over it because they come later, so a list that opens here isn't held under others. */
+.crt-values > .crt-glide {
+  z-index: 0;
 }
 .crt-values :is(h4, p, dl, dd) {
   margin: 0;
@@ -24,7 +31,7 @@
   color: var(--kb-color-muted);
   font-size: 12px;
 }
-.crt-values > :first-child > .crt-value-heading {
+.crt-values > .crt-glide + div > .crt-value-heading {
   padding-top: 0;
 }
 .crt-value-heading h4 {
@@ -32,9 +39,16 @@
   font-weight: var(--crt-weight-regular);
 }
 .crt-value-row {
-  --crt-value-line: transparent;
-  --crt-value-fill: transparent;
+  /* How much of the control the project's colour has yet to cross. */
+  --crt-value-empty: 100%;
+  --crt-value-face: transparent;
+  --crt-value-clear: 0;
+  --crt-value-depth: none;
   --crt-value-ink: var(--kb-color-fg);
+  /* Emptied by hand it goes at once. After a save it goes slowly, as it became what is saved. */
+  --crt-value-flow: var(--crt-press);
+  /* The same for its glass, its face and its edges, which turn together. */
+  --crt-value-turn: var(--crt-arrive);
   position: relative;
   display: grid;
   grid-template-columns: clamp(80px, 28%, 88px) minmax(0, 1fr);
@@ -44,24 +58,32 @@
   padding: 3px var(--crt-space-2);
   border-radius: var(--crt-radius-control);
 }
-.crt-value-row:is([data-pointed], :focus-within) {
-  background: color-mix(in oklch, var(--kb-color-fg) 4%, transparent);
+.crt-record-change[data-fresh] .crt-value-row {
+  --crt-value-flow: var(--crt-settle);
 }
-/* :where() keeps this weaker than the change and error colours below. */
+/* Flat stone until it can be pressed. :where() keeps this weaker than the changed states below. */
 .crt-value-row:is([data-pointed], :focus-within):where(:not([data-locked])) {
-  --crt-value-line: var(--crt-stone-border);
+  --crt-value-face: var(--crt-face);
+  --crt-value-depth: var(--crt-depth-raised);
 }
 /* Clear means the agent, so nothing tints it. */
 .crt-value-row[data-state="proposed"] {
-  --crt-value-line: var(--crt-clear-edge);
+  --crt-value-face: transparent;
+  --crt-value-clear: 1;
+  --crt-value-depth: var(--crt-clear-cut);
+}
+/* Out of date: the clear slab has gone milky. */
+[data-out-of-date] .crt-value-row[data-state="proposed"] {
+  --crt-value-face: var(--crt-frosted-face);
+  --crt-value-clear: 0;
+  --crt-value-depth: var(--crt-frosted-cut);
+  --crt-value-turn: var(--crt-settle);
 }
 .crt-value-row[data-state="committed"] {
-  --crt-value-line: var(--crt-lead-body);
-  --crt-value-fill: var(--crt-lead-body);
+  --crt-value-empty: 0%;
+  --crt-value-depth: var(--crt-set-edge);
   --crt-value-ink: var(--kb-color-action-fg);
-}
-.crt-value-row[data-invalid] {
-  --crt-value-line: var(--kb-color-danger);
+  --crt-value-flow: var(--crt-settle);
 }
 .crt-value-label {
   display: flex;
@@ -92,13 +114,53 @@
   width: 100%;
   height: var(--crt-value-height);
   min-height: 0;
-  padding: 0 6px 0 9px;
-  background: var(--crt-value-fill);
-  border: 1px solid var(--crt-value-line);
+  padding: 0 7px 0 10px;
+  --crt-glass: var(--crt-value-clear);
+  background: var(--crt-fill) var(--crt-value-empty) 0 / 250% 100% no-repeat,
+    linear-gradient(
+      170deg,
+      color-mix(in srgb, var(--crt-clear-lit) calc(var(--crt-glass) * 100%), transparent),
+      color-mix(in srgb, var(--crt-clear-dim) calc(var(--crt-glass) * 100%), transparent) 60%
+    )
+    var(--crt-value-face);
+  border: 0;
   border-radius: var(--crt-radius-control);
-  box-shadow: none;
+  box-shadow: var(--crt-value-depth);
   color: var(--crt-value-ink);
   font-size: var(--crt-text-sm);
+  transition: background-position var(--crt-value-flow), --crt-glass var(--crt-value-turn),
+    background-color var(--crt-value-turn), box-shadow var(--crt-value-turn), translate
+    var(--crt-press);
+}
+.crt-value-row[data-invalid]
+  :is(
+    .kb-select-control,
+    .crt-picture-control,
+    .kb-combobox-shell,
+    .kb-numberfield-group,
+    .kb-switch-field,
+    .kb-input-control
+  ) {
+  outline: 1px solid var(--kb-color-danger);
+  outline-offset: -1px;
+}
+/* What opens a list sinks. A box you type in stays still. */
+.crt-value-row:not([data-locked])
+  :is(.kb-select-control, .crt-picture-control):active:not([aria-disabled="true"]) {
+  translate: 0 2px;
+}
+@media (forced-colors: active) {
+  .crt-value-control
+    :is(
+      .kb-select-control,
+      .crt-picture-control,
+      .kb-combobox-shell,
+      .kb-numberfield-group,
+      .kb-switch-field,
+      .kb-input-control
+    ) {
+    border: 1px solid;
+  }
 }
 /* The row shows the label; the control keeps its own, and its hint, for screen readers. */
 .crt-value-control
@@ -170,7 +232,7 @@
  * 1. it has no surfaceState, so the row's colours above stand in;
  * 2. its Clear button can't be turned off, and these values are always set;
  * 3. its text (set above) and its arrow don't match Select's;
- * 4. it ticks every option, not only the chosen one;
+ * 4. it ticks every option, not only the chosen one (its list opens on the page itself);
  * 5. it grows by its own gap while its list is open.
  */
 .crt-value-control .kb-combobox-clear,
@@ -203,7 +265,7 @@
   background: currentColor;
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m4 6 4 4 4-4' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
 }
-.crt-value-control .kb-combobox-option-indicator:not([data-selected]) {
+.kb-combobox-popup .kb-combobox-option-indicator:not([data-selected]) {
   visibility: hidden;
 }
 .crt-value-control .kb-combobox {
@@ -249,6 +311,12 @@
   white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
+  transition: opacity var(--crt-arrive);
+}
+@starting-style {
+  .crt-value-old {
+    opacity: 0;
+  }
 }
 .crt-value-old:hover:not(:disabled) {
   text-decoration: underline;
@@ -278,7 +346,6 @@
 .crt-value-row:not([data-state="default"]) .kb-input-control {
   padding-right: calc(var(--crt-value-old) + var(--crt-space-1));
 }
-/* Approving sends one straight line across, 10° off upright, with the colour behind it. */
 .crt-value-saved {
   display: flex;
   align-items: center;
@@ -288,19 +355,10 @@
   min-height: var(--crt-value-height);
   box-sizing: border-box;
   padding: 3px 10px;
-  background: linear-gradient(100deg, var(--crt-value-fill) 50%, transparent 50%) 0 0 / 250% 100%;
   border-radius: var(--crt-radius-control);
+  box-shadow: var(--crt-set-edge);
   color: var(--crt-value-ink);
   overflow-wrap: anywhere;
-}
-[data-just-saved] .crt-value-saved {
-  animation: crt-value-fill var(--crt-settle);
-}
-@keyframes crt-value-fill {
-  from {
-    background-position-x: 100%;
-    color: var(--kb-color-fg);
-  }
 }
 .crt-value-was {
   font-size: 12px;
@@ -311,6 +369,16 @@
   padding: 0 0 var(--crt-space-1) 10px;
   color: var(--kb-color-muted);
   font-size: 12px;
+}
+/* A reason arrives under its value, and the rows below make room. */
+:is(.crt-value-note, .crt-value-control :is(.kb-select-error, [class$="-error"])) {
+  transition: opacity var(--crt-arrive), translate var(--crt-arrive);
+}
+@starting-style {
+  :is(.crt-value-note, .crt-value-control :is(.kb-select-error, [class$="-error"])) {
+    opacity: 0;
+    translate: 0 -4px;
+  }
 }
 .crt-value-note button {
   min-height: var(--crt-value-action);

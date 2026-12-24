@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { Dialog } from "@kb.ui/react";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { ProjectLibrary } from "./ProjectLibrary";
 
 afterEach(cleanup);
@@ -308,5 +309,28 @@ describe("ProjectLibrary", () => {
     );
     await waitFor(() => expect(screen.queryByText("Hard Mode")).toBeNull());
     expect(screen.getByText("Balanced Run")).toBeTruthy();
+  });
+
+  it("closes the gap a deleted project leaves, down to the next game", async () => {
+    const motion = stubMotion();
+    stubPlaces((el) => ({
+      top: Math.max(0, [...document.querySelectorAll<HTMLElement>("li")].indexOf(el)) * 30,
+    }));
+    setup();
+    const remove = await screen.findByRole("button", { name: "Delete Hard Mode" });
+    const row = (name: string) => screen.getByText(name).closest("li");
+    const [stays, goes, below] = [row("Balanced Run"), row("Hard Mode"), row("Generic Probe")];
+    act(motion.layout);
+    expect(motion.running(below)).toEqual([]);
+
+    fireEvent.click(remove);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete project" }));
+    await waitFor(() => expect(goes?.inert).toBe(true));
+    act(motion.layout);
+    expect(motion.running(below)[0]?.frames[0]?.translate).toBe("0px 30px");
+    expect(motion.running(stays)).toEqual([]);
+    motion.restore();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 });

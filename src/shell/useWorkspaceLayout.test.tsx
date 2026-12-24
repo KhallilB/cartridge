@@ -204,7 +204,7 @@ describe("isKeyboardInDrawer while a value is being chosen", () => {
           notes={[]}
           source="you"
           locked={false}
-          highlight={{ has: () => false, onHover: () => {}, onFocus: () => {} }}
+          highlight={{ has: () => false, at: null, onHover: () => {}, onFocus: () => {} }}
           onChange={() => {}}
         />
       </section>,

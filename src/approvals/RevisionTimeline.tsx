@@ -2,6 +2,7 @@ import { Button } from "@kb.ui/react";
 import { useState } from "react";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { StudioClient } from "../ipc/client";
+import { RoomyList } from "../ui/RoomyList";
 import { SlimAlert } from "../ui/SlimAlert";
 import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
@@ -79,7 +80,7 @@ export function RevisionTimeline({
       )}
       <div className="crt-timeline">
         <CoreSample side="left" ridges={ridges} showFineDetail />
-        <ol className="crt-timeline-list">
+        <RoomyList className="crt-timeline-list">
           {visibleRevs.map((rev) => {
             const ver = formatVersionLabel(rev);
             const label = rev === headRev ? `${ver} · current` : ver;
@@ -113,7 +114,7 @@ export function RevisionTimeline({
               </li>
             );
           })}
-        </ol>
+        </RoomyList>
       </div>
     </section>
   );

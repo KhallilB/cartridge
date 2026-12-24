@@ -1,5 +1,6 @@
 import type { EntityRecord, FieldValue } from "../inspector/model";
 import type { AgentAccess, StudioClient } from "../ipc/client";
+import { previewMadeUp } from "../ipc/madeUpPatrols";
 import type {
   AgentStatus,
   CapabilityDescriptor,
@@ -90,6 +91,26 @@ const namesOf = ({ fields }: EntityRecord): Readonly<Record<string, string>> => 
   const kind = KINDS[Number(fields.kind?.value)];
   return kind ? { kind } : {};
 };
+
+const enemyView = (record: EntityRecord) => ({
+  record,
+  names: namesOf(record),
+  limits: {},
+  outcome:
+    record.schema_id !== "enemies"
+      ? null
+      : {
+          main: {
+            picture: null,
+            title: {
+              text: `${namesOf(record).kind?.toUpperCase()} ${labelOf(record)}`,
+              field: "kind",
+            },
+            details: [{ text: `Lv ${record.fields.level?.value}`, field: "level" }],
+          },
+          members: [],
+        },
+});
 
 const labelOf = ({ schema_id, id, fields }: EntityRecord) =>
   schema_id === "rooms" ? (ROOMS[Number(id)] ?? id) : String(fields.name?.value ?? id);
@@ -261,6 +282,14 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       const record = at(p.rev).get(key) ?? fail("NOT_FOUND", "no such entity");
       const rev = p.rev ?? head();
       return { project_id: FAKE_PROJECT_ID, rev, record, names: namesOf(record), limits: {} };
+    },
+    change_preview: (p) => {
+      const world = at(p.rev);
+      const find = (schemaId: string, id: string) =>
+        world.get(keyOf(schemaId, id)) ?? fail("NOT_FOUND", "no such entity");
+      const view = (record: unknown) => enemyView(record as EntityRecord);
+      const records = previewMadeUp(p.edits, find, () => ({ view }));
+      return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), records };
     },
     entity_get_batch: (p) => {
       const ids = p.entity_ids as string[];

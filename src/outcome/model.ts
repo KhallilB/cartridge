@@ -5,6 +5,7 @@ import {
   isCount,
   isObj,
   parseRecordDetail,
+  parseWireField,
 } from "../inspector/model";
 import type { FieldDescriptor, ParseResult } from "../ipc/types";
 
@@ -56,6 +57,32 @@ export interface OutcomeNote {
 export interface RecordView extends RecordDetail {
   readonly outcome: Outcome | null;
 }
+
+export interface PreviewRecord {
+  readonly schema_id: string;
+  readonly entity_id: string;
+  readonly before: RecordView;
+  readonly after: RecordView | null;
+  readonly notes: readonly OutcomeNote[];
+  readonly error: string | null;
+  /** The edits this answers, without those to a removed member. */
+  readonly edits: Readonly<Record<string, FieldValue>>;
+}
+
+/** Whether a value still exists after the change. Only a good After can say that it doesn't. */
+export const isStillThere = ({ after, error }: PreviewRecord, field: string): boolean =>
+  after === null || error !== null || Object.hasOwn(after.record.fields, field);
+
+/** True when this record allows only the value it has, so there is nothing to choose. */
+export const isOnlyChoice = (
+  limit: FieldLimit | undefined,
+  base: FieldValue | undefined,
+  value: FieldValue | undefined,
+): boolean =>
+  limit !== undefined &&
+  limit.min === limit.max &&
+  limit.min === value?.value &&
+  base?.value === value?.value;
 
 /** The number behind a value that can have a name. */
 export const numberIn = (value: FieldValue | undefined): number | null =>
@@ -124,6 +151,48 @@ export function parseRecordView(raw: unknown): ParseResult<RecordView> {
   const outcome = readOutcome(rawOutcome);
   if (rawOutcome !== null && !outcome) return { ok: false, error: "invalid outcome" };
   return { ok: true, value: { ...detail.value, outcome } };
+}
+
+function readNote(raw: unknown): OutcomeNote | null {
+  if (!isObj(raw) || typeof raw.field !== "string" || typeof raw.text !== "string") return null;
+  const { field, text, offer = null } = raw;
+  if (offer === null) return { field, text, offer };
+  const value = isObj(offer) ? parseWireField(offer.value) : null;
+  if (!isObj(offer) || typeof offer.label !== "string" || !value?.ok) return null;
+  return { field, text, offer: { label: offer.label, value: value.value } };
+}
+
+type PreviewReply = Omit<PreviewRecord, "edits">;
+
+function readPreviewRecord(raw: unknown): PreviewReply | null {
+  if (!isObj(raw) || typeof raw.schema_id !== "string" || typeof raw.entity_id !== "string")
+    return null;
+  const { schema_id, entity_id, error = null } = raw;
+  const before = parseRecordView(raw.before);
+  const after = raw.after === null ? null : parseRecordView(raw.after);
+  const notes = each(raw.notes, readNote);
+  if (!before.ok || after?.ok === false || !notes) return null;
+  // Exactly one of the two: a record without an After must say why.
+  if (!(after ? error === null : typeof error === "string")) return null;
+  return {
+    schema_id,
+    entity_id,
+    before: before.value,
+    after: after?.value ?? null,
+    notes,
+    error: typeof error === "string" ? error : null,
+  };
+}
+
+export function parseChangePreview(raw: unknown): ParseResult<{
+  readonly project_id: string;
+  readonly rev: number;
+  readonly records: readonly PreviewReply[];
+}> {
+  const records = isObj(raw) ? each(raw.records, readPreviewRecord) : null;
+  if (!isObj(raw) || !records || typeof raw.project_id !== "string" || !isCount(raw.rev))
+    return { ok: false, error: "invalid preview" };
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
 }
 
 /** An empty list is refused: it could name nothing, and would hide the number field. */

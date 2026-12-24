@@ -3,18 +3,19 @@ import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
+import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
-import { type RecordDetail, parseEntityGetResponse } from "./model";
+import { readRecord } from "./readRecords";
 
 type Loaded = {
   readonly status: "ready";
   readonly entityKey: string;
   readonly rev: number;
-} & RecordDetail;
+} & RecordView;
 type LoadState =
   | { readonly status: "loading"; readonly entityKey: string }
   | { readonly status: "error"; readonly entityKey: string; readonly message: string }
@@ -54,41 +55,11 @@ export function SelectedRecord({
   useEffect(() => {
     let active = true;
     setLoad({ status: "loading", entityKey });
-    void client
-      .invokeCommand("entity_get", {
-        project_id: projectId,
-        schema_id: schema.id,
-        entity_id: entityId,
-        rev,
-      })
-      .then((raw) => {
-        if (!active) return;
-        const parsed = parseEntityGetResponse(raw);
-        if (!parsed.ok) {
-          setLoad({ status: "error", entityKey, message: parsed.error });
-          return;
-        }
-        const { project_id, rev: loadedRev, ...detail } = parsed.value;
-        const { record } = detail;
-        if (
-          project_id !== projectId ||
-          loadedRev !== rev ||
-          record.schema_id !== schema.id ||
-          record.id !== entityId
-        ) {
-          setLoad({
-            status: "error",
-            entityKey,
-            message: "The reply was for a different record",
-          });
-          return;
-        }
-        setLoad({ status: "ready", entityKey, rev: loadedRev, ...detail });
-      })
-      .catch(
-        (e) =>
-          active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
-      );
+    void readRecord(client, projectId, schema.id, entityId, rev).then(
+      (view) => active && setLoad({ status: "ready", entityKey, rev, ...view }),
+      (e) =>
+        active && setLoad({ status: "error", entityKey, message: parseErrorPayload(e).message }),
+    );
     return () => {
       active = false;
     };
@@ -118,6 +89,7 @@ export function SelectedRecord({
       schemas={ready.schemas}
       record={shown.record.record}
       limits={shown.record.limits}
+      outcome={shown.record.outcome}
       names={shown.names}
       title={title}
       scheme={scheme}

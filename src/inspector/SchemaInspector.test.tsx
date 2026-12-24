@@ -5,7 +5,7 @@ import { App } from "../App";
 import { type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SchemaInspector } from "./SchemaInspector";
-import type { EntityRecord } from "./model";
+import type { EntityRecord, FieldValue } from "./model";
 
 afterEach(() => {
   cleanup();
@@ -160,6 +160,13 @@ function makeClient(invokeCommand = vi.fn()): StudioClient {
   };
 }
 
+/** Saves everything; its previews can't be read, so After is never shown. */
+const savesAs = (id: string) =>
+  vi.fn(async (name: string) => {
+    if (name === "entity_propose") return { id };
+    return name === "changes_commit" ? { rev: 3 } : {};
+  });
+
 describe("SchemaInspector", () => {
   it("renders both trainer-style and generic homebrew schemas purely from EntitySchema", () => {
     const { rerender } = render(
@@ -193,13 +200,14 @@ describe("SchemaInspector", () => {
     expect((screen.getByLabelText("Magic Bytes") as HTMLInputElement).value).toBe("DE AD");
   });
 
-  it("updates local draft at 0 ms with zero IPC calls while typing, then batches only modified fields on Save", async () => {
+  it("updates values at once without staging anything, then saves only the changed ones together", async () => {
     const invoke = vi.fn().mockImplementation(async (name: string) => {
       if (name === "entity_propose") return { id: "prop-42" };
       if (name === "changes_commit") return { rev: 3 };
       return null;
     });
     const client = makeClient(invoke);
+    const saving = () => invoke.mock.calls.filter(([name]) => name !== "change_preview");
 
     render(
       <SchemaInspector
@@ -220,19 +228,16 @@ describe("SchemaInspector", () => {
 
     expect(levelInput.value).toBe("16");
     expect(nameInput.value).toBe("CHAMP");
-    expect(invoke).not.toHaveBeenCalled();
+    expect(saving()).toEqual([]);
 
     const save = screen.getByRole("button", { name: "Save" });
     save.focus();
     expect(await screen.findByText("Save changes")).toBeTruthy();
     fireEvent.click(save);
 
-    await waitFor(() => {
-      expect(invoke).toHaveBeenCalledTimes(2);
-    });
+    await waitFor(() => expect(saving()).toHaveLength(2));
 
-    expect(invoke).toHaveBeenNthCalledWith(
-      1,
+    expect(invoke).toHaveBeenCalledWith(
       "entity_propose",
       expect.objectContaining({
         project_id: "p1",
@@ -247,10 +252,13 @@ describe("SchemaInspector", () => {
         },
       }),
     );
-    expect(invoke).toHaveBeenNthCalledWith(2, "changes_commit", {
-      project_id: "p1",
-      proposal_id: "prop-42",
-    });
+    expect(saving()[1]).toEqual([
+      "changes_commit",
+      {
+        project_id: "p1",
+        proposal_id: "prop-42",
+      },
+    ]);
   });
 
   it("reverts local draft on Discard without invoking IPC", () => {
@@ -390,6 +398,7 @@ describe("SchemaInspector", () => {
     fireEvent.change(nameInput, { target: { value: "SECOND" } });
     expect(nameInput.value).toBe("FIRST");
 
+    await waitFor(() => expect(invoke).toHaveBeenCalledWith("entity_propose", expect.anything()));
     resolvePropose({ id: "prop-99" });
 
     // Inputs stay locked while async onCommitted (store.reconnect) is still pending.
@@ -500,7 +509,7 @@ describe("SchemaInspector", () => {
     await waitFor(() => expect(spell.getAttribute("aria-expanded")).toBe("false"));
     expect(spell.value).toBe("Spell T");
     expect(screen.getByText("2 changes, not saved")).toBeTruthy();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalledWith("entity_propose", expect.anything());
   });
 
   it("shows the record's value after a reset, not the last choice", async () => {
@@ -589,14 +598,11 @@ describe("SchemaInspector", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     expect((await screen.findByRole("alert")).textContent).toContain("Not saved");
-    expect(invoke.mock.calls.map(([name]) => name)).toEqual(["entity_propose"]);
+    expect(invoke.mock.calls.map(([name]) => name)).not.toContain("changes_commit");
   });
 
   it("renders and validates only fields present on sparse entity records so Save stays enabled", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-sparse" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-sparse");
     const sparseRecord: EntityRecord = {
       schema_id: "trainers",
       id: "trainer-sparse",
@@ -643,7 +649,7 @@ describe("SchemaInspector", () => {
   it("initializes and refreshes the Inspector only with records from the matching revision", async () => {
     const form = () => screen.getByRole("form", { name: / record$/ });
     let headRev = 2;
-    let resolveGet!: (v: unknown) => void;
+    let resolveGet: (v: unknown) => void = () => {};
     const invoke = vi.fn().mockImplementation((name: string) => {
       if (name === "project_get") {
         return Promise.resolve({
@@ -712,6 +718,9 @@ describe("SchemaInspector", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: /Rival/i }));
 
+    await waitFor(() =>
+      expect(invoke).toHaveBeenCalledWith("entity_get", expect.objectContaining({ rev: 2 })),
+    );
     // Before entity_get resolves, inspector form must NOT mount with empty defaults.
     expect(screen.queryByLabelText("Display Name")).toBeNull();
 
@@ -752,10 +761,7 @@ describe("SchemaInspector", () => {
   });
 
   it("lets other values save when one already breaks its limit", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-limit" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-limit");
     const record: EntityRecord = {
       ...TRAINER_LIKE_RECORD,
       fields: { ...TRAINER_LIKE_RECORD.fields, party_0_lvl: { kind: "u8", value: 0 } },
@@ -804,11 +810,219 @@ describe("SchemaInspector", () => {
     expect(screen.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
   });
 
+  describe("preview", () => {
+    const PACK_SCHEMA: EntitySchema = {
+      id: "packs",
+      label: "Packs",
+      fields: [
+        {
+          name: "size",
+          label: "Size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 6, readonly: false },
+        },
+        {
+          name: "level_1",
+          label: "Second level",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: 1,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+      ],
+    };
+    const PACK: EntityRecord = {
+      schema_id: "packs",
+      id: "0",
+      fields: { size: { kind: "u8", value: 2 }, level_1: { kind: "u8", value: 6 } },
+    };
+    const outcomeOf = ({ fields }: EntityRecord) => ({
+      main: {
+        picture: null,
+        title: { text: `PACK OF ${fields.size?.value}`, field: "size" },
+        details: [],
+      },
+      members: [],
+    });
+
+    /** Refuses what the runtime refuses: a level over 100, and any edit to a member that is gone. */
+    function openPack(first: "works" | "fails" = "works") {
+      let previewing = first;
+      const invoke = vi.fn(async (name: string, params: Record<string, unknown>) => {
+        if (name === "entity_propose") return { id: "prop-1" };
+        if (name === "changes_commit") return { rev: 3 };
+        if (previewing === "fails") throw { code: "IO", message: "The game file can't be read" };
+        const [{ fields }] = params.edits as [{ fields: EntityRecord["fields"] }];
+        const after = { ...PACK, fields: { ...PACK.fields, ...fields } };
+        const small = Number(after.fields.size?.value) < 2;
+        let error = null;
+        if (small && fields.level_1) error = "Second level: the pack has only 1";
+        else if (Number(after.fields.level_1?.value) === 66) error = "Second level: 66 is taken";
+        if (small) after.fields = { size: after.fields.size as FieldValue };
+        const view = (record: EntityRecord) => ({
+          record,
+          names: {},
+          limits: {},
+          outcome: outcomeOf(record),
+        });
+        const ids = { schema_id: "packs", entity_id: "0" };
+        return {
+          project_id: "p1",
+          rev: 2,
+          records: [
+            { ...ids, before: view(PACK), after: error ? null : view(after), notes: [], error },
+          ],
+        };
+      });
+      const client = makeClient(invoke as StudioClient["invokeCommand"] & typeof invoke);
+      const pack = (refreshing = false) => (
+        <SchemaInspector
+          projectId="p1"
+          rev={2}
+          refreshing={refreshing}
+          schema={PACK_SCHEMA}
+          record={PACK}
+          outcome={outcomeOf(PACK)}
+          capabilities={EDITABLE_CAPS}
+          client={client}
+        />
+      );
+      const { rerender } = render(pack());
+      const box = (name: string) => screen.queryByRole<HTMLInputElement>("textbox", { name });
+      return {
+        box,
+        refresh: () => rerender(pack(true)),
+        failFromNow: () => {
+          previewing = "fails";
+        },
+        asked: () => invoke.mock.calls.map(([name]) => name),
+        type: (name: string, value: string) =>
+          fireEvent.change(box(name) as HTMLInputElement, { target: { value } }),
+        save: () => screen.getByRole<HTMLButtonElement>("button", { name: "Save" }),
+        savedFields: async () => {
+          await waitFor(() =>
+            expect(invoke.mock.calls.map(([name]) => name)).toContain("changes_commit"),
+          );
+          return invoke.mock.calls.find(([name]) => name === "entity_propose")?.[1].fields;
+        },
+      };
+    }
+
+    it("says Can't show this yet when previewing fails, and still saves", async () => {
+      const pack = openPack("fails");
+      pack.type("Size", "1");
+      expect(await screen.findByText("Can't show this yet")).toBeTruthy();
+      expect(screen.getByText("The game file can't be read")).toBeTruthy();
+      expect(pack.save().disabled).toBe(false);
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 1 } });
+    });
+
+    it("drops a removed member's edit when the party shrinks", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      expect(await screen.findByText("PACK OF 1")).toBeTruthy();
+      expect(pack.box("Second level")).toBeNull();
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 1 } });
+      // The result stays put until the new version is read.
+      expect(screen.getByText("PACK OF 1")).toBeTruthy();
+    });
+
+    it("drops it even when Save is pressed before After has caught up", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 1 } });
+    });
+
+    it("never says No changes while the party grows back", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      expect(await screen.findByText("PACK OF 1")).toBeTruthy();
+      pack.type("Size", "2");
+      expect(screen.queryByText("No changes")).toBeNull();
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+
+      // Save waits for After, so the edit that came back is sent too.
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 50 } });
+      expect(pack.box("Second level")?.value).toBe("50");
+    });
+
+    it("keeps a removed member's edit when previewing then fails", async () => {
+      const pack = openPack();
+      pack.type("Second level", "50");
+      pack.type("Size", "1");
+      expect(await screen.findByText("PACK OF 1")).toBeTruthy();
+      pack.failFromNow();
+      pack.type("Size", "2");
+      expect(await screen.findByText("Can't show this yet")).toBeTruthy();
+      expect(pack.box("Second level")?.value).toBe("50");
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 50 } });
+    });
+
+    it("waits for After before it saves", async () => {
+      const pack = openPack();
+      pack.type("Size", "3");
+      fireEvent.click(pack.save());
+      expect(pack.box("Size")?.readOnly).toBe(true);
+      expect(await pack.savedFields()).toEqual({ size: { kind: "u8", value: 3 } });
+      expect(pack.asked()).toEqual(["change_preview", "entity_propose", "changes_commit"]);
+    });
+
+    it("saves nothing when the After it waited for is refused", async () => {
+      const pack = openPack();
+      pack.type("Second level", "66");
+      fireEvent.click(pack.save());
+      expect(await screen.findByText("66 is taken")).toBeTruthy();
+      await waitFor(() => expect(pack.box("Second level")?.readOnly).toBe(false));
+      expect(pack.asked()).not.toContain("entity_propose");
+      expect(screen.getByText("1 change, not saved")).toBeTruthy();
+    });
+
+    it("waits for a new answer after a failure too", async () => {
+      const pack = openPack("fails");
+      pack.type("Second level", "50");
+      expect(await screen.findByText("Can't show this yet")).toBeTruthy();
+      pack.type("Second level", "51");
+      fireEvent.click(pack.save());
+      expect(await pack.savedFields()).toEqual({ level_1: { kind: "u8", value: 51 } });
+      expect(pack.asked().filter((name) => name === "change_preview")).toHaveLength(2);
+    });
+
+    it("keeps its caption while the record refreshes", () => {
+      const pack = openPack();
+      pack.refresh();
+      expect(screen.getByText("Select anything to change it")).toBeTruthy();
+    });
+
+    it("keeps Save off while the runtime refuses a value", async () => {
+      const pack = openPack();
+      pack.type("Second level", "66");
+      expect(await screen.findByText("66 is taken")).toBeTruthy();
+      expect(pack.save().disabled).toBe(true);
+      pack.type("Second level", "65");
+      await waitFor(() => expect(pack.save().disabled).toBe(false));
+      expect(screen.queryByText("66 is taken")).toBeNull();
+    });
+  });
+
   it("emits a transient Toast on save instead of an inline alert", async () => {
-    const invoke = vi
-      .fn()
-      .mockResolvedValueOnce({ id: "prop-toast" })
-      .mockResolvedValueOnce({ rev: 3 });
+    const invoke = savesAs("prop-toast");
     const onNotify = vi.fn();
 
     render(

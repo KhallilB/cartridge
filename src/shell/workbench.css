@@ -183,6 +183,20 @@ body,
   outline-offset: -2px;
 }
 
+/* Drawn on top, since what sticks inside the pane would cover its own outline. */
+.ws-panes > .ws-drawer:focus-visible {
+  outline: none;
+}
+
+.ws-panes > .ws-drawer:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid var(--crt-lead-film);
+  pointer-events: none;
+}
+
 .ws-pane > .kb-panel-plate {
   display: none;
 }

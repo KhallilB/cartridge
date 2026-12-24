@@ -1,5 +1,7 @@
 import type { StudioClient } from "../ipc/client";
-import { type EntityRecord, parseEntityGetBatchResponse } from "./model";
+import type { RecordView } from "../outcome/model";
+import { previewEdits } from "../outcome/usePreview";
+import { type EntityRecord, parseEntityGetBatchResponse, parseEntityGetResponse } from "./model";
 
 export interface NamedRecord {
   readonly record: EntityRecord;
@@ -32,4 +34,32 @@ export async function readRecords(
     read.forEach((record, i) => records.set(record.id, { record, names: names[i] ?? {} }));
   }
   return records;
+}
+
+/** One record as it is. If its outcome can't be worked out, its values still open. */
+export async function readRecord(
+  client: StudioClient,
+  projectId: string,
+  schemaId: string,
+  entityId: string,
+  rev: number,
+): Promise<RecordView> {
+  const asItIs = [{ schemaId, entityId, fields: {} }];
+  const previews = await previewEdits(client, projectId, rev, asItIs, []).catch(() => []);
+  const [preview] = previews;
+  if (preview) return preview.before;
+
+  const raw = await client.invokeCommand("entity_get", {
+    project_id: projectId,
+    schema_id: schemaId,
+    entity_id: entityId,
+    rev,
+  });
+  const parsed = parseEntityGetResponse(raw);
+  if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: parsed.error };
+  const { project_id, rev: readRev, ...detail } = parsed.value;
+  const { schema_id, id } = detail.record;
+  if (project_id !== projectId || readRev !== rev || schema_id !== schemaId || id !== entityId)
+    throw { code: "INVALID_RESPONSE", message: "The reply was for a different record" };
+  return { ...detail, outcome: null };
 }

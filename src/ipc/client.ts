@@ -30,6 +30,16 @@ import {
   parseOutsideAgents,
   parseStudioEvent,
 } from "./contracts";
+import {
+  type MadeUpRecord,
+  PATROL,
+  PATROL_NAMES,
+  PATROL_SCHEMA,
+  patrolError,
+  patrolNotes,
+  patrolView,
+  previewMadeUp,
+} from "./madeUpPatrols";
 
 export type Unsubscribe = () => void;
 
@@ -312,6 +322,7 @@ const shownAs = (display: Partial<FieldDisplay>): FieldDisplay => ({
 
 /** Made-up lists: one short, with a repeated name, and one long enough to search. */
 const PREVIEW_NAMES: Readonly<Record<string, readonly string[]>> = {
+  ...PATROL_NAMES,
   kinds: ["Code (0)", "Text", "Code (2)"],
   banks: Array.from({ length: 24 }, (_, i) => `Bank ${String.fromCharCode(65 + i)}`),
 };
@@ -362,14 +373,25 @@ const PREVIEW_SCHEMAS: EntitySchemasResponse = {
         },
       ],
     },
+    PATROL_SCHEMA,
   ],
 };
 
-const PREVIEW_ITEMS = [
-  { id: "hdr-entry", label: "Header Entry Point" },
-  { id: "hdr-title", label: "ROM Title Block" },
-  { id: "hdr-checksum", label: "Header Complement Check" },
-] as const;
+const PREVIEW_ITEMS: Readonly<Record<string, readonly { id: string; label: string }[]>> = {
+  patrols: [{ id: PATROL.id, label: "Tollgate Patrol" }],
+  rom_sections: [
+    { id: "hdr-entry", label: "Header Entry Point" },
+    { id: "hdr-title", label: "ROM Title Block" },
+    { id: "hdr-checksum", label: "Header Complement Check" },
+  ],
+};
+
+const sectionView = (record: MadeUpRecord) => ({
+  record,
+  names: {},
+  limits: { copies: { min: 1, max: 1, reason: "1 of 1, can't add more yet" } },
+  outcome: null,
+});
 
 const PREVIEW_COMMANDS: readonly CommandMeta[] = [
   {
@@ -414,10 +436,16 @@ export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
   let seq = 0;
-  const records: Record<string, Record<string, unknown>> = {
+  const records: Record<string, Readonly<Record<string, unknown>>> = {
     "hdr-entry": previewSection(0, 0),
     "hdr-title": previewSection(1, 160),
     "hdr-checksum": previewSection(9, 189),
+  };
+  records[PATROL.id] = PATROL.fields;
+  const find = (schema_id: string, id: string): MadeUpRecord => {
+    const fields = records[id];
+    if (fields) return { schema_id, id, fields };
+    throw { code: "NOT_FOUND", message: `There is no record ${id}` } satisfies ErrorPayload;
   };
   const staged = new Map<string, { entityId: string; fields: Record<string, unknown> }>();
 
@@ -439,9 +467,19 @@ export function createPreviewStudioClient(): StudioClient {
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev,
-            record: { schema_id: "rom_sections", id: entityId, fields: { ...records[entityId] } },
-            names: {},
-            limits: { copies: { min: 1, max: 1, reason: "1 of 1, can't add more yet" } },
+            ...(params.schema_id === PATROL.schema_id ? patrolView : sectionView)(
+              find(String(params.schema_id), entityId),
+            ),
+          };
+        case "change_preview":
+          return {
+            project_id: PREVIEW_PROJECT_ID,
+            rev,
+            records: previewMadeUp(params.edits, find, (schemaId) =>
+              schemaId === PATROL.schema_id
+                ? { view: patrolView, error: patrolError, notes: patrolNotes }
+                : { view: sectionView },
+            ),
           };
         case "entity_names": {
           const names = PREVIEW_NAMES[String(params.list)] ?? [];
@@ -474,7 +512,7 @@ export function createPreviewStudioClient(): StudioClient {
         case "entity_search": {
           const schemaId = typeof params.schema_id === "string" ? params.schema_id : "rom_sections";
           const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";
-          const filtered = PREVIEW_ITEMS.filter(
+          const filtered = (PREVIEW_ITEMS[schemaId] ?? []).filter(
             (item) =>
               query.length === 0 ||
               item.label.toLowerCase().includes(query) ||

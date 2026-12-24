@@ -153,6 +153,7 @@ export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>>
       }))}
       readOnly={readOnly || field.constraints.readonly}
       disabled={readOnly || field.constraints.readonly}
+      container={document.body}
       onValueChange={(v) => v !== null && onChange({ kind: "enum", value: v })}
     />
   ),

@@ -62,6 +62,7 @@ function open(project: string, rev: number) {
     listCommands: async () => [],
     subscribeStudioEvents: () => () => {},
     invokeCommand: async (command, { project_id, rev, list }) => {
+      if (command === "change_preview") throw { code: "UNKNOWN_COMMAND", message: "no previews" };
       if (command === "entity_get") {
         const fields = { kind: { kind: "u8", value: 1 } };
         return { project_id, rev, record: { schema_id: "enemies", id: "0", fields } };

@@ -1,0 +1,139 @@
+import { type CSSProperties, useState } from "react";
+import { type FieldValue, fieldValuesEqual } from "../inspector/model";
+import type { EntitySchema } from "../ipc/types";
+import { type PartLinks, Result } from "./Result";
+import { ValueRows, type ValueRowsProps } from "./ValueRows";
+import { type PreviewRecord, isOnlyChoice, isStillThere, labelWithoutGroup } from "./model";
+import { useHighlight } from "./useHighlight";
+import "./result.css";
+
+export interface RecordChangeProps
+  extends Pick<
+    ValueRowsProps,
+    "values" | "names" | "errors" | "source" | "only" | "locked" | "onRawError" | "epoch"
+  > {
+  readonly schema: EntitySchema;
+  readonly preview: PreviewRecord;
+  /** Why the change can't be shown, when previewing itself failed. */
+  readonly failed: string | null;
+  /** True while `preview` still answers an earlier change. */
+  readonly updating?: boolean;
+  /** True when `locked` only lasts until a save or refresh finishes. */
+  readonly waiting?: boolean;
+  readonly saved: boolean;
+  readonly onChange: (field: string, value: FieldValue) => void;
+}
+
+/** The runtime starts a reason with the value's name, which its row already shows. */
+function withoutLabel(reason: string, label: string): string {
+  const start = `${label}: `;
+  if (!reason.startsWith(start)) return reason;
+  const rest = reason.slice(start.length);
+  return rest.charAt(0).toUpperCase() + rest.slice(1);
+}
+
+/** The result on top, and the values that make it underneath. */
+export function RecordChange(p: RecordChangeProps) {
+  const { schema, preview, failed, locked, only, updating = false, waiting = false } = p;
+  const { before, after } = preview;
+  const error = failed === null ? preview.error : null;
+  const highlight = useHighlight();
+  const [opening, setOpening] = useState<{ readonly field: string } | null>(null);
+
+  const base = before.record.fields;
+  const latest = (after ?? before).record.fields;
+  // A member that is removed takes its values with it.
+  const values = Object.fromEntries(
+    Object.entries(p.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
+  );
+  const editable = schema.fields.filter(
+    ({ name, constraints }) =>
+      !constraints.readonly && Object.hasOwn(values, name) && (only?.has(name) ?? true),
+  );
+  const changed = editable.some(({ name }) => !fieldValuesEqual(base[name], values[name]));
+
+  const asked = { ...base, ...preview.edits };
+  const changedSinceAfter = editable.filter(
+    ({ name }) => Object.hasOwn(latest, name) && !fieldValuesEqual(asked[name], latest[name]),
+  );
+  const refusedField =
+    editable.find(({ label }) => error?.startsWith(`${label}: `)) ??
+    (changedSinceAfter.length === 1 ? changedSinceAfter[0] : undefined);
+  const corrected =
+    updating &&
+    refusedField !== undefined &&
+    !fieldValuesEqual(asked[refusedField.name], values[refusedField.name]);
+  const errors =
+    refusedField && error !== null && !corrected
+      ? { [refusedField.name]: withoutLabel(error, refusedField.label), ...p.errors }
+      : p.errors;
+  // A value that already shows its own error explains this one too.
+  const unplaced = refusedField || Object.keys(p.errors).length > 0 ? null : error;
+
+  const now = before.outcome;
+  const next = failed === null ? (after?.outcome ?? null) : null;
+
+  const links: PartLinks = {
+    highlight,
+    paused: locked,
+    onOpen: (field) => setOpening({ field }),
+    labelOf: (name) => {
+      const field = editable.find((f) => f.name === name);
+      const fixed = isOnlyChoice(before.limits[name], base[name], values[name]);
+      return field && !fixed ? labelWithoutGroup(field) : null;
+    },
+  };
+  const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
+
+  return (
+    <div
+      className="crt-record-change"
+      data-result={now ? true : undefined}
+      style={{ "--crt-result-members": members } as CSSProperties}
+    >
+      {(now || unplaced) && (
+        <div className="crt-result-block">
+          {now && (
+            <Result
+              now={now}
+              after={next}
+              failed={failed}
+              split={changed && (after !== null || failed !== null)}
+              saved={p.saved}
+              outOfDate={error !== null && next !== null}
+              updating={updating}
+              links={locked && !waiting ? undefined : links}
+            />
+          )}
+          {unplaced && (
+            <p className="crt-result-reason" role="alert">
+              {unplaced}
+            </p>
+          )}
+        </div>
+      )}
+      <ValueRows
+        schema={schema}
+        base={base}
+        values={values}
+        limits={before.limits}
+        names={p.names}
+        memberTitles={
+          ((changed ? next : null) ?? now)?.members.map(
+            ({ title }, i) => `${i + 1}. ${title.text}`,
+          ) ?? []
+        }
+        notes={preview.notes}
+        errors={errors}
+        source={p.source}
+        only={only}
+        locked={locked}
+        highlight={highlight}
+        opening={opening}
+        onChange={p.onChange}
+        onRawError={p.onRawError}
+        epoch={p.epoch}
+      />
+    </div>
+  );
+}

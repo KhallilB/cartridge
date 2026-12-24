@@ -415,10 +415,10 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
 
     const input = screen.getByRole("combobox", { name: "Search records" });
     await waitFor(() => {
-      expect(screen.getByText("Header Complement Check")).toBeTruthy();
+      expect(screen.getByText("Tollgate Patrol")).toBeTruthy();
     });
 
-    const lastOption = screen.getByRole("button", { name: /Header Complement Check/i });
+    const lastOption = screen.getByRole("button", { name: /Tollgate Patrol/i });
     expect(document.activeElement).toBe(input);
 
     // Shift+Tab from input wraps to last option inside dialog.

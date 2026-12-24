@@ -35,6 +35,10 @@ fn build_libmgba() {
         .filter(|hash| hash.len() == 40 && hash.bytes().all(|b| b"0123456789abcdef".contains(&b)))
         .expect("line 1 of third_party/mgba-build.txt must be `commit` and its 40 digits");
     println!("cargo:rustc-env=MGBA_COMMIT={commit}");
+    assert!(
+        lines.clone().next().is_some(),
+        "third_party/mgba-build.txt has no settings"
+    );
 
     let mut cfg = cmake::Config::new(&mgba_dir);
     for line in lines {

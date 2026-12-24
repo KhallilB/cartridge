@@ -20,6 +20,21 @@
   justify-content: space-between;
 }
 
+/* Named versions share a row until one gets too narrow to read. */
+.hex-versions > * {
+  flex: 1 1 200px;
+}
+/* The number stays in sight however long the name is. */
+.hex-versions .crt-version {
+  display: flex;
+  align-items: baseline;
+  gap: var(--crt-space-2);
+  text-align: start;
+}
+.hex-versions .crt-version-name {
+  -webkit-line-clamp: 1;
+}
+
 .hex-table {
   white-space: pre;
 }

@@ -34,6 +34,7 @@ import type {
   RomLibraryEntry,
   RomProbeResult,
   StudioEvent,
+  VersionName,
 } from "./types";
 
 export * from "./types";
@@ -569,6 +570,21 @@ export function parseCheckpointRecord(raw: unknown): ParseResult<CheckpointRecor
   }
   return ok({ id, project_id, rev, label, kind, summary, blob_sha256, created_at });
 }
+
+function parseVersionName(raw: unknown): ParseResult<VersionName> {
+  if (
+    !isRecord(raw) ||
+    !isNonNegInt(raw.rev) ||
+    !isNonEmpty(raw.name) ||
+    typeof raw.name_by_agent !== "boolean"
+  ) {
+    return fail("invalid version");
+  }
+  return ok({ rev: raw.rev, name: raw.name, byAgent: raw.name_by_agent });
+}
+
+export const parseVersionNames = (raw: unknown): ParseResult<readonly VersionName[]> =>
+  parseArray(raw, "versions", parseVersionName);
 
 export function parseCheckpointListResponse(raw: unknown): ParseResult<CheckpointListResponse> {
   if (!isRecord(raw)) return fail("invalid CheckpointListResponse");

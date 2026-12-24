@@ -8,6 +8,8 @@ import { CoreSample } from "../ui/cartridge/CoreSample";
 import { type RevisionEntry, computeCoreSampleRidges } from "../ui/cartridge/geometry";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { VersionLine } from "./VersionLine";
+import type { VersionNames } from "./useVersionNames";
 import { restoreRevision, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
@@ -17,6 +19,7 @@ export interface RevisionTimelineProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly client: StudioClient;
+  readonly names: VersionNames;
   readonly scheme?: SchemeId;
   readonly onCompareRevision: (rev: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -28,6 +31,7 @@ export function RevisionTimeline({
   projectId,
   headRev,
   client,
+  names,
   scheme = DEFAULT_SCHEME_ID,
   onCompareRevision,
   onCommitted,
@@ -83,10 +87,9 @@ export function RevisionTimeline({
         <RoomyList className="crt-timeline-list">
           {visibleRevs.map((rev) => {
             const ver = formatVersionLabel(rev);
-            const label = rev === headRev ? `${ver} · current` : ver;
             return (
               <li key={rev} className="crt-timeline-row">
-                <span className="crt-voice-counts">{label}</span>
+                <VersionLine rev={rev} names={names} isCurrent={rev === headRev} />
                 {rev < headRev && (
                   <div className="crt-inspector-buttons">
                     <Button

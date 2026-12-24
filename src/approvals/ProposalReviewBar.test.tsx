@@ -218,15 +218,15 @@ describe("ProposalReviewBar", () => {
       />,
     );
     const box = await screen.findByRole("textbox", { name: "Start" });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08zz" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "ROM Sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08000200" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08000300" } });
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "ROM Sections hdr-title");
     unmount();
-    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "ROM Sections hdr-title");
   });
 
   it("rejects a proposal with outlined Reject action (icon + word)", async () => {

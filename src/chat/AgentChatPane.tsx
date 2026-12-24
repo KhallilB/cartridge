@@ -11,6 +11,7 @@ import {
 } from "react";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
@@ -62,7 +63,8 @@ export interface AgentChatPaneProps {
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeCommit?: (run: () => void) => void;
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
   readonly onNotify?: (n: {
     title: string;
     description: string;
@@ -292,7 +294,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             checkpoints={saved.items}
             links={props.links}
             onCommitted={onCommitted}
-            onBeforeApprove={onBeforeCommit}
+            onBeforeCommit={onBeforeCommit}
+            onUnsavedChange={props.onUnsavedChange}
           />
         ) : (
           <p className="crt-chat-aside">Loading a suggestion…</p>

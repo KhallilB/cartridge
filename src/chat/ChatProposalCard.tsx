@@ -12,6 +12,7 @@ import {
 import { useEditedRecords } from "../approvals/useEditedRecords";
 import { editedRecordLabels } from "../approvals/useSuggestedRecords";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
@@ -35,7 +36,8 @@ export interface ChatProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeApprove?: (run: () => void) => void;
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
 /** A suggestion that was turned down or replaced, in one line. */
@@ -76,7 +78,7 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
 
 /** Read against the version it was made for. */
 function Suggestion(props: ChatProposalCardProps) {
-  const { proposal, headRev, links, onCommitted, ...card } = props;
+  const { proposal, headRev, links, onCommitted, onBeforeCommit, ...card } = props;
   const { status, patch_json, expected_revision: madeFor } = proposal;
   const line = useRef<HTMLParagraphElement>(null);
   if (status !== "pending" && status !== "committed")
@@ -119,6 +121,9 @@ function Suggestion(props: ChatProposalCardProps) {
         )
       }
       onCommitted={onCommitted}
+      onBeforeApprove={
+        makesVersion && onBeforeCommit ? (run) => onBeforeCommit(run, proposal.id) : undefined
+      }
       onRejected={() => onCommitted?.(headRev)}
     />
   );

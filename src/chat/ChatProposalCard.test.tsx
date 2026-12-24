@@ -401,7 +401,7 @@ describe("ChatProposalCard", () => {
     const studio = makeStudio();
     let proceed = () => {};
     show(suggest({ 0: LEVEL }), studio, {
-      onBeforeApprove: (run) => {
+      onBeforeCommit: (run) => {
         proceed = run;
       },
     });
@@ -646,7 +646,7 @@ describe("ChatProposalCard", () => {
   it("asks before it approves when the pane wants to", async () => {
     const studio = makeStudio();
     const guard = vi.fn();
-    show(suggest({ 0: LEVEL }), studio, { onBeforeApprove: guard });
+    show(suggest({ 0: LEVEL }), studio, { onBeforeCommit: guard });
     await side("After");
     fireEvent.click(button("Approve"));
     expect(guard).toHaveBeenCalledTimes(1);

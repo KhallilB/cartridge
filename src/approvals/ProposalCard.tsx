@@ -64,7 +64,7 @@ export interface ProposalCardProps {
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports whether the card going away would lose the person's edits. */
-  readonly onUnsavedChange?: (proposalId: string, unsaved: boolean) => void;
+  readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
@@ -217,9 +217,9 @@ export function ProposalCard(p: ProposalCardProps) {
   const { onUnsavedChange } = p;
   const unsaved = open && eligibility.eligible && suggestion.touched;
   useEffect(() => {
-    onUnsavedChange?.(proposal.id, unsaved);
-    return () => onUnsavedChange?.(proposal.id, false);
-  }, [onUnsavedChange, proposal.id, unsaved]);
+    onUnsavedChange?.(proposal.id, unsaved, subject);
+    return () => onUnsavedChange?.(proposal.id, false, subject);
+  }, [onUnsavedChange, proposal.id, unsaved, subject]);
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */

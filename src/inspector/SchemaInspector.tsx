@@ -1,5 +1,5 @@
 import { Badge, Button } from "@kb.ui/react";
-import { type FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
 import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
@@ -15,6 +15,7 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
+import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
   type EntityRecord,
@@ -66,12 +67,12 @@ export interface SchemaInspectorProps {
   readonly canFollow?: () => boolean;
   readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  /** Wraps an approval here, since the new revision resets this draft. */
-  readonly onBeforeCommit?: (run: () => void) => void;
+  /** Wraps every save here, since a new version resets other edits. */
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
   readonly onReload?: () => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
-  /** Reports whether leaving this entity would lose edits. */
-  readonly onUnsavedChange?: (unsaved: boolean) => void;
+  /** Reports whether leaving this record would lose its own edits, or those on a suggestion. */
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
 type SaveState =
@@ -155,31 +156,14 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const changes = allChanges.filter(isKept).length || allChanges.length;
   const saving = saveState.kind === "waiting" || saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
-  const { onUnsavedChange, onBeforeCommit } = p;
+  const { onUnsavedChange, onBeforeCommit = (run: () => void) => run() } = p;
   const unsaved = changes > 0;
   const canDecide = unsaved || saving;
 
-  /** What holds unsaved edits: this draft, and suggestions by id. */
-  const unsavedParts = useRef(new Set<string>());
-  const trackPart = useCallback(
-    (part: string, unsaved: boolean) => {
-      if (unsaved) unsavedParts.current.add(part);
-      else unsavedParts.current.delete(part);
-      onUnsavedChange?.(unsavedParts.current.size > 0);
-    },
-    [onUnsavedChange],
-  );
   useEffect(() => {
-    trackPart(DRAFT, unsaved);
-    return () => trackPart(DRAFT, false);
-  }, [trackPart, unsaved]);
-
-  /** Approving a suggestion saves its own edits, so only the others are worth asking about. */
-  const beforeApprove = (id: string, run: () => void) => {
-    const others = [...unsavedParts.current].some((part) => part !== id);
-    if (others && onBeforeCommit) onBeforeCommit(run);
-    else run();
-  };
+    onUnsavedChange?.(DRAFT, unsaved);
+    return () => onUnsavedChange?.(DRAFT, false);
+  }, [onUnsavedChange, unsaved]);
 
   // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
   useEffect(() => {
@@ -209,7 +193,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
-    setSaveState({ kind: "waiting" });
+    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT);
   };
 
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
@@ -329,8 +313,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={beforeApprove}
-          onUnsavedChange={trackPart}
+          onBeforeApprove={(id, run) => onBeforeCommit(run, id)}
+          onUnsavedChange={onUnsavedChange}
           focusAfter={statusRef}
           onRejected={() => p.onReload?.()}
         />

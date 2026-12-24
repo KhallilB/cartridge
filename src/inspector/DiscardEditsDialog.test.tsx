@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, type StudioClient, createPreviewStudioClient } from "../ipc/client";
 import type { ProjectSnapshot, ProposalSummary } from "../ipc/types";
+import { DiscardEditsDialog } from "./DiscardEditsDialog";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -26,6 +27,37 @@ async function editTitleBlock() {
   fireEvent.change(field, { target: { value: "200" } });
   await screen.findByText("1 change, not saved");
 }
+
+it.each([
+  [
+    { record: true, suggestions: [], leaving: false },
+    "Your changes to this record haven't been saved. Leaving now loses them.",
+  ],
+  [
+    { record: true, suggestions: ["MARA"], leaving: false },
+    "Your changes to this record haven't been saved, and this loses them. It also makes your edits on the suggestion for MARA out of date.",
+  ],
+  [
+    { record: false, suggestions: ["MARA", "3 records"], leaving: false },
+    "This makes your edits on 2 suggestions out of date.",
+  ],
+  [
+    { record: true, suggestions: ["MARA"], leaving: true },
+    "Your changes to this record and your edits on the suggestion for MARA haven't been saved. Leaving now loses them.",
+  ],
+])("says what %j loses", (lost, words) => {
+  const focus = { current: null };
+  render(
+    <DiscardEditsDialog
+      open
+      lost={lost}
+      onKeep={() => {}}
+      onDiscard={() => {}}
+      discardFocusRef={focus}
+    />,
+  );
+  expect(screen.getByText(words)).toBeTruthy();
+});
 
 describe("leaving unsaved inspector edits", () => {
   it("asks before another entity replaces them, and keeps them unless told otherwise", async () => {
@@ -248,5 +280,105 @@ describe("leaving unsaved inspector edits", () => {
     fireEvent.click(within(panel).getByRole("button", { name: button }));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     await waitFor(() => expect(committed).toHaveBeenCalledTimes(1));
+  });
+
+  describe("with edits on a suggestion in the chat", () => {
+    const suggestion = (id: string, entity_id: string, offset: number) =>
+      pending(id, {
+        kind: "byte_patches",
+        schema_id: "rom_sections",
+        entity_id,
+        fields: { offset: { kind: "u32", value: offset } },
+        patches: [{ offset: 160, bytes: [offset] }],
+      });
+
+    async function editInChat() {
+      const preview = createPreviewStudioClient();
+      const committed = vi.fn();
+      const client: StudioClient = {
+        ...preview,
+        invokeCommand: async (name, params) => {
+          if (name === "project_get") {
+            const base = (await preview.invokeCommand(name, params)) as { project: object };
+            return { ...base, project: { ...base.project, head_rev: 1 } };
+          }
+          if (name === "entity_get" || name === "entity_get_batch" || name === "change_preview") {
+            const base = (await preview.invokeCommand(name, { ...params, rev: 0 })) as object;
+            return { ...base, rev: 1 };
+          }
+          if (name === "proposal_list")
+            return [suggestion("p-title", "hdr-title", 14), suggestion("p-entry", "hdr-entry", 6)];
+          if (name === "entity_propose") return { id: "p-own" };
+          if (name === "changes_commit") {
+            committed(params.proposal_id);
+            return { rev: 2 };
+          }
+          return preview.invokeCommand(name, params);
+        },
+      };
+      render(<App client={client} />);
+      const chat = within(await screen.findByRole("main", { name: "Agent chat" }));
+      const card = async (name: string) =>
+        within(await chat.findByRole("article", { name: `Suggestion for ${name}` }));
+      const edited = await card("ROM Title Block");
+      const box = await edited.findByRole<HTMLInputElement>("textbox", { name: "Offset" });
+      fireEvent.change(box, { target: { value: "13" } });
+      return { committed, card, edited, box };
+    }
+    const WORDS = "This makes your edits on the suggestion for ROM Title Block out of date.";
+
+    it("asks before approving another suggestion, and keeps them unless told otherwise", async () => {
+      const { committed, card, box } = await editInChat();
+      const other = await card("Header Entry Point");
+      const approve = other.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+      await waitFor(() => expect(prompt()).toBeNull());
+      expect(box.value).toBe("13");
+      expect(committed).not.toHaveBeenCalled();
+
+      fireEvent.click(approve);
+      fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-entry"));
+    });
+
+    it("doesn't ask when approving that same suggestion, or opening a record", async () => {
+      const { committed, edited } = await editInChat();
+      await pick(/Header Entry Point/);
+      expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();
+      expect(prompt()).toBeNull();
+
+      const approve = edited.getByRole<HTMLButtonElement>("button", { name: "Approve with edits" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+      expect(prompt()).toBeNull();
+    });
+
+    it("asks before a record's own edits are saved, and says what else would be lost", async () => {
+      const { committed } = await editInChat();
+      await pick(/Header Complement Check/);
+      const records = within(screen.getByLabelText("Records panel"));
+      const own = await records.findByRole("textbox", { name: "Offset" });
+      fireEvent.change(own, { target: { value: "200" } });
+      fireEvent.click(await records.findByRole("button", { name: "Save" }));
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      expect(committed).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+    });
+
+    it("asks before approving that suggestion's plain copy in Records", async () => {
+      const { committed } = await editInChat();
+      await pick(/ROM Title Block/);
+      const records = within(screen.getByLabelText("Records panel"));
+      const approve = await records.findByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(approve.disabled).toBe(false));
+      fireEvent.click(approve);
+      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
+      expect(committed).not.toHaveBeenCalled();
+    });
   });
 });

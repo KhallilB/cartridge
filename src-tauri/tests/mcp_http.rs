@@ -1093,6 +1093,38 @@ async fn mcp_returns_domain_failures_as_tool_error_results() {
     .expect("parse structured error payload");
     assert_eq!(err_json["code"], "NOT_FOUND");
 
+    // A place outside the game -> tool result with isError: true and a sentence to act on
+    let (status, resp) = post_mcp(
+        handle.addr(),
+        &manifest.token,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "changes_propose",
+                "arguments": {
+                    "id": "p-outside",
+                    "project_id": "proj-d",
+                    "request_id": "req-outside",
+                    "expected_revision": 0,
+                    "patches": [{ "offset": 0x0100_0000, "bytes": [1] }]
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(resp["result"]["isError"], true);
+    let text = resp["result"]["content"][0]["text"].as_str();
+    let err_json: Value = serde_json::from_str(text.expect("error text")).expect("payload");
+    assert_eq!(err_json["code"], "INVALID_PARAMS");
+    let message = err_json["message"].as_str().expect("message");
+    assert!(
+        message.starts_with("The change at 0x01000000 goes past the end of the game, which is"),
+        "{message}"
+    );
+
     // Non-existent target_revision on revert -> tool result with isError: true and NOT_FOUND
     let (status, resp) = post_mcp(
         handle.addr(),

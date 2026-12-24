@@ -176,14 +176,15 @@ describe("ProposalReviewBar", () => {
         onRejected={onRejected}
       />,
     );
-    expect(screen.getByText("Changes 2 bytes in 1 place")).toBeTruthy();
-    expect(screen.getByText(/This suggestion can't be read/)).toBeTruthy();
+    expect(screen.getByText("Sets 2 bytes in 1 place")).toBeTruthy();
+    expect(screen.getByText(/Part of this suggestion can't be read/)).toBeTruthy();
     expect(screen.getByText("Can't be read")).toBeTruthy();
     const approve = screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Reject" }));
     await waitFor(() => expect(onRejected).toHaveBeenCalledWith("prop-1"));
-    expect(invokeCommand.mock.calls.map(([name]) => name)).toEqual(["changes_reject"]);
+    const sent = invokeCommand.mock.calls.map(([name]) => name);
+    expect(sent).toEqual(["rom_read_region", "changes_reject"]);
   });
 
   it("reports typed text that can't be read yet as unsaved, until it is put right", async () => {

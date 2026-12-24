@@ -1,17 +1,22 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { formatOffset } from "../hex/hexModel";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
+import { type BytePlace, isOutside, placesIn } from "./bytePlaces";
 import {
   type ParsedProposalPayload,
   type RecordEdit,
+  count,
   evaluateProposal,
   isEditTo,
   parseProposalPayload,
+  patchesToShow,
   recordEditsIn,
 } from "./model";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
@@ -29,6 +34,8 @@ export interface ProposalCardProps {
   readonly proposal: ProposalSummary;
   readonly projectId: string;
   readonly headRev: number;
+  /** How many bytes the game has. */
+  readonly romSize?: number;
   readonly schemas?: readonly EntitySchema[];
   /** The record already open around this card, which goes first. */
   readonly openRecord?: EntityRecord;
@@ -42,6 +49,7 @@ export interface ProposalCardProps {
   /** Takes keyboard focus if deciding here makes the whole card go away. */
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
+  readonly onOpenBytes?: (offset: number) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
@@ -52,19 +60,11 @@ export interface ProposalCardProps {
 /** `waiting` lasts until After has caught up with the edits. */
 type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
 
-const count = (n: number, one: string) =>
-  `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
-
 function summarize(
-  payload: ParsedProposalPayload,
+  payload: Exclude<ParsedProposalPayload, { kind: "record_edits" | "byte_patches" }>,
   checkpoints: readonly CheckpointRecord[] = [],
 ): string {
   switch (payload.kind) {
-    // Its records say more, unless this game doesn't list their kind.
-    case "record_edits":
-      return `Changes ${count(payload.totalBytes, "byte")}`;
-    case "byte_patches":
-      return `Changes ${count(payload.totalBytes, "byte")} in ${count(payload.patchCount, "place")}`;
     case "replace_rom":
       return `Replaces the whole game file, made from ${formatVersionLabel(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
     case "revert_to_revision":
@@ -83,7 +83,7 @@ function summarize(
 
 const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
   record_edits: "a record",
-  byte_patches: "raw bytes",
+  byte_patches: "Bytes",
   replace_rom: "the whole game",
   revert_to_revision: "an earlier version",
   checkpoint_pin: "a checkpoint",
@@ -94,6 +94,15 @@ const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
 export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
   edits.length > 1 ? count(edits.length, "record") : undefined;
 
+/** Saving it could only fail. */
+function whyOutside(places: readonly BytePlace[]): string | null {
+  const [first] = places;
+  if (!first) return null;
+  return places.length === 1
+    ? `The place at ${formatOffset(first.offset)} is outside the game`
+    : `${count(places.length, "place")} are outside the game`;
+}
+
 const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 /** Moves keyboard focus here if it was lost, and leaves it alone if it is somewhere. */
@@ -103,7 +112,7 @@ function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
 
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
-  const { proposal, projectId, headRev, schemas, openRecord, client, nowMs } = p;
+  const { proposal, projectId, headRev, romSize, schemas, openRecord, client, nowMs } = p;
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -137,9 +146,17 @@ export function ProposalCard(p: ProposalCardProps) {
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
 
+  const patches = useMemo(() => patchesToShow(parsed, schemas), [parsed, schemas]);
+  const outside = useMemo(
+    () => whyOutside(placesIn(patches ?? []).filter((place) => isOutside(place, romSize))),
+    [patches, romSize],
+  );
+  const notApprovable = eligibility.eligible ? outside : eligibility.label;
+
   const canSave =
     !!client &&
     eligibility.eligible &&
+    outside === null &&
     open &&
     !loading &&
     refused === null &&
@@ -276,9 +293,9 @@ export function ProposalCard(p: ProposalCardProps) {
           {word}
         </Badge>
       </div>
-      {open && !busy && !eligibility.eligible && (
+      {open && !busy && notApprovable !== null && (
         <SlimAlert tone="warning" title="Can't be approved.">
-          {sentence(eligibility.label)}
+          {sentence(notApprovable)}
         </SlimAlert>
       )}
       {failed !== null && failed !== refused && !hasResult && (
@@ -297,8 +314,20 @@ export function ProposalCard(p: ProposalCardProps) {
           onOpenRecord={p.onOpenRecord}
         />
       )}
-      {!listsRecords && payload && (
+      {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
+      )}
+      {patches && (
+        <ByteChange
+          client={client}
+          projectId={projectId}
+          rev={proposal.expected_revision}
+          patches={patches}
+          romSize={romSize}
+          saved={saved}
+          compare={saved || saving || eligibility.eligible || eligibility.reason === "invalid"}
+          onOpenBytes={p.onOpenBytes}
+        />
       )}
       {payload?.kind === "replace_rom" && open && (
         <>

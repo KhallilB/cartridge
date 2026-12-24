@@ -3,7 +3,6 @@
  * The rows use it to stay clear of the result when keyboard focus scrolls to them.
  */
 .crt-record-change {
-  --crt-clear-edge: #e8ebf2;
   --crt-result-picture: 0px;
   --crt-result-title: 40px;
   --crt-result-member: 26px;

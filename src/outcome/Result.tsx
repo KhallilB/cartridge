@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { Sprite } from "./Sprite";
 import type { Outcome, OutcomePicture, OutcomePiece } from "./model";
 import type { Highlight } from "./useHighlight";
 import { type PictureSource, usePictures } from "./usePictures";
+import { useSettled } from "./useSettled";
 
 /** What pressing or pointing at a part of the result does to the value behind it. */
 export interface PartLinks {
@@ -217,20 +218,6 @@ const inWords = ({ main, members }: Outcome, pictured: boolean) => {
     ...rest,
   ].join(", ");
 };
-
-/** Long enough to outlast typing a number or stepping through several. */
-const SETTLE_MS = 600;
-
-/** The latest text, once it has stopped changing. Null means wait for the next one. */
-function useSettled(text: string | null): string {
-  const [settled, setSettled] = useState("");
-  useEffect(() => {
-    if (text === null) return;
-    const timer = setTimeout(() => setSettled(text), SETTLE_MS);
-    return () => clearTimeout(timer);
-  }, [text]);
-  return settled;
-}
 
 export interface ResultProps {
   readonly now: Outcome;

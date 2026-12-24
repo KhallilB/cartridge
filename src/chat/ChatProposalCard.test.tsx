@@ -153,6 +153,7 @@ function show(
       client={client}
       projectId="proj-1"
       headRev={headRev}
+      romSize={256}
       schemas={[SCHEMA]}
       proposal={p}
       {...props}
@@ -594,9 +595,14 @@ describe("ChatProposalCard", () => {
     expect(await screen.findByText("Suggestion for MARA approved with your edits")).toBeTruthy();
   });
 
-  it("counts the bytes when it changes a kind of record this game doesn't list", async () => {
-    show(suggest({ 0: LEVEL }), makeStudio(), { schemas: [] });
-    expect(await screen.findByText("Changes 1 byte")).toBeTruthy();
+  it("shows the bytes when it changes a kind of record this game doesn't list", async () => {
+    const answer = (name: string, { rev, offset, len }: Record<string, unknown>) =>
+      name === "rom_read_region" ? { rev, offset, len, bytes: [9] } : undefined;
+    show(suggest({ 0: LEVEL }), makeStudio({ answer }), { schemas: [] });
+    const at = within(await screen.findByRole("group", { name: /^1 byte, starting 16 bytes/ }));
+    expect(await screen.findByText("Changes 1 byte in 1 place")).toBeTruthy();
+    expect(at.getByRole("figure", { name: "Now" }).textContent).toBe("Now09");
+    expect(at.getByRole("figure", { name: "After" }).textContent).toBe("After03");
     expect(screen.getByRole("article", { name: "Suggestion for patrols 0" })).toBeTruthy();
   });
 

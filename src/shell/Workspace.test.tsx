@@ -554,6 +554,61 @@ describe("tuning", () => {
     await waitFor(() => expect(talk.queryByText("Load this version")).toBeNull());
   });
 
+  it("shows what the agent reads and suggests at the cartridge, and saves the version as it goes in", async () => {
+    const patient = { timeout: 5000 };
+    const { client, emit } = await openWorkspace();
+    fireEvent.click(await within(dock() as HTMLElement).findByRole("button", { name: "Play" }));
+    const controller = () => screen.getByRole("region", { name: "Controller" }).textContent;
+    const cartridge = () => screen.getByRole("button", { name: /^Look inside/ }).ariaLabel;
+    // Stepped by hand: a streamed reply redraws the app per word, too slow for some CI machines.
+    const agentCalls = async (tool: string, params: Record<string, unknown>) => {
+      const result = await client.invokeCommand(tool, { schema_id: "enemies", ...params });
+      emit("agent.tool_call", { turn_id: "t1", call_id: tool, tool, status: "completed", result });
+    };
+    await act(() => agentCalls("entity_get_batch", { entity_ids: ["0", "1", "2"] }));
+    expect(controller()).toContain("Agent has read 3 records");
+    await act(() =>
+      agentCalls("entity_propose", {
+        entity_id: "2",
+        expected_revision: 0,
+        fields: { level: { kind: "u8", value: 12 } },
+      }),
+    );
+    await waitFor(() => expect(controller()).toContain("1 suggestion waiting"), patient);
+
+    const approveIt = await screen.findByRole<HTMLButtonElement>(
+      "button",
+      { name: "Approve" },
+      patient,
+    );
+    await waitFor(() => expect(approveIt.disabled).toBe(false), patient);
+    fireEvent.click(approveIt);
+    await screen.findByRole("heading", { name: "Lantern Keep · v1" }, patient);
+    expect(controller()).not.toContain("suggestion");
+    expect(cartridge()).toContain("Latest version loaded, 0 saved versions");
+    await waitFor(
+      () => expect(cartridge()).toContain("Latest version not loaded, 1 saved version"),
+      patient,
+    );
+  }, 20_000);
+
+  it("does not present the player's own failed save as a suggestion", async () => {
+    const { client } = createFakeStudio();
+    const invoke = client.invokeCommand;
+    client.invokeCommand = async (name, params) => {
+      if (name === "changes_commit") throw { code: "INTERNAL", message: "disk is full" };
+      return invoke(name, params);
+    };
+    render(<App client={client} initialProjectId="fake-dungeon" />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    await editClayKnight();
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("disk is full");
+    expect(screen.queryByText(/suggestion waiting/)).toBeNull();
+    const left = (await invoke("proposal_list", {})) as { status: string }[];
+    expect(left.map((p) => p.status)).toEqual(["rejected"]);
+  });
+
   it("loads the new version with Cmd+R while the preview is hidden", async () => {
     const studio = await openWorkspace();
     fireEvent.click(await within(dock() as HTMLElement).findByRole("button", { name: "Play" }));

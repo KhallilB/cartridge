@@ -13,6 +13,10 @@ export type UniformSetter = (
 export interface DrawOptions {
   readonly clipBottomPx?: number;
   readonly textureSource?: TexImageSource | null;
+  /** A picture that never changes, uploaded once. Pass a new object for a new picture. */
+  readonly staticTexture?: TexImageSource;
+  /** Mixes this frame into the last one instead of replacing it, from 0 to 1. */
+  readonly blend?: number;
 }
 
 export interface SharedWebGL2Compositor {
@@ -78,6 +82,7 @@ export function createWebGL2Compositor(
   let gl: WebGL2RenderingContext | null = null;
   let vao: WebGLVertexArrayObject | null = null;
   let tex: WebGLTexture | null = null;
+  const staticTextures = new Map<TexImageSource, WebGLTexture>();
   let refCount = 0;
   let lost = false;
 
@@ -89,9 +94,11 @@ export function createWebGL2Compositor(
     if (gl) {
       for (const compiled of programs.values()) gl.deleteProgram(compiled.program);
       if (tex) gl.deleteTexture(tex);
+      for (const texture of staticTextures.values()) gl.deleteTexture(texture);
       if (vao) gl.deleteVertexArray(vao);
     }
     programs.clear();
+    staticTextures.clear();
     glCanvas = gl = vao = tex = null;
     lost = false;
   };
@@ -105,6 +112,7 @@ export function createWebGL2Compositor(
   const onRestored = (): void => {
     if (!gl) return;
     programs.clear();
+    staticTextures.clear();
     tex = null;
     vao = gl.createVertexArray();
     lost = !vao;
@@ -139,6 +147,26 @@ export function createWebGL2Compositor(
     if (!compiled) return null;
     programs.set(materialId, compiled);
     return compiled;
+  };
+
+  const bindStatic = (ctx: WebGL2RenderingContext, source: TexImageSource): void => {
+    ctx.activeTexture(ctx.TEXTURE0);
+    const known = staticTextures.get(source);
+    if (known) {
+      ctx.bindTexture(ctx.TEXTURE_2D, known);
+      return;
+    }
+    const texture = ctx.createTexture();
+    if (!texture) return;
+    staticTextures.set(source, texture);
+    ctx.bindTexture(ctx.TEXTURE_2D, texture);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MIN_FILTER, ctx.LINEAR_MIPMAP_LINEAR);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_MAG_FILTER, ctx.LINEAR);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_S, ctx.CLAMP_TO_EDGE);
+    ctx.texParameteri(ctx.TEXTURE_2D, ctx.TEXTURE_WRAP_T, ctx.CLAMP_TO_EDGE);
+    ctx.pixelStorei(ctx.UNPACK_FLIP_Y_WEBGL, 0);
+    ctx.texImage2D(ctx.TEXTURE_2D, 0, ctx.RGBA, ctx.RGBA, ctx.UNSIGNED_BYTE, source);
+    ctx.generateMipmap(ctx.TEXTURE_2D);
   };
 
   return {
@@ -204,13 +232,17 @@ export function createWebGL2Compositor(
           );
         }
       }
+      if (options?.staticTexture) bindStatic(gl, options.staticTexture);
       gl.useProgram(compiled.program);
       gl.bindVertexArray(vao);
       setUniforms(gl, compiled.locs);
       gl.drawArrays(gl.TRIANGLES, 0, 3);
       if (clipBottom > 0) gl.disable(gl.SCISSOR_TEST);
-      targetCtx.clearRect(0, 0, w, h);
+      const blend = options?.blend ?? 1;
+      if (blend < 1) targetCtx.globalAlpha = blend;
+      else targetCtx.clearRect(0, 0, w, h);
       targetCtx.drawImage(glCanvas, 0, glCanvas.height - h, w, h, 0, 0, w, h);
+      if (blend < 1) targetCtx.globalAlpha = 1;
     },
     release(onContextLost) {
       if (onContextLost) lostListeners.delete(onContextLost);

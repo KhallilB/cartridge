@@ -22,34 +22,6 @@
   border-radius: var(--crt-radius-mark);
 }
 
-.emu-agent-overlay {
-  position: absolute;
-  left: var(--crt-space-2);
-  right: var(--crt-space-2);
-  bottom: var(--crt-space-2);
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 4px;
-  pointer-events: none;
-}
-
-.emu-agent-key {
-  padding: 2px 6px;
-  font-size: 11px;
-  font-weight: 600;
-  border-radius: var(--crt-radius-mark);
-  border: 1px solid var(--crt-stone-border);
-  background: color-mix(in srgb, var(--crt-stone-graphite) 84%, transparent);
-  color: var(--kb-color-muted, #96a0b5);
-}
-
-.emu-agent-key[data-active="true"] {
-  border-color: var(--crt-lead-film, var(--kb-color-accent));
-  background: var(--crt-lead-body, var(--kb-color-action));
-  color: #fff;
-}
-
 .emu-stop-agent {
   border: 1px solid var(--crt-stone-border);
 }
@@ -104,22 +76,20 @@
 
 .emu-deck {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--crt-space-2) var(--crt-space-3);
-  padding: var(--crt-space-2) var(--crt-space-3);
+  flex-direction: column;
+  gap: var(--crt-space-2);
+  padding: var(--crt-space-2);
   background: var(--crt-stone-graphite);
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-mark);
 }
 
-.emu-dock {
+.emu-deck-foot {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--crt-space-2);
-  min-width: 0;
+  justify-content: space-between;
+  gap: var(--crt-space-2) var(--crt-space-3);
 }
 
 .emu-dock-meta {

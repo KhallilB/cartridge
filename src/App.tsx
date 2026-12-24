@@ -6,6 +6,7 @@ import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
+import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
@@ -320,6 +321,7 @@ export function App({
     onNotify: notify,
   };
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
+  const agentReads = recordsRead(state.activity, ready?.proposals ?? []);
   const pendingCount = ready?.proposals.filter((p) => p.status === "pending").length ?? 0;
 
   return (
@@ -430,6 +432,8 @@ export function App({
             escapeCloses={escapeCloses}
             onLoadedRevChange={setLoadedRev}
             agentKeys={state.emuAgentKeys}
+            agentReads={agentReads}
+            proposals={ready?.proposals}
             onNotify={notify}
           />
         }

@@ -115,6 +115,7 @@ function parseRecordEdit(
     if (!parsed.ok) return parsed;
     fields[name] = parsed.value;
   }
+  if (Object.keys(fields).length === 0) return { ok: false, error: "nothing is changed" };
   return { ok: true, value: { schemaId, entityId, fields } };
 }
 

@@ -365,15 +365,43 @@ describe("ChatProposalCard", () => {
     expect(seen).toContain("Suggested");
     expect(seen).not.toContain("Saving");
     expect(screen.getByText("Expired")).toBeTruthy();
+    expect(screen.getAllByText(/It has expired/)).toHaveLength(1);
     expect(document.activeElement).toBe(screen.getByRole("article"));
     expect(studio.sent()).toEqual([]);
+  });
+
+  it("says it has expired by itself, and stops taking edits", async () => {
+    show(suggest({ 0: LEVEL }, { expires_at: Math.floor(Date.now() / 1000) + 2 }));
+    await side("After");
+    expect(screen.getByText("Suggested")).toBeTruthy();
+    const words = "It has expired. Ask the agent for a new one.";
+    expect(await screen.findByText(words, {}, { timeout: 4000 })).toBeTruthy();
+    expect(screen.getByText("Expired")).toBeTruthy();
+    expect(button("Approve").disabled).toBe(true);
+    expect(row("level_0").dataset.locked).toBe("true");
+  });
+
+  it("shows what was saved, not edits left on it, once its plain copy is approved", async () => {
+    const stamped = { 0: { ...PATROLS[0], [STAMP]: u8(34) } } as Record<string, Fields>;
+    const suggestion = suggest({ 0: { ...LEVEL, [STAMP]: u8(51) } });
+    const { update } = show(suggestion, makeStudio({ versions: [stamped] }));
+    await side("After");
+    type("Level", "33");
+    expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
+
+    update({ ...suggestion, status: "committed" }, 1);
+    expect(screen.getByText("Approved")).toBeTruthy();
+    expect(await (await side("After")).findByText("Lv 20")).toBeTruthy();
+    expect(row("level_0").textContent).toBe("Level20was 12");
+    expect(screen.getByText("Also changed Rank and badge from 34 to 51.")).toBeTruthy();
+    expect(screen.getByText("2 changes, saved")).toBeTruthy();
   });
 
   it("approves once however often Approve is pressed", async () => {
     const studio = makeStudio();
     let proceed = () => {};
     show(suggest({ 0: LEVEL }), studio, {
-      onBeforeApprove: (run) => {
+      onBeforeCommit: (run) => {
         proceed = run;
       },
     });
@@ -486,6 +514,8 @@ describe("ChatProposalCard", () => {
   it("can't be edited or approved when out of date, and says why", async () => {
     show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 2 });
     expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    // The game may hold something else by now.
+    expect((await side("Before")).getByText("Lv 12")).toBeTruthy();
     expect(
       screen.getByText(/^It was made for the original game, but the game is now v2/),
     ).toBeTruthy();
@@ -618,7 +648,7 @@ describe("ChatProposalCard", () => {
   it("asks before it approves when the pane wants to", async () => {
     const studio = makeStudio();
     const guard = vi.fn();
-    show(suggest({ 0: LEVEL }), studio, { onBeforeApprove: guard });
+    show(suggest({ 0: LEVEL }), studio, { onBeforeCommit: guard });
     await side("After");
     fireEvent.click(button("Approve"));
     expect(guard).toHaveBeenCalledTimes(1);
@@ -636,6 +666,21 @@ describe("ChatProposalCard", () => {
     );
     show(closed);
     expect(await screen.findByText("Suggestion for MARA approved with your edits")).toBeTruthy();
+  });
+
+  it("shows all of a long sentence once it is no longer waiting", () => {
+    const what_changes = "You start with 5 lives, ".repeat(8).trim();
+    const parts = [{ name: "Lives", number: true, can_be_negative: false }];
+    const patch_json = JSON.stringify({
+      kind: "byte_patches",
+      patches: PATCHES,
+      what_changes,
+      parts,
+    });
+    show(suggest({}, { patch_json, status: "rejected" }));
+    const line = screen.getByText(what_changes).closest("p");
+    expect(line?.className).toBe("crt-chat-aside");
+    expect(line?.title).toBe("");
   });
 
   it("shows the bytes when it changes a kind of record this game doesn't list", async () => {
@@ -656,7 +701,10 @@ describe("ChatProposalCard", () => {
     const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
     const patch_json = JSON.stringify({ kind: "checkpoint_pin", rev: 2, label: "Start" });
     show(suggest({}, { patch_json, status: "committed" }), makeStudio(), { links });
-    expect(screen.getByText(/checkpoint "Start"/)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "A checkpoint" })).toBeTruthy();
+    // An agent's name for it can't turn the words around it.
+    expect(screen.getByText("Start").tagName).toBe("BDI");
+    expect(screen.getByRole("article").textContent).toContain('v2 as the checkpoint "Start"');
     expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
   });
 

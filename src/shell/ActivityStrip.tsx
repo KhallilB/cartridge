@@ -1,12 +1,17 @@
 import type { StatusTone } from "@kb.ui/react";
-import { parseProposalPayload, whatChangesIn } from "../approvals/model";
-import type { StudioEvent } from "../ipc/contracts";
+import type { ReactNode } from "react";
+import { SUBJECTS, summarize, useSuggestionWords } from "../approvals/suggestionWords";
+import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
+import type { StudioClient } from "../ipc/client";
+import { type StudioEvent, parseProposalList } from "../ipc/contracts";
+import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { StudioState } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { TOOL_LABELS } from "./ActivityRail";
 import { toolOfPane } from "./agentPane";
 
 export interface ActivityStripProps {
+  readonly client: StudioClient;
   readonly state: StudioState;
 }
 
@@ -37,31 +42,86 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
 
-function summarizeEvent(event: StudioEvent): string {
-  if (isRecord(event.payload)) {
-    const rec = event.payload;
-    if (typeof rec.summary === "string" && rec.summary.trim().length > 0) {
-      return rec.summary;
-    }
-    if (typeof rec.title === "string" && rec.title.trim().length > 0) {
-      return rec.title;
-    }
-    if (typeof rec.patch_json === "string") {
-      const words = whatChangesIn(parseProposalPayload(rec.patch_json));
-      if (words) return words;
-    }
-    if (typeof rec.pane === "string") {
-      const tool = toolOfPane(rec.pane);
-      return tool ? TOOL_LABELS[tool] : rec.pane;
-    }
-    if (typeof rec.rev === "number") {
-      return formatVersionLabel(rec.rev);
-    }
-    if (typeof rec.id === "string" && rec.id.trim().length > 0) {
-      return `ID ${rec.id}`;
-    }
+const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+const POINTER = /^(proposal|undo):/;
+const REWIND = /^Rewind to checkpoint: (.+)$/s;
+
+/** Never an ID: those are for agents. */
+function wordsFor({ kind, payload }: StudioEvent): string | null {
+  if (!isRecord(payload)) return null;
+  const { summary, title, pane, label, rev } = payload;
+  if (kind === "revision.committed") {
+    if (!isText(summary) || POINTER.test(summary)) return null;
+    const checkpoint = REWIND.exec(summary)?.[1];
+    return checkpoint ? `Restores the checkpoint "${checkpoint}" as a new version` : summary;
   }
-  return event.project_id;
+  if (isText(summary)) return summary;
+  if (isText(title)) return title;
+  if (typeof pane === "string") {
+    const tool = toolOfPane(pane);
+    return tool ? TOOL_LABELS[tool] : pane;
+  }
+  if (typeof rev !== "number") return null;
+  const version = formatVersionLabel(rev);
+  return isText(label) ? `${label} · ${version}` : version;
+}
+
+/** The suggestion an event is about, by its ID. */
+function suggestionIdOf({ kind, payload }: StudioEvent): string | null {
+  if (!isRecord(payload)) return null;
+  const { id, proposal_id, summary } = payload;
+  if (kind === "revision.committed")
+    return isText(summary) ? (/^proposal:(.+)$/s.exec(summary)?.[1] ?? null) : null;
+  if (!kind.startsWith("proposal.")) return null;
+  return isText(proposal_id) ? proposal_id : isText(id) ? id : null;
+}
+
+/** An event can arrive before the list that has its suggestion. */
+const suggestionsIn = (activity: readonly StudioEvent[]): readonly ProposalSummary[] =>
+  activity.flatMap(({ kind, payload }) => {
+    const parsed = kind.startsWith("proposal.") ? parseProposalList([payload]) : null;
+    return parsed?.ok ? parsed.value : [];
+  });
+
+function nameOf({ kind, payload }: StudioEvent, suggestion: ProposalSummary | undefined): string {
+  const isOwn = suggestion !== undefined && stagedByPlayer(suggestion);
+  if (kind === "proposal.rejected") {
+    if (isOwn) return "Not saved";
+    if (suggestion?.reject_reason === APPROVED_WITH_EDITS) return "Approved with your edits";
+  }
+  if (kind === "revision.committed" && isRecord(payload) && typeof payload.rev === "number") {
+    const version = formatVersionLabel(payload.rev);
+    return suggestion && !isOwn ? `Approved, saved as ${version}` : `Saved as ${version}`;
+  }
+  return EVENT_NAMES[kind] ?? kind;
+}
+
+/** What a suggestion changes, in its card's words. */
+function SuggestionWords(p: {
+  readonly client: StudioClient;
+  readonly suggestion: ProposalSummary;
+  readonly schemas: readonly EntitySchema[];
+}): ReactNode {
+  const { client, suggestion, schemas } = p;
+  const { project_id } = suggestion;
+  const { parsed, edits, subject, words } = useSuggestionWords(
+    client,
+    project_id,
+    suggestion,
+    schemas,
+  );
+  if (words) return words;
+  if (!parsed.ok) return "This suggestion can't be read.";
+  const { value } = parsed;
+  if (value.kind === "byte_patches") return SUBJECTS.byte_patches;
+  if (value.kind !== "record_edits") return summarize(value);
+  const [edit, ...others] = edits;
+  if (!edit || others.length > 0) return subject;
+  const fields = schemas.find(({ id }) => id === edit.schemaId)?.fields ?? [];
+  const labels = fields.flatMap(({ name, label }) =>
+    Object.hasOwn(edit.fields, name) ? label : [],
+  );
+  return labels.length > 0 ? `${subject}: ${labels.join(", ")}` : subject;
 }
 
 export function streamStatusLabel(state: StudioState): { text: string; tone: StatusTone } {
@@ -83,28 +143,49 @@ export function streamStatusLabel(state: StudioState): { text: string; tone: Sta
   };
 }
 
-export function ActivityStrip({ state }: ActivityStripProps) {
-  const ordered = [...state.activity].reverse();
+const NOTHING = { proposals: [], schemas: [] };
+const loadedIn = ({ connection }: StudioState) =>
+  connection.status === "ready" ? connection : NOTHING;
+
+/** What the list tells, newest first. A person's own edit is told once it is saved or has failed. */
+export function activityRows(state: StudioState) {
+  const known = [...suggestionsIn(state.activity), ...loadedIn(state).proposals];
+  const suggestions = new Map(known.map((suggestion) => [suggestion.id, suggestion]));
+  return state.activity
+    .map((event) => ({ event, suggestion: suggestions.get(suggestionIdOf(event) ?? "") }))
+    .filter(
+      ({ event, suggestion }) =>
+        !(event.kind === "proposal.created" && suggestion && stagedByPlayer(suggestion)),
+    )
+    .reverse();
+}
+
+export function ActivityStrip({ client, state }: ActivityStripProps) {
+  const rows = activityRows(state);
+  const { schemas } = loadedIn(state);
 
   return (
     <section className="wb-activity-well" aria-label="Activity">
-      {ordered.length === 0 ? (
+      {rows.length === 0 ? (
         <p className="wb-empty wb-empty--padded">Nothing has happened yet.</p>
       ) : (
         <ol className="wb-activity-list" aria-label="Activity, newest first">
-          {ordered.map((event) => (
-            <li key={event.seq} className="wb-activity-item">
-              <span className="wb-seq crt-voice-counts">{formatSeq(event.seq)}</span>
-              <span className="wb-kind crt-voice-counts">
-                {EVENT_NAMES[event.kind] ?? event.kind}
-              </span>
-              <bdi
-                className={`wb-summary${event.kind.startsWith("proposal.") ? " crt-one-line" : ""}`}
-              >
-                {summarizeEvent(event)}
-              </bdi>
-            </li>
-          ))}
+          {rows.map(({ event, suggestion }) => {
+            const words = suggestion ? (
+              <SuggestionWords client={client} suggestion={suggestion} schemas={schemas} />
+            ) : (
+              wordsFor(event)
+            );
+            return (
+              <li key={event.seq} className="wb-activity-item">
+                <span className="wb-seq crt-voice-counts">{formatSeq(event.seq)}</span>
+                <span className="wb-kind crt-voice-counts">{nameOf(event, suggestion)}</span>
+                {words && (
+                  <bdi className={`wb-summary${suggestion ? " crt-one-line" : ""}`}>{words}</bdi>
+                )}
+              </li>
+            );
+          })}
         </ol>
       )}
     </section>

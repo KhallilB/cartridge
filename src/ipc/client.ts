@@ -390,6 +390,16 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
       throw { code: "NOT_FOUND", message: `There is no record ${id}` } satisfies ErrorPayload;
     };
   };
+  const namesIn = ({ schema_id, fields }: MadeUpRecord) => {
+    const named = schemas.find(({ id }) => id === schema_id)?.fields ?? [];
+    return Object.fromEntries(
+      named.flatMap(({ name, display }) => {
+        const { value } = (fields[name] ?? {}) as { value?: unknown };
+        const shown = nameLists[display?.names ?? ""]?.[Number(value)];
+        return shown ? [[name, shown]] : [];
+      }),
+    );
+  };
   const proposals = new Map<unknown, ProposalSummary>();
   const suggest = (id: string, change: Readonly<Record<string, unknown>>) =>
     proposals.set(id, {
@@ -445,7 +455,7 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
             project_id: PREVIEW_PROJECT_ID,
             rev: params.rev ?? rev,
             records: ids.map((id) => findAt(params.rev)(kind, id)),
-            names: ids.map(() => ({})),
+            names: ids.map((id) => namesIn(findAt(params.rev)(kind, id))),
             labels: ids.map((id) => nameOf(kind, id)),
           };
         }

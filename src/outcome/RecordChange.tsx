@@ -38,6 +38,8 @@ export interface RecordChangeProps
   /** True when `locked` only lasts until a save or refresh finishes. */
   readonly waiting?: boolean;
   readonly saved: boolean;
+  /** True when the game has a newer version than the one shown as it was. */
+  readonly outdated?: boolean;
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
   readonly onChange: (field: string, value: FieldValue) => void;
@@ -161,7 +163,7 @@ export function RecordChange(p: RecordChangeProps) {
               facts={facts}
               failed={failed}
               split={split}
-              saved={p.saved}
+              past={p.saved || (p.outdated ?? false)}
               pictures={p.pictures}
               state={p.source === "agent" && !p.saved ? "proposed" : "committed"}
               outOfDate={error !== null && next !== null}

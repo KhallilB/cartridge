@@ -11,6 +11,7 @@ import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
 import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
 import { useListedName } from "./useListedName";
+import type { EditGuard } from "./useUnsavedEdits";
 
 type Loaded = {
   readonly status: "ready";
@@ -42,9 +43,9 @@ export function SelectedRecord({
   readonly entityId: string;
   readonly client: StudioClient;
   readonly onReload: () => Promise<void>;
-  readonly onBeforeCommit: (run: () => void) => void;
+  readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   readonly onNotify: (notice: InspectorNotice) => void;
-  readonly onUnsavedChange: (unsaved: boolean) => void;
+  readonly onUnsavedChange: EditGuard["onUnsavedChange"];
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
   readonly canFollow?: () => boolean;

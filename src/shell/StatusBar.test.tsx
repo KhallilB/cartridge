@@ -7,8 +7,9 @@ import { createStudioStore } from "../state/studioStore";
 import { WorkbenchShell, type WorkbenchShellProps } from "./WorkbenchShell";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
 
-function Shell(props: Omit<WorkbenchShellProps, "layout">) {
-  return <WorkbenchShell {...props} layout={useWorkspaceLayout()} />;
+const shellClient = createPreviewStudioClient();
+function Shell(props: Omit<WorkbenchShellProps, "layout" | "client">) {
+  return <WorkbenchShell {...props} client={shellClient} layout={useWorkspaceLayout()} />;
 }
 
 beforeEach(() => {

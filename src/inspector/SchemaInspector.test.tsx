@@ -486,14 +486,14 @@ describe("SchemaInspector", () => {
     expect(ptrInput.value).toBe("not-hex");
     expect(screen.getByText(/Not a hex number/i)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(true);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("draft", true);
 
     const discardBtn = screen.getByRole("button", { name: "Discard" });
     discardBtn.focus();
     fireEvent.click(discardBtn);
     expect((screen.getByLabelText("Entry Pointer") as HTMLInputElement).value).toBe("0x080000C0");
     expect(screen.queryByText(/Not a hex number/i)).toBeNull();
-    expect(onUnsavedChange).toHaveBeenLastCalledWith(false);
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("draft", false);
     expect(screen.queryByRole("button", { name: "Discard" })).toBeNull();
     // The pressed button is gone, so focus stays in the footer instead of leaving the panel.
     expect(document.activeElement).toBe(screen.getByText("No changes"));

@@ -1,17 +1,11 @@
 import { Button } from "@kb.ui/react";
-import { type RefObject, useMemo, useRef } from "react";
-import { ProposalCard, severalRecords } from "../approvals/ProposalCard";
+import { type RefObject, useRef } from "react";
+import { ProposalCard } from "../approvals/ProposalCard";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
-import {
-  firstPatchOffset,
-  parseProposalPayload,
-  patchesToShow,
-  recordEditsIn,
-  whatChangesIn,
-} from "../approvals/model";
-import { useEditedRecords } from "../approvals/useEditedRecords";
-import { editedRecordLabels } from "../approvals/useSuggestedRecords";
-import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
+import { firstPatchOffset, parseProposalPayload, patchesToShow } from "../approvals/model";
+import { useSuggestionWords } from "../approvals/suggestionWords";
+import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
@@ -35,23 +29,26 @@ export interface ChatProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeApprove?: (run: () => void) => void;
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
-/** A suggestion that was turned down or replaced, in one line. */
+/** A suggestion that was turned down or replaced. */
 function ClosedSuggestion(
   p: ChatProposalCardProps & { readonly line: RefObject<HTMLParagraphElement | null> },
 ) {
   const { client, projectId, proposal, schemas, line } = p;
-  const { patch_json, expected_revision, status, reject_reason } = proposal;
-  const parsed = useMemo(() => parseProposalPayload(patch_json), [patch_json]);
-  const edits = useMemo(() => recordEditsIn(parsed), [parsed]);
-  const records = useEditedRecords(client, projectId, expected_revision, edits);
-  const subject = severalRecords(edits) ?? editedRecordLabels(edits, schemas, records)[0];
-  const words = whatChangesIn(parsed);
+  const { status, reject_reason } = proposal;
+  const { subject, words } = useSuggestionWords(client, projectId, proposal, schemas);
+  if (stagedByPlayer(proposal))
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Not saved{subject && `: your change to ${subject}`}
+      </p>
+    );
   if (words)
     return (
-      <p ref={line} tabIndex={-1} className="crt-chat-aside crt-one-line" title={words}>
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
         Suggestion {status}: <bdi>{words}</bdi>
       </p>
     );
@@ -76,7 +73,7 @@ export function ChatProposalCard(props: ChatProposalCardProps) {
 
 /** Read against the version it was made for. */
 function Suggestion(props: ChatProposalCardProps) {
-  const { proposal, headRev, links, onCommitted, ...card } = props;
+  const { proposal, headRev, links, onCommitted, onBeforeCommit, ...card } = props;
   const { status, patch_json, expected_revision: madeFor } = proposal;
   const line = useRef<HTMLParagraphElement>(null);
   if (status !== "pending" && status !== "committed")
@@ -119,6 +116,9 @@ function Suggestion(props: ChatProposalCardProps) {
         )
       }
       onCommitted={onCommitted}
+      onBeforeApprove={
+        makesVersion && onBeforeCommit ? (run) => onBeforeCommit(run, proposal.id) : undefined
+      }
       onRejected={() => onCommitted?.(headRev)}
     />
   );

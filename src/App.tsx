@@ -10,6 +10,7 @@ import { recordsRead } from "./emulator/controller/agentWork";
 import { rowStart } from "./hex/hexModel";
 import { DiscardEditsDialog } from "./inspector/DiscardEditsDialog";
 import { SelectedRecord } from "./inspector/SelectedRecord";
+import { useUnsavedEdits } from "./inspector/useUnsavedEdits";
 import {
   PREVIEW_PROJECT_ID,
   type StudioClient,
@@ -67,16 +68,15 @@ export function App({
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
-  const unsavedEdits = useRef(false);
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits();
   /** Whether an agent may move the drawer now. */
-  const canFollow = useCallback(() => !unsavedEdits.current && !isKeyboardInDrawer(), []);
+  const canFollow = useCallback(() => !edits.hasRecordEdits() && !isKeyboardInDrawer(), [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const layout = useWorkspaceLayout();
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
-  const [heldAction, setHeldAction] = useState<{ readonly run: () => void } | null>(null);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
@@ -103,9 +103,6 @@ export function App({
     return readSchemeOverride(projectId) ?? DEFAULT_SCHEME_ID;
   }, [picked, projectId]);
 
-  const trackUnsaved = useCallback((unsaved: boolean) => {
-    unsavedEdits.current = unsaved;
-  }, []);
   const notify = useCallback(
     (notice: { title: string; description: string; type: "success" | "error" | "info" }) => {
       toastManager.add(notice);
@@ -156,17 +153,11 @@ export function App({
     };
   }, [agent, isReady]);
 
-  /** Runs an action that replaces the open record, asking first if edits would be lost. */
-  const leaveEntity = useCallback((run: () => void) => {
-    if (unsavedEdits.current) setHeldAction({ run });
-    else run();
-  }, []);
-
   // Reopening the same project leaves the connect effect idle, so resync it explicitly.
   const showProject = (id: string) => {
     setAtLibrary(false);
     if (id === targetProjectId) void store.reconnect();
-    else leaveEntity(() => setTargetProjectId(id));
+    else edits.leaveProject(() => setTargetProjectId(id));
   };
 
   const openFromLibrary = (id: string) => {
@@ -223,9 +214,9 @@ export function App({
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
       if (same) show();
-      else leaveEntity(show);
+      else edits.leaveRecord(show);
     },
-    [leaveEntity, openTool, store],
+    [edits, openTool, store],
   );
   const openBytes = useCallback(
     (offset: number, bytesRev: number | null = null) => {
@@ -274,7 +265,7 @@ export function App({
       enabled &&
       focus &&
       (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
-    if (moves) leaveEntity(() => store.setFollowAgent(true));
+    if (moves) edits.leaveRecord(() => store.setFollowAgent(true));
     else store.setFollowAgent(enabled);
   };
 
@@ -306,9 +297,8 @@ export function App({
         title={selection.label}
         client={client}
         onReload={() => store.refresh()}
-        onBeforeCommit={leaveEntity}
+        {...edits.record}
         onNotify={notify}
-        onUnsavedChange={trackUnsaved}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}
@@ -321,7 +311,7 @@ export function App({
 
   const commits = {
     onCommitted: () => store.refresh(),
-    onBeforeCommit: leaveEntity,
+    onBeforeCommit: edits.chat.onBeforeCommit,
     onNotify: notify,
   };
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
@@ -331,6 +321,7 @@ export function App({
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
+        client={client}
         state={state}
         layout={layout}
         schemeId={scheme}
@@ -379,6 +370,7 @@ export function App({
                   escapeCloses={escapeCloses}
                   links={links}
                   onLoadLatest={canPlay ? loadLatest : undefined}
+                  onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}
                 />
               </div>
@@ -417,7 +409,7 @@ export function App({
               )}
               onSelectEntity={(next) => {
                 if (next) return openEntity(next);
-                leaveEntity(() => {
+                edits.leaveRecord(() => {
                   store.selectEntity(null);
                   openTool("entities", { focus: true });
                 });
@@ -497,15 +489,7 @@ export function App({
         pickRom={pickRom}
         onCreated={openFromLibrary}
       />
-      <DiscardEditsDialog
-        open={heldAction !== null}
-        onKeep={() => setHeldAction(null)}
-        onDiscard={() => {
-          setHeldAction(null);
-          heldAction?.run();
-        }}
-        discardFocusRef={discardFocus}
-      />
+      <DiscardEditsDialog {...discardQuestion} discardFocusRef={discardFocus} />
       <CommandPalette
         open={overlay === "palette"}
         client={client}

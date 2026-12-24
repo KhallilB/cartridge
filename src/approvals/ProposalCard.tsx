@@ -1,11 +1,18 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
-import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
-import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
@@ -13,7 +20,6 @@ import { isOutside } from "./bytePlaces";
 import {
   type BytePatch,
   type Description,
-  type ParsedProposalPayload,
   type RecordEdit,
   count,
   evaluateProposal,
@@ -22,12 +28,14 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
   APPROVED_WITH_EDITS,
   commitEdit,
   newRequestId,
   revisionOf,
+  stagedByPlayer,
   whyNotSaved,
 } from "./versionActions";
 import "./approvals.css";
@@ -56,45 +64,11 @@ export interface ProposalCardProps {
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports whether the card going away would lose the person's edits. */
-  readonly onUnsavedChange?: (proposalId: string, unsaved: boolean) => void;
+  readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
 }
 
 /** `waiting` lasts until After has caught up with the edits. */
 type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
-
-function summarize(
-  payload: Exclude<ParsedProposalPayload, { kind: "record_edits" | "byte_patches" }>,
-  checkpoints: readonly CheckpointRecord[] = [],
-): string {
-  switch (payload.kind) {
-    case "replace_rom":
-      return `Replaces the whole game with a changed copy of ${versionInWords(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
-    case "revert_to_revision":
-      return `Restores ${versionInWords(payload.targetRevision)} as a new version`;
-    case "checkpoint_pin":
-      return `Saves ${versionInWords(payload.rev)} as the checkpoint "${payload.label}"`;
-    case "checkpoint_rewind": {
-      const saved = checkpoints.find((c) => c.id === payload.checkpointId);
-      const name = saved
-        ? `the checkpoint "${saved.label}" (${formatVersionLabel(saved.rev)})`
-        : "a checkpoint";
-      return `Restores ${name} as a new version`;
-    }
-  }
-}
-
-const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
-  record_edits: "a record",
-  byte_patches: "This suggestion doesn't say what it changes.",
-  replace_rom: "the whole game",
-  revert_to_revision: "an earlier version",
-  checkpoint_pin: "a checkpoint",
-  checkpoint_rewind: "a checkpoint",
-};
-
-/** What a suggestion for several records is about, or undefined when it changes just one. */
-export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
-  edits.length > 1 ? count(edits.length, "record") : undefined;
 
 /** Saving it could only fail. */
 function whyOutside(
@@ -130,6 +104,21 @@ function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
   if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
 }
 
+/** The longest a timer can wait, in milliseconds. */
+const MAX_WAIT = 2 ** 31 - 1;
+
+/** Draws the card again when its suggestion expires, or when the returned function is called. */
+function useExpiry({ status, expires_at }: ProposalSummary): () => void {
+  const [, draw] = useReducer((times: number) => times + 1, 0);
+  useEffect(() => {
+    const left = expires_at * 1000 - Date.now();
+    if (status !== "pending" || left <= 0 || left > MAX_WAIT) return;
+    const timer = setTimeout(draw, left);
+    return () => clearTimeout(timer);
+  }, [status, expires_at]);
+  return draw;
+}
+
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, romSize, schemas, openRecord, client, nowMs } = p;
@@ -140,10 +129,12 @@ export function ProposalCard(p: ProposalCardProps) {
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
+  const checkAgain = useExpiry(proposal);
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
   const [wasEligible] = useState(eligibility.eligible);
   const saving = phase === "waiting" || phase === "approving";
   const busy = saving || phase === "rejecting";
+  const isOwn = stagedByPlayer(proposal);
   const saved = phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
   const recordEdits = useMemo(() => {
@@ -157,17 +148,16 @@ export function ProposalCard(p: ProposalCardProps) {
     suggested: recordEdits,
     schemas,
     open: open && eligibility.eligible,
+    asSuggested: proposal.status === "committed",
   });
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const subject =
-    severalRecords(recordEdits) ??
-    p.subject ??
-    records[0]?.label ??
-    (payload ? SUBJECTS[payload.kind] : "this game");
+  const named = severalRecords(recordEdits) ?? p.subject ?? records[0]?.label;
+  const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
+  const subject = named ?? unnamed;
   const words = description?.whatChanges;
-  const title = words ?? subject;
+  const title = words ?? named ?? unnamed.charAt(0).toUpperCase() + unnamed.slice(1);
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
 
@@ -192,9 +182,9 @@ export function ProposalCard(p: ProposalCardProps) {
   const { onUnsavedChange } = p;
   const unsaved = open && eligibility.eligible && suggestion.touched;
   useEffect(() => {
-    onUnsavedChange?.(proposal.id, unsaved);
-    return () => onUnsavedChange?.(proposal.id, false);
-  }, [onUnsavedChange, proposal.id, unsaved]);
+    onUnsavedChange?.(proposal.id, unsaved, subject);
+    return () => onUnsavedChange?.(proposal.id, false, subject);
+  }, [onUnsavedChange, proposal.id, unsaved, subject]);
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
@@ -244,20 +234,21 @@ export function ProposalCard(p: ProposalCardProps) {
       }
     } catch (err) {
       setPhase("idle");
-      setError(whyNotSaved(err));
+      // The card itself says when it has expired.
+      if (accept && evaluateProposal(proposal, headRev, nowMs).reason === "expired") checkAgain();
+      else setError(whyNotSaved(err));
     }
   };
 
   const startApproving = () => {
-    // It can expire while the card is on screen.
-    const now = evaluateProposal(proposal, headRev, nowMs);
-    if (!now.eligible) {
-      setError(now.label);
+    setError(null);
+    // It can have expired since the card was drawn, as after the computer slept.
+    if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
+      checkAgain();
       // The pressed button is about to be turned off.
       card.current?.focus({ preventScroll: true });
       return;
     }
-    setError(null);
     decidedHere.current = true;
     // A second press can come before this one is drawn.
     setPhase((current) => (current === "idle" ? "waiting" : current));
@@ -284,11 +275,15 @@ export function ProposalCard(p: ProposalCardProps) {
   );
 
   const word = saved
-    ? "Approved"
+    ? isOwn
+      ? "Saved"
+      : "Approved"
     : saving
       ? "Saving"
       : eligibility.eligible
-        ? "Suggested"
+        ? isOwn
+          ? "Not saved yet"
+          : "Suggested"
         : eligibility.reason === "expired"
           ? "Expired"
           : eligibility.reason === "invalid"
@@ -318,7 +313,11 @@ export function ProposalCard(p: ProposalCardProps) {
       ref={card}
       tabIndex={-1}
       className="crt-proposal-card"
-      aria-label={inBytes ? `Suggestion: ${title}` : `Suggestion for ${subject}`}
+      aria-label={
+        inBytes
+          ? `Suggestion: ${title}`
+          : `${isOwn ? "Your change to" : "Suggestion for"} ${subject}`
+      }
       // Turned down, it lifts away. Approved, it goes into the game below it.
       data-leave={saved ? "sink" : "lift"}
       data-out-of-date={outOfDate || undefined}
@@ -349,6 +348,7 @@ export function ProposalCard(p: ProposalCardProps) {
           locked={!open || busy || !eligibility.eligible}
           waiting={busy}
           saved={saved}
+          outdated={outOfDate && eligibility.reason === "stale"}
           onOpenRecord={p.onOpenRecord}
         />
       )}

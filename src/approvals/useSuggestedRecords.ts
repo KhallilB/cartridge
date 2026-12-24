@@ -105,14 +105,18 @@ interface Suggestion {
   readonly schemas: readonly EntitySchema[] | undefined;
   /** False once it can no longer be edited. */
   readonly open: boolean;
+  /** True once it was saved as the agent suggested it, whatever was still edited on this card. */
+  readonly asSuggested: boolean;
 }
 
 /** A suggestion's records before and after, with what the person changed in it. */
 export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
-  const { client, projectId, rev, suggested, schemas, open } = suggestion;
+  const { client, projectId, rev, suggested, schemas, open, asSuggested } = suggestion;
   /** Null puts a value back to what the game has. */
-  const [changes, setChanges] = useState<ByRecord<FieldValue | null>>({});
-  const [rawErrors, setRawErrors] = useState<ByRecord<string>>({});
+  const [ownChanges, setChanges] = useState<ByRecord<FieldValue | null>>({});
+  const [ownErrors, setRawErrors] = useState<ByRecord<string>>({});
+  const changes = asSuggested ? {} : ownChanges;
+  const rawErrors = asSuggested ? {} : ownErrors;
   const schemaOf = (edit: RecordEdit) => schemas?.find((s) => s.id === edit.schemaId);
   const isReadOnly = (edit: RecordEdit, name: string) =>
     schemaOf(edit)?.fields.find((f) => f.name === name)?.constraints.readonly === true;

@@ -18,6 +18,7 @@
   --crt-result-member: 40px;
   --crt-result-small: 36px;
   --crt-result-lines: 0px;
+  --crt-result-place: 0px;
   --crt-result-facts: var(--crt-result-lines);
   --crt-result-height: calc(
     18px +
@@ -27,8 +28,13 @@
     var(--crt-result-title) +
     var(--crt-result-members) *
     var(--crt-result-member) +
+    var(--crt-result-place) +
     var(--crt-result-facts)
   );
+}
+/* Two lines for a map's name, and one for the square. */
+:where(.crt-record-change[data-place]) > * {
+  --crt-result-place: calc(38px + var(--crt-result-line));
 }
 :where(.crt-record-change[data-portrait]) > * {
   --crt-result-portrait: 136px;
@@ -177,6 +183,46 @@
 }
 .crt-result-main {
   height: var(--crt-result-title, auto);
+}
+.crt-result-place {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  height: var(--crt-result-place);
+}
+.crt-result-place > div {
+  display: flex;
+  justify-content: center;
+  column-gap: var(--crt-space-1);
+  max-width: 100%;
+}
+/* A number is never cut short. */
+.crt-result-place > div > .crt-result-part {
+  flex: none;
+}
+.crt-result-map .crt-result-text > span {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-align: center;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+/* Half of a narrow one gives the name a third line, and across and down one each. */
+@container crt-record (width < 354px) {
+  :where(.crt-record-change[data-place]) > * {
+    --crt-result-place: calc(56px + 2 * var(--crt-result-line));
+  }
+  .crt-result-map .crt-result-text > span {
+    -webkit-line-clamp: 3;
+  }
+  .crt-result-place > div {
+    flex-direction: column;
+    align-items: center;
+  }
 }
 /* The whole part can be pressed. What is seen is the plate inside it. */
 .crt-result-part {
@@ -500,6 +546,23 @@ button.crt-result-part:not([aria-disabled]) {
 .crt-result-side[aria-busy]:not([data-out-of-date]) .crt-sprite {
   transition: opacity 0s 0.4s;
 }
+/* What holds for the record on either side. It scrolls as a reason does. */
+.crt-result-said {
+  max-height: 64px;
+  margin-top: var(--crt-space-1);
+  padding: 0 var(--crt-space-2);
+  overflow: auto;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+}
+.crt-result-said > p {
+  margin: 0;
+}
+.crt-record-change:has(> .crt-result-block > .crt-result-said) {
+  --crt-result-said: 68px;
+}
 /* A long one scrolls, so that rows know how much of them the result can cover. */
 .crt-result-reason {
   max-height: 64px;
@@ -528,6 +591,7 @@ button.crt-result-part:not([aria-disabled]) {
     scroll-margin-top: calc(
       var(--crt-result-height) +
       var(--crt-result-reason, 0px) +
+      var(--crt-result-said, 0px) +
       var(--crt-space-5)
     );
   }
@@ -583,7 +647,8 @@ button.crt-result-part:not([aria-disabled]) {
         var(--crt-space-2) -
         var(--crt-result-title) -
         var(--crt-result-members) *
-        var(--crt-result-member)
+        var(--crt-result-member) -
+        var(--crt-result-place)
       );
       --crt-result-spare: calc(
         var(--crt-result-room) -
@@ -625,7 +690,8 @@ button.crt-result-part:not([aria-disabled]) {
       height: auto;
       min-height: 0;
     }
-    .crt-result-reason {
+    .crt-result-reason,
+    .crt-result-said {
       flex: none;
     }
     .crt-result-picture .crt-sprite {
@@ -639,6 +705,7 @@ button.crt-result-part:not([aria-disabled]) {
         min(
           var(--crt-result-height) +
           var(--crt-result-reason, 0px) +
+          var(--crt-result-said, 0px) +
           var(--crt-space-5),
           var(--crt-result-most) +
           var(--crt-space-2)

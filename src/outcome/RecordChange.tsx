@@ -117,13 +117,16 @@ export function RecordChange(p: RecordChangeProps) {
       return field && !fixed ? field.label : null;
     },
   };
+  const split = changed && (after !== null || failed !== null);
+  // What holds for the record is said once, as it will be when that can be shown.
+  const live = split && failed === null && after ? after : before;
+  const said = [live.outcome?.link_problem, live.shared?.text].filter((text) => text !== undefined);
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
   const pieces = p.pictures ? [now, next] : [];
   const pictured = pieces.some((o) => o?.members.some((member) => member.picture));
   // Only what is saved sets these, so that no change moves the values below.
   const details = now?.main.details.length ?? 0;
   const asFacts = { main: details > 1, members: !pictured };
-  const split = changed && (after !== null || failed !== null);
   const facts = now ? factsOf(now, split ? next : null, asFacts) : [];
   const savedFacts = now ? factsOf(now, null, asFacts) : [];
   // Without any saved ones the first to appear make their own room, as their values do.
@@ -147,6 +150,7 @@ export function RecordChange(p: RecordChangeProps) {
       data-portrait={pieces.some((o) => o?.main.picture) || undefined}
       data-fresh={(!changed && editedAt !== p.savedAt) || undefined}
       data-details={details}
+      data-place={now?.place ? true : undefined}
       data-facts={lines.length > 0 || undefined}
       style={
         {
@@ -156,7 +160,7 @@ export function RecordChange(p: RecordChangeProps) {
         } as CSSProperties
       }
     >
-      {(now || unplaced) && (
+      {(now || unplaced || said.length > 0) && (
         <div className="crt-result-block">
           {now && (
             <Result
@@ -174,6 +178,14 @@ export function RecordChange(p: RecordChangeProps) {
               savedAt={p.savedAt}
               links={locked && !waiting ? undefined : links}
             />
+          )}
+          {said.length > 0 && (
+            <div className="crt-result-said">
+              {said.map((text, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: the problem, then the shared list.
+                <p key={i}>{text}</p>
+              ))}
+            </div>
           )}
           {unplaced && (
             <p className="crt-result-reason" role="alert">

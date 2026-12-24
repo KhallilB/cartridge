@@ -1,5 +1,6 @@
 //! Keeps a project from getting a version that can't be opened again.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use super::{rom_after, ProjectWriter};
@@ -36,14 +37,24 @@ impl ProjectWriter {
     ) -> Result<(i64, Option<i64>), RuntimeError> {
         let pid = pid.to_owned();
         self.exec(move |s, _| {
-            let latest = s.get_project(&pid)?.head_rev;
+            let project = s.get_project(&pid)?;
+            // A bad header is found without hashing the game, which is slow for a big one.
             let opens = |sha256: &str| {
-                let rom = s.blobs().read_verified(sha256);
-                rom.is_ok_and(|rom| platform.probe_header(&rom).is_ok())
+                let rom = s.blobs().read_unverified(sha256);
+                rom.is_ok_and(|rom| {
+                    platform
+                        .probe_header(&rom)
+                        .is_ok_and(|h| h.sha256 == sha256)
+                })
             };
             let versions = s.list_revisions(&pid)?;
-            let newest = versions.iter().rev().find(|v| opens(&v.blob_sha256));
-            Ok((latest, newest.map(|v| v.rev)))
+            let mut tried = BTreeSet::new();
+            let mut games = versions.iter().rev();
+            let newest = games.find(|v| tried.insert(&v.blob_sha256) && opens(&v.blob_sha256));
+            // Opening any version also needs the original game.
+            let original = s.blobs().read_verified(&project.base_blob_sha256);
+            let newest = newest.filter(|_| original.is_ok());
+            Ok((project.head_rev, newest.map(|v| v.rev)))
         })
         .await
     }

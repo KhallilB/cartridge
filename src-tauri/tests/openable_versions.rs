@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
@@ -12,7 +13,7 @@ use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::project::register_project_commands;
 use cartridge_lib::runtime::registry::{CallerKind, CommandContext, CommandRegistry, RuntimeError};
 use cartridge_lib::runtime::writer::{MustOpen, ProjectWriter, ProposalDraft};
-use cartridge_lib::sdk::PlatformAdapter;
+use cartridge_lib::sdk::{ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 use serde_json::{json, Value};
 
 const TITLE: usize = 0xA0;
@@ -88,6 +89,18 @@ impl Studio {
         let catalog = AdapterCatalog::default();
         let opened = self.writer.open_project("p1", platform, catalog).await?;
         Ok(opened.0.head_rev)
+    }
+
+    async fn saved_copy(&self, rev: usize) -> PathBuf {
+        let versions = self.writer.list_revisions("p1").await.expect("versions");
+        let blobs = self.dir.join("blobs").join("sha256");
+        blobs.join(&versions[rev].blob_sha256)
+    }
+
+    async fn way_back(&self) -> Option<i64> {
+        let platform = Arc::clone(&self.platform);
+        let found = self.writer.newest_openable("p1", platform).await;
+        found.expect("find").1
     }
 
     fn saved_games(&self) -> usize {
@@ -236,4 +249,60 @@ async fn asking_again_for_a_stored_suggestion_still_answers_with_it() {
     assert_eq!(again.expect("waiting"), waiting.expect("stored"));
     let again = studio.suggest("saved", 0, new_title()).await;
     assert_eq!(again.expect("saved").status, "committed");
+}
+
+#[tokio::test]
+async fn no_way_back_is_offered_without_the_original_games_saved_copy() {
+    let studio = Studio::unchecked("original").await;
+    studio.save("fine", 0, harmless()).await;
+    studio.save("title", 1, new_title()).await;
+    assert_eq!(studio.way_back().await, Some(1));
+
+    std::fs::remove_file(studio.saved_copy(0).await).expect("remove");
+    assert_eq!(studio.way_back().await, None);
+}
+
+#[tokio::test]
+async fn a_damaged_saved_copy_is_not_offered_as_the_way_back() {
+    let studio = Studio::unchecked("damaged").await;
+    studio.save("fine", 0, harmless()).await;
+    studio.save("title", 1, new_title()).await;
+
+    let copy = studio.saved_copy(1).await;
+    let mut game = std::fs::read(&copy).expect("read");
+    game[0xC1] ^= 1;
+    std::fs::write(&copy, game).expect("damage");
+    assert_eq!(studio.way_back().await, Some(0));
+}
+
+/// Counts how many games are looked at.
+struct Counting(GbaPlatformAdapter, AtomicUsize);
+
+impl PlatformAdapter for Counting {
+    fn probe_header(&self, rom: &[u8]) -> Result<RomHeader, PlatformError> {
+        self.1.fetch_add(1, Ordering::Relaxed);
+        self.0.probe_header(rom)
+    }
+
+    fn read_region(&self, rom: &[u8], offset: usize, len: usize) -> Result<Vec<u8>, PlatformError> {
+        self.0.read_region(rom, offset, len)
+    }
+
+    fn diff(&self, base: &[u8], modified: &[u8]) -> Result<Vec<ByteDiffHunk>, PlatformError> {
+        self.0.diff(base, modified)
+    }
+}
+
+#[tokio::test]
+async fn a_game_saved_as_many_versions_is_looked_at_once() {
+    let studio = Studio::unchecked("once").await;
+    for rev in 0..6 {
+        studio.save(&format!("title-{rev}"), rev, new_title()).await;
+    }
+    let platform = Arc::new(Counting(GbaPlatformAdapter::new(), AtomicUsize::new(0)));
+
+    let found = studio.writer.newest_openable("p1", platform.clone()).await;
+
+    assert_eq!(found.expect("find"), (6, Some(0)));
+    assert_eq!(platform.1.load(Ordering::Relaxed), 2);
 }

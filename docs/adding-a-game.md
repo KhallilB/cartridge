@@ -64,6 +64,14 @@ Give every number a `min` and `max`. Cartridge checks them for people and agents
 - **`names` in the same view** holds the name of each named value in the record. Return it as well as `name_list`: agents and suggestions read it.
 - **`notes`** gets the game with the change already made. What was there before is only in the `before` record.
 
+## Say where values are stored
+
+`locate_fields` gets some places in the game and returns the values stored there, with their records. An agent that compares two versions then reads "Pace bonus, from -5 to -7". You can leave it out: changes are then listed as bytes, and everything else still works.
+
+Leave out a place you aren't sure of. Set `stored` to false for bytes that can change a value but don't hold it, such as one that turns it off.
+
+To test it, change some values, save, and compare the two versions with `rom_diff`. Each value should be in `fields.changes`, and `fields.unnamed` should be empty. [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) does this for two numbers below zero in [`guild.rs`](../src-tauri/tests/made_up/guild.rs).
+
 ## Choose the words
 
 Use the game's own words, and keep labels to one to three words. A `label` must make sense alone, as in "Party size". A `short_label` sits under its group's heading, so don't repeat the heading: "Size" under "Party".

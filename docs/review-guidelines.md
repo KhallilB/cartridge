@@ -43,7 +43,7 @@ Do not use code reviews to repeat what CI already checks (`cargo fmt`, `cargo cl
 - **Runtime-derived commits, never caller ROM blobs (P1):** External commands (`changes_commit`) pass typed IDs (`project_id`, `proposal_id`) and staged `sdk::BytePatch` intents, never raw ROM bytes over JSON. Materialize patches against the verified head blob inside the single-writer runtime so callers cannot overwrite the head with unrelated bytes or send multi-MB JSON arrays.
 - **Runtime-owned clocks (P1):** Never accept `now` or expiry timestamps from IPC or MCP callers. Keep time inside the runtime (`ProjectWriter` with an injected `Clock` for deterministic tests) so callers cannot bypass `PROPOSAL_EXPIRED` or forge revision timestamps.
 - **MCP mediation (P0):** External MCP clients may inspect and propose typed edits, never bypass user approval or write raw ROM bytes directly. Keep MCP bindings localhost-only.
-- **No retail ROMs or copyrighted assets (P0):** Reject `.gba`, `.sav`, `.bps`, or extracted game assets in git. All tests must use clean-room fixtures in `fixtures/`.
+- **No retail ROMs or copyrighted assets (P0):** Reject `.gba`, `.sav`, `.bps`, or extracted game assets in git. Tests use clean-room fixtures in `fixtures/`; see `AGENTS.md` for opt-in real-game tests.
 
 ---
 

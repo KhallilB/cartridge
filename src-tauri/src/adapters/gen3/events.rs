@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 
 use crate::adapters::gen3::map::*;
+use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError, GBA_HEADER_LEN};
 use crate::sdk::*;
 
@@ -213,37 +214,26 @@ pub fn map_events_schema(cfg: &MapEventsConfig) -> EntitySchema {
     }
 }
 
-pub fn list_map_events(
+pub(crate) fn list_map_events(
     rom: &[u8],
     maps: &MapTableConfig,
     events_cfg: &MapEventsConfig,
     trainer_count: usize,
+    names: &MapNames,
 ) -> Result<Vec<EntitySummary>, AdapterError> {
     let mut out = Vec::new();
-    for (bank, &count) in maps.bank_sizes.iter().enumerate() {
-        for map_idx in 0..count {
-            let (_, events) = resolve_object_events(rom, maps, bank, map_idx)?;
-            for (ev_idx, rec) in events.as_chunks::<OBJECT_EVENT_SIZE>().0.iter().enumerate() {
-                let (_, battle) =
-                    resolve_trainer_from_script(rom, u32_at(rec, 0x10)?, events_cfg, trainer_count);
-                out.push(EntitySummary {
-                    id: EntityId::from(format!("{bank}:{map_idx}:{ev_idx}")),
-                    label: event_label(bank, map_idx, rec[0], battle.as_ref()),
-                });
-            }
+    for (bank, map_idx) in maps.places() {
+        let (_, events) = resolve_object_events(rom, maps, bank, map_idx)?;
+        for (ev_idx, rec) in events.as_chunks::<OBJECT_EVENT_SIZE>().0.iter().enumerate() {
+            let (_, battle) =
+                resolve_trainer_from_script(rom, u32_at(rec, 0x10)?, events_cfg, trainer_count);
+            out.push(EntitySummary {
+                id: EntityId::from(format!("{bank}:{map_idx}:{ev_idx}")),
+                label: names.person_on_map((bank, map_idx), rec[0], battle.as_ref()),
+            });
         }
     }
     Ok(out)
-}
-
-pub(super) fn event_label(
-    bank: usize,
-    map_idx: usize,
-    local_id: u8,
-    battle: Option<&FixedBattle>,
-) -> String {
-    let suffix = battle.map_or_else(String::new, |b| format!(" (trainer {})", b.trainer));
-    format!("Map {bank}:{map_idx} NPC #{local_id}{suffix}")
 }
 
 pub fn read_map_event(
@@ -307,8 +297,7 @@ pub(super) fn resolve_object_events<'a>(
     bank: usize,
     map_idx: usize,
 ) -> Result<(usize, &'a [u8]), AdapterError> {
-    let hdr_off = resolve_map_header_offset(rom, cfg, bank, map_idx)?;
-    let events_ptr = u32_at(rom_slice(rom, hdr_off, MAP_HEADER_SIZE)?, 4)?;
+    let events_ptr = u32_at(map_header(rom, cfg, bank, map_idx)?, 4)?;
     if events_ptr == 0 {
         return Ok((0, &[]));
     }
@@ -398,4 +387,4 @@ mod unit_tests;
 
 #[cfg(test)]
 #[path = "events_test.rs"]
-mod tests;
+pub(super) mod tests;

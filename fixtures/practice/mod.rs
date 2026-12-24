@@ -20,6 +20,7 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
         table.offset = offset;
         table.count = 3;
     }
+    profile.name_lists.remove("map_areas");
 }
 
 /// Both sets' tables, one after another, with three 8 by 8 pictures each.

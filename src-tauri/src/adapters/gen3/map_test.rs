@@ -1,4 +1,4 @@
-use super::tests::synthetic_map_rom;
+use super::tests::{synthetic_map_rom, unnamed};
 use super::*;
 use crate::adapters::gen3_engine::{Gen3Adapter, GBA_ROM_BASE_ADDR};
 
@@ -75,7 +75,7 @@ fn shipped_emerald_config_lists_map_19_1_and_takes_palette_6_from_the_secondary_
     let rom = rom_for_shipped_config(cfg);
     let id = EntityId::from("19:1");
 
-    let maps = list_maps(&rom, cfg).expect("list maps");
+    let maps = list_maps(&rom, cfg, &unnamed(&rom, cfg)).expect("list maps");
     assert!(maps.iter().any(|m| m.id == id), "map 19:1 is not listed");
 
     let map = read_map(&rom, cfg, &EntityId::from("0:0")).expect("read map");

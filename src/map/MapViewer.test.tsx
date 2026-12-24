@@ -129,8 +129,8 @@ function makeClient(getRevTid: (rev: number) => string, multiPageMaps = false) {
         rev,
         schema_id: "map_events",
         items: [
-          { id: "0:0:0", label: "Map 0:0 NPC #1" },
-          { id: "0:0:1", label: "Map 0:0 NPC #2" },
+          { id: "0:0:0", label: "Person 1, Map 0:0" },
+          { id: "0:0:1", label: "Person 2, Map 0:0" },
         ],
         total: 2,
         offset: 0,

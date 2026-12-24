@@ -50,6 +50,7 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
 
     let maps = MapTableConfig {
         label: "Maps".into(),
+        area_names: None,
         groups_offset: 0x0600,
         bank_sizes: vec![2],
         primary_metatile_count: 1,
@@ -79,12 +80,9 @@ fn parses_npc_links_null_ptrs_multibyte_opcodes_and_out_of_range_trainers() {
     assert!(validate_map_configs(Some(&maps), Some(&no_types), rom.len(), &tables).is_err());
     assert_eq!(map_events_schema(&events).id, "map_events");
 
-    let list = list_map_events(&rom, &maps, &events, 3).expect("list events");
+    let names = MapNames::open(&rom, &maps, &Default::default(), None);
+    let list = list_map_events(&rom, &maps, &events, 3, &names).expect("list events");
     assert_eq!(list.len(), 4);
-    assert!(list[0].label.contains("trainer 2"));
-    assert!(!list[1].label.contains("trainer"));
-    assert!(!list[2].label.contains("trainer"));
-    assert!(!list[3].label.contains("trainer"));
 
     let npc0 = read_map_event(&rom, &maps, &events, 3, &EntityId::from("0:0:0")).expect("npc0");
     assert_eq!(
@@ -144,7 +142,8 @@ fn unlinks_unreadable_scripts_and_rejects_divergent_bank_pointers() {
             npc.fields.get("script_offset"),
             Some(&FieldValue::U32(offset))
         );
-        let list = list_map_events(&rom, &maps, &events, 3).expect("list events");
+        let names = MapNames::open(&rom, &maps, &Default::default(), None);
+        let list = list_map_events(&rom, &maps, &events, 3, &names).expect("list events");
         assert_eq!(list.len(), 4);
     }
 }

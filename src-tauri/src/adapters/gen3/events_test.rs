@@ -30,12 +30,12 @@ fn compute_gba_checksum(rom: &[u8]) -> u8 {
     0u8.wrapping_sub(sum.wrapping_add(0x19))
 }
 
-fn write_ptr(rom: &mut [u8], off: usize, target_off: usize) {
+pub(crate) fn write_ptr(rom: &mut [u8], off: usize, target_off: usize) {
     let ptr = GBA_ROM_BASE_ADDR + target_off as u32;
     rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
 }
 
-fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
+pub(crate) fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
     let mut rom = vec![0u8; 0x2000];
     rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
     rom[0xBD] = compute_gba_checksum(&rom);
@@ -119,6 +119,7 @@ fn synthetic_map_adapter_fixture() -> (Vec<u8>, Gen3Adapter) {
     trainers.count = 3;
     profile.tables.maps = Some(MapTableConfig {
         label: "Maps".into(),
+        area_names: None,
         groups_offset: 0x0600,
         bank_sizes: vec![1],
         primary_metatile_count: 1,
@@ -149,8 +150,10 @@ fn resolves_npc_events_to_linked_trainer_ids_and_script_offsets() {
         .list_entities(&rom, "map_events")
         .expect("list map_events");
     assert_eq!(events.len(), 2);
-    assert!(events[0].label.contains("trainer 1"));
-    assert!(!events[1].label.contains("trainer"));
+    let trainers = adapter.list_entities(&rom, "trainers");
+    let trainer = &trainers.expect("list trainers")[1].label;
+    assert_eq!(events[0].label, format!("{trainer}, Map 0:0"));
+    assert_eq!(events[1].label, "Person 2, Map 0:0");
 
     let npc = adapter
         .read_entity(&rom, "map_events", &EntityId::from("0:0:0"))

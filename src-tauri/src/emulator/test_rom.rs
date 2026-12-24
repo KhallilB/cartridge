@@ -62,6 +62,29 @@ pub fn build_poke_rom(pokes: &[(u32, u8)]) -> Vec<u8> {
     assemble(b"CHB0", &words)
 }
 
+// Turns sound on, starts a 440 Hz square wave on channel 1, then idles.
+const TONE: [u32; 15] = [
+    0xE3A0_0301, // mov r0, #0x04000000
+    0xE3A0_1080, // mov r1, #0x80
+    0xE1C0_18B4, // strh r1, [r0, #0x84] (SOUNDCNT_X: sound on, must come first)
+    0xE3A0_1CFF, // mov r1, #0xFF00
+    0xE381_1077, // orr r1, r1, #0x77
+    0xE1C0_18B0, // strh r1, [r0, #0x80] (SOUNDCNT_L: full volume, both sides)
+    0xE3A0_1002, // mov r1, #2
+    0xE1C0_18B2, // strh r1, [r0, #0x82] (SOUNDCNT_H: full channel 1-4 output)
+    0xE3A0_1A0F, // mov r1, #0xF000
+    0xE381_1080, // orr r1, r1, #0x80
+    0xE1C0_16B2, // strh r1, [r0, #0x62] (half duty, loudest, no fade)
+    0xE3A0_1C86, // mov r1, #0x8600
+    0xE381_10D6, // orr r1, r1, #0xD6
+    0xE1C0_16B4, // strh r1, [r0, #0x64] (440 Hz, start)
+    0xEAFF_FFFE, // b .
+];
+
+pub fn build_tone_rom() -> Vec<u8> {
+    assemble(b"CHB0", &TONE)
+}
+
 fn assemble(game_code: &[u8; 4], program: &[u32]) -> Vec<u8> {
     let mut rom = build_homebrew_rom();
     rom.resize(512, 0);

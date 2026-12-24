@@ -8,10 +8,9 @@ use serde_json::json;
 
 use crate::runtime::edit_reasons::{plain_reason, read_values, record_names, refuse};
 use crate::runtime::entities::{
-    collect_records, map_adapter_error, merge_edits, read_matched_revision,
+    collect_records, fields_schema, map_adapter_error, merge_edits, read_matched_revision,
     reject_overlapping_patches, require_non_empty, validate_rev, why_not_editable, AdapterCatalog,
     EntityEditItem, MatchedRevision, CHANGES_NOTHING, MAX_ENTITY_BATCH_EDITS, OVERLAPS,
-    VALUE_SHAPE,
 };
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
 use crate::runtime::writer::{apply_patches, check_patches};
@@ -65,7 +64,7 @@ pub(super) fn register_preview_command(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1},
                 "rev": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": {"type": "object", "description": VALUE_SHAPE}}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(0)}}}
             }
         }),
         move |p, c| {

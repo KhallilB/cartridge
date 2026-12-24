@@ -1,4 +1,5 @@
 use crate::adapters::gba_platform::GbaPlatformAdapter;
+use crate::adapters::gen3::pictures::PictureSetConfig;
 use crate::adapters::gen3_engine::{
     encode_gen3_text, Gen3Adapter, Gen3Profile, SignatureCheck, EMERALD_EN_1_0_TOML,
     GBA_ROM_BASE_ADDR,
@@ -6,6 +7,8 @@ use crate::adapters::gen3_engine::{
 use crate::homebrew_fixture::compute_header_checksum;
 use crate::sdk::PlatformAdapter;
 
+/// Left blank, so pictures are off until a test draws them.
+pub(crate) const PICTURE_TABLES_AT: usize = 0x0D00;
 pub(crate) const CLASS_NAMES_AT: usize = 0x0A00;
 pub(crate) const SPECIES_NAMES_AT: usize = 0x0C00;
 
@@ -16,6 +19,18 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
         let table = names.table.as_mut().expect("name table");
         table.offset = offset;
         table.count = 3;
+    }
+}
+
+/// Both sets' tables, one after another, with three 8 by 8 pictures each.
+pub(crate) fn place_picture_tables(profile: &mut Gen3Profile, start: usize) {
+    for (i, set) in ["trainers", "species"].into_iter().enumerate() {
+        let set = profile.picture_sets.get_mut(set).expect("picture set");
+        let PictureSetConfig::CompressedTiles(tiles) = set;
+        tiles.pictures = start + i * 48;
+        tiles.palettes = tiles.pictures + 24;
+        tiles.count = 3;
+        (tiles.width, tiles.height) = (8, 8);
     }
 }
 
@@ -79,6 +94,7 @@ pub fn build_practice_game() -> (Vec<u8>, Gen3Adapter) {
     trainers.offset = 0x0400;
     trainers.count = 3;
     place_name_tables(&mut profile, CLASS_NAMES_AT, SPECIES_NAMES_AT);
+    place_picture_tables(&mut profile, PICTURE_TABLES_AT);
     profile.tables.maps = None;
     profile.tables.map_events = None;
 

@@ -14,14 +14,15 @@ use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
-    notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, NoteConfig,
-    OutcomeConfig,
+    notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, FieldPictures,
+    NoteConfig, OutcomeConfig,
 };
+use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, ProfileMatch,
-    RecordView, RomHeader, StagedEdit,
+    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, Picture,
+    ProfileMatch, RecordView, RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -49,6 +50,8 @@ pub struct Gen3Profile {
     pub tables: ProfileTables,
     #[serde(default)]
     pub name_lists: BTreeMap<String, NameListConfig>,
+    #[serde(default)]
+    pub picture_sets: BTreeMap<String, PictureSetConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -407,13 +410,25 @@ impl GameAdapter for Gen3Adapter {
         list_names(rom, cfg)
     }
 
+    fn picture(&self, rom: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
+        let (set, config) = self
+            .profile
+            .picture_sets
+            .get_key_value(set)
+            .ok_or_else(|| AdapterError::UnknownPicture {
+                set: set.to_owned(),
+                id,
+            })?;
+        PictureReader::open(rom, set, config)?.draw(id)
+    }
+
     fn view_entity(
         &self,
         rom: &[u8],
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
-        self.view_with(rom, &self.field_names(rom, schema_id), schema_id, id)
+        self.view_with(rom, &self.field_links(rom, schema_id), schema_id, id)
     }
 
     fn view_entities<'a>(
@@ -422,10 +437,10 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &'a str,
         ids: &'a [EntityId],
     ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
-        let names = self.field_names(rom, schema_id);
+        let links = self.field_links(rom, schema_id);
         Box::new(
             ids.iter()
-                .map(move |id| self.view_with(rom, &names, schema_id, id)),
+                .map(move |id| self.view_with(rom, &links, schema_id, id)),
         )
     }
 
@@ -637,16 +652,23 @@ impl GameAdapter for Gen3Adapter {
 }
 
 impl Gen3Adapter {
-    fn field_names<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> FieldNames<'a> {
+    fn field_links<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &str,
+    ) -> (FieldNames<'a>, FieldPictures<'a>) {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
-        FieldNames::open(rom, &self.profile.name_lists, fields)
+        (
+            FieldNames::open(rom, &self.profile.name_lists, fields),
+            FieldPictures::open(rom, &self.profile.picture_sets, fields),
+        )
     }
 
     fn view_with(
         &self,
         rom: &[u8],
-        names: &FieldNames<'_>,
+        (names, pictures): &(FieldNames<'_>, FieldPictures<'_>),
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
@@ -656,7 +678,7 @@ impl Gen3Adapter {
         Ok(RecordView {
             names: names.of(&record),
             limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
-            outcome: table.and_then(|t| outcome(t, names, &record)),
+            outcome: table.and_then(|t| outcome(t, names, pictures, &record)),
             record,
         })
     }
@@ -994,6 +1016,7 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
         });
     }
     validate_name_lists(&profile.name_lists, rom_size)?;
+    validate_picture_sets(&profile.picture_sets, rom_size)?;
     for (tid, t) in &profile.tables.records {
         if t.record_size == 0 || t.offset < GBA_HEADER_LEN {
             return Err(ProfileLoadError(format!(
@@ -1068,6 +1091,19 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             if !profile.name_lists.contains_key(list) {
                 return Err(ProfileLoadError(format!(
                     "table '{tid}' uses unknown name list '{list}'"
+                )));
+            }
+        }
+        let species_picture = t.party.as_ref().and_then(|p| p.species_picture.as_ref());
+        for set in t
+            .fields
+            .iter()
+            .filter_map(|f| f.picture.as_ref())
+            .chain(species_picture)
+        {
+            if !profile.picture_sets.contains_key(set) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' uses unknown picture set '{set}'"
                 )));
             }
         }
@@ -1620,8 +1656,8 @@ pub(crate) mod tests {
     use super::*;
     use crate::adapters::gba_platform::GbaPlatformAdapter;
     pub(crate) use crate::practice_fixture::{
-        build_practice_game as synthetic_emerald_fixture, place_name_tables, CLASS_NAMES_AT,
-        SPECIES_NAMES_AT,
+        build_practice_game as synthetic_emerald_fixture, place_name_tables, place_picture_tables,
+        CLASS_NAMES_AT, PICTURE_TABLES_AT, SPECIES_NAMES_AT,
     };
     use crate::sdk::PlatformAdapter;
 

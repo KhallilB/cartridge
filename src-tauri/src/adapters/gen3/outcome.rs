@@ -3,10 +3,11 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
+use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
 use crate::adapters::gen3_engine::{find_field, PartyLayout, ProfileLoadError, TableDescriptor};
 use crate::sdk::{
     EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
-    OutcomeNote, OutcomePart, OutcomePiece,
+    OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
 };
 
 const NAME_SLOT: &str = "{name}";
@@ -64,6 +65,21 @@ pub(crate) fn validate_outcome(
     Ok(())
 }
 
+/// What each field links to. Fields that share a list or set open it once.
+fn open_links<'a, T: Copy>(
+    fields: &'a [FieldDescriptor],
+    link: impl Fn(&'a FieldDescriptor) -> Option<&'a str>,
+    open: impl Fn(&'a str) -> Option<T>,
+) -> Vec<(&'a str, T)> {
+    let mut opened: BTreeMap<&str, Option<T>> = BTreeMap::new();
+    let linked = fields.iter().filter_map(|field| {
+        let id = link(field)?;
+        let target = *opened.entry(id).or_insert_with(|| open(id));
+        Some((field.name.as_str(), target?))
+    });
+    linked.collect()
+}
+
 /// The open name list behind each named field of one schema.
 pub(crate) struct FieldNames<'a>(Vec<(&'a str, NameReader<'a>)>);
 
@@ -74,15 +90,11 @@ impl<'a> FieldNames<'a> {
         lists: &'a BTreeMap<String, NameListConfig>,
         fields: &'a [FieldDescriptor],
     ) -> Self {
-        let mut opened: BTreeMap<&str, Option<NameReader<'a>>> = BTreeMap::new();
-        let named = fields.iter().filter_map(|field| {
-            let list = field.display.names.as_deref()?;
-            let names = *opened
-                .entry(list)
-                .or_insert_with(|| NameReader::open(rom, lists.get(list)?).ok());
-            Some((field.name.as_str(), names?))
-        });
-        Self(named.collect())
+        Self(open_links(
+            fields,
+            |field| field.display.names.as_deref(),
+            |list| NameReader::open(rom, lists.get(list)?).ok(),
+        ))
     }
 
     pub(crate) fn of(&self, record: &EntityRecord) -> BTreeMap<String, String> {
@@ -118,6 +130,43 @@ impl<'a> FieldNames<'a> {
     }
 }
 
+/// The open picture set behind each pictured field of one schema.
+pub(crate) struct FieldPictures<'a>(Vec<(&'a str, PictureReader<'a>)>);
+
+impl<'a> FieldPictures<'a> {
+    /// A set that fails its check is left out, so its fields have no pictures.
+    pub(crate) fn open(
+        rom: &'a [u8],
+        sets: &'a BTreeMap<String, PictureSetConfig>,
+        fields: &'a [FieldDescriptor],
+    ) -> Self {
+        Self(open_links(
+            fields,
+            |field| field.display.picture.as_deref(),
+            |set| {
+                let (id, config) = sets.get_key_value(set)?;
+                PictureReader::open(rom, id, config).ok()
+            },
+        ))
+    }
+
+    fn of(
+        &self,
+        field: &str,
+        names: &FieldNames<'_>,
+        record: &EntityRecord,
+    ) -> Option<OutcomePicture> {
+        let (_, set) = self.0.iter().find(|(f, _)| *f == field)?;
+        let id = number(record.fields.get(field)?).filter(|&id| set.has(id))?;
+        Some(OutcomePicture {
+            set: set.id().to_owned(),
+            id,
+            label: names.shown_or_number(field, id),
+            field: Some(field.to_owned()),
+        })
+    }
+}
+
 fn number(value: &FieldValue) -> Option<u32> {
     match *value {
         FieldValue::U8(v) => Some(v.into()),
@@ -130,6 +179,7 @@ fn number(value: &FieldValue) -> Option<u32> {
 pub(crate) fn outcome(
     table: &TableDescriptor,
     names: &FieldNames<'_>,
+    pictures: &FieldPictures<'_>,
     record: &EntityRecord,
 ) -> Option<Outcome> {
     let cfg = table.outcome.as_ref()?;
@@ -146,7 +196,10 @@ pub(crate) fn outcome(
     };
     Some(Outcome {
         main: OutcomePiece {
-            picture: None,
+            picture: cfg
+                .picture
+                .as_ref()
+                .and_then(|field| pictures.of(field, names, record)),
             title: OutcomePart {
                 text: title,
                 field: cfg.title_field.clone(),
@@ -156,13 +209,14 @@ pub(crate) fn outcome(
         members: table
             .party
             .as_ref()
-            .map_or_else(Vec::new, |party| members(party, names, record)),
+            .map_or_else(Vec::new, |party| members(party, names, pictures, record)),
     })
 }
 
 fn members(
     party: &PartyLayout,
     names: &FieldNames<'_>,
+    pictures: &FieldPictures<'_>,
     record: &EntityRecord,
 ) -> Vec<OutcomePiece> {
     let member = |slot: u8| {
@@ -174,7 +228,7 @@ fn members(
             field: Some(level),
         }];
         Some(OutcomePiece {
-            picture: None,
+            picture: pictures.of(&species, names, record),
             title: OutcomePart {
                 text: names.shown_or_number(&species, value),
                 field: Some(species),

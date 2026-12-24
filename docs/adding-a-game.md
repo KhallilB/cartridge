@@ -29,7 +29,7 @@ Everything here is optional, and each part works without the others. [`boats.rs`
 | Names: `name_list`, and `names` on the value | Words to choose from, such as "Warm" | The number |
 | Title: `outcome.main.title` in `view_entity` | Now and After, headed by the title | With `outcome` but a blank title, the record's name in the list. With no `outcome`, only the values, each with its old value beside the new one |
 | Picture: `picture`, and `outcome.main.picture` | The picture in Now and After. Any size works | The title alone |
-| Members: `outcome.members` | A row for each one, with its own picture and details | The title and picture alone |
+| Members: `outcome.members` | A team side by side when they have pictures. One line for each when they don't | The title and picture alone |
 | Notes: `notes` | A sentence under the value it is about, and a button if it makes an offer | Nothing |
 | Limits: `limits` in `view_entity` | A tighter range for this record, and why | The range in `constraints` |
 | Groups: `group` and `short_label` on the value | Values under headings, with shorter labels | One list with full labels |
@@ -57,7 +57,10 @@ Give every number a `min` and `max`. Cartridge checks them for people and agents
 
 `view_entity` is called for the game as it is and as it would be. Return what a player would notice, worked out from the bytes, not the bytes themselves. A trade that gives 28 Nerve and a bonus of 6 is "34". The bonus is already in the values below, so a detail that only repeats it says nothing new.
 
+- **A team or stats.** Members with pictures are shown as a team, side by side and numbered, because their order matters. Members without pictures are shown as facts: `Pace 35 → 7`. The title is what the stat is called, the first detail is how much there is of it, and any others are smaller beside it.
+- **A main piece with two or more details** shows them as facts too.
 - **`label`** on a detail says what its text is about: `label` "Pace", `text` "35". Use it whenever the text means little alone. "Lasts 28 days" needs none. Leave it out of a stat's first detail, as its title already says it.
+- **`field`** on a part is the value that pressing it opens. It is also how Now and After are matched, so give it whenever one value is behind the part. A label is used next, then its place. A stat's title can leave `field` out or give the same one as its first detail. With a different one, the title counts as a value of its own, as the name of a team's member can be.
 - **`names` in the same view** holds the name of each named value in the record. Return it as well as `name_list`: agents and suggestions read it.
 - **`notes`** gets the game with the change already made. What was there before is only in the `before` record.
 

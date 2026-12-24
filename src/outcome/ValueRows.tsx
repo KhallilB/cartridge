@@ -1,6 +1,6 @@
 import { Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
-import { type FieldValue, formatBytes, withLimit } from "../inspector/model";
+import { type FieldValue, type RecordDetail, formatBytes, withLimit } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
 import { Glide } from "../ui/Glide";
 import { SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
@@ -10,6 +10,7 @@ import {
   type OutcomeNote,
   isOnlyChoice,
   memberName,
+  namesFor,
   numberIn,
   shownValue,
 } from "./model";
@@ -25,6 +26,8 @@ export interface ValueRowsProps {
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly names: ReadonlyMap<string, readonly NameEntry[]>;
+  /** The record before and after, whose own names for what they hold come first. */
+  readonly named?: readonly RecordDetail[];
   /** Where pictures are read from. Without it, a pictured value is chosen from a list. */
   readonly pictures?: PictureSource;
   readonly memberTitles: readonly string[];
@@ -101,7 +104,7 @@ export function ValueRows(p: ValueRowsProps) {
   const [lastOpening, setLastOpening] = useState(opening);
   const present = p.schema.fields.filter((f) => Object.hasOwn(p.values, f.name));
   const groups = groupFields(p, present);
-  const namesOf = (field: FieldDescriptor) => p.names.get(field.display?.names ?? "");
+  const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
 
   const row = (field: FieldDescriptor) => {
     const value = p.values[field.name];

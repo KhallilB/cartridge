@@ -59,12 +59,14 @@ const outcomeOf = (fields: Values): Outcome => ({
   },
   members: [
     {
-      picture: null,
+      picture: { set: "beasts", id: 7, label: "Moss Hound", field: null },
       title: { text: "Moss Hound", field: null },
       details: [{ text: `Lv ${fields.level?.value}`, field: "level" }],
     },
   ],
 });
+/** Pictures that never arrive. */
+const UNREAD = { client: undefined, projectId: "p1", rev: 4 };
 const view = (fields: Values): RecordView => ({
   record: { schema_id: "patrols", id: "0", fields },
   names: {},
@@ -101,6 +103,7 @@ function show(overrides: Overrides = {}) {
         names={NAMES}
         errors={{}}
         source="you"
+        pictures={UNREAD}
         locked={false}
         saved={false}
         {...props}
@@ -253,6 +256,22 @@ describe("RecordChange", () => {
       expect(screen.queryByText(error)).toBeNull();
     },
   );
+
+  it("calls a value what the record calls it, in the row as in the result", () => {
+    const called = (fields: Values, rank: string): RecordView => ({
+      ...view(fields),
+      names: { rank },
+    });
+    const rank = () => screen.getByRole("combobox", { name: "Patrol rank" }).textContent;
+    const { update } = show({ before: called(BASE, "Drummer"), after: null });
+    expect(rank()).toBe("Drummer");
+
+    const values = { rank: num(1) };
+    const after = called({ ...BASE, ...values }, "Night guard");
+    update({ before: called(BASE, "Drummer"), after, values });
+    expect(rank()).toBe("Night guard");
+    expect(screen.getByRole("button", { name: "Put patrol rank back to Drummer" })).toBeTruthy();
+  });
 
   it("hides a removed member's values only while After is good", () => {
     const { level: _, ...rest } = BASE;
@@ -708,6 +727,167 @@ describe("RecordChange", () => {
     const change = document.querySelector<HTMLElement>(".crt-record-change");
     expect(change?.dataset.details).toBe("1");
     expect(side("After").getByText("Tall")).toBeTruthy();
+  });
+
+  describe("with facts", () => {
+    /** Two stats, each with a smaller one, and a title with two details of its own. */
+    const statsOf = (fields: Values): Outcome => {
+      const stat = (name: string, total: number) => ({
+        picture: null,
+        title: { text: name, field: null },
+        details: [{ text: `${total}`, field: "level" }],
+      });
+      const level = Number(fields.level?.value);
+      const pace = stat("Pace", 20 - level);
+      const gain = { text: `${fields.mood?.value}0%`, field: "mood", label: "Gain" };
+      return {
+        main: {
+          picture: null,
+          title: { text: "Mara", field: null },
+          details: [
+            { text: RANKS[Number(fields.rank?.value)] ?? "", field: "rank", label: "Rank" },
+            { text: `${fields.secret?.value} uses`, field: "secret" },
+          ],
+        },
+        members: [stat("Grip", level), { ...pace, details: [...pace.details, gain] }],
+      };
+    };
+    const seen = (fields: Values): RecordView => ({ ...view(fields), outcome: statsOf(fields) });
+    const showFacts = (values: Values, more: Overrides = {}) =>
+      show({ before: seen(BASE), after: seen({ ...BASE, ...values }), values, ...more });
+    const facts = () => result().getAllByRole("listitem");
+    const words = () => facts().map(({ textContent }) => textContent);
+    const plates = () =>
+      [...document.querySelectorAll(".crt-facts .crt-result-plate[data-changed]")].map(
+        ({ textContent }) => textContent,
+      );
+
+    it("lists details and members once, under the name", () => {
+      showFacts({});
+      expect(words()).toEqual(["Rank Scout", "4 uses", "Grip 8", "Pace 12Gain 30%"]);
+      expect(side("Select anything to change it").getByText("Mara")).toBeTruthy();
+      expect(side("Select anything to change it").queryByText(/Scout|Grip/)).toBeNull();
+    });
+
+    it("says what each thing was and is, and marks only what differs", () => {
+      showFacts({ level: num(9) });
+      expect(words()).toEqual(["Rank Scout", "4 uses", "Grip 8 → to 9", "Pace 12 → to 11Gain 30%"]);
+      expect(plates()).toEqual(["9", "11"]);
+      expect(result().getAllByText("Grip")).toHaveLength(1);
+      expect(result().getAllByRole("figure")).toHaveLength(2);
+    });
+
+    it("opens the value behind a fact and lights it from either side", async () => {
+      showFacts({ level: num(9) });
+      const gain = part(/^Gain 30%, change mood$/);
+      fireEvent.pointerEnter(gain);
+      expect(row("mood").hasAttribute("data-pointed")).toBe(true);
+      fireEvent.pointerLeave(gain);
+      fireEvent.click(part(/^Grip 8 to 9, change beast 1 level$/));
+      await waitFor(() => expect(document.activeElement).toBe(level()));
+    });
+
+    it("sets its height by what is saved", () => {
+      const after = seen({ ...BASE, level: num(9) });
+      const extra = { picture: null, title: { text: "Breath", field: null }, details: [] };
+      const members = [...(after.outcome?.members ?? []), extra];
+      const main = (after.outcome ?? statsOf(BASE)).main;
+      const { update } = showFacts({});
+      const lines = () => {
+        const { style } = document.querySelector(".crt-record-change") as HTMLElement;
+        return ["--crt-facts", "--crt-facts-with-more"].map((name) => style.getPropertyValue(name));
+      };
+      expect(lines()).toEqual(["4", "1"]);
+      update({
+        before: seen(BASE),
+        after: { ...after, outcome: { main, members } },
+        values: { level: num(9) },
+      });
+      expect(words().at(-1)).toBe("None → to Breath");
+      expect(lines()).toEqual(["4", "1"]);
+    });
+
+    it("shows what is saved when After can't be shown", () => {
+      showFacts({ level: num(9) }, { after: null, failed: "The game file can't be read" });
+      expect(words()).toEqual(["Rank Scout", "4 uses", "Grip 8", "Pace 12Gain 30%"]);
+      expect(plates()).toEqual([]);
+      expect(side("After").getByText("Can't show this yet")).toBeTruthy();
+    });
+
+    it("keeps the last good After, marked as out of date", () => {
+      const after = seen({ ...BASE, level: num(9) });
+      showFacts({ level: num(200) }, { after, error: "Beast 1 level: must be 1 to 100" });
+      expect(words()[2]).toBe("Grip 8 → to 9");
+      expect(document.querySelector(".crt-facts")?.hasAttribute("data-out-of-date")).toBe(true);
+    });
+
+    it("announces only what changed", () => {
+      vi.useFakeTimers();
+      try {
+        showFacts({ level: num(9) });
+        act(() => vi.advanceTimersByTime(1000));
+        expect(result().getByRole("status").textContent).toBe(
+          "After: Mara, Grip 8 to 9, Pace 12 to 11",
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("keeps a team with pictures side by side", () => {
+      show({ values: { level: num(9) } });
+      expect(result().queryAllByRole("listitem")).toEqual([]);
+      expect(side("Now").getByText("Lv 8")).toBeTruthy();
+      expect(side("After").getByText("Lv 9")).toBeTruthy();
+    });
+
+    it("numbers a team in its headings, and stats only when two share a title", () => {
+      const two: EntitySchema = {
+        ...SCHEMA,
+        fields: SCHEMA.fields.map((field) =>
+          field.name === "mood" ? u8("mood", "Mood", { group: "Beasts", member: 1 }) : field,
+        ),
+      };
+      const headings = () =>
+        screen.getAllByRole("heading", { level: 4 }).map(({ textContent }) => textContent);
+      const named = (titles: readonly string[], picture: boolean): RecordView => {
+        const [hound] = outcomeOf(BASE).members;
+        const members = titles.map((text) => ({
+          picture: picture ? (hound?.picture ?? null) : null,
+          title: { text, field: null },
+          details: [],
+        }));
+        return { ...view(BASE), outcome: { ...outcomeOf(BASE), members } };
+      };
+      const headingsFor = (titles: readonly string[], picture: boolean) => {
+        const seen = named(titles, picture);
+        show({ schema: two, before: seen, after: seen });
+        const found = headings().sort();
+        cleanup();
+        return found;
+      };
+      expect(headingsFor(["Moss Hound", "Marsh Fox"], true)).toEqual([
+        "1. Moss Hound",
+        "2. Marsh Fox",
+      ]);
+      expect(headingsFor(["Grip", "Pace"], false)).toEqual(["Grip", "Pace"]);
+      expect(headingsFor(["Rower", "Rower"], false)).toEqual(["1. Rower", "2. Rower"]);
+    });
+  });
+
+  it("compares a member's details by value, not by place", () => {
+    const [hound] = outcomeOf(BASE).members;
+    const withDetails = (...details: Outcome["main"]["details"]): RecordView => ({
+      ...view(BASE),
+      outcome: { ...outcomeOf(BASE), members: hound ? [{ ...hound, details }] : [] },
+    });
+    const days = { text: "28 days", field: "mood" };
+    show({
+      before: withDetails({ text: "Swift", field: "secret" }, days),
+      after: withDetails(days),
+      values: { secret: num(5) },
+    });
+    expect(isChanged("28 days")).toBe(false);
   });
 
   it("draws only the rows when the record has no outcome", () => {

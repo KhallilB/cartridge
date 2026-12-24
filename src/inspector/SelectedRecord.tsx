@@ -94,6 +94,7 @@ export function SelectedRecord({
       limits={shown.record.limits}
       outcome={shown.record.outcome}
       names={shown.names}
+      ownNames={shown.record.names}
       title={listedName ?? title ?? recordLabel(schema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}

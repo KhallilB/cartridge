@@ -1,0 +1,126 @@
+/* What it is about, what it is now, what it is after, then smaller facts, each in its own column. */
+.crt-facts {
+  grid-column: 1 / -1;
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(28%, 1fr) repeat(3, minmax(0, auto));
+  grid-auto-rows: max-content;
+  align-content: start;
+  justify-self: center;
+  box-sizing: border-box;
+  width: min(100%, 340px);
+  height: var(--crt-result-facts, auto);
+  margin: 0;
+  padding: var(--crt-space-1) 2px 0;
+  overflow: hidden auto;
+  scroll-padding-block: 18px;
+  list-style: none;
+}
+/* There is more past an edge that fades. */
+.crt-facts:is([data-more~="above"], [data-more~="below"]) {
+  --crt-more-above: 0px;
+  --crt-more-below: 0px;
+  mask-image: linear-gradient(
+    transparent,
+    #000 var(--crt-more-above),
+    #000 calc(100% - var(--crt-more-below)),
+    transparent
+  );
+}
+.crt-facts[data-more~="above"] {
+  --crt-more-above: 18px;
+}
+.crt-facts[data-more~="below"] {
+  --crt-more-below: 18px;
+}
+.crt-facts:not(:has(.crt-fact-more)) {
+  width: min(100%, 280px);
+}
+/* With no labels at all there is no left column, so everything centres on the arrows. */
+.crt-facts:not(:has(.crt-fact-label, .crt-fact-more)) {
+  grid-template-columns: minmax(0, 1fr) 0 minmax(0, 1fr) 0;
+  > .crt-fact > .crt-fact-line > .crt-fact-now {
+    justify-content: flex-end;
+  }
+  .crt-fact-line:not([data-changed]) > .crt-result-text {
+    justify-self: center;
+  }
+}
+.crt-facts > .crt-fact {
+  margin: 0;
+}
+.crt-fact,
+.crt-result-part.crt-fact-line {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: subgrid;
+  align-items: center;
+}
+.crt-result-part.crt-fact-line {
+  height: var(--crt-result-line, 24px);
+}
+.crt-fact:has(> .crt-fact-more) > .crt-fact-line {
+  grid-column: 1 / 4;
+}
+.crt-fact-label {
+  overflow: hidden;
+  color: var(--kb-color-muted);
+  text-overflow: ellipsis;
+}
+.crt-fact-line[data-changed] > .crt-fact-label {
+  color: inherit;
+}
+/* Its text is cut before its arrow is. */
+.crt-fact-now {
+  grid-column: 2;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--crt-space-1);
+  min-width: 0;
+  padding-right: var(--crt-space-1);
+  color: var(--kb-color-muted);
+}
+.crt-fact-now > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.crt-fact-line > .crt-result-text {
+  grid-column: 3 / -1;
+  justify-self: start;
+}
+/* Without a label the text itself starts the line. */
+.crt-fact[data-unlabelled] > .crt-fact-line > .crt-fact-now {
+  grid-column: 1 / 3;
+  justify-content: space-between;
+}
+.crt-fact[data-unlabelled] > .crt-fact-line:not([data-changed]) > .crt-result-text {
+  grid-column: 1 / -1;
+  padding-inline: 0;
+}
+/* Wide enough for a change, so the values beside it stay where they are. */
+.crt-fact-more {
+  grid-column: 4;
+  display: flex;
+  gap: var(--crt-space-2);
+  box-sizing: border-box;
+  min-width: 112px;
+  padding-left: var(--crt-space-3);
+  font-size: 12px;
+}
+.crt-fact-more > .crt-fact-line {
+  display: flex;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.crt-fact-more .crt-fact-label {
+  padding-right: var(--crt-space-1);
+}
+@container crt-record (width < 296px) {
+  .crt-fact:has(> .crt-fact-more) > .crt-fact-line {
+    grid-column: 1 / -1;
+  }
+  .crt-fact-more {
+    grid-column: 1 / -1;
+    padding-left: var(--crt-space-2);
+  }
+}

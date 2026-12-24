@@ -245,8 +245,8 @@ describe("IPC boundary parsers (fail-closed)", () => {
       outcome: {
         main: {
           picture: { set: "enemies", id: 1, label: "Beast", field: "kind" },
-          title: { text: "BEAST", field: "kind" },
-          details: [{ text: "Lv 8", field: null }],
+          title: { text: "BEAST", field: "kind", label: null },
+          details: [{ text: "8", field: null, label: "Level" }],
         },
         members: [],
       },

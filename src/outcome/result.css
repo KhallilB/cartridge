@@ -14,8 +14,9 @@
   --crt-result-line: 24px;
   --crt-result-picture: 0px;
   --crt-result-title: 40px;
-  --crt-result-member: 26px;
+  --crt-result-member: 40px;
   --crt-result-small: 36px;
+  --crt-result-facts: 0px;
   --crt-result-height: calc(
     18px +
     2 *
@@ -23,7 +24,8 @@
     var(--crt-result-picture) +
     var(--crt-result-title) +
     var(--crt-result-members) *
-    var(--crt-result-member)
+    var(--crt-result-member) +
+    var(--crt-result-facts)
   );
 }
 :where(.crt-record-change[data-portrait]) > * {
@@ -33,19 +35,15 @@
 :where(.crt-record-change[data-portrait][data-many]) > * {
   --crt-result-picture: 72px;
 }
-:where(.crt-record-change[data-pictured]) > * {
-  --crt-result-member: 40px;
+/* One line for each fact. */
+:where(.crt-record-change[data-facts]) > * {
+  --crt-result-facts: calc(var(--crt-facts) * var(--crt-result-line) + var(--crt-space-1));
 }
 @media (pointer: coarse), (width <= 580px) {
   :where(.crt-record-change) > * {
     --crt-result-line: var(--kb-control-touch-min);
     --crt-result-title: var(--kb-control-touch-min);
-    --crt-result-member: var(--kb-control-touch-min);
   }
-}
-/* Two or more details have no room beside the title, so each gets a line under it. */
-:where(.crt-record-change:not([data-details="0"], [data-details="1"])) > * {
-  --crt-result-title: calc((1 + var(--crt-result-details)) * var(--crt-result-line));
 }
 /* Too narrow for a name beside its details twice over, so they go under it. */
 @container crt-record (width < 296px) {
@@ -55,11 +53,16 @@
   :where(.crt-record-change[data-details="1"]) > * {
     --crt-result-title: calc(2 * var(--crt-result-line));
   }
-  :where(.crt-record-change:not([data-pictured])) > * {
-    --crt-result-member: calc(2 * max(26px, var(--crt-result-line)));
-  }
-  :where(.crt-record-change[data-pictured]) > * {
+  :where(.crt-record-change) > * {
     --crt-result-member: 56px;
+  }
+  /* Smaller facts go under theirs. */
+  :where(.crt-record-change[data-facts]) > * {
+    --crt-result-facts: calc(
+      (var(--crt-facts) + var(--crt-facts-with-more)) *
+      var(--crt-result-line) +
+      var(--crt-space-1)
+    );
   }
 }
 /*
@@ -204,7 +207,6 @@
 }
 .crt-result-title .crt-result-text > span {
   display: -webkit-box;
-  overflow-wrap: anywhere;
   text-align: center;
   white-space: normal;
   -webkit-box-orient: vertical;
@@ -228,12 +230,34 @@
   overflow: hidden auto;
 }
 @container crt-record (width < 296px) {
-  .crt-result-main:has(> :nth-child(2)):not(:has(> :nth-child(3))),
-  .crt-result-member:not(:has(.crt-result-small)) {
+  .crt-result-main:has(> :nth-child(2)):not(:has(> :nth-child(3))) {
     flex-direction: column;
   }
   .crt-result-main:has(> :nth-child(2)) .crt-result-text > span {
     -webkit-line-clamp: 1;
+  }
+}
+
+/* One without a picture in a team that has them. A finger's rows only have room for one line. */
+.crt-result-member:not(:has(.crt-result-small)) > .crt-result-part {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* The name gives way first, down to what a finger can hit. */
+.crt-result-member:not(:has(.crt-result-small)) > .crt-result-part:first-child {
+  flex-shrink: 100;
+  min-width: min(100%, var(--crt-result-line));
+}
+@container crt-record (width < 296px) {
+  @media (pointer: fine) and (width > 580px) {
+    .crt-result-member:not(:has(.crt-result-small)) {
+      flex-wrap: wrap;
+      align-content: center;
+    }
+    .crt-result-member:not(:has(.crt-result-small)) > :first-child {
+      flex-basis: 100%;
+      justify-content: center;
+    }
   }
 }
 
@@ -534,6 +558,37 @@ button.crt-result-part:not([aria-disabled]) {
     }
     .crt-inspector > .crt-record-change[data-tall] .crt-value-row :is(button, input) {
       scroll-margin-top: 0;
+    }
+  }
+}
+/*
+ * With facts it goes by the pane instead: it stays only while it takes at most 45% of it. A top far
+ * above the pane is one it never reaches, so then it scrolls away. That is only true of a sticky one.
+ */
+@media (height >= 720px) {
+  .crt-inspector > .crt-record-change[data-facts] {
+    > * {
+      --crt-result-spare: calc(
+        45cqh -
+        var(--crt-result-height) -
+        var(--crt-result-reason, 0px) -
+        var(--crt-space-1) -
+        var(--crt-space-2)
+      );
+    }
+    > .crt-result-block {
+      position: sticky;
+      top: min(-1 * var(--crt-space-1), 9999 * var(--crt-result-spare));
+    }
+    .crt-value-row :is(button, input) {
+      scroll-margin-top: clamp(
+        0px,
+        9999 *
+        var(--crt-result-spare),
+        var(--crt-result-height) +
+        var(--crt-result-reason, 0px) +
+        var(--crt-space-5)
+      );
     }
   }
 }

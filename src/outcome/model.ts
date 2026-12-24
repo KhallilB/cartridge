@@ -9,7 +9,7 @@ import {
   parseWireField,
   withListedName,
 } from "../inspector/model";
-import type { ParseResult } from "../ipc/types";
+import type { FieldDescriptor, ParseResult } from "../ipc/types";
 
 export interface NameEntry {
   readonly value: number;
@@ -25,6 +25,8 @@ export interface FieldLimit {
 export interface OutcomePart {
   readonly text: string;
   readonly field: string | null;
+  /** What the text is about, as "Pace" is for "35". */
+  readonly label?: string | null;
 }
 
 export interface OutcomePicture {
@@ -97,6 +99,29 @@ export function shownValue(value: FieldValue | undefined, names?: readonly NameE
   return names.find((entry) => entry.value === n)?.name ?? `${n}, Unknown`;
 }
 
+/** A value's list of names, with what these records call the ones they hold. The last one wins. */
+export function namesFor(
+  { name, display }: FieldDescriptor,
+  lists: ReadonlyMap<string, readonly NameEntry[]> | null,
+  records: readonly RecordDetail[],
+): readonly NameEntry[] | undefined {
+  const list = lists?.get(display?.names ?? "");
+  if (!list) return undefined;
+  const own = records.flatMap(({ record, names }) => {
+    const value = numberIn(record.fields[name]);
+    const called = names[name];
+    return value === null || called === undefined ? [] : { value, name: called };
+  });
+  const isListed = (entry: NameEntry) =>
+    list.some(({ value, name }) => value === entry.value && name === entry.name);
+  if (own.every(isListed)) return list;
+  const all = new Map([...list, ...own].map((entry) => [entry.value, entry.name]));
+  return [...all].map(([value, name]) => ({ value, name }));
+}
+
+export const partInWords = ({ label, text }: Pick<OutcomePart, "label" | "text">): string =>
+  label ? `${label} ${text}` : text;
+
 /** What to call a member the game gives no name. */
 export const memberName = (group: string | null | undefined, member: number): string =>
   `${group ?? "Member"} ${member + 1}`;
@@ -112,7 +137,7 @@ export function withTitles(
   return { main: named(main, record), members: members.map((m, i) => named(m, memberAt(i))) };
 }
 
-const isField = (v: unknown): v is string | null => v === null || typeof v === "string";
+const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
 
 function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
   if (!Array.isArray(raw)) return null;
@@ -130,14 +155,15 @@ const readName = (raw: unknown): NameEntry | null =>
     ? { value: raw.value, name: raw.name }
     : null;
 
-const readPart = (raw: unknown): OutcomePart | null =>
-  isObj(raw) && typeof raw.text === "string" && isField(raw.field)
-    ? { text: raw.text, field: raw.field }
-    : null;
+function readPart(raw: unknown): OutcomePart | null {
+  if (!isObj(raw) || typeof raw.text !== "string" || !isTextOrNull(raw.field)) return null;
+  const { text, field, label = null } = raw;
+  return isTextOrNull(label) ? { text, field, label } : null;
+}
 
 function readPicture(raw: unknown): OutcomePicture | null {
   if (!isObj(raw) || typeof raw.set !== "string" || !isCount(raw.id)) return null;
-  if (typeof raw.label !== "string" || !isField(raw.field)) return null;
+  if (typeof raw.label !== "string" || !isTextOrNull(raw.field)) return null;
   return { set: raw.set, id: raw.id, label: raw.label, field: raw.field };
 }
 
@@ -224,5 +250,6 @@ export function parseNameList(raw: unknown): ParseResult<{
     typeof raw.list !== "string"
   )
     return { ok: false, error: "The names couldn't be read" };
-  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, list: raw.list, names } };
+  const { project_id, rev, list } = raw;
+  return { ok: true, value: { project_id, rev, list, names } };
 }

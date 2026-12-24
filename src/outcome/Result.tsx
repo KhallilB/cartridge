@@ -1,59 +1,20 @@
-import { type ReactNode, type Ref, useState } from "react";
+import { type Ref, useState } from "react";
 import { Swap } from "../ui/Swap";
+import { FactList } from "./FactList";
+import { Part, type PartLinks, Text } from "./Part";
 import { Sprite } from "./Sprite";
-import type { Outcome, OutcomePicture, OutcomePiece } from "./model";
-import type { Highlight } from "./useHighlight";
+import { type Fact, factInWords, isChanged, matchParts } from "./facts";
+import {
+  type Outcome,
+  type OutcomePart,
+  type OutcomePicture,
+  type OutcomePiece,
+  partInWords,
+} from "./model";
 import { type PictureSource, usePictures } from "./usePictures";
 import { useSettled } from "./useSettled";
 import { useSplit } from "./useSplit";
 import "./result.css";
-
-/** What pressing or pointing at a part of the result does to the value behind it. */
-export interface PartLinks {
-  /** The value's name, or null when it can't be changed here. */
-  readonly labelOf: (field: string) => string | null;
-  readonly highlight: Highlight;
-  /** True while a save or refresh finishes, when parts stay but open nothing. */
-  readonly paused: boolean;
-  readonly onOpen: (field: string) => void;
-}
-
-interface PartProps {
-  readonly field: string | null;
-  /** What it shows, in words. */
-  readonly text: string;
-  readonly links?: PartLinks;
-  readonly className: string;
-  /** Whether it differs from before the change, or undefined when nothing is compared. */
-  readonly changed?: boolean;
-  readonly children: ReactNode;
-}
-
-function Part({ field, text, links, className, changed, children }: PartProps) {
-  const shared = {
-    className: `crt-result-part crt-press ${className}`,
-    "data-same": changed === false || undefined,
-    "data-changed": changed || undefined,
-  };
-  const label = field === null ? null : links?.labelOf(field);
-  if (!links || field === null || !label) return <span {...shared}>{children}</span>;
-  return (
-    <button
-      type="button"
-      {...shared}
-      data-pointed={links.highlight.has(field) || undefined}
-      aria-disabled={links.paused || undefined}
-      aria-label={`${text}, change ${label.toLowerCase()}`}
-      onPointerEnter={() => links.highlight.onHover(field)}
-      onPointerLeave={() => links.highlight.onHover(null)}
-      onFocus={() => links.highlight.onFocus(field)}
-      onBlur={() => links.highlight.onFocus(null)}
-      onClick={() => links.paused || links.onOpen(field)}
-    >
-      {children}
-    </button>
-  );
-}
 
 /** Null when it can't be read, and undefined until it has been. */
 function usePicture(source: PictureSource, { set, id }: OutcomePicture) {
@@ -130,29 +91,21 @@ interface PieceProps {
   readonly pictures?: PictureSource;
 }
 
-interface TextProps {
-  readonly children: string;
-  readonly changed?: boolean;
-}
-
-/** Its plate shows once it differs. */
-const Text = ({ children, changed }: TextProps) => (
-  <Swap
-    value={children}
-    className="crt-result-text crt-result-plate"
-    data-changed={changed || undefined}
-  >
-    {children}
-  </Swap>
-);
-
 function Piece({ piece, was, compared, links, titleClass, pictures }: PieceProps) {
   const { title, details, picture } = piece;
-  const differs = (now: string, before?: string) => (compared ? now !== before : undefined);
-  const renamed = differs(title.text, was?.title.text);
+  const old = matchParts(was?.details ?? [], details);
+  const differs = (now: OutcomePart, before?: OutcomePart) =>
+    compared ? !before || partInWords(now) !== partInWords(before) : undefined;
+  const renamed = differs(title, was?.title);
   return (
     <>
-      <Part {...title} links={links} className={titleClass} changed={renamed}>
+      <Part
+        field={title.field}
+        text={partInWords(title)}
+        links={links}
+        className={titleClass}
+        changed={renamed}
+      >
         {pictures && picture && (
           <span
             className="crt-result-small crt-result-plate"
@@ -161,20 +114,22 @@ function Piece({ piece, was, compared, links, titleClass, pictures }: PieceProps
             <Picture picture={picture} source={pictures} scale={0.5} />
           </span>
         )}
-        <Text changed={renamed}>{title.text}</Text>
+        <Text changed={renamed}>{partInWords(title)}</Text>
       </Part>
       {details.map((detail, i) => {
-        const changed = differs(detail.text, was?.details[i]?.text);
+        const text = partInWords(detail);
+        const changed = differs(detail, old[i]);
         return (
           <Part
             // biome-ignore lint/suspicious/noArrayIndexKey: a detail is known only by its place.
             key={i}
-            {...detail}
+            field={detail.field}
+            text={text}
             links={links}
             className="crt-voice-counts"
             changed={changed}
           >
-            <Text changed={changed}>{detail.text}</Text>
+            <Text changed={changed}>{text}</Text>
           </Part>
         );
       })}
@@ -266,20 +221,26 @@ function Side(p: SideProps) {
   );
 }
 
-const inWords = ({ main, members }: Outcome, pictured: boolean) => {
+const inWords = ({ main, members }: Outcome, pictured: boolean, facts: readonly Fact[]) => {
   const [first, ...rest] = [main, ...members].map(({ title, details }) =>
-    [title, ...details].map(({ text }) => text).join(" "),
+    [title, ...details].map(partInWords).join(" "),
   );
   return [
     first,
     ...(pictured && main.picture ? [`${main.picture.label} picture`] : []),
     ...rest,
+    ...facts
+      .flatMap((fact) => [fact, ...(fact.more ?? [])])
+      .filter(isChanged)
+      .map(factInWords),
   ].join(", ");
 };
 
 export interface ResultProps {
   readonly now: Outcome;
   readonly after: Outcome | null;
+  /** What is shown once for both sides, under them. */
+  readonly facts: readonly Fact[];
   /** Why the change can't be shown, when previewing itself failed. */
   readonly failed: string | null;
   /** True once a change has an After, or a reason it can't be shown. */
@@ -299,10 +260,11 @@ export interface ResultProps {
 
 /** What a record looks like in the game: one picture, or Now and After once something changes. */
 export function Result(p: ResultProps) {
-  const { now, after, split, outOfDate, updating, links } = p;
+  const { now, after, facts, split, outOfDate, updating, links } = p;
   const shared = { split, pictures: p.pictures };
   const pictured = useIsPictured(p.pictures, after?.main.picture ?? null);
-  const news = split && after && links && !outOfDate ? `After: ${inWords(after, pictured)}` : "";
+  const news =
+    split && after && links && !outOfDate ? `After: ${inWords(after, pictured, facts)}` : "";
   const announced = useSettled(updating ? null : news);
   const sides = useSplit(split, p.savedAt);
   return (
@@ -332,6 +294,14 @@ export function Result(p: ResultProps) {
         outOfDate={split && outOfDate}
         updating={split && updating}
       />
+      {facts.length > 0 && (
+        <FactList
+          facts={facts}
+          compared={split && after !== null}
+          links={links}
+          outOfDate={split && outOfDate}
+        />
+      )}
       <output className="crt-sr-only">{announced}</output>
     </section>
   );

@@ -577,6 +577,27 @@ describe("ChatProposalCard", () => {
     expect(studio.sent()[0]?.[1].fields).toEqual({ level_0: u8(33) });
   });
 
+  it("calls a read-only value what the record calls it", async () => {
+    const stamped = { 0: { ...PATROLS[0], [STAMP]: u8(1) } } as Record<string, Fields>;
+    const studio = makeStudio({ versions: [stamped] });
+    const client: StudioClient = {
+      ...studio.client,
+      invokeCommand: async (name, params) => {
+        const reply = await studio.client.invokeCommand(name, params);
+        if (name !== "change_preview") return reply;
+        const { records, ...rest } = reply as { records: { before: object }[] };
+        const named = (view: object) => ({ ...view, names: { [STAMP]: "Lost seal" } });
+        return { ...rest, records: records.map((r) => ({ ...r, before: named(r.before) })) };
+      },
+    };
+    const display = SCHEMA.fields.find((f) => f.name === "rank")?.display;
+    const fields = SCHEMA.fields.map((f) => (f.name === STAMP ? { ...f, display } : f));
+    const schemas = [{ ...SCHEMA, fields }];
+    show(suggest({ 0: { ...LEVEL, [STAMP]: u8(2) } }), { client }, { schemas });
+    const words = "Also changes Rank and badge from Lost seal to Captain.";
+    expect(await screen.findByText(words)).toBeTruthy();
+  });
+
   it("asks before it approves when the pane wants to", async () => {
     const studio = makeStudio();
     const guard = vi.fn();

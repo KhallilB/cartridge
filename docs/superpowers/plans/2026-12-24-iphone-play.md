@@ -65,7 +65,7 @@
 | 2 Desktop sound | none | 12 Plug-in controllers | 5, 8 |
 | 3 Play-test game | 2 | 13 Session and files | 6, 11, 12 |
 | 4 One mGBA build | none | 14 The app plays | 3, 10, 13 |
-| 5 GameCore | 2, 4 | 15 Controller motion | 8, 9 |
+| 5 GameCore | 2, 4 | 15 Controller motion | 5, 8, 9 |
 | 6 Moment as bytes | 4 | 16 Controller picture | 14, 15 |
 | 7 Proof and CI | 3, 5, 6 | 17 Dock and cartridge | 16 |
 | 8 Shared numbers | 4 | 18 Haptics and controls screen | 14 |
@@ -137,7 +137,7 @@ void     cc_pin_clock(cc_core *, int64_t unix_seconds);              // for test
 ```
 
 - [ ] **Step 1:** Move the flags. `build.rs` reads the file, watches it with `rerun-if-changed`, and stops with a clear message on a line without `=`. Run `cargo test -p cartridge emulator`. Expected: the same tests pass as before.
-- [ ] **Step 2:** Write `build-core.sh`: `iphoneos` arm64, `iphonesimulator` arm64 and Mac arm64 + x86_64, in parallel, then `ios/build/CartridgeCore.xcframework`. It stops when the submodule is missing or its commit isn't the one in the file, and does nothing when neither the flags, the shim nor the commit changed.
+- [ ] **Step 2:** Write `build-core.sh`: `iphoneos` arm64, `iphonesimulator` arm64 and Mac arm64 + x86_64, in parallel, then `ios/build/CartridgeCore.xcframework`. It stops when the submodule is missing or its commit isn't the one in the file, and does nothing when neither the flags, the shim nor the commit changed. `--self-test` proves the three refusals with made-up inputs and builds nothing.
 - [ ] **Step 3:** Failing tests that call the C layer directly, with the homebrew game's words built in the test: red, then green while A is held; alpha is 255 everywhere; a 100-byte file is refused; a state of the wrong length is refused; two states of the same moment are equal byte for byte; version is 7 and the commit matches the file.
 - [ ] **Step 4:** Implement the C layer. Silent logger first, volume `0x100`, state buffers zeroed and aligned inside it.
 - [ ] **Step 5:** Run `ios/scripts/build-core.sh && swift test --package-path ios/CartridgeKit`. Expected: pass. Commit: `feat(ios): build the desktop's emulator for iPhone`
@@ -328,7 +328,7 @@ public enum PadButton: String, Codable, CaseIterable, Sendable { case south, eas
 public struct PadState: Equatable, Sendable { public var pressed: Set<PadButton>; public var stick: SIMD2<Float> }
 public enum AppAction: String, Codable, CaseIterable, Sendable { case fast, tray, loadVersion }
 public struct ControllerMap: Codable, Equatable, Sendable { public static let nintendo, xbox: ControllerMap
-  public var keys: [String: PadButton]; public var actions: [AppAction: PadButton]; public var deadZone: Float }
+  public var keys: [String: PadButton]; public var actions: [String: PadButton]; public var deadZone: Float }   // names as text, so unknown ones can be skipped
 public struct InputMixer { public init()
   public mutating func touch(_: KeySet, at time: Double)        // a tap lasts at least 0.080 s
   public mutating func pad(_: PadState?, map: ControllerMap)
@@ -357,7 +357,12 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside
   public func resume(); public func pause(_ reason: PauseReason)
   public var speed: Int                           // 1, 2, 4
-  public func leaveForeground() }                 // returns after the files are written
+  public func leaveForeground()                   // returns after the files are written
+  // From the drawing thread:
+  public nonisolated func screenRefreshed(at time: Double, interval: Double)       // wakes the game's thread
+  public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer) -> Void)
+  // From the audio thread:
+  public nonisolated let sound: SoundRing }       // already stretched to the speaker's rate
 public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft, leftApp }
 public struct SaveFiles: Sendable { public init(folder: URL)
   public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
@@ -400,7 +405,7 @@ public struct ControllerPose: Equatable, Sendable { public struct Pulse: Equatab
 
 ### Task 16: The controller's picture
 
-**Found:** B2, B3, C2 to C6. **Files:** Create `…/Look/{ControllerRenderer,FlatController}.swift`, `…/Look/Controller.metal.txt`, `…/Look/key-marks.png` (made by `scripts/shared-fixtures.mjs`), `ios/Cartridge/ControllerView.swift`, approved pictures in `ios/CartridgeKit/Tests/CartridgeKitTests/Approved/`. Modify `THIRD_PARTY_LICENSES.md` if the font's marks ship.
+**Found:** B2, B3, C2 to C6. **Files:** Create `…/Look/{ControllerRenderer,FlatController}.swift`, `…/Look/Controller.metal.txt`, `…/Look/key-marks.png` (made once from `src/emulator/controller/glyphs.ts` in a browser, since Node has no canvas), `ios/Cartridge/ControllerView.swift`, approved pictures in `ios/CartridgeKit/Tests/CartridgeKitTests/Approved/`. Modify `THIRD_PARTY_LICENSES.md` if the font's marks ship.
 
 - [ ] **Step 1:** Port the shapes, light and materials, with the settings `ControllerScene` gives. Leave out the agent's colours and sheets.
 - [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.

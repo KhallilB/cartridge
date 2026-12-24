@@ -16,6 +16,7 @@ use crate::runtime::registry::{
     add, parse, require_between, require_non_empty, require_not_negative, to_json, CallerKind,
     CommandRegistry, RiskLevel, RuntimeError,
 };
+use crate::runtime::version_names::{name_versions, MAX_REVISION_LIST_LIMIT};
 use crate::runtime::writer::probe_rom_bytes;
 pub use crate::runtime::writer::{
     LayerSummary, PagedList, ProjectListItem, ProjectListResponse, RomLibraryEntry,
@@ -108,6 +109,14 @@ struct RenameParams {
 #[serde(deny_unknown_fields)]
 struct ProjectIdParams {
     project_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RevisionListParams {
+    project_id: String,
+    before_rev: Option<i64>,
+    limit: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -407,7 +416,9 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
-    let (p_caps, c_diff) = (Arc::clone(&platform), catalog.clone());
+    let p_caps = Arc::clone(&platform);
+    let games = (platform, catalog.clone());
+    let diff_games = games.clone();
     add(
         reg,
         "project_capabilities",
@@ -429,7 +440,7 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
-    let p_read = Arc::clone(&platform);
+    let p_read = Arc::clone(&games.0);
     add(
         reg,
         "rom_read_region",
@@ -496,7 +507,7 @@ pub fn register_project_commands_with_adapters(
             }
         }),
         move |p, c| {
-            let (platform, catalog) = (Arc::clone(&platform), c_diff.clone());
+            let (platform, catalog) = diff_games.clone();
             async move {
                 let r: DiffParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -570,14 +581,32 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "revision_list",
-        "List the saved versions, oldest first. Version 0 is the original game.",
+        "List the saved versions, oldest first, each with a name for what changed in it. The person sees the same names, so use them together with the version number. When name_by_agent is true, the name is an agent's own sentence, which Cartridge hasn't checked. Version 0 is the original game. A long list holds only the newest: if its first rev isn't 0, call again with that rev as before_rev.",
         RiskLevel::ReadOnly,
-        project_id_schema(),
-        |p, c| async move {
-            let r: ProjectIdParams = parse(p)?;
-            require_non_empty(&r.project_id, "project_id")?;
-            let revs = c.writer.list_revisions(&r.project_id).await?;
-            to_json(&revs)
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project_id"],
+            "properties": {
+                "project_id": {"type": "string", "minLength": 1},
+                "before_rev": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_REVISION_LIST_LIMIT}
+            }
+        }),
+        move |p, c| {
+            let games = games.clone();
+            async move {
+                let r: RevisionListParams = parse(p)?;
+                require_non_empty(&r.project_id, "project_id")?;
+                let limit = r.limit.unwrap_or(MAX_REVISION_LIST_LIMIT);
+                require_between(limit, (1, MAX_REVISION_LIST_LIMIT), "limit")?;
+                let before = r.before_rev.unwrap_or(i64::MAX);
+                require_not_negative(before, "before_rev")?;
+                let history = c.writer.read_history(&r.project_id, before, limit).await?;
+                // Reading many versions of a game takes a while.
+                let named = tokio::task::spawn_blocking(move || name_versions(&history, &games));
+                to_json(&named.await.map_err(|e| RuntimeError::Internal(e.to_string()))?)
+            }
         },
     )?;
 

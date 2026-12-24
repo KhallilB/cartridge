@@ -48,9 +48,6 @@
   --crt-stone-well: #101216;
   --crt-stone-border: #2a2e37;
 
-  /* The edge of clear glass: suggested, not applied */
-  --crt-clear-edge: #e8ebf2;
-
   /*
    * Depth, under one light from above and 10 degrees to the left. Edges that face it are lit and
    * edges that face away are dark. All four have the same parts, so one can turn into another.

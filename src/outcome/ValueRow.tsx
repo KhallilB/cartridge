@@ -3,6 +3,7 @@ import { type KeyboardEvent, type SyntheticEvent, useMemo, useRef, useState } fr
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { FieldDescriptor } from "../ipc/types";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import { MAX_GRID_PICTURES, PicturePicker } from "./PicturePicker";
 import { type NameEntry, type OutcomeNote, numberIn, shownValue } from "./model";
 import { showRow } from "./showRow";
@@ -47,9 +48,9 @@ const selectName = (event: SyntheticEvent, name: string) => {
 
 /**
  * Two keys Combobox gets wrong. Enter with nothing highlighted would submit the form, so it picks
- * the only match or does nothing. Escape on a closed list blanks it, so send it on to the panel.
+ * the only match. Escape on a closed list blanks it, so it drops a search or goes on to the panel.
  */
-const fixKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+const fixKeys = (event: KeyboardEvent<HTMLDivElement>, name: string, dropSearch: () => void) => {
   const { target, currentTarget, key } = event;
   if (!(target instanceof HTMLInputElement)) return;
   const open = target.getAttribute("aria-expanded") === "true";
@@ -62,6 +63,11 @@ const fixKeys = (event: KeyboardEvent<HTMLDivElement>) => {
   }
   if (key !== "Escape" || open) return;
   event.stopPropagation();
+  if (target.value !== name) {
+    event.preventDefault();
+    dropSearch();
+    return;
+  }
   currentTarget.dispatchEvent(
     new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
   );
@@ -99,7 +105,7 @@ function NamedValue(p: NamedValueProps) {
       size="sm"
       inputValue={search?.text ?? name}
       onInputValueChange={(text) => setSearch({ over: name, text })}
-      onKeyDownCapture={fixKeys}
+      onKeyDownCapture={(event) => fixKeys(event, name, () => setSearch(null))}
       onBlur={() => setSearch(null)}
       onFocus={(event) => selectName(event, name)}
       onClick={(event) => selectName(event, name)}
@@ -187,17 +193,18 @@ export function ValueRow(p: ValueRowProps) {
       </div>
       {changed && base && (
         <span className="crt-value-undo" data-value={shownValue(value, names)}>
-          <button
-            type="button"
-            className="crt-value-old"
-            disabled={locked}
-            title={old}
-            aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
-            onClick={() => replace(base)}
-          >
-            <span aria-hidden="true">↺ </span>
-            {old}
-          </button>
+          <ActionTooltip label={`Put back to ${old}`}>
+            <button
+              type="button"
+              className="crt-value-old"
+              disabled={locked}
+              aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
+              onClick={() => replace(base)}
+            >
+              <span aria-hidden="true">↺ </span>
+              {old}
+            </button>
+          </ActionTooltip>
         </span>
       )}
       {p.notes.map(({ text, offer }) => (

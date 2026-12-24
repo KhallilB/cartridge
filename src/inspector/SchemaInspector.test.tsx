@@ -190,6 +190,8 @@ describe("SchemaInspector", () => {
       "entity_propose",
       expect.objectContaining({
         project_id: "p1",
+        // Marks it as the player's own, so it never shows as the agent's suggestion.
+        request_id: expect.stringMatching(/^edit-\d+-\d+$/),
         expected_revision: 2,
         schema_id: "trainers",
         entity_id: "trainer-1",

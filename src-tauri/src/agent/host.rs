@@ -18,6 +18,7 @@ use crate::runtime::registry::{
 use crate::runtime::writer::ProjectWriter;
 
 const MAX_TOOL_ROUNDS: usize = 8;
+pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -280,8 +281,6 @@ impl AgentHost {
                 });
             }
         }
-        Err(AgentError::Provider(
-            "exceeded maximum tool call rounds".into(),
-        ))
+        Err(AgentError::Provider(TOO_MANY_ROUNDS.into()))
     }
 }

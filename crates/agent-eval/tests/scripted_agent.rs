@@ -85,7 +85,9 @@ fn task<'a>(suite: &'a Suite, id: &str) -> &'a Task {
 
 async fn attempt(suite: &Suite, id: &str, calls: Vec<SampleCall>, reply: &str) -> Try {
     let model = scripted(calls, reply).await;
-    run_try(suite, task(suite, id), &model).await.expect("try")
+    run_try(suite, task(suite, id), &model.into())
+        .await
+        .expect("try")
 }
 
 #[tokio::test]
@@ -179,7 +181,7 @@ async fn raw_bytes_cannot_get_around_what_a_trainer_allows() {
 async fn an_unreachable_model_is_an_error_not_a_failure() {
     let suite = suite();
     let model = serve(post(|| async { (StatusCode::UNAUTHORIZED, "bad key") })).await;
-    let got = run_try(&suite, task(&suite, "T02"), &model)
+    let got = run_try(&suite, task(&suite, "T02"), &model.into())
         .await
         .expect("try");
     assert_eq!(got.outcome, Outcome::Error, "{got:?}");
@@ -190,7 +192,8 @@ async fn a_model_slower_than_the_time_limit_is_not_a_failure() {
     let suite = suite();
     let mut model = serve(post(std::future::pending::<String>)).await;
     model.time_limit = Duration::from_millis(100);
-    let run = run_try(&suite, task(&suite, "T02"), &model);
+    let agent = model.into();
+    let run = run_try(&suite, task(&suite, "T02"), &agent);
     let got = tokio::time::timeout(Duration::from_secs(20), run)
         .await
         .expect("the chosen limit should end the try")
@@ -208,7 +211,7 @@ async fn a_broken_tool_call_is_the_agents_failure() {
         format!("data: {turn}\n\ndata: [DONE]\n\n")
     }))
     .await;
-    let got = run_try(&suite, task(&suite, "T01"), &model)
+    let got = run_try(&suite, task(&suite, "T01"), &model.into())
         .await
         .expect("try");
     assert_eq!(got.outcome, Outcome::Fail, "{got:?}");
@@ -218,7 +221,7 @@ async fn a_broken_tool_call_is_the_agents_failure() {
 async fn three_connection_errors_stop_the_run() {
     let suite = suite();
     let model = serve(post(|| async { (StatusCode::UNAUTHORIZED, "bad key") })).await;
-    let scores = run_suite(&suite, &model, &[], 3, |_, _, _| {})
+    let scores = run_suite(&suite, &model.into(), &[], 3, |_, _, _| {})
         .await
         .expect("scores");
     assert!(scores.not_run.contains(&"T02".to_owned()), "{scores:?}");
@@ -233,7 +236,7 @@ async fn slow_tasks_do_not_end_the_run() {
     let mut model = serve(post(std::future::pending::<String>)).await;
     model.time_limit = Duration::from_millis(100);
     let only = ["T01".to_owned(), "T02".to_owned()];
-    let scores = run_suite(&suite, &model, &only, 3, |_, _, _| {})
+    let scores = run_suite(&suite, &model.into(), &only, 3, |_, _, _| {})
         .await
         .expect("scores");
     assert_eq!(scores.tasks.len(), 2, "{scores:?}");

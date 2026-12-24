@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::run::{run_try, Model, Outcome, Try};
+use crate::run::{run_try, Agent, Outcome, Try};
 use crate::suite::{Agents, Suite, Task};
 use crate::Result;
 
@@ -34,7 +34,7 @@ pub struct Scores {
 /// Runs `only`, or every task when it is empty, telling `on_try` about each result.
 pub async fn run_suite(
     suite: &Suite,
-    model: &Model,
+    agent: &Agent,
     only: &[String],
     tries: usize,
     mut on_try: impl FnMut(&Task, usize, &Try),
@@ -51,7 +51,7 @@ pub async fn run_suite(
         if !only.is_empty() && !only.contains(&task.id) {
             continue;
         }
-        if task.agents == Agents::Outside {
+        if task.agents == Agents::Outside && matches!(agent, Agent::BuiltIn(_)) {
             scores.skipped.push(task.id.clone());
             continue;
         }
@@ -70,7 +70,7 @@ pub async fn run_suite(
         };
         for number in 1..=tries {
             // A broken task or runner must not lose the results so far.
-            let result = run_try(suite, task, model).await.unwrap_or_else(|e| Try {
+            let result = run_try(suite, task, agent).await.unwrap_or_else(|e| Try {
                 outcome: Outcome::Error,
                 problems: vec![format!("the runner failed: {e}")],
                 reply: String::new(),

@@ -10,6 +10,7 @@ use cartridge_lib::agent::config::{
 use cartridge_lib::agent::host::{AgentHost, AgentSendInput, TOO_MANY_ROUNDS};
 use cartridge_lib::emulator::service::EmulatorService;
 use cartridge_lib::homebrew_fixture::build_homebrew_rom;
+use cartridge_lib::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use cartridge_lib::persistence::battery_saves::BatterySaveStore;
 use cartridge_lib::persistence::store::ProjectStore;
 use cartridge_lib::practice_fixture::build_practice_game;
@@ -22,6 +23,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::grade::{grade, Fields, Observed};
+use crate::outside::Outside;
 use crate::suite::{Game, Suite, Task, UserEdit};
 use crate::Result;
 
@@ -41,6 +43,27 @@ pub struct Model {
     pub base_url: Option<String>,
     pub api_key: Option<String>,
     pub time_limit: Duration,
+}
+
+/// Who is given the tasks.
+pub enum Agent {
+    BuiltIn(Model),
+    Outside(Outside),
+}
+
+impl From<Model> for Agent {
+    fn from(model: Model) -> Self {
+        Self::BuiltIn(model)
+    }
+}
+
+impl Agent {
+    pub fn time_limit(&self) -> Duration {
+        match self {
+            Self::BuiltIn(model) => model.time_limit,
+            Self::Outside(outside) => outside.time_limit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -71,7 +94,7 @@ pub struct Try {
 }
 
 /// Gives one task to the agent on a new project, then grades what it left behind.
-pub async fn run_try(suite: &Suite, task: &Task, model: &Model) -> Result<Try> {
+pub async fn run_try(suite: &Suite, task: &Task, agent: &Agent) -> Result<Try> {
     let dir = tempfile::tempdir().map_err(text)?;
     let bench = Arc::new(Bench::open(dir.path(), task.game).await?);
     for edit in &task.setup {
@@ -79,26 +102,36 @@ pub async fn run_try(suite: &Suite, task: &Task, model: &Model) -> Result<Try> {
     }
     let before = bench.fields().await.unwrap_or_default();
     let log = Arc::new(Mutex::new(Vec::new()));
-    let host = bench.host(dir.path(), model, task.during.clone(), Arc::clone(&log))?;
+    let commands = bench.recorded(task.during.clone(), Arc::clone(&log))?;
 
     let started = Instant::now();
-    let turn = tokio::time::timeout(
-        model.time_limit,
-        host.send_message(AgentSendInput {
-            project_id: PROJECT.into(),
-            prompt: task.prompt.clone(),
-        }),
-    )
+    let turn = tokio::time::timeout(agent.time_limit(), async {
+        match agent {
+            Agent::BuiltIn(model) => {
+                let host = bench.host(dir.path(), model, commands)?;
+                let message = AgentSendInput {
+                    project_id: PROJECT.into(),
+                    prompt: task.prompt.clone(),
+                };
+                host.send_message(message).await.map(|reply| reply.content)
+            }
+            Agent::Outside(outside) => {
+                let server = bench.serve(dir.path(), commands).await?;
+                let answer = outside.ask(dir.path(), server.manifest_path(), &task.prompt);
+                answer.await.map_err(AgentError::Internal)
+            }
+        }
+    })
     .await;
     let seconds = started.elapsed().as_secs_f64();
     let (reply, mut problems, stopped) = match turn {
-        Ok(Ok(reply)) => (reply.content, Vec::new(), None),
+        Ok(Ok(reply)) => (reply, Vec::new(), None),
         Ok(Err(AgentError::Provider(m))) if AGENT_MISTAKES.iter().any(|p| m.starts_with(p)) => {
             (String::new(), vec![m], None)
         }
         Ok(Err(e)) => (String::new(), vec![e.to_string()], Some(Outcome::Error)),
         Err(_) => {
-            let limit = model.time_limit.as_secs();
+            let limit = agent.time_limit().as_secs();
             let late = format!("did not finish in {limit} seconds");
             (String::new(), vec![late], Some(Outcome::TimedOut))
         }
@@ -172,13 +205,11 @@ impl Bench {
     }
 
     /// Wraps each command so tool use is recorded and `during` lands before the first proposal.
-    fn host(
+    fn recorded(
         self: &Arc<Self>,
-        dir: &std::path::Path,
-        model: &Model,
         during: Option<UserEdit>,
         log: Arc<Mutex<Vec<ToolUse>>>,
-    ) -> Result<AgentHost> {
+    ) -> Result<Arc<CommandRegistry>> {
         let during = Arc::new(Mutex::new(during));
         let mut wrapped = CommandRegistry::new();
         for meta in self.commands.list_commands(&BTreeSet::new()) {
@@ -213,22 +244,51 @@ impl Bench {
                 )
                 .map_err(text)?;
         }
+        Ok(Arc::new(wrapped))
+    }
+
+    fn host(
+        &self,
+        dir: &std::path::Path,
+        model: &Model,
+        commands: Arc<CommandRegistry>,
+    ) -> std::result::Result<AgentHost, AgentError> {
         let host = AgentHost::new(
             AgentConfigStore::new(dir, Arc::new(MemoryKeys::default())),
-            Arc::new(wrapped),
+            commands,
             self.user.writer.clone(),
             self.user.events.clone(),
             Arc::new(RwLock::new(BTreeSet::new())),
-        )
-        .map_err(text)?;
+        )?;
         host.configure(AgentConfigureInput {
             provider: model.provider,
             model: model.name.clone(),
             base_url: model.base_url.clone(),
             api_key: model.api_key.clone(),
-        })
-        .map_err(text)?;
+        })?;
         Ok(host)
+    }
+
+    /// Opens the project as the app would, then lets outside agents connect to it.
+    async fn serve(
+        &self,
+        dir: &std::path::Path,
+        commands: Arc<CommandRegistry>,
+    ) -> std::result::Result<McpServerHandle, AgentError> {
+        let open = json!({ "active_project_id": PROJECT });
+        self.commands
+            .dispatch("workspace_state_sync", open, &self.user)
+            .await
+            .map_err(|e| AgentError::Internal(text(e)))?;
+        start_mcp_server(
+            McpConfig::new(dir.to_owned()),
+            commands,
+            self.user.writer.clone(),
+            self.user.events.clone(),
+            Arc::new(RwLock::new(BTreeSet::new())),
+        )
+        .await
+        .map_err(|e| AgentError::Internal(text(e)))
     }
 
     async fn call(&self, name: &str, mut args: Value) -> Result<Value> {

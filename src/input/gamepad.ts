@@ -141,6 +141,8 @@ export class InputManager {
   store: ProfileStore;
   onHotkeyDown?: (action: WorkbenchAction) => void;
   onHotkeyUp?: (action: WorkbenchAction) => void;
+  /** Buttons held on the controller drawn on screen, as a GBA key mask. */
+  screenKeys = 0;
 
   private readonly activeHotkeys = new Set<WorkbenchAction>();
 
@@ -176,7 +178,7 @@ export class InputManager {
       }
     }
 
-    return kb.mask | gp.mask;
+    return kb.mask | gp.mask | this.screenKeys;
   }
 
   releaseHotkeys(): void {

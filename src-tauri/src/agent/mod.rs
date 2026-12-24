@@ -13,4 +13,6 @@ mod host_tests;
 #[cfg(test)]
 mod local_tests;
 #[cfg(test)]
+mod long_turn_tests;
+#[cfg(test)]
 mod provider_tests;

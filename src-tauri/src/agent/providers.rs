@@ -91,9 +91,44 @@ pub async fn stream_turn<F: FnMut(&str)>(
     messages: &[ChatMessage],
     tools: &[CommandMeta],
     cancel: &CancellationToken,
+    on_delta: F,
+) -> Result<(String, Vec<ToolCall>), AgentError> {
+    let request = build_request(cfg.effective_base_url()?, cfg, messages, tools);
+    stream(client, cfg, secret, request, cancel, on_delta).await
+}
+
+/// Asks for words only. The tools are still sent, because earlier messages use them.
+/// Some servers ignore this, so a reply can still hold tool calls.
+pub async fn stream_words_only<F: FnMut(&str)>(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+    messages: &[ChatMessage],
+    tools: &[CommandMeta],
+    cancel: &CancellationToken,
+    on_delta: F,
+) -> Result<(String, Vec<ToolCall>), AgentError> {
+    let mut request = build_request(cfg.effective_base_url()?, cfg, messages, tools);
+    let (field, off) = match cfg.provider {
+        ProviderKind::Anthropic => ("tool_choice", json!({"type": "none"})),
+        ProviderKind::Gemini => (
+            "toolConfig",
+            json!({"functionCallingConfig": {"mode": "NONE"}}),
+        ),
+        ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => ("tool_choice", json!("none")),
+    };
+    request.1[field] = off;
+    stream(client, cfg, secret, request, cancel, on_delta).await
+}
+
+async fn stream<F: FnMut(&str)>(
+    client: &Client,
+    cfg: &AgentConfig,
+    secret: Option<&SecretString>,
+    (url, body): (String, Value),
+    cancel: &CancellationToken,
     mut on_delta: F,
 ) -> Result<(String, Vec<ToolCall>), AgentError> {
-    let (url, body) = build_request(cfg.effective_base_url()?, cfg, messages, tools);
     let req = auth(client.post(&url), cfg.provider, secret).json(&body);
     let open = async {
         let resp = req.send().await;

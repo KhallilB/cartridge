@@ -17,8 +17,10 @@ use crate::runtime::registry::{
 };
 use crate::runtime::writer::ProjectWriter;
 
-const MAX_TOOL_ROUNDS: usize = 8;
+/// Leaves room above the 19 tool calls that Claude Code and Codex needed at most on a test task.
+pub(super) const MAX_TOOL_ROUNDS: usize = 24;
 pub const TOO_MANY_ROUNDS: &str = "exceeded maximum tool call rounds";
+const OUT_OF_ROUNDS: &str = "You have no tool calls left for this request. Tell the person what you did, whether a change waits for their approval, and what is left to do. Don't say anything was done if a tool didn't confirm it.";
 static TURN_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,24 +192,29 @@ impl AgentHost {
         let cancel = turn.cancel.clone();
         let mut tool_calls = 0usize;
 
-        for _ in 0..MAX_TOOL_ROUNDS {
+        for round in 0..=MAX_TOOL_ROUNDS {
+            let words_only = round == MAX_TOOL_ROUNDS;
+            if words_only {
+                messages.push(ChatMessage::User(OUT_OF_ROUNDS.into()));
+            }
             let (text, calls) = loop {
-                let res = providers::stream_turn(
-                    &self.client,
-                    cfg,
-                    secret,
-                    messages,
-                    &tools,
-                    &cancel,
-                    |d| {
-                        self.emit(
-                            project_id,
-                            StudioEventKind::AgentMessage,
-                            json!({ "turn_id": turn_id, "delta": d, "done": false }),
-                        )
-                    },
-                )
-                .await;
+                let on_delta = |d: &str| {
+                    self.emit(
+                        project_id,
+                        StudioEventKind::AgentMessage,
+                        json!({ "turn_id": turn_id, "delta": d, "done": false }),
+                    )
+                };
+                let (client, tools) = (&self.client, &tools);
+                let res = if words_only {
+                    providers::stream_words_only(
+                        client, cfg, secret, messages, tools, &cancel, on_delta,
+                    )
+                    .await
+                } else {
+                    providers::stream_turn(client, cfg, secret, messages, tools, &cancel, on_delta)
+                        .await
+                };
                 // Retry without the oldest history: a long chat can outgrow the context window.
                 match res {
                     Err(AgentError::Rejected(_)) if turn.drop_oldest_history(messages) => {}
@@ -215,7 +222,14 @@ impl AgentHost {
                 }
             };
 
-            if calls.is_empty() {
+            if words_only {
+                // Later requests may use tools again, so the history must not say otherwise.
+                messages.pop();
+                if text.trim().is_empty() {
+                    break;
+                }
+            }
+            if calls.is_empty() || words_only {
                 // Anthropic rejects a replayed assistant message that has no text.
                 if !text.trim().is_empty() {
                     messages.push(ChatMessage::Assistant {

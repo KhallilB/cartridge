@@ -4,15 +4,16 @@ import { useMemo, useRef, useState } from "react";
 type Place = "record" | "chat";
 
 export interface LostEdits {
+  /** The record's own changes, not those on a suggestion for it. */
   readonly record: boolean;
-  /** What each edited suggestion in the chat is for. */
+  /** What each edited suggestion is for. */
   readonly suggestions: readonly string[];
-  /** True when they go away. A new version only makes the chat's suggestions out of date. */
+  /** True when they go away. A new version only makes suggestions out of date. */
   readonly leaving: boolean;
 }
 
 export interface EditGuard {
-  /** `part` tells what holds edits in one place apart, and `name` says what a suggestion is for. */
+  /** `part` is a suggestion's id, with `name` for what it is for, or the open record's own changes. */
   readonly onUnsavedChange: (part: string, unsaved: boolean, name?: string) => void;
   /** Asks before a new version if it would lose edits, except those of the part it saves. */
   readonly onBeforeCommit: (run: () => void, saves?: string) => void;
@@ -20,7 +21,9 @@ export interface EditGuard {
 
 interface Part {
   readonly place: Place;
-  readonly name: string;
+  readonly id: string;
+  /** Only a suggestion has one. */
+  readonly name: string | undefined;
 }
 
 interface Held {
@@ -43,14 +46,17 @@ export function useUnsavedEdits() {
     ) => {
       const lost = [...parts.current].flatMap(([key, part]) => (counts(part, key) ? [part] : []));
       if (lost.length === 0) return run();
-      const suggestions = lost.flatMap(({ place, name }) => (place === "chat" ? [name] : []));
-      const record = lost.length > suggestions.length;
-      setHeld({ run, lost: { record, suggestions, leaving } });
+      // The same suggestion can be edited in the chat and in Records.
+      const names = new Map(
+        lost.flatMap(({ id, name }) => (name === undefined ? [] : [[id, name] as const])),
+      );
+      const record = lost.some(({ name }) => name === undefined);
+      setHeld({ run, lost: { record, suggestions: [...names.values()], leaving } });
       setAsking(true);
     };
     const guard = (place: Place): EditGuard => ({
-      onUnsavedChange: (part, unsaved, name = "") => {
-        if (unsaved) parts.current.set(`${place}:${part}`, { place, name });
+      onUnsavedChange: (part, unsaved, name) => {
+        if (unsaved) parts.current.set(`${place}:${part}`, { place, id: part, name });
         else parts.current.delete(`${place}:${part}`);
       },
       onBeforeCommit: (run, saves) =>

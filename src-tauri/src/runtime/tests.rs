@@ -327,46 +327,35 @@ async fn a_suggested_change_outside_the_game_is_refused() {
         reg.dispatch("changes_propose", params, &ctx)
     };
     let mut rx = ctx.events.subscribe();
-    // The game is 16 bytes long. Version 7 doesn't exist, so the latest one's size counts.
-    for (id, rev, patches, place) in [
+    // The game is 16 bytes long.
+    for (id, patches, place) in [
         (
             "past",
-            0,
             json!([{"offset": 9999, "bytes": [1]}]),
             "0x0000270F",
         ),
-        (
-            "end",
-            0,
-            json!([{"offset": 16, "bytes": [1]}]),
-            "0x00000010",
-        ),
+        ("end", json!([{"offset": 16, "bytes": [1]}]), "0x00000010"),
         (
             "over",
-            0,
             json!([{"offset": 0, "bytes": [1]}, {"offset": 15, "bytes": [1, 2]}]),
             "0x0000000F",
         ),
         (
             "huge",
-            0,
             json!([{"offset": u64::MAX, "bytes": [1]}]),
             "0xFFFFFFFFFFFFFFFF",
         ),
-        (
-            "ahead",
-            7,
-            json!([{"offset": 16, "bytes": [1]}]),
-            "0x00000010",
-        ),
     ] {
-        let err = suggest(id, rev, patches).await.expect_err(id);
+        let err = suggest(id, 0, patches).await.expect_err(id);
         assert_eq!(err.code(), "INVALID_PARAMS", "{id}");
         assert_eq!(
             err.to_string(),
             format!("The change at {place} goes past the end of the game, which is 16 bytes long")
         );
     }
+    let ahead = suggest("ahead", 7, json!([{"offset": 0, "bytes": [1]}])).await;
+    let ahead = ahead.expect_err("no version 7");
+    assert_eq!(ahead.code(), "REVISION_CONFLICT");
     let stored = ctx.writer.list_proposals("proj-1").await.expect("list");
     assert!(stored.is_empty());
     assert!(rx.try_recv().is_err(), "a refused suggestion emits nothing");

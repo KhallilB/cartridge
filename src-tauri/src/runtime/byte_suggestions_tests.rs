@@ -4,7 +4,8 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 
-use super::why_use_records;
+use super::{can_be_seen, why_use_records};
+use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{
     is_protected, retail_emerald, synthetic_emerald_fixture,
 };
@@ -14,7 +15,8 @@ use crate::runtime::entities::tests::{build_runtime, TempDir};
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
-    BaseProvenance, BytePatch, EntityId, FieldValue, GameAdapter, RecordView, StagedEdit,
+    BaseProvenance, BytePatch, EntityId, FieldValue, GameAdapter, PlatformAdapter, RecordView,
+    StagedEdit,
 };
 
 /// In no record.
@@ -197,8 +199,6 @@ async fn bytes_that_change_no_editable_value_can_be_suggested() {
     let studio = Studio::open("bytes-allowed").await;
     for (id, patch) in [
         ("loose", part("Door timer", LOOSE_AT, &[7])),
-        // Party flags, which are read only.
-        ("read-only", part("Held items", MAY_AT, &[2])),
         ("same-value", part("Level", MAY_PARTY_AT + 1, &[9, 15, 9])),
     ] {
         let suggested = studio.suggest(id, json!({"patches": [patch]})).await;
@@ -230,6 +230,196 @@ async fn a_name_two_records_share_comes_with_its_number() {
     );
 }
 
+#[tokio::test]
+async fn a_version_that_does_not_exist_cannot_skip_the_record_check() {
+    let studio = Studio::open("bytes-future").await;
+    let level = part("Level", MAY_PARTY_AT + 2, &[40]);
+    let refused = studio.refusal(json!({"patches": [level]})).await;
+    assert!(refused.starts_with("This changes Party 1 level on MAY."));
+
+    let conflict = |answer: Result<Value, RuntimeError>| {
+        let error = answer.expect_err("no such version");
+        assert_eq!(error.code(), "REVISION_CONFLICT");
+        assert_eq!(
+            error.to_string(),
+            "Expected version 1, but the current version is 0. Read the project again, then retry."
+        );
+    };
+    let early = json!({"expected_revision": 1, "patches": [level]});
+    conflict(studio.suggest("early", early).await);
+    let fields = json!({"party_0_lvl": {"kind": "u8", "value": 40}});
+    let record = json!({"schema_id": "trainers", "entity_id": "1", "fields": fields});
+    for (command, mut params) in [
+        ("entity_propose", record.clone()),
+        ("entity_batch_propose", json!({"edits": [record]})),
+        (
+            "checkpoint_pin_propose",
+            json!({"rev": 0, "label": "Start"}),
+        ),
+        (
+            "changes_revert_propose",
+            json!({"id": "revert", "target_revision": 0}),
+        ),
+    ] {
+        params["request_id"] = json!(command);
+        params["expected_revision"] = json!(1);
+        conflict(studio.call(command, params).await);
+    }
+
+    // Once the version exists, nothing from before it did is waiting to be approved.
+    let loose = studio.suggest("loose", json!({})).await.expect("loose");
+    let approve = json!({"proposal_id": loose["id"]});
+    studio
+        .call("changes_commit", approve)
+        .await
+        .expect("commit");
+    let stored = studio.ctx.writer.list_proposals("p1").await.expect("list");
+    assert_eq!(stored.len(), 1);
+    let early = json!({"expected_revision": 1, "patches": [level]});
+    let refused = studio.refusal(early).await;
+    assert!(refused.starts_with("This changes Party 1 level on MAY."));
+}
+
+#[tokio::test]
+async fn a_name_cannot_look_like_a_reading() {
+    let studio = Studio::open("bytes-arrows").await;
+    for name in [
+        "Coins at the start 10 \u{2192} 99",
+        "Coins 10 -> 99",
+        "Coins 10 => 99",
+        "Coins 10 \u{21D2} 99",
+        "Coins 10 \u{27F6} 99",
+        "Coins 10 \u{279C} 99",
+        "Coins 10 \u{27A1}\u{FE0F} 99",
+        "Coins 10 \u{2B95} 99",
+        "Coins 10 \u{1F872} 99",
+        "Coins 99 <- 10",
+        "Coins 10 > 99",
+        "Coins 10 \u{2013}\u{FF1E} 99",
+        "Coins 10 \u{FFEB} 99",
+        "Coins 10 \u{25B6} 99",
+    ] {
+        let changed = json!({"patches": [part(name, LOOSE_AT, &[7])]});
+        assert_eq!(
+            studio.refusal(changed).await,
+            "Patch 1: name can't have an arrow in it. Name only what the part is, and set number to true so Cartridge shows it before and after.",
+            "{name}"
+        );
+    }
+    let allowed = ["Level 5 boss", "Coins 10-99", "<b>Boss</b>", "Door (left)"];
+    for (nth, name) in allowed.into_iter().enumerate() {
+        let changed = json!({"patches": [part(name, LOOSE_AT, &[7])]});
+        studio.suggest(&nth.to_string(), changed).await.expect(name);
+    }
+}
+
+#[tokio::test]
+async fn words_have_to_be_seen_and_read_the_right_way_round() {
+    let studio = Studio::open("bytes-unseen").await;
+    let named = |name: &str| json!({"patches": [part(name, LOOSE_AT, &[7])]});
+    for unseen in [
+        "\u{200B}",
+        "\u{3164}",
+        "\u{FEFF}",
+        "\u{2800}",
+        " \u{200D}\u{FE0F} \u{E0041}",
+    ] {
+        assert_eq!(
+            studio.refusal(json!({"what_changes": unseen})).await,
+            "what_changes can't be empty. Say in one plain sentence what the person will notice in the game."
+        );
+        assert_eq!(
+            studio.refusal(named(unseen)).await,
+            "Patch 1 needs a name for what it is in the game, such as 'Lives at the start'"
+        );
+    }
+    for turned in [
+        "\u{202E}Lives",
+        "Lives \u{2066}x",
+        "Lives\u{200F}",
+        "Li\u{061C}ves",
+    ] {
+        assert_eq!(
+            studio.refusal(json!({"what_changes": turned})).await,
+            "what_changes has a hidden character that changes the direction of text. Leave it out."
+        );
+        assert_eq!(
+            studio.refusal(named(turned)).await,
+            "Patch 1: name has a hidden character that changes the direction of text. Leave it out."
+        );
+    }
+    // A family emoji, a red heart, and a Persian word that needs its joiner.
+    for (nth, words) in [
+        "The \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} house opens",
+        "More \u{2764}\u{FE0F}",
+        "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let changed = json!({"what_changes": words, "patches": [part(words, LOOSE_AT, &[7])]});
+        let kept = studio
+            .suggest(&nth.to_string(), changed)
+            .await
+            .expect(words);
+        let stored: Value =
+            serde_json::from_str(kept["patch_json"].as_str().expect("text")).expect("json");
+        assert_eq!(stored["what_changes"], words);
+    }
+}
+
+/// The card counts the same characters in `words.test.ts`.
+#[test]
+fn unseen_characters_are_the_ones_the_card_leaves_out() {
+    let unseen = ('\0'..=char::MAX).filter(|c| !can_be_seen(*c));
+    let sum = unseen.fold((0u32, 0u64), |(n, sum), c| {
+        (n + 1, sum + u64::from(u32::from(c)))
+    });
+    assert_eq!(sum, (4262, 3_770_287_874));
+}
+
+#[tokio::test]
+async fn a_value_two_records_share_is_suggested_on_one_of_them() {
+    let (mut rom, adapter) = synthetic_emerald_fixture();
+    // In this game, Steven has May's party from the start.
+    let pointer_to = |at: usize| (0x0800_0000 + at as u32).to_le_bytes();
+    let steven = pointer_to(STEVEN_PARTY_AT);
+    let at = rom.windows(4).position(|four| four == steven);
+    let at = at.expect("Steven's party pointer");
+    rom.splice(at..at + 4, pointer_to(MAY_PARTY_AT));
+    let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+    let mut profile = adapter.profile().clone();
+    profile.base_sha256 = header.sha256;
+    let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+    let studio = Studio::with_game("bytes-shared", &rom, adapter).await;
+
+    let level = part("Level", MAY_PARTY_AT + 2, &[40]);
+    assert_eq!(
+        studio.refusal(json!({"patches": [level]})).await,
+        "This changes Party 1 level on MAY, which 1 more record shares. Suggest it with entity_propose on MAY alone, so the person sees it before and after."
+    );
+    // The advice works.
+    let fields = json!({"party_0_lvl": {"kind": "u8", "value": 40}});
+    let one = json!({"request_id": "one", "expected_revision": 0, "schema_id": "trainers", "entity_id": "1", "fields": fields});
+    let one = studio.call("entity_propose", one).await.expect("propose");
+    assert_eq!(one["status"], "pending");
+}
+
+#[tokio::test]
+async fn bytes_that_make_the_game_unrecognised_are_refused() {
+    let studio = Studio::open("bytes-game-code").await;
+    // The game code, and party flags, which have to stay as they were.
+    for patch in [
+        part("Title", 0xAC, &[0x58]),
+        part("Held items", MAY_AT, &[2]),
+    ] {
+        assert_eq!(
+            studio.refusal(json!({"patches": [patch]})).await,
+            "After this, Cartridge couldn't read or change any of this game's records. Leave out the part that does it."
+        );
+    }
+}
+
 /// Another value this field can hold, or `None` when it has none here.
 fn another(view: &RecordView, field: &str) -> Option<FieldValue> {
     if is_protected(&view.record, field) {
@@ -249,8 +439,8 @@ fn another(view: &RecordView, field: &str) -> Option<FieldValue> {
 #[test]
 #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
 fn bytes_that_change_any_retail_trainer_are_refused_by_name() {
-    let (mut rom, adapter) = retail_emerald();
-    let original = rom.clone();
+    let (original, adapter) = retail_emerald();
+    let mut patched = original.clone();
     let base = BaseProvenance {
         sha256: &adapter.profile().base_sha256,
         rom: &original,
@@ -284,12 +474,13 @@ fn bytes_that_change_any_retail_trainer_are_refused_by_name() {
         };
         let patches = adapter.stage_edit_with_base(&original, &edit, Some(base));
         let patches = patches.unwrap_or_else(|e| panic!("{name}, {}: {e}", field.name));
-        let why = why_use_records(&adapter, &mut rom, &patches).expect("fits");
+        apply_patches(&mut patched, &patches).expect("fits");
+        let why = why_use_records(&adapter, &original, &patched, base);
         let why = why.unwrap_or_else(|| panic!("{name}, {}: allowed", field.name));
         if why == format!("This changes {} on {name}. Suggest it with entity_propose, so the person sees it before and after.", field.label) {
             alone += 1;
         } else {
-            // A smaller party loses members, and some trainers share one party.
+            // A smaller party loses its last members' values as well.
             assert!(why.contains(" more value"), "{name}, {}: {why}", field.name);
             with_more += 1;
         }
@@ -299,7 +490,7 @@ fn bytes_that_change_any_retail_trainer_are_refused_by_name() {
             bytes: original[p.offset..p.offset + p.bytes.len()].to_vec(),
         };
         let back: Vec<_> = patches.iter().map(back).collect();
-        apply_patches(&mut rom, &back).expect("put back");
+        apply_patches(&mut patched, &back).expect("put back");
     }
     println!(
         "refused alone: {alone}, with more values: {with_more}, fields: {}",

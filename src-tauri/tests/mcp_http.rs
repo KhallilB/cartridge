@@ -1585,6 +1585,39 @@ async fn an_agent_says_what_new_bytes_change_and_leaves_records_to_entity_propos
         message.starts_with("what_changes can't be empty."),
         "{message}"
     );
+    let changed = |path: &str, value: Value| {
+        let mut params = suggest("trick", 0xC0);
+        *params.pointer_mut(path).expect(path) = value;
+        params
+    };
+    for (params, code, start) in [
+        (
+            changed("/expected_revision", json!(1)),
+            "REVISION_CONFLICT",
+            "Expected version 1, but the current version is 0.",
+        ),
+        (
+            changed("/patches/0/name", json!("Gate timer 9 \u{2192} 3")),
+            "INVALID_PARAMS",
+            "Patch 1: name can't have an arrow in it.",
+        ),
+        (
+            changed("/what_changes", json!("\u{200B}")),
+            "INVALID_PARAMS",
+            "what_changes can't be empty.",
+        ),
+        (
+            changed("/what_changes", json!("The gate \u{202E}opens")),
+            "INVALID_PARAMS",
+            "what_changes has a hidden character that changes the direction of text.",
+        ),
+    ] {
+        let (failed, answer) = studio.call("changes_propose", params).await;
+        assert!(failed, "{answer}");
+        assert_eq!(answer["code"], code);
+        let message = answer["message"].as_str().expect("message");
+        assert!(message.starts_with(start), "{message}");
+    }
 
     let suggestion = studio.read("changes_propose", suggest("gate", 0xD0)).await;
     assert_eq!(suggestion["status"], "pending");

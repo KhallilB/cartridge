@@ -884,7 +884,7 @@ fn locked(why: &str) -> RuntimeError {
 
 type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);
 
-fn match_adapter(
+pub(super) fn match_adapter(
     platform: &dyn PlatformAdapter,
     catalog: &AdapterCatalog,
     rom: &[u8],

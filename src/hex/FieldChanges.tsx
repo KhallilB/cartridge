@@ -104,8 +104,8 @@ export function FieldChanges(props: FieldChangesProps) {
   if (changes.length === 0) {
     return (
       <p className="wb-empty">
-        No record values differ between these versions. Turn on "Show bytes" to see any other
-        changes.
+        No edited values differ between these versions. Other values may have changed. Turn on "Show
+        bytes" to see every change.
       </p>
     );
   }
@@ -119,7 +119,9 @@ export function FieldChanges(props: FieldChangesProps) {
   };
   return (
     <Table density="dense">
-      <Table.Caption>Changed values. Turn on "Show bytes" to see every change.</Table.Caption>
+      <Table.Caption>
+        Edited values that changed. Turn on "Show bytes" to see every change.
+      </Table.Caption>
       <Table.Head>
         <Table.Row>
           <Table.ColumnHeader>Record</Table.ColumnHeader>

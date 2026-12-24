@@ -378,12 +378,12 @@ fn downgrades_descendant_rom_when_nested_map_pointers_diverge() {
 #[test]
 fn every_map_and_character_field_a_byte_changes_is_located() {
     let (before, adapter) = synthetic_map_adapter_fixture();
-    // The map header past its pointers, both characters, and the first one's battle command.
+    // The map header past its pointers, both characters, and the first one's script.
     for (schema, id, bytes) in [
         ("maps", "0:0", 0x0630..0x063C),
         ("map_events", "0:0:0", 0x0D00..0x0D18),
         ("map_events", "0:0:1", 0x0D18..0x0D30),
-        ("map_events", "0:0:0", 0x0E02..0x0E06),
+        ("map_events", "0:0:0", 0x0E00..0x0E06),
     ] {
         for offset in bytes {
             let changed = offset..offset + 1;

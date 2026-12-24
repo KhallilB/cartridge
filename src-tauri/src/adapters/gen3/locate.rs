@@ -153,9 +153,11 @@ pub(crate) fn locate_map_fields(
                 let mut record = Record::new(ranges);
                 record.fields(OBJECT_EVENT_FIELDS, start);
                 if let Some(battle) = &battle {
-                    let command = (script as usize).saturating_add(battle.script_pos);
-                    let id_at = command.saturating_add(BATTLE_PREFIX_LEN);
-                    record.hit("linked_trainer_id", command, BATTLE_PREFIX_LEN, false);
+                    // Any byte up to the id can stop the script from reaching this battle.
+                    let script = script as usize;
+                    let lead_in = battle.script_pos.saturating_add(BATTLE_PREFIX_LEN);
+                    let id_at = script.saturating_add(lead_in);
+                    record.hit("linked_trainer_id", script, lead_in, false);
                     record.field("linked_trainer_id", id_at, TRAINER_ID_LEN);
                 }
                 let label = event_label(bank, map_idx, event[0], battle.as_ref());

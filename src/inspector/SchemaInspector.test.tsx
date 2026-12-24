@@ -73,7 +73,7 @@ const TRAINER_LIKE_RECORD: EntityRecord = {
 
 const HOMEBREW_SCHEMA: EntitySchema = {
   id: "rom_sections",
-  label: "ROM Sections",
+  label: "Game sections",
   fields: [
     {
       name: "offset",
@@ -883,10 +883,10 @@ describe("SchemaInspector", () => {
   it("names values and applies the record's limits once it is open", async () => {
     render(<App client={createPreviewStudioClient()} />);
     fireEvent.click(await screen.findByRole("button", { name: /Find record/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /ROM Title Block/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /Game title/ }));
 
     // The chat's suggestion has a value called Kind as well.
-    const record = within(await screen.findByRole("form", { name: "ROM Sections record" }));
+    const record = within(await screen.findByRole("form", { name: "Game sections record" }));
     expect((await record.findByRole("combobox", { name: "Kind" })).textContent).toBe("Text");
     expect(record.getByRole("group", { name: "Copies 1 of 1, can't add more yet" })).toBeTruthy();
   });

@@ -17,7 +17,7 @@ export const pickRomFile: PickRom = () =>
     multiple: false,
     directory: false,
     title: "Open a game",
-    filters: [{ name: "Game Boy Advance ROM", extensions: ["gba", "GBA"] }],
+    filters: [{ name: "Game Boy Advance game", extensions: ["gba", "GBA"] }],
   });
 
 export function unwrap<T>(parsed: ParseResult<T>): T {

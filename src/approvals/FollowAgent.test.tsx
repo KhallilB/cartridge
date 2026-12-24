@@ -214,7 +214,7 @@ describe("Follow agent mode", () => {
     // Incoming agent.focus while dirty must not discard the unsaved edit.
     client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checksum"));
     expect((screen.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
-    expect(drawer().getByRole("heading", { name: "ROM Title Block" })).toBeTruthy();
+    expect(drawer().getByRole("heading", { name: "Game title" })).toBeTruthy();
 
     // Toggling Follow agent off then back on asks before discarding unsaved edits.
     fireEvent.click(followToggle);

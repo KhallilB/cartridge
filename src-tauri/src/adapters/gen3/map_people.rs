@@ -1,14 +1,19 @@
-//! What can be changed about a person on a map, and how far.
+//! What can be changed about a person on a map, how far, and what else changes with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::adapters::gen3::events::{
-    parse_map_event_id, read_map_event, resolve_object_events, MapEventsConfig, OBJECT_EVENT_SIZE,
+    parse_map_event_id, read_map_event, resolve_object_events, resolve_trainer_from_script,
+    MapEventsConfig, PlaceNotesConfig, OBJECT_EVENT_SIZE,
 };
 use crate::adapters::gen3::locate::OBJECT_EVENT_FIELDS;
 use crate::adapters::gen3::map::*;
+use crate::adapters::gen3::map_look::{map_look, person_mark, record_ref, People};
+use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::outcome::NAME_SLOT;
 use crate::adapters::gen3::pictures::PictureSetConfig;
-use crate::adapters::gen3_engine::{check_int_bounds, require_changes};
+use crate::adapters::gen3_engine::{check_int_bounds, require_changes, Gen3Profile};
 use crate::sdk::*;
 
 /// The highest sprite number someone can be given, or `None` when the profile doesn't say.
@@ -187,6 +192,236 @@ pub(crate) fn stage_person<'e>(
     Ok(patches)
 }
 
+/// A map's bank and index.
+type Place = (usize, usize);
+
+fn map_ref((bank, index): Place) -> RecordRef {
+    record_ref("maps", format!("{bank}:{index}"))
+}
+
+/// Where each map's list of people is. A map whose list can't be read is left out.
+fn lists_of_people(rom: &[u8], maps: &MapTableConfig) -> Vec<(Place, Range<usize>)> {
+    #[cfg(test)]
+    effects_tests::WHOLE_GAME_READS.with(|n| n.set(n.get() + 1));
+    let list = |(bank, index)| {
+        let (start, bytes) = resolve_object_events(rom, maps, bank, index).ok()?;
+        Some(((bank, index), start..start.checked_add(bytes.len())?))
+    };
+    maps.places().filter_map(list).collect()
+}
+
+/// `None` when this record is the only one. `kinds` is what to call one other and several.
+fn also_changes(others: usize, kinds: [&str; 2], records: Vec<RecordRef>) -> Option<Shared> {
+    let [one, several] = kinds;
+    let kind = if others == 1 { one } else { several };
+    let text = format!("Also changes {others} other {kind}");
+    (others > 0).then_some(Shared { text, records })
+}
+
+/// Everyone who fights each trainer. Open it once per call: it reads every map.
+pub(crate) struct Fighters(BTreeMap<String, Vec<RecordRef>>);
+
+impl Fighters {
+    /// Someone several maps share is listed under the first of them.
+    pub(crate) fn open(
+        rom: &[u8],
+        maps: &MapTableConfig,
+        cfg: &MapEventsConfig,
+        trainers: usize,
+    ) -> Self {
+        let mut fighters: BTreeMap<String, Vec<RecordRef>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        for ((bank, index), list) in lists_of_people(rom, maps) {
+            for (nth, entry) in list.step_by(OBJECT_EVENT_SIZE).enumerate() {
+                let script = add_off(entry, 0x10).and_then(|at| read_u32(rom, at));
+                let (true, Ok(script)) = (seen.insert(entry), script) else {
+                    continue;
+                };
+                let (_, battle) = resolve_trainer_from_script(rom, script, cfg, trainers);
+                if let Some(battle) = battle {
+                    let person = record_ref("map_events", format!("{bank}:{index}:{nth}"));
+                    let fighters = fighters.entry(battle.trainer.to_string());
+                    fighters.or_default().push(person);
+                }
+            }
+        }
+        Self(fighters)
+    }
+
+    /// Lists everyone, as the trainer's view can't know who it was opened from.
+    pub(crate) fn shared(&self, trainer: &EntityRecord) -> Option<Shared> {
+        let fighters = self.0.get(trainer.id.as_str())?;
+        let others = fighters.len().saturating_sub(1);
+        also_changes(others, ["person", "people"], fighters.clone())
+    }
+}
+
+/// One record before and after a change.
+type Change<'r> = (&'r EntityRecord, &'r EntityRecord);
+
+/// What views and notes about people need. Open it once per call: it reads every map.
+pub(crate) struct MapPeople<'a> {
+    rom: &'a [u8],
+    maps: &'a MapTableConfig,
+    cfg: &'a MapEventsConfig,
+    people: People<'a>,
+    names: MapNames,
+    lists: Vec<(Place, Range<usize>)>,
+    /// The trainer value that says how they look in battle.
+    battle_picture: Option<&'a str>,
+    /// Maps already looked at, by id. `None` for one that can't be read.
+    looks: BTreeMap<String, Option<MapLook>>,
+}
+
+impl<'a> MapPeople<'a> {
+    pub(crate) fn open(
+        rom: &'a [u8],
+        profile: &'a Gen3Profile,
+        (maps, cfg, trainers): (&'a MapTableConfig, &'a MapEventsConfig, usize),
+        names: MapNames,
+    ) -> Self {
+        let table = profile.tables.records.get(&cfg.linked_trainer_schema);
+        let outcome = table.and_then(|t| t.outcome.as_ref());
+        Self {
+            rom,
+            maps,
+            cfg,
+            people: People::open(rom, profile, cfg, trainers),
+            names,
+            lists: lists_of_people(rom, maps),
+            battle_picture: outcome.and_then(|o| o.picture.as_deref()),
+            looks: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn outcome(&self, person: &EntityRecord) -> Option<Outcome> {
+        let (bank, index, nth) = parse_map_event_id(&person.id, self.maps).ok()?;
+        let (_, stored) = resolve_object_events(self.rom, self.maps, bank, index).ok()?;
+        let entry = stored.as_chunks().0.get(nth)?;
+        let place = (bank, index, nth);
+        let mark = person_mark(self.rom, &self.people, &self.names, place, entry).ok()?;
+        let on_sight = person.fields.contains_key("trainer_range");
+        let lost = on_sight && mark.linked.is_none();
+        Some(Outcome {
+            main: OutcomePiece {
+                picture: mark.picture,
+                title: OutcomePart {
+                    text: mark.name,
+                    field: None,
+                    label: None,
+                },
+                details: Vec::new(),
+            },
+            members: Vec::new(),
+            place: Some(OutcomePlace {
+                map: map_ref((bank, index)),
+                map_name: self.names.map_name(bank, index),
+                x: mark.x,
+                y: mark.y,
+                x_field: "x".into(),
+                y_field: "y".into(),
+                reach: mark.reach,
+                reach_field: on_sight.then(|| "trainer_range".into()),
+            }),
+            linked: mark.linked,
+            link_problem: lost.then(|| "This person's fight can't be read".into()),
+        })
+    }
+
+    /// The other maps that list this person.
+    pub(crate) fn shared(&self, person: &EntityRecord) -> Option<Shared> {
+        let (bank, index, nth) = parse_map_event_id(&person.id, self.maps).ok()?;
+        let own = (bank, index);
+        let (_, list) = self.lists.iter().find(|(place, _)| *place == own)?;
+        let entry = add_off(list.start, nth.saturating_mul(OBJECT_EVENT_SIZE)).ok()?;
+        let others = self.lists.iter();
+        let others = others.filter(|(place, list)| *place != own && list.contains(&entry));
+        let others: Vec<_> = others.map(|(place, _)| map_ref(*place)).collect();
+        also_changes(others.len(), ["map", "maps"], others)
+    }
+
+    /// `all` is every change made together, as a trainer's look can change with the person's.
+    pub(crate) fn notes(
+        &mut self,
+        (before, after): Change<'_>,
+        all: &[Change<'_>],
+    ) -> Vec<OutcomeNote> {
+        let Some(words) = &self.cfg.place_notes else {
+            return Vec::new();
+        };
+        let changed = |field: &str| before.fields.get(field) != after.fields.get(field);
+        let moved = ["x", "y"].into_iter().find(|field| changed(field));
+        let mut notes = Vec::new();
+        if let Some(field) = moved {
+            let square = self.square_notes(words, after).unwrap_or_default();
+            notes.extend(square.into_iter().map(|text| (field, text)));
+        }
+        if changed("graphics_id") && self.keeps_battle_look(after, all) {
+            notes.push(("graphics_id", words.look_only.clone()));
+        }
+        let note = |(field, text): (&str, String)| OutcomeNote {
+            field: field.into(),
+            text,
+            offer: None,
+        };
+        notes.into_iter().map(note).collect()
+    }
+
+    fn square_notes(
+        &mut self,
+        words: &PlaceNotesConfig,
+        person: &EntityRecord,
+    ) -> Option<Vec<String>> {
+        let (bank, index, _) = parse_map_event_id(&person.id, self.maps).ok()?;
+        let (Some(&FieldValue::U16(x)), Some(&FieldValue::U16(y))) =
+            (person.fields.get("x"), person.fields.get("y"))
+        else {
+            return None;
+        };
+        let map = format!("{bank}:{index}");
+        let id = EntityId::from(map.as_str());
+        let look = self.looks.entry(map).or_insert_with(|| {
+            map_look(self.rom, self.maps, Some(&self.people), &self.names, &id).ok()
+        });
+        let look = look.as_ref()?;
+        let square = look
+            .rows
+            .get(usize::from(y))?
+            .as_bytes()
+            .get(usize::from(x));
+        let here = || look.marks.iter().filter(|mark| (mark.x, mark.y) == (x, y));
+        let is_other = |mark: &&MapMark| {
+            let own = |record: &RecordRef| record.id == person.id;
+            mark.kind == MarkKind::Person && !mark.record.as_ref().is_some_and(own)
+        };
+        let solid = (square? == &b'#').then(|| words.solid.clone());
+        let mut doors = here().filter(|mark| mark.kind == MarkKind::Door);
+        let door = doors.next().map(|_| words.door.clone());
+        let taken = here().find(is_other);
+        let taken = taken.map(|mark| words.taken.replace(NAME_SLOT, &mark.name));
+        Some([solid, door, taken].into_iter().flatten().collect())
+    }
+
+    /// Whether they have a trainer whose battle picture stays the same.
+    fn keeps_battle_look(&self, person: &EntityRecord, all: &[Change<'_>]) -> bool {
+        let Some(FieldValue::EntityRef(trainer)) = person.fields.get("linked_trainer") else {
+            return false;
+        };
+        let is_theirs = |r: &EntityRecord| {
+            r.schema_id == self.cfg.linked_trainer_schema && r.id.as_str() == trainer
+        };
+        let looks_new = |(before, after): &Change<'_>| {
+            let field = self.battle_picture;
+            is_theirs(after) && field.is_some_and(|f| before.fields.get(f) != after.fields.get(f))
+        };
+        !all.iter().any(looks_new)
+    }
+}
+
 #[cfg(test)]
 #[path = "map_people_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "map_people_effects_test.rs"]
+mod effects_tests;

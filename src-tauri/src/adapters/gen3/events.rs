@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::outcome::NAME_SLOT;
 use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError, GBA_HEADER_LEN};
 use crate::sdk::*;
 
@@ -61,6 +62,19 @@ pub struct MapEventsConfig {
     pub sprite_names: Option<String>,
     #[serde(default)]
     pub directions: Vec<LookConfig>,
+    pub place_notes: Option<PlaceNotesConfig>,
+}
+
+/// What to say about where someone ends up, or how they look. A profile without it says nothing.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceNotesConfig {
+    pub solid: String,
+    pub door: String,
+    /// `{name}` is whoever stands there.
+    pub taken: String,
+    /// For a new look on someone whose trainer keeps theirs.
+    pub look_only: String,
 }
 
 /// Where people who move in one of these ways look.
@@ -124,8 +138,23 @@ pub fn validate_map_configs(
         if !e.sight_types.is_empty() && e.max_sight == 0 {
             return fail("map_events sight_types need max_sight");
         }
+        if let Some(notes) = &e.place_notes {
+            let texts = [&notes.solid, &notes.door, &notes.taken, &notes.look_only];
+            if texts.iter().any(|text| text.trim().is_empty()) {
+                return fail("map_events place_notes can't be blank");
+            }
+            if has_unfilled_slot(notes) {
+                return fail("map_events place_notes can only use {name}, and only in taken");
+            }
+        }
     }
     Ok(())
+}
+
+fn has_unfilled_slot(notes: &PlaceNotesConfig) -> bool {
+    let taken = notes.taken.replace(NAME_SLOT, "");
+    let texts = [&notes.solid, &notes.door, &notes.look_only, &taken];
+    texts.iter().any(|text| text.contains(['{', '}']))
 }
 
 pub fn verify_map_groups(

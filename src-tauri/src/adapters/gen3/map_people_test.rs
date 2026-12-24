@@ -21,8 +21,8 @@ use crate::sdk::{
 use FieldValue::{EntityRef, Pointer, U16, U8};
 
 /// The fighter stands at 3 across and 2 down, and the bystander at 5 and 1.
-const THE_FIGHTER: &str = "0:0:0";
-const THE_BYSTANDER: &str = "0:0:1";
+pub(super) const THE_FIGHTER: &str = "0:0:0";
+pub(super) const THE_BYSTANDER: &str = "0:0:1";
 /// The fighter's id once map 0:1 borrows map 0:0's people.
 const BORROWED: &str = "0:1:0";
 const FULL: (u8, u8) = (WIDTH as u8, HEIGHT as u8);
@@ -383,7 +383,7 @@ async fn studio(label: &str) -> Studio {
     Studio::open(label, &rom, Arc::new(adapter)).await
 }
 
-fn person(id: &str, fields: Value) -> Value {
+pub(super) fn person(id: &str, fields: Value) -> Value {
     json!({"schema_id": "map_events", "entity_id": id, "fields": fields})
 }
 
@@ -392,7 +392,7 @@ fn moved_to(x: u16, y: u16) -> Value {
 }
 
 /// Map 0:1 with squares of its own and map 0:0's people. Sizes are across and down.
-fn borrowing(lender: (u8, u8), borrower: (u8, u8)) -> (Vec<u8>, Gen3Adapter) {
+pub(super) fn borrowing(lender: (u8, u8), borrower: (u8, u8)) -> (Vec<u8>, Gen3Adapter) {
     let (mut rom, adapter) = ship();
     let (header, lent, layout) = (0x1340, 0x0640, 0x1900);
     rom.copy_within(lent..lent + 0x18, layout);
@@ -476,10 +476,43 @@ async fn a_move_and_a_trainer_change_save_as_one_version_or_not_at_all() {
 
 #[tokio::test]
 async fn after_equals_what_saving_produces_for_a_person() {
-    let studio = studio("people-saves").await;
-    let (_, adapter) = ship();
+    // Two maps share this list, and both people on it fight the same trainer.
+    let (mut rom, adapter) = borrowing(FULL, FULL);
+    rom.copy_within(FIGHTER + 0x10..FIGHTER + 0x14, BYSTANDER + 0x10);
+    let mut profile = adapter.profile().clone();
+    let header = GbaPlatformAdapter::new().probe_header(&rom);
+    profile.base_sha256 = header.expect("probe").sha256;
+    let adapter = Arc::new(Gen3Adapter::from_profile(profile).expect("load"));
+    let studio = Studio::open("people-saves", &rom, adapter.clone()).await;
     let fighter = ("map_events", THE_FIGHTER);
-    assert_eq!(check_against_saving(&studio, &adapter, fighter, 1).await, 4);
+    assert_eq!(
+        check_against_saving(&studio, &*adapter, fighter, 1).await,
+        4
+    );
+
+    let edits = json!([
+        person(THE_FIGHTER, moved_to(6, 3)),
+        {"schema_id": "trainers", "entity_id": "1", "fields": {"party_0_lvl": U8(40)}}
+    ]);
+    let shown = studio.preview(edits.clone()).await;
+    studio.save(4, edits).await;
+    let nothing = json!([
+        person(THE_FIGHTER, json!({})),
+        {"schema_id": "trainers", "entity_id": "1", "fields": {}}
+    ]);
+    let saved = studio.preview(nothing).await;
+    for nth in [0, 1] {
+        let after = &shown["records"][nth]["after"];
+        assert_eq!(after, &saved["records"][nth]["before"]);
+        assert_ne!(after["shared"], Value::Null);
+    }
+    let person = &shown["records"][0]["after"]["outcome"];
+    let place = &person["place"];
+    assert_eq!([&place["x"], &place["y"]], [6, 3]);
+    assert_eq!(
+        person["linked"],
+        json!({"schema_id": "trainers", "id": "1"})
+    );
 }
 
 #[tokio::test]

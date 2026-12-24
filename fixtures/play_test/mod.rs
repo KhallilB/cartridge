@@ -6,6 +6,9 @@ use crate::emulator::{
 };
 use crate::homebrew_fixture::{build_homebrew_rom, compute_header_checksum, HEADER_SIZE};
 
+/// Our own code, so an emulator must be told that this game has a 1 Mbit flash chip and a clock.
+pub const GAME_CODE: [u8; 4] = *b"CTPT";
+
 /// Red, green and blue as the emulator draws them. Each colour marks one thing only.
 pub type Rgb = [u8; 3];
 
@@ -84,8 +87,7 @@ pub fn build_play_test_game() -> Vec<u8> {
     let mut game = build_homebrew_rom();
     game.truncate(HEADER_SIZE);
     game[0xA0..0xAC].copy_from_slice(b"MADE UP GAME");
-    // mGBA gives this code a 1 Mbit save chip and a clock.
-    game[0xAC..0xB0].copy_from_slice(b"BPEE");
+    game[0xAC..0xB0].copy_from_slice(&GAME_CODE);
     game[0xBD] = compute_header_checksum(&game);
     game.extend(PROGRAM.iter().flat_map(|word| word.to_le_bytes()));
     game.resize(GAME_SIZE, 0);

@@ -1,6 +1,6 @@
 # Clean-Room Test Fixtures
 
-Automated tests in Cartridge never rely on retail ROMs, BIOS dumps, or external cross-compilers. Instead, `fixtures/homebrew/mod.rs` builds a deterministic 256-byte GBA ROM directly in Rust memory or a temporary directory.
+Automated tests in Cartridge never rely on retail ROMs or BIOS dumps, and none of them needs a cross-compiler. One optional check uses `clang` when it is there. Instead, `fixtures/homebrew/mod.rs` builds a deterministic 256-byte GBA ROM directly in Rust memory or a temporary directory.
 
 ## Homebrew ROM (`cartridge_lib::homebrew_fixture`)
 
@@ -41,13 +41,15 @@ A made-up game for checking the emulator, the controls, the sound and the clock,
 
 A plays 440 Hz and B plays 880 Hz while held.
 
-After editing the source, assemble it and copy the words from `0xC0` on into `PROGRAM`:
+Its header code, `CTPT`, is our own, so an emulator must be told that the game has a 1 Mbit flash chip and a clock. Rust tests do that with `MgbaCore::fit_save_chip_and_clock`.
+
+After editing the source, run the check that compares it with the words:
 
 ```bash
-clang -target armv4t-none-eabi -c fixtures/play_test/play_test.s -o /tmp/play_test.o
+cargo test -p cartridge the_committed_words_match_the_source
 ```
 
-`the_committed_words_match_the_source` compares the two. It prints `SKIPPED` where clang can't build for that chip.
+It fails and prints the new `PROGRAM` to paste into `mod.rs`. If it says the headers differ, the header in one of the two files changed. It needs a `clang` that can build for `armv4t`. Without one it prints `SKIPPED`, except in CI on Linux, where it fails.
 
 ## Zero-Binary & Copyright Policy
 

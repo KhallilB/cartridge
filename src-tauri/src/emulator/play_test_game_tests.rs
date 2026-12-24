@@ -6,10 +6,11 @@ use crate::emulator::{
     GBA_KEY_L, GBA_KEY_LEFT, GBA_KEY_R, GBA_KEY_RIGHT, GBA_KEY_SELECT, GBA_KEY_START, GBA_KEY_UP,
     GBA_WIDTH,
 };
+use crate::homebrew_fixture::HEADER_SIZE;
 use crate::play_test_fixture::{
     build_play_test_game, square_centre, Rgb, BAR_COLOUR, BAR_FRAMES, BAR_ROW, BLOCK_SPACING,
     CLOCK_COLOUR, CLOCK_ROW, COUNTER_COLOUR, COUNTER_MAX, COUNTER_ROW, DOT_COLOUR, DOT_MAX,
-    DOT_MIN, DOT_SIZE, DOT_START, SQUARE_LIT, SQUARE_UNLIT,
+    DOT_MIN, DOT_SIZE, DOT_START, GAME_CODE, SQUARE_LIT, SQUARE_UNLIT,
 };
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -35,6 +36,7 @@ struct Player {
 impl Player {
     fn new() -> Self {
         let mut core = MgbaCore::new(SAMPLE_RATE).expect("create MgbaCore");
+        core.fit_save_chip_and_clock(GAME_CODE);
         core.load_rom(&build_play_test_game()).expect("load game");
         let mut player = Self { core };
         player.wait_for_first_picture();
@@ -310,6 +312,18 @@ fn code_section(object: &[u8]) -> &[u8] {
         .expect("a code section")
 }
 
+/// `code` as `PROGRAM` is written in mod.rs, without the zeros that fill up the game.
+fn program(code: &[u8]) -> String {
+    let words: Vec<_> = code.as_chunks::<4>().0.iter().collect();
+    let used = words.iter().rposition(|&word| *word != [0; 4]);
+    let words = &words[..used.map_or(0, |last| last + 1)];
+    let list: String = words
+        .iter()
+        .map(|&word| format!("{:#010X}, ", u32::from_le_bytes(*word)))
+        .collect();
+    format!("const PROGRAM: [u32; {}] = [{list}];", words.len())
+}
+
 #[test]
 fn the_committed_words_match_the_source() {
     let dir = std::env::temp_dir().join(format!("cartridge-play-test-{}", std::process::id()));
@@ -319,6 +333,8 @@ fn the_committed_words_match_the_source() {
     std::fs::write(&empty, "").expect("write empty source");
     if !assemble(&empty, &object).is_ok_and(|out| out.status.success()) {
         let _ = std::fs::remove_dir_all(&dir);
+        let ci_has_clang = cfg!(target_os = "linux") && std::env::var_os("CI").is_some();
+        assert!(!ci_has_clang, "clang can't build for armv4t here");
         // Written directly, because the test runner hides what a passing test prints.
         let _ = writeln!(
             std::io::stderr(),
@@ -335,8 +351,14 @@ fn the_committed_words_match_the_source() {
     let _ = std::fs::remove_dir_all(&dir);
     let errors = String::from_utf8_lossy(&built.stderr);
     assert!(built.status.success(), "{errors}");
+
+    let object = object.expect("read object");
+    let (source_header, source_code) = code_section(&object).split_at(HEADER_SIZE);
+    let game = build_play_test_game();
+    assert_eq!(source_header, &game[..HEADER_SIZE], "the headers differ");
     assert!(
-        code_section(&object.expect("read object")) == build_play_test_game(),
-        "play_test.s and the words in mod.rs differ"
+        source_code == &game[HEADER_SIZE..],
+        "play_test.s has changed. Put this in fixtures/play_test/mod.rs, then run cargo fmt:\n{}",
+        program(source_code)
     );
 }

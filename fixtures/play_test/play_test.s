@@ -70,11 +70,11 @@
     b       entry
     .space  156                 @ the logo area stays empty
     .ascii  "MADE UP GAME"
-    .ascii  "BPEE"              @ mGBA gives this code a 1 Mbit save chip and a clock
+    .ascii  "CTPT"
     .ascii  "00"
     .byte   0x96
     .space  10
-    .byte   0xBF                @ header checksum
+    .byte   0xA0                @ header checksum
     .space  2
 
 entry:                          @ mGBA wants this exact jump, or takes the game for a link cable one

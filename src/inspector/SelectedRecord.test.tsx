@@ -52,7 +52,7 @@ const readyAt = (id: string, head_rev: number): Ready => ({
 });
 
 /** Records answer at once; each name list waits for `answer` or `refuse`. */
-function open(project: string, rev: number) {
+function open(project: string, rev: number, own?: Readonly<Record<string, string>>) {
   const waiting = new Map<
     string,
     { resolve: (v: unknown) => void; reject: (e: unknown) => void }
@@ -65,7 +65,8 @@ function open(project: string, rev: number) {
       if (command === "change_preview") throw { code: "UNKNOWN_COMMAND", message: "no previews" };
       if (command === "entity_get") {
         const fields = { kind: { kind: "u8", value: 1 } };
-        return { project_id, rev, record: { schema_id: "enemies", id: "0", fields } };
+        const record = { schema_id: "enemies", id: "0", fields };
+        return { project_id, rev, record, names: own };
       }
       if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
       const names = await new Promise((resolve, reject) =>
@@ -129,6 +130,13 @@ describe("SelectedRecord names", () => {
 
     await record.answer("p1@2", "Beast");
     expect(named()?.textContent).toBe("Beast");
+  });
+
+  it("uses the record's own name for what it holds", async () => {
+    const record = open("p1", 2, { kind: "Old friend" });
+    await record.settle();
+    await record.answer("p1@2", "Beast");
+    expect(named()?.textContent).toBe("Old friend");
   });
 
   it("keeps the old record, locked, until the new version's names arrive", async () => {

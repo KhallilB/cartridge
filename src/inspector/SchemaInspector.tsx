@@ -19,6 +19,7 @@ import "./inspector.css";
 import {
   type EntityRecord,
   type FieldValue,
+  type RecordDetail,
   buildChangedFields,
   buildEntityProposePayload,
   createDraft,
@@ -50,6 +51,8 @@ export interface SchemaInspectorProps {
   /** Limits this record adds to its schema's. */
   readonly limits?: ValueRowsProps["limits"];
   readonly names?: ValueRowsProps["names"];
+  /** What this record calls the values it holds. */
+  readonly ownNames?: RecordDetail["names"];
   /** What the record looks like in the game, as it is saved. */
   readonly outcome?: Outcome | null;
   /** The record's own name; its kind is shown when this is missing. */
@@ -132,7 +135,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const shown: PreviewRecord = answer ?? {
     schema_id: p.schema.id,
     entity_id: p.record.id,
-    before: { record: p.record, names: {}, limits, outcome: p.outcome ?? null },
+    before: { record: p.record, names: p.ownNames ?? {}, limits, outcome: p.outcome ?? null },
     after: null,
     notes: [],
     error: null,

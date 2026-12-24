@@ -9,7 +9,7 @@ import {
 } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema } from "../ipc/types";
-import { type PreviewRecord, isStillThere, shownValue } from "../outcome/model";
+import { type PreviewRecord, isStillThere, namesFor, shownValue } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { PictureSource } from "../outcome/usePictures";
 import { latestRecords, usePreview } from "../outcome/usePreview";
@@ -169,7 +169,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     const readOnlyChanges = changing.flatMap(([name, value]) => {
       const field = schema?.fields.find((f) => f.name === name);
       if (!field || !isReadOnly(edit, name)) return [];
-      const list = names?.get(field.display?.names ?? "");
+      const list = namesFor(field, names, [now.before]);
       const [before, after] = [record.fields[name], value].map((v) => shownValue(v, list));
       return [{ label: field.label, before: before ?? "", after: after ?? "" }];
     });

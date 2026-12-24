@@ -6,6 +6,8 @@ import {
   buildEntityProposePayload,
   createDraft,
   parseEntityGetResponse,
+  parseRecordDetail,
+  parseWireField,
   resolveEditCapability,
   updateDraftField,
   validateDraft,
@@ -191,6 +193,35 @@ describe("inspector model", () => {
     });
     const errors = validateDraft(SAMPLE_SCHEMA, invalidDraft);
     expect(Object.keys(errors)).toEqual(["level"]);
+  });
+
+  it("reads and checks numbers below zero", () => {
+    for (const [kind, min, max] of [
+      ["i8", -128, 127],
+      ["i16", -32768, 32767],
+    ] as const) {
+      const field = {
+        name: "pace",
+        label: "Pace",
+        field_type: { kind },
+        constraints: { min: null, max: null, readonly: false },
+      };
+      for (const value of [min, -1, 0, max])
+        expect(parseWireField({ kind, value })).toEqual({ ok: true, value: { kind, value } });
+      for (const value of [min - 1, max + 1, -1.5])
+        expect(parseWireField({ kind, value }).ok).toBe(false);
+      expect(validateFieldValue(field, { kind, value: min })).toBeNull();
+      expect(validateFieldValue(field, { kind, value: min - 1 })).toBe(`Must be ${min} to ${max}`);
+
+      const bounded = { ...field, constraints: { min: -20, max: -1, readonly: false } };
+      expect(validateFieldValue(bounded, { kind, value: -20 })).toBeNull();
+      expect(validateFieldValue(bounded, { kind, value: 0 })).toBe("Must be -20 to -1");
+    }
+    expect(parseWireField({ kind: "u8", value: -1 }).ok).toBe(false);
+
+    const limits = { pace: { min: -20, max: -1, reason: null } };
+    const detail = parseRecordDetail({ record: SAMPLE_RECORD, limits });
+    expect(detail.ok && detail.value.limits).toEqual(limits);
   });
 
   it("builds entity_propose payload containing only modified writable fields", () => {

@@ -90,6 +90,18 @@ it("swaps text at once, and hides the old text from everything but the eye", asy
   expect(screen.queryByText("Lv 8")).toBeNull();
 });
 
+it.each([
+  ["-3", "-5", -1],
+  ["2", "-1", -1],
+  ["Pace -3", "Pace 1", 1],
+  ["A-3", "A-5", 1],
+])("moves from %s to %s the way the number went", (was, now, up) => {
+  const { rerender } = render(<Swap value={was}>{was}</Swap>);
+  rerender(<Swap value={now}>{now}</Swap>);
+  const start = motion.running(screen.getByText(now))[0]?.frames[0]?.translate;
+  expect(Math.sign(Number(String(start).split(" ")[1]?.replace("px", "")))).toBe(up);
+});
+
 it("never queues: a new value takes the place of one still leaving", () => {
   const view = render(<Swap value="1">1</Swap>);
   for (const value of ["2", "3", "4", "5"]) view.rerender(<Swap value={value}>{value}</Swap>);

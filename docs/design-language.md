@@ -290,6 +290,7 @@ Each matches kbui's published curve to within 0.3%.
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
 | A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Only once this edit is saved does it take Now's place, Settle |
+| A fact | It and its value light together, Arrive | Sinks, Press | What it is now stays put, and what it becomes takes a plate, Settle. The first change scrolls into view, as the list keeps its height, and an edge fades while there is more past it |
 | A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
 | Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle |
 | Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
@@ -351,7 +352,7 @@ Worked examples. Only the last needed new rules: compact rows, and state on a pi
 | The agent repaints map tiles | Undecided, so the tiles are clear. One approval is one line that crosses all of them together. |
 | Comparing two revisions | Revisions are layers, so the stack parts where you choose. Settle. |
 | A build fails | Nothing was loaded, so the cartridge stays up. Words say what to fix. |
-| A record's outcome | What the record looks like in the game, on stone, with its values in rows below. Change one and it splits into Now and After at the same height. Frames and values are clear for the agent and filled for you. |
+| A record's outcome | What the record looks like in the game, on stone, with its values in rows below. Change one and it splits into Now and After at the same height. Frames and values are clear for the agent and filled for you. A team with pictures stands side by side. Anything else is facts: one line for each thing, its name once, then what it is now and after. A fact that stays the same is one quiet value with no arrow |
 
 Everyday states follow the same beliefs:
 
@@ -452,6 +453,7 @@ In Records and on suggestion cards, with made-up games:
 - Changing one value 40 times, 70ms apart, on a record with six members: at most one frame over 25ms in Chromium at 60 fps. After followed within 110ms.
 - The same in a macOS web view: After followed within 135ms and no frame took longer than 51ms. Low Power Mode held it to 30 fps, so 60 fps there is still to be checked.
 - The result keeps its height when it splits, at 280, 380 and 480px, with two members and with six.
+- Facts keep that rule too. At most 45% of the pane's height stays taken by them while values scroll by. A taller result scrolls away.
 
 ## Not checked
 

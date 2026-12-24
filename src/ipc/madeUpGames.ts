@@ -1,4 +1,12 @@
 import {
+  GUILD_CHANGES,
+  GUILD_ITEMS,
+  GUILD_NAMES,
+  GUILD_RECORDS,
+  GUILD_SCHEMAS,
+  guildRules,
+} from "./madeUpGuild";
+import {
   HARBOUR_CHANGES,
   HARBOUR_ITEMS,
   HARBOUR_NAMES,
@@ -173,6 +181,19 @@ const HARBOUR: MadeUpGame = {
   ),
 };
 
+/** Records with stats instead of a team, some of them below zero. */
+const GUILD: MadeUpGame = {
+  known: true,
+  schemas: GUILD_SCHEMAS,
+  items: GUILD_ITEMS,
+  names: GUILD_NAMES,
+  records: GUILD_RECORDS,
+  rulesFor: guildRules,
+  suggestions: Object.fromEntries(
+    GUILD_CHANGES.map((change) => [change.suggestion, recordChange(change)]),
+  ),
+};
+
 const UNKNOWN: MadeUpGame = {
   known: false,
   schemas: [],
@@ -183,7 +204,7 @@ const UNKNOWN: MadeUpGame = {
   suggestions: { "preview-bytes": { patches: BYTE_PATCHES } },
 };
 
-const GAMES = { patrols: PATROLS, harbour: HARBOUR, unknown: UNKNOWN };
+const GAMES = { patrols: PATROLS, harbour: HARBOUR, guild: GUILD, unknown: UNKNOWN };
 export type MadeUpGameName = keyof typeof GAMES;
 
 /** The patrols unless another is named, as in `?game=harbour`. */

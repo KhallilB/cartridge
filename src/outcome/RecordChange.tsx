@@ -2,8 +2,10 @@ import { type CSSProperties, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
-import { type PartLinks, Result } from "./Result";
+import type { PartLinks } from "./Part";
+import { Result } from "./Result";
 import { ValueRows, type ValueRowsProps } from "./ValueRows";
+import { factsOf, withoutFacts } from "./facts";
 import {
   type Outcome,
   type PreviewRecord,
@@ -114,8 +116,17 @@ export function RecordChange(p: RecordChangeProps) {
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
   const pieces = p.pictures ? [now, next] : [];
   const pictured = pieces.some((o) => o?.members.some((member) => member.picture));
-  // Only what is saved sets this, so that no change moves the values below.
+  // Only what is saved sets these, so that no change moves the values below.
   const details = now?.main.details.length ?? 0;
+  const asFacts = { main: details > 1, members: !pictured };
+  const split = changed && (after !== null || failed !== null);
+  const facts = now ? factsOf(now, split ? next : null, asFacts) : [];
+  const savedFacts = now ? factsOf(now, null, asFacts) : [];
+  // Without any saved ones the first to appear make their own room, as their values do.
+  const lines = savedFacts.length > 0 ? savedFacts : facts;
+  // The order of a team matters. Anything else needs a number only to be told apart.
+  const isNumbered = (title: string) =>
+    pictured || namedAs.filter((member) => member.title.text === title).length > 1;
   const [editedAt, setEditedAt] = useState(p.savedAt);
   if (changed && editedAt !== p.savedAt) setEditedAt(p.savedAt);
   const root = useRef<HTMLDivElement>(null);
@@ -126,22 +137,30 @@ export function RecordChange(p: RecordChangeProps) {
       ref={root}
       className="crt-record-change"
       data-result={now ? true : undefined}
-      data-many={members > MANY_MEMBERS || undefined}
-      data-tall={members > MANY_MEMBERS || (pictured && members === MANY_MEMBERS) || undefined}
+      data-many={(pictured && members > MANY_MEMBERS) || undefined}
+      data-tall={(pictured && members >= MANY_MEMBERS) || undefined}
       data-pictured={pictured || undefined}
       data-portrait={pieces.some((o) => o?.main.picture) || undefined}
       data-fresh={(!changed && editedAt !== p.savedAt) || undefined}
       data-details={details}
-      style={{ "--crt-result-members": members, "--crt-result-details": details } as CSSProperties}
+      data-facts={lines.length > 0 || undefined}
+      style={
+        {
+          "--crt-result-members": pictured ? members : 0,
+          "--crt-facts": lines.length,
+          "--crt-facts-with-more": lines.filter(({ more }) => more?.length).length,
+        } as CSSProperties
+      }
     >
       {(now || unplaced) && (
         <div className="crt-result-block">
           {now && (
             <Result
-              now={now}
-              after={next}
+              now={withoutFacts(now, asFacts)}
+              after={next && withoutFacts(next, asFacts)}
+              facts={facts}
               failed={failed}
-              split={changed && (after !== null || failed !== null)}
+              split={split}
               saved={p.saved}
               pictures={p.pictures}
               state={p.source === "agent" && !p.saved ? "proposed" : "committed"}
@@ -164,9 +183,10 @@ export function RecordChange(p: RecordChangeProps) {
         values={values}
         limits={before.limits}
         names={p.names}
+        named={after ? [before, after] : [before]}
         pictures={p.pictures}
-        memberTitles={namedAs.map(({ title }, i) =>
-          title.text === nameMember(i) ? title.text : `${i + 1}. ${title.text}`,
+        memberTitles={namedAs.map(({ title: { text } }, i) =>
+          isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
         notes={preview.notes}
         errors={errors}

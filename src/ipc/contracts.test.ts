@@ -211,6 +211,11 @@ describe("IPC boundary parsers (fail-closed)", () => {
       });
       return res.ok ? res.value.schemas[0]?.fields[0] : res.error;
     };
+    const signed = {
+      field_type: { kind: "i8" },
+      constraints: { min: -20, max: 20, readonly: false },
+    };
+    expect(parse(signed)).toMatchObject(signed);
     const display = {
       short_label: "Kind",
       group: "In battle",
@@ -240,8 +245,8 @@ describe("IPC boundary parsers (fail-closed)", () => {
       outcome: {
         main: {
           picture: { set: "enemies", id: 1, label: "Beast", field: "kind" },
-          title: { text: "BEAST", field: "kind" },
-          details: [{ text: "Lv 8", field: null }],
+          title: { text: "BEAST", field: "kind", label: null },
+          details: [{ text: "8", field: null, label: "Level" }],
         },
         members: [],
       },

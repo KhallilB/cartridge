@@ -398,7 +398,7 @@ describe("ChatProposalCard", () => {
     button("Approve").focus();
     fireEvent.click(button("Approve"));
     await screen.findByText("1 change, saved");
-    expect(document.activeElement).toBe(screen.getByRole("article"));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("article")));
 
     // Approved with edits or rejected, it becomes one line.
     update({ ...proposal, status: "rejected" });

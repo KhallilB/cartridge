@@ -18,15 +18,19 @@ Cartridge is a single-binary Tauri v2 + pure-Rust desktop workbench with a React
 ## Verification
 
 ```bash
-# Rust backend (once Cargo.toml exists)
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+# Rust backend (in fresh worktrees, init third_party/mgba first)
+git submodule update --init --recursive
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
 
-# WebView frontend (once package.json exists)
+# WebView frontend
 npm run typecheck
 npm run lint
 npm test
+
+# Desktop app (package.json has `dev` only, not `tauri:dev`)
+cargo tauri dev
 
 # Waveboard graph health
 waveboard task check --all --allow-blocked-drafts

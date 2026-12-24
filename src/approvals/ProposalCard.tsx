@@ -16,6 +16,7 @@ import {
 } from "./model";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
+  APPROVED_WITH_EDITS,
   commitStaged,
   newRequestId,
   proposalIdOf,
@@ -23,9 +24,6 @@ import {
   whyNotSaved,
 } from "./versionActions";
 import "./approvals.css";
-
-/** Stored with the original suggestion once an edited version of it was approved instead. */
-export const APPROVED_WITH_EDITS = "Approved with edits";
 
 export interface ProposalCardProps {
   readonly proposal: ProposalSummary;

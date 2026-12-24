@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::adapters::gen3_engine::tests::{synthetic_emerald_fixture, CLASS_NAMES_AT};
+use crate::adapters::gen3_engine::tests::{
+    synthetic_emerald_fixture, CLASS_NAMES_AT, SPECIES_NAMES_AT,
+};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
 use crate::sdk::{
@@ -15,14 +17,14 @@ use crate::sdk::{
     ProfileMatch, RecordView, RomHeader, StagedEdit,
 };
 
-pub(super) struct Studio {
+pub(crate) struct Studio {
     dir: TempDir,
     reg: Arc<CommandRegistry>,
-    ctx: CommandContext,
+    pub(crate) ctx: CommandContext,
 }
 
 impl Studio {
-    pub(super) async fn open(label: &str, rom: &[u8], adapter: Arc<dyn GameAdapter>) -> Self {
+    pub(crate) async fn open(label: &str, rom: &[u8], adapter: Arc<dyn GameAdapter>) -> Self {
         let dir = TempDir::new(label);
         let (reg, ctx) = build_runtime(&dir.0, adapter);
         ctx.writer
@@ -41,11 +43,11 @@ impl Studio {
         Self::open(label, &dungeon_rom(), Arc::new(adapter)).await
     }
 
-    pub(super) async fn call(&self, command: &str, params: Value) -> Result<Value, RuntimeError> {
+    pub(crate) async fn call(&self, command: &str, params: Value) -> Result<Value, RuntimeError> {
         self.reg.dispatch(command, params, &self.ctx).await
     }
 
-    pub(super) async fn preview(&self, edits: Value) -> Value {
+    pub(crate) async fn preview(&self, edits: Value) -> Value {
         self.call(
             "change_preview",
             json!({"project_id": "p1", "edits": edits}),
@@ -54,7 +56,7 @@ impl Studio {
         .expect("preview")
     }
 
-    async fn propose(&self, rev: i64, edits: Value) -> Result<Value, RuntimeError> {
+    pub(crate) async fn propose(&self, rev: i64, edits: Value) -> Result<Value, RuntimeError> {
         let params = json!({
             "project_id": "p1", "request_id": format!("r{rev}"), "expected_revision": rev, "edits": edits
         });
@@ -283,7 +285,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "gender",
             json!({"kind": "u16", "value": 1}),
-            r#"Gender: send a whole number as {"kind":"u8","value":1}"#,
+            r#"Gender: send gender as {"kind":"u8","value":1}"#,
         ),
         (
             "1",
@@ -332,19 +334,31 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "trainer_class",
             json!({"kind": "u8", "value": 300}),
-            "Class: must be 0 to 255",
+            "Class: must be 0 to 65",
+        ),
+        (
+            "1",
+            "trainer_class",
+            json!({"kind": "u8", "value": 66}),
+            "Class: must be 0 to 65",
+        ),
+        (
+            "1",
+            "trainer_pic",
+            json!({"kind": "u8", "value": 93}),
+            "Picture: must be 0 to 92",
         ),
         (
             "1",
             "party_0_lvl",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party 1 level: send a whole number as {"kind":"u8","value":5}"#,
+            r#"Party 1 level: send party_0_lvl as {"kind":"u8","value":5}"#,
         ),
         (
             "1",
             "party_0_lvl",
             json!(40),
-            r#"Party 1 level: send a whole number as {"kind":"u8","value":40}"#,
+            r#"Party 1 level: send party_0_lvl as {"kind":"u8","value":40}"#,
         ),
         (
             "1",
@@ -363,7 +377,7 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_size",
             json!({"kind": "u8", "value": 1.5}),
-            r#"Party size: send a whole number as {"kind":"u8","value":2}"#,
+            r#"Party size: send party_size as {"kind":"u8","value":2}"#,
         ),
         (
             "0",
@@ -382,13 +396,26 @@ async fn a_refused_value_says_what_would_work() {
             "1",
             "party_0_species",
             json!({"kind": "u8", "value": 40}),
-            r#"Party 1 species: send a whole number as {"kind":"u16","value":40}"#,
+            r#"Party 1 species: send party_0_species as {"kind":"u16","value":40}"#,
         ),
         (
             "1",
             "trainer_name",
             json!({"kind": "text", "value": 5}),
-            "Name: needs text",
+            r#"Name: send trainer_name as {"kind":"text","value":"A"}"#,
+        ),
+        (
+            "1",
+            "trainer_name",
+            json!({"kind": "enum", "value": "JO"}),
+            r#"Name: send trainer_name as {"kind":"text","value":"JO"}"#,
+        ),
+        // Too long to suggest.
+        (
+            "1",
+            "trainer_name",
+            json!("A".repeat(20)),
+            r#"Name: send trainer_name as {"kind":"text","value":"A"}"#,
         ),
         (
             "1",
@@ -457,18 +484,39 @@ async fn a_number_too_big_to_store_leaves_the_other_records_working() {
 #[tokio::test]
 async fn a_wrong_kind_of_value_says_which_kind_is_needed() {
     let studio = Studio::dungeon("preview-kinds-needed", DungeonAdapter::default()).await;
-    for (field, needed) in [
-        ("lit", "Lit: needs true or false"),
-        ("sign", "Sign: needs text"),
-        ("map", "Map: needs an address"),
-        ("light", "Light: needs one of: torch, sun"),
-        ("mark", "Mark: needs 2 bytes"),
-        ("owner", "Owner: needs another record"),
+    for (field, fits, plain, needed) in [
+        ("lit", json!(false), json!(true), ["Lit", "bool", ""]),
+        ("sign", json!("Exit"), json!("A"), ["Sign", "text", ""]),
+        ("map", json!(300), json!(0), ["Map", "pointer", ""]),
+        (
+            "light",
+            json!("sun"),
+            json!("torch"),
+            ["Light", "enum", ", one of: torch, sun"],
+        ),
+        (
+            "mark",
+            json!([1, 2]),
+            json!([0, 0]),
+            ["Mark", "bytes", ", always 2 bytes"],
+        ),
+        ("owner", json!("7"), json!("1"), ["Owner", "entity_ref", ""]),
     ] {
-        // One the adapter refuses, and one that can't be read at all.
-        for value in [1, 300] {
-            let edits = json!([{"schema_id": "rooms", "entity_id": "1", "fields": {field: {"kind": "u8", "value": value}}}]);
-            assert_eq!(studio.preview(edits).await["records"][0]["error"], needed);
+        let [label, kind, more] = needed;
+        // The value alone, the wrong kind around it, and a value that can't be used.
+        // The adapter refuses the last, and doesn't say what was sent.
+        for (sent, shown) in [
+            (fits.clone(), &fits),
+            (json!({"kind": "u8", "value": fits}), &fits),
+            (json!({"kind": "u8", "value": -1}), &plain),
+            (json!({"kind": "u8", "value": 1}), &plain),
+        ] {
+            let edits = json!([{"schema_id": "rooms", "entity_id": "1", "fields": {field: sent}}]);
+            let example = json!({"kind": kind, "value": shown});
+            assert_eq!(
+                studio.preview(edits).await["records"][0]["error"],
+                format!("{label}: send {field} as {example}{more}")
+            );
         }
     }
 }
@@ -514,6 +562,32 @@ async fn a_record_that_does_not_exist_fails_the_call_and_is_named() {
             assert_eq!(err.to_string(), "There is no record 99 in Trainers");
         }
     }
+}
+
+#[tokio::test]
+async fn a_member_whose_name_repeats_shows_its_number_in_the_result_too() {
+    let studio = Studio::emerald("preview-repeated-member").await;
+    let (rom, _) = synthetic_emerald_fixture();
+    let second = &rom[SPECIES_NAMES_AT + 11..SPECIES_NAMES_AT + 22];
+    let renamed = json!({
+        "id": "twin", "project_id": "p1", "request_id": "twin", "expected_revision": 0,
+        "what_changes": "Two kinds of monster have the same name",
+        "patches": [{"name": "Third name", "offset": SPECIES_NAMES_AT + 22, "bytes": second}]
+    });
+    studio
+        .call("changes_propose", renamed)
+        .await
+        .expect("propose");
+    let twin = json!({"project_id": "p1", "proposal_id": "twin"});
+    studio.call("changes_commit", twin).await.expect("commit");
+
+    let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {
+        "party_0_species": {"kind": "u16", "value": 1},
+        "party_1_species": {"kind": "u16", "value": 2}
+    }});
+    let after = &studio.preview(json!([edit])).await["records"][0]["after"];
+    let titles = |i: usize| after["outcome"]["members"][i]["title"]["text"].clone();
+    assert_eq!([titles(0), titles(1)], ["Emberfox (1)", "Emberfox (2)"]);
 }
 
 #[tokio::test]
@@ -738,7 +812,7 @@ async fn edits_that_overlap_are_refused_by_name_and_the_rest_still_work() {
     // A flood writes this room and the next, so rooms 1 and 2 clash. Room 4 has a Bat too.
     let edits = json!([
         u8_edit("rooms", "1", "flood", 7),
-        u8_edit("rooms", "2", "monster", 0),
+        u8_edit("rooms", "2", "monster", 1),
         u8_edit("rooms", "4", "monster", 2)
     ]);
     let preview = studio.preview(edits.clone()).await;
@@ -788,14 +862,12 @@ async fn what_saving_refuses_is_never_shown_as_working() {
             "Two of these changes write to the same part of the game. Keep only one of them.",
         ),
     ] {
-        let edits = json!([u8_edit("rooms", "1", field, 1)]);
+        let edits = json!([u8_edit("rooms", "1", field, 2)]);
         let shown = &studio.preview(edits.clone()).await["records"][0];
         assert_eq!(shown["error"], reason);
         assert_eq!(shown["after"], Value::Null, "{field}");
-        if field == "twice" {
-            let err = studio.propose(0, edits).await.expect_err(field);
-            assert_eq!(err.to_string(), format!("Room of the Bat: {reason}"));
-        }
+        let err = studio.propose(0, edits).await.expect_err(field);
+        assert_eq!(err.to_string(), format!("Room of the Bat: {reason}"));
     }
 
     let locked = DungeonAdapter {
@@ -862,6 +934,7 @@ pub(crate) struct DungeonAdapter {
     pub(crate) locked: bool,
     /// How many views too many (or too few) each read of several records gives.
     pub(crate) miscount: isize,
+    pub(crate) knows_only_the_original: bool,
 }
 
 impl DungeonAdapter {
@@ -886,7 +959,12 @@ impl DungeonAdapter {
 }
 
 impl GameAdapter for DungeonAdapter {
-    fn match_rom(&self, _: &RomHeader, _: &[u8]) -> ProfileMatch {
+    fn match_rom(&self, _: &RomHeader, rom: &[u8]) -> ProfileMatch {
+        if self.knows_only_the_original && rom != dungeon_rom() {
+            return ProfileMatch::DowngradedToLayer1 {
+                reason: "another dungeon".into(),
+            };
+        }
         let cap = |kind, available| CapabilityDescriptor {
             kind,
             available,
@@ -909,7 +987,11 @@ impl GameAdapter for DungeonAdapter {
                 name: name.into(),
                 label: label.into(),
                 field_type,
-                constraints: FieldConstraints::default(),
+                constraints: FieldConstraints {
+                    // `stage_edit` would write a door all the same.
+                    readonly: name == "door",
+                    ..FieldConstraints::default()
+                },
                 display: FieldDisplay::default(),
             };
             vec![EntitySchema {

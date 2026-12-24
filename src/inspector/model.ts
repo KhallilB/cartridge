@@ -137,20 +137,24 @@ export function recordLabel(schema: EntitySchema | undefined, record: EntityReco
   return name || `${schema?.label ?? record.schema_id} ${record.id}`;
 }
 
-/** Names for records shown together. Any that share one also get their numbers. */
+/**
+ * Names for records shown together. Any that share one also get their numbers, and so do those in
+ * `shared`, whose name another record in the game has.
+ */
 export function recordLabels(
   schemas: readonly EntitySchema[],
   records: readonly EntityRecord[],
+  shared?: ReadonlySet<EntityRecord>,
 ): readonly string[] {
   const named = records.map((record) => {
     const schema = schemas.find((s) => s.id === record.schema_id);
     const number = `record ${record.id} in ${schema?.label ?? record.schema_id}`;
-    return { label: recordLabel(schema, record), number };
+    return { label: recordLabel(schema, record), number, isShared: shared?.has(record) };
   });
   const uses = new Map<string, number>();
   for (const { label } of named) uses.set(label, (uses.get(label) ?? 0) + 1);
-  return named.map(({ label, number }) =>
-    (uses.get(label) ?? 0) > 1 ? `${label} (${number})` : label,
+  return named.map(({ label, number, isShared }) =>
+    isShared || (uses.get(label) ?? 0) > 1 ? `${label} (${number})` : label,
   );
 }
 

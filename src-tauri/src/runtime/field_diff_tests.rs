@@ -149,6 +149,18 @@ async fn a_level_change_is_named_and_keeps_its_bytes() {
 }
 
 #[tokio::test]
+async fn a_read_only_number_is_left_out_when_the_values_in_it_are_listed() {
+    let mut studio = Studio::open(&synthetic_emerald_fixture().0).await;
+    // Music and gender share one byte, which is also a read-only number of its own.
+    studio.commit(&[(0x0400 + 40 + 2, &[0x83])]).await;
+    let diff = studio.diff(0, 1).await;
+    let changes = diff["fields"]["changes"].as_array().expect("changes");
+    let fields: Vec<&Value> = changes.iter().map(|c| &c["field"]).collect();
+    assert_eq!(fields, ["encounter_music", "gender"]);
+    assert_eq!(diff["fields"]["unnamed"], json!([]));
+}
+
+#[tokio::test]
 async fn bytes_no_field_explains_are_listed_as_unnamed() {
     let mut studio = Studio::open(&synthetic_emerald_fixture().0).await;
     studio
@@ -523,9 +535,11 @@ fn every_named_retail_trainer_value_is_compared_by_name() {
             })
         };
         let edits: Vec<StagedEdit> = trainers.iter().enumerate().filter_map(edit).collect();
-        let patches = adapter.stage_edits_with_base(&rom, &edits, Some(base));
+        let staged = adapter.stage_each_with_base(&rom, &edits, Some(base));
+        let staged: Result<Vec<_>, _> = staged.expect("the real game").into_iter().collect();
         let mut saved = rom.clone();
-        crate::runtime::writer::apply_patches(&mut saved, &patches.expect("stage")).expect("save");
+        let patches = staged.expect("stage").concat();
+        crate::runtime::writer::apply_patches(&mut saved, &patches).expect("save");
 
         let mut found: BTreeMap<String, [Option<String>; 2]> = BTreeMap::new();
         let mut next = Some(0);

@@ -267,3 +267,46 @@ it("tells changed records with the same name apart", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Open Grunt (record 5 in Enemies)" }));
   expect(onOpenEntity).toHaveBeenCalledWith({ schemaId: "enemies", entityId: "5", label: "Grunt" });
 });
+
+it("says which record it is when an unchanged one has the same name", async () => {
+  const grunt = (id: string, level: number) => ({
+    schema_id: "enemies",
+    id,
+    fields: { name: { kind: "text", value: "Grunt" }, level: { kind: "u8", value: level } },
+  });
+  const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+    const { rev } = params;
+    if (name === "entity_get_batch")
+      return { project_id: "p", rev, records: [grunt("0", rev === 0 ? 8 : 12)] };
+    const items = ["0", "3"].map((id) => ({ id, label: "Grunt", schema_id: "enemies", rev }));
+    return {
+      project_id: "p",
+      rev,
+      schema_id: "enemies",
+      items: [...items, { id: "4", label: "Grunt Chief", schema_id: "enemies", rev }],
+      total: 3,
+      offset: 0,
+      limit: 100,
+      truncated: false,
+      next_offset: null,
+    };
+  });
+  render(
+    <FieldChanges
+      client={{
+        mode: "preview",
+        listCommands: async () => [],
+        subscribeStudioEvents: () => () => {},
+        invokeCommand: invokeCommand as StudioClient["invokeCommand"],
+      }}
+      projectId="p"
+      fromRev={0}
+      toRev={1}
+      edited={editedFields([committed])}
+      schemas={schemas}
+      onOpenEntity={() => {}}
+    />,
+  );
+  const header = await screen.findByRole("rowheader");
+  expect(header.textContent).toBe("Grunt (record 0 in Enemies)");
+});

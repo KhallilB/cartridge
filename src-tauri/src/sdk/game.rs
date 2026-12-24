@@ -345,24 +345,8 @@ pub trait GameAdapter: Send + Sync {
         self.stage_edit(rom, edit)
     }
 
-    /// Stage several edits to different records; override to verify the ROM once for all of them.
-    fn stage_edits_with_base(
-        &self,
-        rom: &[u8],
-        edits: &[StagedEdit],
-        base: Option<BaseProvenance<'_>>,
-    ) -> Result<Vec<BytePatch>, AdapterError> {
-        let mut patches = Vec::new();
-        for edit in edits {
-            patches.extend(
-                self.stage_edit_with_base(rom, edit, base)
-                    .map_err(|e| e.in_record(edit))?,
-            );
-        }
-        Ok(patches)
-    }
-
-    /// Stage each edit on its own; the outer error means the whole ROM was refused.
+    /// Stage each edit on its own; override to verify the ROM once for all of them.
+    /// The outer error means the whole ROM was refused.
     fn stage_each_with_base(
         &self,
         rom: &[u8],

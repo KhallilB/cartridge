@@ -1,8 +1,11 @@
 //! The names people and agents choose from. Names that repeat get their numbers here, for every game.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::iter;
 
-use crate::sdk::{AdapterError, EntitySchema, FieldValue, GameAdapter, NameEntry, RecordView};
+use crate::sdk::{
+    AdapterError, EntitySchema, FieldValue, GameAdapter, NameEntry, OutcomePiece, RecordView,
+};
 
 /// A list with its number after each name that repeats, as in "Scout (2)".
 pub(super) fn name_list(
@@ -72,8 +75,12 @@ impl<'a> RecordNames<'a> {
             }
             let listed = self.repeated.get(list).and_then(|names| names.get(&value));
             // A name only this record gives the value stays as it is.
-            if let Some((_, shown)) = listed.filter(|(plain, _)| plain == name) {
+            if let Some((plain, shown)) = listed.filter(|(plain, _)| plain == name) {
                 name.clone_from(shown);
+                let pieces = view.outcome.iter_mut();
+                for piece in pieces.flat_map(|o| iter::once(&mut o.main).chain(&mut o.members)) {
+                    rename(piece, &field.name, plain, shown);
+                }
             }
         }
         view
@@ -88,6 +95,17 @@ impl<'a> RecordNames<'a> {
             .filter(|(plain, shown)| plain.name != shown.name)
             .map(|(plain, shown)| (plain.value, (plain.name, shown.name)))
             .collect()
+    }
+}
+
+/// Two choices with one name would otherwise look the same before and after a change.
+fn rename(piece: &mut OutcomePiece, field: &str, plain: &str, shown: &str) {
+    let pictures = piece.picture.iter_mut().map(|p| (&p.field, &mut p.label));
+    let parts = iter::once(&mut piece.title).chain(&mut piece.details);
+    for (opens, text) in pictures.chain(parts.map(|p| (&p.field, &mut p.text))) {
+        if opens.as_deref() == Some(field) && text == plain {
+            shown.clone_into(text);
+        }
     }
 }
 

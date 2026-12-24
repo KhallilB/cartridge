@@ -12,13 +12,16 @@ use crate::adapters::gba_platform::GbaPlatformAdapter;
 use crate::adapters::gen3_engine::tests::{has_own_moves, is_protected, retail_emerald, stored_in};
 use crate::adapters::gen3_engine::Gen3Adapter;
 use crate::runtime::edit_reasons::{listed_names, record_names};
-use crate::runtime::entities::{reject_overlapping_patches, EntityEditItem, MatchedRevision};
+use crate::runtime::entities::{
+    reject_overlapping_patches, AdapterCatalog, EntityEditItem, MatchedRevision,
+};
 use crate::runtime::names::RecordNames;
 use crate::runtime::registry::RuntimeError;
+use crate::runtime::staged_edits::{check_for_suggesting, CHANGES_NOTHING};
 use crate::runtime::writer::apply_patches;
 use crate::sdk::{
-    BaseProvenance, CapabilityDescriptor, EntityId, FieldDescriptor, FieldType, FieldValue,
-    GameAdapter, PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
+    BaseProvenance, BytePatch, CapabilityDescriptor, EntityId, FieldDescriptor, FieldType,
+    FieldValue, GameAdapter, PlatformAdapter, ProfileMatch, RecordView, StagedEdit,
 };
 
 /// The real game as a project would open it, plus what tells a right change from a wrong one.
@@ -88,7 +91,7 @@ impl RetailGame {
     }
 
     /// As a request sends them, so the values are read from JSON too.
-    fn preview(&self, edits: &[StagedEdit]) -> Result<Vec<RecordPreview>, RuntimeError> {
+    fn as_sent(edits: &[StagedEdit]) -> Vec<EntityEditItem> {
         let as_sent = |edit: &StagedEdit| {
             let fields = edit.changes.iter();
             EntityEditItem {
@@ -97,8 +100,20 @@ impl RetailGame {
                 fields: fields.map(|(f, v)| (f.clone(), json!(v))).collect(),
             }
         };
-        let edits: Vec<EntityEditItem> = edits.iter().map(as_sent).collect();
-        preview_records(self.revision(), &edits)
+        edits.iter().map(as_sent).collect()
+    }
+
+    fn preview(&self, edits: &[StagedEdit]) -> Result<Vec<RecordPreview>, RuntimeError> {
+        preview_records(self.revision(), &Self::as_sent(edits))
+    }
+
+    /// What suggesting these edits would store.
+    fn patches(&self, edits: &[StagedEdit]) -> Result<Vec<BytePatch>, RuntimeError> {
+        let catalog = AdapterCatalog::new(vec![Arc::clone(&self.adapter) as Arc<dyn GameAdapter>]);
+        let (game, platform) = (self.revision(), GbaPlatformAdapter::new());
+        let asked = Self::as_sent(edits);
+        let checked = check_for_suggesting(&game, &platform, &catalog, &asked, |_, why| why);
+        checked.map(|(_, patches)| patches)
     }
 
     fn values_to_try(&self, id: usize, field: &FieldDescriptor) -> Vec<FieldValue> {
@@ -118,10 +133,7 @@ impl RetailGame {
             sha256: base_sha256,
             rom: &self.rom,
         };
-        let patches = self
-            .adapter
-            .stage_edits_with_base(&self.rom, edits, Some(base))
-            .expect("saving accepts these too");
+        let patches = self.patches(edits).expect("saving accepts these too");
         reject_overlapping_patches(&patches).expect("no overlap");
         let mut saved = self.rom.clone();
         apply_patches(&mut saved, &patches).expect("save");
@@ -240,7 +252,7 @@ fn every_retail_trainer_and_field_previews_what_saving_produces() {
     }
     let totals = (game.trainers.len(), pairs, edits);
     println!("trainers, trainer fields, edits: {totals:?}");
-    assert_eq!(totals, (855, 8_470, 27_679));
+    assert_eq!(totals, (855, 8_470, 27_671));
 }
 
 #[test]
@@ -384,7 +396,13 @@ fn every_retail_trainer_refuses_what_saving_refuses() {
             entity_id: id.to_string(),
             fields: [("party_0_lvl".into(), json!({"kind": "u8", "value": level}))].into(),
         };
-        let edits = [level(id, 300), level(id % 854 + 1, 50)];
+        let next = id % 854 + 1;
+        let new = if game.number(next, "party_0_lvl") == 50 {
+            51
+        } else {
+            50
+        };
+        let edits = [level(id, 300), level(next, new)];
         let shown = preview_records(game.revision(), &edits).expect("preview");
         assert_eq!(shown[0].error, Some(level_reason(1)), "{id}");
         assert_eq!((&shown[0].after, &shown[1].error), (&None, &None), "{id}");
@@ -454,7 +472,7 @@ fn every_number_a_refusal_suggests_works_for_that_retail_trainer() {
             let mut suggested = Vec::new();
             for (id, shown) in some.iter().zip(send(&wrong, &field.name)) {
                 let error = shown.error.expect("text is not a number");
-                match error.split_once("send a whole number as ") {
+                match error.split_once(&format!("send {} as ", field.name)) {
                     Some((_, sent)) => {
                         suggested.push((*id, serde_json::from_str(sent).expect("json")));
                     }
@@ -468,7 +486,10 @@ fn every_number_a_refusal_suggests_works_for_that_retail_trainer() {
                 continue;
             }
             for ((id, value), shown) in suggested.iter().zip(send(&suggested, &field.name)) {
-                assert_eq!(shown.error, None, "trainer {id}, {}: {value}", field.name);
+                // The number may be the one this trainer has.
+                let has_it = value["value"] == game.number(*id, &field.name);
+                let error = has_it.then(|| CHANGES_NOTHING.to_owned());
+                assert_eq!(shown.error, error, "trainer {id}, {}: {value}", field.name);
                 worked += 1;
             }
         }
@@ -626,6 +647,30 @@ async fn time_retail_previews() {
                 let start = Instant::now();
                 studio.preview(edits.clone()).await;
                 times.push(start.elapsed());
+            }
+            times.sort_unstable();
+            println!(
+                "{version}, {what}: median {:.1?}, slowest {:.1?}",
+                times[5], times[9]
+            );
+        }
+        for (what, edits) in [
+            (
+                "suggest one level",
+                json!([trainer(&sawyer, "party_0_lvl", 50)]),
+            ),
+            ("suggest 100 levels", hundred("party_0_lvl", 51)),
+        ] {
+            let mut times = Vec::new();
+            for time in 0..10 {
+                let suggestion = json!({
+                    "project_id": "p1", "request_id": format!("{version} {what} {time}"),
+                    "expected_revision": i64::from(version != "the original"), "edits": edits
+                });
+                let start = Instant::now();
+                let staged = studio.call("entity_batch_propose", suggestion).await;
+                times.push(start.elapsed());
+                staged.expect("suggest");
             }
             times.sort_unstable();
             println!(

@@ -249,7 +249,10 @@ export function previewMadeUp(
     const before = find(schema_id, entity_id);
     const after = { ...before, fields: { ...before.fields, ...fields } };
     const pastLimit = schema && limitError(schema, view(before).limits, fields);
-    const error = pastLimit ?? refuse?.(after, fields) ?? null;
+    const names = Object.keys(fields);
+    const isSame = (name: string) => held(before.fields[name]) === held(fields[name]);
+    const nothing = names.length > 0 && names.every(isSame) ? "This changes nothing" : null;
+    const error = pastLimit ?? refuse?.(after, fields) ?? nothing;
     return {
       schema_id,
       entity_id,

@@ -234,15 +234,57 @@ async fn a_number_below_zero_goes_from_an_edit_to_saved_bytes_and_back() {
         (
             "pace",
             json!({"kind": "u8", "value": 3}),
-            r#"Pace bonus: send a whole number as {"kind":"i8","value":3}"#,
+            r#"Pace bonus: send pace as {"kind":"i8","value":3}"#,
         ),
         (
             "coins",
             json!(-12),
-            r#"Coins: send a whole number as {"kind":"i16","value":-12}"#,
+            r#"Coins: send coins as {"kind":"i16","value":-12}"#,
         ),
         ("coins", json!(-70000), "Coins: must be -500 to 500"),
     ] {
         assert_eq!(look(json!({field: value})).await["error"], reason);
     }
+}
+
+#[tokio::test]
+async fn an_edit_cannot_break_a_limit_it_brings() {
+    let studio = Studio::open("limits", &guild_rom(), Arc::new(GuildAdapter::new())).await;
+    let person = |trade: u8, heft: i8| {
+        json!({"schema_id": "people", "entity_id": "0", "fields": {
+            "trade": {"kind": "u8", "value": trade}, "heft": {"kind": "i8", "value": heft}
+        }})
+    };
+    let refused = async |rev: i64, edit: Value| {
+        let shown = studio
+            .call("change_preview", json!({"edits": [edit]}))
+            .await;
+        assert_eq!(shown["records"][0]["after"], Value::Null);
+        assert_eq!(
+            shown["records"][0]["error"],
+            "Heft bonus: Couriers travel light"
+        );
+        let versioned = json!({"project_id": "p1", "request_id": "no", "expected_revision": rev});
+        let (mut one, mut several) = (edit.clone(), versioned.clone());
+        for (key, value) in versioned.as_object().expect("object") {
+            one[key] = value.clone();
+        }
+        several["edits"] = json!([edit]);
+        for (command, params) in [("entity_propose", one), ("entity_batch_propose", several)] {
+            let answer = studio.registry.dispatch(command, params, &studio.person);
+            let why = answer.await.expect_err(command).to_string();
+            assert!(why.ends_with("Heft bonus: Couriers travel light"), "{why}");
+        }
+    };
+    // Tamsin is a Courier. Leaving the trade doesn't loosen its limit in the same change.
+    refused(0, person(1, 15)).await;
+
+    let mason = json!({"request_id": "mason", "expected_revision": 0, "edits": [person(1, 3)]});
+    let mason = studio.call("entity_batch_propose", mason).await;
+    let approve = json!({"proposal_id": mason["id"]});
+    studio.call("changes_commit", approve).await;
+    refused(1, person(0, 15)).await;
+    let fits = json!({"edits": [person(0, 4)]});
+    let fits = studio.call("change_preview", fits).await;
+    assert_eq!(fits["records"][0]["error"], Value::Null);
 }

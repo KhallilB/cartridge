@@ -160,7 +160,20 @@ pub struct PatchPart {
     pub can_be_negative: bool,
 }
 
-/// A suggestion for a version that isn't there yet would be approved unchecked once it is.
+/// Only the latest version can be changed, so a suggestion for another could never be approved.
+/// One already made may still be asked for again.
+fn check_version(store: &ProjectStore, pid: &str, request_id: &str, rev: i64) -> StoreResult<()> {
+    let latest = store.get_project(pid)?.head_rev;
+    let is_it = |p: &Proposal| p.request_id == request_id && p.expected_revision == rev;
+    if rev == latest || store.list_proposals(pid)?.iter().any(is_it) {
+        return Ok(());
+    }
+    Err(Pe::RevisionConflict {
+        expected: rev,
+        observed: latest,
+    })
+}
+
 fn version_of(store: &ProjectStore, pid: &str, rev: i64) -> StoreResult<Revision> {
     let latest = store.get_project(pid)?.head_rev;
     let versions = store.list_revisions(pid)?;
@@ -207,7 +220,8 @@ pub struct StagedPatch {
 /// Runtime-owned Unix timestamp source (seconds) for expiry and commit checks.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
-pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 300;
+/// One day. The version check, not this, keeps an old suggestion from saving over newer work.
+pub const DEFAULT_PROPOSAL_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// Proposal metadata supplied by callers; `expires_at` is derived from the runtime clock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -561,10 +575,15 @@ impl ProjectWriter {
         self.propose_with_check(draft, |_, _| Ok(())).await
     }
 
-    /// Refuses a version that isn't there.
-    pub async fn check_version(&self, pid: &str, rev: i64) -> Result<(), RuntimeError> {
-        let pid = pid.to_owned();
-        self.exec(move |s, _| version_of(s, &pid, rev).map(|_| ()))
+    /// Refuses a version other than the latest, unless `request_id` repeats a suggestion for it.
+    pub async fn check_version(
+        &self,
+        pid: &str,
+        request_id: &str,
+        rev: i64,
+    ) -> Result<(), RuntimeError> {
+        let (pid, request_id) = (pid.to_owned(), request_id.to_owned());
+        self.exec(move |s, _| check_version(s, &pid, &request_id, rev))
             .await
     }
 
@@ -634,7 +653,7 @@ impl ProjectWriter {
             expires_at,
         };
         self.exec(move |s, events| {
-            version_of(s, &p.project_id, p.expected_revision)?;
+            check_version(s, &p.project_id, &p.request_id, p.expected_revision)?;
             check(s, &p.project_id)?;
             let (prop, created) = s.propose_or_get(p)?;
             if created {

@@ -647,7 +647,12 @@ describe("SchemaInspector", () => {
     fireEvent.change(screen.getByLabelText("Display Name"), { target: { value: "MIRA" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
-    expect((await screen.findByRole("alert")).textContent).toContain("Not saved");
+    const failure = await screen.findByRole("alert");
+    expect(failure.textContent).toContain("Not saved");
+    // The footer stays in view wherever the values are scrolled to.
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(failure.closest(".crt-inspector-foot")?.contains(save)).toBe(true);
+    expect(failure.compareDocumentPosition(save)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(invoke.mock.calls.map(([name]) => name)).not.toContain("changes_commit");
   });
 

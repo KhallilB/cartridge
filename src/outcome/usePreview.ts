@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { RecordEdit } from "../approvals/model";
+import { fieldValuesEqual } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema, ErrorPayload } from "../ipc/types";
@@ -96,9 +97,14 @@ const memberFields = (schemas: readonly EntitySchema[]): MemberFields =>
     ]),
   );
 
+const isNoChange = ({ fields }: RecordEdit, { before }: PreviewRecord) =>
+  Object.entries(fields).every(([name, value]) =>
+    fieldValuesEqual(before.record.fields[name], value),
+  );
+
 /**
- * Before and after for these edits. The runtime refuses an edit to a member that another edit
- * removes, so those are left out: a preview without member edits shows which members remain.
+ * Before and after for these edits. The runtime refuses a record whose edits change nothing, and an
+ * edit to a member that another edit removes, so those are left out.
  */
 export async function previewEdits(
   client: StudioClient,
@@ -109,14 +115,19 @@ export async function previewEdits(
 ): Promise<readonly PreviewRecord[]> {
   const ask = (asked: Edits) => askPreview(client, projectId, rev, asked);
   const records = await ask(edits);
-  const shared = edits.map((edit) => {
+  const real = edits.map((edit) => {
+    const record = findRecord(records, edit);
+    return record?.error && isNoChange(edit, record) ? { ...edit, fields: {} } : edit;
+  });
+  // A preview without member edits shows which members remain.
+  const shared = real.map((edit) => {
     const rest = keepFields(edit, (name) => !members[edit.schemaId]?.includes(name));
     return findRecord(records, edit)?.error && countFields(rest) > 0 ? rest : edit;
   });
   if (shared.every((edit, i) => countFields(edit) === countFields(edits[i]))) return records;
 
   const remaining = await ask(shared);
-  const kept = edits.map((edit, i) => {
+  const kept = real.map((edit, i) => {
     const left = findRecord(remaining, edit)?.after?.record.fields;
     return left ? keepFields(edit, (name) => Object.hasOwn(left, name)) : (shared[i] ?? edit);
   });

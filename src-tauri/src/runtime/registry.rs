@@ -57,6 +57,10 @@ pub struct CommandContext {
     pub events: EventBus,
 }
 
+/// Describes `entity_type`, which other tools call `schema_id`.
+pub(super) const KIND_OF_RECORD: &str =
+    "The kind of record: a schema_id from entity_schemas, as entity_get takes";
+
 /// Tells a blocking job to stop once its caller is gone; dropping the call does not stop the job.
 #[derive(Default)]
 pub(crate) struct CancelOnDrop(pub(crate) Arc<AtomicBool>);
@@ -84,6 +88,8 @@ pub enum RuntimeError {
     GameLacks(String),
     /// This game's records can be read but not changed. The text is for a person.
     ReadOnlyRecords(String),
+    /// A change saved earlier made this game's records unreadable. The text is for a person.
+    RecordsLost(String),
     LocalApprovalRequired {
         command: String,
     },
@@ -100,9 +106,10 @@ impl RuntimeError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::UnknownCommand(_) => "UNKNOWN_COMMAND",
-            Self::CapabilityDenied { .. } | Self::GameLacks(_) | Self::ReadOnlyRecords(_) => {
-                "CAPABILITY_DENIED"
-            }
+            Self::CapabilityDenied { .. }
+            | Self::GameLacks(_)
+            | Self::ReadOnlyRecords(_)
+            | Self::RecordsLost(_) => "CAPABILITY_DENIED",
             Self::LocalApprovalRequired { .. } => "LOCAL_APPROVAL_REQUIRED",
             Self::InvalidParams(_)
             | Self::EditRefused(_)
@@ -128,10 +135,15 @@ impl RuntimeError {
     /// `to_payload`, with the tools an agent can use instead.
     pub fn to_agent_payload(&self) -> ErrorPayload {
         let mut payload = self.to_payload();
-        if matches!(self, Self::GameLacks(_)) {
-            payload.message +=
-                ". Read its bytes with rom_read_region and suggest changes with changes_propose. Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.";
-        }
+        payload.message += match self {
+            Self::GameLacks(_) => {
+                ". Read its bytes with rom_read_region and suggest changes with changes_propose. Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it."
+            }
+            Self::RecordsLost(_) => {
+                ". The original game's records can be read, so a change saved since then broke this. Find a version that still works by reading a record with rev, suggest going back to it with changes_revert_propose, and don't suggest byte changes."
+            }
+            _ => "",
+        };
         payload
     }
 }
@@ -152,7 +164,8 @@ impl fmt::Display for RuntimeError {
             Self::InvalidParams(m)
             | Self::EditRefused(m)
             | Self::GameLacks(m)
-            | Self::ReadOnlyRecords(m) => f.write_str(m),
+            | Self::ReadOnlyRecords(m)
+            | Self::RecordsLost(m) => f.write_str(m),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
             Self::WriterUnavailable => {
@@ -439,7 +452,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
             "required": ["project_id", "entity_type", "entity_id", "summary"],
             "properties": {
                 "project_id": {"type": "string", "minLength": 1},
-                "entity_type": {"type": "string", "minLength": 1},
+                "entity_type": {"type": "string", "minLength": 1, "description": KIND_OF_RECORD},
                 "entity_id": {"type": "string", "minLength": 1},
                 "summary": {"type": "string"}
             }

@@ -230,6 +230,8 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
         .expect_err("now must be rejected");
     assert_eq!(bad_clock.code(), "INVALID_PARAMS");
 
+    // Someone who comes back to it the same day can still approve it.
+    clock.store(100 + 23 * 60 * 60, Ordering::SeqCst);
     let rev = reg
         .dispatch(
             "changes_commit",
@@ -238,6 +240,7 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
         )
         .await
         .expect("commit materialized patch");
+    clock.store(100, Ordering::SeqCst);
     let sha = rev
         .get("blob_sha256")
         .and_then(Value::as_str)

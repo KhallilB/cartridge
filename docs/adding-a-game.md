@@ -4,7 +4,9 @@ Cartridge shows what an adapter tells it and draws the same screens for every ga
 
 A Gen 3 Pokémon game can use `Gen3Adapter`, so you write a profile in `src-tauri/profiles/` instead of code. Any other game needs a type that implements `GameAdapter` (`src-tauri/src/sdk/game.rs`).
 
-Either way, Cartridge doesn't find it by itself. Add it to the `AdapterCatalog` in `src-tauri/src/lib.rs`. Load a profile there with `Gen3Adapter::from_toml`.
+Only Game Boy Advance games open for now, so the game has to be a `.gba` file.
+
+Either way, Cartridge doesn't find an adapter by itself. Add it to the `AdapterCatalog` in `src-tauri/src/lib.rs`. Load a profile there with `Gen3Adapter::from_toml`.
 
 ## Start with the smallest one
 
@@ -14,7 +16,7 @@ It has the five things every adapter needs:
 
 | Write this | So that |
 | --- | --- |
-| `match_rom` | Cartridge knows the game. Return `UNKNOWN_GAME` as the reason when it isn't yours. |
+| `match_rom` | Cartridge knows the game. Return `UNKNOWN_GAME` as the reason when it isn't yours. Match what no edit changes, such as the game code, never the whole file's hash: every saved version is matched again. |
 | `schemas` | Each kind of record has a name, and each value has a label. |
 | `list_entities` | Records can list and find them by name. |
 | `read_entity` | A record opens with its values. |
@@ -47,7 +49,7 @@ If a name or picture can't be read, leave that one out. The record still opens.
 | Words | `Text` |
 | An address, or bytes nobody has worked out | `Pointer` or `Bytes` |
 
-Give every number a `min` and `max`. Cartridge checks them for people and agents before `stage_edit` sees the value. If a record sets its own range in `limits`, Cartridge checks that one instead, as the record is saved. A change that would loosen a limit doesn't loosen it for the other values changed with it. What the record already holds is never refused.
+Give every number a `min` and `max`. Cartridge checks them for people and agents before `stage_edit` sees the value. A number with `names` stops at its list's last entry, or the game would read past its own list. Set `readonly` on a value nobody should change, and Cartridge refuses to change it. If a record sets its own range in `limits`, Cartridge checks that one instead, as the record is saved. A change that would loosen a limit doesn't loosen it for the other values changed with it, and one that would tighten a limit tightens it for them. A value the record already holds is never out of range, but a change that only puts such values back is refused, as it changes nothing.
 
 **Two values in one byte.** `stage_edit` gets every change to a record at once. Start from the byte in the game, put each change into it, and return one patch. Two patches for one byte would lose a change.
 
@@ -76,12 +78,14 @@ To test it, change some values, save, and compare the two versions with `rom_dif
 
 Use the game's own words, and keep labels to one to three words. A `label` must make sense alone, as in "Party size". A `short_label` sits under its group's heading, so don't repeat the heading: "Size" under "Party".
 
-If two names in a list are the same, Cartridge puts each one's number after it, "Courier (2)", for people and agents alike. In an outcome the words are yours, so tell two such choices apart there too. If both say "Trade Courier", changing one to the other looks like no change.
+If two names in a list are the same, Cartridge puts each one's number after it, "Courier (2)", for people and agents alike. Give the plain name, "Courier", in both `name_list` and `names`, and never add the number yourself.
+
+In an outcome, a part that opens the value and says just its name gets the number too. Any other words there are yours, so tell two such choices apart yourself. If both say "Trade Courier", changing one to the other looks like no change.
 
 ## A game with no adapter
 
 It can still be played. Its bytes can be read, and an agent can suggest changes with `changes_propose`. It has to say in one sentence what a person will notice, and name each part it changes. When a part is one whole number, Cartridge reads what it is now from the game and shows it before and after. Parts that aren't numbers are listed apart, as what the agent says. It can't check the sentence or the names, and says so. A name can't have an arrow in it, as it would look like something Cartridge read. The bytes stay behind "Show bytes".
 
-Once a game has an adapter, `changes_propose` refuses a change to any value people can edit in a record, and names the value. It also refuses a change after which the adapter no longer recognises the game, as that would take every record away. Nothing more is needed for that than the adapter itself.
+Once a game has an adapter, `changes_propose` refuses a change to any value people can edit in a record, and names the value. No suggestion of any kind is taken if the adapter wouldn't recognise the game after it, as that would take every record away. Nothing more is needed for that than the adapter itself.
 
 Without an adapter, Records shows the reason `match_rom` gave, then what still works.

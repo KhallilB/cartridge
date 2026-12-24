@@ -74,7 +74,7 @@ impl JsonRpcError {
     pub fn from_runtime(err: &RuntimeError) -> Self {
         let code = match err {
             RuntimeError::UnknownCommand(_) => ERR_METHOD_NOT_FOUND,
-            RuntimeError::InvalidParams(_) => ERR_INVALID_PARAMS,
+            RuntimeError::InvalidParams(_) | RuntimeError::EditRefused(_) => ERR_INVALID_PARAMS,
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
             RuntimeError::CapabilityDenied { .. } => ERR_CAPABILITY_DENIED,
             RuntimeError::WriterUnavailable | RuntimeError::Internal(_) => ERR_INTERNAL,

@@ -1,17 +1,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use serde::{de::Error as _, Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::persistence::store::PersistenceError as Pe;
+use crate::runtime::edit_reasons::{read_values, refuse};
+use crate::runtime::preview::register_preview_command;
 use crate::runtime::project::layer1_capabilities;
-use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
+use crate::runtime::registry::{
+    add, parse, to_json, CommandContext, CommandRegistry, RiskLevel, RuntimeError,
+};
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 use crate::sdk::{
     AdapterError, BaseProvenance, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
-    EntitySchema, EntitySummary, FieldLimit, FieldValue, GameAdapter, NameEntry, PlatformAdapter,
-    ProfileMatch, RomHeader, StagedEdit,
+    EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter, ProfileMatch,
+    RomHeader, StagedEdit,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -20,6 +24,10 @@ pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
+
+pub(super) const CHANGES_NOTHING: &str = "This changes nothing";
+pub(super) const OVERLAPS: &str =
+    "Two of these changes write to the same part of the game. Keep only one of them.";
 
 /// Game-agnostic catalog of Layer 2/3 adapters; add games without modifying `runtime/`.
 #[derive(Clone, Default)]
@@ -220,17 +228,16 @@ struct EntityProposeParams {
     expected_revision: i64,
     schema_id: String,
     entity_id: String,
-    #[serde(deserialize_with = "typed_fields")]
-    fields: BTreeMap<String, FieldValue>,
+    fields: BTreeMap<String, Value>,
 }
 
+/// Values stay unread, so `read_values` can name a bad one.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EntityEditItem {
-    schema_id: String,
-    entity_id: String,
-    #[serde(deserialize_with = "typed_fields")]
-    fields: BTreeMap<String, FieldValue>,
+pub(super) struct EntityEditItem {
+    pub(super) schema_id: String,
+    pub(super) entity_id: String,
+    pub(super) fields: BTreeMap<String, Value>,
 }
 
 #[derive(Deserialize)]
@@ -242,12 +249,12 @@ struct EntityBatchProposeParams {
     edits: Vec<EntityEditItem>,
 }
 
-const FIELD_EXAMPLE: &str = r#"{"kind": "u8", "value": 20}"#;
+pub(super) const FIELD_EXAMPLE: &str = r#"{"kind":"u8","value":20}"#;
 
 /// Tells agents the shape of `fields`, since `kind` depends on the game's own schema.
-fn fields_schema() -> Value {
+pub(super) fn fields_schema(at_least: usize) -> Value {
     json!({
-        "type": "object", "minProperties": 1,
+        "type": "object", "minProperties": at_least,
         "description": format!(
             "New values by field name. Write each as {FIELD_EXAMPLE}, using the kind entity_get shows for that field."
         ),
@@ -256,25 +263,6 @@ fn fields_schema() -> Value {
             "properties": {"kind": {"type": "string"}, "value": {}}
         }
     })
-}
-
-/// Names the field in each error, so an agent can correct it without another lookup.
-fn typed_fields<'de, D: Deserializer<'de>>(
-    input: D,
-) -> Result<BTreeMap<String, FieldValue>, D::Error> {
-    BTreeMap::<String, Value>::deserialize(input)?
-        .into_iter()
-        .map(|(name, raw)| {
-            if raw.get("kind").is_none() || raw.get("value").is_none() {
-                return Err(D::Error::custom(format!(
-                    "field {name} must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
-                )));
-            }
-            let typed = serde_json::from_value(raw)
-                .map_err(|e| D::Error::custom(format!("field {name}: {e}")))?;
-            Ok((name, typed))
-        })
-        .collect()
 }
 
 pub fn register_entity_commands(
@@ -305,24 +293,20 @@ pub fn register_entity_commands(
                 let r: EntitySchemasParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 validate_rev(r.rev)?;
-                let (proj, rev, rom, base_rom) =
-                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
-                let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, profile_id, _) = match_for_command(
+                let game = read_matched_revision(
                     "entity_schemas",
+                    &c,
                     &*platform,
                     &catalog,
-                    &rom,
-                    BaseProvenance {
-                        sha256: &proj.base_blob_sha256,
-                        rom: base_slice,
-                    },
-                )?;
+                    &r.project_id,
+                    r.rev,
+                )
+                .await?;
                 to_json(&EntitySchemasResponse {
                     project_id: r.project_id,
-                    rev,
-                    profile_id,
-                    schemas: adapter.schemas().to_vec(),
+                    rev: game.rev,
+                    profile_id: game.profile_id,
+                    schemas: game.adapter.schemas().to_vec(),
                 })
             }
         },
@@ -363,21 +347,18 @@ pub fn register_entity_commands(
                     )));
                 }
                 let offset = r.offset.unwrap_or(0);
-                let (proj, rev, rom, base_rom) =
-                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
-                let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _, _) = match_for_command(
+                let game = read_matched_revision(
                     "entity_search",
+                    &c,
                     &*platform,
                     &catalog,
-                    &rom,
-                    BaseProvenance {
-                        sha256: &proj.base_blob_sha256,
-                        rom: base_slice,
-                    },
-                )?;
-                let all = adapter
-                    .list_entities(&rom, &r.schema_id)
+                    &r.project_id,
+                    r.rev,
+                )
+                .await?;
+                let all = game
+                    .adapter
+                    .list_entities(&game.rom, &r.schema_id)
                     .map_err(|e| map_adapter_error("entity_search", e))?;
                 let needle = r
                     .query
@@ -412,7 +393,7 @@ pub fn register_entity_commands(
                 };
                 to_json(&EntitySearchResponse {
                     project_id: r.project_id,
-                    rev,
+                    rev: game.rev,
                     schema_id: r.schema_id,
                     items,
                     total,
@@ -452,25 +433,22 @@ pub fn register_entity_commands(
                 require_non_empty(&r.schema_id, "schema_id")?;
                 require_non_empty(&r.entity_id, "entity_id")?;
                 validate_rev(r.rev)?;
-                let (proj, rev, rom, base_rom) =
-                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
-                let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _, _) = match_for_command(
+                let game = read_matched_revision(
                     "entity_get",
+                    &c,
                     &*platform,
                     &catalog,
-                    &rom,
-                    BaseProvenance {
-                        sha256: &proj.base_blob_sha256,
-                        rom: base_slice,
-                    },
-                )?;
-                let view = adapter
-                    .view_entity(&rom, &r.schema_id, &EntityId::from(r.entity_id))
+                    &r.project_id,
+                    r.rev,
+                )
+                .await?;
+                let view = game
+                    .adapter
+                    .view_entity(&game.rom, &r.schema_id, &EntityId::from(r.entity_id))
                     .map_err(|e| map_adapter_error("entity_get", e))?;
                 to_json(&EntityGetResponse {
                     project_id: r.project_id,
-                    rev,
+                    rev: game.rev,
                     record: view.record,
                     names: view.names,
                     limits: view.limits,
@@ -512,21 +490,17 @@ pub fn register_entity_commands(
                         "entity_ids must hold 1..={MAX_ENTITY_BATCH_IDS} ids"
                     )));
                 }
-                let (proj, rev, rom, base_rom) =
-                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
-                let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _, _) = match_for_command(
+                let game = read_matched_revision(
                     "entity_get_batch",
+                    &c,
                     &*platform,
                     &catalog,
-                    &rom,
-                    BaseProvenance {
-                        sha256: &proj.base_blob_sha256,
-                        rom: base_slice,
-                    },
-                )?;
+                    &r.project_id,
+                    r.rev,
+                )
+                .await?;
                 let ids: Vec<_> = r.entity_ids.into_iter().map(EntityId::from).collect();
-                let views = adapter.view_entities(&rom, &r.schema_id, &ids);
+                let views = game.adapter.view_entities(&game.rom, &r.schema_id, &ids);
                 let named = collect_records(views.map(|view| {
                     view.map(|v| (v.record, v.names))
                         .map_err(|e| map_adapter_error("entity_get_batch", e))
@@ -534,7 +508,7 @@ pub fn register_entity_commands(
                 let (records, names) = named.into_iter().unzip();
                 to_json(&EntityGetBatchResponse {
                     project_id: r.project_id,
-                    rev,
+                    rev: game.rev,
                     records,
                     names,
                 })
@@ -566,34 +540,33 @@ pub fn register_entity_commands(
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.list, "list")?;
                 validate_rev(r.rev)?;
-                let (proj, rev, rom, base_rom) =
-                    c.writer.read_project_revision(&r.project_id, r.rev).await?;
-                let base_slice = base_rom.as_deref().unwrap_or(&rom);
-                let (adapter, _, _) = match_for_command(
+                let game = read_matched_revision(
                     "entity_names",
+                    &c,
                     &*platform,
                     &catalog,
-                    &rom,
-                    BaseProvenance {
-                        sha256: &proj.base_blob_sha256,
-                        rom: base_slice,
-                    },
-                )?;
-                let names = adapter
-                    .name_list(&rom, &r.list)
+                    &r.project_id,
+                    r.rev,
+                )
+                .await?;
+                let names = game
+                    .adapter
+                    .name_list(&game.rom, &r.list)
                     .map_err(|e| map_adapter_error("entity_names", e))?;
                 let names = collect_within_budget(names.into_iter().map(Ok), || {
                     format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")
                 })?;
                 to_json(&EntityNamesResponse {
                     project_id: r.project_id,
-                    rev,
+                    rev: game.rev,
                     list: r.list,
                     names,
                 })
             }
         },
     )?;
+
+    register_preview_command(reg, Arc::clone(&platform), catalog.clone())?;
 
     let (p_batch, c_batch) = (Arc::clone(&platform), catalog.clone());
     add(
@@ -607,7 +580,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
-                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema()
+                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)
             }
         }),
         move |p, c| {
@@ -642,28 +615,24 @@ pub fn register_entity_commands(
                 };
                 let (adapter, _, caps) =
                     match_for_command("entity_propose", &*platform, &catalog, &rom, base)?;
-                let edit_cap = caps.iter().find(|c| c.kind == CapabilityKind::EntityEdit);
-                if !edit_cap.is_some_and(|c| c.available) {
-                    let why = edit_cap
-                        .and_then(|c| c.reason.as_deref())
-                        .unwrap_or("unavailable");
+                if let Some(why) = why_not_editable(&caps) {
                     return Err(RuntimeError::CapabilityDenied {
                         command: "entity_propose".into(),
                         missing: format!("entity_edit ({why})"),
                     });
                 }
-                let edit = StagedEdit {
+                let edit = EntityEditItem {
                     schema_id: r.schema_id,
-                    id: EntityId::from(r.entity_id),
-                    changes: r.fields,
+                    entity_id: r.entity_id,
+                    fields: r.fields,
                 };
+                let edit =
+                    read_for_saving(&*adapter, &rom, &edit).map_err(RuntimeError::EditRefused)?;
                 let patches = adapter
                     .stage_edit_with_base(&rom, &edit, Some(base))
-                    .map_err(|e| map_adapter_error("entity_propose", e))?;
+                    .map_err(|e| refuse("entity_propose", e, adapter.schemas(), &edit.schema_id))?;
                 if patches.is_empty() {
-                    return Err(RuntimeError::InvalidParams(
-                        "edit produced no changes".into(),
-                    ));
+                    return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
                     patches,
@@ -698,7 +667,7 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema()}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)}}}
             }
         }),
         move |p, c| {
@@ -713,7 +682,7 @@ pub fn register_entity_commands(
                         "edits must hold 1..={MAX_ENTITY_BATCH_EDITS} items"
                     )));
                 }
-                let edits = merge_edits(r.edits)?;
+                let edits = merge_edits(r.edits, false)?;
                 let (proj, rev, rom, base_rom) =
                     c.writer.read_project_revision(&r.project_id, None).await?;
                 if rev != r.expected_revision {
@@ -728,23 +697,24 @@ pub fn register_entity_commands(
                 };
                 let (adapter, _, caps) =
                     match_for_command("entity_batch_propose", &*platform, &catalog, &rom, base)?;
-                let edit_cap = caps.iter().find(|c| c.kind == CapabilityKind::EntityEdit);
-                if !edit_cap.is_some_and(|c| c.available) {
-                    let why = edit_cap
-                        .and_then(|c| c.reason.as_deref())
-                        .unwrap_or("unavailable");
+                if let Some(why) = why_not_editable(&caps) {
                     return Err(RuntimeError::CapabilityDenied {
                         command: "entity_batch_propose".into(),
                         missing: format!("entity_edit ({why})"),
                     });
                 }
+                let read = |edit: &EntityEditItem| {
+                    read_for_saving(&*adapter, &rom, edit).map_err(|why| {
+                        let (kind, id) = (&edit.schema_id, &edit.entity_id);
+                        RuntimeError::EditRefused(format!("{kind} {id}: {why}"))
+                    })
+                };
+                let edits = edits.iter().map(read).collect::<Result<Vec<_>, _>>()?;
                 let patches = adapter
                     .stage_edits_with_base(&rom, &edits, Some(base))
-                    .map_err(|e| map_adapter_error("entity_batch_propose", e))?;
+                    .map_err(|e| refuse("entity_batch_propose", e, adapter.schemas(), ""))?;
                 if patches.is_empty() {
-                    return Err(RuntimeError::InvalidParams(
-                        "edits produced no changes".into(),
-                    ));
+                    return Err(RuntimeError::EditRefused(CHANGES_NOTHING.into()));
                 }
                 reject_overlapping_patches(&patches)?;
                 let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
@@ -770,7 +740,7 @@ pub fn register_entity_commands(
     )
 }
 
-fn collect_records<T: Serialize>(
+pub(super) fn collect_records<T: Serialize>(
     records: impl IntoIterator<Item = Result<T, RuntimeError>>,
 ) -> Result<Vec<T>, RuntimeError> {
     collect_within_budget(records, || {
@@ -778,7 +748,7 @@ fn collect_records<T: Serialize>(
     })
 }
 
-/// Stops at the first item past the byte budget, before the rest are read.
+/// Stops at the first item past the byte budget.
 fn collect_within_budget<T: Serialize>(
     items: impl IntoIterator<Item = Result<T, RuntimeError>>,
     too_big: impl Fn() -> String,
@@ -799,43 +769,56 @@ fn collect_within_budget<T: Serialize>(
     Ok(out)
 }
 
+fn read_for_saving(
+    adapter: &dyn GameAdapter,
+    rom: &[u8],
+    edit: &EntityEditItem,
+) -> Result<StagedEdit, String> {
+    read_values(edit, adapter.schemas(), || {
+        let id = EntityId::from(edit.entity_id.as_str());
+        let view = adapter.view_entity(rom, &edit.schema_id, &id);
+        view.map(|v| v.limits).unwrap_or_default()
+    })
+}
+
 /// Joins edits to one record so the adapter checks its fields together, keeping request order.
-fn merge_edits(items: Vec<EntityEditItem>) -> Result<Vec<StagedEdit>, RuntimeError> {
-    let mut edits: Vec<StagedEdit> = Vec::with_capacity(items.len());
+/// `allow_empty` accepts a record with no changes.
+pub(super) fn merge_edits(
+    items: Vec<EntityEditItem>,
+    allow_empty: bool,
+) -> Result<Vec<EntityEditItem>, RuntimeError> {
+    let mut edits: Vec<EntityEditItem> = Vec::with_capacity(items.len());
     for item in items {
         require_non_empty(&item.schema_id, "edits.schema_id")?;
         require_non_empty(&item.entity_id, "edits.entity_id")?;
-        if item.fields.is_empty() {
+        if item.fields.is_empty() && !allow_empty {
             return Err(RuntimeError::InvalidParams(
                 "edit fields must be non-empty".into(),
             ));
         }
-        let id = EntityId::from(item.entity_id);
         let Some(edit) = edits
             .iter_mut()
-            .find(|e| e.schema_id == item.schema_id && e.id == id)
+            .find(|e| e.schema_id == item.schema_id && e.entity_id == item.entity_id)
         else {
-            edits.push(StagedEdit {
-                schema_id: item.schema_id,
-                id,
-                changes: item.fields,
-            });
+            edits.push(item);
             continue;
         };
         for (field, value) in item.fields {
-            if edit.changes.contains_key(&field) {
+            if edit.fields.contains_key(&field) {
                 return Err(RuntimeError::InvalidParams(format!(
                     "edits set '{field}' twice on {} {}",
-                    edit.schema_id, edit.id.0
+                    edit.schema_id, edit.entity_id
                 )));
             }
-            edit.changes.insert(field, value);
+            edit.fields.insert(field, value);
         }
     }
     Ok(edits)
 }
 
-fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), RuntimeError> {
+pub(super) fn reject_overlapping_patches(
+    patches: &[crate::sdk::BytePatch],
+) -> Result<(), RuntimeError> {
     let mut ranges = patches
         .iter()
         .map(|p| {
@@ -848,12 +831,70 @@ fn reject_overlapping_patches(patches: &[crate::sdk::BytePatch]) -> Result<(), R
         .collect::<Result<Vec<_>, RuntimeError>>()?;
     ranges.sort_unstable();
     match ranges.windows(2).find(|w| w[1].0 < w[0].1) {
-        Some(w) => Err(RuntimeError::InvalidParams(format!(
-            "overlapping byte patches at 0x{:X}",
-            w[1].0
-        ))),
+        Some(_) => Err(RuntimeError::EditRefused(OVERLAPS.into())),
         None => Ok(()),
     }
+}
+
+/// One version of a project's game, with the adapter that reads it.
+pub(super) struct MatchedRevision {
+    pub(super) rev: i64,
+    pub(super) rom: Vec<u8>,
+    /// `None` when this version is the original itself.
+    pub(super) base_rom: Option<Vec<u8>>,
+    pub(super) base_sha256: String,
+    pub(super) adapter: Arc<dyn GameAdapter>,
+    pub(super) profile_id: String,
+    pub(super) capabilities: Vec<CapabilityDescriptor>,
+}
+
+impl MatchedRevision {
+    pub(super) fn base(&self) -> BaseProvenance<'_> {
+        BaseProvenance {
+            sha256: &self.base_sha256,
+            rom: self.base_rom.as_deref().unwrap_or(&self.rom),
+        }
+    }
+}
+
+pub(super) async fn read_matched_revision(
+    cmd: &str,
+    ctx: &CommandContext,
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+    project_id: &str,
+    rev: Option<i64>,
+) -> Result<MatchedRevision, RuntimeError> {
+    let (project, rev, rom, base_rom) = ctx.writer.read_project_revision(project_id, rev).await?;
+    let base = BaseProvenance {
+        sha256: &project.base_blob_sha256,
+        rom: base_rom.as_deref().unwrap_or(&rom),
+    };
+    let (adapter, profile_id, capabilities) =
+        match_for_command(cmd, platform, catalog, &rom, base)?;
+    Ok(MatchedRevision {
+        rev,
+        rom,
+        base_rom,
+        base_sha256: project.base_blob_sha256,
+        adapter,
+        profile_id,
+        capabilities,
+    })
+}
+
+/// Why this game's records can't be edited, or `None` when they can.
+pub(super) fn why_not_editable(capabilities: &[CapabilityDescriptor]) -> Option<&str> {
+    let edit = capabilities
+        .iter()
+        .find(|c| c.kind == CapabilityKind::EntityEdit);
+    if edit.is_some_and(|c| c.available) {
+        return None;
+    }
+    Some(
+        edit.and_then(|c| c.reason.as_deref())
+            .unwrap_or("unavailable"),
+    )
 }
 
 type MatchedAdapter = (Arc<dyn GameAdapter>, String, Vec<CapabilityDescriptor>);
@@ -882,7 +923,7 @@ fn match_for_command(
     }
 }
 
-fn map_adapter_error(cmd: &str, err: AdapterError) -> RuntimeError {
+pub(super) fn map_adapter_error(cmd: &str, err: AdapterError) -> RuntimeError {
     match err {
         AdapterError::DowngradedToLayer1(reason) => RuntimeError::CapabilityDenied {
             command: cmd.to_owned(),
@@ -892,7 +933,7 @@ fn map_adapter_error(cmd: &str, err: AdapterError) -> RuntimeError {
     }
 }
 
-fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
+pub(super) fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
     if val.trim().is_empty() {
         return Err(RuntimeError::InvalidParams(format!(
             "{field} must be non-empty"
@@ -901,7 +942,7 @@ fn require_non_empty(val: &str, field: &str) -> Result<(), RuntimeError> {
     Ok(())
 }
 
-fn validate_rev(rev: Option<i64>) -> Result<(), RuntimeError> {
+pub(super) fn validate_rev(rev: Option<i64>) -> Result<(), RuntimeError> {
     if let Some(r) = rev {
         if r < 0 {
             return Err(RuntimeError::InvalidParams("rev must be >= 0".into()));
@@ -911,7 +952,7 @@ fn validate_rev(rev: Option<i64>) -> Result<(), RuntimeError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -931,10 +972,10 @@ mod tests {
     use crate::runtime::writer::ProjectWriter;
     use crate::sdk::{FieldValue, StagedEdit};
 
-    pub(super) struct TempDir(pub(super) PathBuf);
+    pub(crate) struct TempDir(pub(crate) PathBuf);
 
     impl TempDir {
-        pub(super) fn new(label: &str) -> Self {
+        pub(crate) fn new(label: &str) -> Self {
             static NEXT: AtomicU64 = AtomicU64::new(0);
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
@@ -953,7 +994,7 @@ mod tests {
         }
     }
 
-    pub(super) fn build_runtime(
+    pub(crate) fn build_runtime(
         dir: &Path,
         adapter: Arc<dyn GameAdapter>,
     ) -> (Arc<CommandRegistry>, CommandContext) {

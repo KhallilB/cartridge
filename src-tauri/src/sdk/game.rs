@@ -418,6 +418,17 @@ pub trait GameAdapter: Send + Sync {
         Vec::new()
     }
 
+    /// Notes for each (before, after) pair, in order; override to read shared data once.
+    fn notes_for_each(
+        &self,
+        rom: &[u8],
+        changes: &[(&EntityRecord, &EntityRecord)],
+    ) -> Vec<Vec<OutcomeNote>> {
+        let notes =
+            |(before, after): &(&EntityRecord, &EntityRecord)| self.notes(rom, before, after);
+        changes.iter().map(notes).collect()
+    }
+
     /// Pixels for one picture in a set.
     fn picture(&self, rom: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
         let _ = rom;

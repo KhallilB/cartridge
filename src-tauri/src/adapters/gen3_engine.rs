@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::ops::Range;
@@ -13,7 +14,8 @@ use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
-    notes, outcome, party_limits, validate_outcome, FieldNames, NoteConfig, OutcomeConfig,
+    notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, NoteConfig,
+    OutcomeConfig,
 };
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
@@ -338,7 +340,7 @@ pub fn encode_gen3_text(text: &str, field_len: usize) -> Result<Vec<u8>, Adapter
     if field_len == 0 || actual > max_chars {
         return Err(AdapterError::ConstraintViolation {
             field: "text".into(),
-            message: format!("text length {actual} exceeds max {max_chars}"),
+            message: format!("can have at most {max_chars} characters"),
         });
     }
     let mut out = vec![0x00u8; field_len];
@@ -350,7 +352,10 @@ pub fn encode_gen3_text(text: &str, field_len: usize) -> Result<Vec<u8>, Adapter
             c => PUNCT
                 .iter()
                 .find_map(|&(pc, b)| (pc == c).then_some(b))
-                .ok_or_else(|| AdapterError::CodecError(format!("unsupported Gen 3 char '{c}'")))?,
+                .ok_or_else(|| AdapterError::ConstraintViolation {
+                    field: "text".into(),
+                    message: format!("can't use the character '{c}'"),
+                })?,
         };
         if let Some(slot) = out.get_mut(i) {
             *slot = encoded;
@@ -425,11 +430,28 @@ impl GameAdapter for Gen3Adapter {
     }
 
     fn notes(&self, rom: &[u8], before: &EntityRecord, after: &EntityRecord) -> Vec<OutcomeNote> {
-        let table = self.profile.tables.records.get(&after.schema_id);
-        table.map_or_else(Vec::new, |t| {
-            let read = |id: &EntityId| self.read_entity(rom, &after.schema_id, id).ok();
-            notes(rom, t, &self.profile.name_lists, before, after, read)
-        })
+        let mut only = self.notes_for_each(rom, &[(before, after)]);
+        only.pop().unwrap_or_default()
+    }
+
+    /// Reads each table at most once: that is nearly all a note costs.
+    fn notes_for_each(
+        &self,
+        rom: &[u8],
+        changes: &[(&EntityRecord, &EntityRecord)],
+    ) -> Vec<Vec<OutcomeNote>> {
+        let mut in_use: BTreeMap<&str, OnceCell<Vec<EntityRecord>>> = BTreeMap::new();
+        let for_change = |(before, after): &(&EntityRecord, &EntityRecord)| {
+            let schema_id = &after.schema_id;
+            let (schema_id, table) = self.profile.tables.records.get_key_value(schema_id)?;
+            let records = &*in_use.entry(schema_id).or_default();
+            let read = |id: &EntityId| self.read_entity(rom, schema_id, id).ok();
+            let records = || &records.get_or_init(|| records_in_use(table, read))[..];
+            let lists = &self.profile.name_lists;
+            Some(notes(rom, table, lists, before, after, records))
+        };
+        let notes = changes.iter().map(for_change);
+        notes.map(Option::unwrap_or_default).collect()
     }
 
     fn list_entities(
@@ -593,16 +615,24 @@ impl GameAdapter for Gen3Adapter {
         edits: &[StagedEdit],
         base: Option<BaseProvenance<'_>>,
     ) -> Result<Vec<BytePatch>, AdapterError> {
-        self.verify_rom_bytes(rom, base)
-            .map_err(AdapterError::DowngradedToLayer1)?;
+        let staged = self.stage_each_with_base(rom, edits, base)?;
         let mut patches = Vec::new();
-        for edit in edits {
-            patches.extend(
-                self.stage_on_verified_rom(rom, edit)
-                    .map_err(|e| e.in_record(edit))?,
-            );
+        for (edit, staged) in edits.iter().zip(staged) {
+            patches.extend(staged.map_err(|e| e.in_record(edit))?);
         }
         Ok(patches)
+    }
+
+    fn stage_each_with_base(
+        &self,
+        rom: &[u8],
+        edits: &[StagedEdit],
+        base: Option<BaseProvenance<'_>>,
+    ) -> Result<Vec<Result<Vec<BytePatch>, AdapterError>>, AdapterError> {
+        self.verify_rom_bytes(rom, base)
+            .map_err(AdapterError::DowngradedToLayer1)?;
+        let stage = |edit| self.stage_on_verified_rom(rom, edit);
+        Ok(edits.iter().map(stage).collect())
     }
 }
 
@@ -642,7 +672,7 @@ impl Gen3Adapter {
         {
             return Err(AdapterError::ConstraintViolation {
                 field: "*".into(),
-                message: format!("schema '{}' is read-only", edit.schema_id),
+                message: "These records can't be changed".into(),
             });
         }
         let table = self
@@ -654,7 +684,7 @@ impl Gen3Adapter {
         if edit.changes.is_empty() {
             return Err(AdapterError::ConstraintViolation {
                 field: "*".into(),
-                message: "at least one field change is required".into(),
+                message: "There is nothing to change".into(),
             });
         }
         let idx = parse_entity_index(&edit.schema_id, &edit.id, table.count)?;
@@ -678,29 +708,19 @@ impl Gen3Adapter {
                         expected: "u8",
                     });
                 };
-                if new_size == 0 || new_size > party.max_party_size {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: party.size_field.clone(),
-                        message: format!(
-                            "{} must be in 1..={}",
-                            party.size_field, party.max_party_size
-                        ),
-                    });
+                let refused = |message: String| AdapterError::ConstraintViolation {
+                    field: party.size_field.clone(),
+                    message,
+                };
+                if info.size == 0 {
+                    return Err(refused("there is no party to change".into()));
                 }
-                if info.offset == 0 {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: party.size_field.clone(),
-                        message: "cannot set party_size on trainer without party_ptr".into(),
-                    });
+                if new_size == 0 {
+                    return Err(refused("must be at least 1".into()));
                 }
+                // Growing means moving the party, which edits can't do.
                 if new_size > info.size {
-                    return Err(AdapterError::ConstraintViolation {
-                        field: party.size_field.clone(),
-                        message: format!(
-                            "cannot grow {} from {} to {} without repointing",
-                            party.size_field, info.size, new_size
-                        ),
-                    });
+                    return Err(refused(format!("can't grow past {} yet", info.size)));
                 }
                 let needed = usize::from(new_size)
                     .checked_mul(info.stride)
@@ -779,9 +799,10 @@ impl Gen3Adapter {
                     if slot >= effective_party_size {
                         return Err(AdapterError::ConstraintViolation {
                             field: field_name.clone(),
-                            message: format!(
-                                "party slot {slot} exceeds active party_size {effective_party_size}"
-                            ),
+                            message: match effective_party_size {
+                                0 => "there is no party to change".into(),
+                                size => format!("the party has only {size}"),
+                            },
                         });
                     }
                     let entry_off = info
@@ -803,7 +824,7 @@ impl Gen3Adapter {
                             if !(1..=100).contains(&lvl) {
                                 return Err(AdapterError::ConstraintViolation {
                                     field: field_name.clone(),
-                                    message: "party level must be in 1..=100".into(),
+                                    message: "must be 1 to 100".into(),
                                 });
                             }
                             (party.lvl_offset, vec![lvl])
@@ -818,10 +839,7 @@ impl Gen3Adapter {
                             if sp == 0 || sp > party.max_species {
                                 return Err(AdapterError::ConstraintViolation {
                                     field: field_name.clone(),
-                                    message: format!(
-                                        "species must be in 1..={}",
-                                        party.max_species
-                                    ),
+                                    message: format!("must be 1 to {}", party.max_species),
                                 });
                             }
                             (party.species_offset, sp.to_le_bytes().to_vec())
@@ -899,7 +917,7 @@ fn reject_signature_overlap(
             if patch_slice != check_slice {
                 return Err(AdapterError::ConstraintViolation {
                     field: field.to_owned(),
-                    message: format!("edit would modify immutable signature '{}'", check.name),
+                    message: "would overwrite a part Cartridge uses to recognise the game".into(),
                 });
             }
         }
@@ -1498,7 +1516,7 @@ fn require_writable(f: &ProfileField) -> Result<(), AdapterError> {
     if f.readonly {
         return Err(AdapterError::ConstraintViolation {
             field: f.name.clone(),
-            message: format!("field '{}' is read-only", f.name),
+            message: "can't be changed".into(),
         });
     }
     Ok(())
@@ -1558,23 +1576,17 @@ fn check_int_bounds(
     min: Option<u64>,
     max: Option<u64>,
 ) -> Result<(), AdapterError> {
-    if let Some(lo) = min {
-        if val < lo {
-            return Err(AdapterError::ConstraintViolation {
-                field: field.to_owned(),
-                message: format!("{field} value {val} below min {lo}"),
-            });
+    let message = match (min, max) {
+        (_, Some(hi)) if val > hi || min.is_some_and(|lo| val < lo) => {
+            format!("must be {} to {hi}", min.unwrap_or(0))
         }
-    }
-    if let Some(hi) = max {
-        if val > hi {
-            return Err(AdapterError::ConstraintViolation {
-                field: field.to_owned(),
-                message: format!("{field} value {val} above max {hi}"),
-            });
-        }
-    }
-    Ok(())
+        (Some(lo), None) if val < lo => format!("must be at least {lo}"),
+        _ => return Ok(()),
+    };
+    Err(AdapterError::ConstraintViolation {
+        field: field.to_owned(),
+        message,
+    })
 }
 
 fn decode_hex(hex: &str) -> Result<Vec<u8>, ProfileLoadError> {
@@ -1662,6 +1674,52 @@ pub(crate) mod tests {
         let rom = std::fs::read(path).expect("read ROM");
         let adapter = Gen3Adapter::builtin_emerald().expect("load builtin emerald");
         (rom, adapter)
+    }
+
+    fn stored_number(trainer: &EntityRecord, field: &str) -> usize {
+        match trainer.fields[field] {
+            FieldValue::U8(v) => v.into(),
+            FieldValue::Pointer(v) => v as usize,
+            ref other => panic!("{field} is {other:?}"),
+        }
+    }
+
+    /// Such a trainer's party members are stored twice as far apart.
+    pub(crate) fn has_own_moves(trainer: &EntityRecord) -> bool {
+        stored_number(trainer, "party_flags") & 1 != 0
+    }
+
+    /// The bits of the real game that hold a trainer's field, as (offset, mask).
+    /// Written from the struct layout, so tests can check the adapter against it.
+    pub(crate) fn stored_in(trainer: &EntityRecord, field: &str) -> Vec<(usize, u8)> {
+        let id: usize = trainer.id.as_str().parse().expect("id");
+        let at = 0x31_0030 + id * 40;
+        let whole = |start: usize, len: usize| (start..start + len).map(|b| (b, 0xFF)).collect();
+        match field {
+            "trainer_class" => whole(at + 1, 1),
+            "encounter_music" => vec![(at + 2, 0x7F)],
+            "gender" => vec![(at + 2, 0x80)],
+            "trainer_pic" => whole(at + 3, 1),
+            "trainer_name" => whole(at + 4, 12),
+            "party_size" => whole(at + 32, 1),
+            member => {
+                let slot = usize::from(member.as_bytes()[6] - b'0');
+                let stride = if has_own_moves(trainer) { 16 } else { 8 };
+                let party = stored_number(trainer, "party_ptr") - 0x0800_0000;
+                let entry = party + slot * stride;
+                if member.ends_with("_lvl") {
+                    whole(entry + 2, 1)
+                } else {
+                    whole(entry + 4, 2)
+                }
+            }
+        }
+    }
+
+    /// Trainer 0 is a blank entry whose first four bytes tell Cartridge this is the right game.
+    pub(crate) fn is_protected(trainer: &EntityRecord, field: &str) -> bool {
+        let in_first_four = ["trainer_class", "encounter_music", "gender", "trainer_pic"];
+        trainer.id.as_str() == "0" && in_first_four.contains(&field)
     }
 
     // Synthetic fixtures replace base_sha256, so only a real ROM can prove the shipped hash.
@@ -2093,6 +2151,34 @@ pub(crate) mod tests {
                 bytes: vec![byte],
             }]
         }
+    }
+
+    #[test]
+    fn staging_edits_separately_checks_the_rom_once() {
+        let t = PackedByte::new();
+        let base = BaseProvenance {
+            sha256: &t.sha256,
+            rom: &t.base,
+        };
+        let edit = |id: &str, level: u8| StagedEdit {
+            schema_id: "trainers".into(),
+            id: id.into(),
+            changes: BTreeMap::from([("party_0_lvl".into(), FieldValue::U8(level))]),
+        };
+        for edits in [vec![], vec![edit("1", 40), edit("2", 0), edit("2", 41)]] {
+            ROM_VERIFICATIONS.set(0);
+            let staged = t.adapter.stage_each_with_base(&t.rom, &edits, Some(base));
+            let worked: Vec<bool> = staged
+                .expect("verified")
+                .iter()
+                .map(Result::is_ok)
+                .collect();
+            assert_eq!(ROM_VERIFICATIONS.get(), 1);
+            assert_eq!(worked, [true, false, true][..edits.len()]);
+        }
+        // Even with nothing to stage, a ROM that isn't this game is refused.
+        let refused = t.adapter.stage_each_with_base(&[0; 16], &[], Some(base));
+        assert!(matches!(refused, Err(AdapterError::DowngradedToLayer1(_))));
     }
 
     #[test]

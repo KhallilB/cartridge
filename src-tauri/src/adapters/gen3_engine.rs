@@ -13,7 +13,9 @@ use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
-use crate::adapters::gen3::map_people::{map_events_schema, person_limits, stage_person};
+use crate::adapters::gen3::map_people::{
+    map_events_schema, person_limits, stage_person, Fighters, MapPeople,
+};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
     notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, FieldPictures,
@@ -225,6 +227,17 @@ impl Gen3Adapter {
         let people = tables.map_events.as_ref();
         let trainers = people.and_then(|p| tables.records.get(&p.linked_trainer_schema));
         MapNames::open(rom, maps, &self.profile.name_lists, trainers)
+    }
+
+    fn map_people<'a>(&'a self, rom: &'a [u8]) -> Option<MapPeople<'a>> {
+        let ctx = self.map_events_ctx().ok()?;
+        let names = self.map_names(rom, ctx.0);
+        Some(MapPeople::open(rom, &self.profile, ctx, names))
+    }
+
+    fn fighters(&self, rom: &[u8], schema_id: &str) -> Option<Fighters> {
+        let (maps, cfg, trainers) = self.map_events_ctx().ok()?;
+        (cfg.linked_trainer_schema == schema_id).then(|| Fighters::open(rom, maps, cfg, trainers))
     }
 
     pub fn profile(&self) -> &Gen3Profile {
@@ -469,15 +482,20 @@ impl GameAdapter for Gen3Adapter {
         only.pop().unwrap_or_default()
     }
 
-    /// Reads each table at most once: that is nearly all a note costs.
+    /// Reads each table and everyone on maps at most once: that is nearly all a note costs.
     fn notes_for_each(
         &self,
         rom: &[u8],
         changes: &[(&EntityRecord, &EntityRecord)],
     ) -> Vec<Vec<OutcomeNote>> {
         let mut in_use: BTreeMap<&str, OnceCell<Vec<EntityRecord>>> = BTreeMap::new();
-        let for_change = |(before, after): &(&EntityRecord, &EntityRecord)| {
+        let mut people = None;
+        let for_change = |&(before, after): &(&EntityRecord, &EntityRecord)| {
             let schema_id = &after.schema_id;
+            if schema_id == "map_events" {
+                let people = people.get_or_insert_with(|| self.map_people(rom));
+                return Some(people.as_mut()?.notes((before, after), changes));
+            }
             let (schema_id, table) = self.profile.tables.records.get_key_value(schema_id)?;
             let records = &*in_use.entry(schema_id).or_default();
             let read = |id: &EntityId| self.read_entity(rom, schema_id, id).ok();
@@ -669,24 +687,33 @@ impl GameAdapter for Gen3Adapter {
     }
 }
 
+/// What the views of one schema's records share.
+struct Links<'a> {
+    names: FieldNames<'a>,
+    pictures: FieldPictures<'a>,
+    /// Only for people on maps.
+    people: Option<MapPeople<'a>>,
+    /// Only for the records that those people link to.
+    fighters: Option<Fighters>,
+}
+
 impl Gen3Adapter {
-    fn field_links<'a>(
-        &'a self,
-        rom: &'a [u8],
-        schema_id: &str,
-    ) -> (FieldNames<'a>, FieldPictures<'a>) {
+    fn field_links<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> Links<'a> {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
-        (
-            FieldNames::open(rom, &self.profile.name_lists, fields),
-            FieldPictures::open(rom, &self.profile.picture_sets, fields),
-        )
+        let is_people = schema_id == "map_events";
+        Links {
+            names: FieldNames::open(rom, &self.profile.name_lists, fields),
+            pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
+            people: is_people.then(|| self.map_people(rom)).flatten(),
+            fighters: self.fighters(rom, schema_id),
+        }
     }
 
     fn view_with(
         &self,
         rom: &[u8],
-        (names, pictures): &(FieldNames<'_>, FieldPictures<'_>),
+        links: &Links<'_>,
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
@@ -699,12 +726,19 @@ impl Gen3Adapter {
         } else {
             party.map_or_else(BTreeMap::new, |p| party_limits(p, &record))
         };
+        let (outcome, shared) = match &links.people {
+            Some(people) => (people.outcome(&record), people.shared(&record)),
+            None => (
+                table.and_then(|t| outcome(t, &links.names, &links.pictures, &record)),
+                links.fighters.as_ref().and_then(|f| f.shared(&record)),
+            ),
+        };
         Ok(RecordView {
-            names: names.of(&record),
+            names: links.names.of(&record),
             limits,
-            outcome: table.and_then(|t| outcome(t, names, pictures, &record)),
+            outcome,
             record,
-            shared: None,
+            shared,
         })
     }
 

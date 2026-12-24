@@ -72,6 +72,7 @@ fn synthetic_events_rom() -> (Vec<u8>, MapTableConfig, MapEventsConfig) {
         runtime_sprites_from: None,
         sprite_picture: None,
         sprite_names: None,
+        place_notes: None,
         directions: Vec::new(),
     };
     (rom, maps, events)

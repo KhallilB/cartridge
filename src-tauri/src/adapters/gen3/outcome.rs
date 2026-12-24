@@ -10,7 +10,7 @@ use crate::sdk::{
     OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
 };
 
-const NAME_SLOT: &str = "{name}";
+pub(super) const NAME_SLOT: &str = "{name}";
 
 /// What a record adds up to. Each entry is one of the table's own fields.
 #[derive(Debug, Clone, Deserialize)]

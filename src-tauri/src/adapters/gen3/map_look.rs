@@ -104,7 +104,7 @@ fn rows(grid: &[u8], width: usize) -> Vec<String> {
     rows.map(|row| row.iter().map(square).collect()).collect()
 }
 
-fn record_ref(schema_id: &str, id: String) -> RecordRef {
+pub(super) fn record_ref(schema_id: &str, id: String) -> RecordRef {
     RecordRef {
         schema_id: schema_id.into(),
         id: id.into(),
@@ -118,27 +118,36 @@ fn people_on(
     names: &MapNames,
     (bank, index): (usize, usize),
 ) -> Result<Vec<MapMark>, AdapterError> {
-    let cfg = people.cfg;
     let (_, stored) = resolve_object_events(rom, maps, bank, index)?;
     let stored = stored.as_chunks::<OBJECT_EVENT_SIZE>().0.iter();
-    let mark = |(nth, person): (usize, &[u8; OBJECT_EVENT_SIZE])| {
-        let script = u32_at(person, 0x10)?;
-        let (_, battle) = resolve_trainer_from_script(rom, script, cfg, people.trainers);
-        let fight = |b: &FixedBattle| record_ref(&cfg.linked_trainer_schema, b.trainer.to_string());
-        Ok(MapMark {
-            kind: MarkKind::Person,
-            name: names.person_name(person[0], battle.as_ref()),
-            x: u16_at(person, 4)?,
-            y: u16_at(person, 6)?,
-            record: Some(record_ref("map_events", format!("{bank}:{index}:{nth}"))),
-            linked: battle.as_ref().map(fight),
-            picture: people.picture(person[1]),
-            reach: reach(cfg, u16_at(person, 0x0C)?, u16_at(person, 0x0E)?, person[9]),
-            leads_to: None,
-            note: None,
-        })
-    };
+    let mark = |(nth, person)| person_mark(rom, people, names, (bank, index, nth), person);
     stored.enumerate().map(mark).collect()
+}
+
+/// One person, even when they stand outside the map.
+pub(super) fn person_mark(
+    rom: &[u8],
+    people: &People<'_>,
+    names: &MapNames,
+    (bank, index, nth): (usize, usize, usize),
+    person: &[u8; OBJECT_EVENT_SIZE],
+) -> Result<MapMark, AdapterError> {
+    let cfg = people.cfg;
+    let script = u32_at(person, 0x10)?;
+    let (_, battle) = resolve_trainer_from_script(rom, script, cfg, people.trainers);
+    let fight = |b: &FixedBattle| record_ref(&cfg.linked_trainer_schema, b.trainer.to_string());
+    Ok(MapMark {
+        kind: MarkKind::Person,
+        name: names.person_name(person[0], battle.as_ref()),
+        x: u16_at(person, 4)?,
+        y: u16_at(person, 6)?,
+        record: Some(record_ref("map_events", format!("{bank}:{index}:{nth}"))),
+        linked: battle.as_ref().map(fight),
+        picture: people.picture(person[1]),
+        reach: reach(cfg, u16_at(person, 0x0C)?, u16_at(person, 0x0E)?, person[9]),
+        leads_to: None,
+        note: None,
+    })
 }
 
 /// `None` for anyone who won't start a fight, or whose movement the profile doesn't list.

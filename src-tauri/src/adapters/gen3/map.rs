@@ -4,6 +4,7 @@ pub(crate) use crate::adapters::gba_codec::{add_off, codec, rom_slice};
 use crate::adapters::gba_codec::{
     decode_bgr555_palette, decompress_lz77, BYTES_PER_4BPP_TILE, BYTES_PER_PALETTE,
 };
+use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3_engine::gba_ptr_to_offset;
 use crate::sdk::*;
 
@@ -19,6 +20,8 @@ const MAP_EVENTS_SIZE: usize = 20;
 #[serde(deny_unknown_fields)]
 pub struct MapTableConfig {
     pub label: String,
+    /// Name list id.
+    pub area_names: Option<String>,
     pub groups_offset: usize,
     pub bank_sizes: Vec<usize>,
     pub primary_metatile_count: usize,
@@ -27,6 +30,14 @@ pub struct MapTableConfig {
     pub total_palettes: usize,
     pub tiles_per_primary: usize,
     pub tiles_per_secondary: usize,
+}
+
+impl MapTableConfig {
+    /// Every map's bank and index, in order.
+    pub(crate) fn places(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let banks = self.bank_sizes.iter().enumerate();
+        banks.flat_map(|(bank, &count)| (0..count).map(move |index| (bank, index)))
+    }
 }
 
 pub fn map_schema(cfg: &MapTableConfig) -> EntitySchema {
@@ -56,19 +67,24 @@ pub fn map_schema(cfg: &MapTableConfig) -> EntitySchema {
     }
 }
 
-pub fn list_maps(rom: &[u8], cfg: &MapTableConfig) -> Result<Vec<EntitySummary>, AdapterError> {
-    let mut out = Vec::with_capacity(cfg.bank_sizes.iter().sum());
-    for (bank, &count) in cfg.bank_sizes.iter().enumerate() {
-        for map_idx in 0..count {
-            let _ = resolve_map_header_offset(rom, cfg, bank, map_idx)?;
-            let id = format!("{bank}:{map_idx}");
-            out.push(EntitySummary {
-                label: format!("Map {id}"),
-                id: EntityId::from(id),
-            });
-        }
-    }
-    Ok(out)
+pub(crate) fn list_maps(
+    rom: &[u8],
+    cfg: &MapTableConfig,
+    names: &MapNames,
+) -> Result<Vec<EntitySummary>, AdapterError> {
+    let summary = |(bank, index)| {
+        let _ = resolve_map_header_offset(rom, cfg, bank, index)?;
+        Ok(EntitySummary {
+            id: EntityId::from(format!("{bank}:{index}")),
+            label: names.map_name(bank, index),
+        })
+    };
+    cfg.places().map(summary).collect()
+}
+
+/// The number of the area a map belongs to.
+pub(crate) fn area_id(rom: &[u8], cfg: &MapTableConfig, bank: usize, index: usize) -> Option<u8> {
+    map_header(rom, cfg, bank, index).ok()?.get(0x14).copied()
 }
 
 pub fn read_map(
@@ -77,11 +93,7 @@ pub fn read_map(
     id: &EntityId,
 ) -> Result<EntityRecord, AdapterError> {
     let (bank, map_idx) = parse_map_id(id, cfg)?;
-    let hdr = rom_slice(
-        rom,
-        resolve_map_header_offset(rom, cfg, bank, map_idx)?,
-        MAP_HEADER_SIZE,
-    )?;
+    let hdr = map_header(rom, cfg, bank, map_idx)?;
     let (layout_ptr, events_ptr) = (u32_at(hdr, 0)?, u32_at(hdr, 4)?);
     let layout = rom_slice(
         rom,
@@ -237,6 +249,16 @@ fn decode_tileset(
     })
 }
 
+pub(crate) fn map_header<'a>(
+    rom: &'a [u8],
+    cfg: &MapTableConfig,
+    bank: usize,
+    map_idx: usize,
+) -> Result<&'a [u8], AdapterError> {
+    let start = resolve_map_header_offset(rom, cfg, bank, map_idx)?;
+    rom_slice(rom, start, MAP_HEADER_SIZE)
+}
+
 pub(crate) fn resolve_map_header_offset(
     rom: &[u8],
     cfg: &MapTableConfig,
@@ -316,6 +338,10 @@ mod tests {
         rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
     }
 
+    pub(super) fn unnamed(rom: &[u8], cfg: &MapTableConfig) -> MapNames {
+        MapNames::open(rom, cfg, &Default::default(), None)
+    }
+
     pub(super) fn synthetic_map_rom() -> (Vec<u8>, MapTableConfig) {
         let mut rom = vec![0u8; 0x2000];
         write_ptr(&mut rom, 0x0600, 0x0610);
@@ -359,6 +385,7 @@ mod tests {
 
         let cfg = MapTableConfig {
             label: "Maps".into(),
+            area_names: None,
             groups_offset: 0x0600,
             bank_sizes: vec![1],
             primary_metatile_count: 1,
@@ -376,7 +403,7 @@ mod tests {
         let (mut rom, cfg) = synthetic_map_rom();
         assert_eq!(map_schema(&cfg).id, "maps");
 
-        let list = list_maps(&rom, &cfg).expect("list maps");
+        let list = list_maps(&rom, &cfg, &unnamed(&rom, &cfg)).expect("list maps");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, EntityId::from("0:0"));
 

@@ -1,7 +1,7 @@
 # ADR-0017: Adapters Describe Maps, and Map People Are Edited as Records
 
 ## Status
-Accepted (2026-12-22). The project owner approved the [design](../superpowers/specs/2026-12-22-map-flow-design.md) on that date. Nothing in it is built yet.
+Accepted (2026-12-22). The project owner approved the [design](../superpowers/specs/2026-12-22-map-flow-design.md) on that date. Adoption says what is built.
 
 ## Context
 A map shows people as white boxes, maps have numbers for names, and every value on a map is read-only. In the chat there is no way to point at a person or a square. [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md) lets profiles say what a record's values mean, and left editable map events as a separate decision. What stands on a map, and how it is laid out, differs between games, so [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md) keeps it out of the runtime, the agent tools and the screens. The premise that could fail: a supported game keeps each person on a map as a fixed-size entry whose place, look and sight can be overwritten without moving anything else.
@@ -65,9 +65,9 @@ Defends against the agent guessing who or where was meant after a pointed messag
 A supported game's maps are not a grid of squares, its people are not fixed-size entries that can be overwritten in place, or dragging, switching to full window or following on its largest map misses 95 in 100 frames under 16.7 ms.
 
 ## Adoption
-Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. Nothing is built yet. It lands in this order, each step waiting on the one before:
+Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. The reading steps through CRT-112 are built, and the rest is not. It lands in this order, each step waiting on the one before:
 
-1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names and marks in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
+1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then its squares and marks ([CRT-113](../../.waveboard/tasks/CRT-113.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
 2. Editable map people ([CRT-099](../../.waveboard/tasks/CRT-099.md)).
 3. See the map: names and pick ([CRT-100](../../.waveboard/tasks/CRT-100.md)), then camera and sprites ([CRT-101](../../.waveboard/tasks/CRT-101.md)).
 4. Edit by hand: editor ([CRT-102](../../.waveboard/tasks/CRT-102.md)), moving ([CRT-103](../../.waveboard/tasks/CRT-103.md)), full window ([CRT-104](../../.waveboard/tasks/CRT-104.md)).
@@ -79,7 +79,7 @@ Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters
 
 ## Validation
 - **Planned:** Moving someone changes only their place bytes and the game still matches its profile. A move with a refused trainer change saves nothing. A made-up game that isn't Pokémon gets marks, moving, Point and suggestions with no change to screens or runtime, and one without maps shows neither the map nor Point. Frame times are measured in a release build.
-- **Executed:** No code yet. The design records a read-only check of a real game file on 2026-12-22, which found that map names, sprites, sight directions, doors and signs can be read with a check for each. It was not rerun for this record.
+- **Executed:** `cargo test -p cartridge --lib` covers CRT-097 with its `runtime::map_look` tests, and CRT-112 with `gen3::map_names` and `gen3::names`, all on made-up games. The design records a read-only check of a real game file on 2026-12-22, which found that map names, sprites, sight directions, doors and signs can be read with a check for each. It was not rerun for this record.
 
 ## Links
 - Extends the adapter contract and profile format in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).

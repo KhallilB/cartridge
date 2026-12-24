@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::adapters::gen3_engine::{decode_gen3_text, ProfileLoadError};
+use crate::adapters::gen3::map::u32_at;
+use crate::adapters::gen3_engine::{decode_gen3_text, gba_ptr_to_offset, ProfileLoadError};
 use crate::sdk::{AdapterError, NameEntry};
 
 const NAME_END: u8 = 0xFF;
+/// Text at an address that runs longer than this isn't a name.
+const MAX_POINTED_NAME: usize = 32;
 
 /// Names behind a field's numbers: read from the game (`table`) or supplied here (`labels`).
 #[derive(Debug, Clone, Deserialize)]
@@ -23,6 +26,8 @@ pub struct NameTable {
     pub offset: usize,
     pub stride: usize,
     pub count: usize,
+    /// Where in an entry its text's address is. `None`: the entry is the text.
+    pub pointer_at: Option<usize>,
 }
 
 impl NameTable {
@@ -43,6 +48,17 @@ impl NameTable {
                 rom_len: rom.len(),
             })?;
         let mut entries = bytes.chunks_exact(self.stride);
+        if self.pointer_at.is_some() {
+            // One bad address costs only its own name, so a table is refused when all are bad.
+            let readable = |entry| self.text(rom, entry).is_some_and(|text| !text.is_empty());
+            return if entries.any(readable) {
+                Ok(bytes)
+            } else {
+                Err(AdapterError::CodecError(
+                    "name table has no address of a name".into(),
+                ))
+            };
+        }
         if !entries.all(|name| name.contains(&NAME_END)) {
             return Err(AdapterError::CodecError(
                 "name table has a name that never ends".into(),
@@ -56,6 +72,22 @@ impl NameTable {
         }
         Ok(bytes)
     }
+
+    /// The bytes of one entry's name. `None` when its address leads nowhere or to endless text.
+    fn text<'a>(&self, rom: &'a [u8], entry: &'a [u8]) -> Option<&'a [u8]> {
+        let Some(at) = self.pointer_at else {
+            return Some(entry);
+        };
+        let start = gba_ptr_to_offset(u32_at(entry, at).ok()?, rom.len()).ok()?;
+        let text = rom.get(start..)?;
+        let mut letters = text.iter().take(MAX_POINTED_NAME);
+        text.get(..letters.position(|&b| b == NAME_END)?)
+    }
+
+    fn pointer_fits(&self) -> bool {
+        let end = self.pointer_at.map_or(Some(0), |at| at.checked_add(4));
+        end.is_some_and(|end| end <= self.stride)
+    }
 }
 
 /// Rejects mistakes in the profile itself. A ROM's table is checked only when it is read.
@@ -68,6 +100,11 @@ pub(crate) fn validate_name_lists(
             (Some(table), None) if table.end(rom_size).is_none() => {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' table is empty or exceeds rom_size {rom_size}"
+                )));
+            }
+            (Some(table), None) if !table.pointer_fits() => {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' pointer_at doesn't leave 4 bytes in each entry"
                 )));
             }
             (Some(_), None) | (None, Some(_)) => {}
@@ -90,7 +127,11 @@ pub(crate) struct NameReader<'a> {
 
 #[derive(Clone, Copy)]
 enum NameSource<'a> {
-    Table { bytes: &'a [u8], stride: usize },
+    Table {
+        rom: &'a [u8],
+        bytes: &'a [u8],
+        table: &'a NameTable,
+    },
     Labels(&'a [String]),
 }
 
@@ -98,8 +139,9 @@ impl<'a> NameReader<'a> {
     pub(crate) fn open(rom: &'a [u8], cfg: &'a NameListConfig) -> Result<Self, AdapterError> {
         let source = match &cfg.table {
             Some(table) => NameSource::Table {
+                rom,
                 bytes: table.checked(rom)?,
-                stride: table.stride,
+                table,
             },
             None => NameSource::Labels(cfg.labels.as_deref().unwrap_or_default()),
         };
@@ -113,8 +155,9 @@ impl<'a> NameReader<'a> {
     pub(crate) fn raw(&self, value: u32) -> Option<String> {
         let index = usize::try_from(value).ok()?;
         let name = match self.source {
-            NameSource::Table { bytes, stride } => {
-                decode_name(bytes.chunks_exact(stride).nth(index)?)?
+            NameSource::Table { rom, bytes, table } => {
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                decode_name(table.text(rom, entry)?)?
             }
             NameSource::Labels(labels) => labels.get(index)?.clone(),
         };
@@ -133,7 +176,7 @@ impl<'a> NameReader<'a> {
 
     fn count(&self) -> usize {
         match self.source {
-            NameSource::Table { bytes, stride } => bytes.chunks_exact(stride).len(),
+            NameSource::Table { table, .. } => table.count,
             NameSource::Labels(labels) => labels.len(),
         }
     }
@@ -156,7 +199,6 @@ fn decode_name(bytes: &[u8]) -> Option<String> {
             0x1B => name.push('é'),
             0x53 => name.push_str("PK"),
             0x54 => name.push_str("MN"),
-            0xB4 => name.push('’'),
             0xB5 => name.push('♂'),
             0xB6 => name.push('♀'),
             _ => {
@@ -176,7 +218,7 @@ fn title_case(name: &str) -> String {
     if name.chars().any(|c| c.is_lowercase() && c != 'é') {
         return name.to_owned();
     }
-    name.split_inclusive([' ', '-'])
+    name.split_inclusive([' ', '-', '.'])
         .map(|word| {
             if word.trim_end_matches([' ', '-']) == "PKMN" {
                 return word.to_owned();
@@ -196,7 +238,9 @@ mod tests {
     use super::*;
     use crate::adapters::gba_platform::GbaPlatformAdapter;
     use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
-    use crate::adapters::gen3_engine::{encode_gen3_text, Gen3Adapter, Gen3Profile};
+    use crate::adapters::gen3_engine::{
+        encode_gen3_text, Gen3Adapter, Gen3Profile, GBA_ROM_BASE_ADDR,
+    };
     use crate::sdk::{
         BaseProvenance, EntityId, FieldValue, GameAdapter, PlatformAdapter, StagedEdit,
     };
@@ -217,6 +261,7 @@ mod tests {
                 offset,
                 stride,
                 count,
+                pointer_at: None,
             }),
             labels: None,
             title_case: false,
@@ -273,6 +318,8 @@ mod tests {
             ("POKéMANIAC", "Pokémaniac"),
             ("McCoy", "McCoy"),
             ("HO-OH", "Ho-Oh"),
+            ("S.S. GULL", "S.S. Gull"),
+            ("COOK’S HUT", "Cook’s Hut"),
         ] {
             let list = capitals(&[stored]);
             assert_eq!(shown_name(&[], &list, 0).as_deref(), Some(expected));
@@ -334,6 +381,42 @@ mod tests {
         assert_eq!(names, [entry(0, "Scout"), entry(2, "Medic")]);
     }
 
+    /// Three 8-byte entries, each with its text's address at byte 4.
+    fn pointer_table(texts: [&[u8]; 3]) -> (Vec<u8>, NameListConfig) {
+        let mut rom = vec![0u8; 0x200];
+        for (i, text) in texts.into_iter().enumerate() {
+            let at = 0x100 + i * 0x40;
+            rom[at..at + text.len()].copy_from_slice(text);
+            let address = GBA_ROM_BASE_ADDR + at as u32;
+            rom[0xC0 + i * 8 + 4..0xC0 + i * 8 + 8].copy_from_slice(&address.to_le_bytes());
+        }
+        let mut list = table(0xC0, 8, 3);
+        list.table.as_mut().expect("table").pointer_at = Some(4);
+        (rom, list)
+    }
+
+    #[test]
+    fn a_table_of_addresses_loses_only_the_names_it_cannot_read() {
+        let (quay, never_ends) = ([0xCB, 0xCF, 0xBB, 0xD3, 0xFF], [0xBB; 0x40]);
+        let (mut rom, list) = pointer_table([&quay, &never_ends, &quay]);
+        let read = |rom: &[u8]| {
+            let names = list_names(rom, &list).expect("list");
+            names
+                .iter()
+                .map(|e| (e.value, e.name.clone()))
+                .collect::<Vec<_>>()
+        };
+        let quay_at = |value| (value, "QUAY".to_owned());
+        assert_eq!(read(&rom), [quay_at(0), quay_at(2)]);
+
+        // An address outside the game.
+        rom[0xC4..0xC8].copy_from_slice(&0x0200_0000u32.to_le_bytes());
+        assert_eq!(read(&rom), [quay_at(2)]);
+
+        rom[0xD4..0xD8].fill(0);
+        assert!(list_names(&rom, &list).is_err());
+    }
+
     #[test]
     fn a_renamed_class_shows_its_new_name() {
         let (_, mut rom, start, adapter) = rom_with_classes(["SCOUT", "GUARD", "MEDIC"]);
@@ -372,6 +455,14 @@ mod tests {
 
         assert!(set_list(table(0x0FFF, 2, 1)).is_err());
         assert!(set_list(table(0x0A00, 0, 1)).is_err());
+        let addresses_at = |pointer_at: usize| {
+            let mut list = table(0x0A00, 8, 3);
+            list.table.as_mut().expect("table").pointer_at = Some(pointer_at);
+            set_list(list)
+        };
+        assert!(addresses_at(4).is_ok());
+        assert!(addresses_at(5).is_err());
+        assert!(addresses_at(usize::MAX).is_err());
         let mut both = table(0x0A00, STRIDE, 3);
         both.labels = Some(vec!["Scout".into()]);
         assert!(set_list(both.clone()).is_err());

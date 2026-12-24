@@ -3,10 +3,10 @@
 use std::ops::Range;
 
 use crate::adapters::gen3::events::{
-    event_label, resolve_object_events, resolve_trainer_from_script, MapEventsConfig,
-    OBJECT_EVENT_SIZE,
+    resolve_object_events, resolve_trainer_from_script, MapEventsConfig, OBJECT_EVENT_SIZE,
 };
 use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
+use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3_engine::{record_label, record_span, resolve_party, TableDescriptor};
 use crate::sdk::{AdapterError, EntityId, FieldLocation};
 
@@ -130,6 +130,7 @@ pub(crate) fn locate_map_fields(
     rom: &[u8],
     maps: &MapTableConfig,
     events: Option<(&MapEventsConfig, usize)>,
+    names: &MapNames,
     ranges: &[Range<usize>],
     out: &mut Vec<FieldLocation>,
 ) -> Result<(), AdapterError> {
@@ -139,7 +140,7 @@ pub(crate) fn locate_map_fields(
             let id = format!("{bank}:{map_idx}");
             let mut record = Record::new(ranges);
             record.fields(MAP_HEADER_FIELDS, header);
-            record.finish("maps", id.clone(), format!("Map {id}"), out);
+            record.finish("maps", id.clone(), names.map_name(bank, map_idx), out);
 
             let Some((cfg, trainer_count)) = events else {
                 continue;
@@ -160,7 +161,7 @@ pub(crate) fn locate_map_fields(
                     record.hit("linked_trainer_id", script, lead_in, false);
                     record.field("linked_trainer_id", id_at, TRAINER_ID_LEN);
                 }
-                let label = event_label(bank, map_idx, event[0], battle.as_ref());
+                let label = names.person_on_map((bank, map_idx), event[0], battle.as_ref());
                 record.finish("map_events", format!("{id}:{ev_idx}"), label, out);
             }
         }

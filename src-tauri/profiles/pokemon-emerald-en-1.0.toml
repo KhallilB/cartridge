@@ -60,6 +60,7 @@ offer = "Use {name}"
 
 [tables.maps]
 label = "Maps"
+area_names = "map_areas"
 groups_offset = 0x486578
 bank_sizes = [57, 5, 5, 6, 7, 8, 9, 7, 7, 14, 8, 17, 10, 23, 13, 15, 15, 2, 2, 2, 3, 1, 1, 1, 108, 61, 89, 2, 1, 13, 1, 1, 3, 1]
 primary_metatile_count = 512
@@ -84,6 +85,11 @@ title_case = true
 
 [name_lists.species]
 table = { offset = 0x3185C8, stride = 11, count = 412 }
+title_case = true
+
+# Each entry holds the address of its text.
+[name_lists.map_areas]
+table = { offset = 0x5A147C, stride = 8, count = 213, pointer_at = 4 }
 title_case = true
 
 [name_lists.encounter_music]

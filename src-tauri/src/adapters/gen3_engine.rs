@@ -12,6 +12,7 @@ use crate::adapters::gen3::events::{
 };
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
+use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
     notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, FieldPictures,
@@ -37,6 +38,7 @@ const PUNCT: &[(char, u8)] = &[
     ('.', 0xAD),
     ('-', 0xAE),
     ('&', 0x2D),
+    ('’', 0xB4),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -215,6 +217,13 @@ impl Gen3Adapter {
             .get(&ev.linked_trainer_schema)
             .map_or(0, |t| t.count);
         Ok((self.maps_cfg()?, ev, n))
+    }
+
+    fn map_names(&self, rom: &[u8], maps: &MapTableConfig) -> MapNames {
+        let tables = &self.profile.tables;
+        let people = tables.map_events.as_ref();
+        let trainers = people.and_then(|p| tables.records.get(&p.linked_trainer_schema));
+        MapNames::open(rom, maps, &self.profile.name_lists, trainers)
     }
 
     pub fn profile(&self) -> &Gen3Profile {
@@ -485,11 +494,13 @@ impl GameAdapter for Gen3Adapter {
         schema_id: &str,
     ) -> Result<Vec<EntitySummary>, AdapterError> {
         if schema_id == "maps" {
-            return list_maps(rom, self.maps_cfg()?);
+            let maps = self.maps_cfg()?;
+            return list_maps(rom, maps, &self.map_names(rom, maps));
         }
         if schema_id == "map_events" {
             let (maps, events, count) = self.map_events_ctx()?;
-            return list_map_events(rom, maps, events, count);
+            let names = self.map_names(rom, maps);
+            return list_map_events(rom, maps, events, count, &names);
         }
         let table = self
             .profile
@@ -614,7 +625,8 @@ impl GameAdapter for Gen3Adapter {
         }
         if let Some(maps) = &self.profile.tables.maps {
             let events = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
-            locate_map_fields(rom, maps, events, ranges, &mut out)?;
+            let names = self.map_names(rom, maps);
+            locate_map_fields(rom, maps, events, &names, ranges, &mut out)?;
         }
         Ok(out)
     }
@@ -1154,6 +1166,16 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             }
         }
     }
+    let area_names = profile
+        .tables
+        .maps
+        .as_ref()
+        .and_then(|m| m.area_names.as_ref());
+    if let Some(list) = area_names.filter(|list| !profile.name_lists.contains_key(*list)) {
+        return Err(ProfileLoadError(format!(
+            "table 'maps' uses unknown name list '{list}'"
+        )));
+    }
     let table_names: BTreeSet<&str> = profile.tables.records.keys().map(String::as_str).collect();
     validate_map_configs(
         profile.tables.maps.as_ref(),
@@ -1426,15 +1448,25 @@ pub(crate) fn record_label(
     rom_len: usize,
     rec_start: usize,
 ) -> Result<String, AdapterError> {
-    if let Some(name) = &table.label_field {
-        let field = find_field(table, name)?;
-        if let FieldValue::Text(text) = read_profile_field(rec, field, rom_len, rec_start)? {
-            if !text.trim().is_empty() {
-                return Ok(text);
-            }
-        }
+    let name = record_name(rec, table, rom_len, rec_start)?;
+    Ok(name.unwrap_or_else(|| format!("#{idx}")))
+}
+
+/// `None` when the table has no names or this one is blank.
+pub(crate) fn record_name(
+    rec: &[u8],
+    table: &TableDescriptor,
+    rom_len: usize,
+    rec_start: usize,
+) -> Result<Option<String>, AdapterError> {
+    let Some(name) = &table.label_field else {
+        return Ok(None);
+    };
+    let field = find_field(table, name)?;
+    match read_profile_field(rec, field, rom_len, rec_start)? {
+        FieldValue::Text(text) if !text.trim().is_empty() => Ok(Some(text)),
+        _ => Ok(None),
     }
-    Ok(format!("#{idx}"))
 }
 
 pub(crate) fn record_span(
@@ -1696,6 +1728,8 @@ pub(crate) mod tests {
         assert_eq!(decode_gen3_text(&enc), "Brendan 1!");
         let pair = encode_gen3_text("Tim & Sue", 12).expect("encode a pair");
         assert_eq!(decode_gen3_text(&pair), "Tim & Sue");
+        let possessive = encode_gen3_text("COOK’S", 12).expect("encode an apostrophe");
+        assert_eq!(decode_gen3_text(&possessive), "COOK’S");
         assert!(encode_gen3_text("ABCDEFGHIJKL", 12).is_err());
         assert!(encode_gen3_text("Bad@Name", 12).is_err());
     }
@@ -1820,7 +1854,15 @@ pub(crate) mod tests {
         let events = adapter
             .list_entities(&rom, "map_events")
             .expect("list events");
-        let linked = |suffix: &str| events.iter().filter(|e| e.label.contains(suffix)).count();
+        let battle_of = |event: &EntitySummary| {
+            let event = adapter.read_entity(&rom, "map_events", &event.id);
+            match event.expect("read event").fields.get("linked_trainer_id") {
+                Some(FieldValue::Text(id)) if !id.is_empty() => format!("(trainer {id})"),
+                _ => String::new(),
+            }
+        };
+        let battles: Vec<String> = events.iter().map(battle_of).collect();
+        let linked = |text: &str| battles.iter().filter(|b| b.contains(text)).count();
         assert_eq!((events.len(), linked("(trainer ")), (2941, 513));
         assert_eq!(linked("(trainer 494)"), 1);
     }

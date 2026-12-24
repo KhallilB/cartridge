@@ -400,6 +400,29 @@ async fn a_restored_checkpoint_is_the_version_it_was_saved_on() {
 }
 
 #[tokio::test]
+async fn a_restore_never_guesses_between_checkpoints_that_look_the_same() {
+    let studio = Studio::open("twins", &harbour_rom()).await;
+    let writer = &studio.person.writer;
+    let level = |level| json!([guard("0", json!({"level": num(level)}))]);
+    studio.edit(level(21)).await;
+    let first = writer.pin_checkpoint("p1", 1, "Safe").await;
+    let first = json!({"checkpoint_id": first.expect("checkpoint").id});
+    studio.edit(level(12)).await;
+    studio.edit(level(21)).await;
+    writer
+        .pin_checkpoint("p1", 3, "Safe")
+        .await
+        .expect("checkpoint");
+    studio.edit(level(30)).await;
+    // Only the label is stored, and both fit it.
+    studio.call("checkpoint_rewind", first.clone()).await;
+    assert_eq!(studio.newest().await, "Back to checkpoint \"Safe\"");
+    studio.edit(level(31)).await;
+    studio.save("checkpoint_rewind_propose", first).await;
+    assert_eq!(studio.newest().await, "Back to version 1");
+}
+
+#[tokio::test]
 async fn an_imported_patch_is_only_called_a_patch() {
     let studio = Studio::open("patch", &harbour_rom()).await;
     let mut changed = harbour_rom();

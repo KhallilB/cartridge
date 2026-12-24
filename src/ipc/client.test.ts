@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createTauriStudioClient } from "./client";
+import { createPreviewStudioClient, createTauriStudioClient } from "./client";
 
 describe("createTauriStudioClient", () => {
   it("stops the agent through the desktop's cancel command, and passes on its failure", async () => {
@@ -26,4 +26,11 @@ describe("createTauriStudioClient", () => {
     invoke.mockResolvedValueOnce([0, 0, 0, 0]);
     await expect(client.pictures?.(input)).rejects.toMatchObject({ code: "INVALID_RESPONSE" });
   });
+});
+
+it("names the values in several of the preview's records, as the desktop does", async () => {
+  const preview = createPreviewStudioClient();
+  const ids = { schema_id: "patrols", entity_ids: ["tollgate"], rev: 0 };
+  const { names } = (await preview.invokeCommand("entity_get_batch", ids)) as { names: unknown[] };
+  expect(names).toEqual([expect.objectContaining({ rank: "Captain" })]);
 });

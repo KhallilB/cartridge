@@ -26,11 +26,14 @@ import {
   parseProposalPayload,
   recordEditsIn,
 } from "./model";
-import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "./versionActions";
+import {
+  APPROVED_WITH_EDITS,
+  commitStaged,
+  newRequestId,
+  proposalIdOf,
+  revisionOf,
+} from "./versionActions";
 import "./approvals.css";
-
-/** Stored with the original suggestion once an edited version of it was approved instead. */
-export const APPROVED_WITH_EDITS = "Approved with edits";
 
 export interface ProposalCardProps {
   readonly proposal: ProposalSummary;

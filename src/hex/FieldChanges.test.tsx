@@ -71,6 +71,9 @@ it("shows a changed field before and after, leaves out an undone one, and opens 
     />,
   );
   const open = await screen.findByRole("button", { name: "Open Moss Guard" });
+  expect(
+    screen.getByText('Edited values that changed. Turn on "Show bytes" to see every change.'),
+  ).toBeTruthy();
   const [, row, ...others] = screen.getAllByRole("row");
   expect(others).toHaveLength(0);
   expect([...(row?.children ?? [])].map((cell) => cell.textContent)).toEqual([
@@ -87,7 +90,7 @@ it("shows a changed field before and after, leaves out an undone one, and opens 
   });
 });
 
-it("doesn't claim nothing else changed when no edited field differs", async () => {
+it("says only edited values were compared when none of them differ", async () => {
   const client: StudioClient = {
     mode: "preview",
     listCommands: async () => [],
@@ -105,7 +108,10 @@ it("doesn't claim nothing else changed when no edited field differs", async () =
       onOpenEntity={() => {}}
     />,
   );
-  expect(await screen.findByText(/to see any other changes/)).toBeTruthy();
+  const empty = await screen.findByText(/^No edited values differ between these versions\./);
+  expect(empty.textContent).toBe(
+    'No edited values differ between these versions. Other values may have changed. Turn on "Show bytes" to see every change.',
+  );
 });
 
 it("skips an edited field missing from both versions but shows one that appeared", async () => {

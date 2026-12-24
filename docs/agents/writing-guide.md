@@ -64,11 +64,21 @@ cargo run -p agent-eval -- --provider local --base-url http://localhost:11434/v1
 
 Hosted models may cost money and need a key in `CARTRIDGE_EVAL_ANTHROPIC_KEY`, `CARTRIDGE_EVAL_OPENAI_KEY` or `CARTRIDGE_EVAL_GEMINI_KEY`. Local servers are never sent a key. Add `--task T02` to run one task. Add `--time-limit 900` if a local model is slow or the computer is busy. Reports go to `target/agent-eval/` and hold every reply and tool call, but never the key.
 
+Claude Code or Codex, if it is installed and signed in here:
+
+```bash
+cargo build -p mcp-stdio-shim -p agent-eval
+cargo run -p agent-eval -- --provider claude-code --model claude-sonnet-5-6
+cargo run -p agent-eval -- --provider codex --model gpt-6.3-astra
+```
+
+These use your own account and its limits. Each try gives the agent a new made-up project through Cartridge's real connector. Tools that reach your files, browser or screen are turned off, and your settings are not changed. Codex still reads your global `AGENTS.md`, which can sway its score. To leave that out, set `CODEX_HOME` to an empty folder and sign in there once.
+
 - **PASS and FAIL** describe the agent. Broken tool calls and too many tool calls count as FAIL.
-- **TIMED OUT** means the try ran past the time limit, five minutes unless you change it. **ERROR** means the model could not be reached. Neither says whether the agent can do the task.
+- **TIMED OUT** means the try ran past the time limit, five minutes unless you change it. **ERROR** means the model could not be reached or the agent program stopped with an error. Neither says whether the agent can do the task.
 - After three errors in a row the run stops and lists the tasks it did not reach.
 - Replies are checked for words, not meaning. Read the ones the runner lists at the end.
-- Tasks marked `outside` are skipped, because the built-in agent has no emulator tools.
+- Tasks marked `outside` need emulator tools. Claude Code and Codex get them. The built-in agent does not, so it skips those tasks.
 
 - Run each task three times. Three is our starting choice, not a standard.
 - Report how often it passed **every** time. An agent that passes 75% of single tries passes three in a row only about 42% of the time. [1]

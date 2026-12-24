@@ -22,7 +22,7 @@ It has the five things every adapter needs:
 
 ## Then add what the game has
 
-Everything here is optional, and each part works without the others. [`boats.rs`](../src-tauri/tests/made_up/boats.rs) has names, a title, pictures 32 dots wide and 48 tall, members and notes, and [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) takes it from names to an approved change. Emerald's profile has limits and groups too.
+Everything here is optional, and each part works without the others. [`boats.rs`](../src-tauri/tests/made_up/boats.rs) has names, a title, pictures 32 dots wide and 48 tall, members and notes, and [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) takes it from names to an approved change. [`guild.rs`](../src-tauri/tests/made_up/guild.rs) has stats instead of a team, some below zero. Emerald's profile has limits and groups too.
 
 | Give this | A person sees | Without it |
 | --- | --- | --- |
@@ -36,9 +36,36 @@ Everything here is optional, and each part works without the others. [`boats.rs`
 
 If a name or picture can't be read, leave that one out. The record still opens.
 
+## Choose a kind for each value
+
+| In the game | Use |
+| --- | --- |
+| A number | `U8`, `U16` or `U32`. `I8` or `I16` if it can go below zero, as a bonus of -5 does |
+| A number that stands for something | The same, with `names` on the value. Names are for numbers from 0 up |
+| Yes or no | `Bool`. Each flag in a byte of flags is a value of its own |
+| One of a few words | `Enum` |
+| Words | `Text` |
+| An address, or bytes nobody has worked out | `Pointer` or `Bytes` |
+
+Give every number a `min` and `max`. Cartridge checks them for people and agents before `stage_edit` sees the value. If a record sets its own range in `limits`, Cartridge checks that one instead, as the record is saved. A change that would loosen a limit doesn't loosen it for the other values changed with it. What the record already holds is never refused.
+
+**Two values in one byte.** `stage_edit` gets every change to a record at once. Start from the byte in the game, put each change into it, and return one patch. Two patches for one byte would lose a change.
+
+**Values that only make sense together.** Offer one value with a name for each choice that works, such as "Copper hook, 28 days", and write all of its bytes. Don't leave people to find the pairs that crash the game.
+
+## Say what a change does
+
+`view_entity` is called for the game as it is and as it would be. Return what a player would notice, worked out from the bytes, not the bytes themselves. A trade that gives 28 Nerve and a bonus of 6 is "34". The bonus is already in the values below, so a detail that only repeats it says nothing new.
+
+- **`label`** on a detail says what its text is about: `label` "Pace", `text` "35". Use it whenever the text means little alone. "Lasts 28 days" needs none. Leave it out of a stat's first detail, as its title already says it.
+- **`names` in the same view** holds the name of each named value in the record. Return it as well as `name_list`: agents and suggestions read it.
+- **`notes`** gets the game with the change already made. What was there before is only in the `before` record.
+
 ## Choose the words
 
 Use the game's own words, and keep labels to one to three words. A `label` must make sense alone, as in "Party size". A `short_label` sits under its group's heading, so don't repeat the heading: "Size" under "Party".
+
+If two names in a list are the same, Cartridge puts each one's number after it, "Courier (2)", for people and agents alike. In an outcome the words are yours, so tell two such choices apart there too. If both say "Trade Courier", changing one to the other looks like no change.
 
 ## A game with no adapter
 

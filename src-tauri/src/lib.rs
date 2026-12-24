@@ -8,6 +8,9 @@ pub mod emulator;
 pub mod homebrew_fixture;
 pub mod mcp;
 pub mod persistence;
+#[allow(clippy::expect_used)]
+#[path = "../../fixtures/practice/mod.rs"]
+pub mod practice_fixture;
 pub mod runtime;
 pub mod scenarios;
 pub mod sdk;
@@ -79,36 +82,21 @@ pub fn run() {
             let catalog = runtime::entities::AdapterCatalog::new(vec![Arc::new(
                 adapters::gen3_engine::Gen3Adapter::builtin_emerald()?,
             )]);
-            runtime::registry::register_core_commands(&mut registry)?;
-            runtime::project::register_project_commands_with_adapters(
-                &mut registry,
-                Arc::clone(&platform),
-                catalog.clone(),
-            )?;
-            runtime::entities::register_entity_commands(
-                &mut registry,
-                Arc::clone(&platform),
-                catalog.clone(),
-            )?;
             app.manage(runtime::pictures::PictureReader::new(
                 writer.clone(),
                 Arc::clone(&platform),
                 catalog.clone(),
             ));
-            runtime::patch::register_patch_commands(
+            let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
+            let emulator_service =
+                Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
+            runtime::register_all_commands(
                 &mut registry,
                 platform,
                 catalog,
                 data_dir.join("patches"),
-            )?;
-            let saves = persistence::battery_saves::BatterySaveStore::open(&data_dir)?;
-            let emulator_service =
-                Arc::new(emulator::service::EmulatorService::spawn(Arc::new(saves))?);
-            runtime::emulator::register_emulator_commands(
-                &mut registry,
                 Arc::clone(&emulator_service),
             )?;
-            scenarios::register_scenario_commands(&mut registry)?;
             app.manage(emulator_service);
             runtime::bridge::attach_event_bridge(app.handle().clone(), &events);
             let runtime_state = runtime::bridge::RuntimeState::new(

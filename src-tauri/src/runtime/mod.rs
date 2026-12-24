@@ -12,5 +12,29 @@ pub mod registry;
 pub mod workspace;
 pub mod writer;
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use crate::emulator::service::EmulatorService;
+use crate::sdk::PlatformAdapter;
+use entities::AdapterCatalog;
+use registry::{CommandRegistry, RuntimeError};
+
+/// Registers every command the app offers, so other hosts give agents the same tools.
+pub fn register_all_commands(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+    patch_root: PathBuf,
+    emulator: Arc<EmulatorService>,
+) -> Result<(), RuntimeError> {
+    registry::register_core_commands(reg)?;
+    project::register_project_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
+    entities::register_entity_commands(reg, Arc::clone(&platform), catalog.clone())?;
+    patch::register_patch_commands(reg, platform, catalog, patch_root)?;
+    emulator::register_emulator_commands(reg, emulator)?;
+    crate::scenarios::register_scenario_commands(reg)
+}
+
 #[cfg(test)]
 mod tests;

@@ -12,6 +12,7 @@ use crate::adapters::gen3::events::{
 };
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
+use crate::adapters::gen3::map_look::map_look;
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -22,7 +23,7 @@ use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, Pict
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, OutcomeNote, Picture,
+    FieldLocation, FieldType, FieldValue, GameAdapter, MapLook, NameEntry, OutcomeNote, Picture,
     ProfileMatch, RecordView, RomHeader, StagedEdit, UNKNOWN_GAME,
 };
 
@@ -486,6 +487,14 @@ impl GameAdapter for Gen3Adapter {
         };
         let notes = changes.iter().map(for_change);
         notes.map(Option::unwrap_or_default).collect()
+    }
+
+    fn map_look(&self, rom: &[u8], map: &EntityId) -> Result<MapLook, AdapterError> {
+        let Some(maps) = &self.profile.tables.maps else {
+            return Err(AdapterError::maps_unsupported(map));
+        };
+        let people = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
+        map_look(rom, maps, people, &self.map_names(rom, maps), map)
     }
 
     fn list_entities(

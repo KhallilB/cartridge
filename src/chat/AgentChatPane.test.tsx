@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { AgentAccess, StudioClient } from "../ipc/client";
@@ -600,6 +600,30 @@ describe("AgentChatPane", () => {
       parts: [{ name: "Lives", number: true, can_be_negative: false }],
     }),
   };
+  it("calls a person's own save saved, and says when one wasn't", async () => {
+    const own = { ...RECORD, request_id: "edit-1766480000000-1" };
+    const pane = (proposal: ProposalSummary) => (
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={2}
+        activity={[ev(1, "proposal.created", { proposal_id: "prop-1" })]}
+        proposals={[proposal]}
+      />
+    );
+    const { rerender } = render(pane({ ...own, status: "committed" }));
+    const card = await screen.findByRole("article", { name: "Your change to stats e1" });
+    expect(within(card).getByText("Saved")).toBeTruthy();
+    expect(card.textContent).not.toMatch(/Approved|Suggest/);
+
+    rerender(pane({ ...own, status: "rejected", reject_reason: "Could not be saved" }));
+    await waitFor(() =>
+      expect(document.querySelector("p.crt-chat-aside")?.textContent).toBe(
+        "Not saved: your change to stats e1",
+      ),
+    );
+  });
+
   it.each([
     ["a record", RECORD, "Approve", "committed", "Suggestion for stats e1"],
     ["a record", RECORD, "Reject", "rejected", "Suggestion for stats e1 rejected"],

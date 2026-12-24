@@ -321,6 +321,7 @@ export function App({
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
       <WorkbenchShell
+        client={client}
         state={state}
         layout={layout}
         schemeId={scheme}

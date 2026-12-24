@@ -13,7 +13,6 @@ import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
-import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
@@ -21,7 +20,6 @@ import { isOutside } from "./bytePlaces";
 import {
   type BytePatch,
   type Description,
-  type ParsedProposalPayload,
   type RecordEdit,
   count,
   evaluateProposal,
@@ -30,12 +28,14 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
   APPROVED_WITH_EDITS,
   commitEdit,
   newRequestId,
   revisionOf,
+  stagedByPlayer,
   whyNotSaved,
 } from "./versionActions";
 import "./approvals.css";
@@ -69,47 +69,6 @@ export interface ProposalCardProps {
 
 /** `waiting` lasts until After has caught up with the edits. */
 type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
-
-function summarize(
-  payload: Exclude<ParsedProposalPayload, { kind: "record_edits" | "byte_patches" }>,
-  checkpoints: readonly CheckpointRecord[] = [],
-): ReactNode {
-  switch (payload.kind) {
-    case "replace_rom":
-      return `Replaces the whole game with a changed copy of ${versionInWords(payload.sourceRev)}. ${count(payload.changedBytes, "byte")} changed.`;
-    case "revert_to_revision":
-      return `Restores ${versionInWords(payload.targetRevision)} as a new version`;
-    case "checkpoint_pin":
-      return (
-        <>
-          Saves {versionInWords(payload.rev)} as the checkpoint "<bdi>{payload.label}</bdi>"
-        </>
-      );
-    case "checkpoint_rewind": {
-      const saved = checkpoints.find((c) => c.id === payload.checkpointId);
-      if (!saved) return "Restores a checkpoint as a new version";
-      return (
-        <>
-          Restores the checkpoint "<bdi>{saved.label}</bdi>" ({formatVersionLabel(saved.rev)}) as a
-          new version
-        </>
-      );
-    }
-  }
-}
-
-const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
-  record_edits: "a record",
-  byte_patches: "This suggestion doesn't say what it changes.",
-  replace_rom: "the whole game",
-  revert_to_revision: "an earlier version",
-  checkpoint_pin: "a checkpoint",
-  checkpoint_rewind: "a checkpoint",
-};
-
-/** What a suggestion for several records is about, or undefined when it changes just one. */
-export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
-  edits.length > 1 ? count(edits.length, "record") : undefined;
 
 /** Saving it could only fail. */
 function whyOutside(
@@ -175,6 +134,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const [wasEligible] = useState(eligibility.eligible);
   const saving = phase === "waiting" || phase === "approving";
   const busy = saving || phase === "rejecting";
+  const isOwn = stagedByPlayer(proposal);
   const saved = phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
   const recordEdits = useMemo(() => {
@@ -315,11 +275,15 @@ export function ProposalCard(p: ProposalCardProps) {
   );
 
   const word = saved
-    ? "Approved"
+    ? isOwn
+      ? "Saved"
+      : "Approved"
     : saving
       ? "Saving"
       : eligibility.eligible
-        ? "Suggested"
+        ? isOwn
+          ? "Not saved yet"
+          : "Suggested"
         : eligibility.reason === "expired"
           ? "Expired"
           : eligibility.reason === "invalid"
@@ -349,7 +313,11 @@ export function ProposalCard(p: ProposalCardProps) {
       ref={card}
       tabIndex={-1}
       className="crt-proposal-card"
-      aria-label={inBytes ? `Suggestion: ${title}` : `Suggestion for ${subject}`}
+      aria-label={
+        inBytes
+          ? `Suggestion: ${title}`
+          : `${isOwn ? "Your change to" : "Suggestion for"} ${subject}`
+      }
       // Turned down, it lifts away. Approved, it goes into the game below it.
       data-leave={saved ? "sink" : "lift"}
       data-out-of-date={outOfDate || undefined}

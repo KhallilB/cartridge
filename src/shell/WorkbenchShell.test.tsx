@@ -9,8 +9,9 @@ import { CommandPalette } from "./CommandPalette";
 import { WorkbenchShell, type WorkbenchShellProps } from "./WorkbenchShell";
 import { useWorkspaceLayout } from "./useWorkspaceLayout";
 
-function Shell(props: Omit<WorkbenchShellProps, "layout">) {
-  return <WorkbenchShell {...props} layout={useWorkspaceLayout()} />;
+const shellClient = createPreviewStudioClient();
+function Shell(props: Omit<WorkbenchShellProps, "layout" | "client">) {
+  return <WorkbenchShell {...props} client={shellClient} layout={useWorkspaceLayout()} />;
 }
 
 beforeEach(() => {
@@ -137,7 +138,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     const store = createStudioStore(client);
     await store.connect(PREVIEW_PROJECT_ID);
 
-    const { rerender } = render(<ActivityStrip state={store.getSnapshot()} />);
+    const { rerender } = render(<ActivityStrip client={client} state={store.getSnapshot()} />);
     expect(screen.getByText("Nothing has happened yet.")).toBeTruthy();
 
     act(() => {
@@ -161,7 +162,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
       });
     });
 
-    rerender(<ActivityStrip state={store.getSnapshot()} />);
+    rerender(<ActivityStrip client={client} state={store.getSnapshot()} />);
     expect(screen.getByText("#0001")).toBeTruthy();
     expect(screen.getByText("#0002")).toBeTruthy();
     expect(screen.getByText("Inspecting header title")).toBeTruthy();
@@ -184,13 +185,23 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
         kind: "proposal.created",
         payload: {
           id: `prop-${seq}`,
+          project_id: PREVIEW_PROJECT_ID,
+          request_id: `agent-${seq}`,
+          expected_revision: 0,
+          status: "pending",
+          reject_reason: null,
+          expires_at: 0,
+          created_at: 0,
           patch_json: JSON.stringify({ kind: "byte_patches", patches, ...said }),
         },
         timestamp_ms: 1,
       });
-    render(<ActivityStrip state={store.getSnapshot()} />);
+    render(<ActivityStrip client={client} state={store.getSnapshot()} />);
     const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
-    expect(rows).toEqual(["#0002SuggestionID prop-2", "#0001SuggestionYou start with 5 lives."]);
+    expect(rows).toEqual([
+      "#0002SuggestionThis suggestion doesn't say what it changes.",
+      "#0001SuggestionYou start with 5 lives.",
+    ]);
     expect(screen.getByText("You start with 5 lives.").tagName).toBe("BDI");
   });
 
@@ -209,7 +220,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
         payload: { pane, entity_type: null, entity_id: null },
         timestamp_ms: 1,
       });
-    render(<ActivityStrip state={store.getSnapshot()} />);
+    render(<ActivityStrip client={client} state={store.getSnapshot()} />);
     const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
     expect(rows).toEqual(["#0002Agent openedRecords", "#0001Agent openedBytes"]);
   });

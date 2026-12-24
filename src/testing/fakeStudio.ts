@@ -188,9 +188,9 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     for (const listener of listeners) listener(event);
   };
 
-  const commit = (world: World) => {
+  const commit = (world: World, summary: string) => {
     worlds.push(world);
-    emit("revision.committed", { project_id: FAKE_PROJECT_ID, rev: head() });
+    emit("revision.committed", { project_id: FAKE_PROJECT_ID, rev: head(), summary });
     return { project_id: FAKE_PROJECT_ID, rev: head() };
   };
 
@@ -334,12 +334,13 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       const found = proposals.get(String(p.proposal_id)) ?? fail("NOT_FOUND", "no such proposal");
       if (found.expected_revision !== head()) fail("REVISION_CONFLICT", "the game moved on");
       settle(found.id, "committed");
+      const summary = `proposal:${found.id}`;
       const patch = JSON.parse(found.patch_json);
-      if (patch.kind === "revert_to_revision") return commit(at(patch.target_revision));
+      if (patch.kind === "revert_to_revision") return commit(at(patch.target_revision), summary);
       const key = keyOf(patch.schema_id, patch.entity_id);
       const before = at(head()).get(key) ?? fail("NOT_FOUND", "no such entity");
       const after = { ...before, fields: { ...before.fields, ...patch.fields } };
-      return commit(new Map(at(head())).set(key, after));
+      return commit(new Map(at(head())).set(key, after), summary);
     },
     changes_reject: (p) => {
       const next = settle(p.proposal_id, "rejected", p.reason);
@@ -371,8 +372,10 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       return record;
     },
     checkpoint_rewind: (p) => {
-      const found = checkpoints.find((c) => c.id === p.checkpoint_id);
-      return commit(at(found?.rev ?? fail("NOT_FOUND", "no such checkpoint")));
+      const found =
+        checkpoints.find((c) => c.id === p.checkpoint_id) ??
+        fail("NOT_FOUND", "no such checkpoint");
+      return commit(at(found.rev), `Rewind to checkpoint: ${found.label}`);
     },
     rom_read_region: (p) => {
       const from = Number(p.offset);

@@ -472,7 +472,7 @@ fn every_number_a_refusal_suggests_works_for_that_retail_trainer() {
             let mut suggested = Vec::new();
             for (id, shown) in some.iter().zip(send(&wrong, &field.name)) {
                 let error = shown.error.expect("text is not a number");
-                match error.split_once("send a whole number as ") {
+                match error.split_once(&format!("send {} as ", field.name)) {
                     Some((_, sent)) => {
                         suggested.push((*id, serde_json::from_str(sent).expect("json")));
                     }

@@ -147,6 +147,52 @@ async fn an_agent_cannot_step_the_game_while_the_player_owns_it() {
 }
 
 #[tokio::test]
+async fn stale_agent_input_event_is_suppressed_after_human_takeover() {
+    let (service, _reg, ui) = setup("suppress-stale").await;
+    let mut rx = ui.events.subscribe();
+
+    service.set_input_owner(InputOwner::Agent);
+    let status = service.agent_set_keys(GBA_KEY_A).expect("agent keys");
+    // Simulate human takeover winning right before the async handler publishes.
+    service.set_input_owner(InputOwner::Human);
+
+    assert!(!publish_agent_input_if_owned(
+        &service, &ui.events, &status, "test-mcp", None
+    ));
+    assert!(!publish_agent_input_if_owned(
+        &service,
+        &ui.events,
+        &status,
+        "test-mcp",
+        Some(2)
+    ));
+    assert!(
+        rx.try_recv().is_err(),
+        "stale emu.input leaked after human takeover"
+    );
+
+    // Sanity check: while agent still owns the lease, both paths publish.
+    service.set_input_owner(InputOwner::Agent);
+    assert!(publish_agent_input_if_owned(
+        &service, &ui.events, &status, "test-mcp", None
+    ));
+    assert!(publish_agent_input_if_owned(
+        &service,
+        &ui.events,
+        &status,
+        "test-mcp",
+        Some(2)
+    ));
+    assert_eq!(
+        rx.recv().await.expect("input").kind,
+        StudioEventKind::EmuInput
+    );
+    let step = rx.recv().await.expect("step");
+    assert_eq!(step.kind, StudioEventKind::EmuInput);
+    assert_eq!(step.payload["frames"], 2);
+}
+
+#[tokio::test]
 async fn dropping_the_call_cuts_an_agents_step_short() {
     let (service, reg, ui) = setup("step-drop").await;
     service.set_input_owner(InputOwner::Agent);

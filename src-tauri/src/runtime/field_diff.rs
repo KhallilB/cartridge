@@ -1,0 +1,245 @@
+//! Names the typed fields behind a page of `rom_diff` byte hunks.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::sync::Arc;
+
+use serde::{Deserialize, Serialize};
+
+use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
+use crate::sdk::{
+    AdapterError, BaseProvenance, ByteDiffHunk, EntityId, FieldValue, GameAdapter, PlatformAdapter,
+};
+
+/// Maximum JSON bytes of named changes in one `rom_diff` call.
+pub const MAX_FIELD_CHANGE_BYTES: usize = 32 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FieldChange {
+    pub schema_id: String,
+    pub entity_id: String,
+    pub entity_label: String,
+    pub field: String,
+    pub field_label: String,
+    pub offset: usize,
+    /// `None` when the record has no such field in that version.
+    pub before: Option<FieldValue>,
+    pub after: Option<FieldValue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ByteRun {
+    pub offset: usize,
+    pub len: usize,
+}
+
+/// Covers only the hunks returned beside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum FieldDiff {
+    Available {
+        changes: Vec<FieldChange>,
+        /// Named changes left out to keep the response small.
+        omitted: usize,
+        /// Changed bytes that no named or omitted change explains.
+        unnamed: Vec<ByteRun>,
+    },
+    Unavailable {
+        reason: String,
+    },
+}
+
+impl FieldDiff {
+    pub fn unavailable(why: impl std::fmt::Display) -> Self {
+        Self::Unavailable {
+            reason: format!("field names are unavailable: {why}"),
+        }
+    }
+}
+
+/// Verifies each version once, then reads only the records the hunks touch.
+pub fn name_changes(
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+    base: BaseProvenance<'_>,
+    from: &[u8],
+    to: &[u8],
+    hunks: &[ByteDiffHunk],
+) -> FieldDiff {
+    if hunks.is_empty() {
+        return FieldDiff::Available {
+            changes: Vec::new(),
+            omitted: 0,
+            unnamed: Vec::new(),
+        };
+    }
+    let verify = |rom| verified_adapter(platform, catalog, rom, base);
+    let adapter = match (verify(from), verify(to)) {
+        (Ok((adapter, before)), Ok((_, after))) if before == after => adapter,
+        (Ok(_), Ok(_)) => return FieldDiff::unavailable("the versions match different games"),
+        (Err(why), _) | (_, Err(why)) => return FieldDiff::unavailable(why),
+    };
+    changed_fields(adapter.as_ref(), from, to, hunks).unwrap_or_else(FieldDiff::unavailable)
+}
+
+fn verified_adapter(
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+    rom: &[u8],
+    base: BaseProvenance<'_>,
+) -> Result<(Arc<dyn GameAdapter>, String), String> {
+    let header = platform.probe_header(rom).map_err(|e| e.to_string())?;
+    match catalog.match_rom(&header, rom, Some(base)) {
+        CatalogMatch::Matched {
+            adapter,
+            profile_id,
+            ..
+        } => Ok((adapter, profile_id)),
+        CatalogMatch::Downgraded { reason } => Err(reason),
+    }
+}
+
+#[derive(Default)]
+struct TouchedRecord {
+    label: String,
+    /// Where each field was found, and whether those bytes hold its value.
+    fields: BTreeMap<String, Vec<(Range<usize>, bool)>>,
+}
+
+fn changed_fields(
+    adapter: &dyn GameAdapter,
+    from: &[u8],
+    to: &[u8],
+    hunks: &[ByteDiffHunk],
+) -> Result<FieldDiff, AdapterError> {
+    let ranges: Vec<Range<usize>> = hunks
+        .iter()
+        .map(|h| {
+            let len = h.base_bytes.len().max(h.new_bytes.len());
+            h.offset..h.offset.saturating_add(len)
+        })
+        .collect();
+
+    // Either version may hold a field the other lacks; the later version's label wins.
+    let mut touched: BTreeMap<(String, EntityId), TouchedRecord> = BTreeMap::new();
+    for rom in [from, to] {
+        for at in adapter.locate_fields(rom, &ranges)? {
+            let record = touched.entry((at.schema_id, at.id)).or_default();
+            record.label = at.entity_label;
+            let spans = record.fields.entry(at.field).or_default();
+            spans.push((at.bytes, at.stored));
+        }
+    }
+
+    let mut changes = BudgetedChanges::default();
+    let mut explained: Vec<Range<usize>> = Vec::new();
+    for ((schema_id, id), record) in touched {
+        let read = |rom| adapter.read_entity(rom, &schema_id, &id);
+        // One unreadable record leaves its own bytes unnamed, not the whole page.
+        let (Ok(before), Ok(after)) = (read(from), read(to)) else {
+            continue;
+        };
+        let (mut before, mut after) = (before.fields, after.fields);
+        for (field, spans) in record.fields {
+            let (before, after) = (before.remove(&field), after.remove(&field));
+            if before == after {
+                continue;
+            }
+            changes.add(FieldChange {
+                schema_id: schema_id.clone(),
+                entity_id: id.0.clone(),
+                entity_label: record.label.clone(),
+                field_label: field_label(adapter, &schema_id, &field),
+                field,
+                offset: spans.iter().map(|(s, _)| s.start).min().unwrap_or_default(),
+                before,
+                after,
+            })?;
+            explained.extend(spans.into_iter().filter(|s| s.1).map(|s| s.0));
+        }
+    }
+    explained.sort_unstable_by_key(|s| s.start);
+    let (changes, omitted) = changes.finish();
+    Ok(FieldDiff::Available {
+        changes,
+        omitted,
+        unnamed: subtract(&ranges, &explained),
+    })
+}
+
+fn field_label(adapter: &dyn GameAdapter, schema_id: &str, field: &str) -> String {
+    adapter
+        .schemas()
+        .iter()
+        .find(|s| s.id == schema_id)
+        .and_then(|s| s.fields.iter().find(|f| f.name == field))
+        .map_or_else(|| field.to_owned(), |f| f.label.clone())
+}
+
+/// Keeps the changes at the lowest offsets that fit the budget, and only counts the rest.
+#[derive(Default)]
+struct BudgetedChanges {
+    /// Keyed by offset, then arrival; holds each change with its JSON size.
+    kept: BTreeMap<(usize, usize), (FieldChange, usize)>,
+    used: usize,
+    seen: usize,
+    /// Lowest change left out for space; everything past it is left out too, whatever its size.
+    cutoff: Option<(usize, usize)>,
+}
+
+impl BudgetedChanges {
+    fn add(&mut self, change: FieldChange) -> Result<(), AdapterError> {
+        let size = serde_json::to_vec(&change)
+            .map_err(|e| AdapterError::CodecError(e.to_string()))?
+            .len();
+        let key = (change.offset, self.seen);
+        self.seen = self.seen.saturating_add(1);
+        if size > MAX_FIELD_CHANGE_BYTES || self.cutoff.is_some_and(|cutoff| key >= cutoff) {
+            return Ok(());
+        }
+        self.used = self.used.saturating_add(size);
+        self.kept.insert(key, (change, size));
+        while self.used > MAX_FIELD_CHANGE_BYTES {
+            let Some((last, (_, size))) = self.kept.pop_last() else {
+                break;
+            };
+            self.used = self.used.saturating_sub(size);
+            self.cutoff = Some(last);
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> (Vec<FieldChange>, usize) {
+        let omitted = self.seen.saturating_sub(self.kept.len());
+        (self.kept.into_values().map(|(c, _)| c).collect(), omitted)
+    }
+}
+
+/// Parts of `ranges` outside every span in `explained`; both are sorted by start.
+fn subtract(ranges: &[Range<usize>], explained: &[Range<usize>]) -> Vec<ByteRun> {
+    let mut left = Vec::new();
+    let mut push = |start: usize, end: usize| {
+        if start < end {
+            left.push(ByteRun {
+                offset: start,
+                len: end - start,
+            });
+        }
+    };
+    for range in ranges {
+        let mut at = range.start;
+        for span in explained {
+            if span.start >= range.end {
+                break;
+            }
+            push(at, span.start);
+            at = at.max(span.end);
+        }
+        push(at, range.end);
+    }
+    left
+}
+
+#[cfg(test)]
+#[path = "field_diff_tests.rs"]
+mod tests;

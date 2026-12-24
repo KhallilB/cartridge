@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs::{self, File};
 use std::io::Read as _;
 use std::path::PathBuf;
@@ -10,6 +11,7 @@ use crate::persistence::store::{
     Project, DEFAULT_PROJECT_LIST_LIMIT, MAX_PROJECT_LIST_LIMIT, MAX_PROJECT_TITLE_LEN,
 };
 use crate::runtime::entities::AdapterCatalog;
+use crate::runtime::field_diff::{name_changes, FieldDiff};
 use crate::runtime::registry::{
     add, parse, to_json, CallerKind, CommandRegistry, RiskLevel, RuntimeError,
 };
@@ -60,6 +62,7 @@ pub struct RomDiff {
     pub total_hunks: usize,
     pub truncated: bool,
     pub next_offset: Option<usize>,
+    pub fields: FieldDiff,
 }
 
 #[derive(Deserialize)]
@@ -403,7 +406,7 @@ pub fn register_project_commands_with_adapters(
         },
     )?;
 
-    let p_caps = Arc::clone(&platform);
+    let (p_caps, c_diff) = (Arc::clone(&platform), catalog.clone());
     add(
         reg,
         "project_capabilities",
@@ -479,7 +482,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "rom_diff",
-        "Compute bounded, paginated byte diff hunks between two verified project revisions",
+        "Compare two project revisions. To explain what changed, use fields.changes: it names each changed record and field with its before and after values. hunks holds the same changes as raw bytes. Never guess what bytes mean: say it is unknown for bytes in fields.unnamed, or for all of them when fields.status is unavailable. Results are paged: while next_offset is set, call again with it as start_offset. If fields.omitted is above 0, use a smaller max_hunks or max_bytes.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -495,7 +498,7 @@ pub fn register_project_commands_with_adapters(
             }
         }),
         move |p, c| {
-            let platform = Arc::clone(&platform);
+            let (platform, catalog) = (Arc::clone(&platform), c_diff.clone());
             async move {
                 let r: DiffParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
@@ -516,11 +519,11 @@ pub fn register_project_commands_with_adapters(
                         "max_bytes must be in 2..={MAX_DIFF_BYTES}"
                     )));
                 }
-                let (from_rom, to_opt) = c
+                let (project, from_rom, to_opt) = c
                     .writer
                     .read_revision_pair(&r.project_id, r.from_rev, r.to_rev)
                     .await?;
-                let bounded = match to_opt {
+                let bounded = match &to_opt {
                     None => crate::sdk::BoundedDiff {
                         hunks: Vec::new(),
                         total_hunks: 0,
@@ -530,12 +533,31 @@ pub fn register_project_commands_with_adapters(
                     Some(to_rom) => platform
                         .diff_bounded(
                             &from_rom,
-                            &to_rom,
+                            to_rom,
                             r.start_offset.unwrap_or(0),
                             max_hunks,
                             max_bytes,
                         )
                         .map_err(|e| RuntimeError::InvalidParams(e.to_string()))?,
+                };
+                let to_rom = to_opt.as_deref().unwrap_or(&from_rom);
+                let base_rom = if r.from_rev == 0 || bounded.hunks.is_empty() {
+                    Ok(Cow::Borrowed(from_rom.as_slice()))
+                } else if r.to_rev == 0 {
+                    Ok(Cow::Borrowed(to_rom))
+                } else {
+                    let base = c.writer.read_revision_blob(&r.project_id, Some(0)).await;
+                    base.map(|(_, rom)| Cow::Owned(rom))
+                };
+                let fields = match &base_rom {
+                    Ok(rom) => {
+                        let base = BaseProvenance {
+                            sha256: &project.base_blob_sha256,
+                            rom,
+                        };
+                        name_changes(&*platform, &catalog, base, &from_rom, to_rom, &bounded.hunks)
+                    }
+                    Err(e) => FieldDiff::unavailable(e),
                 };
                 to_json(&RomDiff {
                     project_id: r.project_id,
@@ -545,6 +567,7 @@ pub fn register_project_commands_with_adapters(
                     total_hunks: bounded.total_hunks,
                     truncated: bounded.truncated,
                     next_offset: bounded.next_offset,
+                    fields,
                 })
             }
         },

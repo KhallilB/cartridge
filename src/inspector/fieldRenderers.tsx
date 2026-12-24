@@ -5,6 +5,7 @@ import {
   type FieldValue,
   formatBytes,
   formatPointer,
+  isNumberKind,
   parseBytesText,
   parsePointerText,
   resolveIntBounds,
@@ -71,17 +72,15 @@ function ParsedInput(args: {
   );
 }
 
-const renderInt: FieldRenderer = (p) => {
+function NumberBox(p: FieldRendererProps) {
+  const [drawn, setDrawn] = useState(0);
   const { field, value, error, readOnly, onChange, surfaceState } = p;
   const b = resolveIntBounds(field);
-  const k =
-    field.field_type.kind === "u8" || field.field_type.kind === "u16"
-      ? field.field_type.kind
-      : "u32";
-  const num =
-    value.kind === "u8" || value.kind === "u16" || value.kind === "u32" ? value.value : null;
+  const { kind } = field.field_type;
+  const num = isNumberKind(value.kind) && typeof value.value === "number" ? value.value : null;
   return (
     <NumberField
+      key={drawn}
       label={field.label}
       size="sm"
       classNames={{ input: "crt-voice-counts" }}
@@ -91,15 +90,22 @@ const renderInt: FieldRenderer = (p) => {
       readOnly={readOnly || field.constraints.readonly}
       error={error}
       surfaceState={surfaceState}
-      onValueChange={(n) => n !== null && onChange({ kind: k, value: n })}
+      onValueChange={(n) => n !== null && isNumberKind(kind) && onChange({ kind, value: n })}
+      // A minus left on its own isn't a value, and kbui would keep showing it.
+      onBlur={({ target }) => {
+        if (target instanceof HTMLInputElement && target.value.trim() === "-") setDrawn(drawn + 1);
+      }}
     />
   );
-};
+}
+const renderInt: FieldRenderer = (p) => <NumberBox {...p} />;
 
 export const FIELD_RENDERERS: Readonly<Record<FieldType["kind"], FieldRenderer>> = {
   u8: renderInt,
   u16: renderInt,
   u32: renderInt,
+  i8: renderInt,
+  i16: renderInt,
   bool: ({ field, value, error, readOnly, onChange }) => (
     <Switch
       label={field.label}

@@ -3,6 +3,7 @@ import {
   type FieldValue,
   type RecordDetail,
   isCount,
+  isNumberKind,
   isObj,
   parseRecordDetail,
   parseWireField,
@@ -87,7 +88,7 @@ export const isOnlyChoice = (
 
 /** The number behind a value that can have a name. */
 export const numberIn = (value: FieldValue | undefined): number | null =>
-  value?.kind === "u8" || value?.kind === "u16" || value?.kind === "u32" ? value.value : null;
+  value && isNumberKind(value.kind) && typeof value.value === "number" ? value.value : null;
 
 /** The value in words: its name if it has one, and never a guess when its list lacks it. */
 export function shownValue(value: FieldValue | undefined, names?: readonly NameEntry[]): string {

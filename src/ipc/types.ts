@@ -137,10 +137,10 @@ export interface ExportedPatch {
   readonly size: number;
 }
 
+export type NumberKind = "u8" | "u16" | "u32" | "i8" | "i16";
+
 export type FieldType =
-  | { readonly kind: "u8" }
-  | { readonly kind: "u16" }
-  | { readonly kind: "u32" }
+  | { readonly kind: NumberKind }
   | { readonly kind: "bool" }
   | { readonly kind: "text"; readonly max_len: number }
   | { readonly kind: "pointer" }

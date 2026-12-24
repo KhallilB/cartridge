@@ -364,6 +364,8 @@ function parseFieldType(raw: unknown): ParseResult<FieldType> {
     case "u8":
     case "u16":
     case "u32":
+    case "i8":
+    case "i16":
     case "bool":
     case "pointer":
       return ok({ kind: raw.kind });
@@ -418,7 +420,7 @@ function parseField(raw: unknown): ParseResult<FieldDescriptor> {
   if (!ft.ok) return ft;
   const min = raw.constraints.min === null ? null : raw.constraints.min;
   const max = raw.constraints.max === null ? null : raw.constraints.max;
-  if ((min !== null && !isNonNegInt(min)) || (max !== null && !isNonNegInt(max))) {
+  if ((min !== null && !isSafeInt(min)) || (max !== null && !isSafeInt(max))) {
     return fail("invalid FieldConstraints");
   }
   const display = raw.display === undefined ? ok(undefined) : parseDisplay(raw.display);

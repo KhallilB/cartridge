@@ -2,12 +2,13 @@ import type {
   CapabilityDescriptor,
   EntitySchema,
   FieldDescriptor,
+  NumberKind,
   ParseResult,
 } from "../ipc/types";
 import type { FieldLimit } from "../outcome/model";
 
 export type FieldValue =
-  | { readonly kind: "u8" | "u16" | "u32" | "pointer"; readonly value: number }
+  | { readonly kind: NumberKind | "pointer"; readonly value: number }
   | { readonly kind: "bool"; readonly value: boolean }
   | { readonly kind: "text" | "enum" | "entity_ref"; readonly value: string }
   | { readonly kind: "bytes"; readonly value: readonly number[] };
@@ -32,13 +33,23 @@ export type InspectorDraft = {
 };
 export type EditCapability = { readonly editable: boolean; readonly reason: string | null };
 
-const INT_MAX = { u8: 255, u16: 65535, u32: 4294967295, pointer: 4294967295 } as const;
+/** What each kind of number can hold. */
+const NUMBER_RANGE: Readonly<Record<NumberKind, { readonly min: number; readonly max: number }>> = {
+  u8: { min: 0, max: 255 },
+  u16: { min: 0, max: 65535 },
+  u32: { min: 0, max: 4294967295 },
+  i8: { min: -128, max: 127 },
+  i16: { min: -32768, max: 32767 },
+};
+const MAX_POINTER = 4294967295;
+export const isNumberKind = (kind: string): kind is NumberKind => Object.hasOwn(NUMBER_RANGE, kind);
 const PTR_RE = /^(?:0x)?([0-9a-fA-F]{1,8})$/;
 const HEX_RE = /^[0-9a-fA-F]*$/;
 export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const inRange = (v: unknown, max: number): v is number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+const isWhole = (v: unknown): v is number => Number.isSafeInteger(v);
+const inRange = (v: unknown, max: number, min = 0): v is number =>
+  isWhole(v) && v >= min && v <= max;
 export const isCount = (v: unknown): v is number => inRange(v, Number.MAX_SAFE_INTEGER);
 
 export const formatPointer = (n: number) =>
@@ -65,10 +76,11 @@ export const parseBytesText = (raw: string, len: number): ParseResult<FieldValue
 
 export const resolveIntBounds = (f: FieldDescriptor) => {
   const k = f.field_type.kind;
-  if (k !== "u8" && k !== "u16" && k !== "u32") return null;
+  if (!isNumberKind(k)) return null;
+  const { min, max } = NUMBER_RANGE[k];
   return {
-    min: f.constraints.min !== null ? Math.max(0, f.constraints.min) : 0,
-    max: f.constraints.max !== null ? Math.min(INT_MAX[k], f.constraints.max) : INT_MAX[k],
+    min: Math.max(min, f.constraints.min ?? min),
+    max: Math.min(max, f.constraints.max ?? max),
   };
 };
 
@@ -151,7 +163,7 @@ export function validateFieldValue(
   if (!v || v.kind !== ft.kind) return "This is the wrong kind of value";
   if (f.constraints.readonly && base)
     return fieldValuesEqual(base, v) ? null : "This can't be changed";
-  if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
+  if (isNumberKind(ft.kind)) {
     const b = resolveIntBounds(f);
     if (typeof v.value !== "number" || !Number.isSafeInteger(v.value))
       return "Must be a whole number";
@@ -160,7 +172,7 @@ export function validateFieldValue(
     return `Can have at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
     return "Choose one from the list";
-  } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
+  } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, MAX_POINTER)) {
     return "Must be an address, such as 0x08000000";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
     if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
@@ -232,8 +244,10 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
 export function parseWireField(raw: unknown): ParseResult<FieldValue> {
   if (!isObj(raw) || typeof raw.kind !== "string")
     return { ok: false, error: "invalid FieldValue" };
-  if (raw.kind === "u8" || raw.kind === "u16" || raw.kind === "u32" || raw.kind === "pointer") {
-    return inRange(raw.value, INT_MAX[raw.kind])
+  if (isNumberKind(raw.kind) || raw.kind === "pointer") {
+    const { min, max } =
+      raw.kind === "pointer" ? { min: 0, max: MAX_POINTER } : NUMBER_RANGE[raw.kind];
+    return inRange(raw.value, max, min)
       ? { ok: true, value: { kind: raw.kind, value: raw.value } }
       : { ok: false, error: `invalid ${raw.kind}` };
   }
@@ -282,7 +296,7 @@ function parseFieldNames(raw: unknown): ParseResult<Readonly<Record<string, stri
   return { ok: true, value: names };
 }
 
-const isLimitEnd = (v: unknown): v is number | null => v === null || isCount(v);
+const isLimitEnd = (v: unknown): v is number | null => v === null || isWhole(v);
 
 /** Names and limits are optional: a reply without them still opens as plain numbers. */
 export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {

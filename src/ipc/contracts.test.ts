@@ -211,6 +211,11 @@ describe("IPC boundary parsers (fail-closed)", () => {
       });
       return res.ok ? res.value.schemas[0]?.fields[0] : res.error;
     };
+    const signed = {
+      field_type: { kind: "i8" },
+      constraints: { min: -20, max: 20, readonly: false },
+    };
+    expect(parse(signed)).toMatchObject(signed);
     const display = {
       short_label: "Kind",
       group: "In battle",

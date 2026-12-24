@@ -1,14 +1,20 @@
 import { type HTMLAttributes, useLayoutEffect, useRef } from "react";
 import { swap } from "./slide";
 
-const NUMBER = /^(\D*)(\d+)(\D*)$/;
+/** A minus counts at the start or after a space. In "A-3" it only joins. */
+const NUMBER = /^(|\D*\s)(-\d+)(\D*)$|^(\D*)(\d+)(\D*)$/;
+const numberIn = (text: string) => {
+  const [, before, below, after, start, above, end] = NUMBER.exec(text) ?? [];
+  const number = below ?? above;
+  return number === undefined
+    ? null
+    : { value: Number(number), around: `${before ?? start}#${after ?? end}` };
+};
 
 /** Which way a number went, when it is all that changed. */
 function direction(was: string, now: string): number {
-  const [, before, from, after] = NUMBER.exec(was) ?? [];
-  const [, start, to, end] = NUMBER.exec(now) ?? [];
-  if (from === undefined || before !== start || after !== end) return 0;
-  return Math.sign(Number(to) - Number(from));
+  const [from, to] = [numberIn(was), numberIn(now)];
+  return from && to && from.around === to.around ? Math.sign(to.value - from.value) : 0;
 }
 
 export interface SwapProps extends HTMLAttributes<HTMLSpanElement> {

@@ -157,10 +157,13 @@ The Changes panel lists changed fields by reading committed suggestions. It must
 Suggestions with no record detail say what will be different in the game. This is what unknown games get.
 
 - The agent has to give one sentence for what a person will notice, and a name for each part. The card says Cartridge can't check them.
-- A part marked as a number shows as a fact, Now → After. Now is read from the game and After from the bytes to be saved, never from the agent's words. Other parts show their name and "Changes". None can be edited in the card. **(call)**
+- A part marked as a number shows as a fact, Now → After. Now is read from the game and After from the bytes to be saved, never from the agent's words. Other parts go in a group of their own, "The agent also says", with their name and "Changes". None can be edited in the card. **(call)**
 - "Show bytes" starts closed. It holds the bytes before and after, up to 64, with a count of the rest.
 - A suggestion saved before this says "This suggestion doesn't say what it changes."
-- If the bytes would change a value people can edit in a record, the agent is told which one and pointed to `entity_propose`.
+- If the bytes would change a value people can edit in a record, the agent is told which one and pointed to `entity_propose`. If they would stop Cartridge from recognising the game, they are refused as well.
+- A suggestion for a version that doesn't exist is refused, whatever kind it is.
+- The agent's words can't hold arrows in a name, characters that turn text around, or only characters nobody can see. Older ones that do are kept apart from Cartridge's own words.
+- A card stays in its place in the chat once it is approved or turned down, even if it was waiting when the project opened.
 
 ### 6. The agent
 

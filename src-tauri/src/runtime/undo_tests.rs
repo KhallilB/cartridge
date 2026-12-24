@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 
 use super::tests::setup_runtime;
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
+use crate::runtime::writer::ProposalDraft;
 
 type Answer = Result<Value, RuntimeError>;
 
@@ -16,8 +17,15 @@ impl Undo<'_> {
 
     async fn save(&self, expected: i64, byte: u8) {
         let id = format!("edit-{expected}");
-        let args = json!({ "id": id, "request_id": id, "expected_revision": expected, "patches": [{ "offset": 0, "bytes": [byte] }] });
-        self.call("changes_propose", args).await.expect("propose");
+        let edit = json!({ "kind": "byte_patches", "patches": [{ "offset": 0, "bytes": [byte] }] });
+        let draft = ProposalDraft {
+            id: id.clone(),
+            project_id: "proj-1".into(),
+            request_id: id.clone(),
+            expected_revision: expected,
+            patch_json: edit.to_string(),
+        };
+        self.1.writer.propose(draft).await.expect("propose");
         self.commit(&id).await;
     }
 

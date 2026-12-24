@@ -32,15 +32,16 @@ fn build_libmgba() {
     let commit = lines
         .next()
         .and_then(|line| line.strip_prefix("commit "))
-        .expect("line 1 of third_party/mgba-build.txt must be `commit <hash>`");
+        .filter(|hash| hash.len() == 40 && hash.bytes().all(|b| b"0123456789abcdef".contains(&b)))
+        .expect("line 1 of third_party/mgba-build.txt must be `commit` and its 40 digits");
     println!("cargo:rustc-env=MGBA_COMMIT={commit}");
 
     let mut cfg = cmake::Config::new(&mgba_dir);
     for line in lines {
-        let (name, value) = line.split_once('=').unwrap_or_else(|| {
-            panic!("third_party/mgba-build.txt: `{line}` must be NAME=VALUE");
-        });
-        cfg.define(name, value);
+        match line.split_once('=') {
+            Some((name, value)) if !name.is_empty() => cfg.define(name, value),
+            _ => panic!("third_party/mgba-build.txt: `{line}` must be NAME=VALUE"),
+        };
     }
     cfg.define("CMAKE_INSTALL_LIBDIR", "lib")
         .define("CMAKE_INSTALL_INCLUDEDIR", "include")

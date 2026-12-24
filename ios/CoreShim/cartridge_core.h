@@ -37,7 +37,7 @@ const char *cc_commit(void);
 bool cc_save_state(cc_core *core, uint8_t *out, size_t len);
 bool cc_load_state(cc_core *core, const uint8_t *in, size_t len);
 
-// Returns the save chip's full size, or 0 before mGBA has found a chip.
+// Returns the save's full size: the chip's or, until mGBA finds the chip, the loaded save's (0 if none).
 // Writes nothing when max is smaller than that, so a save is never cut short.
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max);
 // Copies the bytes and does not reset. An empty save is refused.

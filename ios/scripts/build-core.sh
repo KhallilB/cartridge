@@ -52,7 +52,6 @@ build_part() { # iphone, simulator or mac
     ;;
   esac
   mkdir -p "$out"
-  rm -f "$out/libCartridgeCore.a"
   local version=${oldest//[^0-9.]/}
   cmake --fresh -S "$mgba" -B "$out/mgba" -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release "${flags[@]}" \
     "-DCMAKE_OSX_SYSROOT=$sdk" "-DCMAKE_OSX_DEPLOYMENT_TARGET=$version" "${cmake[@]}"
@@ -64,7 +63,7 @@ build_part() { # iphone, simulator or mac
 }
 
 build() {
-  local settings=$root/third_party/mgba-build.txt inputs part libraries=()
+  local settings=$root/third_party/mgba-build.txt inputs part parts=(iphone simulator mac) started=() libraries=()
   read_settings "$settings"
   check_mgba "$mgba" "$commit"
   inputs=$(cat "$settings" "$ios"/CoreShim/* "$0" | shasum -a 256)
@@ -75,15 +74,19 @@ build() {
 
   mkdir -p "$work/headers"
   cp "$ios"/CoreShim/{cartridge_core.h,module.modulemap} "$work/headers/"
-  for part in iphone simulator mac; do
-    build_part $part >"$work/$part.log" 2>&1 &
+  # With its own process group, a part can be stopped along with its compilers.
+  set -m
+  trap 'for job in $(jobs -rp); do kill -- "-$job"; done' EXIT
+  for part in "${parts[@]}"; do
+    build_part "$part" >"$work/$part.log" 2>&1 &
+    started+=($!)
     libraries+=(-library "$work/$part/libCartridgeCore.a" -headers "$work/headers")
   done
-  wait
-  for part in iphone simulator mac; do
-    [ -f "$work/$part/libCartridgeCore.a" ] || {
-      tail -40 "$work/$part.log" >&2
-      stop "the $part part failed. Full log: $work/$part.log"
+  set +m
+  for part in 0 1 2; do
+    wait "${started[$part]}" || {
+      tail -40 "$work/${parts[$part]}.log" >&2
+      stop "the ${parts[$part]} part failed. Full log: $work/${parts[$part]}.log"
     }
   done
 

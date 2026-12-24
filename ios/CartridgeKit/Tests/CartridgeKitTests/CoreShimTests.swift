@@ -12,6 +12,7 @@ private struct Pixel: Hashable {
 }
 
 private let red = Pixel(red: 255, green: 0, blue: 0, alpha: 255)
+private let blue = Pixel(red: 0, green: 0, blue: 255, alpha: 255)
 private let green = Pixel(red: 0, green: 255, blue: 0, alpha: 255)
 private let black = Pixel(red: 0, green: 0, blue: 0, alpha: 255)
 
@@ -82,6 +83,23 @@ private let tone = madeUpGame([
   0xE3A0_1A0F, 0xE381_1080, 0xE1C0_16B2, 0xE3A0_1C86, 0xE381_10D6, 0xE1C0_16B4, 0xEAFF_FFFE,
 ])
 
+private let blueScreen: [UInt32] = [
+  0xE3A0_0405, 0xE3A0_1B1F, 0xE1C0_10B0, 0xE3A0_0301, 0xE3A0_1000, 0xE1C0_10B0, 0xEAFF_FFFE,
+]
+
+private enum Game {
+  case redCartridge, blueCartridge, blueMultiboot
+
+  var file: [UInt8] {
+    switch self {
+    case .redCartridge: homebrew
+    case .blueCartridge: madeUpGame(blueScreen)
+    // mGBA takes a game that starts with a jump like this for a multiboot one, which runs from memory.
+    case .blueMultiboot: madeUpGame([0xEA00_0002, 0, 0, 0] + blueScreen)
+    }
+  }
+}
+
 /// The desktop's play-test game, its words read from the Rust file that holds them.
 private func playTestGame() throws -> [UInt8] {
   let source = try String(contentsOf: repository.appending(path: "fixtures/play_test/mod.rs"), encoding: .utf8)
@@ -112,6 +130,35 @@ private func playTestGame() throws -> [UInt8] {
     }
     player.hold(keyA, frames: 15)
     #expect(Set(player.picture) == [green])
+  }
+
+  @Test(arguments: [
+    (Game.redCartridge, Game.blueCartridge), (.redCartridge, .blueMultiboot),
+    (.blueMultiboot, .redCartridge), (.blueMultiboot, .blueCartridge),
+  ])
+  private func aSecondGameStartsWithNothingOfTheFirst(first: Game, second: Game) throws {
+    let player = try Player(game: first.file)
+    player.hold(0, frames: 20)
+    let save = [UInt8](repeating: 0x77, count: 100)
+    #expect(cc_load_save(player.core, save, save.count))
+
+    try #require(cc_load_game(player.core, second.file, second.file.count))
+    #expect(player.save().isEmpty, "the first game's save is gone")
+    player.hold(0, frames: 20)
+    #expect(Set(player.picture) == [second == .redCartridge ? red : blue])
+    let fresh = try Player(game: second.file)
+    fresh.hold(0, frames: 20)
+    // Work memory fills the last 288 KiB. mGBA leaves the old picture in video memory, as a reset does.
+    #expect(try player.state().suffix(288 * 1024) == fresh.state().suffix(288 * 1024))
+  }
+
+  @Test func aLoadedSaveIsKeptWholeUntilTheGameUsesItsSaveChip() throws {
+    let player = try Player(game: homebrew)
+    #expect(player.save().isEmpty)
+    let save = [UInt8](repeating: 0x77, count: 100)
+    #expect(cc_load_save(player.core, save, save.count))
+    player.hold(0, frames: 20)
+    #expect(player.save() == save)
   }
 
   @Test func aStateThatIsDamagedOrTheWrongLengthIsRefusedAndTheGameIsUntouched() throws {

@@ -8,6 +8,7 @@
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
+#include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/serialize.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -84,7 +85,9 @@ bool cc_load_game(cc_core *core, const uint8_t *bytes, size_t len) {
     file->close(file);
     return false;
   }
-  // loadROM lets go of the last game first, so a failure leaves nothing to run.
+  // loadROM lets go of the last game only when both are of one kind: a cartridge or a multiboot game.
+  mgba->unloadROM(mgba);
+  GBAUnloadMB(mgba->board);
   core->loaded = mgba->loadROM(mgba, file);
   if (!core->loaded) file->close(file);
   cc_reset(core);

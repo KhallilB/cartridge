@@ -29,4 +29,39 @@ git -C "$here/mgba" -c user.name=test -c user.email=test@localhost -c commit.gpg
 made=$(git -C "$here/mgba" rev-parse HEAD)
 check_mgba "$here/mgba" "$made"
 expect_stop "is at $made, but mgba-build.txt names $other" check_mgba "$here/mgba" $other
+
+# From here on, `build` works in the made-up folder and its parts are stand-ins.
+mkdir "$here/third_party"
+printf 'commit %s\nONE=1\n' "$made" >"$here/third_party/mgba-build.txt"
+root=$here mgba=$here/mgba work=$here/work product=$here/product built_from=$here/built-from.txt
+build_part() {
+  mkdir -p "$work/$1"
+  echo half >"$work/$1/libCartridgeCore.a"
+  [ "$1" != simulator ]
+}
+expect_stop "the simulator part failed" build
+[ ! -e "$product" ] || stop "self-test: a half-written part was used"
+
+build_part() {
+  sleep 1000 &
+  echo $! >"$here/$1.pid"
+  wait
+}
+build &
+building=$!
+until [ -s "$here/iphone.pid" ] && [ -s "$here/simulator.pid" ] && [ -s "$here/mac.pid" ]; do sleep 0.1; done
+kill "$building"
+wait "$building" 2>/dev/null || true
+compilers=$(cat "$here"/*.pid)
+tries=0
+# shellcheck disable=SC2086 # one process for each word
+while ps -p "$(echo $compilers | tr ' ' ',')" >/dev/null; do
+  tries=$((tries + 1))
+  [ $tries -lt 300 ] || {
+    kill $compilers || true
+    stop "self-test: stopping the build left some of its parts running"
+  }
+  sleep 0.1
+done
+echo "stops: every part, when the build is stopped"
 echo "build-core: self-test passed"

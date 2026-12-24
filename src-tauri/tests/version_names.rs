@@ -387,10 +387,14 @@ async fn a_restored_checkpoint_is_the_version_it_was_saved_on() {
     studio.call("checkpoint_rewind", pinned.clone()).await;
     assert_eq!(studio.newest().await, "Back to version 2");
     studio.edit(level(31)).await;
-    studio.save("checkpoint_rewind_propose", pinned).await;
+    let suggested = pinned.clone();
+    studio.save("checkpoint_rewind_propose", suggested).await;
     assert_eq!(studio.newest().await, "Back to version 2");
-    // Saved again later under the same label, which was not there to go back to yet.
-    let again = writer.pin_checkpoint("p1", 5, "Fair fight").await;
+    studio.edit(level(32)).await;
+    studio.call("checkpoint_rewind", pinned).await;
+    // Version 4 is the same game, but wasn't saved under this label yet. Times are in seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let again = writer.pin_checkpoint("p1", 4, "Fair fight").await;
     again.expect("checkpoint");
     assert_eq!(studio.newest().await, "Back to version 2");
 }

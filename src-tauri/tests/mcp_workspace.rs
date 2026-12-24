@@ -492,8 +492,9 @@ async fn mcp_exposes_observation_and_ui_navigate_and_hides_workspace_state_sync(
                 "name": "ui_navigate",
                 "arguments": {
                     "project_id": "p1",
-                    "pane": "proposals",
-                    "proposal_id": "prop-1"
+                    "pane": "records",
+                    "entity_type": "lamps",
+                    "entity_id": "1"
                 }
             }
         }),
@@ -507,8 +508,53 @@ async fn mcp_exposes_observation_and_ui_navigate_and_hides_workspace_state_sync(
         .expect("nav event");
     assert_eq!(ev.kind, StudioEventKind::UiNavigate);
     assert_eq!(ev.project_id, "p1");
-    assert_eq!(ev.payload["pane"], "proposals");
-    assert_eq!(ev.payload["proposal_id"], "prop-1");
+    assert_eq!(
+        ev.payload,
+        json!({"pane": "records", "entity_type": "lamps", "entity_id": "1"})
+    );
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn ui_navigate_takes_only_a_pane_that_exists_and_a_record_only_in_records() {
+    let (_dir, reg, ctx, events) = build_env("navigate", Arc::new(AtomicI64::new(100)));
+    let mut sub = events.subscribe();
+    let panes = ["records", "map", "bytes", "changes", "checkpoints"];
+    let commands = reg.list_commands(&BTreeSet::new());
+    let navigate = commands.iter().find(|c| c.name == "ui_navigate");
+    let schema = &navigate.expect("ui_navigate").input_schema;
+    assert_eq!(schema["properties"]["pane"]["enum"], json!(panes));
+
+    let choices = "pane must be one of: records, map, bytes, changes, checkpoints";
+    let together =
+        "entity_type and entity_id must be given together, and only with the records pane";
+    for (extra, reason) in [
+        (json!({"pane": "proposals"}), choices),
+        (json!({"pane": "entities"}), choices),
+        (json!({"pane": "records", "entity_type": "lamps"}), together),
+        (json!({"pane": "records", "entity_id": "1"}), together),
+        (
+            json!({"pane": "map", "entity_type": "lamps", "entity_id": "1"}),
+            together,
+        ),
+        (
+            json!({"pane": "changes", "proposal_id": "prop-1"}),
+            "unknown field `proposal_id`",
+        ),
+    ] {
+        let mut params = extra;
+        params["project_id"] = json!("p1");
+        let err = reg.dispatch("ui_navigate", params, &ctx).await;
+        let err = err.expect_err(reason);
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    assert!(sub.try_recv().is_err(), "a refused call opens nothing");
+
+    for pane in panes {
+        let params = json!({"project_id": "p1", "pane": pane});
+        let event = reg.dispatch("ui_navigate", params, &ctx).await;
+        assert_eq!(event.expect(pane)["payload"]["pane"], pane);
+    }
 }

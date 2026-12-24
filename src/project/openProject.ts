@@ -28,8 +28,7 @@ export function unwrap<T>(parsed: ParseResult<T>): T {
 }
 
 /** Strips the runtime's error-class prefix, which means nothing to a reader. */
-export const failureReason = (err: unknown) =>
-  parseErrorPayload(err).message.replace(/^(invalid (params|input)|io): /, "");
+export const failureReason = (err: unknown) => parseErrorPayload(err).message.replace(/^io: /, "");
 
 const MAX_PROJECT_LIST_PAGES = 100;
 

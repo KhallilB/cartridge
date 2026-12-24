@@ -130,6 +130,54 @@ describe("usePreview", () => {
     expect(p.asked).toHaveLength(1);
   });
 
+  it("asks again after a failure once the project is refreshed", async () => {
+    const p = start(edit({ level_0: u8(10) }), PACKS);
+    await p.wait(80);
+    p.asked[0]?.fail({ code: "IO", message: "The game file can't be read" });
+    await p.wait(200);
+    expect(p.asked).toHaveLength(1);
+
+    p.refresh();
+    expect(p.state()).toMatchObject({ status: "failed", updating: true });
+    await p.wait(80);
+    expect(p.asked).toHaveLength(2);
+    await p.answer(1, reply({ ...BEFORE, level_0: u8(10) }));
+    expect(p.state()).toMatchObject({ status: "ready", updating: false });
+    p.refresh();
+    await p.wait(200);
+    expect(p.asked).toHaveLength(2);
+  });
+
+  it("asks once more when the project was refreshed before the first try failed", async () => {
+    const p = start(edit({ level_0: u8(10) }), PACKS);
+    await p.wait(80);
+    p.refresh();
+    await p.wait(200);
+    expect(p.asked).toHaveLength(1);
+
+    const failure = { code: "IO", message: "The game file can't be read" };
+    p.asked[0]?.fail(failure);
+    await p.wait(0);
+    await p.wait(80);
+    expect(p.asked).toHaveLength(2);
+    p.asked[1]?.fail(failure);
+    await p.wait(500);
+    expect(p.asked).toHaveLength(2);
+    expect(p.state()).toMatchObject({ status: "failed", updating: false });
+  });
+
+  it("asks a refused edit only once, however often the project was refreshed before it", async () => {
+    const p = start(edit({ level_0: u8(10) }), PACKS);
+    await p.wait(80);
+    await p.answer(0, reply({ ...BEFORE, level_0: u8(10) }));
+    p.refresh();
+    p.change(edit({ level_0: u8(20) }));
+    await p.wait(80);
+    p.asked[1]?.fail({ code: "INVALID_PARAMS", message: "No" });
+    await p.wait(500);
+    expect(p.asked).toHaveLength(2);
+  });
+
   it("says in plain words that a reply couldn't be read", async () => {
     const p = start(edit({ level_0: u8(10) }));
     await p.wait(80);

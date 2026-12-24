@@ -8,7 +8,9 @@ import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
+import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
+import { useListedName } from "./useListedName";
 
 type Loaded = {
   readonly status: "ready";
@@ -32,6 +34,7 @@ export function SelectedRecord({
   onUnsavedChange,
   agentFocus,
   followAgent,
+  canFollow,
   title,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
@@ -44,7 +47,9 @@ export function SelectedRecord({
   readonly onUnsavedChange: (unsaved: boolean) => void;
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
-  readonly title: string;
+  readonly canFollow?: () => boolean;
+  /** Shown until the list says what it calls this record. Null when an agent picked it. */
+  readonly title: string | null;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
   const entityKey = `${projectId}:${schema.id}:${entityId}`;
@@ -61,6 +66,7 @@ export function SelectedRecord({
       active = false;
     };
   }, [client, entityId, entityKey, projectId, rev, schema.id]);
+  const listedName = useListedName(client, projectId, schema.id, entityId, rev);
   const lists = schema.fields.flatMap((field) => field.display?.names ?? []);
   const names = useNames(client, projectId, rev, lists);
   // A record and its names change together, so the last pair stays until the next is complete.
@@ -88,12 +94,13 @@ export function SelectedRecord({
       limits={shown.record.limits}
       outcome={shown.record.outcome}
       names={shown.names}
-      title={title}
+      title={listedName ?? title ?? recordLabel(schema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}
       agentFocus={agentFocus}
       followAgent={followAgent}
+      canFollow={canFollow}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
       onReload={() => {

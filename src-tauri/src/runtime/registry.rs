@@ -128,8 +128,7 @@ impl fmt::Display for RuntimeError {
             Self::LocalApprovalRequired { command } => {
                 write!(f, "command '{command}' requires local UI approval")
             }
-            Self::InvalidParams(m) => write!(f, "invalid params: {m}"),
-            Self::EditRefused(reason) => f.write_str(reason),
+            Self::InvalidParams(m) | Self::EditRefused(m) => f.write_str(m),
             Self::Persistence(e) => write!(f, "{e}"),
             Self::Emulator(e) => write!(f, "{e}"),
             Self::WriterUnavailable => f.write_str("persistence writer unavailable"),
@@ -432,7 +431,7 @@ pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeEr
     add(
         reg,
         "agent_focus",
-        "Broadcast inspected entity",
+        "Show the person the record you are working on, with a short summary of why, not the record's name. It opens in Records only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in that panel. A text box they left the cursor in counts, even while they are in another window.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",

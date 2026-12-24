@@ -2,6 +2,8 @@ import type { StatusTone } from "@kb.ui/react";
 import type { StudioEvent } from "../ipc/contracts";
 import type { StudioState } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { TOOL_LABELS } from "./ActivityRail";
+import { toolOfPane } from "./agentPane";
 
 export interface ActivityStripProps {
   readonly state: StudioState;
@@ -21,6 +23,7 @@ const EVENT_NAMES: Readonly<Record<string, string>> = {
   "agent.message": "Agent",
   "agent.tool_call": "Agent tool",
   "agent.focus": "Agent opened",
+  "ui.navigate": "Agent opened",
   "agent.error": "Agent error",
   "agent.chat_cleared": "New chat",
 };
@@ -41,6 +44,10 @@ function summarizeEvent(event: StudioEvent): string {
     }
     if (typeof rec.title === "string" && rec.title.trim().length > 0) {
       return rec.title;
+    }
+    if (typeof rec.pane === "string") {
+      const tool = toolOfPane(rec.pane);
+      return tool ? TOOL_LABELS[tool] : rec.pane;
     }
     if (typeof rec.rev === "number") {
       return formatVersionLabel(rec.rev);

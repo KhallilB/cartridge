@@ -11,6 +11,8 @@ use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, 
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
 const MAX_PATCH_PREVIEW_ITEMS: usize = 32;
+const RECORDS_PANE: &str = "records";
+const PANES: [&str; 5] = [RECORDS_PANE, "map", "bytes", "changes", "checkpoints"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -93,8 +95,6 @@ struct UiNavigateParams {
     entity_type: Option<String>,
     #[serde(default)]
     entity_id: Option<String>,
-    #[serde(default)]
-    proposal_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -217,7 +217,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "proposal_get",
-        "Inspect a single proposal status and bounded patch summary",
+        "Check whether the person has approved (committed) or rejected a suggestion, and what it changes. If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
         RiskLevel::ReadOnly,
         obj(
             &["project_id", "proposal_id"],
@@ -234,22 +234,33 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "ui_navigate",
-        "Broadcast a navigation event so the UI follows agent focus",
+        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits or are using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. With the records pane, entity_type and entity_id also open that record; use agent_focus instead to say why.",
         RiskLevel::Control,
         obj(
             &["project_id", "pane"],
-            json!({"project_id": s, "pane": s, "entity_type": opt_s, "entity_id": opt_s, "proposal_id": opt_s}),
+            json!({"project_id": s, "pane": {"type": "string", "enum": PANES}, "entity_type": opt_s, "entity_id": opt_s}),
         ),
         |p, c| async move {
             let r: UiNavigateParams = parse(p)?;
             let pid = clean_req(r.project_id, "project_id")?;
             let pane = clean_req(r.pane, "pane")?;
-            let payload = json!({
-                "pane": pane,
-                "entity_type": clean_opt(r.entity_type, "entity_type")?,
-                "entity_id": clean_opt(r.entity_id, "entity_id")?,
-                "proposal_id": clean_opt(r.proposal_id, "proposal_id")?,
-            });
+            if !PANES.contains(&pane.as_str()) {
+                return Err(RuntimeError::InvalidParams(format!(
+                    "pane must be one of: {}",
+                    PANES.join(", ")
+                )));
+            }
+            let entity_type = clean_opt(r.entity_type, "entity_type")?;
+            let entity_id = clean_opt(r.entity_id, "entity_id")?;
+            let names_record = entity_type.is_some() || entity_id.is_some();
+            let complete = entity_type.is_some() && entity_id.is_some();
+            if names_record && !(complete && pane == RECORDS_PANE) {
+                return Err(RuntimeError::InvalidParams(
+                    "entity_type and entity_id must be given together, and only with the records pane"
+                        .into(),
+                ));
+            }
+            let payload = json!({"pane": pane, "entity_type": entity_type, "entity_id": entity_id});
             let ev = c.events.publish(pid, StudioEventKind::UiNavigate, payload);
             to_json(&ev)
         },

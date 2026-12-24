@@ -4,6 +4,7 @@ export const STUDIO_EVENT_CHANNEL = "studio-event";
 
 export type KnownStudioEventKind =
   | "agent.focus"
+  | "ui.navigate"
   | "proposal.created"
   | "proposal.rejected"
   | "revision.committed"

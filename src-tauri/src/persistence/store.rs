@@ -76,14 +76,17 @@ impl fmt::Display for PersistenceError {
             Self::RevisionConflict {
                 expected: e,
                 observed: o,
-            } => write!(f, "conflict: {e}!={o}"),
+            } => write!(
+                f,
+                "Expected version {e}, but the current version is {o}. Read the project again, then retry."
+            ),
             Self::ProposalExpired => f.write_str("proposal expired"),
             Self::ProposalAlreadyConsumed { status } => write!(f, "proposal {status}"),
             Self::NotFound => f.write_str("not found"),
             Self::RomAlreadyImported { title } => {
                 write!(f, "this ROM is already in project '{title}'")
             }
-            Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
+            Self::InvalidInput(m) => f.write_str(m),
             Self::BlobIntegrityMismatch {
                 expected: e,
                 actual: a,

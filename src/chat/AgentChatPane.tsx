@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import { useCheckpoints } from "../approvals/useCheckpoints";
-import { restoreCheckpoint, restoreRevision } from "../approvals/versionActions";
+import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
@@ -174,7 +174,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await task();
       return true;
     } catch (err) {
-      setError(parseErrorPayload(err).message);
+      setError(whyNotSaved(err));
       return false;
     } finally {
       setBusy(false);

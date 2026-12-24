@@ -7,6 +7,7 @@ import {
   DRAWER_ID,
   type WorkspaceLayout,
   handleId,
+  isKeyboardInDrawer,
   railButtonId,
   useWorkspaceLayout,
 } from "./useWorkspaceLayout";
@@ -118,5 +119,58 @@ describe("useWorkspaceLayout", () => {
     expect(layout.dockOpen).toBe(true);
     expect(layout.canCloseTop).toBe(false);
     expect(layout.closeTop()).toBe(false);
+  });
+});
+
+describe("isKeyboardInDrawer in a window that isn't active", () => {
+  // WebKit matches nothing with :focus-visible there, while jsdom matches whatever has focus.
+  const inactive = (selector: string) => selector.replaceAll(":focus-visible", ":not(*)");
+  beforeEach(() => {
+    const { matches } = Element.prototype;
+    const find = Document.prototype.querySelector;
+    vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector) {
+      return matches.call(this, inactive(selector));
+    });
+    vi.spyOn(Document.prototype, "querySelector").mockImplementation(function (
+      this: Document,
+      selector: string,
+    ) {
+      return find.call(this, inactive(selector));
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    document.body.replaceChildren();
+  });
+
+  const focusIn = (paneId: string, html: string) => {
+    document.body.innerHTML = `<div id="${paneId}">${html}</div>`;
+    const target = document.getElementById(paneId)?.firstElementChild as HTMLElement;
+    target.focus();
+    expect(document.activeElement).toBe(target);
+  };
+
+  it.each([
+    "<input>",
+    '<input type="search">',
+    '<input type="number">',
+    "<textarea></textarea>",
+    '<div contenteditable="true" tabindex="0"></div>',
+  ])("counts %s, which takes typed text", (html) => {
+    focusIn(DRAWER_ID, html);
+    expect(isKeyboardInDrawer()).toBe(true);
+  });
+
+  it.each(["<button>Go</button>", '<input type="checkbox">', '<input type="range">'])(
+    "doesn't count %s",
+    (html) => {
+      focusIn(DRAWER_ID, html);
+      expect(isKeyboardInDrawer()).toBe(false);
+    },
+  );
+
+  it("doesn't count a text box outside the drawer", () => {
+    focusIn(DOCK_ID, "<input>");
+    expect(isKeyboardInDrawer()).toBe(false);
   });
 });

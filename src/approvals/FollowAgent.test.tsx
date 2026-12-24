@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { PREVIEW_PROJECT_ID, createPreviewStudioClient } from "../ipc/client";
 import type { ProposalSummary, StudioEvent } from "../ipc/types";
 import { createStudioStore } from "../state/studioStore";
+import { createFakeStudio } from "../testing/fakeStudio";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -42,9 +43,6 @@ describe("Follow agent mode", () => {
   });
 
   it("highlights active entity with pulsing Agent badge and completes E2E propose -> approve -> rewind flow", async () => {
-    const scrollSpy = vi.fn();
-    Element.prototype.scrollIntoView = scrollSpy;
-
     const base = createPreviewStudioClient();
     let rev = 1;
     let proposals: ProposalSummary[] = [
@@ -109,11 +107,9 @@ describe("Follow agent mode", () => {
 
     client.emitPreviewEvent?.(makeFocusEvent(1, "hdr-title", "Editing title offset"));
 
-    // The scroll runs in a passive effect, which can land after the highlight is visible.
-    await waitFor(() => {
-      expect(container.querySelector('[data-agent-focused="true"]')).not.toBeNull();
-      expect(scrollSpy).toHaveBeenCalledWith({ block: "nearest" });
-    });
+    await waitFor(() =>
+      expect(container.querySelector('[data-agent-focused="true"]')).not.toBeNull(),
+    );
     expect(screen.getByText("Agent")).toBeTruthy();
 
     const approve = drawer().getByRole<HTMLButtonElement>("button", { name: "Approve" });
@@ -144,6 +140,29 @@ describe("Follow agent mode", () => {
         proposal_id: "prop-revert-e2e",
       });
     });
+  });
+
+  it("heads the record with its own name, and keeps the agent's note in the activity list", async () => {
+    const { client, emit } = createFakeStudio();
+    render(<App client={client} initialProjectId="fake-dungeon" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Follow agent" }));
+    const summary = "Too strong for the second room";
+    act(() => emit("agent.focus", { entity_type: "enemies", entity_id: "2", summary }));
+    expect(await screen.findByRole("heading", { name: "Clay Knight" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: summary })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Activity/ }));
+    const activity = within(screen.getByRole("region", { name: "Activity log" }));
+    expect(activity.getByText(summary)).toBeTruthy();
+  });
+
+  it("heads a record with the name the list shows when the record holds no name", async () => {
+    const { client, emit } = createFakeStudio();
+    render(<App client={client} initialProjectId="fake-dungeon" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Follow agent" }));
+    act(() => emit("agent.focus", { entity_type: "rooms", entity_id: "2", summary: "" }));
+    expect(await screen.findByRole("heading", { name: "Kiln" })).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: "Rooms 2" })).toBeNull();
   });
 
   it("guards unsaved edits against Follow agent navigation and offers project-wide replace_rom in the chat", async () => {
@@ -195,7 +214,7 @@ describe("Follow agent mode", () => {
     // Incoming agent.focus while dirty must not discard the unsaved edit.
     client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checksum"));
     expect((screen.getByLabelText("Offset") as HTMLInputElement).value).toBe("170");
-    expect(drawer().getByText(/hdr-title/)).toBeTruthy();
+    expect(drawer().getByRole("heading", { name: "ROM Title Block" })).toBeTruthy();
 
     // Toggling Follow agent off then back on asks before discarding unsaved edits.
     fireEvent.click(followToggle);

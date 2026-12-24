@@ -26,6 +26,9 @@ pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
 pub const MAX_ENTITY_BATCH_RESPONSE_BYTES: usize = 1024 * 1024;
+/// How an agent writes a value. Tool descriptions and refusals say it the same way.
+pub(super) const VALUE_SHAPE: &str =
+    r#"as entity_get returns it, such as {"kind":"u8","value":30}"#;
 
 pub(super) const CHANGES_NOTHING: &str = "This changes nothing";
 pub(super) const OVERLAPS: &str =
@@ -251,15 +254,11 @@ struct EntityBatchProposeParams {
     edits: Vec<EntityEditItem>,
 }
 
-pub(super) const FIELD_EXAMPLE: &str = r#"{"kind":"u8","value":20}"#;
-
 /// Tells agents the shape of `fields`, since `kind` depends on the game's own schema.
 pub(super) fn fields_schema(at_least: usize) -> Value {
     json!({
         "type": "object", "minProperties": at_least,
-        "description": format!(
-            "New values by field name. Write each as {FIELD_EXAMPLE}, using the kind entity_get shows for that field."
-        ),
+        "description": format!("Field name to new value. Send each value {VALUE_SHAPE}."),
         "additionalProperties": {
             "type": "object", "additionalProperties": false, "required": ["kind", "value"],
             "properties": {"kind": {"type": "string"}, "value": {}}
@@ -574,7 +573,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_propose",
-        "Stage typed entity field edits into a pending byte-patch proposal",
+        "Suggest new values for one record, after checking them with change_preview. The suggestion waits for the person to approve it in Cartridge; proposal_get says what they decided.",
         RiskLevel::StageProposal,
         json!({
             "type": "object", "additionalProperties": false,
@@ -661,7 +660,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_batch_propose",
-        "Atomically validate and stage multiple non-overlapping entity edits into one proposal",
+        "Suggest changes to several records as one suggestion, after checking them with change_preview. It waits for the person to approve all of it in Cartridge; proposal_get says what they decided.",
         RiskLevel::StageProposal,
         json!({
             "type": "object", "additionalProperties": false,

@@ -4,7 +4,10 @@ import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard, type ProposalCardProps } from "./ProposalCard";
 import { isEditTo, parseProposalPayload, recordEditsIn } from "./model";
 
-type CardProps = Omit<ProposalCardProps, "proposal" | "links" | "schemas" | "openRecord">;
+type CardProps = Omit<
+  ProposalCardProps,
+  "proposal" | "links" | "schemas" | "openRecord" | "onBeforeApprove"
+>;
 
 export interface ProposalReviewBarProps extends CardProps {
   /** The open record and its kind. */
@@ -13,13 +16,14 @@ export interface ProposalReviewBarProps extends CardProps {
   /** Every kind, to label a suggestion's other records. */
   readonly schemas?: readonly EntitySchema[];
   readonly proposals: readonly ProposalSummary[];
+  readonly onBeforeApprove?: (proposalId: string, run: () => void) => void;
 }
 
 const editsOf = (patchJson: string) => recordEditsIn(parseProposalPayload(patchJson));
 
 /** Suggestions still waiting for the open record; the chat holds the project-wide ones. */
 export function ProposalReviewBar(props: ProposalReviewBarProps) {
-  const { proposals, schema, record, schemas, ...card } = props;
+  const { proposals, schema, record, schemas, onBeforeApprove, ...card } = props;
   const known = useMemo(() => schemas ?? (schema && [schema]), [schemas, schema]);
   const visible = proposals.filter(
     (p) => p.status === "pending" && editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
@@ -41,6 +45,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
           proposal={proposal}
           schemas={known}
           openRecord={record}
+          onBeforeApprove={onBeforeApprove && ((run) => onBeforeApprove(proposal.id, run))}
         />
       ))}
     </section>

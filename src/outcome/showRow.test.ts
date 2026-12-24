@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { showRow } from "./showRow";
+import { scrollPaneTo, showRow } from "./showRow";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -68,5 +68,39 @@ describe("showRow", () => {
     ["partly under the card's footer", 430, 466, 24],
   ])("moves a suggestion's row %s only as far as it needs", (_, top, bottom, moved) => {
     expect(scrolledInCard(top, bottom)).toBe(moved);
+  });
+});
+
+describe("scrollPaneTo", () => {
+  /** A pane from 100 to 500, inside a drawer that could scroll too but must not. */
+  function scrolledTo(top: number, bottom: number) {
+    document.body.innerHTML = `
+      <div id="drawer" style="overflow-y: hidden">
+        <div id="pane" style="overflow-y: auto"><form></form></div>
+      </div>`;
+    const [drawer, pane, form] = ["#drawer", "#pane", "form"].map(
+      (selector) => document.querySelector(selector) as HTMLElement,
+    ) as [HTMLElement, HTMLElement, HTMLElement];
+    for (const box of [drawer, pane]) {
+      Object.defineProperty(box, "scrollHeight", { value: 1000 });
+      Object.defineProperty(box, "clientHeight", { value: 400 });
+    }
+    pane.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+    form.getBoundingClientRect = () => new DOMRect(0, top, 300, bottom - top);
+    pane.scrollTop = 200;
+    scrollPaneTo(form);
+    expect(drawer.scrollTop).toBe(0);
+    return pane.scrollTop - 200;
+  }
+
+  it.each([
+    ["in plain sight", 128, 400, 0],
+    ["taller than the pane, being read", 40, 900, 0],
+    ["taller than the pane, starting below its top", 128, 900, 28],
+    ["taller than the pane, ending above its bottom", -500, 480, -20],
+    ["above the pane", 20, 60, -80],
+    ["below the pane", 480, 560, 60],
+  ])("moves a record %s only as far as it needs", (_, top, bottom, moved) => {
+    expect(scrolledTo(top, bottom)).toBe(moved);
   });
 });

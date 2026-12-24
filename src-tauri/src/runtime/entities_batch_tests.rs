@@ -390,7 +390,7 @@ async fn edit_tools_tell_agents_how_to_write_a_field() {
         (
             "trainer_name",
             json!("JO"),
-            r#"Trainer Name: must be written as {"kind":"u8","value":20}, using the kind entity_get shows for it"#,
+            r#"Trainer Name: send it as entity_get returns it, such as {"kind":"u8","value":30}"#,
         ),
     ] {
         let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {field: plain}});

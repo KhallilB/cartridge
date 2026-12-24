@@ -28,8 +28,9 @@ import type { PickRom } from "./project/openProject";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
+import { PANE_NAMES } from "./shell/agentPane";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
-import { railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
+import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
 import { type EntitySelection, createStudioStore } from "./state/studioStore";
@@ -63,10 +64,9 @@ export function App({
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
   const unsavedEdits = useRef(false);
-  const store = useMemo(
-    () => createStudioStore(client, { canFollow: () => !unsavedEdits.current }),
-    [client],
-  );
+  /** Whether an agent may move the drawer now. */
+  const canFollow = useCallback(() => !unsavedEdits.current && !isKeyboardInDrawer(), []);
+  const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const layout = useWorkspaceLayout();
@@ -117,7 +117,7 @@ export function App({
   }, [store, targetProjectId]);
 
   const { selection } = state;
-  const activePane = atLibrary ? "library" : layout.drawerOpen ? layout.tool : "chat";
+  const activePane = atLibrary ? "library" : layout.drawerOpen ? PANE_NAMES[layout.tool] : "chat";
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
@@ -198,14 +198,17 @@ export function App({
   });
 
   const focusSeq = state.agentFocus?.seq ?? 0;
+  const paneSeq = state.agentPane?.seq ?? 0;
+  const agentSeq = Math.max(focusSeq, paneSeq);
+  const agentTool = (paneSeq > focusSeq && state.agentPane?.tool) || "entities";
   const followedSeq = useRef(0);
   const { openTool, wide } = layout;
   useEffect(() => {
-    const moved = state.followAgent && focusSeq !== followedSeq.current;
-    followedSeq.current = state.followAgent ? focusSeq : 0;
+    const moved = state.followAgent && agentSeq !== followedSeq.current;
+    followedSeq.current = state.followAgent ? agentSeq : 0;
     // On a narrow window this would cover the conversation being followed.
-    if (moved && focusSeq > 0 && wide && !unsavedEdits.current) openTool("entities");
-  }, [state.followAgent, focusSeq, wide, openTool]);
+    if (moved && agentSeq > 0 && wide && canFollow()) openTool(agentTool);
+  }, [state.followAgent, agentSeq, agentTool, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
     (selection: EntitySelection) => {
@@ -304,9 +307,10 @@ export function App({
         onUnsavedChange={trackUnsaved}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
+        canFollow={canFollow}
       />
     ) : (
-      <SlimAlert tone="info" title={`${selection.label}:`}>
+      <SlimAlert tone="info" title={`${selection.label ?? selection.entityId}:`}>
         this game has no editor for it.
       </SlimAlert>
     ));

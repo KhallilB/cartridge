@@ -1,12 +1,11 @@
 import { Button, Input } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { useCheckpoints } from "./useCheckpoints";
-import { restoreCheckpoint } from "./versionActions";
+import { restoreCheckpoint, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
 export interface CheckpointsPanelProps {
@@ -35,7 +34,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
     try {
       await task();
     } catch (err) {
-      setFailure({ title, message: parseErrorPayload(err).message });
+      setFailure({ title, message: whyNotSaved(err) });
     } finally {
       setBusy(null);
     }

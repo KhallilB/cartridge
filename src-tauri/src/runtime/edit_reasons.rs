@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::runtime::entities::{
-    map_adapter_error, reject_overlapping_patches, EntityEditItem, FIELD_EXAMPLE, OVERLAPS,
+    map_adapter_error, reject_overlapping_patches, EntityEditItem, OVERLAPS, VALUE_SHAPE,
 };
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
@@ -63,9 +63,7 @@ fn bad_value(field: &FieldDescriptor, value: &Value, limit: Option<&FieldLimit>)
     let Some((min, max)) = number_range(field, limit) else {
         // An agent may send the bare value.
         if value.get("kind").is_none() || value.get("value").is_none() {
-            return format!(
-                "{label}: must be written as {FIELD_EXAMPLE}, using the kind entity_get shows for it"
-            );
+            return format!("{label}: send it {VALUE_SHAPE}");
         }
         return format!("{label}: {}", what_to_send(field, None));
     };

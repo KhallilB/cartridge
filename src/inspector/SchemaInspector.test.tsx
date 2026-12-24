@@ -286,7 +286,8 @@ describe("SchemaInspector", () => {
   it("surfaces REVISION_CONFLICT while preserving user input and offering Reload", async () => {
     const invoke = vi.fn().mockRejectedValue({
       code: "REVISION_CONFLICT",
-      message: "Expected rev 2, head is now 3",
+      message:
+        "Expected version 2, but the current version is 3. Read the project again, then retry.",
     });
     const onReload = vi.fn();
 
@@ -307,8 +308,11 @@ describe("SchemaInspector", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => {
-      expect(screen.getByRole("alert").textContent).toContain("Expected rev 2, head is now 3");
+      expect(screen.getByRole("alert").textContent).toContain(
+        "Reload to see the latest version, then make your change again.",
+      );
     });
+    expect(screen.getByRole("alert").textContent).not.toContain("Read the project");
 
     // User input is preserved after conflict.
     expect(nameInput.value).toBe("KEPT");
@@ -1049,5 +1053,39 @@ describe("SchemaInspector", () => {
       });
     });
     expect(screen.queryByText("Saved as v3")).toBeNull();
+  });
+
+  it("scrolls the record the agent is on inside its own pane, not the drawer around it", () => {
+    const scrollIntoView = vi.fn();
+    const inspector = (seq: number) => (
+      <div style={{ overflowY: "auto" }} data-testid="pane">
+        <SchemaInspector
+          projectId="proj-1"
+          rev={1}
+          schema={TRAINER_LIKE_SCHEMA}
+          record={TRAINER_LIKE_RECORD}
+          capabilities={EDITABLE_CAPS}
+          followAgent
+          agentFocus={{
+            schemaId: "trainers",
+            entityId: "trainer-1",
+            summary: "",
+            seq,
+            timestampMs: 1,
+          }}
+        />
+      </div>
+    );
+    const { rerender } = render(inspector(0));
+    const pane = screen.getByTestId("pane");
+    Object.defineProperty(pane, "scrollHeight", { value: 1000 });
+    Object.defineProperty(pane, "clientHeight", { value: 400 });
+    pane.getBoundingClientRect = () => new DOMRect(0, 100, 300, 400);
+    const form = screen.getByRole("form");
+    form.scrollIntoView = scrollIntoView;
+    form.getBoundingClientRect = () => new DOMRect(0, 128, 300, 900);
+    rerender(inspector(1));
+    expect(pane.scrollTop).toBe(28);
+    expect(scrollIntoView).not.toHaveBeenCalled();
   });
 });

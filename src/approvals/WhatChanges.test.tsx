@@ -120,7 +120,7 @@ describe("what a suggestion changes", () => {
         "The agent's description and names. Cartridge can't check them for this game.",
       ),
     ).toBeTruthy();
-    await linesBecome(["Lives at the start 3 → to 5"]);
+    await linesBecome(["Lives at the start: now 3 → , after 5"]);
     expect(studio.reads()).toEqual([{ project_id: "proj-1", rev: 1, offset: 0x200, len: 1 }]);
     expect(screen.queryAllByRole("textbox")).toEqual([]);
     expect(screen.queryAllByRole("spinbutton")).toEqual([]);
@@ -137,23 +137,23 @@ describe("what a suggestion changes", () => {
       makeStudio({ 16: [0xfd], 18: [0x04, 0], 20: [0x64, 0], 24: [0, 0, 1, 0] }),
     );
     await linesBecome([
-      "Luck -3 → to 2",
-      "Speed 4 → to -2",
-      "Price 100 → to 300",
-      "Score 65536 → to 4294967295",
+      "Luck: now -3 → , after 2",
+      "Speed: now 4 → , after -2",
+      "Price: now 100 → , after 300",
+      "Score: now 65536 → , after 4294967295",
     ]);
   });
 
   it("names a part that isn't a number after the numbers, without its bytes", async () => {
     show(suggest([DOOR, LIVES]), makeStudio({ 512: [3] }));
-    await linesBecome(["Lives at the start 3 → to 5", "Where the door leads Changes"]);
+    await linesBecome(["Lives at the start: now 3 → , after 5", "Where the door leads Changes"]);
     expect(screen.getByRole("article").textContent).not.toMatch(/AB|CD|0x/);
   });
 
   it("keeps what only the agent says apart from what Cartridge read", async () => {
     const claim = { ...DOOR, name: "Coins at the start 10 → 99" };
     show(suggest([claim, LIVES]), makeStudio({ 512: [3] }));
-    await waitFor(() => expect(readings()).toEqual(["Lives at the start 3 → to 5"]));
+    await waitFor(() => expect(readings()).toEqual(["Lives at the start: now 3 → , after 5"]));
     expect(captions()).toEqual(["From the game: Now → After", "The agent also says:"]);
     // It changes, so it isn't dimmed like a value that stays the same.
     const line = screen.getByText(claim.name).closest(".crt-fact-line");
@@ -183,19 +183,22 @@ describe("what a suggestion changes", () => {
     expect(
       screen.getByRole("heading", { name: "This suggestion doesn't say what it changes." }),
     ).toBeTruthy();
-    await linesBecome(["Unnamed part 17 → to 5"]);
+    await linesBecome(["Unnamed part: now 17 → , after 5"]);
   });
 
   it("shows what will be saved where two parts overlap", async () => {
     show(suggest([LIVES, { ...LIVES, name: "Lives again", bytes: [7] }]));
-    await linesBecome(["Lives at the start 17 → to 7", "Lives again 17 → to 7"]);
+    await linesBecome([
+      "Lives at the start: now 17 → , after 7",
+      "Lives again: now 17 → , after 7",
+    ]);
   });
 
   it("shows markup in the agent's words as text", async () => {
     const markup = '<b>Boss</b><img src="x">';
     show(suggest([{ ...LIVES, name: markup }], markup));
     expect(screen.getByRole("heading", { name: markup })).toBeTruthy();
-    await linesBecome([`${markup} 17 → to 5`]);
+    await linesBecome([`${markup}: now 17 → , after 5`]);
     expect(document.querySelector("article :is(b, img)")).toBeNull();
   });
 
@@ -229,8 +232,25 @@ describe("what a suggestion changes", () => {
   it("says the numbers aloud once they are read, and no hex", async () => {
     show(suggest([LIVES, DOOR]), makeStudio({ 512: [3] }));
     const said = await screen.findByRole("status");
-    await waitFor(() => expect(said.textContent).toBe("Lives at the start 3 to 5"));
+    await waitFor(() => expect(said.textContent).toBe("Lives at the start: now 3, after 5"));
     expect(screen.getByRole("article", { name: `Suggestion: ${SENTENCE}` })).toBeTruthy();
+  });
+
+  it("says where a name ends, so it can't pass for another reading", async () => {
+    const parts = [
+      { ...LIVES, name: "Coins 10 to 99, Lives" },
+      { ...LIVES, name: "Speed", offset: 0x210 },
+    ];
+    show(suggest(parts), makeStudio({ 512: [3], 528: [4] }));
+    const said = await screen.findByRole("status");
+    const words = "Coins 10 to 99, Lives: now 3, after 5. Speed: now 4, after 5";
+    await waitFor(() => expect(said.textContent).toBe(words));
+    cleanup();
+    show(suggest(parts, SENTENCE, { status: "committed" }), makeStudio({ 512: [3], 528: [4] }), 2);
+    await linesBecome([
+      "Coins 10 to 99, Lives: before 3 → , after 5",
+      "Speed: before 4 → , after 5",
+    ]);
   });
 
   it("folds parts after the eighth, and reads them only once opened", async () => {
@@ -241,12 +261,12 @@ describe("what a suggestion changes", () => {
       number: true,
     }));
     const { studio } = show(suggest(parts));
-    await waitFor(() => expect(lines()[7]).toBe("Level 8 coins 17 → to 7"));
+    await waitFor(() => expect(lines()[7]).toBe("Level 8 coins: now 17 → , after 7"));
     expect(lines()).toHaveLength(8);
     const read = () => studio.reads().map(({ offset, len }) => Number(offset) + Number(len));
     expect(Math.max(...read())).toBeLessThanOrEqual(0x800);
     fireEvent.click(button("Show 2 more parts"));
-    await waitFor(() => expect(lines()[9]).toBe("Level 10 coins 17 → to 9"));
+    await waitFor(() => expect(lines()[9]).toBe("Level 10 coins: now 17 → , after 9"));
     fireEvent.click(button("Show fewer parts"));
     expect(lines()).toHaveLength(8);
   });
@@ -255,7 +275,7 @@ describe("what a suggestion changes", () => {
     show(suggest([LIVES, { ...LIVES, offset: GAME_BYTES, name: "Bonus lives" }]));
     expect(warning()).toContain("Bonus lives is outside the game.");
     expect(button("Approve").disabled).toBe(true);
-    await linesBecome(["Lives at the start 17 → to 5", "Bonus lives Outside the game"]);
+    await linesBecome(["Lives at the start: now 17 → , after 5", "Bonus lives: Outside the game"]);
     cleanup();
 
     const far = ["A", "B", "C"].map((name, i) => ({ ...LIVES, name, offset: GAME_BYTES + i }));
@@ -280,16 +300,16 @@ describe("what a suggestion changes", () => {
     expect(alert.textContent).toContain(
       "Now can't be read. The saved game file couldn't be opened.",
     );
-    expect(lines()).toEqual(["Lives at the start Set to 5"]);
+    expect(lines()).toEqual(["Lives at the start: Set to 5"]);
     broken = false;
     fireEvent.click(button("Try again"));
-    await linesBecome(["Lives at the start 3 → to 5"]);
+    await linesBecome(["Lives at the start: now 3 → , after 5"]);
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("says only what it would set once it is out of date", () => {
     const { studio } = show(suggest([LIVES]), undefined, 2);
-    expect(lines()).toEqual(["Lives at the start Set to 5"]);
+    expect(lines()).toEqual(["Lives at the start: Set to 5"]);
     expect(studio.reads()).toEqual([]);
   });
 
@@ -299,7 +319,7 @@ describe("what a suggestion changes", () => {
       makeStudio({ 512: [3] }),
       2,
     );
-    await linesBecome(["Lives at the start 3 → to 5", "Where the door leads Changed"]);
+    await linesBecome(["Lives at the start: before 3 → , after 5", "Where the door leads Changed"]);
     expect(captions()).toEqual(["From the game: Before → After", "The agent also says:"]);
     expect(studio.reads()[0]?.rev).toBe(1);
   });

@@ -3,7 +3,7 @@ import { type ReactNode, useMemo, useState } from "react";
 import { ReadFailure } from "../hex/ReadFailure";
 import type { StudioClient } from "../ipc/client";
 import { FactList } from "../outcome/FactList";
-import { type Fact, factInWords } from "../outcome/facts";
+import { type Fact, readingInWords } from "../outcome/facts";
 import { useSettled } from "../outcome/useSettled";
 import { type BytePlace, isOutside, writtenBy } from "./bytePlaces";
 import { type BytePatch, type PatchPart, count } from "./model";
@@ -53,7 +53,9 @@ const unchanging = (label: string, text: string): Fact => ({ label, now: text, a
 /** For screen readers. Each fact is on screen as well, so a saved one isn't announced. */
 function SpokenFacts({ facts }: { readonly facts: readonly Fact[] }) {
   const waiting = facts.some(({ now }) => now === NOT_READ_YET);
-  const announced = useSettled(waiting ? null : facts.map(factInWords).join(", "));
+  const announced = useSettled(
+    waiting ? null : facts.map((fact) => readingInWords(fact, "now")).join(". "),
+  );
   return <output className="crt-sr-only">{announced}</output>;
 }
 
@@ -126,7 +128,7 @@ export function WhatChanges(p: WhatChangesProps) {
           {compare && first.length > 0 && (
             <p className="crt-what-sides">From the game: {caption} → After</p>
           )}
-          <FactList facts={facts.slice(0, readings)} compared />
+          <FactList facts={facts.slice(0, readings)} compared side={caption.toLowerCase()} />
         </div>
       )}
       {failed !== null && (

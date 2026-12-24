@@ -27,6 +27,14 @@ export function factInWords(fact: Fact): string {
   return label ? `${label} ${change}` : `${change}`;
 }
 
+/** Keeps a label an agent wrote from running into its numbers. `side` is "now" or "before". */
+export function readingInWords(fact: Fact, side: string): string {
+  const { label, now, after } = fact;
+  return isChanged(fact)
+    ? `${label}: ${side} ${now ?? NOT_THERE}, after ${after ?? NOT_THERE}`
+    : `${label}: ${after}`;
+}
+
 type Named = Pick<OutcomePart, "text" | "field" | "label">;
 interface Placed {
   readonly part: Named;

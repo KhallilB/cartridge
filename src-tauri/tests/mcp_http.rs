@@ -449,6 +449,7 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
     assert!(names.contains(&"entity_schemas"));
     assert!(names.contains(&"entity_search"));
     assert!(names.contains(&"entity_get"));
+    assert!(names.contains(&"entity_names"));
     assert!(names.contains(&"changes_propose"));
     assert!(names.contains(&"patch_export"));
     assert!(names.contains(&"patch_apply_propose"));

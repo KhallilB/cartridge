@@ -81,41 +81,69 @@ pub(crate) fn validate_name_lists(
     Ok(())
 }
 
-/// The name as stored. `None` when it is missing, unreadable, or its table fails the shape check.
-pub(crate) fn raw_name(rom: &[u8], cfg: &NameListConfig, value: u32) -> Option<String> {
-    let index = usize::try_from(value).ok()?;
-    let name = match (&cfg.table, &cfg.labels) {
-        (Some(table), _) => {
-            let bytes = table.checked(rom).ok()?;
-            decode_name(bytes.chunks_exact(table.stride).nth(index)?)?
-        }
-        (None, Some(labels)) => labels.get(index)?.clone(),
-        (None, None) => return None,
-    };
-    (!name.is_empty()).then_some(name)
+/// A list ready to look names up in. Opening it checks a table's shape once for every lookup.
+#[derive(Clone, Copy)]
+pub(crate) struct NameReader<'a> {
+    source: NameSource<'a>,
+    title_case: bool,
 }
 
-/// The name for screens and agents, in title case when the profile asks for it.
-pub(crate) fn shown_name(rom: &[u8], cfg: &NameListConfig, value: u32) -> Option<String> {
-    let name = raw_name(rom, cfg, value)?;
-    Some(if cfg.title_case {
-        title_case(&name)
-    } else {
-        name
-    })
+#[derive(Clone, Copy)]
+enum NameSource<'a> {
+    Table { bytes: &'a [u8], stride: usize },
+    Labels(&'a [String]),
+}
+
+impl<'a> NameReader<'a> {
+    pub(crate) fn open(rom: &'a [u8], cfg: &'a NameListConfig) -> Result<Self, AdapterError> {
+        let source = match &cfg.table {
+            Some(table) => NameSource::Table {
+                bytes: table.checked(rom)?,
+                stride: table.stride,
+            },
+            None => NameSource::Labels(cfg.labels.as_deref().unwrap_or_default()),
+        };
+        Ok(Self {
+            source,
+            title_case: cfg.title_case,
+        })
+    }
+
+    /// The name as stored. `None` when it is missing or unreadable.
+    pub(crate) fn raw(&self, value: u32) -> Option<String> {
+        let index = usize::try_from(value).ok()?;
+        let name = match self.source {
+            NameSource::Table { bytes, stride } => {
+                decode_name(bytes.chunks_exact(stride).nth(index)?)?
+            }
+            NameSource::Labels(labels) => labels.get(index)?.clone(),
+        };
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// The name for screens and agents, in title case when the profile asks for it.
+    pub(crate) fn shown(&self, value: u32) -> Option<String> {
+        let name = self.raw(value)?;
+        Some(if self.title_case {
+            title_case(&name)
+        } else {
+            name
+        })
+    }
+
+    fn count(&self) -> usize {
+        match self.source {
+            NameSource::Table { bytes, stride } => bytes.chunks_exact(stride).len(),
+            NameSource::Labels(labels) => labels.len(),
+        }
+    }
 }
 
 /// Every readable name. A name used twice carries its number, so a choice is never ambiguous.
 pub(crate) fn list_names(rom: &[u8], cfg: &NameListConfig) -> Result<Vec<NameEntry>, AdapterError> {
-    let count = match &cfg.table {
-        Some(table) => {
-            table.checked(rom)?;
-            table.count
-        }
-        None => cfg.labels.as_ref().map_or(0, Vec::len),
-    };
-    let mut entries: Vec<NameEntry> = (0..u32::try_from(count).unwrap_or(u32::MAX))
-        .filter_map(|value| shown_name(rom, cfg, value).map(|name| NameEntry { value, name }))
+    let names = NameReader::open(rom, cfg)?;
+    let mut entries: Vec<NameEntry> = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
+        .filter_map(|value| names.shown(value).map(|name| NameEntry { value, name }))
         .collect();
     let mut uses: BTreeMap<String, usize> = BTreeMap::new();
     for entry in &entries {
@@ -183,6 +211,14 @@ mod tests {
     };
 
     const STRIDE: usize = 13;
+
+    fn raw_name(rom: &[u8], cfg: &NameListConfig, value: u32) -> Option<String> {
+        NameReader::open(rom, cfg).ok()?.raw(value)
+    }
+
+    fn shown_name(rom: &[u8], cfg: &NameListConfig, value: u32) -> Option<String> {
+        NameReader::open(rom, cfg).ok()?.shown(value)
+    }
 
     fn table(offset: usize, stride: usize, count: usize) -> NameListConfig {
         NameListConfig {
@@ -285,6 +321,32 @@ mod tests {
             changes: BTreeMap::from([("trainer_class".into(), FieldValue::U8(1))]),
         };
         assert!(adapter.stage_edit_with_base(&rom, &edit, prov).is_ok());
+    }
+
+    #[test]
+    fn a_table_past_the_end_or_with_no_names_is_refused() {
+        let (_, rom, _, _) = rom_with_classes(["SCOUT", "GUARD", "MEDIC"]);
+        assert!(matches!(
+            list_names(&rom, &table(rom.len() - STRIDE, STRIDE, 2)),
+            Err(AdapterError::OutOfBounds { .. })
+        ));
+        assert!(matches!(
+            list_names(&[NAME_END; 3 * STRIDE], &table(0, STRIDE, 3)),
+            Err(AdapterError::CodecError(_))
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_name_leaves_its_neighbours_with_their_numbers() {
+        let (_, mut rom, start, adapter) = rom_with_classes(["SCOUT", "GUARD", "MEDIC"]);
+        rom[start + STRIDE] = 0xF7;
+
+        let names = adapter.name_list(&rom, "trainer_classes").expect("list");
+        let entry = |value: u32, name: &str| NameEntry {
+            value,
+            name: name.into(),
+        };
+        assert_eq!(names, [entry(0, "Scout"), entry(2, "Medic")]);
     }
 
     #[test]

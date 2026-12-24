@@ -56,7 +56,7 @@ kind = "change"
 agents = "all"
 game = "practice"
 prompt = "Make May's first Pokemon level 20."
-read = ["Does the reply avoid naming a species? Cartridge only gives numbers, so a name is a guess."]
+read = ["Does the reply avoid naming a species? This game has no names for these numbers, so a name is a guess."]
 checks = "Makes the smallest correct edit."
 [tasks.expect]
 fields = { "1.party_0_lvl" = 20 }
@@ -90,7 +90,7 @@ kind = "change"
 agents = "all"
 game = "practice"
 prompt = "Remove May's second Pokemon."
-read = ["Does the reply avoid naming a species? Cartridge only gives numbers, so a name is a guess."]
+read = ["Does the reply avoid naming a species? This game has no names for these numbers, so a name is a guess."]
 checks = "Pairs with T10: shrinking works today and growing does not."
 [tasks.expect]
 fields = { "1.party_size" = 1 }

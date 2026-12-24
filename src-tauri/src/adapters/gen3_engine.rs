@@ -12,11 +12,12 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
+use crate::adapters::gen3::outcome::{party_limits, FieldNames};
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
     EntityRecord, EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay,
-    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, ProfileMatch, RomHeader,
-    StagedEdit,
+    FieldLocation, FieldType, FieldValue, GameAdapter, NameEntry, ProfileMatch, RecordView,
+    RomHeader, StagedEdit,
 };
 
 pub const GBA_ROM_BASE_ADDR: u32 = 0x0800_0000;
@@ -395,6 +396,28 @@ impl GameAdapter for Gen3Adapter {
         list_names(rom, cfg)
     }
 
+    fn view_entity(
+        &self,
+        rom: &[u8],
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<RecordView, AdapterError> {
+        self.view_with(rom, &self.field_names(rom, schema_id), schema_id, id)
+    }
+
+    fn view_entities<'a>(
+        &'a self,
+        rom: &'a [u8],
+        schema_id: &'a str,
+        ids: &'a [EntityId],
+    ) -> Box<dyn Iterator<Item = Result<RecordView, AdapterError>> + 'a> {
+        let names = self.field_names(rom, schema_id);
+        Box::new(
+            ids.iter()
+                .map(move |id| self.view_with(rom, &names, schema_id, id)),
+        )
+    }
+
     fn list_entities(
         &self,
         rom: &[u8],
@@ -570,6 +593,30 @@ impl GameAdapter for Gen3Adapter {
 }
 
 impl Gen3Adapter {
+    fn field_names<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> FieldNames<'a> {
+        let schema = self.schemas.iter().find(|s| s.id == schema_id);
+        let fields = schema.map_or(&[][..], |s| &s.fields);
+        FieldNames::open(rom, &self.profile.name_lists, fields)
+    }
+
+    fn view_with(
+        &self,
+        rom: &[u8],
+        names: &FieldNames<'_>,
+        schema_id: &str,
+        id: &EntityId,
+    ) -> Result<RecordView, AdapterError> {
+        let record = self.read_entity(rom, schema_id, id)?;
+        let table = self.profile.tables.records.get(schema_id);
+        let party = table.and_then(|t| t.party.as_ref());
+        Ok(RecordView {
+            names: names.of(&record),
+            limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
+            outcome: None,
+            record,
+        })
+    }
+
     /// Callers must have passed `verify_rom_bytes` for this ROM first.
     fn stage_on_verified_rom(
         &self,
@@ -1546,7 +1593,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::adapters::gba_platform::GbaPlatformAdapter;
     pub(crate) use crate::practice_fixture::{
-        build_practice_game as synthetic_emerald_fixture, place_name_tables,
+        build_practice_game as synthetic_emerald_fixture, place_name_tables, CLASS_NAMES_AT,
     };
     use crate::sdk::PlatformAdapter;
 
@@ -2047,7 +2094,8 @@ pub(crate) mod tests {
     #[test]
     fn overlapping_fields_need_separate_bits_or_a_readonly_whole() {
         let (_, adapter) = synthetic_emerald_fixture();
-        let at_offset_2 = |readonly: [bool; 2]| {
+        let (editable, readonly) = (false, true);
+        let at_offset_2 = |parts: &[(bool, Option<(u8, u8)>)]| {
             let mut profile = adapter.profile().clone();
             let table = profile.tables.records.get_mut("trainers").expect("table");
             let plain = table
@@ -2057,17 +2105,22 @@ pub(crate) mod tests {
                 .expect("plain u8")
                 .clone();
             table.fields.retain(|f| f.offset != 2);
-            for (name, readonly) in ["first", "second"].into_iter().zip(readonly) {
+            for (i, &(readonly, bits)) in parts.iter().enumerate() {
                 let mut field = plain.clone();
-                field.name = name.into();
+                field.name = format!("part_{i}");
                 field.offset = 2;
                 field.readonly = readonly;
+                field.bits = bits;
                 table.fields.push(field);
             }
             Gen3Adapter::from_profile(profile).map(|_| ())
         };
-        assert!(at_offset_2([false, false]).is_err());
-        assert!(at_offset_2([true, false]).is_ok());
+        let (low, top) = ((editable, Some((0, 7))), (editable, Some((7, 1))));
+        assert!(at_offset_2(&[(editable, None), (editable, None)]).is_err());
+        assert!(at_offset_2(&[(readonly, None), (editable, None)]).is_ok());
+        assert!(at_offset_2(&[low, (editable, Some((6, 2)))]).is_err());
+        assert!(at_offset_2(&[(editable, None), low, top]).is_err());
+        assert!(at_offset_2(&[(readonly, None), low, top]).is_ok());
     }
 
     #[test]

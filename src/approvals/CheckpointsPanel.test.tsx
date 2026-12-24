@@ -19,6 +19,11 @@ const saved = (id: string, rev: number, label: string): CheckpointRecord => ({
   created_at: 1,
 });
 
+const NAMES = new Map([
+  [1, { rev: 1, name: "The tide comes in sooner", byAgent: true }],
+  [3, { rev: 3, name: "Pier Ada: Level 12 to 21", byAgent: false }],
+]);
+
 function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
   const older = Array.from({ length: options.older ?? 0 }, (_, i) =>
     saved(`old-${i}`, 0, `Old ${i}`),
@@ -45,6 +50,7 @@ function setup(options: { fail?: string; ask?: boolean; older?: number } = {}) {
       client={client}
       projectId="p"
       headRev={3}
+      names={NAMES}
       activity={activity}
       onCommitted={on.committed}
       onBeforeCommit={(run) => (options.ask ? held.push(run) : run())}
@@ -74,6 +80,14 @@ describe("CheckpointsPanel", () => {
 
     pinned(saved("chk-2", 3, "Fair fight"));
     expect(await screen.findByRole("button", { name: "Restore Fair fight" })).toBeTruthy();
+  });
+
+  it("keeps the person's own name first, then what the version is called", async () => {
+    setup();
+    const row = (await restore()).closest("li");
+    expect(row?.querySelector("span")?.textContent).toBe(
+      "Before the boss The agent says: The tide comes in sooner v1",
+    );
   });
 
   it("restores only after unsaved edits were asked about", async () => {

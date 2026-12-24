@@ -5,7 +5,9 @@ import type { CheckpointRecord, StudioEvent } from "../ipc/types";
 import { RoomyList } from "../ui/RoomyList";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { VersionLine } from "./VersionLine";
 import { useCheckpoints } from "./useCheckpoints";
+import type { VersionNames } from "./useVersionNames";
 import { restoreCheckpoint, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
@@ -13,6 +15,7 @@ export interface CheckpointsPanelProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  readonly names: VersionNames;
   readonly activity: readonly StudioEvent[];
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onBeforeCommit: (run: () => void) => void;
@@ -93,11 +96,9 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
       <RoomyList className="crt-timeline-list" aria-label="Checkpoints">
         {items.map((item) => (
           <li key={item.id} className="crt-timeline-row">
-            <span>
-              <bdi>{item.label}</bdi>{" "}
-              <span className="wb-palette-meta crt-voice-counts">
-                {formatVersionLabel(item.rev)}
-              </span>
+            <span className="crt-checkpoint">
+              <bdi className="crt-checkpoint-name">{item.label}</bdi>{" "}
+              <VersionLine rev={item.rev} names={props.names} />
             </span>
             <Button
               variant="secondary"

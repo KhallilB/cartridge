@@ -26,6 +26,63 @@
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-control);
 }
+.crt-version,
+.crt-checkpoint {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+/* The buttons sit beside the name, or beside the number when a name needs the whole width. */
+.crt-timeline > .crt-timeline-list {
+  container: crt-versions / inline-size;
+}
+.crt-timeline .crt-timeline-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: center;
+  gap: 0 var(--crt-space-2);
+}
+.crt-timeline .crt-version {
+  display: contents;
+}
+.crt-timeline .crt-version > * {
+  grid-column: 1;
+}
+.crt-timeline .crt-version + .crt-inspector-buttons {
+  grid-area: 1 / 2 / span 2;
+}
+/* Without this the taller buttons push the name and its number apart. */
+.crt-timeline .crt-version-name:not(:last-child) {
+  align-self: end;
+}
+.crt-timeline .crt-version-number {
+  align-self: start;
+}
+@container crt-versions (width >= 360px) {
+  .crt-timeline .crt-version-name:last-child {
+    grid-row: span 2;
+    align-self: center;
+  }
+}
+@container crt-versions (width < 360px) {
+  .crt-timeline .crt-version-name {
+    grid-column: 1 / -1;
+  }
+  .crt-timeline .crt-version-name ~ .crt-version-number,
+  .crt-timeline .crt-version:has(> .crt-version-name) + .crt-inspector-buttons {
+    grid-row: 2;
+    align-self: center;
+  }
+}
+.crt-version-name,
+.crt-checkpoint-name {
+  overflow-wrap: anywhere;
+}
+.crt-version-number,
+.crt-checkpoint .crt-version {
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
 .crt-checkpoints {
   display: flex;
   flex-direction: column;

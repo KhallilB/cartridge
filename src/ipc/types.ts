@@ -227,6 +227,14 @@ export interface CheckpointRecord {
   readonly created_at: number;
 }
 
+/** What a saved version is called, as the runtime decides it. */
+export interface VersionName {
+  readonly rev: number;
+  readonly name: string;
+  /** An agent's own sentence, which Cartridge can't check. */
+  readonly byAgent: boolean;
+}
+
 export type CheckpointPinnedEvent = StudioEvent & {
   readonly kind: "checkpoint.pinned";
   readonly payload: CheckpointRecord;

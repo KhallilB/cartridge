@@ -377,6 +377,6 @@ describe("formatScriptRef", () => {
   it("formats script offset and pointer or reports none", () => {
     expect(formatScriptRef(0x00100020, 0x08100020)).toBe("0x00100020 (0x08100020)");
     expect(formatScriptRef(0, 0)).toBe("None");
-    expect(formatScriptRef(0, 0x02000000)).toBe("Not in this ROM (0x02000000)");
+    expect(formatScriptRef(0, 0x02000000)).toBe("Not in this game (0x02000000)");
   });
 });

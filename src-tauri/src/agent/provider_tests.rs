@@ -1,14 +1,17 @@
+use std::sync::{Arc, Mutex};
+
 use axum::body::Body;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use reqwest::Client;
-use serde_json::json;
+use serde_json::{json, Value};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::config::{AgentConfig, AgentError, ProviderKind, SecretString};
+use crate::agent::guidance::GUIDANCE;
 use crate::agent::providers::{http_client, stream_turn, test_connection, ChatMessage};
 use crate::runtime::registry::{CommandMeta, RiskLevel};
 
@@ -406,6 +409,48 @@ async fn a_reply_the_model_cut_short_is_an_error_not_a_finished_answer() {
 }
 
 #[tokio::test]
+async fn every_provider_sends_the_guidance() {
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&sent);
+    let base = spawn_mock(
+        Router::new().fallback(move |Json(body): Json<Value>| async move {
+            seen.lock().expect("lock").push(body);
+            "data: {}\n\n"
+        }),
+    )
+    .await;
+    for provider in [
+        ProviderKind::Anthropic,
+        ProviderKind::Gemini,
+        ProviderKind::OpenAi,
+        ProviderKind::OpenAiCompatible,
+    ] {
+        turn(&cfg(provider, &base), &[], &CancellationToken::new())
+            .await
+            .expect("turn");
+        let body = sent.lock().expect("lock").pop().expect("request");
+        match provider {
+            ProviderKind::Anthropic => {
+                assert_eq!(body["system"], GUIDANCE);
+                assert_eq!(body["messages"], json!([{"role": "user", "content": "hi"}]));
+            }
+            ProviderKind::Gemini => {
+                assert_eq!(body["systemInstruction"]["parts"][0]["text"], GUIDANCE);
+                assert_eq!(body["contents"][0]["parts"][0]["text"], "hi");
+            }
+            ProviderKind::OpenAi | ProviderKind::OpenAiCompatible => assert_eq!(
+                body["messages"],
+                json!([
+                    {"role": "system", "content": GUIDANCE},
+                    {"role": "user", "content": "hi"}
+                ]),
+                "{provider:?}"
+            ),
+        }
+    }
+}
+
+#[tokio::test]
 async fn gemini_tools_use_the_field_that_accepts_full_json_schema() {
     // Gemini's `parameters` rejects `additionalProperties`, which every command schema has.
     let base = spawn_mock(Router::new().route(
@@ -440,7 +485,6 @@ async fn gemini_tools_use_the_field_that_accepts_full_json_schema() {
 #[tokio::test]
 async fn redirects_never_carry_the_api_key_to_another_host() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
 
     let leaked = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&leaked);

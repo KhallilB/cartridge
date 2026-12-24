@@ -45,7 +45,7 @@ impl Drop for TempDir {
 
 fn build_env(tag: &str) -> (TempDir, Arc<CommandRegistry>, CommandContext, EventBus) {
     let dir = TempDir::new(tag);
-    let store = ProjectStore::open(&dir.0).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
     let events = EventBus::default();
     let now = Arc::new(AtomicI64::new(100));
     let writer = ProjectWriter::spawn_with_clock(
@@ -177,7 +177,8 @@ async fn checkpoint_pin_and_rewind_proposals_require_ui_commit_and_round_trip() 
                 "project_id": "p1",
                 "request_id": "req-edit-1",
                 "expected_revision": 0,
-                "patches": [{"offset": 0xC0, "bytes": [0xAB]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": 0xC0, "bytes": [0xAB]}]
             }),
             &ui_ctx,
         )

@@ -1,24 +1,29 @@
 import { Badge, Button } from "@kb.ui/react";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
-import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "../approvals/versionActions";
+import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
+import { RecordChange } from "../outcome/RecordChange";
+import type { ValueRowsProps } from "../outcome/ValueRows";
+import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model";
+import { scrollPaneTo } from "../outcome/showRow";
+import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
+import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { FIELD_RENDERERS } from "./fieldRenderers";
+import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
   type EntityRecord,
   type FieldValue,
+  type RecordDetail,
   buildChangedFields,
   buildEntityProposePayload,
   createDraft,
-  defaultFieldValue,
   discardDraft,
   fieldValuesEqual,
   resolveEditCapability,
@@ -32,33 +37,51 @@ export interface InspectorNotice {
   readonly type: "success";
 }
 
+/** What slides when a suggestion comes or goes. The footer stays at the pane's edge. */
+const PARTS = ":scope > :not(.crt-inspector-foot)";
+const NO_NAMES: ValueRowsProps["names"] = new Map();
+
 export interface SchemaInspectorProps {
   readonly projectId: string;
   readonly rev: number;
   readonly refreshing?: boolean;
   readonly schema: EntitySchema;
+  /** Every kind, for suggestions that change other records too. */
+  readonly schemas?: readonly EntitySchema[];
   readonly record: EntityRecord;
+  /** Limits this record adds to its schema's. */
+  readonly limits?: ValueRowsProps["limits"];
+  readonly names?: ValueRowsProps["names"];
+  /** What this record calls the values it holds. */
+  readonly ownNames?: RecordDetail["names"];
+  /** What the record looks like in the game, as it is saved. */
+  readonly outcome?: Outcome | null;
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
-  readonly scheme?: SchemeId;
   readonly proposals?: readonly ProposalSummary[];
   readonly agentFocus?: AgentFocus | null;
   readonly followAgent?: boolean;
+  /** Asked before the agent moves this pane; it may when this is missing. */
+  readonly canFollow?: () => boolean;
   readonly nowMs?: number;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  /** Wraps an approval here, since the new revision resets this draft. */
-  readonly onBeforeCommit?: (run: () => void) => void;
+  /** Wraps every save here, since a new version resets other edits. */
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
   readonly onReload?: () => void;
   readonly onNotify?: (notice: InspectorNotice) => void;
-  /** Reports whether leaving this entity would lose edits. */
-  readonly onUnsavedChange?: (unsaved: boolean) => void;
+  /** Reports whether leaving this record would lose its own edits, or those on a suggestion. */
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
 type SaveState =
-  | { readonly kind: "idle" | "saving" }
+  /** `waiting` lasts until After has caught up with the edits. */
+  | { readonly kind: "idle" | "waiting" | "saving" }
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
+
+const DRAFT = "draft";
+const CONFLICT = "Reload to see the latest version, then make your change again.";
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
@@ -67,15 +90,21 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
   const [discardEpoch, setDiscardEpoch] = useState(0);
+  /** Saved, but not in the record shown until the new version is read. */
+  const [savedFields, setSavedFields] = useState<EntityRecord["fields"]>({});
+  const [savedAt, setSavedAt] = useState<number>();
   const formRef = useRef<HTMLFormElement>(null);
+  useMakeRoom(formRef, PARTS);
+  const statusRef = useRef<HTMLOutputElement>(null);
+  const { limits = {}, names = NO_NAMES, followAgent, canFollow } = p;
   const isAgentFocused =
     p.agentFocus?.schemaId === p.schema.id && p.agentFocus?.entityId === p.record.id;
   const focusSeq = p.agentFocus?.seq ?? 0;
 
   useEffect(() => {
-    if (p.followAgent && isAgentFocused && focusSeq > 0)
-      formRef.current?.scrollIntoView?.({ block: "nearest" });
-  }, [p.followAgent, isAgentFocused, focusSeq]);
+    if (!followAgent || !isAgentFocused || focusSeq === 0 || !formRef.current) return;
+    if (canFollow?.() ?? true) scrollPaneTo(formRef.current);
+  }, [followAgent, canFollow, isAgentFocused, focusSeq]);
 
   // Reset local draft synchronously on entity/revision change without useEffect mirroring.
   if (prevKey !== idKey) {
@@ -84,24 +113,66 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     setRawErrs({});
     setDiscardEpoch((n) => n + 1);
     setSaveState({ kind: "idle" });
+    if (Object.keys(savedFields).length > 0) setSavedAt(p.rev);
+    setSavedFields({});
   }
 
   const activeFields = p.schema.fields.filter((f) => Object.hasOwn(draft.baseline, f.name));
   const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const modelErrs = validateDraft(activeSchema, draft);
-  const hasRawErrs = Object.keys(rawErrs).length > 0;
-  const hasErrs = Object.keys(modelErrs).length > 0 || hasRawErrs;
-  const dirty = draft.dirtyFields.size;
-  const saving = saveState.kind === "saving";
+  const changedFields = buildChangedFields(activeSchema, draft);
+  const schemas = useMemo(() => [p.schema], [p.schema]);
+  const target = { schemaId: p.schema.id, entityId: p.record.id };
+  const edited = { ...savedFields, ...changedFields };
+  const preview = usePreview(
+    p.client,
+    p.projectId,
+    p.rev,
+    Object.keys(edited).length > 0 ? [{ ...target, fields: edited }] : [],
+    undefined,
+    schemas,
+  );
+  const [answer] = latestRecords(preview);
+  const shown: PreviewRecord = answer ?? {
+    schema_id: p.schema.id,
+    entity_id: p.record.id,
+    before: { record: p.record, names: p.ownNames ?? {}, limits, outcome: p.outcome ?? null },
+    after: null,
+    notes: [],
+    error: null,
+    edits: {},
+  };
+  const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
+  const refused = preview.status === "ready" && shown.error !== null;
+  const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
+  const errors = Object.fromEntries(
+    Object.entries({ ...validateDraft(activeSchema, draft, limits), ...rawErrs }).filter(([name]) =>
+      isKept(name),
+    ),
+  );
+  const hasErrs = Object.keys(errors).length > 0 || refused;
+  const allChanges = [...new Set([...draft.dirtyFields, ...Object.keys(rawErrs)])];
+  // While a member is on its way back, its edits are the only ones left, and still count.
+  const changes = allChanges.filter(isKept).length || allChanges.length;
+  const saving = saveState.kind === "waiting" || saveState.kind === "saving";
   const locked = saving || p.refreshing === true;
-  const { onUnsavedChange } = p;
-  const unsaved = dirty > 0 || hasRawErrs;
+  const { onUnsavedChange, onBeforeCommit = (run: () => void) => run() } = p;
+  const unsaved = changes > 0;
+  const canDecide = unsaved || saving;
 
   useEffect(() => {
-    onUnsavedChange?.(unsaved);
-    return () => onUnsavedChange?.(false);
+    onUnsavedChange?.(DRAFT, unsaved);
+    return () => onUnsavedChange?.(DRAFT, false);
   }, [onUnsavedChange, unsaved]);
+
+  // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
+  useEffect(() => {
+    if (!canDecide) return;
+    return () => {
+      if (document.activeElement === document.body)
+        statusRef.current?.focus({ preventScroll: true });
+    };
+  }, [canDecide]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
@@ -119,24 +190,25 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       return prev[name] === err ? prev : { ...prev, [name]: err };
     });
 
-  const handleSave = async (e: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    const fields = buildChangedFields(activeSchema, draft);
-    const count = Object.keys(fields).length;
-    if (!editCap.editable || !p.client || locked || hasErrs || count === 0) return;
+    if (!editCap.editable || !p.client || locked || hasErrs || changes === 0) return;
+    onBeforeCommit(() => setSaveState({ kind: "waiting" }), DRAFT, statusRef);
+  };
 
+  const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
     setSaveState({ kind: "saving" });
+    const count = Object.keys(fields).length;
     const reqId = newRequestId("edit");
     try {
-      const res = await p.client.invokeCommand(
+      const res = await client.invokeCommand(
         "entity_propose",
         buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
       );
-      const pid = proposalIdOf(res);
-      if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
-      const nextRev = revisionOf(await commitStaged(p.client, p.projectId, pid), p.rev + 1);
+      const nextRev = revisionOf(await commitEdit(client, p.projectId, res), p.rev + 1);
+      setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
-        const baseline = { ...prev.baseline, ...fields };
+        const baseline = { ...prev.baseline, ...changedFields };
         const dirtyFields = new Set(
           Object.entries(prev.values)
             .filter(([k, v]) => !fieldValuesEqual(baseline[k], v))
@@ -149,18 +221,29 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       setSaveState({ kind: "idle" });
       p.onNotify?.({
         title: `Saved as ${formatVersionLabel(nextRev)}`,
-        description: `Changed ${count} ${count === 1 ? "field" : "fields"}.`,
+        description: `${count} ${count === 1 ? "change" : "changes"} to ${p.title ?? p.schema.label}.`,
         type: "success",
       });
     } catch (err) {
       const { code, message } = parseErrorPayload(err);
       setSaveState(
         code === "REVISION_CONFLICT"
-          ? { kind: "conflict", title: "The game changed while you were editing.", message }
+          ? {
+              kind: "conflict",
+              title: "The game changed while you were editing.",
+              message: CONFLICT,
+            }
           : { kind: "error", title: "Not saved.", message },
       );
     }
   };
+
+  // Only what After shows is saved. If it can't be shown at all, every edit is.
+  useEffect(() => {
+    if (saveState.kind !== "waiting" || updating) return;
+    if (hasErrs || !p.client) setSaveState({ kind: "idle" });
+    else void save(p.client, preview.status === "ready" ? shown.edits : edited);
+  });
 
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
@@ -183,7 +266,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     <form
       ref={formRef}
       className="crt-inspector"
-      onSubmit={handleSave}
+      // The browser would refuse a value that was already past its limit; validateDraft allows it.
+      noValidate
+      onSubmit={handleSubmit}
       aria-label={`${p.schema.label} record`}
       aria-busy={p.refreshing || undefined}
       data-agent-focused={isAgentFocused ? "true" : undefined}
@@ -210,91 +295,93 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             </Badge>
           </ActionTooltip>
         )}
-        {dirty > 0 && (
-          <Badge tone="info" appearance="chip" mono preserveCase>
-            {dirty} unsaved
-          </Badge>
-        )}
       </header>
       {!editCap.editable && (
-        <SlimAlert tone="warning" title="Read only.">
+        <SlimAlert tone="warning" title="Can't be changed.">
           {editCap.reason}
         </SlimAlert>
       )}
-      {notice}
       {p.proposals?.length ? (
         <ProposalReviewBar
           projectId={p.projectId}
           headRev={p.rev}
           schema={p.schema}
+          schemas={p.schemas}
           record={p.record}
           subject={p.title}
           proposals={p.proposals}
           client={p.client}
-          scheme={p.scheme}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={p.onBeforeCommit}
+          onBeforeApprove={(id, run) => onBeforeCommit(run, id, statusRef)}
+          onUnsavedChange={onUnsavedChange}
+          focusAfter={statusRef}
           onRejected={() => p.onReload?.()}
         />
       ) : null}
-      <div className="crt-inspector-fields">
-        {activeFields.map((field) => {
-          const hasRawBuffer =
-            field.field_type.kind === "pointer" || field.field_type.kind === "bytes";
-          return (
-            <div key={hasRawBuffer ? `${field.name}:${discardEpoch}` : field.name}>
-              {FIELD_RENDERERS[field.field_type.kind]({
-                field,
-                value: draft.values[field.name] ?? defaultFieldValue(field),
-                error: rawErrs[field.name] ?? modelErrs[field.name],
-                readOnly: !editCap.editable || locked,
-                onChange: (next) => onFieldChange(field.name, next),
-                onRawError,
-                scheme: p.scheme,
-              })}
-            </div>
-          );
-        })}
-      </div>
-      <div className="crt-inspector-bar crt-inspector-foot">
-        <span className="wb-palette-meta crt-voice-counts">
-          {p.refreshing
-            ? "Updating record…"
-            : dirty > 0
-              ? `${dirty} unsaved ${dirty === 1 ? "edit" : "edits"}`
-              : "No unsaved edits"}
-        </span>
-        <div className="crt-inspector-buttons">
-          <ActionTooltip label="Discard unsaved changes">
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              disabled={!editCap.editable || (dirty === 0 && !hasRawErrs) || locked}
-              onClick={() => {
-                setDraft((prev) => discardDraft(prev));
-                setRawErrs({});
-                setDiscardEpoch((n) => n + 1);
-                setSaveState({ kind: "idle" });
-              }}
-            >
-              Discard
-            </Button>
-          </ActionTooltip>
-          <ActionTooltip label="Save changes">
-            <Button
-              type="submit"
-              variant="primary"
-              size="sm"
-              loading={saving}
-              disabled={!editCap.editable || !p.client || dirty === 0 || hasErrs || locked}
-            >
-              Save
-            </Button>
-          </ActionTooltip>
+      <RecordChange
+        schema={activeSchema}
+        preview={shown}
+        failed={preview.status === "failed" ? preview.message : null}
+        updating={updating}
+        values={draft.values}
+        names={names}
+        pictures={{ client: p.client, projectId: p.projectId, rev: p.rev }}
+        errors={errors}
+        source="you"
+        locked={!editCap.editable || locked}
+        waiting={editCap.editable && locked}
+        saved={false}
+        savedAt={savedAt}
+        onChange={onFieldChange}
+        onRawError={onRawError}
+        epoch={discardEpoch}
+      />
+      {(editCap.editable || p.refreshing || notice) && (
+        <div className="crt-inspector-foot">
+          {notice}
+          <div className="crt-inspector-bar">
+            <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
+              {p.refreshing
+                ? "Updating…"
+                : unsaved
+                  ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
+                  : "No changes"}
+            </output>
+            {canDecide && (
+              <div className="crt-inspector-buttons">
+                <ActionTooltip label="Discard unsaved changes">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={locked}
+                    onClick={() => {
+                      setDraft((prev) => discardDraft(prev));
+                      setRawErrs({});
+                      setDiscardEpoch((n) => n + 1);
+                      setSaveState({ kind: "idle" });
+                    }}
+                  >
+                    Discard
+                  </Button>
+                </ActionTooltip>
+                <ActionTooltip label="Save changes">
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="sm"
+                    loading={saving}
+                    disabled={!p.client || hasErrs || locked}
+                  >
+                    Save
+                  </Button>
+                </ActionTooltip>
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </form>
   );
 }

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { CartridgeRendererPort } from "../cast/types";
+import type { CartridgeRendererPort, CartridgeShotUniforms } from "../cast/types";
+import { useMotionPreference } from "../motionPreference";
 import { CartridgeDock } from "./CartridgeDock";
 import { resetActiveCartridgeCountForTests } from "./CartridgeObject";
 import type { DockRendererPort, DockUniforms } from "./dockShader";
@@ -11,6 +12,9 @@ afterEach(() => {
   cleanup();
   resetActiveCartridgeCountForTests();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+  delete document.documentElement.dataset.motion;
 });
 
 const SAMPLE_REVS: readonly RevisionEntry[] = [
@@ -115,4 +119,61 @@ describe("CartridgeDock", () => {
     );
     expect(container.querySelector('[data-seated="true"]')).toBeTruthy();
   });
+
+  it.each(["the app's switch", "the system setting"])(
+    "settles a cartridge that is already moving when %s turns motion off",
+    async (source) => {
+      vi.stubGlobal("localStorage", window.sessionStorage);
+      const media = Object.assign(new EventTarget(), { matches: false });
+      Object.defineProperty(window, "matchMedia", { writable: true, value: () => media });
+      const frames: FrameRequestCallback[] = [];
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => frames.push(cb));
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+        frames[id - 1] = () => {};
+      });
+      const docks: DockUniforms[] = [];
+      const shots: CartridgeShotUniforms[] = [];
+      const port = { mount: () => true, resize: () => {}, dispose: () => {} };
+      const dockFactory = (): DockRendererPort => ({ ...port, render: (u) => docks.push(u) });
+      const cartFactory = (): CartridgeRendererPort => ({ ...port, render: (u) => shots.push(u) });
+      function App({ seated, revisions }: { seated: boolean; revisions: typeof SAMPLE_REVS }) {
+        const { toggle } = useMotionPreference();
+        return (
+          <>
+            <button type="button" onClick={toggle}>
+              Reduce motion
+            </button>
+            <CartridgeDock
+              name="Homebrew Demo"
+              artSrc={null}
+              scheme="cobalt"
+              revisions={revisions}
+              seated={seated}
+              dockRendererFactory={dockFactory}
+              cartridgeRendererFactory={cartFactory}
+            />
+          </>
+        );
+      }
+      const { rerender } = render(<App seated={false} revisions={SAMPLE_REVS} />);
+      const added = [...SAMPLE_REVS, { id: "r3", index: 2, provenance: "user" as const }];
+      rerender(<App seated revisions={added} />);
+      act(() => {
+        for (const frame of frames.splice(0)) frame(16);
+      });
+      expect(docks.at(-1)?.seat).toBeLessThan(2);
+      expect(shots.at(-1)?.ribShift).toBeGreaterThan(0);
+
+      await act(async () => {
+        if (source === "the app's switch") {
+          fireEvent.click(screen.getByRole("button", { name: "Reduce motion" }));
+        } else {
+          media.matches = true;
+          media.dispatchEvent(new Event("change"));
+        }
+      });
+      expect(docks.at(-1)?.seat).toBe(2);
+      expect(shots.at(-1)?.ribShift).toBe(0);
+    },
+  );
 });

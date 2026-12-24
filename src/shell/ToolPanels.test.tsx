@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
@@ -78,7 +78,9 @@ function setup(options: {
   );
   const { rerender } = render(view(options.tool));
   const show = (tool: ToolId, headRev?: number) => rerender(view(tool, headRev));
-  const params = () => invokeCommand.mock.calls.map(([, p]) => p);
+  // Without the versions' names, which both version lists ask for alongside.
+  const params = () =>
+    invokeCommand.mock.calls.filter(([n]) => n !== "revision_list").map(([, p]) => p);
   const count = (name: string) => invokeCommand.mock.calls.filter(([n]) => n === name).length;
   return { onOpenTool, show, params, count };
 }
@@ -367,5 +369,43 @@ describe("Map", () => {
     await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(count("entity_search")).toBe(1);
+  });
+});
+
+describe("Version names", () => {
+  it("come from one request for the version list, Changes and Checkpoints", async () => {
+    const checkpoint = {
+      id: "c",
+      project_id: "p-1",
+      rev: 1,
+      label: "Fair fight",
+      kind: "manual",
+      summary: "",
+      blob_sha256: "0",
+      created_at: 1,
+    };
+    const { count, show } = setup({
+      tool: "changes",
+      headRev: 1,
+      respond: (name, p) => {
+        if (name === "revision_list") {
+          return ["The original game", "Moss Guard: Level 8 to 21"].map((name, rev) => ({
+            rev,
+            name,
+            name_by_agent: false,
+          }));
+        }
+        if (name !== "checkpoint_list") return region({ ...p, offset: 0, len: 16 });
+        const page = { total: 1, offset: 0, limit: 50, truncated: false, next_offset: null };
+        return { project_id: "p-1", items: [checkpoint], ...page };
+      },
+    });
+    const versions = within(screen.getByRole("region", { name: "Versions" }));
+    expect(await versions.findByText("Moss Guard: Level 8 to 21")).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /^To/ }).textContent).toContain("Moss Guard");
+    show("checkpoints");
+    const row = (await screen.findByText("Fair fight")).closest("li");
+    expect(row?.textContent).toContain("Moss Guard: Level 8 to 21 v1");
+    expect(count("revision_list")).toBe(1);
   });
 });

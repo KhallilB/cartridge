@@ -21,8 +21,10 @@ function subscribe(listener: () => void) {
   return () => media?.removeEventListener("change", listener);
 }
 
+/** What the stylesheets go by, which already counts the system setting. */
 export function prefersReducedMotion() {
-  return readPreference() === "reduced" || systemReduced();
+  const { motion } = document.documentElement.dataset;
+  return motion === undefined ? systemReduced() : motion === "reduced";
 }
 
 export function useMotionPreference() {
@@ -42,4 +44,19 @@ export function useMotionPreference() {
     document.documentElement.dataset.motion = reduced ? "reduced" : "auto";
   }, [reduced]);
   return { reduced, system, toggle };
+}
+
+function subscribeToEither(listener: () => void) {
+  const stop = subscribe(listener);
+  const root = new MutationObserver(listener);
+  root.observe(document.documentElement, { attributeFilter: ["data-motion"] });
+  return () => {
+    stop();
+    root.disconnect();
+  };
+}
+
+/** For what is drawn by hand: also changes while something is already moving. */
+export function useReducedMotion() {
+  return useSyncExternalStore(subscribeToEither, prefersReducedMotion);
 }

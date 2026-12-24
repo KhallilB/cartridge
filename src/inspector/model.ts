@@ -2,19 +2,29 @@ import type {
   CapabilityDescriptor,
   EntitySchema,
   FieldDescriptor,
+  NumberKind,
   ParseResult,
 } from "../ipc/types";
+import type { FieldLimit } from "../outcome/model";
 
 export type FieldValue =
-  | { readonly kind: "u8" | "u16" | "u32" | "pointer"; readonly value: number }
+  | { readonly kind: NumberKind | "pointer"; readonly value: number }
   | { readonly kind: "bool"; readonly value: boolean }
-  | { readonly kind: "text" | "enum"; readonly value: string }
+  | { readonly kind: "text" | "enum" | "entity_ref"; readonly value: string }
   | { readonly kind: "bytes"; readonly value: readonly number[] };
 
 export type EntityRecord = {
   readonly schema_id: string;
   readonly id: string;
   readonly fields: Readonly<Record<string, FieldValue>>;
+  /** What the record list calls it, when the reply says. */
+  readonly label?: string;
+};
+/** One record with the names behind its numbers and the limits it adds to its schema's. */
+export type RecordDetail = {
+  readonly record: EntityRecord;
+  readonly names: Readonly<Record<string, string>>;
+  readonly limits: Readonly<Record<string, FieldLimit>>;
 };
 export type InspectorDraft = {
   readonly baseline: Readonly<Record<string, FieldValue>>;
@@ -23,13 +33,24 @@ export type InspectorDraft = {
 };
 export type EditCapability = { readonly editable: boolean; readonly reason: string | null };
 
-const INT_MAX = { u8: 255, u16: 65535, u32: 4294967295, pointer: 4294967295 } as const;
+/** What each kind of number can hold. */
+const NUMBER_RANGE: Readonly<Record<NumberKind, { readonly min: number; readonly max: number }>> = {
+  u8: { min: 0, max: 255 },
+  u16: { min: 0, max: 65535 },
+  u32: { min: 0, max: 4294967295 },
+  i8: { min: -128, max: 127 },
+  i16: { min: -32768, max: 32767 },
+};
+const MAX_POINTER = 4294967295;
+export const isNumberKind = (kind: string): kind is NumberKind => Object.hasOwn(NUMBER_RANGE, kind);
 const PTR_RE = /^(?:0x)?([0-9a-fA-F]{1,8})$/;
 const HEX_RE = /^[0-9a-fA-F]*$/;
-const isObj = (v: unknown): v is Record<string, unknown> =>
+export const isObj = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
-const inRange = (v: unknown, max: number): v is number =>
-  typeof v === "number" && Number.isSafeInteger(v) && v >= 0 && v <= max;
+const isWhole = (v: unknown): v is number => Number.isSafeInteger(v);
+const inRange = (v: unknown, max: number, min = 0): v is number =>
+  isWhole(v) && v >= min && v <= max;
+export const isCount = (v: unknown): v is number => inRange(v, Number.MAX_SAFE_INTEGER);
 
 export const formatPointer = (n: number) =>
   `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
@@ -55,23 +76,26 @@ export const parseBytesText = (raw: string, len: number): ParseResult<FieldValue
 
 export const resolveIntBounds = (f: FieldDescriptor) => {
   const k = f.field_type.kind;
-  if (k !== "u8" && k !== "u16" && k !== "u32") return null;
+  if (!isNumberKind(k)) return null;
+  const { min, max } = NUMBER_RANGE[k];
   return {
-    min: f.constraints.min !== null ? Math.max(0, f.constraints.min) : 0,
-    max: f.constraints.max !== null ? Math.min(INT_MAX[k], f.constraints.max) : INT_MAX[k],
+    min: Math.max(min, f.constraints.min ?? min),
+    max: Math.min(max, f.constraints.max ?? max),
   };
 };
 
-export const defaultFieldValue = (f: FieldDescriptor): FieldValue => {
-  const ft = f.field_type;
-  if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32")
-    return { kind: ft.kind, value: f.constraints.min ?? 0 };
-  if (ft.kind === "bool") return { kind: "bool", value: false };
-  if (ft.kind === "text") return { kind: "text", value: "" };
-  if (ft.kind === "pointer") return { kind: "pointer", value: 0 };
-  if (ft.kind === "enum") return { kind: "enum", value: ft.variants[0] ?? "" };
-  return { kind: "bytes", value: new Array<number>(ft.len).fill(0) };
-};
+/** The field as this record allows it: the record's own limit replaces the schema's. */
+export const withLimit = (f: FieldDescriptor, limit?: FieldLimit): FieldDescriptor =>
+  limit
+    ? {
+        ...f,
+        constraints: {
+          ...f.constraints,
+          min: limit.min ?? f.constraints.min,
+          max: limit.max ?? f.constraints.max,
+        },
+      }
+    : f;
 
 export const fieldValuesEqual = (a?: FieldValue, b?: FieldValue): boolean =>
   !!a &&
@@ -103,12 +127,35 @@ export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
   dirtyFields: new Set(),
 });
 
-/** A record's own name when its schema has a text field for one. */
+/** Its name in the record list, or its first text, or its kind and number. */
 export function recordLabel(schema: EntitySchema | undefined, record: EntityRecord): string {
+  const listed = record.label?.trim();
+  if (listed) return listed;
   const named = schema?.fields.find((f) => f.field_type.kind === "text");
   const value = named && record.fields[named.name];
   const name = value?.kind === "text" ? value.value.trim() : "";
   return name || `${schema?.label ?? record.schema_id} ${record.id}`;
+}
+
+/**
+ * Names for records shown together. Any that share one also get their numbers, and so do those in
+ * `shared`, whose name another record in the game has.
+ */
+export function recordLabels(
+  schemas: readonly EntitySchema[],
+  records: readonly EntityRecord[],
+  shared?: ReadonlySet<EntityRecord>,
+): readonly string[] {
+  const named = records.map((record) => {
+    const schema = schemas.find((s) => s.id === record.schema_id);
+    const number = `record ${record.id} in ${schema?.label ?? record.schema_id}`;
+    return { label: recordLabel(schema, record), number, isShared: shared?.has(record) };
+  });
+  const uses = new Map<string, number>();
+  for (const { label } of named) uses.set(label, (uses.get(label) ?? 0) + 1);
+  return named.map(({ label, number, isShared }) =>
+    isShared || (uses.get(label) ?? 0) > 1 ? `${label} (${number})` : label,
+  );
 }
 
 export function validateFieldValue(
@@ -117,35 +164,41 @@ export function validateFieldValue(
   base?: FieldValue,
 ): string | null {
   const ft = f.field_type;
-  if (!v || v.kind !== ft.kind) return `Expected ${ft.kind}`;
+  if (!v || v.kind !== ft.kind) return "This is the wrong kind of value";
   if (f.constraints.readonly && base)
-    return fieldValuesEqual(base, v) ? null : "This field is read only";
-  if (ft.kind === "u8" || ft.kind === "u16" || ft.kind === "u32") {
+    return fieldValuesEqual(base, v) ? null : "This can't be changed";
+  if (isNumberKind(ft.kind)) {
     const b = resolveIntBounds(f);
     if (typeof v.value !== "number" || !Number.isSafeInteger(v.value))
       return "Must be a whole number";
-    if (b && (v.value < b.min || v.value > b.max)) return `Must be between ${b.min} and ${b.max}`;
+    if (b && (v.value < b.min || v.value > b.max)) return `Must be ${b.min} to ${b.max}`;
   } else if (ft.kind === "text" && v.kind === "text" && v.value.length > ft.max_len) {
-    return `Must be at most ${ft.max_len} characters`;
+    return `Can have at most ${ft.max_len} characters`;
   } else if (ft.kind === "enum" && v.kind === "enum" && !ft.variants.includes(v.value)) {
-    return "Pick an option from the list";
-  } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, INT_MAX.pointer)) {
-    return "Must be a 32-bit address";
+    return "Choose one from the list";
+  } else if (ft.kind === "pointer" && v.kind === "pointer" && !inRange(v.value, MAX_POINTER)) {
+    return "Must be an address, such as 0x08000000";
   } else if (ft.kind === "bytes" && v.kind === "bytes") {
-    if (v.value.length !== ft.len) return `Must contain ${ft.len} bytes`;
+    if (v.value.length !== ft.len) return `Needs ${ft.len} bytes`;
     if (v.value.some((x) => !inRange(x, 255))) return "Each byte must be 0 to 255";
   }
   return null;
 }
 
+/** Values as they were loaded are never errors, even past a limit, so the rest can still save. */
 export function validateDraft(
   s: EntitySchema,
   d: InspectorDraft,
+  limits: Readonly<Record<string, FieldLimit>> = {},
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const f of s.fields) {
-    const err = validateFieldValue(f, d.values[f.name], d.baseline[f.name]);
-    if (err) out[f.name] = err;
+    const value = d.values[f.name];
+    const base = d.baseline[f.name];
+    if (fieldValuesEqual(base, value)) continue;
+    const limit = limits[f.name];
+    const err = validateFieldValue(withLimit(f, limit), value, base);
+    if (err) out[f.name] = limit?.reason ? `${err}. ${limit.reason}` : err;
   }
   return out;
 }
@@ -189,20 +242,25 @@ export const resolveEditCapability = (caps: readonly CapabilityDescriptor[]): Ed
   const cap = caps.find((c) => c.kind === "entity_edit");
   return cap?.available
     ? { editable: true, reason: null }
-    : { editable: false, reason: cap?.reason ?? "Records can't be edited here." };
+    : { editable: false, reason: cap?.reason ?? "Cartridge can only read this game's records" };
 };
 
 export function parseWireField(raw: unknown): ParseResult<FieldValue> {
   if (!isObj(raw) || typeof raw.kind !== "string")
     return { ok: false, error: "invalid FieldValue" };
-  if (raw.kind === "u8" || raw.kind === "u16" || raw.kind === "u32" || raw.kind === "pointer") {
-    return inRange(raw.value, INT_MAX[raw.kind])
+  if (isNumberKind(raw.kind) || raw.kind === "pointer") {
+    const { min, max } =
+      raw.kind === "pointer" ? { min: 0, max: MAX_POINTER } : NUMBER_RANGE[raw.kind];
+    return inRange(raw.value, max, min)
       ? { ok: true, value: { kind: raw.kind, value: raw.value } }
       : { ok: false, error: `invalid ${raw.kind}` };
   }
   if (raw.kind === "bool" && typeof raw.value === "boolean")
     return { ok: true, value: { kind: "bool", value: raw.value } };
-  if ((raw.kind === "text" || raw.kind === "enum") && typeof raw.value === "string") {
+  if (
+    (raw.kind === "text" || raw.kind === "enum" || raw.kind === "entity_ref") &&
+    typeof raw.value === "string"
+  ) {
     return { ok: true, value: { kind: raw.kind, value: raw.value } };
   }
   if (raw.kind === "bytes" && Array.isArray(raw.value) && raw.value.every((n) => inRange(n, 255))) {
@@ -229,46 +287,92 @@ function parseEntityRecord(raw: unknown): ParseResult<EntityRecord> {
   return { ok: true, value: { schema_id: raw.schema_id, id: raw.id, fields } };
 }
 
-export function parseEntityGetResponse(raw: unknown): ParseResult<{
-  readonly project_id: string;
-  readonly rev: number;
-  readonly record: EntityRecord;
-}> {
+export const withListedName = (record: EntityRecord, label: unknown): EntityRecord =>
+  typeof label === "string" ? { ...record, label } : record;
+
+function parseFieldNames(raw: unknown): ParseResult<Readonly<Record<string, string>>> {
+  if (!isObj(raw)) return { ok: false, error: "invalid record" };
+  const names: Record<string, string> = {};
+  for (const [field, name] of Object.entries(raw)) {
+    if (typeof name !== "string") return { ok: false, error: `invalid name for ${field}` };
+    names[field] = name;
+  }
+  return { ok: true, value: names };
+}
+
+const isLimitEnd = (v: unknown): v is number | null => v === null || isWhole(v);
+
+/** Names and limits are optional: a reply without them still opens as plain numbers. */
+export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
+  if (!isObj(raw)) return { ok: false, error: "invalid record" };
+  const record = parseEntityRecord(raw.record);
+  if (!record.ok) return record;
+  const { names: rawNames = {}, limits: rawLimits = {} } = raw;
+  if (!isObj(rawLimits)) return { ok: false, error: "invalid record" };
+  const names = parseFieldNames(rawNames);
+  if (!names.ok) return names;
+  const limits: Record<string, FieldLimit> = {};
+  for (const [field, limit] of Object.entries(rawLimits)) {
+    if (
+      !isObj(limit) ||
+      !isLimitEnd(limit.min) ||
+      !isLimitEnd(limit.max) ||
+      !(limit.reason === null || typeof limit.reason === "string")
+    )
+      return { ok: false, error: `invalid limit for ${field}` };
+    limits[field] = { min: limit.min, max: limit.max, reason: limit.reason };
+  }
+  return { ok: true, value: { record: record.value, names: names.value, limits } };
+}
+
+export function parseEntityGetResponse(
+  raw: unknown,
+): ParseResult<{ readonly project_id: string; readonly rev: number } & RecordDetail> {
   if (
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
     !raw.project_id.trim() ||
-    !inRange(raw.rev, Number.MAX_SAFE_INTEGER)
+    !isCount(raw.rev)
   ) {
     return { ok: false, error: "invalid EntityGetResponse" };
   }
-  const record = parseEntityRecord(raw.record);
-  if (!record.ok) return record;
-  return {
-    ok: true,
-    value: { project_id: raw.project_id, rev: raw.rev, record: record.value },
-  };
+  const detail = parseRecordDetail(raw);
+  if (!detail.ok) return detail;
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, ...detail.value } };
 }
 
 export function parseEntityGetBatchResponse(raw: unknown): ParseResult<{
   readonly project_id: string;
   readonly rev: number;
   readonly records: readonly EntityRecord[];
+  /** In record order. Empty when the reply has no names. */
+  readonly names: readonly Readonly<Record<string, string>>[];
 }> {
   if (
     !isObj(raw) ||
     typeof raw.project_id !== "string" ||
     !raw.project_id.trim() ||
-    !inRange(raw.rev, Number.MAX_SAFE_INTEGER) ||
+    !isCount(raw.rev) ||
     !Array.isArray(raw.records)
   ) {
     return { ok: false, error: "invalid EntityGetBatchResponse" };
   }
+  const { labels = [] } = raw;
+  if (!Array.isArray(labels)) return { ok: false, error: "invalid labels" };
   const records: EntityRecord[] = [];
-  for (const item of raw.records) {
+  for (const [i, item] of raw.records.entries()) {
     const record = parseEntityRecord(item);
     if (!record.ok) return record;
-    records.push(record.value);
+    records.push(withListedName(record.value, labels[i]));
   }
-  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
+  const { names: rawNames = [] } = raw;
+  if (!Array.isArray(rawNames) || (rawNames.length > 0 && rawNames.length !== records.length))
+    return { ok: false, error: "invalid names" };
+  const names: Readonly<Record<string, string>>[] = [];
+  for (const item of rawNames) {
+    const parsed = parseFieldNames(item);
+    if (!parsed.ok) return parsed;
+    names.push(parsed.value);
+  }
+  return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records, names } };
 }

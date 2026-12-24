@@ -1,18 +1,21 @@
 import { Button, Input } from "@kb.ui/react";
 import { type FormEvent, useState } from "react";
 import type { StudioClient } from "../ipc/client";
-import { parseErrorPayload } from "../ipc/contracts";
 import type { CheckpointRecord, StudioEvent } from "../ipc/types";
+import { RoomyList } from "../ui/RoomyList";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { VersionLine } from "./VersionLine";
 import { useCheckpoints } from "./useCheckpoints";
-import { restoreCheckpoint } from "./versionActions";
+import type { VersionNames } from "./useVersionNames";
+import { restoreCheckpoint, whyNotSaved } from "./versionActions";
 import "./timeline.css";
 
 export interface CheckpointsPanelProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  readonly names: VersionNames;
   readonly activity: readonly StudioEvent[];
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onBeforeCommit: (run: () => void) => void;
@@ -35,7 +38,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
     try {
       await task();
     } catch (err) {
-      setFailure({ title, message: parseErrorPayload(err).message });
+      setFailure({ title, message: whyNotSaved(err) });
     } finally {
       setBusy(null);
     }
@@ -90,14 +93,12 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
       {!listError && items.length === 0 && (
         <p className="wb-empty">No checkpoints yet. Save one before a change you might undo.</p>
       )}
-      <ol className="crt-timeline-list" aria-label="Checkpoints">
+      <RoomyList className="crt-timeline-list" aria-label="Checkpoints">
         {items.map((item) => (
           <li key={item.id} className="crt-timeline-row">
-            <span>
-              {item.label}{" "}
-              <span className="wb-palette-meta crt-voice-counts">
-                {formatVersionLabel(item.rev)}
-              </span>
+            <span className="crt-checkpoint">
+              <bdi className="crt-checkpoint-name">{item.label}</bdi>{" "}
+              <VersionLine rev={item.rev} names={props.names} />
             </span>
             <Button
               variant="secondary"
@@ -111,7 +112,7 @@ export function CheckpointsPanel(props: CheckpointsPanelProps) {
             </Button>
           </li>
         ))}
-      </ol>
+      </RoomyList>
       {total > items.length && (
         <p className="wb-palette-meta">
           Showing the newest {items.length} of {total}.

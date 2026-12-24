@@ -27,14 +27,18 @@ waveboard task pickup CRT-1 --worktree .claude/worktrees/crt-1-libmgba-ffi
 
 ## 3. Rules to keep the repo healthy
 
-- **Never commit retail ROMs, saves, or patches.** `.gitignore` blocks `*.gba`, `*.sav`, and `*.bps`. All automated tests use original clean-room homebrew fixtures in `fixtures/`.
+- **Never commit retail ROMs, saves, or patches.** `.gitignore` blocks `*.gba`, `*.sav`, and `*.bps`. All automated tests use original clean-room homebrew fixtures in `fixtures/`; see `AGENTS.md` for opt-in real-game tests.
 - **Respect seams in `waveboard.json`:** Do not run two parallel branches that edit the same seam (`command-registry`, `sqlite-schema`, or `web-shell`).
 - **Keep PRs small:** Target under 400 production lines per PR and fill out `.github/PULL_REQUEST_TEMPLATE.md` with `Closes: CRT-<id>`. When merging a stacked PR with `gh pr merge --delete-branch`, retarget the child PR's base to `main` first so GitHub does not auto-close it.
 - **Sync `@kb.ui/*` `0.15` prereleases:** Run `npm run kbui:sync` followed by `npm run typecheck && npm run lint && npm test && npm run build` whenever `kbui` publishes a new `0.15.0-next.N`.
 - **Run local review before pushing:** Before opening a PR, run a local review pass (`review-loop-local review-only` against `origin/main..HEAD`) checking your diff against `docs/review-guidelines.md` and the touched directory's `AGENTS.md` (`src-tauri/AGENTS.md` or `src/AGENTS.md`). Focus on adversarial inputs (untrusted IPC/MCP fields, caller trust boundaries, clocks), worst-case 32 MiB streaming memory and pagination progress on read/diff endpoints, concurrency ordering, frontend async/effect/modal-focus edge cases, and fail-closed paths so issues are caught locally instead of across remote review rounds. For frontend probes inside ephemeral `review-loop` worktrees that lack `node_modules`, symlink the active worktree's `node_modules` into a temp dir so the ephemeral worktree stays clean.
+- **Rust version:** `rust-toolchain.toml` pins one release for your machine and CI. To move up, change its `channel`, run fmt, Clippy and `cargo test --workspace`, and fix new lints in the same PR.
 - **Close landed tickets on protected `main`:** When `main` branch protection blocks direct closeout pushes (`GH013`), mark already-merged tickets `Done` via `waveboard task edit <ID> --status Done` inside your active PR branch (or a small chore PR) rather than pushing directly to `main`.
 - **Recheck after merging `main`:** Run `cargo fmt --all -- --check`, Clippy and the affected tests again even when Git reports no conflicts; a clean merge can still leave code that fails CI.
 - **Sign commits:** Use `git commit -S` with SSH signing enabled and no AI attribution trailers.
+
+### Adding a game
+See [Adding a game](adding-a-game.md) for what an adapter gives, what each part shows, and the smallest working example.
 
 ### Evolving guardrails & documentation
 Keep our rules sharp as Cartridge grows by pushing every review lesson as far left as possible:
@@ -57,8 +61,8 @@ PR CI stays fast by running Ubuntu-only checks by default and gating the heavier
 | Workflow | Runners | Runs on PR when… | Runs on `main` |
 | --- | --- | --- | --- |
 | `ci-frontend.yml` | `ubuntu-latest` | `src/**`, `index.html`, `package*.json`, `tsconfig.json`, `vite.config.ts`, `biome.json` | Yes (+ `npm run build`) |
-| `ci-rust.yml` | `ubuntu-latest` | `Cargo.*`, `src-tauri/**`, `crates/**`, `profiles/**`, `fixtures/**`, `third_party/**` | Yes |
-| `ci-cross-platform.yml` | `macos-latest`, `windows-latest` | Native/FFI paths only: `third_party/**`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**` | Always (+ `workflow_dispatch`) |
+| `ci-rust.yml` | `ubuntu-latest` | `Cargo.*`, `rust-toolchain.toml`, `src-tauri/**`, `crates/**`, `profiles/**`, `fixtures/**`, `third_party/**` | Yes |
+| `ci-cross-platform.yml` | `macos-latest`, `windows-latest` | Native/FFI paths only: `third_party/**`, `rust-toolchain.toml`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**` | Always (+ `workflow_dispatch`) |
 
 - **Keep PRs lightweight:** Never widen `ci-cross-platform.yml` to run on all PRs; macOS runners queue frequently and Windows MSVC builds take ~3–5 minutes.
 - **Cancel stale PR runs:** All workflows set `cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}` so new pushes cancel superseded PR runs without cancelling `main`.

@@ -589,7 +589,7 @@ describe("EmulatorPane controls", () => {
     reloadShortcut();
     await advance(FRAME_MS);
     await press("Load state");
-    expect(screen.getByRole("alert").textContent).toContain("different build");
+    expect(screen.getByRole("alert").textContent).toContain("another version of this one");
     expect(calls.at(-1)).toEqual(["emu_load_state", { slot: 0 }]);
     expect(game()).toBeTruthy();
   });

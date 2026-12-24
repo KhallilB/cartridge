@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioEvent } from "../../ipc/types";
 import { createMomentsController } from "./index";
@@ -18,7 +19,11 @@ function setup() {
   return { controller, words };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  window.sessionStorage.clear();
+  delete document.documentElement.dataset.motion;
+});
 
 describe("Cartridge moments", () => {
   it.each([
@@ -141,5 +146,15 @@ describe("Cartridge moments", () => {
     controller.consume(event("revision.committed", 2));
     expect(controller.advance(0)).toMatchObject({ done: true, seated: false, value: 1 });
     expect(words).toHaveLength(2);
+  });
+
+  it("snaps when the app's own switch turns motion off", () => {
+    const { controller } = setup();
+    controller.consume(event("project.opened"));
+    expect(controller.advance(0.05).done).toBe(false);
+    vi.stubGlobal("localStorage", window.sessionStorage);
+    localStorage.setItem("cartridge.ui.motion", "reduced");
+    document.documentElement.dataset.motion = "reduced";
+    expect(controller.advance(0)).toMatchObject({ done: true, value: 1 });
   });
 });

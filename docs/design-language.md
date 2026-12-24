@@ -144,6 +144,8 @@ A casting has a clear jacket (2.6px), a coloured body and something set inside i
 
 Clear and set differ in edge and brightness, not only in hue. Every state also needs a word or an icon.
 
+Values in the Records panel are compact rows on stone. A value takes the casting's colour only once it is changed. Your edit fills before it is saved, so the footer says in words whether it is.
+
 ### How surfaces are lit
 
 The cartridge and the dock should look made, not drawn. Six rules do that.
@@ -154,6 +156,17 @@ The cartridge and the dock should look made, not drawn. Six rules do that.
 4. **Parts shade each other.** It is darker where two parts meet. The window's thickness throws a shadow on the picture. The shell's colour lands on the dock beside it.
 5. **Repeated parts share one reflection.** It sweeps across all the contacts, so no two look copied.
 6. **New, not worn.** No scratches, dust, fingerprints or dents. Those would be made up.
+
+On screens made of stone, depth has four steps. Each says what you can do with a thing.
+
+| Depth | Means | Who has it |
+| --- | --- | --- |
+| Well | Set into the stone | The stage a result stands on, a picture's frame |
+| Rest | Lies on the stone | A suggestion card, a saved card |
+| Raised | You can press this | A value or part being pointed at or focused, a picture in the chooser |
+| Over | On top of everything | Lists, menus, the picture chooser, the command palette |
+
+A value nobody has touched is flat until you point at it. A changed one is a casting, in Records and in the result alike: clear, set or frosted, with the same cut edges.
 
 Nothing bulges, drips or blends. Every piece is a precise slab that fits flush against its neighbour with a 4px gap. An earlier draft used wet lime resin for suggestions. It was dropped because it looked like slime.
 
@@ -171,7 +184,7 @@ Each project has one **scheme**. Everything in it is worked out from one lead hu
 4. **Never past what the screen can show.** Strength is capped at 96% of the hue's sRGB limit at that lightness. Going past it bends the hue.
 5. **Revisions travel.** Ridges walk along an arc and back over twelve revisions. Neighbours alternate light (0.83) and dark (0.72), so they can be counted without seeing colour. A revision keeps its colour for good.
 6. **Metal answers.** The contacts are copper (45), gold (80) or silver (250), whichever is nearest the opposite side of the wheel. A little of the opposite makes the lead look richer. Smoke uses gold.
-7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them.
+7. **The room stays grey.** Stone is never tinted. People judge sprite and tile colours here, and a tinted surround would shift them. A picture's state goes on its frame, never on or behind the art.
 8. **The agent has no colour.** Clear glass fits every scheme. That covers what it reads, what it suggests and, on the controller, its turn to play.
 9. **Filled means the lead. Outlined means a status.** Success, warning and danger stay kbui's colours, drawn as an outline, an icon and a word. Amber sits very close to kbui's warning and Pine close to its success, so a filled status would be mistaken for the lead. This includes Delete: outlined, never a filled red block.
 
@@ -276,11 +289,23 @@ Each matches kbui's published curve to within 0.3%.
 | Buttons, switches, tabs | kbui's light follows | Sinks, Press | Selection slides, Land |
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
+| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Only once this edit is saved does it take Now's place, Settle |
+| A fact | It and its value light together, Arrive | Sinks, Press | What it is now stays put, and what it becomes takes a plate, Settle. The first change scrolls into view, as the list keeps its height, and an edge fades while there is more past it |
+| A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
+| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle. Out of date, its clear parts turn milky together, Settle. Above a record it lifts away instead, unless it holds edits that aren't saved, is still saving, or says why that failed |
+| Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
+| A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
 | Side panel, emulator, activity log | None | None | Slide from their own edge with Arrive while the chat makes room |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |
+
+Three rules keep a movement from getting in the way:
+
+- The page is in its new state before anything moves. Only the drawing catches up, so typing, saving and focus never wait.
+- What leaves is only a drawing. It can't be pressed, focused or read out.
+- Old words are gone before new ones show in the same place.
 
 Four movements belong to Cartridge:
 
@@ -295,9 +320,9 @@ With reduced motion, everything goes straight to its end state.
 
 | kbui as it is | kbui, extended | New in Cartridge |
 | --- | --- | --- |
-| Button, Input, Select, Switch | Cast value, on NumberField | Core sample (revisions) |
-| Tabs, Dialog, panel handle | | The cartridge, its dock and its five moments |
-| Glass, for the command palette | Clear and sealed states for any field | Look inside, with the spreading stack |
+| Button, Input, Select, Switch, Popover, NumberField | Clear and sealed states for any field | Core sample (revisions) |
+| Tabs, Dialog, panel handle | Combobox, styled to match Select until kbui does | The cartridge, its dock and its five moments |
+| Glass, for the command palette | | Look inside, with the spreading stack |
 | | | Scheme picker |
 | | | The controller |
 
@@ -313,13 +338,13 @@ Use `ActionTooltip` (kbui’s `Tooltip`) for icons, shortcuts and reasons a feat
 
 This document can't cover everything. Answer five questions in order.
 
-1. **What is it?** To read: stone. To press: kbui's resin. A value or the game: cast. On top of everything: kbui's glass.
-2. **Is it decided?** Yes: the project's colour. Not yet: clear. Can't be changed: sealed. Too old: frosted.
+1. **What is it?** To read: stone. To press: kbui's resin. A value or the game: cast. An unchanged value in Records: stone. On top of everything: kbui's glass.
+2. **Is it decided?** Yes, or your own unsaved edit: the project's colour. Not yet: clear. Can't be changed: sealed. Too old: frosted.
 3. **Is it the project itself?** Yes: the cartridge outline. No: four equal corners, picked by size from 4, 8, 14 and 24.
 4. **How often does it happen?** Find its row in the movement table. That sets how far it moves and which spring.
 5. **What does it say?** A name, a sentence or a count. Pick that voice, then say the state in words too.
 
-Worked examples. None of these needed a new rule.
+Worked examples. Only the last needed new rules: compact rows, and state on a picture's frame.
 
 | New thing | Answer |
 | --- | --- |
@@ -327,6 +352,8 @@ Worked examples. None of these needed a new rule.
 | The agent repaints map tiles | Undecided, so the tiles are clear. One approval is one line that crosses all of them together. |
 | Comparing two revisions | Revisions are layers, so the stack parts where you choose. Settle. |
 | A build fails | Nothing was loaded, so the cartridge stays up. Words say what to fix. |
+| A record's outcome | What the record looks like in the game, on stone, with its values in rows below. Change one and it splits into Now and After at the same height. Frames and values are clear for the agent and filled for you. A team with pictures stands side by side. Anything else is facts: one line for each thing, its name once, then what it is now and after. A fact that stays the same is one quiet value with no arrow |
+| A suggestion no record covers | The agent's sentence is the heading, and small text says Cartridge can't check it or the names. Numbers are facts in the well, "From the game". Parts that aren't numbers go below it, under "The agent also says". Bytes stay behind "Show bytes", closed at first |
 
 Everyday states follow the same beliefs:
 
@@ -372,7 +399,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 ## Where to hold back
 
 1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
-2. Cast a value only where it can change. Labels, lists and tables stay on stone.
+2. Cast a value only where it can change, and in Records only once it has. Labels, lists and tables stay on stone.
 3. No sentences on resin. A name or a number, then stop.
 4. Clear means the agent: what it reads or suggests, or its turn on the controller. Never disabled, never decoration.
 5. Only the game's own art goes inside. It stays on the user's machine and never enters this repository.
@@ -396,7 +423,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 | CRT-035, new | Picking a scheme from the game's art, and the scheme picker. M2, after CRT-034. |
 | CRT-036, new | The moments, driven by `StudioEvent`. M3, after CRT-034 and CRT-025. |
 | CRT-037, new | The opened cartridge as project navigation, and the spreading stack. M3, after CRT-036. |
-| CRT-009, CRT-011 | Use the cast value. Suggestions are clear, approval fills them. |
+| CRT-009, CRT-011 | Suggested values are clear, approval fills them. |
 | CRT-010, CRT-023 | Depend on CRT-029. Both stay on stone. |
 | CRT-013 | Use the handoff slab for who is playing. |
 | CRT-025 | Use the cartridge and its dock to load the latest revision, in place of the stale badge. Cmd+R still works. |
@@ -421,13 +448,21 @@ On one Mac, on the sample page only:
 - Corners, text sizes, weights and line heights were read back from the browser. All of Cartridge's are on the lists above.
 - No sideways scrolling at 390, 720 or 1280px wide.
 
+In Records and on suggestion cards, with made-up games:
+
+- Text is at least 6.1:1 in all eight schemes on the dark theme. With the light values and chalk stone it is at least 4.9:1. The app itself only shows the dark theme.
+- Changing one value 40 times, 70ms apart, on a record with six members: at most one frame over 25ms in Chromium at 60 fps. After followed within 110ms.
+- The same in a macOS web view: After followed within 135ms and no frame took longer than 51ms. Low Power Mode held it to 30 fps, so 60 fps there is still to be checked.
+- The result keeps its height when it splits, at 280, 380 and 480px, with two members and with six.
+- A result with facts stays in view in windows 720px and taller, and leaves the values half of the pane. Its list gives way first and scrolls to the latest change, then its large picture. A team whose pictures alone take more than that scrolls away. Checked at 720, 800, 900 and 1000px, with 280 and 380px panels, mouse and touch.
+- An answer that takes over a second is marked "updating…" and what it was is muted. A quicker one changes nothing on the way.
+
 ## Not checked
 
 - Windows, a screen reader, and the flat fallback beyond a solid colour.
 - The real emulator running beside castings.
 - Making a scheme from real game art. The rule is written, not built.
 - The eight schemes with colour-blind people. The numbers come from a simulation.
-- Long names and large numbers in a cast value.
 - Motion on the surfaces the page only describes: menus, dialogs, tabs and resizable panels.
 - A 0.3s pause seen once when changing project colour in an earlier version. It did not come back in the last three runs, and its cause is unknown.
 - Projects with very many revisions. The samples only went up to 12.

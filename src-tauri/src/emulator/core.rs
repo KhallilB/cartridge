@@ -32,8 +32,8 @@ impl fmt::Display for EmulatorError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InitFailed(msg) => write!(f, "emulator initialization failed: {msg}"),
-            Self::InvalidRom(msg) => write!(f, "invalid ROM: {msg}"),
-            Self::RomNotLoaded => write!(f, "no ROM loaded"),
+            Self::InvalidRom(msg) => write!(f, "the game can't be loaded: {msg}"),
+            Self::RomNotLoaded => write!(f, "no game is loaded"),
             Self::BufferTooSmall { expected, actual } => {
                 write!(
                     f,

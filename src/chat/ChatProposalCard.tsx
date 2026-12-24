@@ -1,13 +1,15 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useMemo, useState } from "react";
+import { type RefObject, useRef } from "react";
 import { ProposalCard } from "../approvals/ProposalCard";
-import { firstPatchOffset, parseProposalPayload } from "../approvals/model";
-import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
-import { type EntityRecord, parseEntityGetResponse, recordLabel } from "../inspector/model";
+import { isOutside, placesIn } from "../approvals/bytePlaces";
+import { firstPatchOffset, parseProposalPayload, patchesToShow } from "../approvals/model";
+import { useSuggestionWords } from "../approvals/suggestionWords";
+import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import type { EntitySelection } from "../state/studioStore";
-import type { SchemeId } from "../ui/schemes";
+import { useMakeRoom } from "../ui/useMakeRoom";
 
 /** Jumps from the chat into the drawer. */
 export interface ChatLinks {
@@ -20,108 +22,103 @@ export interface ChatProposalCardProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
+  /** Undefined when the game's size isn't known. */
+  readonly romSize: number | undefined;
   readonly proposal: ProposalSummary;
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
-  readonly scheme?: SchemeId;
   readonly links?: ChatLinks;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeApprove?: (run: () => void) => void;
+  readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
+  readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
-/** A suggestion in the conversation, read against the version it was made for. */
-export function ChatProposalCard(props: ChatProposalCardProps) {
-  const { client, projectId, headRev, proposal, schemas, links, onCommitted } = props;
-  const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
-  const target = parsed.ok && parsed.value.kind === "entity_fields" ? parsed.value : null;
-  const schema = target ? schemas.find((s) => s.id === target.schemaId) : undefined;
-  const [record, setRecord] = useState<EntityRecord | undefined>();
-  const madeFor = proposal.expected_revision;
-
-  useEffect(() => {
-    if (!target) return;
-    let active = true;
-    void client
-      .invokeCommand("entity_get", {
-        project_id: projectId,
-        schema_id: target.schemaId,
-        entity_id: target.entityId,
-        rev: madeFor,
-      })
-      .then((raw) => {
-        const res = parseEntityGetResponse(raw);
-        if (active && res.ok) setRecord(res.value.record);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [client, target, projectId, madeFor]);
-
-  const subject = record
-    ? recordLabel(schema, record)
-    : target
-      ? `${schema?.label ?? target.schemaId} ${target.entityId}`
-      : undefined;
-
-  if (proposal.status !== "pending" && proposal.status !== "committed") {
-    const replaced = proposal.reject_reason === APPROVED_WITH_EDITS;
-    const outcome = replaced ? "approved with your edits" : proposal.status;
+/** A suggestion that was turned down or replaced. */
+function ClosedSuggestion(
+  p: ChatProposalCardProps & { readonly line: RefObject<HTMLParagraphElement | null> },
+) {
+  const { client, projectId, proposal, schemas, line } = p;
+  const { status, reject_reason } = proposal;
+  const { subject, words } = useSuggestionWords(client, projectId, proposal, schemas);
+  if (stagedByPlayer(proposal))
     return (
-      <p className="crt-chat-aside">
-        Suggestion{subject ? ` for ${subject}` : ""} {outcome}
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Not saved{subject && `: your change to ${subject}`}
       </p>
     );
-  }
+  if (words)
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Suggestion {status}: <bdi>{words}</bdi>
+      </p>
+    );
+  return (
+    <p ref={line} tabIndex={-1} className="crt-chat-aside">
+      Suggestion{subject ? ` for ${subject}` : ""}{" "}
+      {reject_reason === APPROVED_WITH_EDITS ? "approved with your edits" : status}
+    </p>
+  );
+}
 
-  const offset = firstPatchOffset(proposal.patch_json);
-  const committed = proposal.status === "committed";
+/** A suggestion in the conversation. Turned down, its card lifts away from the line it becomes. */
+export function ChatProposalCard(props: ChatProposalCardProps) {
+  const place = useRef<HTMLDivElement>(null);
+  useMakeRoom(place);
+  return (
+    <div ref={place} className="crt-chat-suggestion">
+      <Suggestion {...props} />
+    </div>
+  );
+}
+
+/** Read against the version it was made for. */
+function Suggestion(props: ChatProposalCardProps) {
+  const { proposal, headRev, links, onCommitted, onBeforeCommit, ...card } = props;
+  const { status, patch_json, expected_revision: madeFor } = proposal;
+  const line = useRef<HTMLParagraphElement>(null);
+  if (status !== "pending" && status !== "committed")
+    return <ClosedSuggestion {...props} line={line} />;
+
+  const parsed = parseProposalPayload(patch_json);
+  // A suggestion that isn't for a record keeps its addresses behind "Show bytes".
+  const folded = parsed.ok && parsed.value.kind === "byte_patches";
+  const bytes = patchesToShow(parsed, card.schemas);
+  const [place, ...others] = bytes ? placesIn(bytes) : [];
+  // Each address on the card opens its own place, so this is only for a single one.
+  const single = !folded && place && others.length === 0 && !isOutside(place, card.romSize);
+  const offset = !bytes ? firstPatchOffset(patch_json) : single ? place.offset : null;
+  const committed = status === "committed";
   const makesVersion = parsed.ok && parsed.value.kind !== "checkpoint_pin";
   return (
     <ProposalCard
-      projectId={projectId}
+      {...card}
       headRev={headRev}
       proposal={proposal}
-      schema={schema}
-      record={record}
-      subject={subject}
-      client={client}
-      checkpoints={props.checkpoints}
-      scheme={props.scheme}
+      focusAfter={line}
+      onOpenRecord={
+        links &&
+        (({ edit: { schemaId, entityId }, name }) =>
+          links.openEntity({ schemaId, entityId, label: name }))
+      }
+      onOpenBytes={links?.openBytes}
       links={
-        links && (
-          <>
-            {target && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  links.openEntity({
-                    schemaId: target.schemaId,
-                    entityId: target.entityId,
-                    label: subject ?? target.entityId,
-                  })
-                }
-              >
-                Open record
-              </Button>
-            )}
-            {(committed ? makesVersion : offset !== null) && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() =>
-                  committed ? links.openChanges(madeFor, madeFor + 1) : links.openBytes(offset ?? 0)
-                }
-              >
-                {committed ? "View changes" : "View bytes"}
-              </Button>
-            )}
-          </>
+        links &&
+        (committed ? makesVersion : offset !== null) && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() =>
+              committed ? links.openChanges(madeFor, madeFor + 1) : links.openBytes(offset ?? 0)
+            }
+          >
+            {committed ? "View changes" : "View bytes"}
+          </Button>
         )
       }
       onCommitted={onCommitted}
-      onBeforeApprove={props.onBeforeApprove}
+      onBeforeApprove={
+        makesVersion && onBeforeCommit ? (run) => onBeforeCommit(run, proposal.id) : undefined
+      }
       onRejected={() => onCommitted?.(headRev)}
     />
   );

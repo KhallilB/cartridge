@@ -79,11 +79,11 @@ describe("emulator model", () => {
     });
   });
 
-  it("explains save-state failures by slot without the raw hashes", () => {
-    const raw = "save state needs ROM aa on mgba, but ROM bb on mgba is loaded";
+  it("explains save-state failures by slot", () => {
+    const raw = "that moment can't be loaded";
     const incompatible = describeStateError({ code: "STATE_INCOMPATIBLE", message: raw }, 3);
     expect(incompatible).toContain("Slot 3");
-    expect(incompatible).not.toContain("ROM aa");
+    expect(incompatible).toContain("another version of this one");
     expect(describeStateError({ code: "NOT_FOUND", message: "x" }, 3)).toContain("Slot 3");
     expect(describeStateError({ code: "EMULATOR_FAILED", message: "core died" }, 3)).toBe(
       "core died",

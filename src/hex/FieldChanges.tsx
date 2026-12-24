@@ -1,12 +1,8 @@
 import { Button, Table } from "@kb.ui/react";
 import { useEffect, useMemo, useState } from "react";
-import { formatFieldValue, parseProposalPayload } from "../approvals/model";
-import {
-  type EntityRecord,
-  fieldValuesEqual,
-  parseEntityGetBatchResponse,
-  recordLabel,
-} from "../inspector/model";
+import { formatFieldValue, parseProposalPayload, recordEditsIn } from "../approvals/model";
+import { type EntityRecord, fieldValuesEqual, recordLabel, recordLabels } from "../inspector/model";
+import { type NamedRecord, readRecords, withSharedNames } from "../inspector/readRecords";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
@@ -14,56 +10,36 @@ import type { EntitySelection } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 
-const BATCH_IDS = 100;
-
 export type EditedFields = ReadonlyMap<string, ReadonlyMap<string, ReadonlySet<string>>>;
 
 /** Every field a committed change has touched, by kind and record. */
 export function editedFields(proposals: readonly ProposalSummary[]): EditedFields {
   const kinds = new Map<string, Map<string, Set<string>>>();
   for (const { status, patch_json } of proposals) {
-    const parsed = status === "committed" ? parseProposalPayload(patch_json) : null;
-    if (!parsed?.ok || parsed.value.kind !== "entity_fields") continue;
-    const { schemaId, entityId, fields } = parsed.value;
-    const records = kinds.get(schemaId) ?? new Map<string, Set<string>>();
-    kinds.set(schemaId, records);
-    const names = records.get(entityId) ?? new Set<string>();
-    records.set(entityId, names);
-    for (const name of Object.keys(fields)) names.add(name);
+    if (status !== "committed") continue;
+    for (const { schemaId, entityId, fields } of recordEditsIn(parseProposalPayload(patch_json))) {
+      const records = kinds.get(schemaId) ?? new Map<string, Set<string>>();
+      kinds.set(schemaId, records);
+      const names = records.get(entityId) ?? new Set<string>();
+      records.set(entityId, names);
+      for (const name of Object.keys(fields)) names.add(name);
+    }
   }
   return kinds;
 }
 
 interface FieldChange {
-  readonly schemaId: string;
-  readonly entityId: string;
-  readonly record: string;
+  readonly record: EntityRecord;
   readonly field: string;
   readonly before: string;
   readonly after: string;
 }
 
-async function readRecords(
-  client: StudioClient,
-  projectId: string,
-  schemaId: string,
-  ids: readonly string[],
-  rev: number,
-): Promise<ReadonlyMap<string, EntityRecord>> {
-  const records = new Map<string, EntityRecord>();
-  for (let at = 0; at < ids.length; at += BATCH_IDS) {
-    const raw = await client.invokeCommand("entity_get_batch", {
-      project_id: projectId,
-      schema_id: schemaId,
-      entity_ids: ids.slice(at, at + BATCH_IDS),
-      rev,
-    });
-    const parsed = parseEntityGetBatchResponse(raw);
-    if (!parsed.ok) throw { code: "INVALID_RESPONSE", message: parsed.error };
-    for (const record of parsed.value.records) records.set(record.id, record);
-  }
-  return records;
-}
+/** In words, as that version named it, or the number where it has no name. */
+const shownIn = ({ record, names }: NamedRecord, field: string) =>
+  names[field] ?? formatFieldValue(record.fields[field]);
+
+const keyOf = ({ schema_id, id }: EntityRecord) => `${schema_id}:${id}`;
 
 export interface FieldChangesProps {
   readonly client: StudioClient;
@@ -79,6 +55,8 @@ export interface FieldChangesProps {
 export function FieldChanges(props: FieldChangesProps) {
   const { client, projectId, fromRev, toRev, edited, schemas, onOpenEntity } = props;
   const [changes, setChanges] = useState<readonly FieldChange[] | null>(null);
+  /** Records whose name another one in the game has. Kept until the next answer. */
+  const [shared, setShared] = useState<ReadonlySet<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const kinds = useMemo(() => [...edited], [edited]);
 
@@ -97,15 +75,14 @@ export function FieldChanges(props: FieldChangesProps) {
           const [old, now] = [before.get(entityId), after.get(entityId)];
           if (!old || !now) continue;
           for (const name of names) {
-            const [was, is] = [old.fields[name], now.fields[name]];
+            const [was, is] = [old.record.fields[name], now.record.fields[name]];
             if ((!was && !is) || fieldValuesEqual(was, is)) continue;
+            const field = schema?.fields.find((f) => f.name === name);
             found.push({
-              schemaId,
-              entityId,
-              record: recordLabel(schema, now),
-              field: schema?.fields.find((f) => f.name === name)?.label ?? name,
-              before: formatFieldValue(was),
-              after: formatFieldValue(is),
+              record: now.record,
+              field: field?.label ?? name,
+              before: shownIn(old, name),
+              after: shownIn(now, name),
             });
           }
         }
@@ -113,6 +90,16 @@ export function FieldChanges(props: FieldChangesProps) {
       if (!active) return;
       setError(null);
       setChanges(found);
+      // Looking for others with the same name can take seconds in a big game.
+      const answers = kinds.map(([schemaId]) => {
+        const schema = schemas.find((s) => s.id === schemaId);
+        const here = new Set(found.flatMap(({ record: r }) => (r.schema_id === schemaId ? r : [])));
+        if (!schema || here.size === 0) return [];
+        // Without an answer the names go as they are.
+        return withSharedNames(client, projectId, schema, [...here], toRev).catch(() => []);
+      });
+      const same = (await Promise.all(answers)).flat();
+      if (active) setShared(new Set(same.map(keyOf)));
     };
     load().catch((err) => active && setError(parseErrorPayload(err).message));
     return () => {
@@ -122,7 +109,7 @@ export function FieldChanges(props: FieldChangesProps) {
 
   if (error) {
     return (
-      <SlimAlert tone="danger" title="These fields can't be compared.">
+      <SlimAlert tone="danger" title="These versions can't be compared.">
         {error}
       </SlimAlert>
     );
@@ -131,35 +118,50 @@ export function FieldChanges(props: FieldChangesProps) {
   if (changes.length === 0) {
     return (
       <p className="wb-empty">
-        No edited field differs between these versions. Other changes may exist, and Raw bytes shows
-        them all.
+        No edited values differ between these versions. Other values may have changed. Turn on "Show
+        bytes" to see every change.
       </p>
     );
   }
+  const records = [...new Set(changes.map((c) => c.record))];
+  const labels = (numbered: readonly EntityRecord[]) => {
+    const all = recordLabels(schemas, records, new Set(numbered));
+    return new Map(records.map((record, i) => [record, all[i]]));
+  };
+  const shown = labels(records.filter((record) => shared.has(keyOf(record))));
+  const longest = labels(records);
+  const open = (record: EntityRecord) => {
+    const schema = schemas.find((s) => s.id === record.schema_id);
+    const label = recordLabel(schema, record);
+    onOpenEntity({ schemaId: record.schema_id, entityId: record.id, label });
+  };
   return (
     <Table density="dense">
-      <Table.Caption>Edited fields. Raw bytes shows every change.</Table.Caption>
+      <Table.Caption>
+        Edited values that changed. Turn on "Show bytes" to see every change.
+      </Table.Caption>
       <Table.Head>
         <Table.Row>
           <Table.ColumnHeader>Record</Table.ColumnHeader>
-          <Table.ColumnHeader>Field</Table.ColumnHeader>
+          <Table.ColumnHeader>Value</Table.ColumnHeader>
           <Table.ColumnHeader>{formatVersionLabel(fromRev)}</Table.ColumnHeader>
           <Table.ColumnHeader>{formatVersionLabel(toRev)}</Table.ColumnHeader>
         </Table.Row>
       </Table.Head>
       <Table.Body>
         {changes.map((c) => (
-          <Table.Row key={`${c.schemaId}:${c.entityId}:${c.field}`}>
+          <Table.Row key={`${keyOf(c.record)}:${c.field}`}>
             <Table.RowHeader>
               <Button
                 variant="ghost"
                 size="sm"
-                aria-label={`Open ${c.record}`}
-                onClick={() =>
-                  onOpenEntity({ schemaId: c.schemaId, entityId: c.entityId, label: c.record })
-                }
+                className="hex-record-open"
+                aria-label={`Open ${shown.get(c.record)}`}
+                onClick={() => open(c.record)}
               >
-                {c.record}
+                <span className="hex-record-name" data-longest={longest.get(c.record)}>
+                  <span>{shown.get(c.record)}</span>
+                </span>
               </Button>
             </Table.RowHeader>
             <Table.Cell>{c.field}</Table.Cell>

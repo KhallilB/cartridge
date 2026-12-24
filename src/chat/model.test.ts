@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProposalSummary, StudioEvent } from "../ipc/types";
-import { buildChatTimeline } from "./model";
+import { buildChatTimeline, placeSuggestions, withSuggestions } from "./model";
 
 const ev = (seq: number, kind: string, payload: unknown): StudioEvent => ({
   seq,
@@ -217,5 +217,56 @@ describe("buildChatTimeline", () => {
       code: "PROVIDER_ERROR",
       message: "Overloaded",
     });
+  });
+});
+
+describe("where suggestions stay", () => {
+  const created = (seq: number, id: string) => ev(seq, "proposal.created", { proposal_id: id });
+  const prompt = (seq: number) => ev(seq, "agent.prompt", { turn_id: `t${seq}`, text: "Hi" });
+  const named = (id: string, status = "pending") => ({ ...PROP, id, status }) as ProposalSummary;
+  /** What the chat lists after each step, starting when it opens. */
+  const follow = (...steps: (readonly [readonly StudioEvent[], readonly ProposalSummary[]])[]) => {
+    let places: ReturnType<typeof placeSuggestions> | null = null;
+    return steps.map(([activity, proposals]) => {
+      const live = buildChatTimeline(activity, proposals);
+      places = placeSuggestions(places, live, proposals);
+      return withSuggestions(live, proposals, places).map(({ id }) => id);
+    });
+  };
+
+  it("keeps one that was waiting at the top, even when its event comes later", () => {
+    const steps = follow(
+      [[], [named("old", "committed"), named("a")]],
+      [[prompt(1)], [named("a", "committed")]],
+      [[prompt(1), created(2, "a")], [named("a", "committed")]],
+    );
+    expect(steps).toEqual([["prop-a"], ["prop-a", "prompt-t1"], ["prop-a", "prompt-t1"]]);
+  });
+
+  it("puts one whose event was missed after what came before it, and keeps it there", () => {
+    const steps = follow(
+      [[prompt(1)], []],
+      [[prompt(1)], [named("a")]],
+      [[prompt(1), prompt(3)], [named("a", "rejected")]],
+      [[prompt(1), prompt(3), created(4, "a")], [named("a", "rejected")]],
+    );
+    const kept = ["prompt-t1", "prop-a", "prompt-t3"];
+    expect(steps).toEqual([["prompt-t1"], ["prompt-t1", "prop-a"], kept, kept]);
+  });
+
+  it("keeps one after its event, or what it came after, has left the log", () => {
+    const steps = follow(
+      [[prompt(1), created(2, "a")], [named("a")]],
+      [
+        [prompt(1), created(2, "a")],
+        [named("a"), named("b")],
+      ],
+      [[prompt(3)], [named("a", "committed"), named("b", "rejected")]],
+    );
+    expect(steps).toEqual([
+      ["prompt-t1", "prop-a"],
+      ["prompt-t1", "prop-a", "prop-b"],
+      ["prop-a", "prop-b", "prompt-t3"],
+    ]);
   });
 });

@@ -41,7 +41,7 @@ pub(super) async fn setup_host_with(
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
 
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     writer
@@ -100,7 +100,8 @@ async fn streaming_tool_loop_dispatches_via_registry_emits_events_and_stages_wit
                             "project_id": "proj-1",
                             "request_id": "req-agent-1",
                             "expected_revision": 0,
-                            "patches": [{"offset": 0, "bytes": [0x42]}]
+                            "what_changes": "Something in the test game changes",
+                            "patches": [{"name": "Test part", "offset": 0, "bytes": [0x42]}]
                         })
                         .to_string();
                         format!(
@@ -468,7 +469,7 @@ async fn includes_project_id_in_provider_context_and_blocks_control_tools_before
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("mkdir");
 
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     writer

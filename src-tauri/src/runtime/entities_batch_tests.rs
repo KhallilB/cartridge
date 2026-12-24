@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -325,6 +325,50 @@ async fn one_request_id_can_be_used_in_several_projects() {
                 .await
                 .unwrap_or_else(|e| panic!("{command} in {project}: {e:?}"));
             assert_eq!(proposal["project_id"], project);
+        }
+    }
+}
+
+#[tokio::test]
+async fn edit_tools_tell_agents_how_to_write_a_field() {
+    let (_, adapter) = synthetic_emerald_fixture();
+    let dir = TempDir::new("field-shape");
+    let (reg, ctx) = build_runtime(&dir.0, Arc::new(adapter));
+    let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {"party_0_lvl": 20}});
+    let mut single = edit.clone();
+    single["project_id"] = "p1".into();
+    single["request_id"] = "plain".into();
+    single["expected_revision"] = 0.into();
+    let batch =
+        json!({"project_id": "p1", "request_id": "plain", "expected_revision": 0, "edits": [edit]});
+    let commands = reg.list_commands(&BTreeSet::new());
+    for (tool, args, fields) in [
+        ("entity_propose", single, "/properties/fields"),
+        (
+            "entity_batch_propose",
+            batch,
+            "/properties/edits/items/properties/fields",
+        ),
+    ] {
+        let meta = commands.iter().find(|m| m.name == tool).expect("tool");
+        let shape = meta.input_schema.pointer(fields).expect("fields schema");
+        assert_eq!(
+            shape["additionalProperties"]["required"],
+            json!(["kind", "value"]),
+            "{tool}"
+        );
+        let err = reg
+            .dispatch(tool, args, &ctx)
+            .await
+            .expect_err("plain value");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        let text = err.to_string();
+        for part in [
+            "party_0_lvl",
+            r#"{"kind": "u8", "value": 20}"#,
+            "entity_get",
+        ] {
+            assert!(text.contains(part), "{tool}: {text}");
         }
     }
 }

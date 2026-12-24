@@ -9,7 +9,7 @@ use crate::persistence::store::{
 use crate::runtime::events::StudioEventKind;
 use crate::runtime::registry::{
     add, parse, require_between, require_non_empty, require_not_negative, to_json, CommandRegistry,
-    RiskLevel, RuntimeError,
+    RiskLevel, RuntimeError, KIND_OF_RECORD,
 };
 use crate::runtime::writer::{proposal_id, ProposalDraft, ProposalPayload};
 
@@ -126,6 +126,7 @@ fn obj(required: &[&str], properties: Value) -> Value {
 pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
     let s = json!({"type": "string", "minLength": 1});
     let opt_s = json!({"type": ["string", "null"], "minLength": 1});
+    let kind = json!({"type": ["string", "null"], "minLength": 1, "description": KIND_OF_RECORD});
     let state = WorkspaceState::default();
     let get_state = state.clone();
     add(
@@ -238,7 +239,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
         RiskLevel::Control,
         obj(
             &["project_id", "pane"],
-            json!({"project_id": s, "pane": {"type": "string", "enum": PANES}, "entity_type": opt_s, "entity_id": opt_s}),
+            json!({"project_id": s, "pane": {"type": "string", "enum": PANES}, "entity_type": kind, "entity_id": opt_s}),
         ),
         |p, c| async move {
             let r: UiNavigateParams = parse(p)?;
@@ -324,6 +325,7 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
             fields,
             edits,
             what_changes,
+            parts,
             ..
         }) => {
             let total_bytes: usize = patches
@@ -339,6 +341,7 @@ fn build_proposal_detail(prop: Proposal, now: i64) -> Value {
                 "preview": preview, "truncated": patches.len() > MAX_PATCH_PREVIEW_ITEMS,
                 "schema_id": schema_id, "entity_id": entity_id, "fields": fields,
                 "edits": edits, "what_changes": what_changes,
+                "parts": parts.map(|p| p.into_iter().take(MAX_PATCH_PREVIEW_ITEMS).collect::<Vec<_>>()),
             })
         }
         Ok(ProposalPayload::RevertToRevision { target_revision }) => {

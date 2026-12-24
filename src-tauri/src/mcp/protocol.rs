@@ -79,7 +79,8 @@ impl JsonRpcError {
             RuntimeError::LocalApprovalRequired { .. } => ERR_LOCAL_APPROVAL_REQUIRED,
             RuntimeError::CapabilityDenied { .. }
             | RuntimeError::GameLacks(_)
-            | RuntimeError::ReadOnlyRecords(_) => ERR_CAPABILITY_DENIED,
+            | RuntimeError::ReadOnlyRecords(_)
+            | RuntimeError::RecordsLost(_) => ERR_CAPABILITY_DENIED,
             RuntimeError::WriterUnavailable | RuntimeError::Internal(_) => ERR_INTERNAL,
             RuntimeError::Persistence(_) | RuntimeError::Emulator(_) => ERR_DOMAIN,
         };

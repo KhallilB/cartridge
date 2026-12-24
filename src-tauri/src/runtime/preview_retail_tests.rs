@@ -654,6 +654,30 @@ async fn time_retail_previews() {
                 times[5], times[9]
             );
         }
+        for (what, edits) in [
+            (
+                "suggest one level",
+                json!([trainer(&sawyer, "party_0_lvl", 50)]),
+            ),
+            ("suggest 100 levels", hundred("party_0_lvl", 51)),
+        ] {
+            let mut times = Vec::new();
+            for time in 0..10 {
+                let suggestion = json!({
+                    "project_id": "p1", "request_id": format!("{version} {what} {time}"),
+                    "expected_revision": i64::from(version != "the original"), "edits": edits
+                });
+                let start = Instant::now();
+                let staged = studio.call("entity_batch_propose", suggestion).await;
+                times.push(start.elapsed());
+                staged.expect("suggest");
+            }
+            times.sort_unstable();
+            println!(
+                "{version}, {what}: median {:.1?}, slowest {:.1?}",
+                times[5], times[9]
+            );
+        }
         if version == "the original" {
             studio
                 .save(0, json!([trainer("2", "party_0_lvl", 50)]))

@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 use crate::adapters::gen3_engine::tests::synthetic_emerald_fixture;
 use crate::runtime::preview::preview_tests::{DungeonAdapter, Studio};
 use crate::runtime::registry::RuntimeError;
+use crate::runtime::writer::ProposalDraft;
 
 fn u8_edit(schema: &str, id: &str, field: &str, value: u8) -> Value {
     json!({"schema_id": schema, "entity_id": id, "fields": {field: {"kind": "u8", "value": value}}})
@@ -173,4 +174,35 @@ async fn an_unreadable_result_is_refused_when_suggested_too() {
         refusal(&studio, "Room of the Bat", &edit).await,
         "Can't read this record after the change: Monster: is a blur"
     );
+}
+
+#[tokio::test]
+async fn a_game_an_earlier_change_broke_points_an_agent_back_to_a_good_version() {
+    let forgets = DungeonAdapter {
+        knows_only_the_original: true,
+        ..DungeonAdapter::default()
+    };
+    let studio = dungeon("staged-broken", forgets).await;
+    // As a version saved before suggestions were checked for this could be.
+    let draft = ProposalDraft {
+        id: "breaks".into(),
+        project_id: "p1".into(),
+        request_id: "breaks".into(),
+        expected_revision: 0,
+        patch_json: r#"{"kind":"byte_patches","patches":[{"offset":1,"bytes":[7]}]}"#.into(),
+    };
+    let writer = &studio.ctx.writer;
+    writer.propose(draft).await.expect("propose");
+    writer
+        .commit_proposal("p1", "breaks")
+        .await
+        .expect("commit");
+
+    let read = json!({"project_id": "p1", "schema_id": "rooms", "entity_id": "1"});
+    let error = studio.call("entity_get", read).await.expect_err("broken");
+    assert_eq!(error.code(), "CAPABILITY_DENIED");
+    let message = error.to_agent_payload().message;
+    assert!(message.contains("changes_revert_propose"), "{message}");
+    assert!(!message.contains("changes_propose"), "{message}");
+    assert!(!error.to_string().contains("propose"), "{error}");
 }

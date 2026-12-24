@@ -820,8 +820,24 @@ pub(super) fn match_adapter(
             capabilities,
             ..
         } => Ok((adapter, profile_id, capabilities)),
+        CatalogMatch::Downgraded { reason } if is_known(platform, catalog, base) => {
+            Err(RuntimeError::RecordsLost(reason))
+        }
         CatalogMatch::Downgraded { reason } => Err(RuntimeError::GameLacks(reason)),
     }
+}
+
+/// True when the game a project started from has records.
+fn is_known(
+    platform: &dyn PlatformAdapter,
+    catalog: &AdapterCatalog,
+    base: BaseProvenance<'_>,
+) -> bool {
+    let header = platform.probe_header(base.rom);
+    header.is_ok_and(|header| {
+        let found = catalog.match_rom(&header, base.rom, Some(base));
+        matches!(found, CatalogMatch::Matched { .. })
+    })
 }
 
 pub(super) fn map_adapter_error(err: AdapterError) -> RuntimeError {

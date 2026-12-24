@@ -149,6 +149,7 @@ async fn the_words_are_kept_beside_the_patches_that_get_saved() {
     let one = json!({"proposal_id": "kept"});
     let detail = studio.call("proposal_get", one.clone()).await.expect("get");
     assert_eq!(detail["patch_summary"]["what_changes"], words);
+    assert_eq!(detail["patch_summary"]["parts"], stored["parts"]);
 
     studio.call("changes_commit", one).await.expect("commit");
     let read = json!({"offset": LOOSE_AT, "len": 12});

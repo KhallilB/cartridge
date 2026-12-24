@@ -159,6 +159,7 @@ impl McpGateway {
                 err @ (RuntimeError::EditRefused(_)
                 | RuntimeError::GameLacks(_)
                 | RuntimeError::ReadOnlyRecords(_)
+                | RuntimeError::RecordsLost(_)
                 | RuntimeError::InvalidParams(_)
                 | RuntimeError::Persistence(_)
                 | RuntimeError::Emulator(_)),

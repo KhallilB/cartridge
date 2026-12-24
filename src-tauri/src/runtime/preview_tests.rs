@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use serde_json::{json, Value};
 
-use crate::adapters::gen3_engine::tests::{synthetic_emerald_fixture, CLASS_NAMES_AT};
+use crate::adapters::gen3_engine::tests::{
+    synthetic_emerald_fixture, CLASS_NAMES_AT, SPECIES_NAMES_AT,
+};
 use crate::runtime::entities::tests::{build_runtime, TempDir};
 use crate::runtime::registry::{CommandContext, CommandRegistry, RuntimeError};
 use crate::sdk::{
@@ -526,6 +528,32 @@ async fn a_record_that_does_not_exist_fails_the_call_and_is_named() {
             assert_eq!(err.to_string(), "There is no record 99 in Trainers");
         }
     }
+}
+
+#[tokio::test]
+async fn a_member_whose_name_repeats_shows_its_number_in_the_result_too() {
+    let studio = Studio::emerald("preview-repeated-member").await;
+    let (rom, _) = synthetic_emerald_fixture();
+    let second = &rom[SPECIES_NAMES_AT + 11..SPECIES_NAMES_AT + 22];
+    let renamed = json!({
+        "id": "twin", "project_id": "p1", "request_id": "twin", "expected_revision": 0,
+        "what_changes": "Two kinds of monster have the same name",
+        "patches": [{"name": "Third name", "offset": SPECIES_NAMES_AT + 22, "bytes": second}]
+    });
+    studio
+        .call("changes_propose", renamed)
+        .await
+        .expect("propose");
+    let twin = json!({"project_id": "p1", "proposal_id": "twin"});
+    studio.call("changes_commit", twin).await.expect("commit");
+
+    let edit = json!({"schema_id": "trainers", "entity_id": "1", "fields": {
+        "party_0_species": {"kind": "u16", "value": 1},
+        "party_1_species": {"kind": "u16", "value": 2}
+    }});
+    let after = &studio.preview(json!([edit])).await["records"][0]["after"];
+    let titles = |i: usize| after["outcome"]["members"][i]["title"]["text"].clone();
+    assert_eq!([titles(0), titles(1)], ["Emberfox (1)", "Emberfox (2)"]);
 }
 
 #[tokio::test]

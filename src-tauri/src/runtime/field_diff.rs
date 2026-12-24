@@ -10,7 +10,8 @@ use crate::runtime::edit_reasons::find_field;
 use crate::runtime::entities::{AdapterCatalog, CatalogMatch};
 use crate::runtime::names::RecordNames;
 use crate::sdk::{
-    AdapterError, BaseProvenance, ByteDiffHunk, EntityId, FieldValue, GameAdapter, PlatformAdapter,
+    AdapterError, BaseProvenance, ByteDiffHunk, EntityId, FieldDescriptor, FieldValue, GameAdapter,
+    PlatformAdapter,
 };
 
 /// Maximum JSON bytes of named changes in one `rom_diff` call.
@@ -152,18 +153,41 @@ fn changed_fields(
             let (Some(mut before), Some(mut after)) = read else {
                 continue;
             };
-            for (field, spans) in record.fields {
-                let (before, before_name) = before.take(&field);
-                let (after, after_name) = after.take(&field);
-                if before == after {
+            let changed: Vec<Changed> = record
+                .fields
+                .into_iter()
+                .map(|(field, spans)| Changed {
+                    before: before.take(&field),
+                    after: after.take(&field),
+                    known: find_field(adapter.schemas(), &schema_id, &field),
+                    field,
+                    spans,
+                })
+                .filter(|c| c.before.0 != c.after.0)
+                .collect();
+            let mut told: Vec<Range<usize>> = changed
+                .iter()
+                .filter(|c| !c.is_internal())
+                .flat_map(Changed::stored)
+                .collect();
+            told.sort_unstable_by_key(|s| s.start);
+            for change in changed {
+                let own: Vec<Range<usize>> = change.stored().collect();
+                if change.is_internal() && !own.is_empty() && subtract(&own, &told).is_empty() {
                     continue;
                 }
+                let Changed {
+                    field,
+                    known,
+                    spans,
+                    before: (before, before_name),
+                    after: (after, after_name),
+                } = change;
                 changes.add(FieldChange {
                     schema_id: schema_id.clone(),
                     entity_id: id.0.clone(),
                     entity_label: record.label.clone(),
-                    field_label: find_field(adapter.schemas(), &schema_id, &field)
-                        .map_or_else(|| field.clone(), |f| f.label.clone()),
+                    field_label: known.map_or_else(|| field.clone(), |f| f.label.clone()),
                     field,
                     offset: spans.iter().map(|(s, _)| s.start).min().unwrap_or_default(),
                     before,
@@ -171,7 +195,7 @@ fn changed_fields(
                     before_name,
                     after_name,
                 })?;
-                explained.extend(spans.into_iter().filter(|s| s.1).map(|s| s.0));
+                explained.extend(own);
             }
         }
     }
@@ -184,6 +208,29 @@ fn changed_fields(
     })
 }
 
+type NamedValue = (Option<FieldValue>, Option<String>);
+
+/// One value that differs between the versions.
+struct Changed<'a> {
+    field: String,
+    known: Option<&'a FieldDescriptor>,
+    spans: Vec<(Range<usize>, bool)>,
+    before: NamedValue,
+    after: NamedValue,
+}
+
+impl Changed<'_> {
+    /// A read-only number nobody edits, which can hold the bytes of other values.
+    fn is_internal(&self) -> bool {
+        self.known
+            .is_some_and(|f| f.constraints.readonly && f.display.technical)
+    }
+
+    fn stored(&self) -> impl Iterator<Item = Range<usize>> + '_ {
+        self.spans.iter().filter(|s| s.1).map(|s| s.0.clone())
+    }
+}
+
 /// A record's values, and the names of those that have one.
 struct Values {
     fields: BTreeMap<String, FieldValue>,
@@ -191,7 +238,7 @@ struct Values {
 }
 
 impl Values {
-    fn take(&mut self, field: &str) -> (Option<FieldValue>, Option<String>) {
+    fn take(&mut self, field: &str) -> NamedValue {
         (self.fields.remove(field), self.names.remove(field))
     }
 }

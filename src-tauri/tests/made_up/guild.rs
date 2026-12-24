@@ -247,11 +247,6 @@ impl GameAdapter for GuildAdapter {
             }
         });
         let trade = trade.map(|(name, _)| *name);
-        // Two trades are called Courier, so the result says which.
-        let shown_trade = match trade {
-            Some("Courier") => format!("Courier ({})", number(&record, "trade")),
-            other => other.unwrap_or("No trade").into(),
-        };
         let light = FieldLimit {
             min: Some(-20),
             max: Some(4),
@@ -272,7 +267,7 @@ impl GameAdapter for GuildAdapter {
                     picture: None,
                     title: part(PERSON, None),
                     details: vec![
-                        labelled("Trade", shown_trade, "trade"),
+                        labelled("Trade", trade.unwrap_or("No trade").to_owned(), "trade"),
                         labelled("Coins", coins, "coins"),
                     ],
                 },

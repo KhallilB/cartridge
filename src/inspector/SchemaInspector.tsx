@@ -2,6 +2,7 @@ import { Badge, Button } from "@kb.ui/react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AgentFocus } from "../approvals/model";
+import { commitStaged, newRequestId, proposalIdOf, revisionOf } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -68,8 +69,6 @@ type SaveState =
   /** `waiting` lasts until After has caught up with the edits. */
   | { readonly kind: "idle" | "waiting" | "saving" }
   | { readonly kind: "conflict" | "error"; readonly title: string; readonly message: string };
-
-let seq = 1;
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
@@ -184,28 +183,15 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
     setSaveState({ kind: "saving" });
     const count = Object.keys(fields).length;
-    const reqId = `req-${Date.now()}-${seq++}`;
+    const reqId = newRequestId("edit");
     try {
       const res = await client.invokeCommand(
         "entity_propose",
         buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
       );
-      const pid =
-        typeof res === "object" && res !== null && "id" in res && typeof res.id === "string"
-          ? res.id.trim()
-          : "";
+      const pid = proposalIdOf(res);
       if (!pid) throw { code: "INVALID_RESPONSE", message: "The edit came back without an ID" };
-      const commitRes = await client.invokeCommand("changes_commit", {
-        project_id: p.projectId,
-        proposal_id: pid,
-      });
-      const nextRev =
-        typeof commitRes === "object" &&
-        commitRes !== null &&
-        "rev" in commitRes &&
-        typeof commitRes.rev === "number"
-          ? commitRes.rev
-          : p.rev + 1;
+      const nextRev = revisionOf(await commitStaged(client, p.projectId, pid), p.rev + 1);
       setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
         const baseline = { ...prev.baseline, ...changedFields };

@@ -186,6 +186,15 @@ impl MgbaCore {
         self.configure_audio_rates();
     }
 
+    /// Starts the cartridge clock at this moment on every reset. It then follows the frames played.
+    #[cfg(test)]
+    pub fn pin_clock(&mut self, unix_seconds: i64) {
+        // SAFETY: `raw` is a live, initialized core that `self` alone owns.
+        let rtc = unsafe { &mut self.raw.as_mut().rtc };
+        rtc.override_ = sys::mRTCGenericType_RTC_FAKE_EPOCH;
+        rtc.value = unix_seconds * 1000;
+    }
+
     fn attach_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {
         if !self.rom_loaded {
             return Err(EmulatorError::RomNotLoaded);

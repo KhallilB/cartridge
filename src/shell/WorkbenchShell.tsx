@@ -1,5 +1,13 @@
 import { Button, Panel, Status } from "@kb.ui/react";
-import { type CSSProperties, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { useMotionPreference } from "../ui/motionPreference";
 import { DEFAULT_SCHEME_ID, EMPTY_SCHEME_ID, type SchemeId, schemeToCssVars } from "../ui/schemes";
@@ -60,6 +68,11 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
   const ready = state.connection.status === "ready" ? state.connection : null;
   const scheme: SchemeId = ready ? (schemeId ?? DEFAULT_SCHEME_ID) : EMPTY_SCHEME_ID;
   const schemeVars: CSSProperties = schemeToCssVars(scheme);
+  // Dialogs, lists and menus mount outside the shell, and have the project's colour too.
+  useLayoutEffect(() => {
+    for (const [name, value] of Object.entries(schemeToCssVars(scheme)))
+      document.documentElement.style.setProperty(name, value);
+  }, [scheme]);
   const stream = streamStatusLabel(state);
 
   const { wide, tool } = layout;

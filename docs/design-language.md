@@ -157,6 +157,17 @@ The cartridge and the dock should look made, not drawn. Six rules do that.
 5. **Repeated parts share one reflection.** It sweeps across all the contacts, so no two look copied.
 6. **New, not worn.** No scratches, dust, fingerprints or dents. Those would be made up.
 
+On screens made of stone, depth has four steps. Each says what you can do with a thing.
+
+| Depth | Means | Who has it |
+| --- | --- | --- |
+| Well | Set into the stone | The stage a result stands on, a picture's frame |
+| Rest | Lies on the stone | A suggestion card, a saved card |
+| Raised | You can press this | A value or part being pointed at or focused, a picture in the chooser |
+| Over | On top of everything | Lists, menus, the picture chooser, the command palette |
+
+A value nobody has touched is flat until you point at it. A changed one is a casting, in Records and in the result alike: clear, set or frosted, with the same cut edges.
+
 Nothing bulges, drips or blends. Every piece is a precise slab that fits flush against its neighbour with a 4px gap. An earlier draft used wet lime resin for suggestions. It was dropped because it looked like slime.
 
 Castings cannot refract what is behind them on the page. A web view gives the shader no access to that. Anything seen inside is drawn in on purpose.
@@ -278,11 +289,22 @@ Each matches kbui's published curve to within 0.3%.
 | Buttons, switches, tabs | kbui's light follows | Sinks, Press | Selection slides, Land |
 | Values, cartridge, chips | Light follows, Arrive | Sinks, Press | Fills or seats, Settle and Land |
 | Rows and layers | Highlight glides, Arrive | As a button | Neighbours make room together, Settle |
+| A record's result | A part and its value light together, Arrive | Sinks, Press | After slides out from Now, Arrive, and back into it, Press. Once saved it takes Now's place, Settle |
+| A value that changes again | None | None | Only its words or picture swap, up to 4px the way the number went, Arrive |
+| Suggestion card | None | None | Slides in, Arrive. Turned down, it lifts away, Arrive, and fades, Settle |
+| Picture chooser | Cell rises, Arrive | Cell sinks, Press | The chosen cell's mark slides, Land |
+| A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
 | Side panel, emulator, activity log | None | None | Slide from their own edge with Arrive while the chat makes room |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |
+
+Three rules keep a movement from getting in the way:
+
+- The page is in its new state before anything moves. Only the drawing catches up, so typing, saving and focus never wait.
+- What leaves is only a drawing. It can't be pressed, focused or read out.
+- Old words are gone before new ones show in the same place.
 
 Four movements belong to Cartridge:
 

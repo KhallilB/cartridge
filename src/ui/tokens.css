@@ -24,6 +24,14 @@
   initial-value: oklch(0.76 0.095 80);
 }
 
+/* The house scheme. WorkbenchShell puts the project's own over it, for dialogs and lists too. */
+:root {
+  --crt-lead-film: oklch(0.8 0.11127 248);
+  --crt-lead-body: oklch(0.46 0.1736 262);
+  --crt-lead-deep: oklch(0.27 0.0952 275);
+  --crt-metal: oklch(0.76 0.095 80);
+}
+
 /* Cartridge design language tokens (docs/design-language.md, ADR-0006). */
 :root,
 [data-theme] {
@@ -36,11 +44,54 @@
   /* The edge of clear glass: suggested, not applied */
   --crt-clear-edge: #e8ebf2;
 
-  /* Default house scheme (Cobalt); updated dynamically by schemeToCssVars() */
-  --crt-lead-film: oklch(0.8 0.11127 248);
-  --crt-lead-body: oklch(0.46 0.1736 262);
-  --crt-lead-deep: oklch(0.27 0.0952 275);
-  --crt-metal: oklch(0.76 0.095 80);
+  /*
+   * Depth, under one light from above and 10 degrees to the left. Edges that face it are lit and
+   * edges that face away are dark. All four have the same parts, so one can turn into another.
+   */
+  --crt-lit: light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.2));
+  --crt-shade: light-dark(rgb(36 40 49 / 0.16), rgb(0 0 0 / 0.5));
+  --crt-depth-well: inset 0 1px 3px light-dark(rgb(36 40 49 / 0.3), rgb(0 0 0 / 0.8)), inset 0 -1px
+    0 light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.09)), 0 0 0 transparent, 0 0 0
+    transparent;
+  --crt-depth-rest:
+    inset 0 1px 0 light-dark(rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.1)),
+    inset 0 -1px 0 var(--crt-shade), 0 1px 2px light-dark(rgb(36 40 49 / 0.14), rgb(0 0 0 / 0.5)), 1px
+    5px 12px -4px light-dark(rgb(36 40 49 / 0.18), rgb(0 0 0 / 0.55));
+  --crt-depth-raised:
+    inset 0 1px 0 var(--crt-lit), inset 0 -1px 0 var(--crt-shade), 0 2px 3px -1px
+    light-dark(rgb(36 40 49 / 0.2), rgb(0 0 0 / 0.6)), 1px 7px 12px -4px
+    light-dark(rgb(36 40 49 / 0.26), rgb(0 0 0 / 0.7));
+  --crt-depth-over:
+    inset 0 1px 0 var(--crt-lit), inset 0 -1px 0 var(--crt-shade), 1px 4px 10px
+    light-dark(rgb(36 40 49 / 0.14), rgb(0 0 0 / 0.4)), 4px 22px 48px -12px
+    light-dark(rgb(36 40 49 / 0.34), rgb(0 0 0 / 0.8));
+
+  /* A slab that lies on the stone, and the face of one that can be pressed once it has risen */
+  --crt-slab: light-dark(#fbfcfd, #1e2126);
+  --crt-face: light-dark(#ffffff, #262a32);
+
+  /*
+   * A changed value is cast. Set: the project's colour, its top edge lit, its colour on the stone
+   * below. Clear: cut glass, whose edges split the light. Frosted: the same slab gone milky.
+   */
+  --crt-set-edge:
+    inset 0 1px 0 color-mix(in oklab, var(--crt-lead-film) 80%, white), inset 0 -1px 0
+    var(--crt-lead-deep), 0 1px 2px var(--crt-shade), 1px 4px 10px -3px var(--crt-lead-body);
+  --crt-clear-face: linear-gradient(
+    170deg,
+    light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.14)),
+    light-dark(rgb(255 255 255 / 0.35), rgb(255 255 255 / 0.04)) 60%
+  );
+  --crt-clear-cut: inset 0 1px 0 light-dark(#ffffff, rgb(255 255 255 / 0.9)), inset 0 -1px 0
+    light-dark(rgb(36 40 49 / 0.55), rgb(255 255 255 / 0.4)), inset 1px 0 0
+    light-dark(#5b8fc4, #93c5fd), inset -1px 0 0 light-dark(#c0719b, #f9a8d4);
+  --crt-frosted-face: light-dark(rgb(36 40 49 / 0.09), rgb(255 255 255 / 0.13));
+  --crt-frosted-cut: inset 0 1px 0 light-dark(#ffffff, rgb(255 255 255 / 0.3)), inset 0 -1px 0
+    light-dark(rgb(36 40 49 / 0.3), rgb(255 255 255 / 0.12)), inset 1px 0 0 transparent, inset -1px
+    0 0 transparent;
+
+  /* Colour fills along one straight line, 10 degrees off upright. Slide it from 100% to 0. */
+  --crt-fill: linear-gradient(100deg, var(--crt-lead-body) 50%, transparent 50%);
 
   /* Bind Cartridge OKLCH lead & Recursive onto kbui tokens */
   --kb-color-accent: var(--crt-lead-body);
@@ -58,6 +109,7 @@
   --kb-radius-sm: var(--crt-radius-mark);
   --kb-radius-md: var(--crt-radius-control);
   --kb-radius-lg: var(--crt-radius-value);
+  --kb-popup-shadow: var(--crt-depth-over);
 
   /* Corners: 4 mark, 8 control, 14 value, 24 object */
   --crt-radius-mark: 4px;

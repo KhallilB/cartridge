@@ -40,6 +40,7 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     TEXTURE_WRAP_S: 0x2802,
     TEXTURE_WRAP_T: 0x2803,
     LINEAR: 0x2601,
+    LINEAR_MIPMAP_LINEAR: 0x2703,
     CLAMP_TO_EDGE: 0x812f,
     UNPACK_FLIP_Y_WEBGL: 0x9240,
     RGBA: 0x1908,
@@ -103,6 +104,7 @@ function createMockWebGL2Context(overrides?: { compileOk?: boolean; linkOk?: boo
     texImage2D: vi.fn(() => {
       counts.texUploads += 1;
     }),
+    generateMipmap: vi.fn(),
     deleteTexture: vi.fn(() => {
       counts.deletedTextures += 1;
     }),
@@ -328,5 +330,45 @@ describe("Shared WebGL2 cast compositor and material registry", () => {
     renderer.dispose();
     expect(mock.counts.deletedTextures).toBe(1);
     expect(mock.counts.deletedVaos).toBe(1);
+  });
+
+  it("uploads an unchanging texture once, and again after the graphics context comes back", () => {
+    const glCanvas = document.createElement("canvas");
+    const mock = createMockWebGL2Context();
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(mock.gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const { canvas } = createTargetCanvas();
+    const staticTexture = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    const draw = () => compositor.draw("cast", canvas, ctx, () => {}, { staticTexture });
+
+    compositor.acquire("cast");
+    draw();
+    draw();
+    expect(mock.counts.texUploads).toBe(1);
+
+    glCanvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+    glCanvas.dispatchEvent(new Event("webglcontextrestored"));
+    draw();
+    expect(mock.counts.texUploads).toBe(2);
+    compositor.release();
+    expect(mock.counts.deletedTextures).toBe(1);
+  });
+
+  it("mixes a frame into the last one only when asked", () => {
+    const glCanvas = document.createElement("canvas");
+    vi.spyOn(glCanvas, "getContext").mockReturnValue(createMockWebGL2Context().gl);
+    const compositor = createSharedCompositor(() => glCanvas);
+    const { canvas } = createTargetCanvas();
+    const alphas: number[] = [];
+    const clearRect = vi.fn();
+    const ctx = { globalAlpha: 1, clearRect, drawImage: () => alphas.push(ctx.globalAlpha) };
+    const target = ctx as unknown as CanvasRenderingContext2D;
+    compositor.acquire("cast");
+    compositor.draw("cast", canvas, target, () => {}, { blend: 0.25 });
+    expect(clearRect).not.toHaveBeenCalled();
+    compositor.draw("cast", canvas, target, () => {});
+    expect(clearRect).toHaveBeenCalledTimes(1);
+    expect(alphas).toEqual([0.25, 1]);
   });
 });

@@ -2,6 +2,7 @@
 
 pub mod grade;
 pub mod run;
+pub mod score;
 pub mod suite;
 
 pub type Result<T> = std::result::Result<T, String>;

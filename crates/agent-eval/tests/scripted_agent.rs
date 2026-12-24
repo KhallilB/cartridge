@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use agent_eval::run::{run_try, Model, Outcome, Try, DEFAULT_TIME_LIMIT, PROJECT};
+use agent_eval::score::run_suite;
 use agent_eval::suite::{Agents, SampleCall, Suite, Task};
 use axum::http::StatusCode;
 use axum::routing::post;
@@ -200,4 +201,29 @@ async fn a_broken_tool_call_is_the_agents_failure() {
         .await
         .expect("try");
     assert_eq!(got.outcome, Outcome::Fail, "{got:?}");
+}
+
+#[tokio::test]
+async fn three_connection_errors_stop_the_run() {
+    let suite = suite();
+    let model = serve(post(|| async { (StatusCode::UNAUTHORIZED, "bad key") })).await;
+    let scores = run_suite(&suite, &model, &[], 3, |_, _, _| {})
+        .await
+        .expect("scores");
+    assert!(scores.not_run.contains(&"T02".to_owned()), "{scores:?}");
+    assert_eq!(scores.tasks.len(), 1);
+    assert_eq!((scores.tasks[0].failed, scores.tasks[0].errors), (0, 3));
+    assert!(!scores.tasks[0].passed_every_time());
+}
+
+#[tokio::test]
+async fn slow_tasks_do_not_end_the_run() {
+    let suite = suite();
+    let mut model = serve(post(std::future::pending::<String>)).await;
+    model.time_limit = Duration::from_millis(100);
+    let only = ["T01".to_owned(), "T02".to_owned()];
+    let scores = run_suite(&suite, &model, &only, 3, |_, _, _| {})
+        .await
+        .expect("scores");
+    assert_eq!(scores.tasks.len(), 2, "{scores:?}");
 }

@@ -378,7 +378,6 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
   let lastProposal = 0;
-  let lastEvent = 0;
   /** The records of each version, oldest first. */
   const versions: Record<string, Readonly<Record<string, unknown>>>[] = [records];
   /** The bytes of each version, oldest first. */
@@ -405,19 +404,9 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
       created_at: 0,
     });
   for (const [id, change] of Object.entries(suggestions)) suggest(id, change);
-  /** Tells the chat about it as well, which only lists the waiting ones by itself. */
   const close = (id: unknown, closed: Partial<ProposalSummary>) => {
     const proposal = proposals.get(id);
-    if (!proposal) return;
-    proposals.set(id, { ...proposal, ...closed });
-    const event = {
-      seq: ++lastEvent,
-      project_id: PREVIEW_PROJECT_ID,
-      kind: "proposal.created",
-      payload: { proposal_id: proposal.id },
-      timestamp_ms: 0,
-    } as const;
-    for (const listener of listeners) listener(event);
+    if (proposal) proposals.set(id, { ...proposal, ...closed });
   };
 
   return {
@@ -484,6 +473,14 @@ export function createPreviewStudioClient(game: string | null = null): StudioCli
           const id = `preview-prop-${++lastProposal}`;
           const fields = params.fields as MadeUpRecord["fields"];
           suggest(id, recordChange({ schema_id: String(params.schema_id), id: entityId, fields }));
+          for (const listener of listeners)
+            listener({
+              seq: lastProposal,
+              project_id: PREVIEW_PROJECT_ID,
+              kind: "proposal.created",
+              payload: { proposal_id: id },
+              timestamp_ms: 0,
+            });
           return { id };
         }
         case "changes_commit": {

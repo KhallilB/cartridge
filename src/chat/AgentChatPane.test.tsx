@@ -587,4 +587,65 @@ describe("AgentChatPane", () => {
     expect(await screen.findByText(/approved with your edits/)).toBeTruthy();
     expect(screen.getByRole("article", { name: /stats e1/ }).textContent).toContain("Approved");
   });
+
+  const RECORD = makeProp("prop-1", "e1", 42);
+  const BYTES: ProposalSummary = {
+    ...RECORD,
+    patch_json: JSON.stringify({
+      kind: "byte_patches",
+      patches: [{ offset: 16, bytes: [5] }],
+      what_changes: "You start with 5 lives.",
+      parts: [{ name: "Lives", number: true, can_be_negative: false }],
+    }),
+  };
+  it.each([
+    ["a record", RECORD, "Approve", "committed", "Suggestion for stats e1"],
+    ["a record", RECORD, "Reject", "rejected", "Suggestion for stats e1 rejected"],
+    ["bytes", BYTES, "Approve", "committed", "Suggestion: You start with 5 lives."],
+    ["bytes", BYTES, "Reject", "rejected", "Suggestion rejected: You start with 5 lives."],
+  ] as const)(
+    "keeps a suggestion for %s that was waiting when the project opened: %#",
+    async (_, waiting, press, status, words) => {
+      const invoke = vi.fn(async () => ({ rev: 2 }));
+      const client = makeClient(makeAgent(), invoke);
+      const pane = (activity: readonly StudioEvent[], proposal: ProposalSummary, headRev = 1) => (
+        <AgentChatPane
+          client={client}
+          projectId="proj-1"
+          headRev={headRev}
+          activity={activity}
+          proposals={[proposal]}
+        />
+      );
+      const rows = () =>
+        [...document.querySelectorAll<HTMLElement>(".crt-chat-row")].map((r) => r.dataset.kind);
+      const prompt = ev(1, "agent.prompt", { turn_id: "t1", text: "Hi" });
+      const { rerender } = render(pane([], waiting));
+      rerender(pane([prompt], waiting));
+      const button = screen.getByRole<HTMLButtonElement>("button", { name: press });
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      const command = press === "Approve" ? "changes_commit" : "changes_reject";
+      await waitFor(() =>
+        expect(invoke).toHaveBeenCalledWith(
+          command,
+          expect.objectContaining({ proposal_id: "prop-1" }),
+        ),
+      );
+
+      const closed = { ...waiting, status } as ProposalSummary;
+      const headRev = press === "Approve" ? 2 : 1;
+      rerender(pane([prompt], closed, headRev));
+      const shown = () =>
+        status === "committed"
+          ? screen.getByRole("article", { name: words }).textContent
+          : document.querySelector("p.crt-chat-aside")?.textContent;
+      await waitFor(() => expect(shown()).toContain(status === "committed" ? "Approved" : words));
+      expect(rows()).toEqual(["proposal", "prompt"]);
+      // Its own event can still arrive.
+      const late = ev(2, "proposal.created", { proposal_id: "prop-1" });
+      rerender(pane([prompt, late], closed, headRev));
+      expect(rows()).toEqual(["proposal", "prompt"]);
+    },
+  );
 });

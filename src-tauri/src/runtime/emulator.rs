@@ -702,7 +702,8 @@ mod tests {
                 json!({
                     "id": "edit", "project_id": "p1", "request_id": "edit",
                     "expected_revision": 0,
-                    "patches": [{"offset": UNUSED_OFFSET, "bytes": [self.rom[UNUSED_OFFSET]]}]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": UNUSED_OFFSET, "bytes": [self.rom[UNUSED_OFFSET]]}]
                 }),
             )
             .await;

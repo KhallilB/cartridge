@@ -1,6 +1,5 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
 import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
-import { formatOffset } from "../hex/hexModel";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -9,8 +8,11 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
-import { type BytePlace, isOutside, placesIn } from "./bytePlaces";
+import { ShowBytes, WhatChanges } from "./WhatChanges";
+import { isOutside } from "./bytePlaces";
 import {
+  type BytePatch,
+  type Description,
   type ParsedProposalPayload,
   type RecordEdit,
   count,
@@ -83,7 +85,7 @@ function summarize(
 
 const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
   record_edits: "a record",
-  byte_patches: "Bytes",
+  byte_patches: "This suggestion doesn't say what it changes.",
   replace_rom: "the whole game",
   revert_to_revision: "an earlier version",
   checkpoint_pin: "a checkpoint",
@@ -95,12 +97,24 @@ export const severalRecords = (edits: readonly RecordEdit[]): string | undefined
   edits.length > 1 ? count(edits.length, "record") : undefined;
 
 /** Saving it could only fail. */
-function whyOutside(places: readonly BytePlace[]): string | null {
-  const [first] = places;
-  if (!first) return null;
-  return places.length === 1
-    ? `The place at ${formatOffset(first.offset)} is outside the game`
-    : `${count(places.length, "place")} are outside the game`;
+function whyOutside(
+  patches: readonly BytePatch[],
+  description: Description | null,
+  romSize: number | undefined,
+): ReactNode {
+  const isOut = ({ offset, bytes }: BytePatch) =>
+    isOutside({ offset, length: bytes.length }, romSize);
+  if (!patches.some(isOut)) return null;
+  const out = patches.flatMap((patch, i) => (isOut(patch) ? (description?.parts[i] ?? []) : []));
+  const [first, ...others] = out;
+  if (!first) return "Part of it is outside the game.";
+  return (
+    <>
+      <bdi>{first.name}</bdi>
+      {others.length > 0 && ` and ${count(others.length, "more part")}`}{" "}
+      {others.length > 0 ? "are" : "is"} outside the game.
+    </>
+  );
 }
 
 /** "edit records", to follow "be able to". */
@@ -145,20 +159,24 @@ export function ProposalCard(p: ProposalCardProps) {
     open: open && eligibility.eligible,
   });
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
+  const inBytes = payload?.kind === "byte_patches" ? payload : null;
+  const description = inBytes?.description ?? null;
   const subject =
     severalRecords(recordEdits) ??
     p.subject ??
     records[0]?.label ??
     (payload ? SUBJECTS[payload.kind] : "this game");
+  const words = description?.whatChanges;
+  const title = words ?? subject;
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
 
   const patches = useMemo(() => patchesToShow(parsed, schemas), [parsed, schemas]);
   const outside = useMemo(
-    () => whyOutside(placesIn(patches ?? []).filter((place) => isOutside(place, romSize))),
-    [patches, romSize],
+    () => whyOutside(patches ?? [], description, romSize),
+    [patches, description, romSize],
   );
-  const notApprovable = eligibility.eligible ? outside : eligibility.label;
+  const notApprovable = eligibility.eligible ? outside : sentence(eligibility.label);
 
   const canSave =
     !!client &&
@@ -284,13 +302,22 @@ export function ProposalCard(p: ProposalCardProps) {
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
+  const made = {
+    client,
+    projectId,
+    rev: proposal.expected_revision,
+    romSize,
+    saved,
+    compare: saved || saving || eligibility.eligible || eligibility.reason === "invalid",
+  };
+  const bytes = patches && <ByteChange {...made} patches={patches} onOpenBytes={p.onOpenBytes} />;
 
   return (
     <article
       ref={card}
       tabIndex={-1}
       className="crt-proposal-card"
-      aria-label={`Suggestion for ${subject}`}
+      aria-label={inBytes ? `Suggestion: ${title}` : `Suggestion for ${subject}`}
       // Turned down, it lifts away. Approved, it goes into the game below it.
       data-leave={saved ? "sink" : "lift"}
       data-out-of-date={outOfDate || undefined}
@@ -298,14 +325,14 @@ export function ProposalCard(p: ProposalCardProps) {
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">
-        <h4 className="crt-proposal-title crt-voice-names">{subject}</h4>
+        <h4 className="crt-proposal-title crt-voice-names">{words ? <bdi>{words}</bdi> : title}</h4>
         <Badge appearance="plain" preserveCase>
           {word}
         </Badge>
       </div>
       {open && !busy && notApprovable !== null && (
         <SlimAlert tone="warning" title="Can't be approved.">
-          {sentence(notApprovable)}
+          {notApprovable}
         </SlimAlert>
       )}
       {failed !== null && failed !== refused && !hasResult && (
@@ -327,18 +354,10 @@ export function ProposalCard(p: ProposalCardProps) {
       {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
       )}
-      {patches && (
-        <ByteChange
-          client={client}
-          projectId={projectId}
-          rev={proposal.expected_revision}
-          patches={patches}
-          romSize={romSize}
-          saved={saved}
-          compare={saved || saving || eligibility.eligible || eligibility.reason === "invalid"}
-          onOpenBytes={p.onOpenBytes}
-        />
+      {inBytes && description && (
+        <WhatChanges {...made} patches={inBytes.patches} parts={description.parts} />
       )}
+      {inBytes ? <ShowBytes>{bytes}</ShowBytes> : bytes}
       {payload?.kind === "replace_rom" && open && (
         <>
           {payload.capabilitiesLost.length > 0 && (

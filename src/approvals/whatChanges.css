@@ -1,0 +1,56 @@
+.crt-what-changes {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+.crt-agent-words,
+.crt-what-sides {
+  margin: 0;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+}
+.crt-what-sides {
+  text-align: center;
+}
+.crt-agent-says {
+  display: grid;
+}
+/* These parts do change, so nothing here is dimmed like a value that stays the same. */
+.crt-agent-says .crt-fact-label {
+  color: inherit;
+}
+/* A name here is all that says what a part is, so it is never cut. */
+.crt-what-changes .crt-fact-label {
+  padding-right: var(--crt-space-2);
+  overflow: visible;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  unicode-bidi: isolate;
+}
+.crt-what-changes .crt-fact-line {
+  height: auto;
+}
+.crt-what-changes .crt-facts {
+  width: fit-content;
+  min-width: min(100%, 280px);
+  max-width: min(100%, 560px);
+}
+.crt-what-changes[data-long] .crt-facts {
+  row-gap: var(--crt-space-1);
+}
+/* The name goes above its numbers, so neither is cut or squeezed. */
+@container crt-card (width < 440px) {
+  .crt-what-changes[data-long] .crt-facts {
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
+  }
+  .crt-what-changes[data-long] .crt-fact-label {
+    grid-column: 1 / -1;
+  }
+}
+.crt-show-bytes.kb-disclosure {
+  margin-top: 0;
+}
+/* A sentence can take several lines. */
+.crt-proposal-card:has(> .crt-show-bytes) > .crt-inspector-bar {
+  align-items: baseline;
+}

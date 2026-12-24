@@ -220,7 +220,8 @@ async fn stdio_shim_proxies_initialize_tools_events_and_handles_shutdown() {
                     "project_id": "proj-1",
                     "request_id": "req-stdio-1",
                     "expected_revision": 0,
-                    "patches": [{ "offset": 0, "bytes": [1, 2, 3, 4] }]
+                    "what_changes": "Something in the test game changes",
+                    "patches": [{"name": "Test part", "offset": 0, "bytes": [1, 2, 3, 4] }]
                 }
             }
         }),

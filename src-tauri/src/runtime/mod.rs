@@ -1,4 +1,5 @@
 pub mod bridge;
+mod byte_suggestions;
 mod edit_reasons;
 pub mod emulator;
 pub mod entities;
@@ -29,7 +30,7 @@ pub fn register_all_commands(
     patch_root: PathBuf,
     emulator: Arc<EmulatorService>,
 ) -> Result<(), RuntimeError> {
-    registry::register_core_commands(reg)?;
+    registry::register_core_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     project::register_project_commands_with_adapters(reg, Arc::clone(&platform), catalog.clone())?;
     entities::register_entity_commands(reg, Arc::clone(&platform), catalog.clone())?;
     patch::register_patch_commands(reg, platform, catalog, patch_root)?;

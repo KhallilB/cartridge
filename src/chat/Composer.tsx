@@ -176,9 +176,7 @@ export function Composer(props: ComposerProps) {
         value={draft.text}
         disabled={!enabled}
         placeholder={
-          enabled
-            ? "Ask for a change. Type @ to attach a record or bytes."
-            : "Chat needs the desktop app"
+          enabled ? "Ask for a change. Type @ to attach a record." : "Chat needs the desktop app"
         }
         aria-autocomplete="list"
         aria-controls={showList ? listId : undefined}

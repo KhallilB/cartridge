@@ -85,6 +85,8 @@ function show(
     />
   );
   const { rerender, unmount } = render(card(proposal, headRev));
+  const closed = screen.queryByRole("button", { name: "Show bytes" });
+  if (closed) fireEvent.click(closed);
   const update = (next: ProposalSummary, head = headRev) => rerender(card(next, head));
   return { studio, openBytes, update, unmount };
 }
@@ -119,7 +121,6 @@ const FAILED = { code: "INTERNAL", message: "blob a!=b" };
 describe("ByteChange", () => {
   it("shows bytes now and after for a game Cartridge doesn't know", async () => {
     const { studio } = show(suggest([{ offset: 0x200, bytes: [0x0c, 0x11, 0xff, 0x00, 0x05] }]));
-    expect(screen.getByRole("heading", { name: "Bytes" })).toBeTruthy();
     const at = await place(/^Starts 512 bytes into the game/);
     expect(at.getByText("0x00000200")).toBeTruthy();
     await waitFor(() =>
@@ -150,8 +151,8 @@ describe("ByteChange", () => {
     expect(screen.queryAllByRole("textbox")).toEqual([]);
     expect(screen.queryAllByRole("spinbutton")).toEqual([]);
     expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+      "Show bytes",
       "0x00000200",
-      "View bytes",
       "Reject",
       "Approve",
     ]);
@@ -187,7 +188,7 @@ describe("ByteChange", () => {
   });
 
   it("opens the bytes at each place from its address", async () => {
-    const { openBytes, update } = show(
+    const { openBytes } = show(
       suggest([
         { offset: 0x200, bytes: [1] },
         { offset: 0x300, bytes: [1] },
@@ -196,10 +197,6 @@ describe("ByteChange", () => {
     fireEvent.click(button("View bytes at 0x00000300"));
     expect(openBytes).toHaveBeenLastCalledWith(0x300);
     expect(screen.queryByRole("button", { name: "View bytes" })).toBeNull();
-
-    update(suggest([{ offset: 0x400, bytes: [1] }]));
-    fireEvent.click(button("View bytes"));
-    expect(openBytes).toHaveBeenLastCalledWith(0x400);
     await settled();
   });
 
@@ -315,7 +312,7 @@ describe("ByteChange", () => {
     );
     const outside = await place(/^Outside the game/);
     await settled();
-    expect(screen.getByText("The place at 0x00003FFE is outside the game.")).toBeTruthy();
+    expect(screen.getByText("Part of it is outside the game.")).toBeTruthy();
     expect(outside.getAllByRole("figure")).toHaveLength(1);
     expect(outside.queryByRole("button")).toBeNull();
     const inside = await place(/^Starts/);
@@ -334,7 +331,7 @@ describe("ByteChange", () => {
         { offset: 0x9000, bytes: [1] },
       ]),
     );
-    expect(screen.getByText("2 places are outside the game.")).toBeTruthy();
+    expect(screen.getByText("Part of it is outside the game.")).toBeTruthy();
     expect(button("Approve").disabled).toBe(true);
     await settled();
   });

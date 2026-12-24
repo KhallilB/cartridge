@@ -69,7 +69,51 @@ describe("parseProposalPayload", () => {
   it("still opens a suggestion stored without record detail", () => {
     expect(parseProposalPayload(`{"kind":"byte_patches",${PATCHES}}`)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: false },
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: false },
+    });
+  });
+
+  it("reads what the agent says it changes", () => {
+    const parts =
+      '[{"name":"Lives","number":true,"can_be_negative":false},{"name":"Door","number":false,"can_be_negative":false}]';
+    const patch_json = `{"kind":"byte_patches",${PATCHES},"what_changes":"You start with 5 lives.","parts":${parts}}`;
+    expect(parseProposalPayload(patch_json)).toEqual({
+      ok: true,
+      value: {
+        kind: "byte_patches",
+        patches: PATCH_LIST,
+        description: {
+          whatChanges: "You start with 5 lives.",
+          parts: [
+            { name: "Lives", number: true, canBeNegative: false },
+            { name: "Door", number: false, canBeNegative: false },
+          ],
+        },
+        damagedDetail: false,
+      },
+    });
+  });
+
+  it("still opens a suggestion with words nobody can see", () => {
+    const read = (what_changes: unknown, name: unknown) => {
+      const part = { name, number: false, can_be_negative: false };
+      const words = JSON.stringify({ what_changes, parts: [part, part] }).slice(1);
+      return parseProposalPayload(`{"kind":"byte_patches",${PATCHES},${words}`);
+    };
+    const part = { name: "Unnamed part", number: false, canBeNegative: false };
+    for (const unseen of ["\u{200B}", "\u{3164}", "\u{FEFF}"])
+      expect(read(unseen, unseen)).toMatchObject({
+        ok: true,
+        value: {
+          kind: "byte_patches",
+          description: { whatChanges: null, parts: [part, part] },
+          damagedDetail: false,
+        },
+      });
+    const kept = read("\u{FEFF}Lives", "\u{202E}Door");
+    expect(kept).toMatchObject({ value: { description: { whatChanges: "\u{FEFF}Lives" } } });
+    expect(kept).toMatchObject({
+      value: { description: { parts: [{ name: "\u{202E}Door" }, {}] } },
     });
   });
 
@@ -86,7 +130,7 @@ describe("parseProposalPayload", () => {
     const patch_json = `{"kind":"byte_patches",${PATCHES},"edits":${edits}}`;
     expect(parseProposalPayload(patch_json)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: true },
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: true },
     });
     const damagedFields = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":{"hp":1}}`;
     const judge = (json: string) =>
@@ -117,7 +161,7 @@ describe("parseProposalPayload", () => {
     const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields},"edits":[{"schema_id":"enemies","id":"7","changes":${changes}}]}`;
     expect(parseProposalPayload(patch_json)).toEqual({
       ok: true,
-      value: { kind: "byte_patches", patches: PATCH_LIST, damagedDetail: true },
+      value: { kind: "byte_patches", patches: PATCH_LIST, description: null, damagedDetail: true },
     });
     expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000)).toMatchObject({
       eligible: false,

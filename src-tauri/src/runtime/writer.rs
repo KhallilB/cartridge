@@ -122,6 +122,12 @@ pub enum ProposalPayload {
             skip_serializing_if = "Option::is_none"
         )]
         edits: Option<Vec<StagedEdit>>,
+        /// The agent's own words for what a person will notice. Cartridge can't check them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what_changes: Option<String>,
+        /// What each patch is, in the patches' order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parts: Option<Vec<PatchPart>>,
     },
     RevertToRevision {
         target_revision: i64,
@@ -143,6 +149,26 @@ pub enum ProposalPayload {
     CheckpointRewind {
         checkpoint_id: String,
     },
+}
+
+/// What an agent says one patch is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchPart {
+    pub name: String,
+    /// Its bytes are one whole number, lowest byte first.
+    pub number: bool,
+    pub can_be_negative: bool,
+}
+
+/// A suggestion for a version that isn't there yet would be approved unchecked once it is.
+fn version_of(store: &ProjectStore, pid: &str, rev: i64) -> StoreResult<Revision> {
+    let latest = store.get_project(pid)?.head_rev;
+    let versions = store.list_revisions(pid)?;
+    let version = versions.into_iter().find(|r| r.rev == rev);
+    version.ok_or(Pe::RevisionConflict {
+        expected: rev,
+        observed: latest,
+    })
 }
 
 /// Nothing stores an empty list, so one means damage.
@@ -532,28 +558,14 @@ impl ProjectWriter {
     }
 
     pub async fn propose(&self, draft: ProposalDraft) -> Result<Proposal, RuntimeError> {
-        let expires_at = (self.clock)().saturating_add(self.proposal_ttl_secs);
-        let p = NewProposal {
-            id: draft.id,
-            project_id: draft.project_id,
-            request_id: draft.request_id,
-            expected_revision: draft.expected_revision,
-            patch_json: draft.patch_json,
-            expires_at,
-        };
-        self.exec(move |s, events| {
-            let (prop, created) = s.propose_or_get(p)?;
-            if created {
-                publish_after_commit(
-                    events,
-                    &prop.project_id,
-                    StudioEventKind::ProposalCreated,
-                    &prop,
-                );
-            }
-            Ok(prop)
-        })
-        .await
+        self.propose_with_check(draft, |_, _| Ok(())).await
+    }
+
+    /// Refuses a version that isn't there.
+    pub async fn check_version(&self, pid: &str, rev: i64) -> Result<(), RuntimeError> {
+        let pid = pid.to_owned();
+        self.exec(move |s, _| version_of(s, &pid, rev).map(|_| ()))
+            .await
     }
 
     /// Refuses a change outside the game now, since saving it could only fail.
@@ -564,13 +576,8 @@ impl ProjectWriter {
     ) -> Result<Proposal, RuntimeError> {
         let made_for = draft.expected_revision;
         self.propose_with_check(draft, move |s, pid| {
-            let revisions = s.list_revisions(pid)?;
-            // A version that doesn't exist yet will most likely be the latest one's size.
-            let version = revisions.iter().find(|r| r.rev == made_for);
-            match version.or(revisions.last()) {
-                Some(r) => check_patches(s.blobs().size(&r.blob_sha256)?, &patches),
-                None => Err(Pe::NotFound),
-            }
+            let version = version_of(s, pid, made_for)?;
+            check_patches(s.blobs().size(&version.blob_sha256)?, &patches)
         })
         .await
     }
@@ -611,6 +618,7 @@ impl ProjectWriter {
         .await
     }
 
+    /// Every kind of suggestion but a whole game passes here, and that one checks its own version.
     async fn propose_with_check(
         &self,
         draft: ProposalDraft,
@@ -626,6 +634,7 @@ impl ProjectWriter {
             expires_at,
         };
         self.exec(move |s, events| {
+            version_of(s, &p.project_id, p.expected_revision)?;
             check(s, &p.project_id)?;
             let (prop, created) = s.propose_or_get(p)?;
             if created {

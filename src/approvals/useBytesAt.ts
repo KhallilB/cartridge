@@ -66,7 +66,7 @@ function whyNotRead(error: unknown): string {
 
 /**
  * Bytes as they are in one version, read one after another while `reading`, so a save never waits
- * behind them all. `places` go lowest first and don't overlap.
+ * behind them all. `places` go lowest first, each with its own offset.
  */
 export function useBytesAt(
   client: StudioClient | undefined,

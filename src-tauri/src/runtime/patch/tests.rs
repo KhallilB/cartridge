@@ -174,7 +174,8 @@ async fn exported_patch_rebuilds_the_committed_revision_and_imports_back() {
         "changes_propose",
         json!({
             "id": "edit", "project_id": "p1", "request_id": "edit", "expected_revision": 0,
-            "patches": [{"offset": 0x0802, "bytes": [42]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0x0802, "bytes": [42]}]
         }),
     )
     .await
@@ -462,7 +463,8 @@ async fn a_patch_for_the_original_rom_imports_after_edits() {
         "changes_propose",
         json!({
             "id": "edit", "project_id": "p1", "request_id": "edit", "expected_revision": 0,
-            "patches": [{"offset": 0x0802, "bytes": [42]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0x0802, "bytes": [42]}]
         }),
     )
     .await
@@ -505,7 +507,8 @@ async fn an_import_can_repair_a_head_that_no_longer_probes() {
         "changes_propose",
         json!({
             "id": "break", "project_id": "p1", "request_id": "break", "expected_revision": 0,
-            "patches": [{"offset": 0xB2, "bytes": [0]}]
+            "what_changes": "Something in the test game changes",
+            "patches": [{"name": "Test part", "offset": 0xB2, "bytes": [0]}]
         }),
     )
     .await

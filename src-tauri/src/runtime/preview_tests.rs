@@ -525,7 +525,8 @@ async fn a_damaged_name_table_leaves_numbers_in_a_preview() {
             "changes_propose",
             json!({
                 "id": "names", "project_id": "p1", "request_id": "names", "expected_revision": 0,
-                "patches": [{"offset": CLASS_NAMES_AT + 13, "bytes": vec![0xBB; 13]}]
+                "what_changes": "Something in the test game changes",
+                "patches": [{"name": "Test part", "offset": CLASS_NAMES_AT + 13, "bytes": vec![0xBB; 13]}]
             }),
         )
         .await

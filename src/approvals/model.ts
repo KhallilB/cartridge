@@ -7,6 +7,7 @@ import {
 } from "../inspector/model";
 import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
 import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
+import { canBeSeen } from "./words";
 
 export interface AgentFocus {
   readonly schemaId: string;
@@ -27,6 +28,22 @@ export interface BytePatch {
   readonly bytes: readonly number[];
 }
 
+/** What the agent says one patch is. */
+export interface PatchPart {
+  readonly name: string;
+  /** Its bytes are one whole number, lowest byte first. */
+  readonly number: boolean;
+  readonly canBeNegative: boolean;
+}
+
+/** The agent's own words, which nothing has checked. */
+export interface Description {
+  /** Null when nothing in it can be seen. */
+  readonly whatChanges: string | null;
+  /** One for each patch, in the same order. */
+  readonly parts: readonly PatchPart[];
+}
+
 export type ParsedProposalPayload =
   | {
       readonly kind: "record_edits";
@@ -36,7 +53,9 @@ export type ParsedProposalPayload =
   | {
       readonly kind: "byte_patches";
       readonly patches: readonly BytePatch[];
-      /** It says which records it changes, but that can't be read, so the runtime won't save it. */
+      /** Null for suggestions made before agents had to say what changes. */
+      readonly description: Description | null;
+      /** It says what it changes, but part of that can't be read. */
       readonly damagedDetail: boolean;
     }
   | {
@@ -111,6 +130,31 @@ function parseRecordEdits(raw: unknown): readonly RecordEdit[] | null {
   return edits;
 }
 
+const NUMBER_SIZES = [1, 2, 4];
+const seen = (text: string): string | null => (canBeSeen(text) ? text : null);
+
+/** Null when it has none, and undefined when what is there can't be read. */
+function parseDescription(
+  { what_changes, parts }: Record<string, unknown>,
+  patches: readonly BytePatch[],
+): Description | null | undefined {
+  if (what_changes == null && parts == null) return null;
+  if (typeof what_changes !== "string" || !Array.isArray(parts) || parts.length !== patches.length)
+    return undefined;
+  const read = patches.flatMap(({ bytes }, i): PatchPart[] => {
+    const part: unknown = parts[i];
+    if (!isObj(part)) return [];
+    const { name, number, can_be_negative: canBeNegative } = part;
+    if (typeof name !== "string") return [];
+    if (typeof number !== "boolean" || typeof canBeNegative !== "boolean") return [];
+    if (number && !NUMBER_SIZES.includes(bytes.length)) return [];
+    return [{ name: seen(name) ?? "Unnamed part", number, canBeNegative }];
+  });
+  return read.length === patches.length
+    ? { whatChanges: seen(what_changes), parts: read }
+    : undefined;
+}
+
 export function parseProposalPayload(patchJson: string): ParseResult<ParsedProposalPayload> {
   let raw: unknown;
   try {
@@ -128,12 +172,16 @@ export function parseProposalPayload(patchJson: string): ParseResult<ParsedPropo
     const one =
       raw.fields != null ? parseRecordEdit(raw.schema_id, raw.entity_id, raw.fields) : undefined;
     const several = raw.edits != null ? parseRecordEdits(raw.edits) : undefined;
-    const damagedDetail = one?.ok === false || several === null;
+    const description = parseDescription(raw, patches);
+    const damagedDetail = one?.ok === false || several === null || description === undefined;
     const edits = one?.ok ? [one.value] : several;
     if (edits && !damagedDetail)
       return { ok: true, value: { kind: "record_edits", edits, patches } };
     if (patches.length === 0) return { ok: false, error: "there is nothing to change" };
-    return { ok: true, value: { kind: "byte_patches", patches, damagedDetail } };
+    return {
+      ok: true,
+      value: { kind: "byte_patches", patches, description: description ?? null, damagedDetail },
+    };
   }
   if (raw.kind === "replace_rom") {
     if (!isNonEmpty(raw.blob_sha256) || !isNonNegInt(raw.source_rev))
@@ -180,6 +228,12 @@ const NO_EDITS: readonly RecordEdit[] = [];
 /** The record edits a suggestion describes; none when it can only be shown as bytes. */
 export const recordEditsIn = (parsed: ParseResult<ParsedProposalPayload>): readonly RecordEdit[] =>
   parsed.ok && parsed.value.kind === "record_edits" ? parsed.value.edits : NO_EDITS;
+
+/** What an agent says a suggestion changes, or null when it doesn't. */
+export const whatChangesIn = (parsed: ParseResult<ParsedProposalPayload>): string | null =>
+  parsed.ok && parsed.value.kind === "byte_patches"
+    ? (parsed.value.description?.whatChanges ?? null)
+    : null;
 
 /** The patches to show as bytes, or null when this game's records say what changes. */
 export function patchesToShow(

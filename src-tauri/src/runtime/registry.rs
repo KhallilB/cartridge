@@ -14,9 +14,11 @@ use crate::persistence::store::{
     PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
     MAX_CHECKPOINT_LIST_LIMIT,
 };
+use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
+use crate::runtime::entities::AdapterCatalog;
 use crate::runtime::events::{EventBus, StudioEventKind};
 use crate::runtime::writer::{ProjectWriter, ProposalDraft, ProposalPayload};
-use crate::sdk::BytePatch;
+use crate::sdk::PlatformAdapter;
 
 pub type CommandFuture = Pin<Box<dyn Future<Output = Result<Value, RuntimeError>> + Send>>;
 pub type CommandHandler = Arc<dyn Fn(Value, CommandContext) -> CommandFuture + Send + Sync>;
@@ -128,7 +130,7 @@ impl RuntimeError {
         let mut payload = self.to_payload();
         if matches!(self, Self::GameLacks(_)) {
             payload.message +=
-                ". Read its bytes with rom_read_region and suggest changes with changes_propose.";
+                ". Read its bytes with rom_read_region and suggest changes with changes_propose. Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.";
         }
         payload
     }
@@ -270,16 +272,6 @@ impl CommandRegistry {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ProposeParams {
-    id: String,
-    project_id: String,
-    request_id: String,
-    expected_revision: i64,
-    patches: Vec<BytePatch>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct CommitParams {
     project_id: String,
     proposal_id: String,
@@ -335,71 +327,21 @@ struct CheckpointRewindParams {
     checkpoint_id: String,
 }
 
+/// For games Cartridge has no adapter for, so byte suggestions aren't checked against records.
 pub fn register_core_commands(reg: &mut CommandRegistry) -> Result<(), RuntimeError> {
-    add(
-        reg,
-        "changes_propose",
-        "Suggest new bytes at places in the game file. Use it only for bytes no record covers, and entity_propose for the rest. The suggestion waits for the person to approve it in Cartridge; proposal_get says what they decided.",
-        RiskLevel::StageProposal,
-        json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["id", "project_id", "request_id", "expected_revision", "patches"],
-            "properties": {
-                "id": {"type": "string", "minLength": 1},
-                "project_id": {"type": "string", "minLength": 1},
-                "request_id": {"type": "string", "minLength": 1},
-                "expected_revision": {"type": "integer", "minimum": 0},
-                "patches": {
-                    "type": "array",
-                    "minItems": 1,
-                    "items": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "required": ["offset", "bytes"],
-                        "properties": {
-                            "offset": {"type": "integer", "minimum": 0},
-                            "bytes": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {"type": "integer", "minimum": 0, "maximum": 255}
-                            }
-                        }
-                    }
-                }
-            }
-        }),
-        |p, c| async move {
-            let r: ProposeParams = parse(p)?;
-            if r.patches.is_empty() || r.patches.iter().any(|b| b.bytes.is_empty()) {
-                return Err(RuntimeError::InvalidParams(
-                    "patches can't be empty, and neither can any patch's bytes".into(),
-                ));
-            }
-            let patch_json = serde_json::to_string(&ProposalPayload::BytePatches {
-                patches: r.patches.clone(),
-                schema_id: None,
-                entity_id: None,
-                fields: None,
-                edits: None,
-            })
-            .map_err(|e| RuntimeError::Internal(e.to_string()))?;
-            let prop = c
-                .writer
-                .propose_patches(
-                    ProposalDraft {
-                        id: r.id,
-                        project_id: r.project_id,
-                        request_id: r.request_id,
-                        expected_revision: r.expected_revision,
-                        patch_json,
-                    },
-                    r.patches,
-                )
-                .await?;
-            to_json(&prop)
-        },
-    )?;
+    register_core(reg, None)
+}
+
+pub fn register_core_commands_with_adapters(
+    reg: &mut CommandRegistry,
+    platform: Arc<dyn PlatformAdapter>,
+    catalog: AdapterCatalog,
+) -> Result<(), RuntimeError> {
+    register_core(reg, Some((platform, catalog)))
+}
+
+fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), RuntimeError> {
+    register_byte_suggestions(reg, games)?;
     add(
         reg,
         "changes_commit",

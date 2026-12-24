@@ -1,30 +1,37 @@
 import { useLayoutEffect, useRef } from "react";
 import { Part, type PartLinks, Text } from "./Part";
-import { type Fact, NOT_THERE, factInWords, isChanged } from "./facts";
+import { type Fact, NOT_THERE, factInWords, isChanged, readingInWords } from "./facts";
 import "./factList.css";
 
 interface LineProps {
   readonly fact: Fact;
   readonly compared: boolean;
   readonly links?: PartLinks;
+  /** As in `readingInWords`. */
+  readonly side?: string;
 }
 
 /** A label, then one quiet value, or what it is now and after. */
-function Line({ fact, compared, links }: LineProps) {
+function Line({ fact, compared, links, side }: LineProps) {
   const changed = compared ? isChanged(fact) : undefined;
   return (
     <Part
       field={fact.opens ?? null}
-      text={factInWords(fact)}
+      text={side ? readingInWords(fact, side) : factInWords(fact)}
       links={links}
       className="crt-fact-line"
       changed={changed}
     >
-      {fact.label && <span className="crt-fact-label">{fact.label} </span>}
+      {fact.label && (
+        <span className="crt-fact-label">
+          {fact.label}
+          {side && <span className="crt-sr-only">{changed ? `: ${side}` : ":"}</span>}{" "}
+        </span>
+      )}
       {changed && (
         <span className="crt-fact-now">
           <span>{fact.now ?? NOT_THERE}</span> <span aria-hidden="true">→</span>{" "}
-          <span className="crt-sr-only">to </span>
+          <span className="crt-sr-only">{side ? ", after " : "to "}</span>
         </span>
       )}
       <Text changed={changed}>{fact.after ?? NOT_THERE}</Text>
@@ -65,6 +72,8 @@ export interface FactListProps {
   /** Missing when nothing can be changed. */
   readonly links?: PartLinks;
   readonly outOfDate?: boolean;
+  /** As in `readingInWords`. */
+  readonly side?: string;
 }
 
 const isAnyChanged = (fact: Fact): boolean => isChanged(fact) || (fact.more ?? []).some(isChanged);
@@ -86,7 +95,7 @@ function markEdges(box: HTMLElement) {
 }
 
 /** What changes, one line for each thing, in columns that line up. */
-export function FactList({ facts, compared = false, links, outOfDate }: FactListProps) {
+export function FactList({ facts, compared = false, links, outOfDate, side }: FactListProps) {
   const list = useRef<HTMLUListElement>(null);
   const keys = keysOf(facts);
   const changed = compared ? keys.filter((_, i) => facts[i] && isAnyChanged(facts[i])) : [];
@@ -113,7 +122,7 @@ export function FactList({ facts, compared = false, links, outOfDate }: FactList
     >
       {facts.map((fact, i) => (
         <li key={keys[i]} className="crt-fact" data-unlabelled={!fact.label || undefined}>
-          <Line fact={fact} compared={compared} links={links} />
+          <Line fact={fact} compared={compared} links={links} side={side} />
           {fact.more && fact.more.length > 0 && (
             <Smaller facts={fact.more} compared={compared} links={links} />
           )}

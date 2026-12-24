@@ -51,11 +51,20 @@ export const recordChange = ({ schema_id, id, fields }: MadeUpRecord) => ({
   patches: [],
 });
 
-/** Two of the first six bytes stay as they are. */
-const BYTE_PATCHES = [
-  { offset: 0x40, bytes: [0x0c, 0xdf, 0x07, 0x1d, 0x00, 0x64] },
-  { offset: 0xa0, bytes: [0x63, 0x03] },
-];
+/** Two numbers, one of them below zero, and a part that isn't one. */
+const PARTS_CHANGE = {
+  what_changes: "You start with more lives and run faster, and the first door leads to the attic.",
+  patches: [
+    { offset: 157, bytes: [5] },
+    { offset: 66, bytes: [1] },
+    { offset: 64, bytes: [12, 223] },
+  ],
+  parts: [
+    { name: "Lives at the start", number: true, can_be_negative: false },
+    { name: "Speed", number: true, can_be_negative: true },
+    { name: "Where the first door leads", number: false, can_be_negative: false },
+  ],
+};
 
 const shownAs = (display: Partial<FieldDisplay>): FieldDisplay => ({
   short_label: null,
@@ -164,7 +173,7 @@ const PATROLS: MadeUpGame = {
       : { schema: SECTION_SCHEMA, view: sectionView },
   suggestions: {
     "preview-suggestion": recordChange({ ...PATROL, fields: PATROL_CHANGES }),
-    "preview-bytes": { patches: BYTE_PATCHES },
+    "preview-bytes": PARTS_CHANGE,
   },
 };
 
@@ -201,7 +210,7 @@ const UNKNOWN: MadeUpGame = {
   names: {},
   records: {},
   rulesFor: () => ({ view: () => ({ limits: {} }) }),
-  suggestions: { "preview-bytes": { patches: BYTE_PATCHES } },
+  suggestions: { "preview-bytes": PARTS_CHANGE },
 };
 
 const GAMES = { patrols: PATROLS, harbour: HARBOUR, guild: GUILD, unknown: UNKNOWN };

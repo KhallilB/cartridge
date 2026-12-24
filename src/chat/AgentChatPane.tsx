@@ -22,7 +22,14 @@ import { Composer, type Draft } from "./Composer";
 import { Milestone } from "./Milestone";
 import { ToolStrip } from "./ToolStrip";
 import { splitPrompt, withContext } from "./context";
-import { type ChatItem, TURN_CANCELLED, buildChatTimeline } from "./model";
+import {
+  type ChatItem,
+  type SuggestionPlaces,
+  TURN_CANCELLED,
+  buildChatTimeline,
+  placeSuggestions,
+  withSuggestions,
+} from "./model";
 import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
@@ -137,29 +144,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     return () => void agent.newChat(projectId).catch(() => {});
   }, [agent, projectId]);
 
+  const timeline = useMemo(() => buildChatTimeline(activity, proposals), [activity, proposals]);
+  // A card stays once it has been shown, so approving it doesn't take the result away.
+  const [placed, setPlaced] = useState<SuggestionPlaces | null>(null);
+  const places = placeSuggestions(placed, timeline, proposals);
+  if (places !== placed) setPlaced(places);
   const items = useMemo(() => {
-    const live = buildChatTimeline(activity, proposals);
-    const seen = new Set(live.map((item) => item.id));
+    const seen = new Set(timeline.map((item) => item.id));
     const attachments = saved.items
       .slice(0, SAVED_SHOWN)
       .reverse()
       .map(
         (checkpoint) => ({ kind: "checkpoint", id: `chk-${checkpoint.id}`, checkpoint }) as const,
-      );
-    const waiting = proposals
-      .filter((p) => p.status === "pending")
-      .map(
-        (proposal) =>
-          ({
-            kind: "proposal",
-            id: `prop-${proposal.id}`,
-            proposalId: proposal.id,
-            proposal,
-          }) as const,
-      );
-    const earlier = [...attachments, ...waiting].filter((item) => !seen.has(item.id));
-    return [...earlier, ...live];
-  }, [activity, proposals, saved.items]);
+      )
+      .filter((item) => !seen.has(item.id));
+    return [...attachments, ...withSuggestions(timeline, proposals, places)];
+  }, [timeline, proposals, places, saved.items]);
   const rows = useMemo(() => groupTools(items), [items]);
   const talked = items.some((i) => i.kind === "prompt" || i.kind === "assistant");
   const { scroller, content, atEnd, toEnd, onScroll } = useStickToEnd(items);

@@ -1,5 +1,5 @@
 /* A row is a 30px control with 3px above and below. Touch keeps kbui's own minimum. */
-:is(.crt-record-change, .crt-values) {
+:is(.crt-record-change, .crt-values, .crt-show-bytes) {
   --crt-value-height: 30px;
   --crt-value-action: 24px;
   /* The least an old value is given beside a long new one. */
@@ -8,7 +8,7 @@
   font-size: var(--crt-text-sm);
 }
 @media (pointer: coarse), (width <= 580px) {
-  :is(.crt-record-change, .crt-values) {
+  :is(.crt-record-change, .crt-values, .crt-show-bytes) {
     --crt-value-height: var(--kb-control-touch-min);
     --crt-value-action: var(--kb-control-touch-min);
   }

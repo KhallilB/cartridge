@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { factInWords, factsOf } from "./facts";
+import { factInWords, factsOf, readingInWords } from "./facts";
 import type { Outcome, OutcomePart, OutcomePiece } from "./model";
 
 const part = (text: string, field: string | null = null, label?: string): OutcomePart => ({
@@ -117,4 +117,7 @@ it("says a fact in words", () => {
   expect(factInWords({ label: "Pace", now: "35", after: "35" })).toBe("Pace 35");
   expect(factInWords({ label: null, now: "28 days", after: "19 days" })).toBe("28 days to 19 days");
   expect(factInWords({ label: "Breath", now: null, after: "26" })).toBe("Breath None to 26");
+  const lives = { label: "Coins 10 to 99, Lives", now: "3", after: "5" };
+  expect(readingInWords(lives, "before")).toBe("Coins 10 to 99, Lives: before 3, after 5");
+  expect(readingInWords({ ...lives, after: "3" }, "now")).toBe("Coins 10 to 99, Lives: 3");
 });

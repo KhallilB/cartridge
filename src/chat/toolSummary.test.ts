@@ -44,7 +44,7 @@ describe("summarizeTools", () => {
     [
       "work without records",
       [call("rom_read_region", {}), call("changes_propose", {}), call("proposal_get", {})],
-      "Read bytes · Suggested a change · Checked a suggestion",
+      "Looked inside the game · Suggested a change · Checked a suggestion",
     ],
     [
       "playing and going back",

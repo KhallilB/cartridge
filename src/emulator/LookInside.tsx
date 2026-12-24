@@ -1,6 +1,6 @@
 import { Button, Dialog } from "@kb.ui/react";
 import type { ReactNode } from "react";
-import { evaluateProposal } from "../approvals/model";
+import { countWaiting } from "../approvals/model";
 import type { ProjectSnapshot, ProposalSummary } from "../ipc/types";
 import { SchemePicker } from "../ui/schemePicker/SchemePicker";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "../ui/schemes";
@@ -26,7 +26,7 @@ export interface LookInsideProps {
 export function LookInside(props: LookInsideProps) {
   const { project, proposals, loadedRev, onReload, onCompareWith } = props;
   const { id, title, head_rev: head } = project.project;
-  const waiting = proposals.filter((p) => evaluateProposal(p, head).eligible).length;
+  const waiting = countWaiting(proposals, head);
   const behind = loadedRev !== null && loadedRev < head;
   const layers = Array.from({ length: Math.min(LAYERS_SHOWN, head) }, (_, i) => head - i);
   const older = head - layers.length;

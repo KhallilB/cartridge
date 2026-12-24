@@ -1,6 +1,7 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { countWaiting } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
@@ -319,7 +320,7 @@ export function App({
   };
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const agentReads = recordsRead(state.activity, ready?.proposals ?? []);
-  const pendingCount = ready?.proposals.filter((p) => p.status === "pending").length ?? 0;
+  const pendingCount = ready ? countWaiting(ready.proposals, ready.project.project.head_rev) : 0;
 
   return (
     <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>

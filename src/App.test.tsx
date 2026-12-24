@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { APP_TITLE, App } from "./App";
 import {
@@ -8,7 +8,7 @@ import {
   type StudioClient,
   createPreviewStudioClient,
 } from "./ipc/client";
-import type { ProjectSnapshot } from "./ipc/types";
+import type { ProjectSnapshot, ProposalSummary } from "./ipc/types";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -165,6 +165,46 @@ describe("App", () => {
     fireEvent.click(load);
     expect(await screen.findByText("bad ROM")).toBeTruthy();
     await waitFor(() => expect(load.hasAttribute("disabled")).toBe(false));
+  });
+
+  it("counts the same suggestions in the side bar and inside the cartridge", async () => {
+    const { client, commit } = playableApp();
+    const suggestion = (id: string, overrides: Partial<ProposalSummary> = {}): ProposalSummary => ({
+      id,
+      project_id: PREVIEW_PROJECT_ID,
+      request_id: `req-${id}`,
+      expected_revision: 1,
+      patch_json: JSON.stringify({ kind: "revert_to_revision", target_revision: 0 }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: 0,
+      created_at: 1,
+      ...overrides,
+    });
+    const tooLate = [
+      suggestion("older", { expected_revision: 0 }),
+      suggestion("expired", { expires_at: 1 }),
+    ];
+    let proposals = [suggestion("open"), ...tooLate];
+    const invoke = client.invokeCommand;
+    const suggesting: StudioClient = {
+      ...client,
+      invokeCommand: async (name, params) =>
+        name === "proposal_list" ? proposals : invoke(name, params),
+    };
+    commit();
+    const { container, unmount } = render(<App client={suggesting} />);
+    const cartridge = await screen.findByRole("button", { name: /^Look inside/ });
+    act(() => container.querySelector<HTMLElement>("#ws-rail-changes")?.focus());
+    expect(await screen.findByText("1 waiting for you")).toBeTruthy();
+    fireEvent.click(cartridge);
+    expect(await screen.findByRole("button", { name: "Review 1 suggestion" })).toBeTruthy();
+    unmount();
+
+    proposals = tooLate;
+    const next = render(<App client={suggesting} />);
+    await screen.findByRole("button", { name: /^Look inside/ });
+    expect(next.container.querySelector(".ws-rail-badge")).toBeNull();
   });
 
   it("keeps Cmd+K from opening the palette over another dialog", async () => {

@@ -159,6 +159,10 @@ export function evaluateProposal(
   return { eligible: true, reason: null, label: "Waiting for you" };
 }
 
+/** How many suggestions a person can still approve. */
+export const countWaiting = (proposals: readonly ProposalSummary[], headRev: number): number =>
+  proposals.filter((p) => evaluateProposal(p, headRev).eligible).length;
+
 export function parseAgentFocusPayload(
   raw: unknown,
   seq: number,

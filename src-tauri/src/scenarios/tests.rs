@@ -318,7 +318,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[tokio::test]
 async fn scenario_run_and_result_work_via_registry_and_mcp() {
     let dir = temp_dir("mcp");
-    let store = ProjectStore::open(&dir).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
     let rom = build_homebrew_rom();

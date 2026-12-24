@@ -97,12 +97,11 @@ impl Studio {
 }
 
 fn writer_for(dir: &std::path::Path, check: Option<&Arc<dyn PlatformAdapter>>) -> ProjectWriter {
-    let store = ProjectStore::open(dir).expect("open store");
     let store = match check {
-        Some(platform) => store.with_rule(Arc::new(MustOpen(Arc::clone(platform)))),
-        None => store,
+        Some(platform) => ProjectStore::open(dir, Arc::new(MustOpen(Arc::clone(platform)))),
+        None => ProjectStore::open_unchecked(dir),
     };
-    ProjectWriter::spawn(store, EventBus::default()).expect("spawn writer")
+    ProjectWriter::spawn(store.expect("open store"), EventBus::default()).expect("spawn writer")
 }
 
 fn bytes_at(offset: usize, bytes: &[u8]) -> Value {

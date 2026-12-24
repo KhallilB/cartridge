@@ -781,7 +781,7 @@ mod tests {
         dir: &Path,
         clock: Arc<AtomicI64>,
     ) -> (Arc<CommandRegistry>, CommandContext) {
-        let store = ProjectStore::open(dir).expect("open store");
+        let store = ProjectStore::open_unchecked(dir).expect("open store");
         let events = EventBus::default();
         let writer = ProjectWriter::spawn_with_clock(
             store,

@@ -41,7 +41,7 @@ async fn setup_runtime_with_clock(
     now: Arc<AtomicI64>,
 ) -> (TempDir, Arc<CommandRegistry>, CommandContext) {
     let dir = TempDir::new(label);
-    let store = ProjectStore::open(&dir.0).expect("open store");
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
     let events = EventBus::default();
     let writer = ProjectWriter::spawn_with_clock(
         store,

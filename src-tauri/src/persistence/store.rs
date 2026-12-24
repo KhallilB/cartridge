@@ -203,29 +203,37 @@ pub trait VersionRule: Send + Sync {
     fn result_of(&self, store: &ProjectStore, suggestion: &NewProposal) -> Option<Vec<u8>>;
 }
 
+struct NoRule;
+
+impl VersionRule for NoRule {
+    fn check(&self, _: &[u8]) -> StoreResult<()> {
+        Ok(())
+    }
+
+    fn result_of(&self, _: &ProjectStore, _: &NewProposal) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 /// Single-writer synchronous store backed by SQLite WAL and SHA-256 blobs.
 pub struct ProjectStore {
     conn: Connection,
     blobs: BlobStore,
-    rule: Option<Arc<dyn VersionRule>>,
+    rule: Arc<dyn VersionRule>,
 }
 
 impl ProjectStore {
-    pub fn open(root_dir: &Path) -> StoreResult<Self> {
+    /// For tests: saves games that can't be opened, as made-up ones often can't.
+    pub fn open_unchecked(root_dir: &Path) -> StoreResult<Self> {
+        Self::open(root_dir, Arc::new(NoRule))
+    }
+
+    pub fn open(root_dir: &Path, rule: Arc<dyn VersionRule>) -> StoreResult<Self> {
         fs::create_dir_all(root_dir)?;
         let blobs = BlobStore::open(root_dir)?;
         let mut conn = Connection::open(root_dir.join("cartridge.db"))?;
         schema::initialize(&mut conn)?;
-        Ok(Self {
-            conn,
-            blobs,
-            rule: None,
-        })
-    }
-
-    pub fn with_rule(mut self, rule: Arc<dyn VersionRule>) -> Self {
-        self.rule = Some(rule);
-        self
+        Ok(Self { conn, blobs, rule })
     }
 
     pub fn blobs(&self) -> &BlobStore {
@@ -354,10 +362,8 @@ impl ProjectStore {
         if fields.iter().any(|s| s.trim().is_empty()) {
             return Err(E::InvalidInput("empty proposal field".into()));
         }
-        if let Some(rule) = &self.rule {
-            if let Some(rom) = rule.result_of(self, &p) {
-                rule.check(&rom)?;
-            }
+        if let Some(rom) = self.rule.result_of(self, &p) {
+            self.rule.check(&rom)?;
         }
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
@@ -780,7 +786,7 @@ fn insert_project_with_checkpoint(
 /// Where a new version is kept, and the rule it must pass first.
 struct Vault {
     blobs: BlobStore,
-    rule: Option<Arc<dyn VersionRule>>,
+    rule: Arc<dyn VersionRule>,
 }
 
 /// Every version after the first is made here, so none can skip the rule.
@@ -793,9 +799,7 @@ fn push_rev(
     summary: String,
     now: i64,
 ) -> StoreResult<Revision> {
-    if let Some(rule) = &vault.rule {
-        rule.check(rom)?;
-    }
+    vault.rule.check(rom)?;
     let sha = vault.blobs.write_atomic(rom)?.as_str().to_owned();
     let rev = head
         .checked_add(1)

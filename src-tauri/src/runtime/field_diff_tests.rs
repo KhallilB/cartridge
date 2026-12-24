@@ -46,7 +46,7 @@ impl Studio {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("mkdir");
         let events = EventBus::default();
-        let store = ProjectStore::open(&dir).expect("open store");
+        let store = ProjectStore::open_unchecked(&dir).expect("open store");
         let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
         writer
             .create_project("p1", "Fixture", rom)

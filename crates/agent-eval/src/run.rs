@@ -140,7 +140,7 @@ impl Bench {
         let rule = Arc::new(MustOpen(Arc::new(GbaPlatformAdapter::new())));
         // A still clock keeps proposals from expiring while a slow model thinks.
         let writer = ProjectWriter::spawn_with_clock(
-            ProjectStore::open(dir).map_err(text)?.with_rule(rule),
+            ProjectStore::open(dir, rule).map_err(text)?,
             events.clone(),
             Arc::new(|| 0),
         )

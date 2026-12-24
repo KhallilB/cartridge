@@ -60,7 +60,7 @@ impl Studio {
             .expect("patches");
 
         let events = EventBus::default();
-        let store = ProjectStore::open(&dir.0).expect("store");
+        let store = ProjectStore::open_unchecked(&dir.0).expect("store");
         let ui = CommandContext {
             caller: CallerKind::Ui,
             active_capabilities: BTreeSet::new(),

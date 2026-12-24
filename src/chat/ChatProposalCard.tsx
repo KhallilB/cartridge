@@ -1,7 +1,8 @@
 import { Button } from "@kb.ui/react";
 import { useEffect, useMemo, useState } from "react";
-import { APPROVED_WITH_EDITS, ProposalCard } from "../approvals/ProposalCard";
+import { ProposalCard } from "../approvals/ProposalCard";
 import { firstPatchOffset, parseProposalPayload } from "../approvals/model";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import { type EntityRecord, parseEntityGetResponse, recordLabel } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";

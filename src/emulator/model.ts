@@ -100,16 +100,6 @@ export function keyBit(code: string): number {
   return KEY_BITS.get(code) ?? 0;
 }
 
-export const OVERLAY_BUTTONS = [
-  { label: "Up", bit: 1 << 6 },
-  { label: "Down", bit: 1 << 7 },
-  { label: "Left", bit: 1 << 5 },
-  { label: "Right", bit: 1 << 4 },
-  { label: "A", bit: 1 << 0 },
-  { label: "B", bit: 1 << 1 },
-  { label: "Start", bit: 1 << 3 },
-] as const;
-
 export interface EmuInputEvent {
   readonly keys: number;
   readonly source: string;

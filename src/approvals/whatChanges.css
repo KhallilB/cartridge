@@ -12,12 +12,20 @@
 .crt-what-sides {
   text-align: center;
 }
+.crt-agent-says {
+  display: grid;
+}
+/* These parts do change, so nothing here is dimmed like a value that stays the same. */
+.crt-agent-says .crt-fact-label {
+  color: inherit;
+}
 /* A name here is all that says what a part is, so it is never cut. */
 .crt-what-changes .crt-fact-label {
   padding-right: var(--crt-space-2);
   overflow: visible;
   overflow-wrap: anywhere;
   white-space: normal;
+  unicode-bidi: isolate;
 }
 .crt-what-changes .crt-fact-line {
   height: auto;

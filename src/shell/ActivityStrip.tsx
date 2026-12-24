@@ -98,11 +98,11 @@ export function ActivityStrip({ state }: ActivityStripProps) {
               <span className="wb-kind crt-voice-counts">
                 {EVENT_NAMES[event.kind] ?? event.kind}
               </span>
-              <span
+              <bdi
                 className={`wb-summary${event.kind.startsWith("proposal.") ? " crt-one-line" : ""}`}
               >
                 {summarizeEvent(event)}
-              </span>
+              </bdi>
             </li>
           ))}
         </ol>

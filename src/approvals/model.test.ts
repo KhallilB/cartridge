@@ -94,6 +94,29 @@ describe("parseProposalPayload", () => {
     });
   });
 
+  it("still opens a suggestion with words nobody can see", () => {
+    const read = (what_changes: unknown, name: unknown) => {
+      const part = { name, number: false, can_be_negative: false };
+      const words = JSON.stringify({ what_changes, parts: [part, part] }).slice(1);
+      return parseProposalPayload(`{"kind":"byte_patches",${PATCHES},${words}`);
+    };
+    const part = { name: "Unnamed part", number: false, canBeNegative: false };
+    for (const unseen of ["\u{200B}", "\u{3164}", "\u{FEFF}"])
+      expect(read(unseen, unseen)).toMatchObject({
+        ok: true,
+        value: {
+          kind: "byte_patches",
+          description: { whatChanges: null, parts: [part, part] },
+          damagedDetail: false,
+        },
+      });
+    const kept = read("\u{FEFF}Lives", "\u{202E}Door");
+    expect(kept).toMatchObject({ value: { description: { whatChanges: "\u{FEFF}Lives" } } });
+    expect(kept).toMatchObject({
+      value: { description: { parts: [{ name: "\u{202E}Door" }, {}] } },
+    });
+  });
+
   it.each([
     ["not a list", '{"0":1}'],
     ["empty", "[]"],

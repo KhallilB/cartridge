@@ -7,6 +7,7 @@ import {
 } from "../inspector/model";
 import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
 import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
+import { canBeSeen } from "./words";
 
 export interface AgentFocus {
   readonly schemaId: string;
@@ -37,7 +38,8 @@ export interface PatchPart {
 
 /** The agent's own words, which nothing has checked. */
 export interface Description {
-  readonly whatChanges: string;
+  /** Null when nothing in it can be seen. */
+  readonly whatChanges: string | null;
   /** One for each patch, in the same order. */
   readonly parts: readonly PatchPart[];
 }
@@ -129,6 +131,7 @@ function parseRecordEdits(raw: unknown): readonly RecordEdit[] | null {
 }
 
 const NUMBER_SIZES = [1, 2, 4];
+const seen = (text: string): string | null => (canBeSeen(text) ? text : null);
 
 /** Null when it has none, and undefined when what is there can't be read. */
 function parseDescription(
@@ -136,17 +139,20 @@ function parseDescription(
   patches: readonly BytePatch[],
 ): Description | null | undefined {
   if (what_changes == null && parts == null) return null;
-  if (!isNonEmpty(what_changes) || !Array.isArray(parts) || parts.length !== patches.length)
+  if (typeof what_changes !== "string" || !Array.isArray(parts) || parts.length !== patches.length)
     return undefined;
   const read = patches.flatMap(({ bytes }, i): PatchPart[] => {
     const part: unknown = parts[i];
-    if (!isObj(part) || !isNonEmpty(part.name)) return [];
+    if (!isObj(part)) return [];
     const { name, number, can_be_negative: canBeNegative } = part;
+    if (typeof name !== "string") return [];
     if (typeof number !== "boolean" || typeof canBeNegative !== "boolean") return [];
     if (number && !NUMBER_SIZES.includes(bytes.length)) return [];
-    return [{ name, number, canBeNegative }];
+    return [{ name: seen(name) ?? "Unnamed part", number, canBeNegative }];
   });
-  return read.length === patches.length ? { whatChanges: what_changes, parts: read } : undefined;
+  return read.length === patches.length
+    ? { whatChanges: seen(what_changes), parts: read }
+    : undefined;
 }
 
 export function parseProposalPayload(patchJson: string): ParseResult<ParsedProposalPayload> {

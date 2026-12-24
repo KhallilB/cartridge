@@ -101,16 +101,20 @@ function whyOutside(
   patches: readonly BytePatch[],
   description: Description | null,
   romSize: number | undefined,
-): string | null {
+): ReactNode {
   const isOut = ({ offset, bytes }: BytePatch) =>
     isOutside({ offset, length: bytes.length }, romSize);
   if (!patches.some(isOut)) return null;
   const out = patches.flatMap((patch, i) => (isOut(patch) ? (description?.parts[i] ?? []) : []));
   const [first, ...others] = out;
-  if (!first) return "Part of it is outside the game";
-  return others.length === 0
-    ? `${first.name} is outside the game`
-    : `${first.name} and ${count(others.length, "more part")} are outside the game`;
+  if (!first) return "Part of it is outside the game.";
+  return (
+    <>
+      <bdi>{first.name}</bdi>
+      {others.length > 0 && ` and ${count(others.length, "more part")}`}{" "}
+      {others.length > 0 ? "are" : "is"} outside the game.
+    </>
+  );
 }
 
 /** "edit records", to follow "be able to". */
@@ -162,7 +166,8 @@ export function ProposalCard(p: ProposalCardProps) {
     p.subject ??
     records[0]?.label ??
     (payload ? SUBJECTS[payload.kind] : "this game");
-  const title = description?.whatChanges ?? subject;
+  const words = description?.whatChanges;
+  const title = words ?? subject;
   const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
   const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
 
@@ -171,7 +176,7 @@ export function ProposalCard(p: ProposalCardProps) {
     () => whyOutside(patches ?? [], description, romSize),
     [patches, description, romSize],
   );
-  const notApprovable = eligibility.eligible ? outside : eligibility.label;
+  const notApprovable = eligibility.eligible ? outside : sentence(eligibility.label);
 
   const canSave =
     !!client &&
@@ -320,14 +325,14 @@ export function ProposalCard(p: ProposalCardProps) {
       data-just-saved={(saved && wasWaiting) || undefined}
     >
       <div className="crt-inspector-bar">
-        <h4 className="crt-proposal-title crt-voice-names">{title}</h4>
+        <h4 className="crt-proposal-title crt-voice-names">{words ? <bdi>{words}</bdi> : title}</h4>
         <Badge appearance="plain" preserveCase>
           {word}
         </Badge>
       </div>
       {open && !busy && notApprovable !== null && (
         <SlimAlert tone="warning" title="Can't be approved.">
-          {sentence(notApprovable)}
+          {notApprovable}
         </SlimAlert>
       )}
       {failed !== null && failed !== refused && !hasResult && (

@@ -624,12 +624,15 @@ describe("ChatProposalCard", () => {
   it("shows the bytes when it changes a kind of record this game doesn't list", async () => {
     const answer = (name: string, { rev, offset, len }: Record<string, unknown>) =>
       name === "rom_read_region" ? { rev, offset, len, bytes: [9] } : undefined;
-    show(suggest({ 0: LEVEL }), makeStudio({ answer }), { schemas: [] });
+    const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
+    show(suggest({ 0: LEVEL }), makeStudio({ answer }), { schemas: [], links });
     const at = within(await screen.findByRole("group", { name: /^Starts 16 bytes/ }));
     expect(await screen.findByText("Changes 1 byte in 1 place")).toBeTruthy();
     expect(at.getByRole("figure", { name: "Now" }).textContent).toBe("Now09");
     expect(at.getByRole("figure", { name: "After" }).textContent).toBe("After03");
     expect(screen.getByRole("article", { name: "Suggestion for patrols 0" })).toBeTruthy();
+    fireEvent.click(button("View bytes"));
+    expect(links.openBytes).toHaveBeenCalledWith(16);
   });
 
   it("offers no comparison for a saved checkpoint, which makes no new version", () => {

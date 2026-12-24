@@ -52,7 +52,7 @@ function ClosedSuggestion(
   if (words)
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside crt-one-line" title={words}>
-        Suggestion {status}: {words}
+        Suggestion {status}: <bdi>{words}</bdi>
       </p>
     );
   return (

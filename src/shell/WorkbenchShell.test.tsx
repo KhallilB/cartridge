@@ -191,6 +191,7 @@ describe("WorkbenchShell, CommandPalette, and ActivityStrip", () => {
     render(<ActivityStrip state={store.getSnapshot()} />);
     const rows = screen.getAllByRole("listitem").map((row) => row.textContent);
     expect(rows).toEqual(["#0002SuggestionID prop-2", "#0001SuggestionYou start with 5 lives."]);
+    expect(screen.getByText("You start with 5 lives.").tagName).toBe("BDI");
   });
 
   it("names the pane an agent opened as the panel does", async () => {

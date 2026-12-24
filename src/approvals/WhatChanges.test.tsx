@@ -94,6 +94,14 @@ function show(proposal: ProposalSummary, studio = makeStudio(), headRev = 1) {
 }
 
 const lines = () => screen.getAllByRole("listitem").map(({ textContent }) => textContent);
+/** The lines in the well that shows what Cartridge read. */
+const readings = () =>
+  [...document.querySelectorAll(".crt-result li")].map(({ textContent }) => textContent);
+const captions = () =>
+  [...document.querySelectorAll(".crt-what-sides")].map(({ textContent }) => textContent);
+const warning = () => document.querySelector(".crt-proposal-card .crt-slim-alert")?.textContent;
+/** What the agent wrote, each on its own, so it can't turn the words around it. */
+const isolated = () => [...document.querySelectorAll("bdi")].map(({ textContent }) => textContent);
 const linesBecome = (expected: readonly string[]) =>
   waitFor(() => expect(lines()).toEqual(expected));
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
@@ -108,7 +116,9 @@ describe("what a suggestion changes", () => {
       screen.getByRole("heading", { name: "You start with 5 lives instead of 99." }),
     ).toBeTruthy();
     expect(
-      screen.getByText("The agent's description. Cartridge can't check it for this game."),
+      screen.getByText(
+        "The agent's description and names. Cartridge can't check them for this game.",
+      ),
     ).toBeTruthy();
     await linesBecome(["Lives at the start 3 → to 5"]);
     expect(studio.reads()).toEqual([{ project_id: "proj-1", rev: 1, offset: 0x200, len: 1 }]);
@@ -138,6 +148,42 @@ describe("what a suggestion changes", () => {
     show(suggest([DOOR, LIVES]), makeStudio({ 512: [3] }));
     await linesBecome(["Lives at the start 3 → to 5", "Where the door leads Changes"]);
     expect(screen.getByRole("article").textContent).not.toMatch(/AB|CD|0x/);
+  });
+
+  it("keeps what only the agent says apart from what Cartridge read", async () => {
+    const claim = { ...DOOR, name: "Coins at the start 10 → 99" };
+    show(suggest([claim, LIVES]), makeStudio({ 512: [3] }));
+    await waitFor(() => expect(readings()).toEqual(["Lives at the start 3 → to 5"]));
+    expect(captions()).toEqual(["From the game: Now → After", "The agent also says:"]);
+    // It changes, so it isn't dimmed like a value that stays the same.
+    const line = screen.getByText(claim.name).closest(".crt-fact-line");
+    expect(line?.hasAttribute("data-changed")).toBe(false);
+    expect(line?.querySelector("[data-same]")).toBeNull();
+    cleanup();
+
+    show(suggest([claim]));
+    expect(lines()).toEqual(["Coins at the start 10 → 99 Changes"]);
+    expect(readings()).toEqual([]);
+    expect(captions()).toEqual(["The agent says:"]);
+  });
+
+  it("keeps the agent's words from turning Cartridge's own around", () => {
+    const sentence = "\u{202E}Lives";
+    const far = { ...LIVES, name: "\u{202E}Bonus", offset: GAME_BYTES };
+    show(suggest([far], sentence));
+    expect(warning()).toContain("\u{202E}Bonus is outside the game.");
+    expect(isolated()).toEqual([sentence, far.name]);
+    cleanup();
+    show(suggest([far], sentence, { status: "rejected" }));
+    expect(isolated()).toEqual([sentence]);
+  });
+
+  it("says so when an older suggestion's words can't be seen", async () => {
+    show(suggest([{ ...LIVES, name: "\u{3164}" }], "\u{200B}"));
+    expect(
+      screen.getByRole("heading", { name: "This suggestion doesn't say what it changes." }),
+    ).toBeTruthy();
+    await linesBecome(["Unnamed part 17 → to 5"]);
   });
 
   it("shows what will be saved where two parts overlap", async () => {
@@ -207,14 +253,14 @@ describe("what a suggestion changes", () => {
 
   it("names what is outside the game in the open part, and can't be approved", async () => {
     show(suggest([LIVES, { ...LIVES, offset: GAME_BYTES, name: "Bonus lives" }]));
-    expect(screen.getByText("Bonus lives is outside the game.")).toBeTruthy();
+    expect(warning()).toContain("Bonus lives is outside the game.");
     expect(button("Approve").disabled).toBe(true);
     await linesBecome(["Lives at the start 17 → to 5", "Bonus lives Outside the game"]);
     cleanup();
 
     const far = ["A", "B", "C"].map((name, i) => ({ ...LIVES, name, offset: GAME_BYTES + i }));
     show(suggest(far));
-    expect(screen.getByText("A and 2 more parts are outside the game.")).toBeTruthy();
+    expect(warning()).toContain("A and 2 more parts are outside the game.");
     cleanup();
 
     const patch_json = WITHOUT_WORDS.replace("512", String(GAME_BYTES));
@@ -254,13 +300,13 @@ describe("what a suggestion changes", () => {
       2,
     );
     await linesBecome(["Lives at the start 3 → to 5", "Where the door leads Changed"]);
-    expect(screen.getByText(/^Before/).textContent).toBe("Before → After");
+    expect(captions()).toEqual(["From the game: Before → After", "The agent also says:"]);
     expect(studio.reads()[0]?.rev).toBe(1);
   });
 
   it("is named by its words once it is turned down", () => {
     show(suggest([LIVES], SENTENCE, { status: "rejected" }));
-    expect(screen.getByText(`Suggestion rejected: ${SENTENCE}`)).toBeTruthy();
+    expect(screen.getByTitle(SENTENCE).textContent).toBe(`Suggestion rejected: ${SENTENCE}`);
   });
 
   it.each([

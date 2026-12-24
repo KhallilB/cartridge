@@ -353,7 +353,7 @@ Worked examples. Only the last needed new rules: compact rows, and state on a pi
 | Comparing two revisions | Revisions are layers, so the stack parts where you choose. Settle. |
 | A build fails | Nothing was loaded, so the cartridge stays up. Words say what to fix. |
 | A record's outcome | What the record looks like in the game, on stone, with its values in rows below. Change one and it splits into Now and After at the same height. Frames and values are clear for the agent and filled for you. A team with pictures stands side by side. Anything else is facts: one line for each thing, its name once, then what it is now and after. A fact that stays the same is one quiet value with no arrow |
-| A suggestion no record covers | The agent's sentence is the heading, and small text says Cartridge can't check it. Its numbers are facts, read from the game. Bytes stay behind "Show bytes", closed at first |
+| A suggestion no record covers | The agent's sentence is the heading, and small text says Cartridge can't check it or the names. Numbers are facts in the well, "From the game". Parts that aren't numbers go below it, under "The agent also says". Bytes stay behind "Show bytes", closed at first |
 
 Everyday states follow the same beliefs:
 

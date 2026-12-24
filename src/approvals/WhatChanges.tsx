@@ -44,6 +44,10 @@ function toRead(parts: readonly Part[], romSize: number | undefined): readonly B
 const isLong = ({ name, number, place }: Part) =>
   name.length > LONG_NAME || (number && place.length >= LONG_NUMBER);
 
+/** Says something Cartridge read, unlike the rest, where only the agent's name says what it is. */
+const isReading = ({ number, place }: Part, romSize: number | undefined) =>
+  number || isOutside(place, romSize);
+
 const unchanging = (label: string, text: string): Fact => ({ label, now: text, after: text });
 
 /** For screen readers. Each fact is on screen as well, so a saved one isn't announced. */
@@ -79,7 +83,8 @@ export function WhatChanges(p: WhatChangesProps) {
       const part = p.parts[i];
       return part ? [{ ...part, place: { offset, length: bytes.length } }] : [];
     });
-    const parts = [...placed].sort((a, b) => Number(b.number) - Number(a.number));
+    const reads = (part: Part) => Number(isReading(part, romSize));
+    const parts = [...placed].sort((a, b) => reads(b) - reads(a));
     return {
       parts,
       written: writtenBy(patches),
@@ -104,6 +109,9 @@ export function WhatChanges(p: WhatChangesProps) {
   const shown = factsOf(parts.slice(0, SHOWN_AT_FIRST), start);
   const opened = showAll ? factsOf(parts.slice(SHOWN_AT_FIRST), more) : [];
   const hidden = parts.length - SHOWN_AT_FIRST;
+  const facts = [...shown, ...opened];
+  const readings = parts.filter((part) => isReading(part, romSize)).length;
+  const claims = facts.slice(readings);
   const caption = saved ? "Before" : "Now";
   const spoken = (facts: readonly Fact[], from: number) =>
     facts.filter((_, i) => parts[from + i]?.number);
@@ -111,12 +119,16 @@ export function WhatChanges(p: WhatChangesProps) {
   return (
     <div className="crt-what-changes" data-long={parts.some(isLong) || undefined}>
       <p className="crt-agent-words">
-        The agent's description. Cartridge can't check it for this game.
+        The agent's description and names. Cartridge can't check them for this game.
       </p>
-      <div className="crt-result" data-state={saved ? "committed" : "proposed"}>
-        {compare && first.length > 0 && <p className="crt-what-sides">{caption} → After</p>}
-        <FactList facts={[...shown, ...opened]} compared />
-      </div>
+      {readings > 0 && (
+        <div className="crt-result" data-state={saved ? "committed" : "proposed"}>
+          {compare && first.length > 0 && (
+            <p className="crt-what-sides">From the game: {caption} → After</p>
+          )}
+          <FactList facts={facts.slice(0, readings)} compared />
+        </div>
+      )}
       {failed !== null && (
         <ReadFailure
           title={`${caption} can't be read.`}
@@ -126,6 +138,14 @@ export function WhatChanges(p: WhatChangesProps) {
             more.retry();
           }}
         />
+      )}
+      {claims.length > 0 && (
+        <div className="crt-agent-says">
+          <p className="crt-what-sides">
+            {readings > 0 ? "The agent also says:" : "The agent says:"}
+          </p>
+          <FactList facts={claims} />
+        </div>
       )}
       {hidden > 0 && (
         <Button

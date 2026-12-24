@@ -4,7 +4,9 @@ Cartridge shows what an adapter tells it and draws the same screens for every ga
 
 A Gen 3 Pokémon game can use `Gen3Adapter`, so you write a profile in `src-tauri/profiles/` instead of code. Any other game needs a type that implements `GameAdapter` (`src-tauri/src/sdk/game.rs`).
 
-Either way, Cartridge doesn't find it by itself. Add it to the `AdapterCatalog` in `src-tauri/src/lib.rs`. Load a profile there with `Gen3Adapter::from_toml`.
+Only Game Boy Advance games open for now, so the game has to be a `.gba` file.
+
+Either way, Cartridge doesn't find an adapter by itself. Add it to the `AdapterCatalog` in `src-tauri/src/lib.rs`. Load a profile there with `Gen3Adapter::from_toml`.
 
 ## Start with the smallest one
 
@@ -76,7 +78,9 @@ To test it, change some values, save, and compare the two versions with `rom_dif
 
 Use the game's own words, and keep labels to one to three words. A `label` must make sense alone, as in "Party size". A `short_label` sits under its group's heading, so don't repeat the heading: "Size" under "Party".
 
-If two names in a list are the same, Cartridge puts each one's number after it, "Courier (2)", for people and agents alike. In an outcome the words are yours, so tell two such choices apart there too. If both say "Trade Courier", changing one to the other looks like no change.
+If two names in a list are the same, Cartridge puts each one's number after it, "Courier (2)", for people and agents alike. Give the plain name, "Courier", in both `name_list` and `names`, and never add the number yourself.
+
+In an outcome, a part that opens the value and says just its name gets the number too. Any other words there are yours, so tell two such choices apart yourself. If both say "Trade Courier", changing one to the other looks like no change.
 
 ## A game with no adapter
 

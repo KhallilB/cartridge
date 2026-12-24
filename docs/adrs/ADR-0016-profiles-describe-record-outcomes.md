@@ -55,11 +55,11 @@ Defends against a wrong name or picture, an After that saving would not produce,
 A supported game's names or pictures have no table that can be checked, a game's result can't be shown as a subject and its members even with added parts, or After can't update within 150 ms of a change.
 
 ## Adoption
-Owned by `src-tauri/src/sdk/`, `src-tauri/src/adapters/gen3/` and `src-tauri/profiles/`. The tickets also change `src-tauri/src/runtime/`, `src-tauri/src/agent/`, `src-tauri/src/mcp/` and `src/`. Pending `CRT-080` to `CRT-089`.
+Owned by `src-tauri/src/sdk/`, `src-tauri/src/adapters/gen3/` and `src-tauri/profiles/`. The tickets also change `src-tauri/src/runtime/`, `src-tauri/src/agent/`, `src-tauri/src/mcp/` and `src/`. Built in `CRT-080` to `CRT-089`.
 
 ## Validation
-- **Planned:** For each editable field, After equals the record read back after saving. A made-up game that isn't Pokémon gets names, a picture and an outcome with no change to the runtime or screens. A damaged table gives raw numbers or no picture. The 150 ms target is timed on a real game file; it has not been measured yet.
-- **Executed:** The Emerald name and picture tables were checked read-only against an English 1.0 file on 2026-12-22, and every entry had the expected shape. The design lists them. No code exists yet.
+- **Checked by tests:** For each editable field, After equals the record read back after saving. A made-up game that isn't Pokémon gets names, a picture and an outcome with no change to the runtime or screens. A damaged table gives raw numbers or no picture.
+- **Executed:** The Emerald name and picture tables were checked read-only against an English 1.0 file on 2026-12-22, and every entry had the expected shape. The design lists them. On 2026-12-23, on Emerald in a release build on a busy machine, a preview of one or a hundred trainers took about 70 to 135 ms and a suggestion about 130 to 160 ms, within the 150 ms target for a preview.
 
 ## Links
 - Extends the profile format and adapter contract in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).

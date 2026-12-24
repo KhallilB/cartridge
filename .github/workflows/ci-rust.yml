@@ -5,6 +5,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "rustfmt.toml"
       - "clippy.toml"
       - "src-tauri/**"
@@ -19,6 +20,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "rustfmt.toml"
       - "clippy.toml"
       - "src-tauri/**"
@@ -45,9 +47,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
       - name: Format check
         run: cargo fmt --all -- --check
       - name: Install Tauri Linux system libraries and native build deps

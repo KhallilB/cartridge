@@ -18,7 +18,9 @@ const COPY = new Map<string, ToolCopy>([
   ["entity_get", { running: "Reading records…", done: "Read a record" }],
   ["entity_get_batch", { running: "Reading records…", done: "Read records" }],
   ["entity_names", { running: "Looking up names…", done: "Looked up names" }],
+  ["change_preview", { running: "Checking a change…", done: "Checked a change" }],
   ["entity_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
+  ["entity_batch_propose", { running: "Preparing a suggestion…", done: "Suggested a change" }],
   ["rom_read_region", { running: "Reading bytes…", done: "Read bytes" }],
   ["rom_diff", { running: "Comparing versions…", done: "Compared versions" }],
   ["proposal_list", { running: "Checking suggestions…", done: "Checked suggestions" }],
@@ -54,7 +56,8 @@ export function summarizeTools(
     if (status === "error") failed += 1;
     else if (status === "stopped") stopped += 1;
     else {
-      const read = recordsIn(result);
+      // A preview returns records too, but what matters is that a change was tried.
+      const read = tool === "change_preview" ? [] : recordsIn(result);
       for (const id of read) {
         reads.set(id, (reads.get(id) ?? 0) + 1);
         phrases.set(`read:${id}`, () => {

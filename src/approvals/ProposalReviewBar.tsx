@@ -3,9 +3,8 @@ import type { EntityRecord } from "../inspector/model";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard, type ProposalCardProps } from "./ProposalCard";
 import { isEditTo, parseProposalPayload, recordEditsIn } from "./model";
-import { useEditedRecords } from "./useEditedRecords";
 
-type CardProps = Omit<ProposalCardProps, "proposal" | "links" | "schemas" | "records">;
+type CardProps = Omit<ProposalCardProps, "proposal" | "links" | "schemas" | "openRecord">;
 
 export interface ProposalReviewBarProps extends CardProps {
   /** The open record and its kind. */
@@ -18,24 +17,10 @@ export interface ProposalReviewBarProps extends CardProps {
 
 const editsOf = (patchJson: string) => recordEditsIn(parseProposalPayload(patchJson));
 
-interface OpenRecordCardProps extends ProposalCardProps {
-  readonly record: EntityRecord;
-}
-
-/** The open record is already here, so this reads only the others. */
-function OpenRecordCard({ record, ...card }: OpenRecordCardProps) {
-  const { client, projectId, headRev, proposal } = card;
-  const others = useMemo(
-    () => editsOf(proposal.patch_json).filter((edit) => !isEditTo(edit, record)),
-    [proposal.patch_json, record],
-  );
-  const read = useEditedRecords(client, projectId, headRev, others);
-  return <ProposalCard {...card} records={[record, ...read]} />;
-}
-
 /** Suggestions still waiting for the open record; the chat holds the project-wide ones. */
 export function ProposalReviewBar(props: ProposalReviewBarProps) {
-  const { proposals, schema, record, schemas = schema && [schema], ...card } = props;
+  const { proposals, schema, record, schemas, ...card } = props;
+  const known = useMemo(() => schemas ?? (schema && [schema]), [schemas, schema]);
   const visible = proposals.filter(
     (p) => p.status === "pending" && editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
   );
@@ -50,12 +35,12 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
       }}
     >
       {visible.map((proposal) => (
-        <OpenRecordCard
+        <ProposalCard
           key={proposal.id}
           {...card}
           proposal={proposal}
-          schemas={schemas}
-          record={record}
+          schemas={known}
+          openRecord={record}
         />
       ))}
     </section>

@@ -116,7 +116,9 @@ describe("Follow agent mode", () => {
     });
     expect(screen.getByText("Agent")).toBeTruthy();
 
-    fireEvent.click(drawer().getByRole("button", { name: "Approve" }));
+    const approve = drawer().getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => {
       expect(invokeSpy).toHaveBeenCalledWith("changes_commit", {
         project_id: PREVIEW_PROJECT_ID,

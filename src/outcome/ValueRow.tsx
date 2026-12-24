@@ -172,16 +172,19 @@ export function ValueRow(p: ValueRowProps) {
         )}
       </div>
       {changed && base && (
-        <button
-          type="button"
-          className="crt-value-old"
-          disabled={locked}
-          aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
-          onClick={() => replace(base)}
-        >
-          <span aria-hidden="true">↺ </span>
-          {old}
-        </button>
+        <span className="crt-value-undo" data-value={shownValue(value, names)}>
+          <button
+            type="button"
+            className="crt-value-old"
+            disabled={locked}
+            title={old}
+            aria-label={`Put ${field.label.toLowerCase()} back to ${old}`}
+            onClick={() => replace(base)}
+          >
+            <span aria-hidden="true">↺ </span>
+            {old}
+          </button>
+        </span>
       )}
       {p.notes.map(({ text, offer }) => (
         <output key={text} className="crt-value-note">
@@ -193,6 +196,22 @@ export function ValueRow(p: ValueRowProps) {
           )}
         </output>
       ))}
+    </div>
+  );
+}
+
+type SavedRowProps = Pick<ValueRowProps, "field" | "base" | "value" | "names">;
+
+/** A value once it is saved: a plain label, with what it was. */
+export function SavedRow({ field, base, value, names }: SavedRowProps) {
+  const changed = base !== undefined && !fieldValuesEqual(base, value);
+  return (
+    <div className="crt-value-row" data-field={field.name} data-state="committed">
+      <span className="crt-value-label">{field.label}</span>
+      <span className="crt-value-saved">
+        <span>{shownValue(value, names)}</span>
+        {changed && <span className="crt-value-was">was {shownValue(base, names)}</span>}
+      </span>
     </div>
   );
 }

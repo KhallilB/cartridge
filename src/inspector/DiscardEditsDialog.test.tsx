@@ -237,7 +237,9 @@ describe("leaving unsaved inspector edits", () => {
     if (place === "Changes panel") fireEvent.click(screen.getByRole("button", { name: "Changes" }));
     const panel = screen.getByLabelText(place);
 
-    fireEvent.click(await within(panel).findByRole("button", { name: button }));
+    const proceed = await within(panel).findByRole<HTMLButtonElement>("button", { name: button });
+    await waitFor(() => expect(proceed.disabled).toBe(false));
+    fireEvent.click(proceed);
     fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(prompt()).toBeNull());
     expect(committed).not.toHaveBeenCalled();

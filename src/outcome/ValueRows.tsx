@@ -2,7 +2,7 @@ import { Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
 import { type FieldValue, formatBytes, withLimit } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
-import { ValueRow, type ValueSource, openControl } from "./ValueRow";
+import { SavedRow, ValueRow, type ValueSource, openControl } from "./ValueRow";
 import {
   type FieldLimit,
   type NameEntry,
@@ -29,6 +29,8 @@ export interface ValueRowsProps {
   /** Lists just these values, without technical details. */
   readonly only?: ReadonlySet<string>;
   readonly locked: boolean;
+  /** Shows what was saved as plain labels, with nothing to change. */
+  readonly saved?: boolean;
   readonly highlight: Highlight;
   /** Opens this value's control. Each new object opens it again. */
   readonly opening?: { readonly field: string } | null;
@@ -98,14 +100,18 @@ export function ValueRows(p: ValueRowsProps) {
   const row = (field: FieldDescriptor) => {
     const value = p.values[field.name];
     if (!value) return null;
+    const shared = {
+      field: { ...withLimit(field, p.limits[field.name]), label: rowLabel(field) },
+      base: p.base[field.name],
+      value,
+      names: namesOf(field),
+    };
+    if (p.saved) return <SavedRow key={field.name} {...shared} />;
     const keepsText = value.kind === "pointer" || value.kind === "bytes";
     return (
       <ValueRow
         key={keepsText ? `${field.name}:${p.epoch ?? 0}` : field.name}
-        field={{ ...withLimit(field, p.limits[field.name]), label: rowLabel(field) }}
-        base={p.base[field.name]}
-        value={value}
-        names={namesOf(field)}
+        {...shared}
         notes={p.notes.filter((note) => note.field === field.name)}
         error={p.errors[field.name]}
         source={p.source}

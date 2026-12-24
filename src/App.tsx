@@ -298,7 +298,6 @@ export function App({
         entityId={selection.entityId}
         title={selection.label}
         client={client}
-        scheme={scheme}
         onReload={() => store.refresh()}
         onBeforeCommit={leaveEntity}
         onNotify={notify}
@@ -367,7 +366,6 @@ export function App({
                   schemas={ready.schemas}
                   activity={state.activity}
                   proposals={ready.proposals}
-                  scheme={scheme}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}

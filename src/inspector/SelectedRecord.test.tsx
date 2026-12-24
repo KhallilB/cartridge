@@ -85,7 +85,6 @@ function open(project: string, rev: number) {
       onUnsavedChange={() => {}}
       agentFocus={null}
       followAgent={false}
-      scheme="cobalt"
       title="Moss Guard"
     />
   );

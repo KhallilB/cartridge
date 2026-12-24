@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { renderHook, waitFor } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { useNames } from "./useNames";
 
@@ -21,4 +21,33 @@ it("leaves out only the lists that can't be read or are empty", async () => {
   await waitFor(() =>
     expect(result.current).toEqual(new Map([["kinds", [{ value: 0, name: "Guard" }]]])),
   );
+});
+
+it("reads each list once for all who need it, and again after a failure", async () => {
+  let broken = true;
+  const invokeCommand = vi.fn<StudioClient["invokeCommand"]>(
+    async (_name, { list, project_id, rev }) => {
+      if (list === "ranks" && broken) throw { code: "INTERNAL", message: "busy" };
+      return { project_id, rev, list, names: [{ value: 0, name: "Guard" }] };
+    },
+  );
+  const client: StudioClient = {
+    mode: "tauri",
+    listCommands: async () => [],
+    subscribeStudioEvents: () => () => {},
+    invokeCommand,
+  };
+  const read = async (rev: number) => {
+    const { result } = renderHook(() => useNames(client, "p1", rev, ["kinds", "ranks"]));
+    await waitFor(() => expect(result.current).not.toBeNull());
+    return [...(result.current?.keys() ?? [])];
+  };
+  const asked = () => invokeCommand.mock.calls.map(([, { list, rev }]) => `${list} ${rev}`);
+  expect(await Promise.all([read(2), read(2)])).toEqual([["kinds"], ["kinds"]]);
+  expect(asked()).toEqual(["kinds 2", "ranks 2"]);
+
+  broken = false;
+  expect(await read(2)).toEqual(["kinds", "ranks"]);
+  await read(3);
+  expect(asked().slice(2)).toEqual(["ranks 2", "kinds 3", "ranks 3"]);
 });

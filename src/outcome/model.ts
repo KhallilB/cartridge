@@ -191,7 +191,7 @@ export function parseChangePreview(raw: unknown): ParseResult<{
 }> {
   const records = isObj(raw) ? each(raw.records, readPreviewRecord) : null;
   if (!isObj(raw) || !records || typeof raw.project_id !== "string" || !isCount(raw.rev))
-    return { ok: false, error: "invalid preview" };
+    return { ok: false, error: "The reply couldn't be read" };
   return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, records } };
 }
 
@@ -210,6 +210,6 @@ export function parseNameList(raw: unknown): ParseResult<{
     !isCount(raw.rev) ||
     typeof raw.list !== "string"
   )
-    return { ok: false, error: "invalid name list" };
+    return { ok: false, error: "The names couldn't be read" };
   return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, list: raw.list, names } };
 }

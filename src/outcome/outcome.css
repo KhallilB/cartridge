@@ -2,7 +2,8 @@
 .crt-values {
   --crt-value-height: 30px;
   --crt-value-action: 24px;
-  --crt-value-old: 80px;
+  /* The least an old value is given beside a long new one. */
+  --crt-value-old: 44px;
   --crt-clear-edge: #e8ebf2;
   color: var(--kb-color-fg);
   font-size: var(--crt-text-sm);
@@ -182,15 +183,33 @@
   gap: 0;
 }
 
-/* The old value sits inside the control, so nothing moves under the pointer when a value changes. */
-.crt-value-old {
+/*
+ * The old value sits inside the control, so nothing moves under the pointer when a value changes.
+ * An unseen copy of the new value comes first, so the old one takes only the room that is left.
+ */
+.crt-value-undo {
   --crt-value-handle: 26px;
   z-index: 1;
   grid-area: 1 / 2;
-  justify-self: end;
-  max-width: var(--crt-value-old);
+  display: flex;
+  justify-content: space-between;
+  min-width: 0;
   height: var(--crt-value-height);
-  margin-right: var(--crt-value-handle);
+  margin: 0 var(--crt-value-handle) 0 10px;
+  pointer-events: none;
+}
+.crt-value-undo::before {
+  content: attr(data-value);
+  flex: none;
+  box-sizing: border-box;
+  max-width: calc(100% - var(--crt-value-old));
+  padding-right: var(--crt-space-1);
+  overflow: hidden;
+  white-space: pre;
+  visibility: hidden;
+}
+.crt-value-old {
+  min-width: 0;
   overflow: hidden;
   padding: 0 6px;
   background: none;
@@ -202,17 +221,23 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
+  pointer-events: auto;
 }
 .crt-value-old:hover:not(:disabled) {
   text-decoration: underline;
 }
-.crt-value-row:has(.kb-numberfield) .crt-value-old {
+/* A search can be longer than the value, and would run under it. */
+.crt-value-row:has(input[aria-expanded="true"]) .crt-value-old {
+  opacity: 0;
+  pointer-events: none;
+}
+.crt-value-row:has(.kb-numberfield) .crt-value-undo {
   --crt-value-handle: calc(2 * var(--crt-value-action) + 8px);
 }
-.crt-value-row:has(.kb-combobox) .crt-value-old {
+.crt-value-row:has(.kb-combobox) .crt-value-undo {
   --crt-value-handle: max(26px, var(--crt-value-action));
 }
-.crt-value-row:has(.kb-input, .kb-switch) .crt-value-old {
+.crt-value-row:has(.kb-input, .kb-switch) .crt-value-undo {
   --crt-value-handle: 2px;
 }
 .crt-value-row:not([data-state="default"])
@@ -221,6 +246,34 @@
 }
 .crt-value-row:not([data-state="default"]) .kb-input-control {
   padding-right: calc(var(--crt-value-old) + var(--crt-space-1));
+}
+/* Approving sends one straight line across, 10° off upright, with the colour behind it. */
+.crt-value-saved {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-3);
+  min-width: 0;
+  min-height: var(--crt-value-height);
+  box-sizing: border-box;
+  padding: 3px 10px;
+  background: linear-gradient(100deg, var(--crt-value-fill) 50%, transparent 50%) 0 0 / 250% 100%;
+  border-radius: var(--crt-radius-control);
+  color: var(--crt-value-ink);
+  overflow-wrap: anywhere;
+}
+[data-just-saved] .crt-value-saved {
+  animation: crt-value-fill var(--crt-settle);
+}
+@keyframes crt-value-fill {
+  from {
+    background-position-x: 100%;
+    color: var(--kb-color-fg);
+  }
+}
+.crt-value-was {
+  font-size: 12px;
+  text-align: right;
 }
 .crt-value-note {
   grid-column: 2;

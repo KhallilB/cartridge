@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::agent::guidance::GUIDANCE;
 use crate::runtime::registry::{ErrorPayload, RuntimeError};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
@@ -189,7 +190,8 @@ pub fn initialize_result() -> Value {
     json!({
         "protocolVersion": MCP_PROTOCOL_VERSION,
         "capabilities": { "tools": { "listChanged": false } },
-        "serverInfo": { "name": "cartridge", "version": env!("CARGO_PKG_VERSION") }
+        "serverInfo": { "name": "cartridge", "version": env!("CARGO_PKG_VERSION") },
+        "instructions": GUIDANCE
     })
 }
 

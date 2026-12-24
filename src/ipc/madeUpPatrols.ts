@@ -1,4 +1,4 @@
-import type { EntitySchema, FieldDescriptor, FieldDisplay } from "./types";
+import type { EntitySchema, FieldConstraints, FieldDescriptor, FieldDisplay } from "./types";
 
 /** Made-up records with a result to look at, for the browser preview. No game's names or art. */
 
@@ -115,6 +115,9 @@ export const PATROL: MadeUpRecord = {
   },
 };
 
+/** What the made-up agent suggests for it. */
+export const PATROL_CHANGES: Fields = { rank: u8(3), beast_1: u8(15), level_1: u8(20) };
+
 const held = (value: unknown): unknown =>
   typeof value === "object" && value !== null && "value" in value ? value.value : undefined;
 const nameIn = (list: readonly string[], value: unknown) =>
@@ -122,7 +125,7 @@ const nameIn = (list: readonly string[], value: unknown) =>
 
 export function patrolView(record: MadeUpRecord) {
   const { fields } = record;
-  const beasts = [0, 1].filter((i) => i < Number(held(fields.size)));
+  const beasts = [0, 1, 2].filter((i) => i < Number(held(fields.size)) && `beast_${i}` in fields);
   const gone = (name: string) => /_\d$/.test(name) && !beasts.includes(Number(name.slice(-1)));
   const size = Number(held(PATROL.fields.size));
   return {
@@ -153,14 +156,31 @@ export function patrolView(record: MadeUpRecord) {
   };
 }
 
+/** Refuses a number its field can't hold or its record doesn't allow. */
+function limitError(
+  schema: EntitySchema,
+  limits: Readonly<Record<string, Limit>>,
+  changes: Fields,
+): string | null {
+  for (const { name, label, constraints } of schema.fields) {
+    const value = held(changes[name]);
+    const { min, max } = limits[name] ?? constraints;
+    if (typeof value !== "number") continue;
+    if ((min !== null && value < min) || (max !== null && value > max))
+      return `${label}: must be ${min ?? 0} to ${max}`;
+  }
+  return null;
+}
+
 /** Refuses what a real game would: a letter it can't store, and an edit to a beast that left. */
 export function patrolError(after: MadeUpRecord, changes: Fields): string | null {
   const odd = /[^A-Za-z .-]/.exec(String(held(after.fields.name)));
   if (odd) return `Name: can't use the character '${odd[0]}'`;
   const left = Number(held(after.fields.size));
-  return left < 2 && Object.keys(changes).some((name) => name.endsWith("_1"))
-    ? `Beast 2: the patrol has only ${left}`
-    : null;
+  const gone = Object.keys(changes)
+    .map((name) => Number(/_(\d)$/.exec(name)?.[1] ?? 0) + 1)
+    .find((member) => member > left);
+  return gone ? `Beast ${gone}: the patrol has only ${left}` : null;
 }
 
 export function patrolNotes({ fields: before }: MadeUpRecord, { fields: after }: MadeUpRecord) {
@@ -172,8 +192,11 @@ export function patrolNotes({ fields: before }: MadeUpRecord, { fields: after }:
   return [{ field: "badge", text, offer: offer || null }];
 }
 
+type Limit = Pick<FieldConstraints, "min" | "max">;
 interface MadeUpRules {
-  readonly view: (record: MadeUpRecord) => unknown;
+  /** Its fields' limits are checked when it is given. */
+  readonly schema?: EntitySchema;
+  readonly view: (record: MadeUpRecord) => { readonly limits: Readonly<Record<string, Limit>> };
   readonly error?: (after: MadeUpRecord, changes: Fields) => string | null;
   readonly notes?: (before: MadeUpRecord, after: MadeUpRecord) => readonly unknown[];
 }
@@ -186,10 +209,11 @@ export function previewMadeUp(
 ) {
   const asked = edits as readonly { schema_id: string; entity_id: string; fields: Fields }[];
   return asked.map(({ schema_id, entity_id, fields }) => {
-    const { view, error: refuse, notes } = rulesFor(schema_id);
+    const { schema, view, error: refuse, notes } = rulesFor(schema_id);
     const before = find(schema_id, entity_id);
     const after = { ...before, fields: { ...before.fields, ...fields } };
-    const error = refuse?.(after, fields) ?? null;
+    const pastLimit = schema && limitError(schema, view(before).limits, fields);
+    const error = pastLimit ?? refuse?.(after, fields) ?? null;
     return {
       schema_id,
       entity_id,

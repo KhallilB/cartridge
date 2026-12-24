@@ -94,6 +94,21 @@ describe("parseProposalPayload", () => {
     expect(judge(patch_json)).toEqual(judge(damagedFields));
   });
 
+  it.each(["7", '"hp"', "[]", "false"])(
+    "shows the bytes but refuses approval when one record's fields are %s",
+    (fields) => {
+      const patch_json = `{"kind":"byte_patches",${PATCHES},"schema_id":"enemies","entity_id":"7","fields":${fields}}`;
+      expect(parseProposalPayload(patch_json)).toMatchObject({
+        ok: true,
+        value: { kind: "byte_patches", damagedDetail: true },
+      });
+      expect(evaluateProposal(baseProposal({ patch_json }), 3, 1_900_000)).toMatchObject({
+        eligible: false,
+        reason: "invalid",
+      });
+    },
+  );
+
   it("parses replace_rom with bounded summary fields", () => {
     const res = parseProposalPayload(
       JSON.stringify({

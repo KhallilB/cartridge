@@ -13,6 +13,7 @@ use tokio::sync::{oneshot, Mutex};
 
 use cartridge_lib::adapters::gba_platform::GbaPlatformAdapter;
 use cartridge_lib::adapters::gen3_engine::Gen3Adapter;
+use cartridge_lib::agent::guidance::GUIDANCE;
 use cartridge_lib::homebrew_fixture::build_homebrew_rom;
 use cartridge_lib::mcp::manifest::SessionManifest;
 use cartridge_lib::mcp::protocol::MCP_PROTOCOL_VERSION;
@@ -556,6 +557,51 @@ async fn initialize_tools_list_and_capability_and_approval_gating() {
     assert_eq!(resp["error"]["code"], -32602);
 
     handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_tells_outside_agents_how_to_suggest() {
+    let (rt, registry) = build_test_runtime("guidance");
+    let handle = start_mcp_server(
+        McpConfig::new(rt.dir.0.clone()),
+        Arc::new(registry),
+        rt.writer,
+        rt.events,
+        rt.caps,
+    )
+    .await
+    .expect("start mcp server");
+    let manifest: SessionManifest =
+        serde_json::from_str(&fs::read_to_string(handle.manifest_path()).expect("read manifest"))
+            .expect("parse manifest");
+    let call = |id: u32, method: &str, params: Value| {
+        let payload = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let (addr, token) = (handle.addr(), manifest.token.clone());
+        async move { post_mcp(addr, &token, &payload).await.1 }
+    };
+
+    let init = call(
+        1,
+        "initialize",
+        json!({"protocolVersion": MCP_PROTOCOL_VERSION}),
+    )
+    .await;
+    assert_eq!(init["result"]["instructions"], GUIDANCE);
+
+    // A renamed tool must not leave the guidance naming the old one.
+    let list = call(2, "tools/list", json!({})).await;
+    let tools: BTreeSet<&str> = list["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let named: BTreeSet<&str> = GUIDANCE
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .filter(|word| word.contains('_'))
+        .collect();
+    assert_eq!(named, BTreeSet::from(["change_preview", "entity_names"]));
+    assert!(named.is_subset(&tools), "{named:?} not all in {tools:?}");
 }
 
 #[tokio::test]

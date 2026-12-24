@@ -1,212 +1,582 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
+import type { FieldValue } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
+import {
+  PATROL,
+  PATROL_NAMES,
+  PATROL_SCHEMA,
+  patrolError,
+  patrolNotes,
+  patrolView,
+  previewMadeUp,
+} from "../ipc/madeUpPatrols";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
-import { ChatProposalCard } from "./ChatProposalCard";
+import { ChatProposalCard, type ChatProposalCardProps } from "./ChatProposalCard";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
 });
 
+type Fields = Readonly<Record<string, FieldValue>>;
+const u8 = (value: number): FieldValue => ({ kind: "u8", value });
+const text = (value: string): FieldValue => ({ kind: "text", value });
+const pointer = (value: number): FieldValue => ({ kind: "pointer", value });
+const NAMES = ["MARA", "BRAN", "ODA", "PELL", "RUE"];
+/** Five patrols, alike except for their leaders. */
+const PATROLS: Readonly<Record<string, Fields>> = Object.fromEntries(
+  NAMES.map((name, i) => [`${i}`, { ...(PATROL.fields as Fields), name: text(name) }]),
+);
+/** A patrol's rank and badge as one stored number, which an older suggestion could change. */
+const STAMP = "stamp";
 const SCHEMA: EntitySchema = {
-  id: "stats",
-  label: "Stats",
+  ...PATROL_SCHEMA,
   fields: [
+    ...PATROL_SCHEMA.fields,
+    ...PATROL_SCHEMA.fields.flatMap((field) =>
+      field.display?.member === 1
+        ? {
+            ...field,
+            name: field.name.replace("1", "2"),
+            label: field.label.replace("2", "3"),
+            display: { ...field.display, member: 2 },
+          }
+        : [],
+    ),
     {
-      name: "hp",
-      label: "Hit Points",
-      field_type: { kind: "u16" },
-      constraints: { min: 0, max: 999, readonly: false },
+      name: "camp",
+      label: "Camp",
+      field_type: { kind: "pointer" },
+      constraints: { min: null, max: null, readonly: false },
+    },
+    {
+      name: STAMP,
+      label: "Rank and badge",
+      field_type: { kind: "u8" },
+      constraints: { min: null, max: null, readonly: true },
     },
   ],
 };
 
-const makeProp = (id: string, entityId: string, val: number): ProposalSummary => ({
-  id,
-  project_id: "proj-1",
-  request_id: `req-${id}`,
-  expected_revision: 2,
-  patch_json: JSON.stringify({
-    kind: "byte_patches",
-    schema_id: "stats",
-    entity_id: entityId,
-    fields: { hp: { kind: "u16", value: val } },
-    patches: [{ offset: 16, bytes: [val, 0] }],
-  }),
-  status: "pending",
-  reject_reason: null,
-  expires_at: 0,
-  created_at: 100,
-});
+interface StudioOptions {
+  /** Each version's patrols, from the original on. */
+  readonly versions?: readonly Readonly<Record<string, Fields>>[];
+  /** Answers instead of the studio when it returns something. */
+  readonly answer?: (name: string, params: Record<string, unknown>) => unknown;
+}
 
-function makeClient(invoke: StudioClient["invokeCommand"]): StudioClient {
-  return {
+function makeStudio({ versions = [PATROLS], answer }: StudioOptions = {}) {
+  const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name, params) => {
+    const own = await answer?.(name, params);
+    if (own !== undefined) return own;
+    const { project_id, rev } = params;
+    if (name === "change_preview") {
+      const find = (schema_id: string, id: string) => {
+        const fields = versions[Number(rev)]?.[id];
+        if (fields) return { schema_id, id, fields };
+        throw { code: "INVALID_PARAMS", message: `There is no record ${id} in Patrols` };
+      };
+      const records = previewMadeUp(params.edits, find, () => ({
+        view: patrolView,
+        error: (after, changes) =>
+          STAMP in changes ? "Rank and badge: can't be changed" : patrolError(after, changes),
+        notes: patrolNotes,
+      }));
+      return { project_id, rev, records };
+    }
+    if (name === "entity_names") {
+      const names = (PATROL_NAMES[String(params.list)] ?? []).map((n, value) => ({
+        value,
+        name: n,
+      }));
+      return { project_id, rev, list: params.list, names };
+    }
+    if (name === "entity_get_batch") {
+      const ids = params.entity_ids as readonly string[];
+      const records = ids.flatMap((id) => {
+        const fields = versions[Number(rev)]?.[id];
+        return fields ? [{ schema_id: "patrols", id, fields }] : [];
+      });
+      return { project_id, rev, records };
+    }
+    if (/propose$/.test(name)) return { id: "prop-edited" };
+    if (name === "changes_commit") return { rev: versions.length };
+    return {};
+  });
+  const client: StudioClient = {
     mode: "tauri",
     listCommands: async () => [],
     invokeCommand: invoke,
     subscribeStudioEvents: () => () => {},
   };
+  /** What was sent to change the project, in order. */
+  const sent = () => invoke.mock.calls.filter(([name]) => /propose$|^changes_/.test(name));
+  return { client, invoke, sent };
 }
 
+const PATCHES = [{ offset: 16, bytes: [3] }];
+
+function suggest(
+  edits: Readonly<Record<string, Fields>>,
+  overrides: Partial<ProposalSummary> = {},
+): ProposalSummary {
+  const records = Object.entries(edits);
+  const [[id, fields] = ["0", {}]] = records;
+  const detail =
+    records.length === 1
+      ? { schema_id: "patrols", entity_id: id, fields }
+      : { edits: records.map(([id, changes]) => ({ schema_id: "patrols", id, changes })) };
+  return {
+    id: "prop-1",
+    project_id: "proj-1",
+    request_id: "req-1",
+    expected_revision: 0,
+    patch_json: JSON.stringify({ kind: "byte_patches", patches: PATCHES, ...detail }),
+    status: "pending",
+    reject_reason: null,
+    expires_at: 0,
+    created_at: 100,
+    ...overrides,
+  };
+}
+
+function show(
+  proposal: ProposalSummary,
+  { client }: Pick<ReturnType<typeof makeStudio>, "client"> = makeStudio(),
+  props: Partial<ChatProposalCardProps> = {},
+) {
+  const card = (p: ProposalSummary, headRev = 0) => (
+    <ChatProposalCard
+      client={client}
+      projectId="proj-1"
+      headRev={headRev}
+      schemas={[SCHEMA]}
+      proposal={p}
+      {...props}
+    />
+  );
+  const { rerender } = render(card(proposal));
+  return {
+    update: (next: ProposalSummary, headRev?: number) => rerender(card(next, headRev)),
+  };
+}
+
+const result = async (scope = within(document.body)) =>
+  within(await scope.findByRole("region", { name: "Result" }));
+const side = async (caption: string) =>
+  within(await (await result()).findByRole("figure", { name: caption }));
+const button = (name: string | RegExp) => screen.getByRole<HTMLButtonElement>("button", { name });
+const rows = () =>
+  [...document.querySelectorAll<HTMLElement>(".crt-value-row")].map((row) => row.dataset.field);
+const row = (field: string) =>
+  document.querySelector<HTMLElement>(`.crt-value-row[data-field="${field}"]`) as HTMLElement;
+const type = (label: string, value: string, scope = within(document.body)) =>
+  fireEvent.change(scope.getByRole("textbox", { name: label }), { target: { value } });
+const LEVEL = { level_0: u8(20) };
+
 describe("ChatProposalCard", () => {
-  it("loads entity context at expected_revision and handles approve/reject", async () => {
-    const p1 = makeProp("prop-1", "e1", 42);
-    const invoke = vi.fn<StudioClient["invokeCommand"]>(async (name) => {
-      if (name === "entity_get_batch") {
-        return {
-          project_id: "proj-1",
-          rev: 2,
-          records: [{ schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: 30 } } }],
-        };
-      }
-      if (name === "changes_commit") return { rev: 3 };
-      return {};
-    });
+  it("shows the result and only the values the agent changed", async () => {
+    // Carts already holds 1, so that isn't a change.
+    show(suggest({ 0: { rank: u8(3), badge: u8(3), ...LEVEL, carts: u8(1) } }));
+    expect((await side("Now")).getByText("CAPTAIN MARA")).toBeTruthy();
+    expect((await side("After")).getByText("WARDEN MARA")).toBeTruthy();
+    expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    expect(rows()).toEqual(["rank", "badge", "level_0"]);
+    expect(row("rank").dataset.state).toBe("proposed");
+    expect(screen.getByRole("button", { name: "Put rank back to Captain" })).toBeTruthy();
+    expect(screen.getByText("3 changes, nothing saved yet")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Suggestion for MARA" })).toBeTruthy();
+  });
+
+  it("shows a note under its value, and can use what it offers", async () => {
+    const studio = makeStudio();
+    show(suggest({ 0: { rank: u8(3) } }), studio);
+    expect(await screen.findByText(/Still the Crown badge/)).toBeTruthy();
+    expect(rows()).toEqual(["rank", "badge"]);
+
+    fireEvent.click(button("Use Key"));
+    await waitFor(() => expect(screen.queryByText(/Still the Crown badge/)).toBeNull());
+    expect(row("badge").dataset.state).toBe("proposed");
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(3));
+    expect(studio.sent()[0]?.[1].fields).toEqual({ rank: u8(3), badge: u8(3) });
+  });
+
+  it("follows a value changed before approving, and says Approve with edits", async () => {
+    const studio = makeStudio();
     const onCommitted = vi.fn();
+    show(suggest({ 0: LEVEL }), studio, { onCommitted });
+    await side("After");
+    expect(button("Approve")).toBeTruthy();
 
-    render(
-      <ChatProposalCard
-        client={makeClient(invoke)}
-        projectId="proj-1"
-        headRev={2}
-        proposal={p1}
-        schemas={[SCHEMA]}
-        onCommitted={onCommitted}
-      />,
-    );
+    type("Level", "33");
+    // Pressed before After has caught up, so it waits for it.
+    fireEvent.click(button("Approve with edits"));
+    expect(studio.sent()).toEqual([]);
+    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(1));
+    expect((await side("After")).getByText("Lv 33")).toBeTruthy();
+    expect(studio.sent().map(([name, p]) => [name, p.fields ?? p.proposal_id])).toEqual([
+      ["entity_propose", { level_0: u8(33) }],
+      ["changes_commit", "prop-edited"],
+      ["changes_reject", "prop-1"],
+    ]);
+  });
 
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("entity_get_batch", {
-        project_id: "proj-1",
-        schema_id: "stats",
-        entity_ids: ["e1"],
-        rev: 2,
-      }),
-    );
-    expect(await screen.findByText("30")).toBeTruthy();
-    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
+  it("goes back to a plain Approve once the agent's own value is back", async () => {
+    const studio = makeStudio();
+    show(suggest({ 0: LEVEL }), studio);
+    await side("After");
+    type("Level", "33");
+    type("Level", "20");
+    fireEvent.click(button("Approve"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(1));
+    expect(studio.sent()[0]).toEqual([
+      "changes_commit",
+      { project_id: "proj-1", proposal_id: "prop-1" },
+    ]);
+  });
 
-    fireEvent.click(screen.getByRole("button", { name: /Reject/i }));
-    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(2));
-    expect(invoke).toHaveBeenCalledWith("changes_reject", {
+  it("has nothing to approve once every value is put back", async () => {
+    show(suggest({ 0: LEVEL }));
+    await side("After");
+    fireEvent.click(button("Put level back to 12"));
+    await waitFor(() => expect(screen.getByText("No changes")).toBeTruthy());
+    expect(rows()).toEqual(["level_0"]);
+    expect(button("Approve with edits").disabled).toBe(true);
+  });
+
+  it("approves edits to several records as one suggestion", async () => {
+    const studio = makeStudio();
+    const onCommitted = vi.fn();
+    show(suggest({ 0: LEVEL, 1: { rank: u8(1) } }), studio, { onCommitted });
+    const mara = within(await screen.findByRole("group", { name: "MARA" }));
+    expect((await result(mara)).getByText("Lv 20")).toBeTruthy();
+    type("Level", "33", mara);
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(1));
+    expect(studio.sent().map(([name]) => name)).toEqual([
+      "entity_batch_propose",
+      "changes_commit",
+      "changes_reject",
+    ]);
+    expect(studio.sent()[0]?.[1]).toMatchObject({
       project_id: "proj-1",
-      proposal_id: "prop-1",
-      reason: "Rejected by user",
-    });
-
-    fireEvent.click(screen.getByRole("button", { name: /Approve/i }));
-    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(3));
-    expect(invoke).toHaveBeenCalledWith("changes_commit", {
-      project_id: "proj-1",
-      proposal_id: "prop-1",
+      expected_revision: 0,
+      edits: [
+        { schema_id: "patrols", entity_id: "0", fields: { level_0: u8(33) } },
+        { schema_id: "patrols", entity_id: "1", fields: { rank: u8(1) } },
+      ],
     });
   });
 
-  it("names every record of a suggestion for several", async () => {
-    const edit = (id: string, value: number) =>
-      `{"schema_id":"stats","id":"${id}","changes":{"hp":{"kind":"u16","value":${value}}}}`;
-    const patch_json = `{"kind":"byte_patches","patches":[{"offset":16,"bytes":[42,0]}],"edits":[${edit("e1", 42)},${edit("e2", 43)}]}`;
-    const invoke = vi.fn<StudioClient["invokeCommand"]>(async (_name, params) => ({
-      project_id: "proj-1",
-      rev: params.rev,
-      records: [30, 31].map((hp, i) => ({
-        schema_id: "stats",
-        id: `e${i + 1}`,
-        fields: { hp: { kind: "u16", value: hp } },
-      })),
-    }));
-    render(
-      <ChatProposalCard
-        client={makeClient(invoke)}
-        projectId="proj-1"
-        headRev={2}
-        proposal={{ ...makeProp("prop-1", "e1", 1), patch_json }}
-        schemas={[SCHEMA]}
-      />,
+  it("sends only what After showed when a smaller size removes an edited member", async () => {
+    const three = { ...PATROLS[0], size: u8(3), beast_2: u8(2), level_2: u8(16) };
+    const studio = makeStudio({ versions: [{ 0: three } as Record<string, Fields>] });
+    show(suggest({ 0: { size: u8(2), level_1: u8(30) } }), studio);
+    expect((await side("Now")).getAllByText(/^Lv /)).toHaveLength(3);
+    expect((await side("After")).getByText("Lv 30")).toBeTruthy();
+    type("How many", "1");
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(3));
+    expect(studio.sent()[0]?.[1].fields).toEqual({ size: u8(1) });
+  });
+
+  it("says it is saving until it is saved", async () => {
+    let finish = () => {};
+    const answer = (name: string) =>
+      name === "changes_commit"
+        ? new Promise((done) => {
+            finish = () => done({ rev: 1 });
+          })
+        : undefined;
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal, makeStudio({ answer }));
+    await side("After");
+    fireEvent.click(button("Approve"));
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    // The new version can be known before the save has answered.
+    update(proposal, 1);
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    finish();
+    expect(await screen.findByText("1 change, saved")).toBeTruthy();
+  });
+
+  it("sends nothing when the game changes while it waits to approve", async () => {
+    const studio = makeStudio();
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal, studio);
+    await side("After");
+    type("Level", "33");
+    fireEvent.click(button("Approve with edits"));
+    expect(screen.getByText("1 change, saving")).toBeTruthy();
+    update(proposal, 1);
+    expect(await (await side("After")).findByText("Lv 33")).toBeTruthy();
+    expect(
+      await screen.findByText(/^Out of date: made for Original, the game is now v1/),
+    ).toBeTruthy();
+    expect(button("Approve with edits").disabled).toBe(true);
+    expect(studio.sent()).toEqual([]);
+  });
+
+  it("approves once however often Approve is pressed", async () => {
+    const studio = makeStudio();
+    let proceed = () => {};
+    show(suggest({ 0: LEVEL }), studio, {
+      onBeforeApprove: (run) => {
+        proceed = run;
+      },
+    });
+    await side("After");
+    fireEvent.click(button("Approve"));
+    act(() => proceed());
+    act(() => proceed());
+    expect(button("Approve").disabled).toBe(true);
+    fireEvent.click(button("Approve"));
+    await screen.findByText("1 change, saved");
+    expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]);
+  });
+
+  it("keeps half-typed text when its record is folded away", async () => {
+    const camps = Object.fromEntries(
+      Object.entries(PATROLS).map(([id, fields]) => [id, { ...fields, camp: pointer(8) }]),
     );
-    expect(await screen.findByText("31")).toBeTruthy();
-    expect(screen.getByRole("article", { name: "Suggestion for 2 records" })).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Stats e1" })).toBeTruthy();
-    expect(screen.getByRole("group", { name: "Stats e2" })).toBeTruthy();
-    // Both are read together, as they were in the version the suggestion was made for.
-    expect(invoke.mock.calls).toEqual([
+    const edits = Object.fromEntries(NAMES.map((_, i) => [i, { camp: pointer(16) }]));
+    show(suggest(edits), makeStudio({ versions: [camps] }));
+    fireEvent.click(await screen.findByRole("button", { name: "Show 2 more records" }));
+    const pell = () => within(screen.getByRole("group", { name: "PELL" }));
+    type("Camp", "0xZZ", pell());
+    expect(button("Approve").disabled).toBe(true);
+
+    fireEvent.click(button("Show fewer records"));
+    expect(screen.getByText(/^PELL: Camp: /)).toBeTruthy();
+    fireEvent.click(button("Show 2 more records"));
+    const camp = pell().getByRole<HTMLInputElement>("textbox", { name: "Camp" });
+    expect(camp.value).toBe("0xZZ");
+    fireEvent.change(camp, { target: { value: "0x00000010" } });
+    expect(button("Approve").disabled).toBe(false);
+  });
+
+  it("keeps keyboard focus on itself once its buttons are gone", async () => {
+    const proposal = suggest({ 0: LEVEL });
+    const studio = makeStudio();
+    const { update } = show(proposal, studio);
+    await side("After");
+    button("Approve").focus();
+    fireEvent.click(button("Approve"));
+    await screen.findByText("1 change, saved");
+    expect(document.activeElement).toBe(screen.getByRole("article"));
+
+    // Approved with edits or rejected, it becomes one line.
+    update({ ...proposal, status: "rejected" });
+    const line = await screen.findByText(/^Suggestion for .* rejected$/);
+    expect(document.activeElement).toBe(line);
+  });
+
+  it("leaves focus alone when it is decided somewhere else", async () => {
+    const proposal = suggest({ 0: LEVEL });
+    const { update } = show(proposal);
+    await side("After");
+    update({ ...proposal, status: "rejected" });
+    await screen.findByText("Suggestion for MARA rejected");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("folds more than three records and says how many", async () => {
+    show(suggest(Object.fromEntries(NAMES.map((_, i) => [i, LEVEL]))));
+    const groups = () => screen.getAllByRole("region", { name: "Result" }).length;
+    await screen.findByRole("group", { name: "MARA" });
+    expect(groups()).toBe(3);
+    expect(screen.getByText("5 changes, nothing saved yet")).toBeTruthy();
+    expect(button("Show 2 more records").getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(button("Show 2 more records"));
+    expect(groups()).toBe(5);
+    expect(button("Show fewer records").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByRole("group", { name: "RUE" })).toBeTruthy();
+    fireEvent.click(button("Show fewer records"));
+    expect(groups()).toBe(3);
+  });
+
+  it("keeps the right Before and After once newer versions exist", async () => {
+    const newer = { ...PATROLS, 0: { ...PATROLS[0], rank: u8(0), level_0: u8(50) } };
+    const studio = makeStudio({ versions: [PATROLS, PATROLS, newer] });
+    const proposal = suggest({ 0: LEVEL }, { status: "committed", expected_revision: 1 });
+    show(proposal, studio, { headRev: 2 });
+    expect((await side("Before")).getByText("CAPTAIN MARA")).toBeTruthy();
+    expect((await side("Before")).getByText("Lv 12")).toBeTruthy();
+    expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    const read = studio.invoke.mock.calls.filter(([, p]) => "rev" in p);
+    expect(new Set(read.map(([, p]) => p.rev))).toEqual(new Set([1]));
+  });
+
+  it("shows plain labels and was … after approval", async () => {
+    const proposal = suggest({ 0: { rank: u8(3), ...LEVEL } });
+    const { update } = show(proposal);
+    await side("After");
+    const card = screen.getByRole("article");
+    expect(card.hasAttribute("data-just-saved")).toBe(false);
+    update({ ...proposal, status: "committed" });
+
+    expect((await side("Before")).getByText("CAPTAIN MARA")).toBeTruthy();
+    expect(row("rank").textContent).toBe("RankWardenwas Captain");
+    expect(row("level_0").textContent).toBe("Level20was 12");
+    // A note is about what to do next, and that is decided.
+    expect(rows()).toEqual(["rank", "level_0"]);
+    expect(screen.getByText("2 changes, saved")).toBeTruthy();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(screen.queryAllByRole("textbox")).toEqual([]);
+    // Colour fills it only when it is approved on screen, not each time it is shown.
+    expect(card.hasAttribute("data-just-saved")).toBe(true);
+    cleanup();
+    show({ ...proposal, status: "committed" });
+    await side("Before");
+    expect(screen.getByRole("article").hasAttribute("data-just-saved")).toBe(false);
+  });
+
+  it("can't be edited or approved when out of date, and says why", async () => {
+    show(suggest({ 0: LEVEL }), makeStudio(), { headRev: 2 });
+    expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    expect(screen.getByText(/^Out of date: made for Original, the game is now v2/)).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Level" }).readOnly).toBe(true);
+    expect(button("Put level back to 12").disabled).toBe(true);
+    expect((await side("After")).queryAllByRole("button")).toEqual([]);
+    expect(button("Approve").disabled).toBe(true);
+    expect(button("Reject").disabled).toBe(false);
+  });
+
+  it("can't be approved while one of its records is refused, and says which and why", async () => {
+    show(
+      suggest(Object.fromEntries(NAMES.map((_, i) => [i, { name: text(i === 4 ? "@" : "A") }]))),
+    );
+    // It is folded away, so the card itself has to say so.
+    const why = "RUE: Name: can't use the character '@'";
+    expect((await screen.findByText(`${why}.`)).closest('[role="status"]')).toBeTruthy();
+    expect(button("Approve").disabled).toBe(true);
+    fireEvent.click(button("Show 2 more records"));
+    const rue = within(screen.getByRole("group", { name: "RUE" }));
+    type("Name", "RUTH", rue);
+    await waitFor(() => expect(button("Approve with edits").disabled).toBe(false));
+    expect(screen.queryByText(`${why}.`)).toBeNull();
+  });
+
+  it("can't be approved with a value past its limit", async () => {
+    show(suggest({ 0: LEVEL }));
+    await side("After");
+    type("Level", "200");
+    expect(await within(row("level_0")).findByText(/Must be between 1 and 100/)).toBeTruthy();
+    expect(button("Approve with edits").disabled).toBe(true);
+  });
+
+  it("says why it can't be shown when a record is gone, and can still be rejected", async () => {
+    const studio = makeStudio();
+    const onCommitted = vi.fn();
+    show(suggest({ 0: LEVEL, 77: LEVEL }), studio, { onCommitted });
+    expect(await screen.findByText(/There is no record 77 in Patrols/)).toBeTruthy();
+    // What it would change stays readable.
+    const mara = within(await screen.findByRole("group", { name: "MARA" }));
+    expect(mara.getByRole<HTMLInputElement>("textbox", { name: "Level" }).value).toBe("20");
+    expect(screen.getByRole("group", { name: "Patrols 77" })).toBeTruthy();
+    expect(button("Approve").disabled).toBe(true);
+    fireEvent.click(button("Reject"));
+    await waitFor(() => expect(onCommitted).toHaveBeenCalledWith(0));
+    expect(studio.sent()).toEqual([
       [
-        "entity_get_batch",
-        { project_id: "proj-1", schema_id: "stats", entity_ids: ["e1", "e2"], rev: 2 },
+        "changes_reject",
+        { project_id: "proj-1", proposal_id: "prop-1", reason: "Rejected by user" },
       ],
     ]);
   });
 
-  it("renders safely when its record can't be read", async () => {
-    const p1 = makeProp("prop-1", "e1", 42);
-    const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => {
-      throw { code: "NOT_FOUND", message: "missing record" };
-    });
-
-    render(
-      <ChatProposalCard
-        client={makeClient(invoke)}
-        projectId="proj-1"
-        headRev={2}
-        proposal={p1}
-        schemas={[SCHEMA]}
-      />,
-    );
-
-    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(1));
-    expect(screen.getByRole("article", { name: "Suggestion for Stats e1" })).toBeTruthy();
-    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
+  it("can still be approved when only the preview failed", async () => {
+    const answer = (name: string) => {
+      if (name === "change_preview") throw { code: "INTERNAL", message: "The disk is busy" };
+    };
+    const studio = makeStudio({ answer });
+    show(suggest({ 0: LEVEL }), studio);
+    expect(await screen.findByText("Can't show this yet.")).toBeTruthy();
+    expect(screen.getByText("The disk is busy.")).toBeTruthy();
+    fireEvent.click(button("Approve"));
+    await waitFor(() => expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]));
   });
 
-  it("guards approval through onBeforeApprove before calling changes_commit", async () => {
-    const p1 = makeProp("prop-1", "e1", 42);
-    const invoke = vi.fn<StudioClient["invokeCommand"]>(async () => ({ rev: 3 }));
+  it("opens each record of a suggestion for several, telling apart the same names", async () => {
+    const twins = { 0: PATROLS[0], 1: PATROLS[0] } as Record<string, Fields>;
+    const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
+    show(suggest({ 0: LEVEL, 1: LEVEL }), makeStudio({ versions: [twins] }), { links });
+    const second = await screen.findByRole("group", { name: "MARA (record 1 in Patrols)" });
+    fireEvent.click(within(second).getByRole("button", { name: /^Open record/ }));
+    expect(links.openEntity).toHaveBeenCalledWith({
+      schemaId: "patrols",
+      entityId: "1",
+      label: "MARA",
+    });
+    cleanup();
+
+    show(suggest({ 2: LEVEL }), makeStudio(), { links });
+    await side("After");
+    fireEvent.click(button("Open record"));
+    expect(links.openEntity).toHaveBeenLastCalledWith({
+      schemaId: "patrols",
+      entityId: "2",
+      label: "ODA",
+    });
+  });
+
+  it("keeps an older suggestion's read-only value as it is, and says when edits leave it out", async () => {
+    const stamped = { 0: { ...PATROLS[0], [STAMP]: u8(34) } } as Record<string, Fields>;
+    const studio = makeStudio({ versions: [stamped] });
+    show(suggest({ 0: { ...LEVEL, [STAMP]: u8(51) } }), studio);
+    expect((await side("After")).getByText("Lv 20")).toBeTruthy();
+    expect(screen.getByText("Also changes Rank and badge from 34 to 51.")).toBeTruthy();
+    expect(rows()).toEqual(["level_0"]);
+    expect(screen.getByText("2 changes, nothing saved yet")).toBeTruthy();
+    expect(button("Approve").disabled).toBe(false);
+
+    type("Level", "33");
+    expect(
+      screen.getByText("Rank and badge stays 34. It can't be saved with your edits."),
+    ).toBeTruthy();
+    expect(screen.getByText("1 change, nothing saved yet")).toBeTruthy();
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(3));
+    expect(studio.sent()[0]?.[1].fields).toEqual({ level_0: u8(33) });
+  });
+
+  it("asks before it approves when the pane wants to", async () => {
+    const studio = makeStudio();
     const guard = vi.fn();
-
-    render(
-      <ChatProposalCard
-        client={makeClient(invoke)}
-        projectId="proj-1"
-        headRev={2}
-        proposal={p1}
-        schemas={[SCHEMA]}
-        onBeforeApprove={guard}
-      />,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /Approve/i }));
+    show(suggest({ 0: LEVEL }), studio, { onBeforeApprove: guard });
+    await side("After");
+    fireEvent.click(button("Approve"));
     expect(guard).toHaveBeenCalledTimes(1);
-    expect(invoke.mock.calls.filter(([n]) => n === "changes_commit")).toHaveLength(0);
+    expect(studio.sent()).toEqual([]);
 
     const proceed = guard.mock.calls[0]?.[0] as (() => void) | undefined;
     proceed?.();
-    await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("changes_commit", {
-        project_id: "proj-1",
-        proposal_id: "prop-1",
-      }),
+    await waitFor(() => expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]));
+  });
+
+  it("names the record of a suggestion that is no longer waiting", async () => {
+    const closed = suggest(
+      { 0: LEVEL },
+      { status: "rejected", reject_reason: APPROVED_WITH_EDITS },
     );
+    show(closed);
+    expect(await screen.findByText("Suggestion for MARA approved with your edits")).toBeTruthy();
+  });
+
+  it("counts the bytes when it changes a kind of record this game doesn't list", async () => {
+    show(suggest({ 0: LEVEL }), makeStudio(), { schemas: [] });
+    expect(await screen.findByText("Changes 1 byte")).toBeTruthy();
+    expect(screen.getByRole("article", { name: "Suggestion for patrols 0" })).toBeTruthy();
   });
 
   it("offers no comparison for a saved checkpoint, which makes no new version", () => {
     const links = { openEntity: vi.fn(), openBytes: vi.fn(), openChanges: vi.fn() };
-    const patch = { kind: "checkpoint_pin", rev: 2, label: "Start" };
-    render(
-      <ChatProposalCard
-        client={makeClient(vi.fn())}
-        projectId="proj-1"
-        headRev={2}
-        proposal={{
-          ...makeProp("prop-1", "e1", 1),
-          patch_json: JSON.stringify(patch),
-          status: "committed",
-        }}
-        schemas={[SCHEMA]}
-        links={links}
-      />,
-    );
+    const patch_json = JSON.stringify({ kind: "checkpoint_pin", rev: 2, label: "Start" });
+    show(suggest({}, { patch_json, status: "committed" }), makeStudio(), { links });
     expect(screen.getByText(/checkpoint "Start"/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "View changes" })).toBeNull();
   });

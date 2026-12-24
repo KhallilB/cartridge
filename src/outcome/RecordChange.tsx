@@ -128,6 +128,7 @@ export function RecordChange(p: RecordChangeProps) {
         source={p.source}
         only={only}
         locked={locked}
+        saved={p.saved}
         highlight={highlight}
         opening={opening}
         onChange={p.onChange}

@@ -1,31 +1,21 @@
 import { Badge, Button, Switch } from "@kb.ui/react";
-import { type ReactNode, useId, useState } from "react";
-import {
-  type EntityRecord,
-  type FieldValue,
-  buildEntityProposePayload,
-  recordLabels,
-  resolveIntBounds,
-  validateFieldValue,
-} from "../inspector/model";
+import { type ReactNode, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { SlimAlert } from "../ui/SlimAlert";
-import { CastSurface } from "../ui/cast/CastSurface";
-import { CastValue } from "../ui/cast/CastValue";
-import type { CastMaterialState, CastValueStatus } from "../ui/cast/types";
-import type { SchemeId } from "../ui/schemes";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { SuggestedRecordList } from "./SuggestedRecordList";
 import {
   type ParsedProposalPayload,
   type RecordEdit,
   evaluateProposal,
-  formatFieldValue,
   isEditTo,
   parseProposalPayload,
   recordEditsIn,
 } from "./model";
+import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
   APPROVED_WITH_EDITS,
   commitStaged,
@@ -40,36 +30,37 @@ export interface ProposalCardProps {
   readonly projectId: string;
   readonly headRev: number;
   readonly schemas?: readonly EntitySchema[];
-  /** The records it changes, as they are now. A missing one shows only its new values. */
-  readonly records?: readonly EntityRecord[];
-  /** The name of the one record it changes. */
+  /** The record already open around this card, which goes first. */
+  readonly openRecord?: EntityRecord;
+  /** The name of the one record it changes, when it is known before the record is read. */
   readonly subject?: string;
   readonly client?: StudioClient;
   /** Names the checkpoint a suggestion would restore. */
   readonly checkpoints?: readonly CheckpointRecord[];
-  readonly scheme?: SchemeId;
   readonly nowMs?: number;
   readonly links?: ReactNode;
+  /** Takes keyboard focus if deciding here makes the whole card go away. */
+  readonly focusAfter?: RefObject<HTMLElement | null>;
+  readonly onOpenRecord?: (record: SuggestedRecord) => void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
 }
 
-type Phase = "idle" | "approving" | "approved" | "rejecting";
+/** `waiting` lasts until After has caught up with the edits. */
+type Phase = "idle" | "waiting" | "approving" | "approved" | "rejecting";
 
-const MATERIAL: Readonly<Record<CastValueStatus, CastMaterialState>> = {
-  suggested: "clear",
-  approved: "filled",
-  sealed: "sealed",
-};
 const count = (n: number, one: string) =>
   `${n.toLocaleString("en-US")} ${one}${n === 1 ? "" : "s"}`;
 
 function summarize(
-  payload: ParsedProposalPayload | null,
+  payload: ParsedProposalPayload,
   checkpoints: readonly CheckpointRecord[] = [],
-): string | null {
-  switch (payload?.kind) {
+): string {
+  switch (payload.kind) {
+    // Its records say more, unless this game doesn't list their kind.
+    case "record_edits":
+      return `Changes ${count(payload.totalBytes, "byte")}`;
     case "byte_patches":
       return `Changes ${count(payload.totalBytes, "byte")} in ${count(payload.patchCount, "place")}`;
     case "replace_rom":
@@ -85,8 +76,6 @@ function summarize(
         : `checkpoint ${payload.checkpointId}`;
       return `Restores ${name} as a new version`;
     }
-    default:
-      return null;
   }
 }
 
@@ -103,106 +92,103 @@ const SUBJECTS: Readonly<Record<ParsedProposalPayload["kind"], string>> = {
 export const severalRecords = (edits: readonly RecordEdit[]): string | undefined =>
   edits.length > 1 ? count(edits.length, "record") : undefined;
 
-/** What to call each record these edits change. One not read yet goes by its kind and number. */
-export function editedRecordLabels(
-  edits: readonly RecordEdit[],
-  schemas: readonly EntitySchema[] = [],
-  records: readonly EntityRecord[] = [],
-): readonly string[] {
-  const read = (edit: RecordEdit) =>
-    records.find((r) => isEditTo(edit, r)) ?? {
-      schema_id: edit.schemaId,
-      id: edit.entityId,
-      fields: {},
-    };
-  return recordLabels(schemas, edits.map(read));
+const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
+
+/** Moves keyboard focus here if it was lost, and leaves it alone if it is somewhere. */
+function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
+  if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
 }
 
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
-  const { proposal, projectId, headRev, schemas, records, client, scheme, nowMs } = p;
-  const headingId = useId();
+  const { proposal, projectId, headRev, schemas, openRecord, client, nowMs } = p;
   const [phase, setPhase] = useState<Phase>("idle");
   const [acked, setAcked] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [edits, setEdits] = useState<Readonly<Record<string, FieldValue>>>({});
+  const [wasWaiting] = useState(proposal.status === "pending");
 
-  const parsed = parseProposalPayload(proposal.patch_json);
+  const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
-  const busy = phase === "approving" || phase === "rejecting";
-  const decided = phase === "approving" || phase === "approved" || proposal.status === "committed";
+  const saving = phase === "waiting" || phase === "approving";
+  const busy = saving || phase === "rejecting";
+  const saved = phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
-  const recordEdits = recordEditsIn(parsed);
-  const [first] = recordEdits;
-  const several = recordEdits.length > 1;
-  const labels = editedRecordLabels(recordEdits, schemas, records);
-  const subject =
-    severalRecords(recordEdits) ?? p.subject ?? (payload ? SUBJECTS[payload.kind] : "this game");
-
-  const fieldOf = (schemaId: string | undefined, name: string) =>
-    schemas?.find((s) => s.id === schemaId)?.fields.find((f) => f.name === name);
-  const edited = Object.keys(edits).length > 0;
-  const invalid = Object.entries(edits).some(([name, value]) => {
-    const field = fieldOf(first?.schemaId, name);
-    return !field || validateFieldValue(field, value) !== null;
+  const recordEdits = useMemo(() => {
+    const isOpen = (edit: RecordEdit) => Number(isEditTo(edit, openRecord));
+    return [...recordEditsIn(parsed)].sort((a, b) => isOpen(b) - isOpen(a));
+  }, [parsed, openRecord]);
+  const suggestion = useSuggestedRecords({
+    client,
+    projectId,
+    rev: proposal.expected_revision,
+    suggested: recordEdits,
+    schemas,
+    open: open && eligibility.eligible,
   });
-  const canApprove =
+  const { records, loading, failed, refused, edited, editsToSave } = suggestion;
+  const subject =
+    severalRecords(recordEdits) ??
+    p.subject ??
+    records[0]?.label ??
+    (payload ? SUBJECTS[payload.kind] : "this game");
+  const changes = records.reduce((sum, { changeCount }) => sum + changeCount, 0);
+  const listsRecords = records.length > 0 && records.every(({ schema }) => schema);
+
+  const canSave =
     !!client &&
     eligibility.eligible &&
     open &&
-    !busy &&
-    !invalid &&
+    !loading &&
+    refused === null &&
+    (!edited || (changes > 0 && editsToSave.length > 0)) &&
     (payload?.kind !== "replace_rom" || acked);
 
-  /** The runtime only commits what it staged, so an edited value is staged as its own suggestion. */
-  const approve = async () => {
-    if (!client) return;
-    if (!edited || !first) {
-      return client.invokeCommand("changes_commit", {
-        project_id: projectId,
-        proposal_id: proposal.id,
-      });
-    }
-    const staged = await client.invokeCommand(
-      "entity_propose",
-      buildEntityProposePayload(
-        projectId,
-        newRequestId("edit"),
-        headRev,
-        first.schemaId,
-        first.entityId,
-        { ...first.fields, ...edits },
-      ),
-    );
+  const target = { project_id: projectId, proposal_id: proposal.id };
+  /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
+  const approve = async (client: StudioClient) => {
+    if (!edited) return client.invokeCommand("changes_commit", target);
+    const [first] = editsToSave;
+    if (!first) throw { code: "INVALID_PARAMS", message: "There is nothing to save" };
+    const requestId = newRequestId("edit");
+    const { schemaId, entityId, fields } = first;
+    const staged =
+      records.length === 1
+        ? await client.invokeCommand(
+            "entity_propose",
+            buildEntityProposePayload(projectId, requestId, headRev, schemaId, entityId, fields),
+          )
+        : await client.invokeCommand("entity_batch_propose", {
+            project_id: projectId,
+            request_id: requestId,
+            expected_revision: headRev,
+            edits: editsToSave.map((edit) => ({
+              schema_id: edit.schemaId,
+              entity_id: edit.entityId,
+              fields: edit.fields,
+            })),
+          });
     const id = proposalIdOf(staged);
     if (!id) throw { code: "INVALID_RESPONSE", message: "Your edit couldn't be prepared" };
     const answer = await commitStaged(client, projectId, id);
     // The edit is already saved; a leftover original only shows as out of date.
-    await reject(APPROVED_WITH_EDITS).catch(() => {});
+    await reject(client, APPROVED_WITH_EDITS).catch(() => {});
     return answer;
   };
-  const reject = async (reason: string) =>
-    client?.invokeCommand("changes_reject", {
-      project_id: projectId,
-      proposal_id: proposal.id,
-      reason,
-    });
+  const reject = (client: StudioClient, reason: string) =>
+    client.invokeCommand("changes_reject", { ...target, reason });
 
-  const run = async (accept: boolean) => {
-    if (!client || busy) return;
-    // It can expire while the card is on screen.
-    const now = evaluateProposal(proposal, headRev, nowMs);
-    if (accept && !now.eligible) return setError(now.label);
+  const run = async (client: StudioClient, accept: boolean) => {
+    decidedHere.current = true;
     setError(null);
     setPhase(accept ? "approving" : "rejecting");
     try {
       if (accept) {
-        const rev = revisionOf(await approve(), headRev + 1);
+        const rev = revisionOf(await approve(client), headRev + 1);
         setPhase("approved");
         await p.onCommitted?.(rev);
       } else {
-        await reject("Rejected by user");
+        await reject(client, "Rejected by user");
         setPhase("idle");
         await p.onRejected?.(proposal.id);
       }
@@ -212,76 +198,63 @@ export function ProposalCard(p: ProposalCardProps) {
     }
   };
 
-  const status: CastValueStatus = decided
-    ? "approved"
-    : eligibility.eligible
-      ? "suggested"
-      : "sealed";
-  const word = decided
-    ? phase === "approving"
-      ? "Saving"
-      : "Approved"
-    : eligibility.eligible
-      ? "Suggested"
-      : eligibility.reason === "expired"
-        ? "Expired"
-        : eligibility.reason === "invalid"
-          ? "Can't be read"
-          : "Out of date";
-
-  const diffRow = (edit: RecordEdit, name: string, value: FieldValue) => {
-    const field = fieldOf(edit.schemaId, name);
-    const record = records?.find((r) => isEditTo(edit, r));
-    const label = field?.label ?? name;
-    const before = formatFieldValue(record?.fields[name]);
-    const next = edits[name] ?? value;
-    const bounds = field ? resolveIntBounds(field) : null;
-    const editable =
-      !several && open && !busy && eligibility.eligible && field?.constraints.readonly === false;
-    return (
-      <div key={name} className="crt-diff-row">
-        <span className="crt-diff-label crt-voice-names">{label}</span>
-        {decided ? (
-          <span className="crt-diff-was crt-voice-counts">{before}</span>
-        ) : (
-          <CastSurface state="filled" scheme={scheme} className="crt-diff-now">
-            <span className="crt-sr-only">Now </span>
-            <span className="crt-voice-counts">{before}</span>
-          </CastSurface>
-        )}
-        <span className="crt-diff-arrow" aria-hidden="true">
-          →
-        </span>
-        {next.kind === "u8" || next.kind === "u16" || next.kind === "u32" ? (
-          <CastValue
-            label={label}
-            value={next.value}
-            min={bounds?.min}
-            max={bounds?.max}
-            onValueChange={(typed) => {
-              if (typed === null) return;
-              setEdits(({ [name]: _, ...rest }) =>
-                value.kind === next.kind && value.value === typed
-                  ? rest
-                  : { ...rest, [name]: { kind: next.kind, value: typed } },
-              );
-            }}
-            status={status}
-            scheme={scheme}
-            readOnly={!editable}
-          />
-        ) : (
-          <CastSurface state={MATERIAL[status]} scheme={scheme}>
-            <span className="crt-voice-counts">{formatFieldValue(next)}</span>
-          </CastSurface>
-        )}
-      </div>
-    );
+  const startApproving = () => {
+    // It can expire while the card is on screen.
+    const now = evaluateProposal(proposal, headRev, nowMs);
+    setError(now.eligible ? null : now.label);
+    decidedHere.current = true;
+    // A second press can come before this one is drawn.
+    setPhase((current) => (current === "idle" ? "waiting" : current));
   };
+  // Waits for After, as only what it shows is saved. If previewing failed, every edit is.
+  useEffect(() => {
+    if (phase !== "waiting" || suggestion.updating) return;
+    if (canSave && client) void run(client, true);
+    else setPhase("idle");
+  });
 
-  const summary = summarize(payload, p.checkpoints);
+  // The pressed button goes away or is turned off, which would drop focus out of the card.
+  const card = useRef<HTMLElement>(null);
+  const decidedHere = useRef(false);
+  useEffect(() => {
+    if (!busy && decidedHere.current) keepFocus(card);
+  }, [busy]);
+  const { focusAfter } = p;
+  useEffect(
+    () => () => {
+      if (decidedHere.current) keepFocus(focusAfter);
+    },
+    [focusAfter],
+  );
+
+  const word = saved
+    ? "Approved"
+    : saving
+      ? "Saving"
+      : eligibility.eligible
+        ? "Suggested"
+        : eligibility.reason === "expired"
+          ? "Expired"
+          : eligibility.reason === "invalid"
+            ? "Can't be read"
+            : "Out of date";
+  const progress = saved
+    ? "saved"
+    : saving
+      ? "saving"
+      : eligibility.eligible
+        ? "nothing saved yet"
+        : "not saved";
+  const hasResult = records.some(({ preview }) => preview.before.outcome);
+
   return (
-    <article className="crt-proposal-card" aria-label={`Suggestion for ${subject}`}>
+    <article
+      ref={card}
+      tabIndex={-1}
+      className="crt-proposal-card"
+      aria-label={`Suggestion for ${subject}`}
+      data-just-saved={(saved && wasWaiting) || undefined}
+    >
       <div className="crt-inspector-bar">
         <h4 className="crt-proposal-title crt-voice-names">{subject}</h4>
         <Badge appearance="plain" preserveCase>
@@ -290,33 +263,28 @@ export function ProposalCard(p: ProposalCardProps) {
       </div>
       {open && !busy && !eligibility.eligible && (
         <SlimAlert tone="warning" title="Can't be approved.">
-          {eligibility.label}.
+          {sentence(eligibility.label)}
         </SlimAlert>
       )}
-      {error && (
-        <SlimAlert tone="danger" title="That didn't work.">
-          {error}
+      {failed !== null && failed !== refused && !hasResult && (
+        <SlimAlert tone="warning" title="Can't show this yet.">
+          {sentence(failed)}
         </SlimAlert>
       )}
-      {recordEdits.map((edit, i) => {
-        const rows = Object.entries(edit.fields).map(([name, value]) => diffRow(edit, name, value));
-        return (
-          <div
-            key={`${edit.schemaId}:${edit.entityId}`}
-            className="crt-proposal-diff"
-            role={several ? "group" : undefined}
-            aria-labelledby={several ? `${headingId}-${i}` : undefined}
-          >
-            {several && (
-              <h5 id={`${headingId}-${i}`} className="crt-proposal-title crt-voice-names">
-                {labels[i]}
-              </h5>
-            )}
-            {rows}
-          </div>
-        );
-      })}
-      {summary && <p className="crt-proposal-summary">{summary}</p>}
+      {loading ? (
+        <p className="crt-proposal-summary">Loading…</p>
+      ) : (
+        <SuggestedRecordList
+          suggestion={suggestion}
+          locked={!open || busy || !eligibility.eligible}
+          waiting={busy}
+          saved={saved}
+          onOpenRecord={p.onOpenRecord}
+        />
+      )}
+      {!listsRecords && payload && (
+        <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
+      )}
       {payload?.kind === "replace_rom" && open && (
         <>
           {payload.capabilitiesLost.length > 0 && (
@@ -334,9 +302,37 @@ export function ProposalCard(p: ProposalCardProps) {
         </>
       )}
       <div className="crt-proposal-foot">
-        <div className="crt-proposal-links">{p.links}</div>
+        {/* A single record already says it beside its value. */}
+        {open && eligibility.eligible && refused !== null && (failed || records.length > 1) && (
+          <SlimAlert tone="warning" title="Can't be approved.">
+            {sentence(refused)}
+          </SlimAlert>
+        )}
+        {error && (
+          <SlimAlert tone="danger" title="That didn't work.">
+            {error}
+          </SlimAlert>
+        )}
+        <div className="crt-proposal-links">
+          {listsRecords && !loading && (
+            <output className="wb-palette-meta">
+              {changes === 0 ? "No changes" : `${count(changes, "change")}, ${progress}`}
+            </output>
+          )}
+          {records.length === 1 && p.onOpenRecord && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => records[0] && p.onOpenRecord?.(records[0])}
+            >
+              Open record
+            </Button>
+          )}
+          {p.links}
+        </div>
         {open && (
-          <>
+          <div className="crt-proposal-actions">
             <Button
               type="button"
               variant="secondary"
@@ -344,7 +340,7 @@ export function ProposalCard(p: ProposalCardProps) {
               className="crt-reject-btn"
               disabled={!client || busy}
               loading={phase === "rejecting"}
-              onClick={() => void run(false)}
+              onClick={() => client && void run(client, false)}
             >
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                 <path
@@ -359,15 +355,15 @@ export function ProposalCard(p: ProposalCardProps) {
               type="button"
               variant="primary"
               size="sm"
-              disabled={!canApprove}
-              loading={phase === "approving"}
+              disabled={!canSave || busy}
+              loading={saving}
               onClick={() =>
-                p.onBeforeApprove ? p.onBeforeApprove(() => void run(true)) : void run(true)
+                p.onBeforeApprove ? p.onBeforeApprove(startApproving) : startApproving()
               }
             >
               {edited ? "Approve with edits" : "Approve"}
             </Button>
-          </>
+          </div>
         )}
       </div>
     </article>

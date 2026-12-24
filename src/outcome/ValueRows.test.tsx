@@ -115,6 +115,7 @@ describe("ValueRows", () => {
     await choose("Kind", "Guard (0)");
 
     const back = screen.getByRole("button", { name: "Put kind back to Beast" });
+    expect(back.title).toBe("Beast");
     back.focus();
     fireEvent.click(back);
 

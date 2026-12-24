@@ -238,14 +238,15 @@ describe("AgentChatPane", () => {
     );
   });
 
-  it("fetches entity record context and schema labels for inline entity proposal diffs", async () => {
+  it("shows a suggestion before and after, with its values named", async () => {
     const invoke = vi.fn(async (name: string) => {
-      if (name === "entity_get_batch") {
-        return {
-          project_id: "proj-1",
-          rev: 1,
-          records: [{ schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: 30 } } }],
-        };
+      if (name === "change_preview") {
+        const view = (hp: number) => ({
+          record: { schema_id: "stats", id: "e1", fields: { hp: { kind: "u16", value: hp } } },
+          outcome: null,
+        });
+        const record = { schema_id: "stats", entity_id: "e1", before: view(30), after: view(42) };
+        return { project_id: "proj-1", rev: 1, records: [{ ...record, notes: [], error: null }] };
       }
       return {};
     });
@@ -275,15 +276,16 @@ describe("AgentChatPane", () => {
     );
 
     await waitFor(() =>
-      expect(invoke).toHaveBeenCalledWith("entity_get_batch", {
+      expect(invoke).toHaveBeenCalledWith("change_preview", {
         project_id: "proj-1",
-        schema_id: "stats",
-        entity_ids: ["e1"],
         rev: 1,
+        edits: [
+          { schema_id: "stats", entity_id: "e1", fields: { hp: { kind: "u16", value: 42 } } },
+        ],
       }),
     );
-    expect(await screen.findByText("30")).toBeTruthy();
-    expect(screen.getByText("Hit Points", { selector: ".crt-diff-label" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Put hit points back to 30" })).toBeTruthy();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Hit Points" }).value).toBe("42");
   });
 
   it("guards a restore through onBeforeCommit and hydrates saved checkpoints via checkpoint_list", async () => {

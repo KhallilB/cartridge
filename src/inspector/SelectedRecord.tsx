@@ -7,7 +7,6 @@ import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
-import type { SchemeId } from "../ui/schemes";
 import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
 import { readRecord } from "./readRecords";
 
@@ -33,7 +32,6 @@ export function SelectedRecord({
   onUnsavedChange,
   agentFocus,
   followAgent,
-  scheme,
   title,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
@@ -46,7 +44,6 @@ export function SelectedRecord({
   readonly onUnsavedChange: (unsaved: boolean) => void;
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
-  readonly scheme: SchemeId;
   readonly title: string;
 }) {
   const { id: projectId, head_rev: rev } = ready.project.project;
@@ -92,7 +89,6 @@ export function SelectedRecord({
       outcome={shown.record.outcome}
       names={shown.names}
       title={title}
-      scheme={scheme}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}

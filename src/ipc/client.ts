@@ -33,6 +33,7 @@ import {
 import {
   type MadeUpRecord,
   PATROL,
+  PATROL_CHANGES,
   PATROL_NAMES,
   PATROL_SCHEMA,
   patrolError,
@@ -435,19 +436,59 @@ const previewSection = (kind: number, offset: number): Record<string, unknown> =
 export function createPreviewStudioClient(): StudioClient {
   const listeners = new Set<(event: StudioEvent) => void>();
   let rev = 0;
-  let seq = 0;
-  const records: Record<string, Readonly<Record<string, unknown>>> = {
-    "hdr-entry": previewSection(0, 0),
-    "hdr-title": previewSection(1, 160),
-    "hdr-checksum": previewSection(9, 189),
+  let lastProposal = 0;
+  let lastEvent = 0;
+  /** The records of each version, oldest first. */
+  const versions: Record<string, Readonly<Record<string, unknown>>>[] = [
+    {
+      "hdr-entry": previewSection(0, 0),
+      "hdr-title": previewSection(1, 160),
+      "hdr-checksum": previewSection(9, 189),
+      [PATROL.id]: PATROL.fields,
+    },
+  ];
+  const findAt = (version: unknown) => {
+    const records = versions[Number(version ?? rev)] ?? versions[rev];
+    return (schema_id: string, id: string): MadeUpRecord => {
+      const fields = records?.[id];
+      if (fields) return { schema_id, id, fields };
+      throw { code: "NOT_FOUND", message: `There is no record ${id}` } satisfies ErrorPayload;
+    };
   };
-  records[PATROL.id] = PATROL.fields;
-  const find = (schema_id: string, id: string): MadeUpRecord => {
-    const fields = records[id];
-    if (fields) return { schema_id, id, fields };
-    throw { code: "NOT_FOUND", message: `There is no record ${id}` } satisfies ErrorPayload;
+  const proposals = new Map<unknown, ProposalSummary>();
+  const propose = (id: string, record: Pick<MadeUpRecord, "schema_id" | "id">, fields: unknown) =>
+    proposals.set(id, {
+      id,
+      project_id: PREVIEW_PROJECT_ID,
+      request_id: id,
+      expected_revision: rev,
+      patch_json: JSON.stringify({
+        kind: "byte_patches",
+        schema_id: record.schema_id,
+        entity_id: record.id,
+        fields,
+        patches: [],
+      }),
+      status: "pending",
+      reject_reason: null,
+      expires_at: 0,
+      created_at: 0,
+    });
+  propose("preview-suggestion", PATROL, PATROL_CHANGES);
+  /** Tells the chat about it as well, which only lists the waiting ones by itself. */
+  const close = (id: unknown, closed: Partial<ProposalSummary>) => {
+    const proposal = proposals.get(id);
+    if (!proposal) return;
+    proposals.set(id, { ...proposal, ...closed });
+    const event = {
+      seq: ++lastEvent,
+      project_id: PREVIEW_PROJECT_ID,
+      kind: "proposal.created",
+      payload: { proposal_id: proposal.id },
+      timestamp_ms: 0,
+    } as const;
+    for (const listener of listeners) listener(event);
   };
-  const staged = new Map<string, { entityId: string; fields: Record<string, unknown> }>();
 
   return {
     mode: "preview",
@@ -462,53 +503,61 @@ export function createPreviewStudioClient(): StudioClient {
         case "entity_schemas":
           return { ...PREVIEW_SCHEMAS, rev };
         case "proposal_list":
-          return [] satisfies readonly ProposalSummary[];
+          return [...proposals.values()] satisfies readonly ProposalSummary[];
         case "entity_get":
           return {
             project_id: PREVIEW_PROJECT_ID,
             rev,
             ...(params.schema_id === PATROL.schema_id ? patrolView : sectionView)(
-              find(String(params.schema_id), entityId),
+              findAt(params.rev)(String(params.schema_id), entityId),
             ),
           };
         case "change_preview":
           return {
             project_id: PREVIEW_PROJECT_ID,
-            rev,
-            records: previewMadeUp(params.edits, find, (schemaId) =>
+            rev: params.rev ?? rev,
+            records: previewMadeUp(params.edits, findAt(params.rev), (schemaId) =>
               schemaId === PATROL.schema_id
-                ? { view: patrolView, error: patrolError, notes: patrolNotes }
-                : { view: sectionView },
+                ? {
+                    schema: PATROL_SCHEMA,
+                    view: patrolView,
+                    error: patrolError,
+                    notes: patrolNotes,
+                  }
+                : { schema: PREVIEW_SCHEMAS.schemas[0], view: sectionView },
             ),
           };
         case "entity_names": {
           const names = PREVIEW_NAMES[String(params.list)] ?? [];
           return {
             project_id: PREVIEW_PROJECT_ID,
-            rev,
+            rev: params.rev ?? rev,
             list: params.list,
             names: names.map((name, value) => ({ value, name })),
           };
         }
         case "entity_propose": {
-          const id = `preview-prop-${++seq}`;
-          const f = params.fields;
-          const fields =
-            typeof f === "object" && f !== null && !Array.isArray(f)
-              ? { ...Object.fromEntries(Object.entries(f)) }
-              : {};
-          staged.set(id, { entityId, fields });
+          const id = `preview-prop-${++lastProposal}`;
+          propose(id, { schema_id: String(params.schema_id), id: entityId }, params.fields);
           return { id };
         }
         case "changes_commit": {
-          const prop =
-            typeof params.proposal_id === "string" ? staged.get(params.proposal_id) : null;
-          if (prop) {
-            records[prop.entityId] = { ...records[prop.entityId], ...prop.fields };
+          const proposal = proposals.get(params.proposal_id);
+          if (proposal) {
+            const { entity_id: id, fields } = JSON.parse(proposal.patch_json);
+            const records = versions[rev] ?? {};
+            versions.push({ ...records, [id]: { ...records[id], ...fields } });
             rev += 1;
           }
+          close(params.proposal_id, { status: "committed" });
           return { rev };
         }
+        case "changes_reject":
+          close(params.proposal_id, {
+            status: "rejected",
+            reject_reason: String(params.reason),
+          });
+          return { id: params.proposal_id, status: "rejected" };
         case "entity_search": {
           const schemaId = typeof params.schema_id === "string" ? params.schema_id : "rom_sections";
           const query = typeof params.query === "string" ? params.query.trim().toLowerCase() : "";

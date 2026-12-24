@@ -320,10 +320,10 @@ With reduced motion, everything goes straight to its end state.
 
 | kbui as it is | kbui, extended | New in Cartridge |
 | --- | --- | --- |
-| Button, Input, Select, Switch, Popover | Cast value, on NumberField | Core sample (revisions) |
-| Tabs, Dialog, panel handle | | The cartridge, its dock and its five moments |
-| Glass, for the command palette | Clear and sealed states for any field | Look inside, with the spreading stack |
-| | Combobox, styled to match Select until kbui does | Scheme picker |
+| Button, Input, Select, Switch, Popover, NumberField | Clear and sealed states for any field | Core sample (revisions) |
+| Tabs, Dialog, panel handle | Combobox, styled to match Select until kbui does | The cartridge, its dock and its five moments |
+| Glass, for the command palette | | Look inside, with the spreading stack |
+| | | Scheme picker |
 | | | The controller |
 
 Worth adding to kbui itself: the cast material, filled and clear, a token for a softer dark shadow, and single choice in ToggleGroup. Keep them in Cartridge until they have proved themselves here.
@@ -423,7 +423,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 | CRT-035, new | Picking a scheme from the game's art, and the scheme picker. M2, after CRT-034. |
 | CRT-036, new | The moments, driven by `StudioEvent`. M3, after CRT-034 and CRT-025. |
 | CRT-037, new | The opened cartridge as project navigation, and the spreading stack. M3, after CRT-036. |
-| CRT-009, CRT-011 | Use the cast value. Suggestions are clear, approval fills them. |
+| CRT-009, CRT-011 | Suggested values are clear, approval fills them. |
 | CRT-010, CRT-023 | Depend on CRT-029. Both stay on stone. |
 | CRT-013 | Use the handoff slab for who is playing. |
 | CRT-025 | Use the cartridge and its dock to load the latest revision, in place of the stale badge. Cmd+R still works. |
@@ -463,7 +463,6 @@ In Records and on suggestion cards, with made-up games:
 - The real emulator running beside castings.
 - Making a scheme from real game art. The rule is written, not built.
 - The eight schemes with colour-blind people. The numbers come from a simulation.
-- Long names and large numbers in a cast value.
 - Motion on the surfaces the page only describes: menus, dialogs, tabs and resizable panels.
 - A 0.3s pause seen once when changing project colour in an earlier version. It did not come back in the last three runs, and its cause is unknown.
 - Projects with very many revisions. The samples only went up to 12.

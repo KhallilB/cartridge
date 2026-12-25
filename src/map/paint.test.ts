@@ -10,6 +10,7 @@ import {
   watchColour,
   watchDensity,
 } from "./paint";
+import type { Lit } from "./place";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -44,6 +45,7 @@ interface Options {
   readonly camera?: Readonly<{ cx: number; cy: number }>;
   readonly move?: Move;
   readonly lag?: Square;
+  readonly lit?: readonly Lit[];
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
@@ -64,7 +66,7 @@ function draw(zoom: number, options: Options = {}) {
   vi.spyOn(canvas, "getContext").mockReturnValue(context as unknown as null);
   const scene = composeScene(ART, lookOf(marks), sprites, picked, focused, move);
   const clear = { x: 0, y: 0, w: 160 * zoom, h: 160 * zoom };
-  paintMap(canvas, scene, { ...camera, zoom }, clear, 1, lag);
+  paintMap(canvas, scene, { ...camera, zoom }, clear, 1, lag, options.lit);
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
 const LEAD = "rgb(1, 2, 3)";
@@ -350,6 +352,17 @@ it("marks the new place while they aren't on it, and the old one while they aren
   expect(path(back)).toEqual(path(there));
 });
 
+it("keeps the old place under whoever stands there now", () => {
+  const [picked, other, ghost] = [person(6, 3), person(2, 6), person(2, 6)];
+  const sprites = new Map([picked, other, ghost].map((mark) => [mark, size(16, 16)]));
+  const drawn = draw(1, { marks: [other, picked], sprites, picked, move: { ghost, to: picked } });
+  const order = drawn("drawImage").slice(1);
+  const names = order.map(([, [sprite]]) =>
+    sprite === sprites.get(ghost) ? "ghost" : sprite === sprites.get(other) ? "other" : "picked",
+  );
+  expect(names).toEqual(["ghost", "other", "picked"]);
+});
+
 it("still draws the old place of someone without a sprite", () => {
   const { drawn } = moved({ x: 6, y: 3 }, 1, { sprites: new Map() });
   const [old] = drawn("arc");
@@ -398,6 +411,29 @@ it("draws nothing extra for someone who hasn't moved", () => {
   expect(drawn("setLineDash", "fill")).toEqual([]);
   // The ring of the pick, dark and then in colour.
   expect(drawn("strokeRect")).toHaveLength(2);
+});
+
+it("lights each part by its shape, not only its colour", () => {
+  const picked = person(6, 3, sees(3, "right"));
+  const move = { ghost: person(2, 6), to: picked };
+  /** Everything stroked, as how wide and in which colour. */
+  const lines = (...lit: Lit[]) =>
+    draw(1, { marks: [picked], picked, move, lit })("stroke", "strokeRect").map(
+      ([name, args, { lineWidth, strokeStyle }]) =>
+        `${name} ${args} ${lineWidth} ${strokeStyle}`.replace(/ +/g, " "),
+    );
+  const plain = lines();
+  for (const lit of ["sight", "place", "look"] as const) {
+    const now = lines(lit);
+    const added = now.filter((line) => !plain.includes(line));
+    // A white core, and a wider line around it.
+    expect([lit, added.some((line) => / white$/.test(line))]).toEqual([lit, true]);
+    expect([lit, added.length > 1]).toEqual([lit, true]);
+  }
+  // Only their own line of sight, and never without one.
+  const other = person(1, 1, sees(3, "right"));
+  const count = (lit: Lit[]) => draw(1, { marks: [other], picked: person(6, 3), lit })("stroke");
+  expect(count(["sight"])).toHaveLength(count([]).length);
 });
 
 it("draws a picture onto its own canvas only once", () => {

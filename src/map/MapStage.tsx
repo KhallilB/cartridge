@@ -123,6 +123,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let walk: Walk | null = null;
   /** The side that was painted last, to tell when it changes. */
   let side: MapStageProps["showing"] = "after";
+  /** Where a pointer is over the map, which also counts while it rests and they walk. */
+  let pointer: { readonly x: number; readonly y: number } | null = null;
+  let { lit } = store.getSnapshot();
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
@@ -177,7 +180,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     shown = snap(seen(motion), clear, density);
     const { picked } = scene;
     const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
-    paintMap(canvas, scene, shown, clear, density, lag ?? undefined);
+    paintMap(canvas, scene, shown, clear, density, lag ?? undefined, lit);
   };
   /** One step of whoever is picked towards their square. Says whether they are still on the way. */
   const goOn = (dt: number) => {
@@ -199,6 +202,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (goesOn) wake();
     // The map can move under a pointer that doesn't.
     steer();
+    point();
   };
   const wake = () => {
     if (raf === 0) raf = requestAnimationFrame(tick);
@@ -309,6 +313,27 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     );
     return picked && under.includes(picked) ? under.filter((mark) => mark !== move?.ghost) : under;
   };
+  /** Tells whether whoever is picked is pointed at. Focus on their button counts as much. */
+  const point = () => {
+    const { picked, move } = scene ?? {};
+    const isUnder = () => {
+      const under = pointer ? marksAt(pointer.x, pointer.y) : [];
+      // They are painted over everyone, and their ghost under everyone.
+      return under.some((mark) => mark === picked) || (under[0] && under[0] === move?.ghost);
+    };
+    const on = picked && (moving !== null || markKey(picked) === focusedKey || isUnder());
+    store.dispatch({ type: "pointAt", on: Boolean(on) });
+  };
+  const onPoint = ({ clientX, clientY }: PointerEvent) => {
+    pointer = { x: clientX, y: clientY };
+    point();
+  };
+  const onLeave = () => {
+    pointer = null;
+    point();
+  };
+  canvas.addEventListener("pointermove", onPoint);
+  canvas.addEventListener("pointerleave", onLeave);
   /** Asks for the square under the pointer, or under the nearest point of the stage. */
   const steer = () => {
     if (!grip) return;
@@ -405,6 +430,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const refresh = (resized = false) => {
     const waited = waits;
     compose();
+    point();
     // The extra room is gone. A hand still on the map gets there when it lets go.
     if (resized || (waited && !waits && !loose)) place();
     else wake();
@@ -419,7 +445,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
   };
   const unsubscribe = store.subscribe(() => {
-    const { drag } = store.getSnapshot();
+    const { drag, lit: next } = store.getSnapshot();
+    if (next !== lit) wake();
+    lit = next;
     if (drag === moving) return;
     moving = drag;
     refresh();
@@ -489,6 +517,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     stop() {
       press.stop();
       unsubscribe();
+      canvas.removeEventListener("pointermove", onPoint);
+      canvas.removeEventListener("pointerleave", onLeave);
+      store.dispatch({ type: "pointAt", on: false });
       letGo();
       cancelAnimationFrame(raf);
       sizes?.disconnect();

@@ -22,6 +22,7 @@ import { fieldsFor } from "./draftEdits";
 import { type MapLook, refKey } from "./look";
 import { type MapStore, useMapState } from "./mapStore";
 import { type Place, placeFields, readPlace } from "./place";
+import { useMapLights } from "./useMapLights";
 
 type Edits = readonly RecordEdit[];
 
@@ -217,6 +218,7 @@ export function MapEditor(p: MapEditorProps) {
     const changed = hasEdits ? self : undefined;
     return x && y ? { ...read, x, y, rev: readAt, locked: isLocked, changed } : null;
   }, [self, hasEdits, kind, width, height, kept, readAt, isLocked, unreadable]);
+  const highlight = useMapLights(store, self);
   const personKey = refKey(p.person);
   // Before anything is drawn, so that the map and the boxes never disagree.
   useLayoutEffect(
@@ -390,6 +392,7 @@ export function MapEditor(p: MapEditorProps) {
             pictures={{ client, projectId, rev: now?.rev ?? rev }}
             errors={errors}
             source="you"
+            highlight={i === 0 ? highlight : undefined}
             locked={!editCap.editable || locked}
             waiting={editCap.editable && locked}
             saved={false}

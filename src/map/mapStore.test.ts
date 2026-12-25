@@ -16,6 +16,8 @@ const open: MapState = {
   place: undefined,
   drag: null,
   showing: "after",
+  lit: [],
+  pointed: false,
 };
 const whole = {
   follow: "whole",
@@ -26,6 +28,8 @@ const whole = {
   saved: null,
   drag: null,
   showing: "after",
+  lit: [],
+  pointed: false,
 };
 
 describe("mapReducer", () => {
@@ -71,6 +75,21 @@ describe("mapReducer", () => {
       [{ type: "pick", pick: bram }],
     ] satisfies MapAction[][])
       expect(showing(...actions)).toBe("now");
+  });
+
+  it("tells what is pointed at only when that changes", () => {
+    const [sight, same, none] = [["sight"], ["sight"], []].map(
+      (lit) => ({ type: "light", lit }) as MapAction,
+    );
+    if (!sight || !same || !none) throw new Error("no actions");
+    const lit = mapReducer(open, sight);
+    expect(lit.lit).toEqual(["sight"]);
+    expect(mapReducer(lit, same)).toBe(lit);
+    expect(mapReducer(lit, none).lit).toEqual([]);
+    expect(mapReducer(open, none)).toBe(open);
+    const pointed = mapReducer(open, { type: "pointAt", on: true });
+    expect(pointed.pointed).toBe(true);
+    expect(mapReducer(pointed, { type: "pointAt", on: true })).toBe(pointed);
   });
 
   it("opens the map of whoever is picked", () => {

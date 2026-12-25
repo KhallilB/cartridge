@@ -2083,11 +2083,13 @@ describe("Moving whoever is picked", () => {
     await waitFor(() => expect(isOff("Save")).toBe(false));
     expect(sides()).toEqual(["true", "false"]);
     expect(document.activeElement).toBe(side("Now"));
+    // Another change is left, and that is not one the map shows.
+    await type("In battle", "Level", "20");
+    side("Now").focus();
     await saveElsewhere("people", "lower:1", { x: u8(6) });
     await waitFor(() => expect(sides()).toEqual(NONE));
     expect(stands()).toBe("MOSS WARDEN, 6 across, 6 down");
-    await says("No changes");
-    expect(document.activeElement).toBe(screen.getByText("No changes"));
+    expect(document.activeElement).toBe(await says("1 change, not saved"));
   });
 
   it("offers no other side for a change the map doesn't show", async () => {
@@ -2100,7 +2102,7 @@ describe("Moving whoever is picked", () => {
   });
 
   /** The ends of the picked line of sight, in squares, each time it is painted. */
-  function watchSight() {
+  function watchSight(...widths: number[]) {
     let points: number[][] = [];
     let lines: string[] = [];
     const drawing = {
@@ -2115,7 +2117,10 @@ describe("Moving whoever is picked", () => {
       stroke() {
         const { lineWidth, strokeStyle } = this as { lineWidth?: number; strokeStyle?: string };
         // Everyone else's has a dark edge of that width.
-        const isMine = lineWidth === 3 && !strokeStyle?.startsWith("rgba") && points.length === 4;
+        const isMine =
+          widths.includes(lineWidth ?? 0) &&
+          !strokeStyle?.startsWith("rgba") &&
+          points.length === 4;
         const [x = 0, y = 0] = points[1] ?? [];
         if (isMine) lines.push(`${Math.floor((x - 8) / 32)}, ${Math.floor((y - 22) / 32)}`);
       },
@@ -2129,7 +2134,8 @@ describe("Moving whoever is picked", () => {
   }
 
   it("moves the sight line with the person, and changes it with Sees", async () => {
-    const sees = watchSight();
+    // It is wider while Sees is in hand.
+    const sees = watchSight(3, 5);
     await openMap();
     await pick();
     await waitFor(() => expect(sees()).toBe("6, 4"));
@@ -2150,6 +2156,68 @@ describe("Moving whoever is picked", () => {
     fireEvent.click(button("Discard"));
     await waitFor(() => expect(sees()).toBe("6, 4"));
     document.documentElement.removeAttribute("data-motion");
+  });
+
+  const row = async (name: string) =>
+    (await box("On the map", name)).closest<HTMLElement>(".crt-value-row");
+  /** The values that stand out, by their labels. */
+  const lit = () =>
+    [...sidebar().getByRole("form").querySelectorAll(".crt-value-row[data-pointed]")].map(
+      (each) => each.querySelector(".crt-value-label")?.textContent,
+    );
+
+  it("lights the sight line when Sees is pointed at or focused", async () => {
+    const lights = watchSight(5);
+    await openMap();
+    await pick();
+    const [sight, across] = [await row("Sight"), await row("Across")];
+    if (!sight || !across) throw new Error("no rows");
+    expect(lights()).toBeUndefined();
+    fireEvent.pointerEnter(sight);
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    fireEvent.pointerLeave(sight);
+    await waitFor(() => expect(lights()).toBeUndefined());
+    (await box("On the map", "Sight")).focus();
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    // Pointing elsewhere leaves the light of the box you are in.
+    fireEvent.pointerEnter(across);
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    (await box("In battle", "Level")).focus();
+    await waitFor(() => expect(lights()).toBeUndefined());
+    document.documentElement.removeAttribute("data-motion");
+  });
+
+  it("lets the light go out with the editor", async () => {
+    const lights = watchSight(5);
+    await openMap();
+    await pick();
+    (await box("On the map", "Sight")).focus();
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    fireEvent.click(sidebar().getByRole("button", { name: "‹ On this map" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "On the map" })).toBeNull());
+    await pick();
+    await box("On the map", "Sight");
+    expect(lights()).toBeUndefined();
+    document.documentElement.removeAttribute("data-motion");
+  });
+
+  it("lights the values when the person is pointed at", async () => {
+    await openMap();
+    await pick();
+    await box("On the map", "Sight");
+    expect(lit()).toEqual([]);
+    fireEvent.pointerMove(canvas(), on(2, 4));
+    // Everything the map shows of them, and nothing of their battle.
+    expect(lit()).toEqual(["Across", "Down", "Sight"]);
+    fireEvent.pointerMove(canvas(), on(5, 6));
+    expect(lit()).toEqual([]);
+    fireEvent.pointerMove(canvas(), on(2, 4));
+    fireEvent.pointerLeave(canvas());
+    expect(lit()).toEqual([]);
+    mark("MOSS WARDEN").focus();
+    await waitFor(() => expect(lit()).toEqual(["Across", "Down", "Sight"]));
+    canvas().focus();
+    await waitFor(() => expect(lit()).toEqual([]));
   });
 
   it("lets no agent take the map away from under a drag", async () => {

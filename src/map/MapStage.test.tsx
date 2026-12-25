@@ -1955,6 +1955,36 @@ describe("Moving someone on the stage", () => {
     expect(copies.map(({ from }) => from.height)).toEqual([16, 32]);
   });
 
+  it("tells when they are pointed at, by where they are painted and by their button", async () => {
+    const { canvas, show, store } = await changed({ x: 24, y: 15 });
+    const pointed = () => store.getSnapshot().pointed;
+    const at = (x: number, y: number) => {
+      fireEvent.pointerMove(canvas, { pointerType: "mouse", ...on(x, y) });
+      return pointed();
+    };
+    expect(pointed()).toBe(false);
+    // Themselves, their ghost, nobody and someone else.
+    expect([at(24, 15), at(20, 15), at(22, 15), at(5, 5)]).toEqual([true, true, false, false]);
+    // They walk off under a pointer that stays.
+    expect(at(24, 15)).toBe(true);
+    show("now");
+    settle();
+    expect(pointed()).toBe(false);
+    show("after");
+    settle();
+    expect(pointed()).toBe(true);
+    fireEvent.pointerLeave(canvas);
+    expect(pointed()).toBe(false);
+    const button = screen.getByRole("button", { name: /^Person 1/ });
+    act(() => button.focus());
+    expect(pointed()).toBe(true);
+    act(() => screen.getByRole("button", { name: /^Person 2/ }).focus());
+    expect(pointed()).toBe(false);
+    act(() => button.focus());
+    cleanup();
+    expect(pointed()).toBe(false);
+  });
+
   it("moves the picked person with the arrow keys, from the map and from their own button", () => {
     const { canvas, store } = ready();
     expect(fireEvent.keyDown(canvas, { key: "ArrowRight" })).toBe(false);

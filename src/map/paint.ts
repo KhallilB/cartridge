@@ -11,6 +11,7 @@ import {
 import { markRect, placeRect, spriteRect } from "./hit";
 import { type MapLook, type MapMark, type Square, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
+import type { Lit } from "./place";
 
 const canvasOf = (width: number, height: number) =>
   Object.assign(document.createElement("canvas"), { width, height });
@@ -115,6 +116,8 @@ export function paintMap(
   density: number,
   /** How far from their square whoever is picked still is, in squares. */
   lag: Square = { x: 0, y: 0 },
+  /** Which parts of whoever is picked are pointed at in the editor. */
+  lit: readonly Lit[] = [],
 ): void {
   const [width, height] = [clear.w * density, clear.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -146,7 +149,16 @@ export function paintMap(
     return [corner.x + x * zoom, corner.y + y * zoom, w * zoom, h * zoom] as const;
   };
 
-  const paintSight = (lines: readonly SightLine[], colour: string, width: number) => {
+  /** Something of whoever is picked. Lit it is wider with a white core, so not only in colour. */
+  const strokeOwn = (as: Lit, width: number, stroke: () => void) => {
+    const isLit = lit.includes(as);
+    edged(ctx, lead, isLit ? width + 2 : width, stroke);
+    if (!isLit) return;
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 1.5;
+    stroke();
+  };
+  const paintSight = (lines: readonly SightLine[], isMine: boolean) => {
     if (lines.length === 0) return;
     ctx.beginPath();
     for (const { from, to } of lines) {
@@ -161,7 +173,8 @@ export function paintMap(
       ctx.moveTo(left(endX - dy * half), top(endY - dx * half));
       ctx.lineTo(left(endX + dy * half), top(endY + dx * half));
     }
-    edged(ctx, colour, width, () => ctx.stroke());
+    if (isMine) strokeOwn("sight", 3, () => ctx.stroke());
+    else edged(ctx, LIGHT, 1, () => ctx.stroke());
   };
   const linesOf = (mine: boolean) => scene.sight.filter(({ from }) => (from === picked) === mine);
 
@@ -176,7 +189,7 @@ export function paintMap(
       ctx.fillStyle = lead;
       ctx.fillRect(...ring);
       ctx.globalAlpha = 1;
-      edged(ctx, lead, 2, () => ctx.strokeRect(...ring));
+      strokeOwn("look", 2, () => ctx.strokeRect(...ring));
     }
     const sprite = scene.sprites.get(mark);
     if (sprite) ctx.drawImage(sprite, ...onCanvas(spriteRect(mark, sprite)));
@@ -229,7 +242,7 @@ export function paintMap(
     ctx.lineTo(...along(Math.max(0, length - TIP_PX)));
     ctx.lineCap = "round";
     ctx.setLineDash([0.1, DOTS_PX]);
-    edged(ctx, LIGHT, 3, () => ctx.stroke());
+    edged(ctx, LIGHT, lit.includes("place") ? 5 : 3, () => ctx.stroke());
     ctx.setLineDash([]);
     ctx.lineCap = "butt";
     ctx.beginPath();
@@ -306,7 +319,7 @@ export function paintMap(
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
-  paintSight(linesOf(false), LIGHT, 1);
+  paintSight(linesOf(false), false);
   if (ghost) paintGhost(ghost);
   for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
   for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
@@ -315,7 +328,7 @@ export function paintMap(
   const follow = () => ctx.translate(lag.x * box, lag.y * box);
   const stay = () => ctx.setTransform(density, 0, 0, density, 0, 0);
   follow();
-  paintSight(linesOf(true), lead, 3);
+  paintSight(linesOf(true), true);
   stay();
   if (move && !isNear(move.to)) paintGoal(move.to);
   if (ghost) paintCorners(ghost);
@@ -324,6 +337,10 @@ export function paintMap(
   if (picked) paintMark(picked);
   if (focused === picked) paintFocus();
   stay();
+  // The square itself, over whoever stands there.
+  const square = move?.to ?? picked;
+  if (square && lit.includes("place"))
+    strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
 }
 

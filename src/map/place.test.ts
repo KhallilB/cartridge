@@ -3,7 +3,15 @@ import type { FieldValue } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
 import type { FieldLimit, PreviewRecord } from "../outcome/model";
 import type { MapLook, MapMark } from "./look";
-import { type Place, groundAt, isDrawnAlike, readPlace, sidesOf, standsAt } from "./place";
+import {
+  type Place,
+  groundAt,
+  isDrawnAlike,
+  lightsOf,
+  readPlace,
+  sidesOf,
+  standsAt,
+} from "./place";
 
 const u8 = (value: number): FieldValue => ({ kind: "u8", value });
 const field = (name: string, readonly = false): FieldDescriptor => ({
@@ -142,5 +150,36 @@ describe("sidesOf", () => {
     const other = place({ ref: { ...ref, id: "8" } });
     for (const at of [null, undefined, other])
       expect(sidesOf(cook, at, draft, 1)).toEqual({ now: cook, after: cook });
+  });
+});
+
+describe("lightsOf", () => {
+  const seen = { ...PLACE, reach_field: "eyes" };
+  const main = { picture: { set: "sprites", id: 1, label: "Cook", field: "coat" } };
+  /** Someone with these values, whose outcome says what each of them is for. */
+  const record = (names: readonly string[], after: object | null = null) => {
+    const { before, ...rest } = preview(seen);
+    const fields = Object.fromEntries(names.map((name) => [name, u8(1)]));
+    const outcome = { main, members: [], place: seen };
+    return { ...rest, before: { ...before, record: { ...before.record, fields }, outcome }, after };
+  };
+  const lights = (from: object) => [...lightsOf(from as PreviewRecord)];
+
+  it("goes by what the outcome says of a value, whatever it is called", () => {
+    expect(lights(record(["col", "line", "eyes", "coat", "wage"]))).toEqual([
+      ["col", "place"],
+      ["line", "place"],
+      ["eyes", "sight"],
+      ["coat", "look"],
+    ]);
+  });
+
+  it("has no light for a value that isn't there, or without an outcome", () => {
+    expect(lights(record(["col", "line"]))).toEqual([
+      ["col", "place"],
+      ["line", "place"],
+    ]);
+    const { before, ...rest } = record(["col"]);
+    expect(lights({ ...rest, before: { ...before, outcome: null } })).toEqual([]);
   });
 });

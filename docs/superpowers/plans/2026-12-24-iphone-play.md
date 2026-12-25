@@ -418,7 +418,7 @@ public struct ControllerMotion {
   public mutating func dragCartridge(to: Double); public mutating func dropCartridge() -> Bool   // true: seated
   public mutating func cancelDrag()                                         // interrupted: back where it was
   public mutating func tapCartridge() -> Bool; public mutating func seatCartridge()              // true: it was out
-  public mutating func advance(_ dt: Double, reduced: Bool) -> Bool     // false: nothing left to draw
+  public mutating func advance(_ dt: Double, reduced: Bool) -> Bool     // false: nothing left to draw since the last call
   public var pose: ControllerPose { get } }
 public struct ControllerPose: Equatable, Sendable { public struct Pulse: Equatable, Sendable { public var age, from: Float; public var pressed: Bool }
   public var sink, glow: [Float]; public var pulses: [[Pulse]]      // ten keys, then the round key; five pulses for each of the ten, newest first
@@ -434,7 +434,7 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 - The caller keeps the keys down until the game is nearly home, by calling `setAttached(false)` only then (Tasks 14 and 16).
 - The dock's own view fades it out and in on Settle as it changes place (Task 17). The pose doesn't carry that.
 
-- [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end; a cartridge let go past 60% seats, and otherwise springs back.
+- [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
 - [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
 
 ### Task 16: The controller's picture

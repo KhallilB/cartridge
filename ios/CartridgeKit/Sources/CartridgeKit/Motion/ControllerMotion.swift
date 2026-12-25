@@ -147,24 +147,23 @@ public struct ControllerMotion: Sendable {
   }
 
   /// Moves everything on by `dt` seconds. False when nothing is left to draw.
+  /// `reduced` keeps the meaning and drops the journey: one step reaches the end, and only the next is false.
   public mutating func advance(_ dt: Double, reduced: Bool) -> Bool {
     let dt = min(max(dt, 0), SpringState.longestStep)
     time += dt
-    if reduced { return finish() }
     steer()
     // Asked before moving, so the picture at the very end is still drawn.
-    let isMoving =
-      isStale || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
+    let isMoving = isStale || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
     isStale = false
-    for axis in axes { self[keyPath: axis].step(dt, reduced: false) }
-    for index in sink.indices { sink[index].step(dt, reduced: false) }
+    for axis in axes { self[keyPath: axis].step(dt, reduced: reduced) }
+    for index in sink.indices { sink[index].step(dt, reduced: reduced) }
     if mustKnock && seat.value >= 1.98 {
       mustKnock = false
-      dock.kick(1.5)
+      if !reduced { dock.kick(1.5) }
     }
-    let isFading = fadeGlow(dt)
+    let isFading = fadeGlow(dt, reduced: reduced)
     let lastPress = presses.compactMap(\.first?.at).max() ?? -.infinity
-    return isMoving || isFading || time - lastPress < lightLasts
+    return isMoving || isFading || !reduced && time - lastPress < lightLasts
   }
 
   public var pose: ControllerPose {
@@ -196,7 +195,7 @@ public struct ControllerMotion: Sendable {
     yaw.target = min(max(lean.x, -1.1), 1.1) * 0.021 * size.x
   }
 
-  private mutating func fadeGlow(_ dt: Double) -> Bool {
+  private mutating func fadeGlow(_ dt: Double, reduced: Bool) -> Bool {
     var isFading = false
     for index in glow.indices {
       let goal = goalGlow(index)
@@ -204,7 +203,7 @@ public struct ControllerMotion: Sendable {
       if abs(gap) <= 0.002 {
         glow[index] = goal
       } else {
-        glow[index] += gap * (1 - exp(-dt / (gap > 0 ? 0.022 : 0.075)))
+        glow[index] += reduced ? gap : gap * (1 - exp(-dt / (gap > 0 ? 0.022 : 0.075)))
         isFading = true
       }
     }
@@ -213,15 +212,5 @@ public struct ControllerMotion: Sendable {
 
   private func goalGlow(_ index: Int) -> Double {
     index == 10 ? min(max(sink[10].value, 0), 1) * 0.8 : held.contains(KeySet.names[index].key) ? 1 : 0
-  }
-
-  /// Less motion keeps the meaning and drops the journey. Only a finger still moves the cartridge.
-  private mutating func finish() -> Bool {
-    steer()
-    (mustKnock, isStale) = (false, false)
-    for axis in axes { self[keyPath: axis].step(1, reduced: true) }
-    for index in sink.indices { sink[index].step(1, reduced: true) }
-    for index in glow.indices { glow[index] = goalGlow(index) }
-    return false
   }
 }

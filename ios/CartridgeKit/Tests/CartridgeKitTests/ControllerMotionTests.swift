@@ -423,15 +423,37 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     motion.setAttached(true)
     motion.dragCartridge(to: 0.3)
     _ = motion.dropCartridge()
-    let isMoving = motion.advance(1.0 / 60, reduced: true)
-    #expect(!isMoving)
+    let changed = motion.advance(1.0 / 60, reduced: true)
+    #expect(changed)
     let pose = motion.pose
     #expect(pose.sink == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1])
     #expect(pose.glow == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.8])
     #expect(pose.present == 0 && pose.seat == 1)
     #expect(pose.lift == -0.33 && pose.pitch == 0 && pose.yaw == 0 && pose.dockDip == 0)
-    _ = motion.advance(1.0 / 60, reduced: true)
-    #expect(motion.pose.sink == pose.sink)
+    let changedAgain = motion.advance(1.0 / 60, reduced: true)
+    #expect(!changedAgain && motion.pose.sink == pose.sink)
+  }
+
+  @Test func withLessMotionEveryChangeIsDrawnOnce() {
+    var motion = ControllerMotion(scene: Screen.approved.layout().scene)
+    func draws(_ change: (inout ControllerMotion) -> Void) -> [Bool] {
+      change(&motion)
+      return (0..<3).map { _ in motion.advance(1.0 / 60, reduced: true) }
+    }
+    let changes: [(String, (inout ControllerMotion) -> Void)] = [
+      ("first", { _ in }), ("press", { $0.hold(.a, roundKey: false) }), ("release", { $0.hold([], roundKey: false) }),
+      ("round key", { $0.hold([], roundKey: true) }), ("attach", { $0.setAttached(true) }),
+      ("leave", { $0.setAttached(false) }), ("drag", { $0.dragCartridge(to: 0) }), ("drop", { _ = $0.dropCartridge() }),
+      ("seat", { $0.seatCartridge() }), ("turn", { $0.scene = Screen.approvedSideways.layout().scene }),
+    ]
+    for (name, change) in changes { #expect(draws(change) == [true, false, false], "\(name)") }
+    #expect(motion.pose.seat == 2 && motion.pose.dockDip == 0, "seated without a knock")
+
+    // Turned on halfway through a movement, it ends that too.
+    motion.hold(.a, roundKey: false)
+    _ = motion.advance(1.0 / 60, reduced: false)
+    #expect(draws { _ in } == [true, false, false])
+    #expect(motion.pose.glow[0] == 1 && motion.pose.sink[0] == 1)
   }
 
   @Test func withLessMotionTheBodyStillLeansAtOnce() {

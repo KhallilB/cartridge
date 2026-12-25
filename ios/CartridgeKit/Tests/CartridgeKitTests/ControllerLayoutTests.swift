@@ -105,7 +105,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
     #expect(runs.allSatisfy { $0 > layout.dockFrame.maxY - 48 * layout.dockFrame.width / 260 }, "\(runs)")
     #expect(runs.max()! < layout.body.minY - 3, "\(runs) \(layout.body.minY)")
-    // The shader's trace and its bright edges are 0.019 wide.
+    // The shader's dark groove is 0.019 wide. The bright edges beside it may meet, but the grooves stay apart.
     let rows = Set(layout.scene.traces.map(\.run)).sorted()
     #expect(zip(rows, rows.dropFirst()).allSatisfy { $1 - $0 > 0.019 || $1 - $0 < 0.001 }, "\(rows)")
   }

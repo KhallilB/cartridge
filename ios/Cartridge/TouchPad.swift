@@ -39,6 +39,7 @@ final class TouchPadView: UIView {
   func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool, isCartridgeOut: Bool) {
     if layout != self.layout || isAttached != self.isAttached {
       (self.layout, self.isAttached, tracker) = (layout, isAttached, TouchTracker(layout: layout))
+      player.haptics.take(roundKey: roundKeyTouch != nil)
       send()
     }
     accessibilityElements = buttons(layout, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
@@ -77,11 +78,18 @@ final class TouchPadView: UIView {
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     let isTap = !taps.isDisjoint(with: touches)
     if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.letGo() }
-    touchesCancelled(touches, with: event)
+    forget(touches)
     if isTap { player.playOn() }
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+    for touch in touches { tracker?.ended(touch.hash) }
+    let isRoundKeyLeft = roundKeyTouch.map { !touches.contains($0) } ?? false
+    player.haptics.take(leaving: tracker?.keys ?? [], roundKey: isRoundKeyLeft)
+    forget(touches)
+  }
+
+  private func forget(_ touches: Set<UITouch>) {
     taps.subtract(touches)
     if let touch = roundKeyTouch, touches.contains(touch) {
       (roundKeyTouch, player.isRoundKeyHeld) = (nil, false)

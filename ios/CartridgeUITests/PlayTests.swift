@@ -184,6 +184,40 @@ final class PlayTests: XCTestCase {
     expectRest()
   }
 
+  /// The simulator can't be felt, so the app counts what it would have played.
+  @MainActor func testKeysAndTheCartridgeAreFeltAndAPauseIsNot() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    func felt() -> [Int] { ["presses", "releases", "knocks"].map(report) }
+    XCTAssertEqual(felt(), [0, 0, 0], "nothing at launch")
+    app.buttons["A"].press(forDuration: 0.3)
+    wait("one tap down and one up") { felt() == [1, 1, 0] }
+    pull(7)
+    wait("a short pull ends with a knock") { felt() == [1, 1, 1] }
+
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    waitUntilPlaying()
+    XCTAssertEqual(felt(), [1, 1, 1], "nothing as the app comes back")
+
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    app.alerts.firstMatch.buttons["Keep playing"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(felt(), [1, 1, 2], "once as it seats")
+
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Hold Right"].tap()
+    app.images["Game"].tap()
+    wait("the round key pauses") {
+      if !self.text("Paused").exists { self.app.buttons["Pause"].tap() }
+      return self.text("Paused").exists
+    }
+    XCTAssertEqual(felt(), [1, 1, 2], "nothing beside a controller")
+  }
+
   // MARK: Stopping
 
   @MainActor func testTheRoundKeyPausesAndAnyKeyPlaysOn() {

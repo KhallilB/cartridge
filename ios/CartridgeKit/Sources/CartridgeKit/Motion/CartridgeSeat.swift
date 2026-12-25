@@ -52,9 +52,9 @@ public struct CartridgeSeat: Equatable, Sendable {
     mustKnock = place == 2 && (mustKnock || self.place.value < 1.85)
   }
 
-  /// Goes to its place without the journey, for one that isn't played.
+  /// Goes to its place without the journey, for one that isn't played. Its knock waits until the drawn one is home.
   public mutating func settle() {
-    if !isInHand { (place, mustKnock) = (Axis(restsAt, .land), false) }
+    if !isInHand { place = Axis(restsAt, .land) }
   }
 
   /// True once for each time it comes home with a knock.

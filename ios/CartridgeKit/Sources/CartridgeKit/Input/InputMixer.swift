@@ -72,6 +72,9 @@ public struct InputMixer: Sendable {
     return !input.keys(at: time).isEmpty
   }
 
+  /// The keys fingers hold, without the time a quick tap stays down. Nil while those must be let go first.
+  public var fingers: KeySet? { waiting.contains(.screen) ? nil : touched }
+
   public var actions: Set<AppAction> {
     if waiting.contains(.pad) { return [] }
     return Set(AppAction.allCases.filter { map.button(for: .action($0)).map(padState.pressed.contains) ?? false })

@@ -31,6 +31,7 @@ import SwiftUI
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
   let cartridge: CartridgeControl
+  let haptics = Haptics { work in DispatchQueue.main.async { work() } }
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
@@ -39,7 +40,13 @@ import SwiftUI
   private(set) var isSaveWhole = true
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
-  @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
+  @ObservationIgnored var isRoundKeyHeld = false {
+    didSet {
+      onKeys()
+      haptics.hold(roundKey: isRoundKeyHeld)
+    }
+  }
+  @ObservationIgnored private let taps = HapticPlayer()
   @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
@@ -69,6 +76,9 @@ import SwiftUI
     cartridge.onOut = { [weak self] in self?.pause(.out) }
     cartridge.onAsk = { [weak self] in self?.ask() }
     cartridge.isAsking = { [weak self] in self?.isAsking ?? false }
+    cartridge.onKnock = { [haptics] in haptics.knock() }
+    haptics.isAttached = { [controllers] in controllers.active != nil }
+    haptics.onTap = { [weak self] in self?.feel($0) }
   }
 
   func open() async {
@@ -111,6 +121,7 @@ import SwiftUI
     let session = try GameSession(
       game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
       wasSaveWhole: wasSaveWhole)
+    session.onInput = { [haptics] in haptics.hold($0.fingers) }
     startsAgain = false
     window = session.window ?? window
     picture.show(session)
@@ -152,6 +163,13 @@ import SwiftUI
     guard isAsking else { return }
     isAsking = false
     playOn()
+  }
+
+  private func feel(_ tap: Haptics.Tap) {
+    taps.play(tap)
+    #if DEBUG
+      felt[tap, default: 0] += 1
+    #endif
   }
 
   private func watchControllers() {
@@ -230,6 +248,8 @@ import SwiftUI
   #if DEBUG
     @ObservationIgnored weak var controllerPicture: ControllerPicture?
 
+    @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
+
     /// How many threads still follow the screen, for the tests.
     var links: Int { picture?.links ?? 0 }
 
@@ -242,6 +262,7 @@ import SwiftUI
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
         + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
         + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }

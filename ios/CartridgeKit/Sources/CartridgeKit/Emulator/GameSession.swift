@@ -32,8 +32,12 @@ public enum PauseReason: Equatable, Sendable {
     didSet {
       if input.actions.contains(.tray) { pause(.tray) }
       send()
+      onInput(input)
     }
   }
+
+  /// Told of every change to `input`, after the game.
+  @ObservationIgnored public var onInput: (InputMixer) -> Void = { _ in }
 
   /// 1, 2 or 4. A held button for fast play comes first.
   public var speed = 1 {

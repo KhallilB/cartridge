@@ -22,7 +22,10 @@ import Testing
     let time = Time()
     let control: CartridgeControl
     var drawn: ControllerFrames
-    private(set) var outs = 0, questions = 0
+    private(set) var outs = 0, questions = 0, knocks = 0
+    /// The pictures in which its dock began to dip, also as it swings back, and those of each knock.
+    private(set) var dips: [Int] = [], knockedAt: [Int] = []
+    private var count = 0, wasDipped = false
     var isAsking = false
 
     init(isAttached: Bool = false) {
@@ -34,6 +37,10 @@ import Testing
           isCalm: false))
       control.onOut = { [unowned self] in outs += 1 }
       control.onAsk = { [unowned self] in questions += 1 }
+      control.onKnock = { [unowned self] in
+        knocks += 1
+        knockedAt.append(count)
+      }
       control.onMove = { [unowned self] in drawn.move($0) }
       control.isAsking = { [unowned self] in isAsking }
       control.liftShown = { [unowned self] in drawn.cartridge.lift }
@@ -43,7 +50,10 @@ import Testing
     func play(_ pictures: Int = 120) {
       for _ in 0..<pictures {
         time.now += 1.0 / 60
-        _ = drawn.next(at: time.now)
+        count += 1
+        let isDipped = drawn.next(at: time.now).map { ($0.picture.dock?.dip ?? 0) > 0 } ?? false
+        if isDipped, !wasDipped { dips.append(count) }
+        wasDipped = isDipped
         if drawn.cartridge.isHome { control.landed() }
       }
     }
@@ -156,6 +166,63 @@ import Testing
     hand.control.letGo()
     hand.play()
     #expect(!hand.control.isOut && hand.outs == 0 && hand.questions == 1)
+  }
+
+  // MARK: The knock
+
+  @Test func itKnocksOnceForEachTimeItSeats() {
+    let hand = Hand()
+    hand.control.landed()
+    hand.play()
+    #expect(hand.knocks == 0, "none at launch")
+    for round in 1...2 {
+      hand.pullOut()
+      #expect(hand.knocks == round - 1, "none as it comes out")
+      hand.control.pressIn()
+      #expect(hand.knocks == round - 1, "it isn't home yet")
+      hand.play()
+      hand.control.landed()
+      #expect(hand.knocks == round && hand.questions == round)
+    }
+  }
+
+  /// A nudge of the dock comes without one. So does a cartridge that hardly rose.
+  @Test(arguments: [1, 2, 3, 4, 6, 8] as [CGFloat]) func aShortPullKnocksJustAsTheDockDips(points: CGFloat) {
+    let hand = Hand()
+    hand.control.grab(at: 0, points: 10)
+    hand.control.pull(to: -10)
+    hand.control.pull(to: -points)
+    hand.control.letGo()
+    hand.play()
+    #expect(!hand.control.isOut && hand.questions == 0)
+    #expect(hand.knocks == (points > 3.3 ? 1 : 0))
+    #expect(hand.knockedAt.first.map { $0 + 1 } == hand.dips.first, "the next picture is the first to show it")
+  }
+
+  @Test func aFingerThatTakesItBackOnItsWayHomeIsNotKnockedAt() {
+    let hand = Hand()
+    hand.pullOut()
+    hand.control.pressIn()
+    hand.play(3)
+    hand.pull(40)
+    hand.control.letGo()
+    hand.play()
+    #expect(hand.control.isOut && hand.knocks == 0)
+  }
+
+  @Test(arguments: Place.allCases) func leavingAndComingBackNeverKnocks(from place: Place) {
+    let hand = Hand()
+    if place == .inTheHand { hand.pull(8) } else { hand.pullOut() }
+    if place == .onItsWayIn || place == .underTheQuestion { hand.control.pressIn() }
+    if place == .underTheQuestion { hand.play() }
+    let before = hand.knocks
+    hand.control.putHome()
+    hand.play()
+    // The screen starts again from what the control says.
+    hand.drawn.cartridge = hand.control.seat
+    let dips = hand.dips
+    hand.play()
+    #expect(hand.knocks == before && hand.dips == dips)
   }
 
   enum Place: CaseIterable { case inTheHand, out, onItsWayIn, underTheQuestion }

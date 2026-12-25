@@ -297,7 +297,8 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The D-pad gives eight directions from the angle to its middle, with a small dead spot in the centre. It keeps following a thumb that strays off it.
 - Touch areas are larger than the drawn keys, never under 44 points, and never overlap.
 - Up to five fingers count at once. A cancelled touch, a phone call or leaving the app releases every key.
-- Each press gives a light tap, and each release a softer one, through Core Haptics. It can be turned off.
+- Each press gives a light tap, and each release a softer one, through Core Haptics. The cartridge gives a firm knock as it seats. At most one is felt for each picture, the firmest. It can be turned off.
+- Nothing is felt when a pause, a call, a turn of the phone or a question lets go of a key, or beside a real controller. A press never waits for a tap: the game has its keys first, and the taps are played from a queue of their own.
 - Edge swipes for the Home screen and Control Centre need a second swipe while playing.
 - Size and height can be set, so small and large hands both reach. Upright and sideways are remembered apart.
 

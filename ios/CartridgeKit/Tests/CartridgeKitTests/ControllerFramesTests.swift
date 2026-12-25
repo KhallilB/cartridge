@@ -189,6 +189,21 @@ struct LookControllerFramesTests {
     #expect(screen.frames.areKeysDown)
   }
 
+  /// The flat one moves the game at once, and the finished one mustn't move it back when it takes over.
+  @Test func aControllerThatCameBehindTheFlatOneHasNoKeysToPutAwayEither() {
+    var new = Screenful()
+    new.frames.show(Screenful.stage(.tall, isAttached: true))
+    var covered = Screenful()
+    covered.run(1)
+    covered.frames.cover()
+    covered.frames.show(Screenful.stage(.tall, isAttached: true))
+    for var screen in [new, covered] {
+      screen.run(1)
+      #expect(!screen.drawn.isEmpty && screen.drawn.allSatisfy { $0.picture.pose.lift <= -0.31 })
+      #expect(screen.frames.areKeysDown)
+    }
+  }
+
   /// The game's picture is moved to whole pixels, so it can be a little smaller than its frame.
   @Test func stoneIsDrawnRightUpToTheGame() throws {
     var screen = Screenful()

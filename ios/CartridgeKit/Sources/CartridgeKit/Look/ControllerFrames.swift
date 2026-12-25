@@ -67,7 +67,11 @@ public struct ControllerFrames: Sendable {
   public mutating func show(_ stage: Stage) {
     guard stage != self.stage else { return }
     tryAgain()
-    if stage.isAttached != self.stage.isAttached { motion.setAttached(stage.isAttached) }
+    if stage.isAttached != self.stage.isAttached {
+      motion.setAttached(stage.isAttached)
+      // Behind the flat one, nobody sees the keys go down.
+      if !isReady { _ = motion.advance(0, reduced: true) }
+    }
     var before = self.stage
     before.isAttached = stage.isAttached
     if stage != before { isStale = true }

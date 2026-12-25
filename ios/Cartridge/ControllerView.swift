@@ -195,6 +195,7 @@ final class ControllerBackdrop: UIView {
     let centre = NotificationCenter.default
     centre.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(cameBack), name: UIApplication.willEnterForegroundNotification, object: nil)
+    centre.addObserver(self, selector: #selector(isActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     Task { await finish() }
   }
 
@@ -252,6 +253,11 @@ final class ControllerBackdrop: UIView {
   @objc private func cameBack() {
     isAway = false
     picture?.setShown(!isPlain)
+  }
+
+  /// The phone can still refuse to draw as the app comes back, but not now.
+  @objc private func isActive() {
+    if picture?.isReady == false { picture?.change { $0.drawAgain() } }
   }
 }
 

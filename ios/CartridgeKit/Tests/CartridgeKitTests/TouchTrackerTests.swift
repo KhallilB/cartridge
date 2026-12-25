@@ -66,6 +66,17 @@ import Testing
     }
   }
 
+  @Test func aKeyStaysDownWhenOneOfTwoFingersOnItStrays() throws {
+    let l = try centre(.l)
+    var touches = TouchTracker(layout: layout)
+    touches.began(1, at: l)
+    touches.began(2, at: l)
+    touches.moved(1, to: try centre(.r))
+    #expect(touches.keys == .l)
+    touches.moved(2, to: try centre(.r))
+    #expect(touches.keys == [])
+  }
+
   @Test func aFingerThatLeavesItsKeyLetsGoUntilItComesBack() throws {
     for area in layout.keys {
       let (middle, touch) = (try centre(area.key), area.touch)

@@ -18,6 +18,7 @@ public struct SaveFiles: Sendable {
     public var number: UInt64 = 0
     /// These were damaged and are kept under another name.
     public var saveSetAside = false, momentSetAside = false
+    fileprivate var saveIsOnlyInMoment = false
   }
 
   private struct Kind {
@@ -60,7 +61,6 @@ public struct SaveFiles: Sendable {
     for kind in [Self.save, Self.moment] { unlink(newFile(kind).path) }
     var loaded = Loaded()
     var momentGoesTo: String?
-    var saveIsOnlyInMoment = false
 
     switch saveFile {
     case .missing: break
@@ -72,8 +72,8 @@ public struct SaveFiles: Sendable {
     case .damaged: momentGoesTo = "damaged"
     case .found(let number, let bytes):
       if let moment = try? Moment(bytes: bytes) {
-        saveIsOnlyInMoment = !moment.save.isEmpty && (loaded.save == nil || number > loaded.number)
-        if saveIsOnlyInMoment { loaded.save = moment.save }
+        loaded.saveIsOnlyInMoment = !moment.save.isEmpty && (loaded.save == nil || number > loaded.number)
+        if loaded.saveIsOnlyInMoment { loaded.save = moment.save }
         let isNewest = loaded.save == nil || !moment.save.isEmpty && number >= loaded.number
         if (try? moment.check(game: gameSHA256)) == nil {
           momentGoesTo = "other"
@@ -87,7 +87,7 @@ public struct SaveFiles: Sendable {
     }
 
     // The save is whole on disk before the file that had it moves.
-    let rescued = momentGoesTo != nil && saveIsOnlyInMoment ? loaded.save : nil
+    let rescued = momentGoesTo != nil && loaded.saveIsOnlyInMoment ? loaded.save : nil
     if let rescued { try prepare(rescued, number: loaded.number, as: Self.save) }
     if loaded.saveSetAside { try setAside(Self.save, as: "damaged") }
     if rescued != nil { try putInPlace(Self.save) }
@@ -96,9 +96,11 @@ public struct SaveFiles: Sendable {
     return loaded
   }
 
-  /// For a moment that reads well and that the emulator still turns down.
-  public func setMomentAside() throws {
+  /// For a moment that `load` gave and the emulator turns down. A save found only in it is put on disk first.
+  public func setMomentAside(_ loaded: inout Loaded) throws {
+    if loaded.saveIsOnlyInMoment, let save = loaded.save { try write(save: save, number: loaded.number) }
     try setAside(Self.moment, as: "damaged")
+    (loaded.moment, loaded.momentSetAside, loaded.saveIsOnlyInMoment) = (nil, true, false)
   }
 
   private enum Read {

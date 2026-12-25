@@ -230,6 +230,41 @@ private let counter = Data(
     #expect(hasRead(0x5A, second))
   }
 
+  /// A moment whose checksum is good and whose state isn't one.
+  private func writeRefusedMoment(save: Data, number: UInt64) throws {
+    let moment = Moment(
+      gameSHA256: Data(SHA256.hash(data: Data(batteryGame))), mgbaCommit: GameCore.emulatorCommit,
+      stateVersion: GameCore.stateVersion, save: save, state: Data([1, 2, 3]))
+    try folder.files.write(moment: moment, number: number)
+  }
+
+  @Test(arguments: SaveIs.allCases) func aRefusedMomentsSaveIsOnDiskAtOnce(save: SaveIs) async throws {
+    if save != .missing { try folder.files.write(save: Data(repeating: 0x21, count: 32 * 1024), number: 1) }
+    if save == .damaged { try folder.damage("save") }
+    try writeRefusedMoment(save: Data(repeating: 0x5A, count: 32 * 1024), number: 2)
+    let refused = folder.bytes("moment")
+
+    let screen = try open(Data(batteryGame))
+    #expect(!folder.names.contains("moment"))
+    let isKept = refused != nil && folder.bytes("moment.damaged-1") == refused
+    #expect(isKept)
+    let kept = try folder.files.load(gameSHA256: Data(count: 32))
+    #expect(kept.save?.first == 0x5A && kept.number == 2, "without playing or leaving first")
+    screen.session.resume()
+    try await screen.play(20)
+    #expect(hasRead(0x5A, screen))
+  }
+
+  @Test func aRefusedMomentWithoutASaveStartsTheGameAfresh() async throws {
+    try writeRefusedMoment(save: Data(), number: 1)
+    let screen = try open(Data(batteryGame))
+    #expect(screen.session.notice == .momentSetAside)
+    #expect(folder.names == ["moment.damaged-1"])
+    screen.session.resume()
+    try await screen.play(20)
+    #expect(hasRead(0xFF, screen))
+  }
+
   @Test func aKeyPressedWhilePausedDoesNothingOnceTheGameGoesOn() throws {
     let session = try GameSession(game: counter, files: folder.files)
     session.input.touch(.a, at: 1)

@@ -74,8 +74,7 @@ public enum PauseReason: Equatable, Sendable {
         try core.resume(moment)
         return core
       } catch {
-        try files.setMomentAside()
-        kept.momentSetAside = true
+        try files.setMomentAside(&kept)
       }
     }
     if let save = kept.save { try core.install(save: save) }

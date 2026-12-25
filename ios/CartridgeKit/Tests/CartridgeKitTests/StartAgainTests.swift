@@ -12,12 +12,13 @@ import Testing
   private let old = Data(repeating: 0x21, count: 32 * 1024)
 
   private func open(
-    _ game: Data? = nil, startsAgain: Bool = false, undismissed: [GameSession.Notice] = []
+    _ game: Data? = nil, startsAgain: Bool = false, undismissed: [GameSession.Notice] = [],
+    wasSaveWhole: Bool = true
   ) throws -> PretendScreen {
     let screen = PretendScreen(
       try GameSession(
         game: game ?? self.game, files: folder.files, startsAgain: startsAgain, undismissed: undismissed,
-        savesOn: queue))
+        wasSaveWhole: wasSaveWhole, savesOn: queue))
     screen.session.resume()
     return screen
   }
@@ -135,6 +136,41 @@ import Testing
     let isStillThere = good != nil && folder.bytes("save.before") == good
     #expect(isStillThere, "staying the same doesn't make it whole")
     #expect(!again.session.isSaveWhole)
+  }
+
+  /// No good save stands beside a half-made first one to give it away.
+  @Test func aHalfMadeFirstSaveIsNotCalledWholeUntilTheGameSavesAgain() async throws {
+    let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
+    let first = try open(game)
+    try await first.play(10)
+    #expect(first.session.leaveForeground())
+    #expect(folder.names == ["moment", "save"] && !first.session.isSaveWhole)
+
+    let again = try open(game, startsAgain: true, wasSaveWhole: first.session.isSaveWhole)
+    try await again.play()
+    try await playOnForTwoLooks(again)
+    #expect(!again.session.isSaveWhole, "staying the same doesn't make it whole")
+    again.session.input.touch(.a, at: again.time)
+    try await again.play(5)
+    try await playOnForTwoLooks(again)
+    #expect(again.session.isSaveWhole)
+  }
+
+  @Test func anEmptyChipHasNothingToLoseAfterStartingAgain() async throws {
+    let first = try open()
+    try await first.play(10)
+    #expect(first.session.leaveForeground())
+    #expect(!first.session.hasSave && !first.session.isSaveWhole, "nobody has looked at it yet")
+    let again = try open(startsAgain: true, wasSaveWhole: first.session.isSaveWhole)
+    try await again.play(10)
+    #expect(again.session.isSaveWhole)
+  }
+
+  private func playOnForTwoLooks(_ screen: PretendScreen) async throws {
+    for _ in 0..<2 {
+      try await screen.playToTheNextLook()
+      queue.sync {}
+    }
   }
 
   /// When only the moment has the newest save, that is on disk by itself before the game runs.

@@ -361,6 +361,16 @@ final class PlayTests: XCTestCase {
     if FileManager.default.fileExists(atPath: moment.path) { try FileManager.default.removeItem(at: moment) }
     app.launch()
     waitUntilPlaying()
+    expectTheQuestionToPromiseNothing()
+
+    // Nothing on disk says so now, so only the game before can tell the new one.
+    try FileManager.default.removeItem(at: folder.appending(path: "save.before"))
+    app.alerts.firstMatch.buttons["Start again"].tap()
+    waitUntilPlaying()
+    expectTheQuestionToPromiseNothing()
+  }
+
+  @MainActor private func expectTheQuestionToPromiseNothing() {
     pullOut()
     app.buttons["Cartridge"].tap()
     let question = app.alerts["Start again from your last save?"]

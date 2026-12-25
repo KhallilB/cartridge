@@ -50,6 +50,8 @@ import SwiftUI
   @ObservationIgnored private var startsAgain = false
   /// News from the game before it, which stays until it is dismissed.
   @ObservationIgnored private var undismissed: [GameSession.Notice] = []
+  /// False when the game before it may have been left in the middle of saving.
+  @ObservationIgnored private var wasSaveWhole = true
   /// The controller in use went while the app was away.
   @ObservationIgnored private var leftWhileAway = false
 
@@ -87,7 +89,7 @@ import SwiftUI
   func startAgain() {
     isAsking = false
     guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
-    (startsAgain, undismissed) = (true, session.notices)
+    (startsAgain, undismissed, wasSaveWhole) = (true, session.notices, session.isSaveWhole)
     sound?.play(false)
     do {
       try openSession(on: picture)
@@ -106,7 +108,8 @@ import SwiftUI
   private func openSession(on picture: GamePicture) throws {
     guard let place = Self.game, let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
     let session = try GameSession(
-      game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed)
+      game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
+      wasSaveWhole: wasSaveWhole)
     startsAgain = false
     window = session.window ?? window
     picture.show(session)

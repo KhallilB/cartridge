@@ -52,16 +52,18 @@ public enum PauseReason: Equatable, Sendable {
   private let gameSHA256: Data
 
   /// Opens the game where it was left, paused. With `startsAgain`, it starts from its newest save instead.
-  /// `undismissed` is news from the session before it. `clock` and `queue` are for tests.
+  /// `undismissed` and `wasSaveWhole` are from the session before it. `clock` and `queue` are for tests.
   public init(
-    game: Data, files: SaveFiles, startsAgain: Bool = false, undismissed: [Notice] = [], clock: Int64? = nil,
+    game: Data, files: SaveFiles, startsAgain: Bool = false, undismissed: [Notice] = [],
+    wasSaveWhole: Bool = true, clock: Int64? = nil,
     savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
   ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
-    let kept = try files.load(gameSHA256: gameSHA256, onlySave: startsAgain) { try Self.goOn(core, from: $0) }
+    var kept = try files.load(gameSHA256: gameSHA256, onlySave: startsAgain) { try Self.goOn(core, from: $0) }
     if kept.moment == nil, let save = kept.save { try core.install(save: save) }
+    if !wasSaveWhole, let save = kept.save, !Self.isEmpty(save) { kept.standing = .doubtful }
     keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
@@ -129,8 +131,12 @@ public enum PauseReason: Equatable, Sendable {
   /// Whether the game has saved anything to start again from.
   public var hasSave: Bool {
     guard let save = loop.withCore({ $0.save }) else { return false }
-    // An empty chip is all ones. What the game's clock adds at the end is shorter than any chip.
-    return save.prefix(save.count / 512 * 512).contains { $0 != 0xFF }
+    return !Self.isEmpty(save)
+  }
+
+  /// An empty chip is all ones. What the game's clock adds at the end is shorter than any chip.
+  private nonisolated static func isEmpty(_ save: Data) -> Bool {
+    save.prefix(save.count / 512 * 512).allSatisfy { $0 == 0xFF }
   }
 
   /// Whether the save as it is now is surely a finished one. If not, starting again from it could lose it.

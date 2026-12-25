@@ -39,6 +39,8 @@ import { type Scene, paintArt, paintMap, watchColour, watchDensity } from "./pai
 const FIT_PAD = 8;
 /** How long after the last wheel event the hand counts as gone. */
 const LET_GO_MS = 150;
+/** How long the wheel may turn during a pinch before it counts as over, if the fingers don't move. */
+const LOST_MS = 2000;
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
@@ -62,6 +64,9 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
   let loose = false;
   /** Fingers are known to be down, so a pause is not the end. */
   let pinching = false;
+  let lost: ReturnType<typeof setTimeout> | undefined;
+  /** How much more a pan has gone a way the map can move than a way it can't. */
+  let lead = 0;
   let anchor = { x: 0, y: 0 };
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
@@ -99,10 +104,17 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
     const next = zoomAt(target, clear, x, y, zoom - target.zoom);
     aim(zoom < ZOOM_MIN ? whole() : keepOnMap(next, map, clear));
   };
+  /** The fingers of a pinch are there, or known to be gone. */
+  const found = () => {
+    clearTimeout(lost);
+    lost = undefined;
+  };
   /** After a pan or a pinch: rests at the nearest sharp zoom, around the same spot. */
   const letGo = () => {
     clearTimeout(hand);
+    found();
     pinching = false;
+    lead = 0;
     if (!loose || !target) return;
     loose = false;
     zoomTo(settleZoom(target.zoom, least()), anchor);
@@ -117,6 +129,8 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
 
   /** Follows the hand at once, and takes along any movement under way. */
   const drag = (dx: number, dy: number) => {
+    // The end of a pinch can go missing, which would otherwise keep the wheel for good.
+    if (pinching) lost ??= setTimeout(letGo, LOST_MS);
     // A pan can start before a pinch has come to rest.
     if (!pinching && target && target.zoom !== store.getSnapshot().camera?.zoom) letGo();
     const next = target && pan(target, map, clear, dx, dy);
@@ -127,7 +141,10 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
     hold();
   };
   const pinch = (by: number, clientX: number, clientY: number, held: boolean) => {
-    pinching ||= held;
+    // WebKit sends no wheel for a pinch it reports itself, so that one is over.
+    if (pinching && !held) letGo();
+    pinching = held;
+    found();
     if (!motion) return;
     const now = seen(motion);
     const at = canvas.getBoundingClientRect();
@@ -142,8 +159,13 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
 
   /** Merely reaching an edge doesn't count, and nor does a stray step halfway through a pan. */
   const takes = (dx: number, dy: number) => {
-    const room = target && hasRoom(target, map, clear);
-    return loose || !!(Math.abs(dx) > Math.abs(dy) ? room?.across : room?.down);
+    if (pinching || !target) return pinching;
+    const room = hasRoom(target, map, clear);
+    const further = Math.abs(dx) - Math.abs(dy);
+    const goes = further > 0 ? room.across : room.down;
+    const strays = !goes && loose && lead >= 0;
+    lead = goes ? Math.max(0, lead) + Math.abs(further) : lead - Math.abs(further);
+    return goes || strays;
   };
 
   /** After a new size or version: keeps your view, or fits the whole map again. */

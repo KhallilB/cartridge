@@ -219,7 +219,7 @@ import SwiftUI
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
     let isPlaying = isPlaying
-    // Without a game nothing is drawn, so nothing would ever say that the last picture is up.
+    // Without a game there is nothing to draw, so the links stay off.
     picture?.follow(isPlaying: isPlaying, isInFront: isInFront && session != nil)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying

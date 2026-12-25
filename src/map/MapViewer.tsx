@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import { SearchableList } from "../outcome/ValueRow";
@@ -25,6 +26,7 @@ import "./map.css";
 
 const MAX_MAP_PAGES = 20;
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
+const PICKED = `${ROW}[aria-pressed="true"]`;
 /** All the buttons on the map when `on` is one of those, or else the rows of the list. */
 const besides = (viewer: Element, on: HTMLElement) => [
   ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
@@ -37,6 +39,8 @@ export interface MapViewerProps {
   /** Held by the owner, since this viewer unmounts whenever its tab is left. */
   readonly store: MapStore;
   readonly onSelectLinkedEntity: (selection: EntitySelection) => void;
+  /** Asked before changes would be lost. */
+  readonly edits: MapGuard;
 }
 
 export function MapViewer({
@@ -45,6 +49,7 @@ export function MapViewer({
   headRev,
   store,
   onSelectLinkedEntity,
+  edits,
 }: MapViewerProps) {
   const {
     mapId,
@@ -52,6 +57,7 @@ export function MapViewer({
     follow,
     camera: view,
     least,
+    draft,
   } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -96,6 +102,13 @@ export function MapViewer({
     };
   }, [client, headRev, projectId, store]);
 
+  const { onUnsavedChange } = edits;
+  const unsaved = draft.length > 0;
+  useEffect(() => {
+    onUnsavedChange("draft", unsaved);
+    return () => onUnsavedChange("draft", false);
+  }, [onUnsavedChange, unsaved]);
+
   // Whatever had focus may be gone after any render, and focus must not fall to the page.
   useLayoutEffect(() => {
     if (!viewer.current || !focused.current) return;
@@ -109,15 +122,43 @@ export function MapViewer({
   const camera = art.status === "ready" ? view : null;
   const shown = look.status === "ready" ? look.value : null;
   const pickedKey = pick?.key ?? null;
-  const onPick = (mark: MapMark | null) => {
-    if (mapId === null || !mark) return store.dispatch({ type: "clearPick" });
-    store.dispatch({ type: "pick", pick: { mapId, key: markKey(mark) } });
+  /** Asks first if that loses changes. */
+  const leave = (go: () => void) => {
+    const from = document.activeElement as HTMLElement | null;
+    const pickedRow = () => viewer.current?.querySelector<HTMLElement>(PICKED);
+    const row = pickedRow();
+    const focusAfter = {
+      get current() {
+        const places = [from?.matches(ROW) ? pickedRow() : null, from, row, viewer.current];
+        return places.find((el) => el?.isConnected && el !== document.body) || null;
+      },
+    };
+    edits.onLeave(() => {
+      store.dispatch({ type: "discard" });
+      go();
+    }, focusAfter);
   };
+  const openOther = (next: string, then?: () => void) =>
+    leave(() => {
+      store.dispatch({ type: "openMap", mapId: next });
+      then?.();
+    });
+  /** `then` runs once they are picked, which can be after a question or never. */
+  const onPick = (mark: MapMark | null, then?: () => void) => {
+    const key = mark && markKey(mark);
+    if (key === pickedKey) return then?.();
+    leave(() => {
+      if (mapId === null || key === null) store.dispatch({ type: "clearPick" });
+      else store.dispatch({ type: "pick", pick: { mapId, key } });
+      then?.();
+    });
+  };
+  const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
 
   /** The map can have hundreds of marks to tab through. */
   const skipMap = () => {
-    const picked = viewer.current?.querySelector<HTMLElement>(`${ROW}[aria-pressed="true"]`);
-    (picked ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
+    const pickedRow = viewer.current?.querySelector<HTMLElement>(PICKED);
+    (pickedRow ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
   };
   const skipBack = () => viewer.current?.querySelector<HTMLElement>(".crt-map-canvas")?.focus();
   const hasMarks = shown !== null && shown.marks.length > 0;
@@ -126,7 +167,7 @@ export function MapViewer({
     variant: "secondary",
     className: "crt-map-skip",
     onKeyDown: (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !shown?.marks.some((mark) => markKey(mark) === pickedKey)) return;
+      if (e.key !== "Escape" || !picked) return;
       e.preventDefault();
       onPick(null);
     },
@@ -149,7 +190,8 @@ export function MapViewer({
       aria-label="Map viewer"
       tabIndex={-1}
       onFocus={({ currentTarget, target }) => {
-        focused.current = { on: target, at: besides(currentTarget, target).indexOf(target) };
+        const at = besides(currentTarget, target).indexOf(target);
+        focused.current = currentTarget.contains(target) ? { on: target, at } : null;
       }}
       onBlur={({ target }) => {
         // Leaving the window also blurs, but keeps the focus here for when you come back.
@@ -161,7 +203,7 @@ export function MapViewer({
           label="Map"
           options={mapOptions}
           value={mapId ?? ""}
-          onPick={(mapId) => store.dispatch({ type: "openMap", mapId })}
+          onPick={(next) => openOther(next)}
         />
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
@@ -248,16 +290,15 @@ export function MapViewer({
               <MapPeople
                 look={shown}
                 pickedKey={pickedKey}
-                onPick={(mark) => {
-                  onPick(mark);
-                  if (mark) stage.current?.reveal(mark);
-                }}
+                onPick={(mark, then) =>
+                  onPick(mark, () => {
+                    if (mark) stage.current?.reveal(mark);
+                    then?.();
+                  })
+                }
                 mapNames={mapNames}
-                onGoTo={(next) => {
-                  store.dispatch({ type: "openMap", mapId: next });
-                  // The pressed button goes away, so the viewer takes its focus.
-                  viewer.current?.focus();
-                }}
+                // The pressed button goes away, so the viewer takes its focus.
+                onGoTo={(next) => openOther(next, () => viewer.current?.focus())}
                 onOpenRecord={({ schema_id, id }) =>
                   onSelectLinkedEntity({ schemaId: schema_id, entityId: id, label: null })
                 }

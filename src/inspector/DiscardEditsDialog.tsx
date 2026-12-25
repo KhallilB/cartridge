@@ -16,7 +16,7 @@ export interface DiscardEditsDialogProps {
 
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
 
-function inWords({ record, suggestions, leaving }: LostEdits): string {
+function inWords({ record, map = false, suggestions, leaving }: LostEdits): string {
   const [name, ...others] = suggestions;
   const on = others.length > 0 ? `${suggestions.length} suggestions` : `the suggestion for ${name}`;
   if (!leaving) {
@@ -27,6 +27,7 @@ function inWords({ record, suggestions, leaving }: LostEdits): string {
   }
   const edits = [
     ...(record ? ["changes to this record"] : []),
+    ...(map ? ["changes on the map"] : []),
     ...(name === undefined ? [] : [`edits on ${on}`]),
   ];
   return `Your ${edits.join(" and your ")} haven't been saved. Leaving now loses them.`;

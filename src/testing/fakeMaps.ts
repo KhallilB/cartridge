@@ -73,7 +73,9 @@ const MAPS: readonly MapLook[] = [
         linked: { schema_id: "enemies", id: "0" },
         reach: { squares: 4, directions: ["right"] },
       }),
-      person(2, "Keeper of the Lower Lantern Stair", 8, 3),
+      person(2, "Keeper of the Lower Lantern Stair", 8, 3, {
+        reach: { squares: 2, directions: ["down"] },
+      }),
       person(3, "Person 3", 8, 3),
       door(5, 7, "hold", "Hold"),
       fixed("sign", "Sign", 5, 2, "Signs can't be changed yet."),
@@ -86,6 +88,10 @@ const MAPS: readonly MapLook[] = [
     [door(2, 3, "lower", "Lower Stair")],
   ),
 ];
+
+export const fakePeople = MAPS.flatMap(({ marks }) => marks).flatMap(({ record, ...mark }) =>
+  record ? [{ ...mark, record }] : [],
+);
 
 export const fakeMapItems = MAPS.map(({ map, name }) => ({ id: map.id, label: name }));
 

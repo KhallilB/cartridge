@@ -15,7 +15,8 @@ export interface MapPeopleProps {
   readonly pickedKey: string | null;
   /** Every listed map by its id. A door may lead to one that isn't. */
   readonly mapNames: ReadonlyMap<string, string>;
-  readonly onPick: (mark: MapMark | null) => void;
+  /** `then` runs once it is picked, which can take an answer first. */
+  readonly onPick: (mark: MapMark | null, then?: () => void) => void;
   readonly onGoTo: (mapId: string) => void;
   readonly onOpenRecord: (record: RecordRef) => void;
 }
@@ -51,9 +52,10 @@ export function MapPeople(p: MapPeopleProps) {
     const at = rows.findIndex((row) => row === document.activeElement) + step;
     const next = groups.flatMap(({ marks }) => marks)[at];
     if (!next) return;
-    onPick(next);
-    rows[at]?.focus();
-    rows[at]?.scrollIntoView?.({ block: "nearest" });
+    onPick(next, () => {
+      rows[at]?.focus();
+      rows[at]?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
   return (

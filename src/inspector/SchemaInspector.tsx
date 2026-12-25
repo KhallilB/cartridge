@@ -3,7 +3,7 @@ import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
-import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
+import { commitEdit, revisionOf, stageEdits } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
@@ -16,6 +16,7 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { SaveFooter } from "./SaveFooter";
 import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
@@ -23,7 +24,6 @@ import {
   type FieldValue,
   type RecordDetail,
   buildChangedFields,
-  buildEntityProposePayload,
   createDraft,
   discardDraft,
   fieldValuesEqual,
@@ -168,21 +168,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const locked = saving || p.refreshing === true;
   const { onUnsavedChange, onBeforeCommit = (run: () => void) => run() } = p;
   const unsaved = changes > 0;
-  const canDecide = unsaved || saving;
 
   useEffect(() => {
     onUnsavedChange?.(DRAFT, unsaved);
     return () => onUnsavedChange?.(DRAFT, false);
   }, [onUnsavedChange, unsaved]);
-
-  // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
-  useEffect(() => {
-    if (!canDecide) return;
-    return () => {
-      if (document.activeElement === document.body)
-        statusRef.current?.focus({ preventScroll: true });
-    };
-  }, [canDecide]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
@@ -209,12 +199,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
     setSaveState({ kind: "saving" });
     const count = Object.keys(fields).length;
-    const reqId = newRequestId("edit");
     try {
-      const res = await client.invokeCommand(
-        "entity_propose",
-        buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
-      );
+      const res = await stageEdits(client, p.projectId, p.rev, [{ ...target, fields }]);
       const nextRev = revisionOf(await commitEdit(client, p.projectId, res), p.rev + 1);
       setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
@@ -349,49 +335,21 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         epoch={discardEpoch}
       />
       {(editCap.editable || p.refreshing || notice) && (
-        <div className="crt-inspector-foot">
-          {notice}
-          <div className="crt-inspector-bar">
-            <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
-              {p.refreshing
-                ? "Updating…"
-                : unsaved
-                  ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
-                  : "No changes"}
-            </output>
-            {canDecide && (
-              <div className="crt-inspector-buttons">
-                <ActionTooltip label="Discard unsaved changes">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={locked}
-                    onClick={() => {
-                      setDraft((prev) => discardDraft(prev));
-                      setRawErrs({});
-                      setDiscardEpoch((n) => n + 1);
-                      setSaveState({ kind: "idle" });
-                    }}
-                  >
-                    Discard
-                  </Button>
-                </ActionTooltip>
-                <ActionTooltip label="Save changes">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    loading={saving}
-                    disabled={!p.client || hasErrs || locked}
-                  >
-                    Save
-                  </Button>
-                </ActionTooltip>
-              </div>
-            )}
-          </div>
-        </div>
+        <SaveFooter
+          notice={notice}
+          changes={changes}
+          refreshing={p.refreshing === true}
+          saving={saving}
+          locked={locked}
+          canSave={p.client !== undefined && !hasErrs}
+          statusRef={statusRef}
+          onDiscard={() => {
+            setDraft((prev) => discardDraft(prev));
+            setRawErrs({});
+            setDiscardEpoch((n) => n + 1);
+            setSaveState({ kind: "idle" });
+          }}
+        />
       )}
     </form>
   );

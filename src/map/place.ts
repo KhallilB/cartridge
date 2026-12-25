@@ -3,7 +3,7 @@ import { type FieldValue, resolveIntBounds, withLimit } from "../inspector/model
 import type { EntitySchema } from "../ipc/types";
 import { type PreviewRecord, type RecordRef, numberIn } from "../outcome/model";
 import { fieldsFor, mergeEdit } from "./draftEdits";
-import type { MapLook, MapMark, Square } from "./look";
+import { type MapLook, type MapMark, type Square, markKey, refKey } from "./look";
 
 type Edits = readonly RecordEdit[];
 type Fields = RecordEdit["fields"];
@@ -25,6 +25,8 @@ export interface Place {
   readonly y: PlaceValue;
   /** For a moment, or because nothing in this game can be changed. */
   readonly locked: boolean;
+  /** What the changes come to, as far as is known. Missing without any. */
+  readonly changed?: Pick<PreviewRecord, "before" | "after">;
 }
 
 /** Reads it from a preview. Null when it isn't known, or can't be changed. */
@@ -68,6 +70,35 @@ export function standsAt(place: Place, draft: Edits, home?: Square): Square {
   };
   return { x: read(place.x, home?.x), y: read(place.y, home?.y) };
 }
+
+/** Someone on another square, and with the sight and the look their changes give them. */
+function changedMark(mark: MapMark, to: Square, { changed }: Place): MapMark {
+  const [was, is] = [changed?.before.outcome, changed?.after?.outcome];
+  if (!was || !is) return { ...mark, ...to };
+  // The picture of a record can be another one than its sprite on the map.
+  const isSprite = was.main.picture?.set === mark.picture?.set;
+  const picture = isSprite ? (is.main.picture ?? undefined) : mark.picture;
+  return { ...mark, ...to, picture, reach: is.place?.reach ?? undefined };
+}
+
+/** Whoever is picked as the game has them, and as your changes do. */
+export type Sides = Readonly<Record<"now" | "after", MapMark>>;
+/** `mark` is from version `rev`, which their record may not have been read from yet. */
+export function sidesOf(
+  mark: MapMark,
+  place: Place | null | undefined,
+  draft: Edits,
+  rev: number,
+): Sides {
+  if (!place || refKey(place.ref) !== markKey(mark)) return { now: mark, after: mark };
+  const home = standsAt(place, [], place.rev === rev ? undefined : mark);
+  const after = changedMark(mark, standsAt(place, draft, home), place);
+  return { now: { ...mark, ...home }, after };
+}
+
+const drawnAs = ({ x, y, reach, picture }: MapMark) =>
+  JSON.stringify([x, y, reach, picture?.set, picture?.id]);
+export const isDrawnAlike = (a: MapMark, b: MapMark) => drawnAs(a) === drawnAs(b);
 
 /** A square as the two values that say it. */
 export const placeFields = ({ x, y }: Place, to: Square): Fields => ({

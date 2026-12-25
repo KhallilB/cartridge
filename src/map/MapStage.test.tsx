@@ -9,7 +9,7 @@ import { MapStage, type MapStageHandle } from "./MapStage";
 import type { Camera } from "./camera";
 import { type MapLook, type MapMark, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
-import type { Place } from "./place";
+import type { Place, Sides } from "./place";
 
 const mark = (id: string, x: number, y = x): MapMark => ({
   kind: "person",
@@ -172,6 +172,8 @@ function open({
     readonly look?: MapLook | null;
     readonly unread?: boolean;
     readonly rev?: number;
+    readonly sides?: Sides;
+    readonly showing?: "now" | "after";
   }
   const first = lookOf(...size, marks);
   const view = ({ rev = 1, ...props }: Shown = {}) => (
@@ -1794,7 +1796,7 @@ describe("Moving someone on the stage", () => {
     const { canvas } = ready({ marks, client });
     await act(() => vi.advanceTimersByTimeAsync(20));
     settle();
-    const across = () => ((copies[0]?.x ?? 0) - at().x) / (at().w / 40);
+    const across = () => ((copies.at(-1)?.x ?? 0) - at().x) / (at().w / 40);
     const home = across();
     press(canvas, 20, 15);
     move(canvas, 22, 15);
@@ -1821,6 +1823,147 @@ describe("Moving someone on the stage", () => {
     move(canvas, 24, 15);
     frame();
     expect(across()).toBeCloseTo(home + 4, 6);
+  });
+
+  const HOME = { x: 20, y: 15 };
+  /** Person 1 with a sprite, moved from HOME to `to`, on the side that is shown. */
+  async function changed(to = { x: 23, y: 17 }, other = mark("2", 5, 5)) {
+    // 16 wide, and as tall as their number says.
+    const pictures = async ({ ids }: { ids: readonly number[] }) =>
+      new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
+        .buffer;
+    const client = { ...pictureClient(() => 1).client, pictures };
+    const picture = { set: "crew", id: 16, label: "Porter", field: null };
+    const now = { ...mark("1", 20, 15), picture };
+    const sides = { now, after: { ...now, ...to } };
+    const stage = ready({ marks: [now, other], client });
+    /** The browser takes a frame between two changes, so that nothing is ever painted in between. */
+    const show = (showing: "now" | "after", more: Partial<Sides> = {}) => {
+      const next = { ...sides, ...more };
+      const look = lookOf(40, 30, [next[showing], other]);
+      stage.show({ look, sides: next, showing, pickedKey: "people#1" });
+    };
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    show("after");
+    settle();
+    /** Where a sprite is painted, in squares. The first is the ghost's, if there are two. */
+    const squareOf = (copy: Copy | undefined) => {
+      const size = at().w / 40;
+      return { x: ((copy?.x ?? 0) - at().x) / size, y: ((copy?.y ?? 0) - at().y) / size };
+    };
+    return {
+      ...stage,
+      show,
+      stands: () => squareOf(copies.at(-1)),
+      old: () => squareOf(copies[0]),
+    };
+  }
+  const near = ({ x, y }: { x: number; y: number }) => ({
+    x: expect.closeTo(x, 4),
+    y: expect.closeTo(y, 4),
+  });
+
+  it("walks along the path between Now and After, and turns back halfway without a jump", async () => {
+    const { show, stands, old, rest, store } = await changed();
+    expect([old(), stands(), copies.length]).toEqual([near(HOME), near({ x: 23, y: 17 }), 2]);
+    const [camera, told] = [rest(), vi.fn()];
+    const stop = store.subscribe(told);
+    show("now");
+    const seen = [stands()];
+    for (let i = 0; i < 7; i++) {
+      frame();
+      seen.push(stands());
+    }
+    // Up first, as they came down last.
+    expect(seen.every(({ x, y }) => Math.abs(x - 23) < 0.01 || Math.abs(y - 15) < 0.01)).toBe(true);
+    const half = stands();
+    expect(half).not.toEqual(near(HOME));
+    show("after");
+    for (let i = 0; i < 3; i++) {
+      const before = stands();
+      frame();
+      const { x, y } = stands();
+      expect(Math.abs(x - before.x) + Math.abs(y - before.y)).toBeLessThan(0.6);
+    }
+    settle();
+    expect(stands()).toEqual(near({ x: 23, y: 17 }));
+    show("now");
+    settle();
+    // Back where the game has them, with nobody else there.
+    expect([stands(), copies.length]).toEqual([near(HOME), 1]);
+    // Neither the map nor anyone who listens has to follow.
+    expect([rest(), told.mock.calls]).toEqual([camera, []]);
+    stop();
+  });
+
+  it("shows the ghost and path with reduced motion", async () => {
+    const { show, stands, old } = await changed();
+    document.documentElement.dataset.motion = "reduced";
+    show("now");
+    frame();
+    expect([stands(), copies.length, waiting.size]).toEqual([near(HOME), 1, 0]);
+    show("after");
+    frame();
+    expect([old(), stands(), waiting.size]).toEqual([near(HOME), near({ x: 23, y: 17 }), 0]);
+  });
+
+  it("finds them where they are painted while they walk, and by their ghost", async () => {
+    const { canvas, show, stands, onSquare } = await changed({ x: 24, y: 15 });
+    const found = (x: number, y: number) => {
+      onSquare.mockClear();
+      fireEvent.click(canvas, on(x, y));
+      return (onSquare.mock.lastCall?.[2] as MapMark[]).map(({ name }) => name);
+    };
+    expect([found(20, 15), found(24, 15), found(22, 15)]).toEqual([["Person 1"], ["Person 1"], []]);
+    show("now");
+    for (let i = 0; i < 6; i++) frame();
+    const { x } = stands();
+    expect(x).toBeLessThan(23);
+    expect(x).toBeGreaterThan(20.5);
+    expect([found(x, 15), found(24, 15)]).toEqual([["Person 1"], []]);
+  });
+
+  it("drags them from where they are caught, and the map from the ghost", async () => {
+    const { canvas, show, stands, store, rest } = await changed({ x: 24, y: 15 });
+    const before = rest();
+    press(canvas, 20, 15);
+    move(canvas, 21, 15);
+    expect(store.getSnapshot().drag).toBeNull();
+    release(canvas, 20, 15);
+    letGo();
+    expect(rest()).toEqual(before);
+    show("now");
+    for (let i = 0; i < 6; i++) frame();
+    const x = Math.round(stands().x);
+    press(canvas, x, 15);
+    move(canvas, x + 1, 16);
+    expect(dragOf(store)).toEqual({ x: x + 1, y: 16 });
+    settle();
+    // What they were is still there, wherever they are taken.
+    expect([copies.length, stands()]).toEqual([2, near({ x: x + 1, y: 16 })]);
+    move(canvas, 20, 15);
+    settle();
+    expect(copies).toHaveLength(1);
+  });
+
+  it("drags whoever stands where the ghost is", async () => {
+    const { canvas, rest, onPick } = await changed({ x: 24, y: 15 }, mark("2", 20, 15));
+    const before = rest();
+    press(canvas, 20, 15);
+    move(canvas, 21, 15);
+    expect(onPick.mock.lastCall?.[0]).toMatchObject({ name: "Person 2" });
+    release(canvas, 21, 15);
+    letGo();
+    expect(rest()).toEqual(before);
+  });
+
+  it("keeps showing them as they were and as they are when a look changes too", async () => {
+    const { show } = await changed();
+    const picture = { set: "crew", id: 32, label: "Diver", field: null };
+    show("after", { after: { ...mark("1", 23, 17), picture } });
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    settle();
+    expect(copies.map(({ from }) => from.height)).toEqual([16, 32]);
   });
 
   it("moves the picked person with the arrow keys, from the map and from their own button", () => {

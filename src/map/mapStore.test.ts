@@ -15,6 +15,7 @@ const open: MapState = {
   saved: null,
   place: undefined,
   drag: null,
+  showing: "after",
 };
 const whole = {
   follow: "whole",
@@ -24,6 +25,7 @@ const whole = {
   discards: 0,
   saved: null,
   drag: null,
+  showing: "after",
 };
 
 describe("mapReducer", () => {
@@ -34,6 +36,41 @@ describe("mapReducer", () => {
       ...whole,
     });
     expect(mapReducer(open, { type: "openMap", mapId: "deck" })).toEqual({ ...open, pick: null });
+  });
+
+  it("shows After again once anything is changed, and for whoever is picked next", () => {
+    const u8 = (value: number) => ({ kind: "u8", value }) as const;
+    const ref = { schema_id: "people", id: "1" };
+    const half = (field: string, base: number) => ({ field, base: u8(base), min: 0, max: 9 });
+    const place = { rev: 1, ref, x: half("x", 2), y: half("y", 4), locked: false };
+    const now = [
+      { type: "place", key: bram.key, place } as const,
+      { type: "show", showing: "now" } as const,
+    ].reduce(mapReducer, open);
+    expect(now.showing).toBe("now");
+    const showing = (...actions: MapAction[]) => actions.reduce(mapReducer, now).showing;
+    const start = { type: "dragStart", key: bram.key, from: { x: 2, y: 4 } } as const;
+    const away = { type: "dragTo", to: { x: 5, y: 5 } } as const;
+    const value = { type: "change", ref, field: "sight", value: u8(3), base: u8(4) } as const;
+    for (const actions of [
+      [{ type: "nudge", dx: 1, dy: 0 }],
+      [value],
+      [start, away, { type: "dragEnd" }],
+      [{ type: "discard" }],
+      [{ type: "saved", edits: [], saved: { key: bram.key, as: 2 } }],
+      [{ type: "clearPick" }],
+      [{ type: "pick", pick: { mapId: "deck", key: "people#2" } }],
+      [{ type: "openMap", mapId: "hold" }],
+    ] satisfies MapAction[][])
+      expect([actions.at(-1)?.type, showing(...actions)]).toEqual([actions.at(-1)?.type, "after"]);
+    // None of these changes anything.
+    for (const actions of [
+      [start, away, { type: "dragCancel" }],
+      [start, { type: "dragEnd" }],
+      [{ type: "follow", follow: "whole" }],
+      [{ type: "pick", pick: bram }],
+    ] satisfies MapAction[][])
+      expect(showing(...actions)).toBe("now");
   });
 
   it("opens the map of whoever is picked", () => {

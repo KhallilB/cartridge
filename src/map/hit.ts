@@ -39,13 +39,19 @@ export const marksArea = (
 const isIn = ({ x, y, w, h }: Rect, at: Square) =>
   at.x >= x && at.x < x + w && at.y >= y && at.y < y + h;
 
-/** Who is painted at a point of the map, the top one first, or else who stands on that square.
+/** Who is painted at a point of the map, the top one first, or else who that square belongs to.
  * `marks` go from the bottom up, whoever is picked, so that clicks go round in one order. */
-export function marksUnder(marks: readonly MapMark[], sprites: SpriteSizes, at: Square) {
+export function marksUnder(
+  marks: readonly MapMark[],
+  sprites: SpriteSizes,
+  at: Square,
+  /** Where someone is painted, who can be on the way to their square. */
+  placeOf: (mark: MapMark) => Square = (mark) => mark,
+) {
   const painted = (mark: MapMark) => {
-    const sprite = sprites.get(mark);
-    if (mark.kind !== "person") return isIn(placeRect(mark), at);
-    return isIn(sprite ? spriteRect(mark, sprite) : squareRect(mark), at);
+    const [sprite, place] = [sprites.get(mark), placeOf(mark)];
+    if (mark.kind !== "person") return isIn(placeRect(place), at);
+    return isIn(sprite ? spriteRect(place, sprite) : squareRect(place), at);
   };
   const found = marks.filter(painted);
   const under = found.length > 0 ? found : marks.filter((mark) => isIn(squareRect(mark), at));

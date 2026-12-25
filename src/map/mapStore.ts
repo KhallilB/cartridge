@@ -44,6 +44,8 @@ export interface MapState {
   readonly place: Place | null | undefined;
   /** Always of whoever is picked. */
   readonly drag: Drag | null;
+  /** Whether the map has whoever is picked as the game does, or as your changes do. */
+  readonly showing: "now" | "after";
 }
 
 export type MapAction =
@@ -72,6 +74,7 @@ export type MapAction =
   | { readonly type: "dragEnd" }
   | { readonly type: "dragCancel" }
   | { readonly type: "nudge"; readonly dx: number; readonly dy: number }
+  | { readonly type: "show"; readonly showing: MapState["showing"] }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
       readonly type: "rest";
@@ -97,10 +100,16 @@ const CLOSED: MapState = {
   saved: null,
   place: undefined,
   drag: null,
+  showing: "after",
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
   draft === state.draft ? state : { ...state, draft };
+const show = (state: MapState, showing: MapState["showing"]): MapState =>
+  showing === state.showing ? state : { ...state, showing };
+/** What you change is what you see. */
+const withChange = (state: MapState, draft: MapState["draft"]): MapState =>
+  withDraft(show(state, "after"), draft);
 
 const withDrag = (state: MapState, drag: Drag | null): MapState =>
   drag === state.drag ? state : { ...state, drag };
@@ -113,7 +122,8 @@ function finish(state: MapState): MapState {
   if (!drag || sameSquare(drag.from, drag.to)) return withDrag(state, null);
   if (state.place === undefined) return withDrag(state, { ...drag, dropped: true });
   const place = freePlace(state);
-  return { ...state, drag: null, draft: place ? moveTo(draft, place, drag.to) : draft };
+  const left = withDrag(state, null);
+  return place ? withChange(left, moveTo(draft, place, drag.to)) : left;
 }
 
 export function mapReducer(state: MapState, action: MapAction): MapState {
@@ -128,6 +138,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         saved: state.saved,
         place: undefined,
         drag: null,
+        showing: "after",
       };
     case "pick": {
       const { pick } = action;
@@ -136,17 +147,17 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
     }
     case "clearPick":
-      return { ...state, pick: null, place: undefined, drag: null };
+      return { ...state, pick: null, place: undefined, drag: null, showing: "after" };
     case "change":
-      return withDraft(
+      return withChange(
         state,
         mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
       );
     case "discard":
-      return { ...state, draft: [], discards: state.discards + 1, drag: null };
+      return { ...state, draft: [], discards: state.discards + 1, drag: null, showing: "after" };
     case "saved":
       return {
-        ...withDraft(state, withoutSaved(state.draft, action.edits)),
+        ...withChange(state, withoutSaved(state.draft, action.edits)),
         saved: action.saved,
       };
     case "rebase":
@@ -183,8 +194,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       if (!place || state.drag) return state;
       const at = standsAt(place, draft);
       const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
-      return sameSquare(at, to) ? state : withDraft(state, moveTo(draft, place, to));
+      return sameSquare(at, to) ? state : withChange(state, moveTo(draft, place, to));
     }
+    case "show":
+      return show(state, action.showing);
     case "follow":
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {

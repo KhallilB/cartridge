@@ -197,6 +197,11 @@
   gap: var(--crt-space-2);
 }
 
+/* As tall as Now and After, which come and go. */
+.crt-map-block > .crt-map-way {
+  min-height: 33px;
+}
+
 /* Two records in one form, each as it looks in Records. */
 .crt-map-block {
   display: flex;

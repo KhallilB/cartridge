@@ -30,18 +30,22 @@ import SwiftUI
 
   private(set) var state = State.opening
   @ObservationIgnored private var isInFront = false
+  @ObservationIgnored private var isOpening = false
 
   private var session: GameSession? {
     if case .open(let session, _) = state { session } else { nil }
   }
 
   func open() async {
-    guard session == nil else { return }
+    // Two sessions on one game's files would cost the player a save.
+    guard session == nil, !isOpening else { return }
     guard let place = Bundle.main.url(forResource: "play-test", withExtension: nil) else { return state = .noGames }
-    state = .opening
+    (state, isOpening) = (.opening, true)
+    defer { isOpening = false }
     do {
       let picture = try await GamePicture.make()
-      let session = try GameSession(game: Data(contentsOf: place), files: SaveFiles(folder: Self.folder))
+      guard let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
+      let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder))
       picture.start(session)
       state = .open(session, picture)
       if isInFront { playOn() }
@@ -62,8 +66,9 @@ import SwiftUI
     let isFull =
       (error as? SaveFiles.Failure) == .system(ENOSPC) || (error as? CocoaError)?.code == .fileWriteOutOfSpace
     if isFull { return "This iPhone is full, so your save can't be kept safe. Free some space, then try again." }
-    if error is GameCoreError { return "The game couldn't start." }
-    return "Your save can't be read right now. The game won't start without it."
+    // Only reading and rescuing the save throw these.
+    let isSave = error is SaveFiles.Failure || error is CocoaError || error is POSIXError
+    return isSave ? "Your save can't be read right now. The game won't start without it." : "The game couldn't start."
   }
 
   private func playOn() {

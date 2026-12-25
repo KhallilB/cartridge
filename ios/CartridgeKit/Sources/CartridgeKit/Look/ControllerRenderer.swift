@@ -20,6 +20,7 @@ public final class ControllerRenderer {
     public var scheme: Scheme
     /// Reduce Motion: light stays where it is instead of travelling.
     public var isCalm: Bool
+    var dock: DockRenderer.Picture?
 
     public init(layout: ControllerLayout, size: CGSize, hole: CGRect, pose: ControllerPose, scheme: Scheme, isCalm: Bool) {
       (self.size, scene, sceneFrame) = (size, layout.scene, layout.sceneFrame)
@@ -48,10 +49,11 @@ public final class ControllerRenderer {
   private let queue: any MTLCommandQueue
   private let controller, mixed, shown: any MTLRenderPipelineState
   private let marks: any MTLTexture
+  private let dock: DockRenderer
   private var mix, small: (any MTLTexture)?
   private var shot = 0
 
-  /// Compiles its shader, so make it off the main thread.
+  /// Compiles its shaders, so make it off the main thread.
   public init(device: any MTLDevice) throws {
     guard let source = Bundle.module.url(forResource: "Controller.metal", withExtension: "txt"),
       let queue = device.makeCommandQueue()
@@ -75,6 +77,7 @@ public final class ControllerRenderer {
     mixed = try pipeline("paste", Self.mixFormat)
     shown = try pipeline("paste", Self.pixelFormat)
     marks = try Self.marks(on: queue)
+    dock = try DockRenderer(device: device)
   }
 
   /// Fills `target`, which has `ratio` pixels a point. The caller shows it and commits.
@@ -93,7 +96,11 @@ public final class ControllerRenderer {
     case .resting(let count, let small, let part, let parts):
       (scale, share, strip, strips) = (small, 1 / Float(count + 1), part, parts)
     }
-    if case .fresh = step { shot = 0 }
+    if case .fresh = step {
+      shot = 0
+      dock.forget()
+    }
+    if let docked = picture.dock, !dock.prepare(docked, ratio: ratio, in: commands) { return nil }
     if isNew { (shot, share, strip, strips) = (0, 1, 0, 1) }
     if strip == 0 { shot = shot % 32 + 1 }
     func rows(_ height: Int) -> Range<Int> { height * strip / strips..<height * (strip + 1) / strips }
@@ -114,13 +121,18 @@ public final class ControllerRenderer {
     } else {
       pass(commands, to: mix, controller, share: share, rows: rows(size.y)) { bind(picture, ratio, size, jitter, to: $0) }
     }
-    pass(commands, to: target, shown) { Self.bind(mix, over: size, shift: .zero, to: $0) }
+    pass(commands, to: target, shown) {
+      Self.bind(mix, over: size, shift: .zero, to: $0)
+    } then: {
+      if let docked = picture.dock { dock.place(docked, ratio: ratio, with: $0) }
+    }
     return commands
   }
 
   private func pass(
     _ commands: any MTLCommandBuffer, to target: any MTLTexture, _ pipeline: any MTLRenderPipelineState,
-    share: Float = 1, rows: Range<Int>? = nil, keeps: Bool = false, _ bind: (any MTLRenderCommandEncoder) -> Void
+    share: Float = 1, rows: Range<Int>? = nil, keeps: Bool = false, _ bind: (any MTLRenderCommandEncoder) -> Void,
+    then more: (any MTLRenderCommandEncoder) -> Void = { _ in }
   ) {
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
@@ -131,6 +143,7 @@ public final class ControllerRenderer {
     if let rows { encoder.setScissorRect(.init(x: 0, y: rows.lowerBound, width: target.width, height: rows.count)) }
     bind(encoder)
     encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    more(encoder)
     encoder.endEncoding()
   }
 

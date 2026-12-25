@@ -7,8 +7,10 @@ public enum FlatController {
   private static let stone = grey(0x17191d), shell = grey(0x1b1f26), line = grey(0x8a94a6)
   private static let light = grey(0xeef1f6), dark = grey(0x0d1016)
 
-  /// Fills the screen. `context` has y pointing down.
-  public static func draw(_ stage: ControllerFrames.Stage, held: KeySet, roundKey: Bool, in context: CGContext) {
+  /// Fills the screen. `context` has y pointing down. `seat` is where the cartridge stands, as in a `ControllerPose`.
+  public static func draw(
+    _ stage: ControllerFrames.Stage, held: KeySet, roundKey: Bool, seat: Float = 2, in context: CGContext
+  ) {
     context.setFillColor(stone)
     context.fill(CGRect(origin: .zero, size: stage.size))
     if stage.isAttached { return }
@@ -44,6 +46,65 @@ public enum FlatController {
       context.drawPath(using: .fillStroke)
       drawMark(index, key, isLit[index] ? dark : light, in: layout, context)
     }
+    drawDock(stage, layout.dockFrame, seat: seat, context)
+  }
+
+  /// In the dock's own size, 260 to the stage's width, with 0, 0 in the middle of its floor.
+  private static func drawDock(_ stage: ControllerFrames.Stage, _ frame: CGRect, seat: Float, _ context: CGContext) {
+    let (film, metal) = (colour(stage.scheme.film), colour(stage.scheme.metal))
+    context.saveGState()
+    context.translateBy(x: frame.midX, y: frame.minY + 148 * frame.width / 260)
+    context.scaleBy(x: frame.width / 260, y: frame.width / 260)
+
+    // The cartridge, down to the dock's floor.
+    context.saveGState()
+    context.clip(to: CGRect(x: -130, y: -148, width: 260, height: 148))
+    context.translateBy(x: 0, y: -43 - 17 * CGFloat(2 - seat))
+    let right: [CGPoint] = [
+      .init(x: 56, y: -62), .init(x: 96, y: -55), .init(x: 96, y: 42), .init(x: 72, y: 42), .init(x: 72, y: 62),
+    ]
+    let left = right.reversed().map { CGPoint(x: -$0.x, y: $0.y) }
+    context.addLines(between: right + left)
+    context.closePath()
+    context.setFillColor(colour(stage.scheme.body))
+    context.setStrokeColor(film)
+    context.setLineWidth(2.5)
+    context.drawPath(using: .fillStroke)
+    let pane = CGRect(x: -58.5, y: -55, width: 117, height: 78)
+    context.setFillColor(dark)
+    context.fill(pane)
+    if let picture = stage.window?.image {
+      // Pictures are drawn with y pointing up.
+      context.saveGState()
+      context.scaleBy(x: 1, y: -1)
+      context.draw(picture, in: CGRect(x: pane.minX, y: -pane.maxY, width: pane.width, height: pane.height))
+      context.restoreGState()
+    }
+    context.setFillColor(colour(stage.scheme.ridges[1]))
+    context.fill([CGRect(x: -91.6, y: -52, width: 20.6, height: 13), CGRect(x: 71, y: -52, width: 20.6, height: 13)])
+    context.setFillColor(metal)
+    context.fill(cells.map { CGRect(x: $0 - 1.35, y: 47, width: 2.7, height: 10) })
+    context.restoreGState()
+
+    context.setFillColor(grey(0x2a2e37))
+    context.setStrokeColor(grey(0x454b57))
+    context.setLineWidth(1)
+    func add(_ box: CGRect, corner: CGFloat) {
+      context.addPath(CGPath(roundedRect: box, cornerWidth: corner, cornerHeight: corner, transform: nil))
+    }
+    for x in [-123.0, 99] { add(CGRect(x: x, y: -31, width: 24, height: 44), corner: 4) }
+    context.fillPath()
+    add(CGRect(x: -123, y: 0, width: 246, height: 30), corner: 6)
+    context.drawPath(using: .fillStroke)
+    context.setFillColor(seat > 1.98 ? film : grey(0x14161a))
+    context.fill(cells.map { CGRect(x: $0 - 1.5, y: 17, width: 3, height: 3) })
+    context.restoreGState()
+  }
+
+  /// The middles of the contacts, and of the lamps under them.
+  private static let cells: [CGFloat] = (0..<13).flatMap { place in
+    let x = 6.75 + 4.5 * CGFloat(place)
+    return [x, -x]
   }
 
   /// The body's sides and the traces look straight, not narrowing away.

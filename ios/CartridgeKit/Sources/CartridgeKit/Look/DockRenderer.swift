@@ -3,23 +3,6 @@ import Foundation
 import Metal
 import simd
 
-/// The picture in the cartridge's window. Two are equal only when they are the same one.
-public final class WindowPicture: Equatable, Sendable {
-  let width, height: Int
-  let pixels: Data
-
-  /// `pixels` holds red, green, blue and one unused byte for each, from the top left. Nil if they don't fill the size.
-  public init?(width: Int, height: Int, pixels: Data) {
-    guard width > 0, height > 0, pixels.count == width * height * 4 else { return nil }
-    (self.width, self.height, self.pixels) = (width, height, pixels)
-  }
-
-  /// Metal wants a picture even when none is shown.
-  fileprivate static let blank = WindowPicture(width: 1, height: 1, pixels: Data(count: 4))!
-
-  public static func == (one: WindowPicture, other: WindowPicture) -> Bool { one === other }
-}
-
 /// Draws the dock and the cartridge in it over a finished picture, in the approved mock-up's light. One thread owns it.
 final class DockRenderer {
   struct Picture {
@@ -90,6 +73,11 @@ final class DockRenderer {
       Layer(pipeline: try pipeline("cartridge"), top: 0, height: 148, showsWindow: true),
       Layer(pipeline: try pipeline("dockFront"), top: 108, height: 90, showsWindow: false),
     ]
+  }
+
+  /// Draws every layer again next time, since one may never have been finished.
+  func forget() {
+    for index in layers.indices { layers[index].shown = nil }
   }
 
   /// Draws the layers whose look has changed. `ratio` is pixels a point. False when the graphics chip has no room.

@@ -22,6 +22,8 @@ public struct ControllerPose: Equatable, Sendable {
   public var present: Float
   /// 1 when the cartridge stands out of its dock, 2 when it is seated. It passes each a little as it arrives.
   public var seat: Float
+  /// How much of the dock shows, with the cartridge in it.
+  public var dockShown: Float
 }
 
 /// Everything that moves on the controller, from `src/emulator/controller/motion.ts` without the agent's side.
@@ -56,6 +58,8 @@ public struct ControllerMotion: Sendable {
   private var time = 0.0
   private var held: KeySet = []
   private var isInHand = false
+  /// The keys are all the way down, so the game and the dock are in their other places.
+  public private(set) var areKeysDown = false
   /// Something changed since the last picture.
   private var isStale = true
 
@@ -63,7 +67,7 @@ public struct ControllerMotion: Sendable {
   private var glow = [Double](repeating: 0, count: 11)
   private var presses = [[Press]](repeating: [], count: 10)
   private var pitch = Axis(0, .land), yaw = Axis(0, .land), dock = Axis(0, .land)
-  private var keysUp = Axis(1, .land), present = Axis(1, .settle)
+  private var keysUp = Axis(1, .land), present = Axis(1, .settle), dockShown = Axis(1, .settle)
   private var seat = Axis(2, .land)
   /// Where the cartridge goes when nobody holds it: 1 is out, 2 is in.
   private var restsAt = 2.0
@@ -95,6 +99,7 @@ public struct ControllerMotion: Sendable {
   public mutating func setAttached(_ isAttached: Bool) {
     keysUp.move(to: isAttached ? 0 : 1, on: isAttached ? .settle : .land)
     present.target = isAttached ? 0 : 1
+    dockShown.target = isAttached ? 0 : 1
     isStale = true
   }
 
@@ -157,6 +162,7 @@ public struct ControllerMotion: Sendable {
     isStale = false
     for axis in axes { self[keyPath: axis].step(dt, reduced: reduced) }
     for index in sink.indices { sink[index].step(dt, reduced: reduced) }
+    moveDock(reduced: reduced)
     if mustKnock && seat.value >= 1.98 {
       mustKnock = false
       if !reduced { dock.kick(1.5) }
@@ -165,6 +171,17 @@ public struct ControllerMotion: Sendable {
     let lastPress = presses.compactMap(\.first?.at).max() ?? -.infinity
     return isMoving || isFading || !reduced && time - lastPress < lightLasts
   }
+
+  /// The dock is gone before it jumps. Its last few percent can't be seen.
+  private mutating func moveDock(reduced: Bool) {
+    let areDown = keysUp.target == 0 && Self.lift(keysUp.value) <= Double(ControllerScene.hiddenLift)
+    guard areDown != areKeysDown else { return }
+    areKeysDown = areDown
+    dockShown.place(0)
+    dockShown.step(0, reduced: reduced)
+  }
+
+  private static func lift(_ keysUp: Double) -> Double { sunk * (1 - keysUp) }
 
   public var pose: ControllerPose {
     // Flat on the table, the body can't lean.
@@ -175,11 +192,14 @@ public struct ControllerMotion: Sendable {
       pulses: presses.map { row in
         row.map { .init(age: Float(time - $0.at), from: Float($0.from), pressed: $0.isDown) }
       },
-      lift: Float(Self.sunk * (1 - keysUp.value)), pitch: Float(pitch.value * up), yaw: Float(yaw.value * up),
-      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value))
+      lift: Float(Self.lift(keysUp.value)), pitch: Float(pitch.value * up), yaw: Float(yaw.value * up),
+      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value),
+      dockShown: Float(min(max(dockShown.value, 0), 1)))
   }
 
-  private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
+  private var axes: [WritableKeyPath<Self, Axis>] {
+    [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat, \.dockShown]
+  }
 
   /// Seconds for the light to run the longest trace and fade to 3%, which nobody can see.
   private var lightLasts: Double { Double(scene.longestTrace) / 6.5 + 0.3 }

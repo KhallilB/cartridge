@@ -42,6 +42,8 @@ public enum PauseReason: Equatable, Sendable {
 
   /// Only for the speaker's thread. Already at its rate, 48,000 pairs a second.
   public nonisolated let sound: SoundRing
+  /// The game as it was when it was opened, for the cartridge's window. Nil when it starts from its beginning.
+  public let window: WindowPicture?
   private nonisolated let loop: GameLoop
   private let keeper: SaveKeeper
   private let gameSHA256: Data
@@ -59,6 +61,10 @@ public enum PauseReason: Equatable, Sendable {
     keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
+    // Nothing draws yet, so this may use the drawing thread's box.
+    var pixels = Data()
+    if kept.moment != nil { loop.pictures.withNewest { pixels = Data($0) } }
+    window = WindowPicture(width: 240, height: 160, pixels: pixels)
     if kept.saveSetAside { notices.append(.saveSetAside) }
     if kept.momentSetAside { notices.append(.momentSetAside) }
   }

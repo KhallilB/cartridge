@@ -204,6 +204,40 @@ struct LookControllerFramesTests {
     }
   }
 
+  // MARK: The dock
+
+  @Test func theCartridgeStandsInItsDockAndFadesOutBeforeItMoves() throws {
+    var screen = Screenful()
+    screen.run(1)
+    let (layout, last) = (Screen.tall.layout(), try screen.last())
+    let dock = try #require(last.dock)
+    #expect(dock.frame == layout.dockFrame && dock.fade == 1 && dock.seat == 2 && dock.dip == 0)
+
+    func docks(attached: Bool) throws -> [DockRenderer.Picture] {
+      screen.frames.show(Screenful.stage(.tall, isAttached: attached))
+      screen.run(3)
+      return try screen.drawn.map { try #require($0.picture.dock) }
+    }
+    let leaving = try docks(attached: true)
+    #expect(leaving.first { $0.fade < 1 }?.frame == layout.dockFrame)
+    #expect(leaving.allSatisfy { $0.frame == layout.dockFrame || $0.fade == 0 }, "it is gone before it jumps")
+    #expect(leaving.last?.frame == layout.attachedDockFrame)
+    let coming = try docks(attached: false)
+    #expect(coming.allSatisfy { $0.frame == layout.dockFrame })
+    #expect(coming.first.map { $0.fade < 0.2 } == true && coming.last?.fade == 1)
+  }
+
+  /// A scene's unit is about 131 points.
+  @Test func aKnockPushesTheDockDownByAFewPoints() throws {
+    var motion = ControllerMotion(scene: Screen.tall.layout().scene)
+    _ = motion.tapCartridge()
+    let dips = (0..<60).map { _ in
+      _ = motion.advance(1.0 / 60, reduced: false)
+      return ControllerFrames.dock(motion.pose, in: Screenful.stage(.tall), isMoved: false).dip
+    }
+    #expect(try (0.5...4).contains(#require(dips.max())), "\(dips.max() ?? 0)")
+  }
+
   /// The game's picture is moved to whole pixels, so it can be a little smaller than its frame.
   @Test func stoneIsDrawnRightUpToTheGame() throws {
     var screen = Screenful()
@@ -369,6 +403,20 @@ struct LookControllerFramesTests {
     #expect(abs(edge(body.minY + 80) - edge(body.maxY - 60)) <= 1)
   }
 
+  @Test func theFlatOneHasItsCartridgeToo() {
+    let stage = Screenful.stage(.tall)
+    let (dock, home) = (stage.layout.dockFrame, Self.flat(stage, held: []))
+    let unit = dock.width / 260
+    /// Blue less red, on the cartridge's left shoulder and above it.
+    func blue(_ drawing: Drawing, _ y: CGFloat) -> Int {
+      let pixel = (Int(dock.minY + y * unit) * drawing.width + Int(dock.minX + 60 * unit)) * 4
+      return Int(drawing.bytes[pixel + 2]) - Int(drawing.bytes[pixel])
+    }
+    #expect(blue(home, 56) > 40 && blue(home, 36) < 20)
+    let out = Self.flat(stage, held: [], seat: 1)
+    #expect(blue(out, 36) > 40, "it stands higher")
+  }
+
   @Test func withAControllerTheFlatOneIsGone() {
     let drawing = Self.flat(Screenful.stage(.tall, isAttached: true), held: .a)
     #expect(Set(stride(from: 0, to: drawing.bytes.count, by: 4).map { drawing.bytes[$0] }).count == 1)
@@ -381,9 +429,9 @@ struct LookControllerFramesTests {
     return layout.scene.onScreen(key.centre + out, in: layout.sceneFrame)
   }
 
-  private static func flat(_ stage: ControllerFrames.Stage, held: KeySet) -> Drawing {
+  private static func flat(_ stage: ControllerFrames.Stage, held: KeySet, seat: Float = 2) -> Drawing {
     var drawing = Drawing(width: Int(stage.size.width), height: Int(stage.size.height))
-    drawing.fromTheTop { FlatController.draw(stage, held: held, roundKey: false, in: $0) }
+    drawing.fromTheTop { FlatController.draw(stage, held: held, roundKey: false, seat: seat, in: $0) }
     return drawing
   }
 }

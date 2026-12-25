@@ -43,7 +43,9 @@ private struct OpenGame: View {
       // The game waits for the keys to go down before it takes their room.
       let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
-        ControllerView(player: player, layout: layout, size: size, isAttached: isAttached, areKeysDown: $areKeysDown)
+        ControllerView(
+          player: player, layout: layout, size: size, window: session.window, isAttached: isAttached,
+          areKeysDown: $areKeysDown)
         TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
         GameView(picture: picture, frame: frame, report: report)
         Group {

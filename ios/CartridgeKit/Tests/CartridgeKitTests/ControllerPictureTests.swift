@@ -178,6 +178,23 @@ final class Easel {
     #expect(!coloured.looksLike(approved))
   }
 
+  @Test func theDockIsDrawnOverTheFinishedController() throws {
+    let bare = Look.all[0].picture(), layout = Look.all[0].screen.layout()
+    var docked = bare
+    docked.dock = .init(frame: layout.dockFrame, seat: 2, dip: 0, fade: 1, scheme: bare.scheme, window: .madeUp)
+    let easel = try Easel(size: bare.size, ratio: 1)
+    let (before, after) = try (easel.rest(bare), easel.rest(docked))
+    var changed = CGRect.null
+    for y in 0..<before.height {
+      for x in 0..<before.width where before.bytes[(y * before.width + x) * 4] != after.bytes[(y * before.width + x) * 4] {
+        changed = changed.union(CGRect(x: x, y: y, width: 1, height: 1))
+      }
+    }
+    #expect(layout.dockFrame.insetBy(dx: -1, dy: -1).contains(changed) && changed.width > layout.dockFrame.width * 0.9)
+    docked.dock = nil
+    #expect(try easel.rest(docked).bytes == before.bytes, "nothing of it is left")
+  }
+
   // MARK: From one frame to the next
 
   @Test func afterAChangeOfSizeNothingOfTheOldPictureIsLeft() throws {

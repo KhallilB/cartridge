@@ -156,6 +156,8 @@ struct ControllerView: UIViewRepresentable {
   let player: Player
   let layout: ControllerLayout
   let size: CGSize
+  /// The picture in the cartridge's window.
+  let window: WindowPicture?
   let isAttached: Bool
   /// The keys are all the way down, or no longer are.
   @Binding var areKeysDown: Bool
@@ -171,7 +173,7 @@ struct ControllerView: UIViewRepresentable {
   private func stage(_ context: Context) -> ControllerFrames.Stage {
     .init(
       layout: layout, size: size, ratio: context.environment.displayScale, scheme: Scheme.all[0], isAttached: isAttached,
-      isCalm: context.environment.accessibilityReduceMotion)
+      isCalm: context.environment.accessibilityReduceMotion, window: window)
   }
 }
 

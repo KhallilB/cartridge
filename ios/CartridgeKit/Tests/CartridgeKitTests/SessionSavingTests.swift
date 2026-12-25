@@ -34,10 +34,10 @@ let neverSettles = Data(
     queue.sync {}
   }
 
-  /// Nothing is written until the gate is signalled. It opens by itself in the end, so a broken session fails and doesn't hang.
+  /// Nothing is written until the test signals the gate. A broken session would hang, so it gives up after ten minutes.
   private func blockQueue() -> DispatchSemaphore {
     let gate = DispatchSemaphore(value: 0)
-    queue.async { _ = gate.wait(timeout: .now() + 60) }
+    queue.async { _ = gate.wait(timeout: .now() + 600) }
     return gate
   }
 

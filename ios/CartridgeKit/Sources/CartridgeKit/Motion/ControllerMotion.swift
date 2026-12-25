@@ -151,7 +151,7 @@ public struct ControllerMotion: Sendable {
     steer()
     // Asked before moving, so the picture at the very end is still drawn.
     let isMoving =
-      isStale || isInHand || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
+      isStale || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
     isStale = false
     for axis in axes { self[keyPath: axis].step(dt, reduced: false) }
     for index in sink.indices { sink[index].step(dt, reduced: false) }

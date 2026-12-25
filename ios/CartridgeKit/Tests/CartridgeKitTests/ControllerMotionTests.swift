@@ -203,6 +203,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(!film.isMoving)
   }
 
+  @Test func aFingerRestingOnTheCartridgeCostsNothing() {
+    var film = Film()
+    film.motion.dragCartridge(to: 0.5)
+    #expect(film.posesUntilStill().count == 2, "the picture where it stopped, and nothing after it")
+    film.motion.dragCartridge(to: 0.4)
+    film.play(1.0 / 120)
+    #expect(film.isMoving && film.motion.pose.seat == 1.4)
+  }
+
   @Test func theRoundKeyKeepsItsOwnFinger() {
     var film = Film()
     film.motion.hold(.a, roundKey: true)

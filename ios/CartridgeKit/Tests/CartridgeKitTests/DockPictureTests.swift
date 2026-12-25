@@ -74,6 +74,13 @@ private final class DockEasel {
     return renderer.layersDrawn - before
   }
 
+  /// Whether the graphics chip had room for its layers.
+  func prepares(_ picture: DockRenderer.Picture) throws -> Bool {
+    let commands = try #require(queue.makeCommandBuffer())
+    defer { commands.commit() }
+    return renderer.prepare(picture, ratio: ratio, in: commands)
+  }
+
   func drawing(_ picture: DockRenderer.Picture) throws -> Drawing {
     try draw(picture)
     return Drawing(target)
@@ -158,6 +165,18 @@ private final class DockEasel {
     for picture in [upright, sideways] { try used.draw(picture) }
     let clean = try DockEasel(size: upright.frame.size, ratio: 1).drawing(upright)
     #expect(try used.drawing(upright).bytes == clean.bytes)
+  }
+
+  @Test func aWindowPictureWithNoRoomIsDrawnOnceThereIsSome() throws {
+    let picture = DockLook.all[0].picture()
+    let easel = try DockEasel(size: picture.frame.size, ratio: 1)
+    let make = easel.renderer.makeTexture
+    // Only the window's picture is kept in this format.
+    easel.renderer.makeTexture = { $0.pixelFormat == .rgba8Unorm ? nil : make($0) }
+    #expect(try !easel.prepares(picture), "so the whole frame is tried again")
+    easel.renderer.makeTexture = make
+    let clean = try DockEasel(size: picture.frame.size, ratio: 1).drawing(picture)
+    #expect(try easel.drawing(picture).bytes == clean.bytes)
   }
 
   @Test func aFadedDockIsNotThere() throws {

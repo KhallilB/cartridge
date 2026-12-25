@@ -35,7 +35,8 @@ final class DockRenderer {
     var window: WindowPicture?
   }
 
-  private let device: any MTLDevice
+  /// Nil when the graphics chip has no room. A test can say so too.
+  var makeTexture: (MTLTextureDescriptor) -> (any MTLTexture)?
   private let pasted: any MTLRenderPipelineState
   private var layers: [Layer]
   private var window: (picture: WindowPicture, texture: any MTLTexture)?
@@ -65,7 +66,7 @@ final class DockRenderer {
       colour.destinationAlphaBlendFactor = .oneMinusSourceAlpha
       return try device.makeRenderPipelineState(descriptor: plan)
     }
-    self.device = device
+    makeTexture = device.makeTexture(descriptor:)
     pasted = try pipeline("paste", isBlended: true)
     layers = [
       Layer(pipeline: try pipeline("dockBack"), top: 108, height: 90, showsWindow: false),
@@ -97,6 +98,8 @@ final class DockRenderer {
         layers[index].texture = texture(width, Int((layer.height * unit * ratio).rounded()))
       }
       guard let texture = layers[index].texture else { return false }
+      let window = layer.showsWindow ? loaded(look.window ?? .blank) : nil
+      if layer.showsWindow, window == nil { return false }
       let pass = MTLRenderPassDescriptor()
       pass.colorAttachments[0].texture = texture
       pass.colorAttachments[0].loadAction = .dontCare
@@ -104,7 +107,7 @@ final class DockRenderer {
       encoder.setRenderPipelineState(layer.pipeline)
       var stage = Stage(picture.scheme, seat: seat, unit: Float(unit), width: width, hasPicture: look.window != nil)
       encoder.setFragmentBytes(&stage, length: MemoryLayout<Stage>.stride, index: 0)
-      if layer.showsWindow { encoder.setFragmentTexture(loaded(look.window ?? .blank), index: 0) }
+      if layer.showsWindow { encoder.setFragmentTexture(window, index: 0) }
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
       encoder.endEncoding()
       layers[index].shown = look
@@ -153,14 +156,14 @@ final class DockRenderer {
     let plan = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: ControllerRenderer.pixelFormat, width: width, height: height, mipmapped: false)
     (plan.usage, plan.storageMode) = ([.renderTarget, .shaderRead], .private)
-    return device.makeTexture(descriptor: plan)
+    return makeTexture(plan)
   }
 
   private func loaded(_ picture: WindowPicture) -> (any MTLTexture)? {
     if let window, window.picture == picture { return window.texture }
     let plan = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .rgba8Unorm, width: picture.width, height: picture.height, mipmapped: false)
-    guard let texture = device.makeTexture(descriptor: plan) else { return nil }
+    guard let texture = makeTexture(plan) else { return nil }
     picture.pixels.withUnsafeBytes {
       texture.replace(
         region: MTLRegionMake2D(0, 0, picture.width, picture.height), mipmapLevel: 0, withBytes: $0.baseAddress!,

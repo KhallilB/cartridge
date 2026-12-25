@@ -19,6 +19,7 @@ public struct Moment: Equatable, Sendable {
   public var save: Data
   public var state: Data
 
+  /// The two hashes must have the sizes above.
   public init(gameSHA256: Data, mgbaCommit: Data, stateVersion: UInt32, save: Data, state: Data) {
     self.gameSHA256 = gameSHA256
     self.mgbaCommit = mgbaCommit
@@ -66,5 +67,12 @@ public struct Moment: Equatable, Sendable {
 
   private static func takeNumber(from rest: inout Data) throws(MomentError) -> UInt32 {
     try take(4, from: &rest).reversed().reduce(0) { $0 << 8 | UInt32($1) }
+  }
+}
+
+extension GameCore {
+  /// Goes on from a moment that `check(game:)` accepted. An empty save means the game had none.
+  public func resume(_ moment: Moment) throws(GameCoreError) {
+    try resume(state: moment.state, save: moment.save.isEmpty ? nil : moment.save)
   }
 }

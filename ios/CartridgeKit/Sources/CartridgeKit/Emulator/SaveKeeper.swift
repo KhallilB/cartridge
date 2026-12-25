@@ -13,6 +13,8 @@ final class SaveKeeper: Sendable {
     /// The save at the last look, and how many looks in a row have found one to write.
     var seen: Data?
     var looks = 0
+    /// The last save that two looks agreed on.
+    var agreed: Data?
     /// Whether the last write of each failed.
     var saveFailed = false, momentFailed = false
 
@@ -22,6 +24,7 @@ final class SaveKeeper: Sendable {
       seen = save
       looks = save == onDisk && standing != .unsettled ? 0 : looks + 1
       guard looks > 0, isSettled || looks >= SaveKeeper.mostLooks else { return }
+      if isSettled { agreed = save }
       number += 1
       write(save, isSettled: isSettled, to: files)
     }
@@ -31,7 +34,8 @@ final class SaveKeeper: Sendable {
       let isSame = save == onDisk
       // Writing it beside its moment would make it look like one the game goes on from.
       if isSame, standing == .doubtful { return }
-      let isSettled = save == seen || isSame && standing == .settled
+      // Matching one look isn't enough. It may have been a frame ago.
+      let isSettled = save == agreed || isSame && standing == .settled
       if isSettled || isLeaving || !momentFailed {
         write(save, isSettled: isSettled, evenAlone: isLeaving, to: files)
       }

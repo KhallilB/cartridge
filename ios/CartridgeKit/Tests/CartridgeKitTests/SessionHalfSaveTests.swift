@@ -95,12 +95,49 @@ private let good: [UInt8] = [0x11, 0x11], half: [UInt8] = [0x22, 0x11], whole: [
   @Test func aPauseWithRoomForOnlyTheSaveWritesOneThatHasSettled() async throws {
     let screen = try await openMidSave()
     try await step(.b, screen)
-    try await look(screen, times: 1)
+    let inTheWay = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    try await look(screen)
+    #expect(try bytes(in: "save") == good, "settled, but it couldn't be written")
+    try FileManager.default.removeItem(at: inTheWay)
     _ = try leaveNoRoomForTheMoment()
     stop(screen, byLeaving: false)
     #expect(try bytes(in: "save") == whole)
     #expect(folder.bytes("save.before") == nil)
     try await waitUntil { screen.session.notice == .notKept }
+  }
+
+  /// The look and the pause both see the same half of a save, which proves nothing.
+  @Test func aPauseOneFrameAfterALookLeavesTheGoodSaveWhenTheMomentDoesNotFit() async throws {
+    let screen = try await openMidSave()
+    try await look(screen, times: 1)
+    _ = try leaveNoRoomForTheMoment()
+    try await screen.play()
+    stop(screen, byLeaving: false)
+    #expect(try bytes(in: "save") == good)
+    #expect(folder.bytes("save.before") == nil)
+    try await waitUntil { screen.session.notice == .notKept }
+  }
+
+  @Test(arguments: [true, false]) func stoppingOneFrameAfterALookKeepsTheGoodSaveToo(byLeaving: Bool) async throws {
+    let screen = try await openMidSave()
+    try await look(screen, times: 1)
+    try await screen.play()
+    stop(screen, byLeaving: byLeaving)
+    #expect(try bytes(in: "save") == half)
+    #expect(try bytes(in: "save.before") == good)
+
+    // Again, with the good save under its second name already.
+    try await goOn(screen)
+    try await step(.b, screen)
+    try await look(screen, times: 1)
+    try await screen.play()
+    stop(screen, byLeaving: byLeaving)
+    #expect(try bytes(in: "save") == whole)
+    #expect(try bytes(in: "save.before") == good)
+    try await goOn(screen)
+    try await look(screen)
+    #expect(folder.names == ["moment", "save"])
   }
 
   @Test func leavingWithRoomForOnlyAHalfMadeSaveKeepsTheGoodOneToo() async throws {

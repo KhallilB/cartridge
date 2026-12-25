@@ -18,8 +18,16 @@ import Testing
     }
   }
 
-  /// Two seconds in one step, so the save is looked at once. Play a frame first after `resume`.
+  /// Plays until the save has been looked at, which is after every 120th frame. Up to four at a time, to be quick.
   func playToTheNextLook() async throws {
+    repeat {
+      refreshes += min(4, 120 - session.framesPlayed % 120) - 1
+      try await play()
+    } while session.framesPlayed % 120 != 0
+  }
+
+  /// The screen stands still for two seconds, then goes on.
+  func stall() async throws {
     refreshes += 120
     try await play()
   }

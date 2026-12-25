@@ -59,6 +59,16 @@ let neverSettles = Data(
     #expect(first.session.notice == nil && second.session.notice == nil)
   }
 
+  @Test func fastPlayKeepsASaveAsManyFramesAfterItAsUsual() async throws {
+    let screen = try open()
+    screen.session.speed = 4
+    screen.session.resume()
+    screen.session.input.touch(.a, at: 0)
+    try await screen.play(65)  // about 260 frames in one second
+    queue.sync {}
+    #expect(folder.names == ["save"])
+  }
+
   @Test func anUnchangedSaveIsNotWrittenAgain() async throws {
     try folder.files.write(save: old, number: 1)
     let screen = try open()

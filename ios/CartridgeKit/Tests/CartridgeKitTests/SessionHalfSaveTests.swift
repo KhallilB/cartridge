@@ -119,6 +119,16 @@ private let good: [UInt8] = [0x11, 0x11], half: [UInt8] = [0x22, 0x11], whole: [
     try await waitUntil { screen.session.notice == .notKept }
   }
 
+  /// Only a few frames are played in a stall, however long it was.
+  @Test func aStallNeverMakesAHalfMadeSaveLookWhole() async throws {
+    let screen = try await openMidSave()
+    try await screen.play(120)
+    try await screen.stall()
+    queue.sync {}
+    #expect(try bytes(in: "save") == good)
+    #expect(folder.bytes("save.before") == nil)
+  }
+
   @Test(arguments: [true, false]) func stoppingOneFrameAfterALookKeepsTheGoodSaveToo(byLeaving: Bool) async throws {
     let screen = try await openMidSave()
     try await look(screen, times: 1)

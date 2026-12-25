@@ -4,6 +4,13 @@ import Dispatch
 import Foundation
 import Testing
 
+/// Writes 0x22 to its save while A is held, and 0x21 back while B is.
+private let goesBack = Data(
+  madeUpGame([
+    0xE3A0_040E, 0xE5D0_1000, 0xE3A0_4301, 0xE284_4E13, 0xE3A0_2022, 0xE3A0_3021, 0xE1D4_50B0, 0xE315_0001,
+    0x05C0_2001, 0xE315_0002, 0x05C0_3001, 0xEAFF_FFF9,
+  ]))
+
 /// Starting the game again from its save: the old session is left, and another opens on the same files.
 @MainActor @Suite struct StartAgainTests {
   private let folder = Folder()
@@ -181,6 +188,32 @@ import Testing
     try await saveAndLeaveAtOnce(game, try open(game, startsAgain: true))
     let isKept = good != nil && folder.bytes("save.before") == good
     #expect(isKept)
+  }
+
+  @Test func aSaveThatGoesBackToADoubtfulOneIsKeptAlready() async throws {
+    try folder.files.write(save: old, number: 1)
+    let screen = try open(goesBack, startsAgain: true, wasSaveWhole: false)
+    try await screen.play(10)
+    // A file on another disk can't be given a second name here.
+    let save = folder.url.appending(path: "save"), aside = folder.url.appending(path: "aside")
+    try FileManager.default.moveItem(at: save, to: aside)
+    try FileManager.default.createSymbolicLink(atPath: save.path, withDestinationPath: "/dev/null")
+    screen.session.input.touch(.a, at: screen.time)
+    try await screen.play(5)
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == .notKept }
+    #expect(try FileManager.default.destinationOfSymbolicLink(atPath: save.path) == "/dev/null", "only leaving replaces it")
+
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.moveItem(at: aside, to: save)
+    screen.session.resume()
+    screen.session.input.touch([], at: screen.time)
+    try await screen.play()
+    screen.session.input.touch(.b, at: screen.time)
+    try await screen.play(5)
+    #expect(screen.session.leaveForeground(), "so the game can start again")
+    #expect(screen.session.notice == nil)
+    #expect(try kept(goesBack).save?[1] == 0x21 && folder.names == ["moment", "save"], "it was on disk already")
   }
 
   private func saveAndLeaveAtOnce(_ game: Data, _ screen: PretendScreen) async throws {

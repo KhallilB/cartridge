@@ -33,7 +33,11 @@ final class SaveKeeper: Sendable {
     mutating func keep(_ save: Data, isLeaving: Bool, _ files: SaveFiles) {
       let isSame = save == onDisk
       // Writing it beside its moment would make it look like one the game goes on from.
-      if isSame, standing == .doubtful { return }
+      if isSame, standing == .doubtful {
+        // A newer one may have failed, but the game has gone back to this one.
+        saveFailed = false
+        return
+      }
       let isSettled = isWhole(save)
       if isSettled || isLeaving || !momentFailed {
         write(save, isSettled: isSettled, evenAlone: isLeaving, to: files)

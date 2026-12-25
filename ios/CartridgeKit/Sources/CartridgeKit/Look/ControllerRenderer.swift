@@ -35,11 +35,11 @@ public final class ControllerRenderer {
     case moving(scale: CGFloat)
     /// The first, second… frame at rest. Each is shifted by less than a pixel, so together they are smooth.
     /// It can come in strips from the top down, so the game never waits long for the graphics chip.
-    case resting(Int, strip: Int = 0, of: Int = 1)
+    case resting(Int, scale: CGFloat = 1, strip: Int = 0, of: Int = 1)
   }
 
   public static let pixelFormat = MTLPixelFormat.bgra8Unorm
-  /// Frames mixed at rest before drawing can stop.
+  /// The most frames worth mixing at rest.
   public static let restingFrames = 12
   /// Finer than the screen's steps, so mixing by halves leaves nothing behind.
   private static let mixFormat = MTLPixelFormat.rgba16Float
@@ -86,28 +86,33 @@ public final class ControllerRenderer {
     if isNew { mix = texture(size) }
     guard let mix else { return nil }
 
-    var (scale, share, rows) = (CGFloat(1), Float(1), 0..<size.y)
+    var (scale, share, strip, strips) = (CGFloat(1), Float(1), 0, 1)
     switch step {
     case .fresh(let small): scale = small
     case .moving(let small): (scale, share) = (small, 0.5)
-    case .resting(let count, let strip, let strips):
-      (share, rows) = (1 / Float(count + 1), size.y * strip / strips..<size.y * (strip + 1) / strips)
+    case .resting(let count, let small, let part, let parts):
+      (scale, share, strip, strips) = (small, 1 / Float(count + 1), part, parts)
     }
     if case .fresh = step { shot = 0 }
-    if isNew { (shot, share, rows) = (0, 1, 0..<size.y) }
-    if rows.lowerBound == 0 { shot = shot % 32 + 1 }
+    if isNew { (shot, share, strip, strips) = (0, 1, 0, 1) }
+    if strip == 0 { shot = shot % 32 + 1 }
+    func rows(_ height: Int) -> Range<Int> { height * strip / strips..<height * (strip + 1) / strips }
     let jitter = SIMD2(Self.halton(shot, 2), Self.halton(shot, 3)) - 0.5
 
     if scale < 1 {
       let least = SIMD2(Int((CGFloat(size.x) * scale).rounded()), Int((CGFloat(size.y) * scale).rounded()))
       if small.map({ SIMD2($0.width, $0.height) != least }) ?? true { small = texture(least) }
       guard let small else { return nil }
-      pass(commands, to: small, controller) { bind(picture, ratio * scale, least, jitter, to: $0) }
+      pass(commands, to: small, controller, rows: rows(least.y), keeps: strip > 0) {
+        bind(picture, ratio * scale, least, jitter, to: $0)
+      }
       // Pixels are counted from the top, and the shift from the bottom.
       let shift = SIMD2(-jitter.x, jitter.y) / SIMD2<Float>(least)
-      pass(commands, to: mix, mixed, share: share) { Self.bind(small, over: size, shift: shift, to: $0) }
+      if strip == strips - 1 {
+        pass(commands, to: mix, mixed, share: share) { Self.bind(small, over: size, shift: shift, to: $0) }
+      }
     } else {
-      pass(commands, to: mix, controller, share: share, rows: rows) { bind(picture, ratio, size, jitter, to: $0) }
+      pass(commands, to: mix, controller, share: share, rows: rows(size.y)) { bind(picture, ratio, size, jitter, to: $0) }
     }
     pass(commands, to: target, shown) { Self.bind(mix, over: size, shift: .zero, to: $0) }
     return commands
@@ -115,11 +120,11 @@ public final class ControllerRenderer {
 
   private func pass(
     _ commands: any MTLCommandBuffer, to target: any MTLTexture, _ pipeline: any MTLRenderPipelineState,
-    share: Float = 1, rows: Range<Int>? = nil, _ bind: (any MTLRenderCommandEncoder) -> Void
+    share: Float = 1, rows: Range<Int>? = nil, keeps: Bool = false, _ bind: (any MTLRenderCommandEncoder) -> Void
   ) {
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
-    pass.colorAttachments[0].loadAction = share < 1 ? .load : .clear
+    pass.colorAttachments[0].loadAction = keeps || share < 1 ? .load : .clear
     guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
     encoder.setRenderPipelineState(pipeline)
     encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: share)
@@ -190,7 +195,7 @@ public final class ControllerRenderer {
   }
 
   /// Marks grow with their keys, a little less so they don't shout.
-  private static func markHalf(_ index: Int, _ half: SIMD2<Float>) -> Float {
+  static func markHalf(_ index: Int, _ half: SIMD2<Float>) -> Float {
     switch index {
     case 0, 1: 0.16 * 0.86 * half.x / 0.14
     case 2, 3: 0.16 * 0.86 * half.y / 0.058
@@ -212,11 +217,16 @@ public final class ControllerRenderer {
   /// The marks on the keys, in their order: four across, 256 pixels for .32 units, white on black. Chrome drew them
   /// with `src/emulator/controller/glyphs.ts`, 600 to a unit. The tray's is three boxes of x, y, width, height, corner:
   /// -15 -33 30 9 4.5 and -18 4 36 9 4 are filled, -34 -12 68 44 10 is a round-joined line 10 wide. y points down.
+  static let marks: CGImage? = {
+    guard let file = Bundle.module.url(forResource: "key-marks", withExtension: "png"),
+      let source = CGImageSourceCreateWithURL(file as CFURL, nil)
+    else { return nil }
+    return CGImageSourceCreateImageAtIndex(source, 0, nil)
+  }()
+
   private static func marks(on queue: any MTLCommandQueue) throws -> any MTLTexture {
     let plan = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: 1024, height: 768, mipmapped: true)
-    guard let file = Bundle.module.url(forResource: "key-marks", withExtension: "png"),
-      let source = CGImageSourceCreateWithURL(file as CFURL, nil),
-      let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+    guard let image = marks,
       let page = CGContext(
         data: nil, width: 1024, height: 768, bitsPerComponent: 8, bytesPerRow: 1024,
         space: image.colorSpace ?? CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue),

@@ -41,6 +41,8 @@ public struct ControllerScene: Equatable, Sendable {
   /// The height of a key's top in the shader.
   public static let keyTop: Float = 0.26
   public static let bodyTop: Float = 0.21
+  /// Lower than this, the shader leaves the whole controller out.
+  static let hiddenLift: Float = -0.31
 
   /// Where a point shows when it lies `height` above the table. A key's top does unless told otherwise.
   public func onScreen(_ point: SIMD2<Float>, height: Float = keyTop, in frame: CGRect) -> CGPoint {

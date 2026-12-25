@@ -25,7 +25,7 @@ struct Drawing {
     try #require(page()).draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
   }
 
-  private mutating func page() -> CGContext? {
+  mutating func page() -> CGContext? {
     CGContext(
       data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
@@ -199,13 +199,13 @@ final class Easel {
     }
   }
 
-  @Test func inStripsTheControllerLooksTheSame() throws {
+  @Test(arguments: [1, 0.6] as [CGFloat]) func inStripsTheControllerLooksTheSame(scale: CGFloat) throws {
     let picture = Look.all[1].picture()
     let (whole, strips) = try (Easel(size: picture.size, ratio: 1), Easel(size: picture.size, ratio: 1))
     for easel in [whole, strips] { try easel.draw(picture, .fresh(scale: 0.5)) }
     for count in 1...3 {
-      try whole.draw(picture, .resting(count))
-      for strip in 0..<5 { try strips.draw(picture, .resting(count, strip: strip, of: 5)) }
+      try whole.draw(picture, .resting(count, scale: scale))
+      for strip in 0..<5 { try strips.draw(picture, .resting(count, scale: scale, strip: strip, of: 5)) }
     }
     #expect(strips.drawing().bytes == whole.drawing().bytes)
   }

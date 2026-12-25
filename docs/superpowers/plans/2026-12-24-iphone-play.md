@@ -171,7 +171,7 @@ public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt1
 
 **Files:** Create `src-tauri/src/emulator/moment.rs`, `…/Emulator/Moment.swift`, `fixtures/shared/moment.bin` (made up), and tests. Modify `src-tauri/src/emulator/mod.rs`.
 
-The same layout in Rust and Swift, all little-endian: `"CRTMOMT1"` · game SHA-256 (32) · mGBA commit (20) · state version (u32) · save length (u32) · save bytes · state bytes.
+The same layout in Rust and Swift, all little-endian: `"CRTMOMT1"` · game SHA-256 (32) · mGBA commit (20) · state version (u32) · save length (u32) · state length (u32) · save bytes · state bytes. Both lengths come first, so a copy cut short inside the state is caught.
 
 ```rust
 pub struct Moment { pub game_sha256: [u8; 32], pub mgba_commit: [u8; 20], pub state_version: u32, pub save: Vec<u8>, pub state: Vec<u8> }

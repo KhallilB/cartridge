@@ -113,6 +113,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
           follow(isOn)
           #if DEBUG
             following.withLock { $0[ObjectIdentifier(loop)] = isOn }
+            askCount.add(1, ordering: .releasing)
           #endif
         }
         CFRunLoopWakeUp(loop)
@@ -159,6 +160,11 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
 
     /// How many of its threads follow the screen now.
     var links: Int { following.withLock { $0.values.count { $0 } } }
+
+    private let askCount = Atomic(0)
+
+    /// How often one of them has asked whether to.
+    var asks: Int { askCount.load(ordering: .acquiring) }
 
     private let place = Atomic(0), seenBlocks = Atomic(0)
 

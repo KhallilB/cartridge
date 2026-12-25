@@ -232,6 +232,9 @@ import SwiftUI
     /// How many threads still follow the screen, for the tests.
     var links: Int { picture?.links ?? 0 }
 
+    /// How often one has asked whether to.
+    var asks: Int { picture?.asks ?? 0 }
+
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }

@@ -8,7 +8,7 @@
 
     var body: some View {
       if CommandLine.arguments.contains("-pretend-controller") {
-        TimelineView(.periodic(from: .now, by: 0.2)) { _ in Text("links=\(player.links)") }
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in Text("asks=\(player.asks) links=\(player.links)") }
       }
     }
   }

@@ -19,8 +19,17 @@ final class PlayTests: XCTestCase {
   // MARK: What the app says
 
   @MainActor private func report(_ name: String) -> Int {
-    let words = (app.images["Game"].value as? String ?? "").split(separator: " ")
-    return words.first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
+    number(name, in: app.images["Game"].value as? String ?? "")
+  }
+
+  /// What still runs without a game, when nothing but its news is on the screen.
+  @MainActor private func reportWithoutAGame(_ name: String) -> Int {
+    let line = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'asks='")).firstMatch
+    return line.exists ? number(name, in: line.label) : -1
+  }
+
+  private func number(_ name: String, in line: String) -> Int {
+    line.split(separator: " ").first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
   }
 
   @MainActor private func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
@@ -511,15 +520,21 @@ final class PlayTests: XCTestCase {
     try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
     app.buttons["Start again"].tap()
     XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
-    wait("nothing follows the screen") { self.app.staticTexts["links=0"].exists }
-
-    XCUIDevice.shared.press(.home)
-    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
-    app.activate()
-    wait("nor after coming back") { self.app.staticTexts["links=0"].exists }
+    wait("nothing follows the screen") { self.reportWithoutAGame("links") == 0 }
+    leaveAndSeeThatNothingFollowsTheScreen()
     try FileManager.default.removeItem(at: save)
     app.buttons["Try again"].tap()
     waitUntilPlaying()
+  }
+
+  /// Leaving and coming back each make both threads ask, so the app must have dealt with both.
+  @MainActor private func leaveAndSeeThatNothingFollowsTheScreen() {
+    let before = reportWithoutAGame("asks")
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    wait("both threads have asked twice") { self.reportWithoutAGame("asks") >= before + 4 }
+    wait("nothing follows the screen after coming back") { self.reportWithoutAGame("links") == 0 }
   }
 
   // MARK: When a file is wrong

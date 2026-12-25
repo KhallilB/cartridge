@@ -63,6 +63,15 @@ private let counter = Data(
   screen.colour[0] >> 3 == byte & 31 && screen.colour[1] >> 3 == byte >> 5
 }
 
+/// The seconds on the play-test game's clock: a row of blocks, 4 pixels apart.
+@MainActor private func secondsShown(_ screen: PretendScreen) -> Int {
+  var seconds = 0
+  screen.session.withNewestPicture { picture in
+    seconds = stride(from: 150 * 240 * 4, to: 151 * 240 * 4, by: 16).count { picture[$0] != 0 || picture[$0 + 1] != 0 }
+  }
+  return seconds
+}
+
 @MainActor @Suite struct GameSessionTests {
   private let folder = Folder()
 
@@ -134,6 +143,31 @@ private let counter = Data(
     try await first.play(5)
     try await second.play(5)
     #expect(second.colour == first.colour)
+  }
+
+  /// A game's clock can be set. How far it is from the phone's is in the save's last 16 bytes.
+  @Test func theGamesOwnClockIsRightAfterComingBack() async throws {
+    let start: Int64 = 1_767_225_600  // on the minute
+    let game = Data(try playTestGame())
+    // The clock said 40 seconds past when the phone said none.
+    let shown = Calendar(identifier: .gregorian).dateComponents(
+      [.year, .month, .day, .hour, .minute, .second], from: Date(timeIntervalSince1970: Double(start + 40)))
+    let parts = [shown.year! - 2000, shown.month!, shown.day!, 0, shown.hour!, shown.minute!, shown.second!]
+    let digits = parts.map { UInt8($0 / 10 * 16 + $0 % 10) }
+    let tail = Data(digits) + [0x40] + withUnsafeBytes(of: start.littleEndian) { Data($0) }
+    try folder.files.write(save: Data(repeating: 0xFF, count: 128 * 1024) + tail, number: 1)
+
+    let first = PretendScreen(try GameSession(game: game, files: folder.files, clock: start))
+    first.session.resume()
+    try await first.play(10)
+    try #require(secondsShown(first) == 40)
+    first.session.leaveForeground()
+
+    let second = PretendScreen(try GameSession(game: game, files: folder.files, clock: start))
+    second.session.resume()
+    try await second.play(10)
+    #expect(secondsShown(second) == 40)
+    #expect(second.session.notice == nil)
   }
 
   @Test func aDamagedMomentIsSetAsideAndTheSaveStillCounts() async throws {

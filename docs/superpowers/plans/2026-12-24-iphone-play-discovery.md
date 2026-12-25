@@ -24,7 +24,7 @@ Volume also changes state bytes 0x390 to 0x3CF, so **both apps must use `0x100`*
 
 - A game that reads the cartridge clock gives different results on every run unless the clock is fixed. For tests: `core->rtc.override = RTC_FAKE_EPOCH; core->rtc.value = seconds * 1000`. It follows the saved frame count and survives a reset.
 - Set `TZ=UTC` as well. mGBA uses local time, and Tokyo and UTC gave different pictures.
-- The clock's offset is **not** in a moment. It is in the save, in 16 bytes after the chip's own. So a moment is loaded by attaching its save first and then restoring, without a reset. That is `rewind` in `mgba_ffi.rs:477-484`.
+- The clock's offset is **not** in a moment. It is in the save, in 16 bytes after the chip's own. mGBA reads those bytes only when the game resets (`GBASavedataRTCRead`, called from `GBAOverrideApply`), so attaching a save doesn't carry the clock. On a fresh core, put the save in with a reset first (`install`), then load the moment. `rewind` in `mgba_ffi.rs:477-484` attaches and restores without a reset, which is enough only on a core that already has the game's clock.
 
 ### A4. Building
 

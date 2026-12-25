@@ -69,6 +69,8 @@ public enum PauseReason: Equatable, Sendable {
   private nonisolated static func goOn(_ core: GameCore, _ kept: inout SaveFiles.Loaded, files: SaveFiles) throws {
     if let moment = kept.moment {
       do {
+        // mGBA sets the game's clock from its save only as the game restarts.
+        if !moment.save.isEmpty { try core.install(save: moment.save) }
         try core.resume(moment)
         // A moment holds no picture. Play one frame for it, then go back.
         core.run(keys: [])

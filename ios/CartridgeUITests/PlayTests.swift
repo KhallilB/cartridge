@@ -372,9 +372,16 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
     expectTheQuestionToPromiseNothing()
 
-    // Nothing on disk says so now, so only the game before can tell the new one.
+    // Nothing on disk says so now, so only the game before can tell the new one, even after a start that fails.
     try FileManager.default.removeItem(at: folder.appending(path: "save.before"))
+    let aside = folder.appending(path: "aside")
+    try FileManager.default.moveItem(at: save, to: aside)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
     app.alerts.firstMatch.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.moveItem(at: aside, to: save)
+    app.buttons["Try again"].tap()
     waitUntilPlaying()
     expectTheQuestionToPromiseNothing()
   }

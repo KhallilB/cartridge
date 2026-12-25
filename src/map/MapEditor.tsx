@@ -5,7 +5,7 @@ import { commitEdit, revisionOf, stageEdits, whyNotSaved } from "../approvals/ve
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability, validateDraft } from "../inspector/model";
-import type { EditGuard } from "../inspector/useUnsavedEdits";
+import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
@@ -34,8 +34,9 @@ export interface MapEditorProps {
   readonly schemas: readonly EntitySchema[];
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly draft: Edits;
+  readonly discards: number;
   readonly store: MapStore;
-  readonly edits: EditGuard;
+  readonly edits: MapGuard;
   readonly onEscape: () => void;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
@@ -72,7 +73,7 @@ const editTo = (ref: RecordRef, fields: RecordEdit["fields"]): RecordEdit => ({
 });
 const refOf = ({ schema_id, entity_id: id }: PreviewRecord): RecordRef => ({ schema_id, id });
 const isAny = ({ fields }: RecordEdit) => Object.keys(fields).length > 0;
-const countFields = (edits: Edits) =>
+export const countFields = (edits: Edits) =>
   edits.reduce((sum, { fields }) => sum + Object.keys(fields).length, 0);
 
 /** What the first record says about the second, when the second can't be shown. */
@@ -88,6 +89,13 @@ function withoutProblem(answer: PreviewRecord): PreviewRecord {
   return { ...answer, before: strip(answer.before), after: strip(answer.after) };
 }
 
+/** For changes that are held, but whose record isn't on screen. */
+export const HeldNotice = ({ changes }: { readonly changes: number }) => (
+  <SlimAlert tone="warning" title="Can't be saved here.">
+    {count(changes, "change")} {changes === 1 ? "is" : "are"} to something the map no longer shows.
+  </SlimAlert>
+);
+
 /** Whoever is picked and the record behind them, before and after, saved together. */
 export function MapEditor(p: MapEditorProps) {
   const { client, projectId, rev, headRev, schemas, draft, store, onCommitted } = p;
@@ -96,7 +104,11 @@ export function MapEditor(p: MapEditorProps) {
   const [saved, setSaved] = useState<Saved | null>(null);
   /** Why typed text can't be read, by record and then by field. */
   const [rawErrors, setRawErrors] = useState<Readonly<Record<string, Errors>>>({});
-  const [epoch, setEpoch] = useState(0);
+  const [epoch, setEpoch] = useState(p.discards);
+  if (epoch !== p.discards) {
+    setEpoch(p.discards);
+    if (saveState.kind === "error") setSaveState({ kind: "idle" });
+  }
   const statusRef = useRef<HTMLOutputElement>(null);
   const popupWasOpen = useRef(false);
   const id = useId();
@@ -176,12 +188,18 @@ export function MapEditor(p: MapEditorProps) {
     blocks.flatMap((block) => block.changed).length;
   const canSave = isRead && reason === null && own.some(isAny);
 
-  const { onUnsavedChange } = p.edits;
-  const halfTyped = Object.values(rawErrors).some((own) => Object.keys(own).length > 0);
+  const { onUnsavedChange, onSaving } = p.edits;
+  const halfTyped = blocks.some(({ key }) => Object.keys(rawErrors[key] ?? {}).length > 0);
   useEffect(() => {
     onUnsavedChange("typed", halfTyped);
     return () => onUnsavedChange("typed", false);
   }, [onUnsavedChange, halfTyped]);
+
+  useEffect(() => {
+    if (!saving) return;
+    onSaving(true);
+    return () => onSaving(false);
+  }, [onSaving, saving]);
 
   const onRawError = (key: string, field: string, error: string | null) =>
     setRawErrors((prev) => {
@@ -238,6 +256,8 @@ export function MapEditor(p: MapEditorProps) {
       <SlimAlert tone="warning" title="Can't be saved.">
         {reason}
       </SlimAlert>
+    ) : elsewhere > 0 ? (
+      <HeldNotice changes={elsewhere} />
     ) : null;
 
   return (
@@ -308,12 +328,7 @@ export function MapEditor(p: MapEditorProps) {
           locked={locked}
           canSave={canSave}
           statusRef={statusRef}
-          onDiscard={() => {
-            store.dispatch({ type: "discard" });
-            setRawErrors({});
-            setEpoch((n) => n + 1);
-            setSaveState({ kind: "idle" });
-          }}
+          onDiscard={() => store.dispatch({ type: "discard" })}
         />
       )}
     </form>

@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
@@ -17,7 +18,7 @@ import { SearchableList } from "../outcome/ValueRow";
 import { useSlow } from "../outcome/useSlow";
 import type { EntitySelection } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { MapEditor } from "./MapEditor";
+import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople } from "./MapPeople";
 import { MapStage, type MapStageHandle } from "./MapStage";
 import { ZOOM_MAX } from "./camera";
@@ -69,6 +70,7 @@ export function MapViewer({
     camera: view,
     least,
     draft,
+    discards,
   } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -164,8 +166,12 @@ export function MapViewer({
       then?.();
     });
   };
+  const heldStatus = useRef<HTMLOutputElement>(null);
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   const canShow = picked?.record && schemas.some(({ id }) => id === picked.record?.schema_id);
+
+  /** Changes to someone the map no longer shows. */
+  const held = canShow || look.status === "loading" ? 0 : countFields(draft);
 
   /** The map can have hundreds of marks to tab through. */
   const skipMap = () => {
@@ -331,6 +337,7 @@ export function MapViewer({
                 schemas={schemas}
                 capabilities={capabilities}
                 draft={draft}
+                discards={discards}
                 store={store}
                 edits={edits}
                 onEscape={() => {
@@ -352,6 +359,18 @@ export function MapViewer({
             )}
           </aside>
         </div>
+      )}
+      {held > 0 && (
+        <SaveFooter
+          notice={<HeldNotice changes={held} />}
+          changes={held}
+          refreshing={false}
+          saving={false}
+          locked={false}
+          canSave={false}
+          statusRef={heldStatus}
+          onDiscard={() => store.dispatch({ type: "discard" })}
+        />
       )}
     </section>
   );

@@ -68,6 +68,11 @@ it.each([
     DISCARD,
     "Your changes on the map and your edits on the suggestion for MARA haven't been saved. Leaving now loses them.",
   ],
+  [
+    { record: true, map: true, saving: true, suggestions: [], leaving: true },
+    DISCARD,
+    "Your changes to this record haven't been saved. Leaving now loses them. Your changes on the map are still being saved. If that fails, leaving now loses them.",
+  ],
 ])("says what %j loses", (lost, [title, button], words) => {
   const focus = { current: null };
   render(

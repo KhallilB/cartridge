@@ -522,9 +522,7 @@ export function App({
       />
       <DiscardEditsDialog
         {...discardQuestion}
-        discardFocusRef={
-          (discardQuestion.lost?.map && discardQuestion.saveFocusRef) || discardFocus
-        }
+        discardFocusRef={discardQuestion.mapFocusRef ?? discardFocus}
       />
       <CommandPalette
         open={overlay === "palette"}

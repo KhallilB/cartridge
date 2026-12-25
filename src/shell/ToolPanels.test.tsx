@@ -73,6 +73,7 @@ function setup(options: {
             schemas={[]}
             capabilities={[]}
             edits={{
+              onSaving: () => {},
               onLeave: (run) => run(),
               onBeforeCommit: (run) => run(),
               onUnsavedChange: () => {},

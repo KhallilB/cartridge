@@ -13,6 +13,8 @@ export interface LostEdits {
   readonly suggestions: readonly string[];
   /** True when they go away. A new version only makes suggestions out of date. */
   readonly leaving: boolean;
+  /** Whether the changes on the map are on their way, so they may not be lost. */
+  readonly saving?: boolean;
 }
 
 export interface EditGuard {
@@ -28,6 +30,8 @@ export interface EditGuard {
 export interface MapGuard extends EditGuard {
   /** Asks before whoever is picked is left. `focusAfter` is as for a new version. */
   readonly onLeave: (run: () => void, focusAfter?: FocusTarget) => void;
+  /** While its changes are being saved, leaving waits for the answer. */
+  readonly onSaving: (saving: boolean) => void;
 }
 
 export type FocusTarget = RefObject<HTMLElement | null>;
@@ -42,10 +46,24 @@ interface Part {
 
 const isOnMap = ({ place }: Part) => place === "map";
 
+/** How long leaving waits for a save, before it asks anyway. */
+const SAVE_WAIT_MS = 2000;
+
+interface Reason {
+  readonly leaving: boolean;
+  readonly counts: (part: Part) => boolean;
+  readonly focusAfter?: FocusTarget | undefined;
+  /** Whether `focusAfter` takes the focus also after a discard. */
+  readonly fromMap?: boolean;
+}
+
 interface Held {
   readonly run: () => void;
   readonly lost: LostEdits;
   readonly focusAfter: FocusTarget | undefined;
+  readonly fromMap: boolean;
+  /** The event that led to the question. */
+  readonly by: Event | undefined;
 }
 
 /**
@@ -63,19 +81,34 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
   const [asking, setAsking] = useState(false);
   /** The same, but true at once and not when it is next drawn. */
   const isAsking = useRef(false);
+  const isSaving = useRef(false);
+  /** Whoever wants to leave during a save waits here for its answer. */
+  const pending = useRef<{ readonly timer: number; readonly askAgain: () => void } | null>(null);
 
   const guards = useMemo(() => {
-    const ask = (
-      run: () => void,
-      leaving: boolean,
-      counts: (part: Part) => boolean,
-      focusAfter?: FocusTarget,
-    ) => {
+    const ask = (run: () => void, reason: Reason, late = false) => {
+      const { leaving, counts, focusAfter, fromMap = false } = reason;
       const adjusted = latestFind
         .current()
         .map(({ id, name }): Part => ({ id, name, place: null }));
       const lost = [...parts.current.values(), ...adjusted].filter(counts);
       if (lost.length === 0) return run();
+      const by = window.event;
+      // Escape held down after it closed the question would only open it again.
+      if (by instanceof KeyboardEvent && by.key === "Escape" && by.repeat) return;
+      const map = lost.some(isOnMap);
+      const saving = map && isSaving.current;
+      if (saving && !late) {
+        const askAgain = (late = false) => {
+          clearTimeout(pending.current?.timer);
+          pending.current = null;
+          ask(run, reason, late);
+        };
+        clearTimeout(pending.current?.timer);
+        const timer = window.setTimeout(() => askAgain(true), SAVE_WAIT_MS);
+        pending.current = { timer, askAgain };
+        return;
+      }
       const go = () => {
         // Gone at once, or what `run` leaves next would ask about them again.
         if (leaving)
@@ -86,10 +119,10 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       const names = new Map(
         lost.flatMap(({ id, name }) => (name === undefined ? [] : [[id, name] as const])),
       );
-      const map = lost.some(isOnMap);
       const record = lost.some((part) => part.name === undefined && !isOnMap(part));
       const suggestions = [...names.values()];
-      setHeld({ run: go, lost: { record, map, suggestions, leaving }, focusAfter });
+      const loses = { record, map, suggestions, leaving, saving };
+      setHeld({ run: go, lost: loses, focusAfter, fromMap, by });
       setAsking(true);
       isAsking.current = true;
     };
@@ -103,14 +136,20 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
         const isSaved = (part: Part) =>
           part.id === saves && (part.place === null || part.place === place);
         // Changes on the map outlast a new version.
-        ask(run, false, (part) => !isSaved(part) && !isOnMap(part), focusAfter);
+        const counts = (part: Part) => !isSaved(part) && !isOnMap(part);
+        ask(run, { leaving: false, counts, focusAfter, fromMap: place === "map" });
       },
     });
     const isInRecord = ({ place }: Part) => place === "record";
     const isInPanel = (part: Part) => isInRecord(part) || isOnMap(part);
     const map: MapGuard = {
       ...guard("map"),
-      onLeave: (run, focusAfter) => ask(run, true, isOnMap, focusAfter),
+      onLeave: (run, focusAfter) =>
+        ask(run, { leaving: true, counts: isOnMap, focusAfter, fromMap: true }),
+      onSaving: (saving) => {
+        isSaving.current = saving;
+        if (!saving) pending.current?.askAgain();
+      },
     };
     return {
       record: guard("record"),
@@ -118,10 +157,10 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       map,
       isAsking: () => isAsking.current,
       hasPanelEdits: () => [...parts.current.values()].some(isInPanel),
-      leaveRecord: (run: () => void) => ask(run, true, isInRecord),
+      leaveRecord: (run: () => void) => ask(run, { leaving: true, counts: isInRecord }),
       /** Opening a record leaves the one that is open, and the map if that is on show. */
-      openRecord: (run: () => void) => ask(run, true, isInPanel),
-      leaveProject: (run: () => void) => ask(run, true, () => true),
+      openRecord: (run: () => void) => ask(run, { leaving: true, counts: isInPanel }),
+      leaveProject: (run: () => void) => ask(run, { leaving: true, counts: () => true }),
     };
   }, []);
 
@@ -133,6 +172,8 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
     open: asking,
     lost: held?.lost,
     saveFocusRef: held?.focusAfter,
+    mapFocusRef: held?.fromMap ? held.focusAfter : undefined,
+    openedBy: held?.by,
     onKeep: close,
     onDiscard: () => {
       close();

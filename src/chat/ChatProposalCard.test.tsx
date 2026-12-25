@@ -412,6 +412,10 @@ describe("ChatProposalCard", () => {
     expect(button("Approve").disabled).toBe(true);
     fireEvent.click(button("Approve"));
     await screen.findByText("1 change, saved");
+    // A second yes can come while the question fades out, after it was saved.
+    act(() => proceed());
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(screen.getByText("1 change, saved")).toBeTruthy();
     expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]);
   });
 

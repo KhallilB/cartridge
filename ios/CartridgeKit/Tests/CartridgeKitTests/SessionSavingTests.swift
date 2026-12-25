@@ -280,6 +280,33 @@ private let neverSettles = Data(
     try await waitUntil { screen.session.notice == .notKept }
   }
 
+  @Test func writingTheSaveDoesNotTakeBackTheNewsThatTheMomentFailed() async throws {
+    let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
+    let screen = PretendScreen(try GameSession(game: game, files: folder.files, savesOn: queue))
+    let inTheWay = folder.url.appending(path: "moment.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    screen.session.resume()
+    try await screen.play(5)
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == .notKept }
+    screen.session.resume()
+    screen.session.input.touch(.a, at: screen.time)
+    try await playUntilKept(screen)
+    #expect(try onDisk().save?[1] == 0x22)
+    try await screen.play(20)
+    #expect(screen.session.notice == .notKept)
+
+    screen.session.dismiss(.notKept)
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == .notKept }
+    try FileManager.default.removeItem(at: inTheWay)
+    screen.session.resume()
+    try await screen.play()
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == nil }
+  }
+
   @Test func aSaveStillBeingWrittenByTheGameWaitsUntilItSettles() async throws {
     let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
     let screen = PretendScreen(try GameSession(game: game, files: folder.files, savesOn: queue))

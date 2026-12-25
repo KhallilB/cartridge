@@ -2181,6 +2181,112 @@ describe("Moving whoever is picked", () => {
     document.documentElement.removeAttribute("data-motion");
   });
 
+  /** Their picture on the map goes by a value of its own, Look, and nothing is read any more once `stop` ran. */
+  function withLook() {
+    let isStopped = false;
+    const picture = (id: number) => ({ set: "coats", id, label: `Coat ${id}`, field: "look" });
+    const answer: Answer = async (name, params, usual) => {
+      if (name === "change_preview" && isStopped) throw { code: "INTERNAL", message: "no answer" };
+      const asked = (params.edits ?? []) as { schema_id: string; fields: Params }[];
+      const look = asked.find((edit) => edit.schema_id === "people")?.fields.look;
+      if (name === "change_preview")
+        params.edits = asked.map(({ fields: { look: _, ...fields }, ...edit }) => ({
+          ...edit,
+          fields,
+        }));
+      const reply = (await usual()) as Record<string, unknown>;
+      if (name === "entity_schemas") {
+        const schemas = reply.schemas as { id: string; fields: { name: string }[] }[];
+        const add = (fields: { name: string }[]) => {
+          const sight = fields.find((field) => field.name === "sight");
+          return [...fields, { ...sight, name: "look", label: "Look" }];
+        };
+        const own = schemas.map((s) => (s.id === "people" ? { ...s, fields: add(s.fields) } : s));
+        return { ...reply, schemas: own };
+      }
+      if (name === "map_look") {
+        const { marks, ...rest } = reply.look as { marks: { record?: { id: string } }[] };
+        const own = marks.map((m) =>
+          m.record?.id === "lower:1" ? { ...m, picture: picture(1) } : m,
+        );
+        return { ...reply, look: { ...rest, marks: own } };
+      }
+      if (name !== "change_preview") return reply;
+      const dress = (view: unknown, value: unknown) => {
+        const { record, outcome, ...rest } = view as {
+          record: { fields: object };
+          outcome: { main: object };
+        };
+        const { value: id } = value as { value: number };
+        return {
+          ...rest,
+          record: { ...record, fields: { ...record.fields, look: value } },
+          outcome: { ...outcome, main: { ...outcome.main, picture: picture(id) } },
+        };
+      };
+      const records = (reply.records as Record<string, unknown>[]).map((record) =>
+        record.schema_id === "people"
+          ? {
+              ...record,
+              edits: { ...(record.edits as object), ...(look ? { look } : {}) },
+              before: dress(record.before, u8(1)),
+              after: record.after && dress(record.after, look ?? u8(1)),
+            }
+          : record,
+      );
+      return { ...reply, records };
+    };
+    return {
+      answer,
+      stop: () => {
+        isStopped = true;
+      },
+    };
+  }
+
+  it.each(["Look", "Sight"])(
+    "keeps the other change on the map when %s is taken back",
+    async (off) => {
+      const sees = watchSight(3, 5);
+      const { answer, stop } = withLook();
+      await openMap(answer);
+      await pick();
+      await type("On the map", "Look", "3");
+      await type("On the map", "Sight", "2");
+      await waitFor(() => expect(sees()).toBe("4, 4"));
+      await waitFor(() => expect(isOff("Save")).toBe(false));
+      stop();
+      await type("On the map", off, off === "Look" ? "1" : "4");
+      await waitFor(() => expect(sees()).toBe(off === "Look" ? "4, 4" : "6, 4"));
+      // They still look or see otherwise than before.
+      await says("1 change, not saved");
+      expect(sides()).toEqual(["false", "true"]);
+      // On the way to another number, such as from 4 to 42, nothing else goes back either.
+      await type("On the map", off, "7");
+      expect(sides()).toEqual(["false", "true"]);
+      document.documentElement.removeAttribute("data-motion");
+    },
+  );
+
+  it("has them as a version made elsewhere does, before their record is read from it", async () => {
+    const sees = watchSight(3);
+    const gate = hold();
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      if (name === "change_preview" && params.rev === 1) await gate.held;
+      return usual();
+    });
+    await pick();
+    await waitFor(() => expect(sees()).toBe("6, 4"));
+    await saveElsewhere("people", "lower:1", { sight: u8(2) });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await waitFor(() => expect(sees()).toBe("4, 4"));
+    expect(sides()).toEqual(NONE);
+    await gate.release();
+    await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("2"));
+    expect(sees()).toBe("4, 4");
+    document.documentElement.removeAttribute("data-motion");
+  });
+
   it.each(["slow", "failed"])("bends their way halfway, also with a %s preview", async (how) => {
     const seen: number[][] = [];
     let [offX, offY] = [0, 0];

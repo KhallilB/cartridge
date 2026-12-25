@@ -21,7 +21,7 @@ import { SharedPeople } from "./SharedPeople";
 import { fieldsFor } from "./draftEdits";
 import { type MapLook, refKey } from "./look";
 import { type MapStore, useMapState } from "./mapStore";
-import { type Place, isOutdated, placeFields, readPlace } from "./place";
+import { type Place, placeFields, readPlace, takenBack } from "./place";
 import { useMapLights } from "./useMapLights";
 
 type Edits = readonly RecordEdit[];
@@ -80,6 +80,7 @@ interface Saved {
 type Errors = Readonly<Record<string, string>>;
 
 const NO_EDITS: Edits = [];
+const NONE_UNDONE = { sight: false, look: false };
 const MOVED_ON = { code: "REVISION_CONFLICT", message: "" };
 const NO_NAMES: Names = new Map();
 const editTo = (ref: RecordRef, fields: RecordEdit["fields"]): RecordEdit => ({
@@ -206,7 +207,7 @@ export function MapEditor(p: MapEditorProps) {
   const self = now?.answers[0];
   const kind = schemaOf(p.person);
   const readAt = now?.rev ?? rev;
-  const isOld = self !== undefined && isOutdated(self, now?.asked[0]?.fields ?? {});
+  const { sight, look } = self ? takenBack(self, now?.asked[0]?.fields ?? {}) : NONE_UNDONE;
   const isLocked = locked || !editCap.editable;
   const place = useMemo((): Place | null | undefined => {
     if (!self || !kind) return unreadable === null ? undefined : null;
@@ -215,9 +216,9 @@ export function MapEditor(p: MapEditorProps) {
     // What was just saved is no change either, though the version on screen lacks it.
     const has = fieldsFor(kept, read.ref);
     const [x, y] = [read.x, read.y].map((of) => ({ ...of, base: has[of.field] ?? of.base }));
-    const changed = isOld ? undefined : self;
-    return x && y ? { ...read, x, y, rev: readAt, locked: isLocked, changed } : null;
-  }, [self, isOld, kind, width, height, kept, readAt, isLocked, unreadable]);
+    const undone = { sight, look };
+    return x && y ? { ...read, x, y, rev: readAt, locked: isLocked, changed: self, undone } : null;
+  }, [self, sight, look, kind, width, height, kept, readAt, isLocked, unreadable]);
   const highlight = useMapLights(store, self);
   const personKey = refKey(p.person);
   // Before anything is drawn, so that the map and the boxes never disagree.

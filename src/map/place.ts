@@ -48,7 +48,10 @@ export interface Place {
   readonly locked: boolean;
   /** What the changes come to, as far as is known. Missing without any. */
   readonly changed?: Pick<PreviewRecord, "before" | "after">;
+  /** Which of those changes were taken back since that was worked out. */
+  readonly undone?: Undone;
 }
+type Undone = Readonly<Record<"sight" | "look", boolean>>;
 
 /** Reads it from a preview. Null when it isn't known, or can't be changed. */
 export function readPlace(
@@ -92,21 +95,32 @@ export function standsAt(place: Place, draft: Edits, home?: Square): Square {
   return { x: read(place.x, home?.x), y: read(place.y, home?.y) };
 }
 
-/** Someone on another square, and with the sight and the look their changes give them. */
-function changedMark(mark: MapMark, to: Square, { changed }: Place): MapMark {
+const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
+
+/** Someone on another square, with the sight and the look their changes give them, if they do. */
+function changedMark(mark: MapMark, to: Square, { changed, undone }: Place): MapMark {
   const [was, is] = [changed?.before.outcome, changed?.after?.outcome];
   if (!was || !is) return { ...mark, ...to };
+  const [old, now] = [was.main.picture, is.main.picture];
   // The picture of a record can be another one than its sprite on the map.
-  const isSprite = was.main.picture?.set === mark.picture?.set;
-  const picture = isSprite ? (is.main.picture ?? undefined) : mark.picture;
-  return { ...mark, ...to, picture, reach: is.place?.reach ?? undefined };
+  const isSprite = old?.set === mark.picture?.set;
+  const picture =
+    isSprite && !undone?.look && differs(old, now) ? (now ?? undefined) : mark.picture;
+  const seesOther = !undone?.sight && differs(was.place?.reach, is.place?.reach);
+  return {
+    ...mark,
+    ...to,
+    picture,
+    reach: seesOther ? (is.place?.reach ?? undefined) : mark.reach,
+  };
 }
 
-/** Whether an answer has a change that was taken back since. A place is known without one. */
-export function isOutdated({ edits, before }: PreviewRecord, asked: Fields): boolean {
-  const place = before.outcome?.place;
-  const isPlace = (name: string) => name === place?.x_field || name === place?.y_field;
-  return Object.keys(edits).some((name) => !isPlace(name) && !Object.hasOwn(asked, name));
+/** Which changes in an answer were taken back since. The rest of it still holds. */
+export function takenBack({ edits, before }: PreviewRecord, asked: Fields): Undone {
+  const isGone = (field: string | null | undefined) =>
+    Boolean(field && Object.hasOwn(edits, field) && !Object.hasOwn(asked, field));
+  const { place, main } = before.outcome ?? {};
+  return { sight: isGone(place?.reach_field), look: isGone(main?.picture?.field) };
 }
 
 /** Whoever is picked as the game has them, and as your changes do. */

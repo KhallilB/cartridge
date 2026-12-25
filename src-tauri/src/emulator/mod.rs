@@ -1,6 +1,9 @@
 pub mod audio;
 pub mod core;
 pub mod mgba_ffi;
+pub mod moment;
+#[cfg(test)]
+mod moment_tests;
 #[cfg(test)]
 mod play_test_game_tests;
 pub mod service;

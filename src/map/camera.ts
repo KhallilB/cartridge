@@ -191,7 +191,8 @@ export function readWheel(e: Pick<WheelEvent, "deltaX" | "deltaY" | "deltaMode">
 /** The moving camera. Its centre is kept in screen pixels, or a zoom would drift off its point. */
 export type Motion = readonly [x: SpringState, y: SpringState, zoom: SpringState];
 
-const still = (value: number): SpringState => ({ value, velocity: 0, settled: true });
+/** A spring that has nowhere to go. */
+export const still = (value: number): SpringState => ({ value, velocity: 0, settled: true });
 const goal = ({ cx, cy, zoom }: Camera) => [cx * zoom, cy * zoom, zoom] as const;
 
 export function restAt(camera: Camera): Motion {

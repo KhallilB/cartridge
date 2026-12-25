@@ -97,6 +97,8 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
+  /** How far from their square whoever is picked still is, in squares. */
+  lag: Square = { x: 0, y: 0 },
 ): void {
   const [width, height] = [clear.w * density, clear.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -226,9 +228,11 @@ export function paintMap(
   for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
   if (focused !== picked) paintFocus();
   // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
+  ctx.translate(lag.x * box, lag.y * box);
   paintSight(linesOf(true), lead, 3);
   if (picked) paintMark(picked);
   if (focused === picked) paintFocus();
+  ctx.setTransform(density, 0, 0, density, 0, 0);
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
 }
 

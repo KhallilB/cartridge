@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type RecordEdit, count } from "../approvals/model";
 import { recordKey } from "../approvals/useSuggestedRecords";
@@ -19,8 +19,9 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { SharedPeople } from "./SharedPeople";
 import { fieldsFor } from "./draftEdits";
-import { refKey } from "./look";
+import { type MapLook, refKey } from "./look";
 import type { MapStore } from "./mapStore";
+import { type Place, readPlace } from "./place";
 
 type Edits = readonly RecordEdit[];
 
@@ -30,6 +31,8 @@ export interface MapEditorProps {
   /** The version the map shows, which can be behind `headRev` for a moment. */
   readonly rev: number;
   readonly headRev: number;
+  /** The map they are on. */
+  readonly look: MapLook;
   readonly name: string;
   readonly person: RecordRef;
   /** The record behind this one, if there is one. */
@@ -156,6 +159,26 @@ export function MapEditor(p: MapEditorProps) {
   const locked = saving || refreshing;
   const editCap = resolveEditCapability(p.capabilities);
 
+  const { width, height } = p.look;
+  const self = now?.answers[0];
+  const kind = schemaOf(p.person);
+  const readAt = now?.rev ?? rev;
+  const isLocked = locked || !editCap.editable;
+  const place = useMemo((): Place | null | undefined => {
+    if (!self || !kind) return unreadable === null ? undefined : null;
+    const read = readPlace(self, kind, { width, height });
+    if (!read) return null;
+    // What was just saved is no change either, though the version on screen lacks it.
+    const has = fieldsFor(kept, read.ref);
+    const [x, y] = [read.x, read.y].map((of) => ({ ...of, base: has[of.field] ?? of.base }));
+    return x && y ? { ...read, x, y, rev: readAt, locked: isLocked } : null;
+  }, [self, kind, width, height, kept, readAt, isLocked, unreadable]);
+  const personKey = refKey(p.person);
+  // Before anything is drawn, so that the map and the boxes never disagree.
+  useLayoutEffect(
+    () => store.dispatch({ type: "place", key: personKey, place }),
+    [store, personKey, place],
+  );
   const blocks = (now?.answers ?? []).flatMap((answer, i) => {
     const schema = schemaOf(refOf(answer));
     if (!now || !schema) return [];

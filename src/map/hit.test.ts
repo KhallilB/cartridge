@@ -93,3 +93,13 @@ it("goes by the square where no sprite is, also beside a narrow one", () => {
   expect(under(marks, sprites, 57, 1)).toEqual(["wide"]);
   expect(under(marks, sprites, 90, 1)).toEqual([]);
 });
+
+it("finds someone where they are painted, not where they are on their way to", () => {
+  const [who, other] = [mark("who", 2, 2), mark("other", 2, 3)];
+  const sprites = new Map([[other, TALL]]);
+  const placeOf = (one: MapMark) => (one === who ? { x: 4.5, y: 2 } : one);
+  const at = (x: number, marks = [other, who]) => marksUnder(marks, sprites, { x, y: 40 }, placeOf);
+  expect([at(40), at(80)]).toEqual([[other], [who]]);
+  // Nobody is painted there yet, and it is theirs already.
+  expect(at(40, [who])).toEqual([who]);
+});

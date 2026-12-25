@@ -1,4 +1,4 @@
-import { Button } from "@kb.ui/react";
+import { Button, ToggleButton, ToggleGroup } from "@kb.ui/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { type RecordEdit, count } from "../approvals/model";
@@ -41,6 +41,8 @@ export interface MapEditorProps {
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly draft: Edits;
   readonly discards: number;
+  /** Whether the map has two ways to show them, before and after the changes. */
+  readonly canCompare: boolean;
   /** The version they were last saved as, if nobody else was saved here since. */
   readonly savedAs: number | undefined;
   readonly store: MapStore;
@@ -100,6 +102,46 @@ function withoutProblem(answer: PreviewRecord): PreviewRecord {
       ? { ...view, outcome: { ...view.outcome, link_problem: undefined } as typeof view.outcome }
       : view;
   return { ...answer, before: strip(answer.before), after: strip(answer.after) };
+}
+
+const SIDES = [
+  ["now", "Now"],
+  ["after", "After"],
+] as const;
+
+/** Which of the two the map shows. */
+function ShownSide({ store, onGone }: { readonly store: MapStore; readonly onGone: () => void }) {
+  // Whoever is dragged goes where the changes will put them.
+  const showing = useMapState(store, (state) => (state.drag ? "after" : state.showing));
+  const group = useRef<HTMLDivElement>(null);
+  const gone = useRef(onGone);
+  useLayoutEffect(() => {
+    gone.current = onGone;
+  });
+  // It goes with the last change, and focus must not fall to the page.
+  useLayoutEffect(() => {
+    const on = group.current;
+    return () => {
+      if (on?.contains(document.activeElement)) gone.current();
+    };
+  }, []);
+  return (
+    <ToggleGroup
+      ref={group}
+      aria-label="Shown on the map"
+      value={[showing]}
+      onValueChange={(next) => {
+        const side = SIDES.find(([side]) => side !== showing && next.includes(side));
+        if (side) store.dispatch({ type: "show", showing: side[0] });
+      }}
+    >
+      {SIDES.map(([side, label]) => (
+        <ToggleButton key={side} value={side} size="sm">
+          {label}
+        </ToggleButton>
+      ))}
+    </ToggleGroup>
+  );
 }
 
 /** For changes that are held, but whose record isn't on screen. */
@@ -163,6 +205,7 @@ export function MapEditor(p: MapEditorProps) {
   const self = now?.answers[0];
   const kind = schemaOf(p.person);
   const readAt = now?.rev ?? rev;
+  const hasEdits = now?.asked[0] !== undefined && isAny(now.asked[0]);
   const isLocked = locked || !editCap.editable;
   const place = useMemo((): Place | null | undefined => {
     if (!self || !kind) return unreadable === null ? undefined : null;
@@ -171,8 +214,9 @@ export function MapEditor(p: MapEditorProps) {
     // What was just saved is no change either, though the version on screen lacks it.
     const has = fieldsFor(kept, read.ref);
     const [x, y] = [read.x, read.y].map((of) => ({ ...of, base: has[of.field] ?? of.base }));
-    return x && y ? { ...read, x, y, rev: readAt, locked: isLocked } : null;
-  }, [self, kind, width, height, kept, readAt, isLocked, unreadable]);
+    const changed = hasEdits ? self : undefined;
+    return x && y ? { ...read, x, y, rev: readAt, locked: isLocked, changed } : null;
+  }, [self, hasEdits, kind, width, height, kept, readAt, isLocked, unreadable]);
   const personKey = refKey(p.person);
   // Before anything is drawn, so that the map and the boxes never disagree.
   useLayoutEffect(
@@ -322,6 +366,9 @@ export function MapEditor(p: MapEditorProps) {
             <h4 id={`${id}-${i}`} className="crt-map-heading crt-voice-names">
               {i === 0 ? "On the map" : "In battle"}
             </h4>
+            {i === 0 && p.canCompare && (
+              <ShownSide store={store} onGone={() => statusRef.current?.focus()} />
+            )}
             {i > 0 && (
               <Button
                 type="button"

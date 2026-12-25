@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { FieldValue } from "../inspector/model";
 import type { EntitySchema, FieldDescriptor } from "../ipc/types";
 import type { FieldLimit, PreviewRecord } from "../outcome/model";
-import type { MapLook } from "./look";
-import { type Place, groundAt, readPlace, standsAt } from "./place";
+import type { MapLook, MapMark } from "./look";
+import { type Place, groundAt, isDrawnAlike, readPlace, sidesOf, standsAt } from "./place";
 
 const u8 = (value: number): FieldValue => ({ kind: "u8", value });
 const field = (name: string, readonly = false): FieldDescriptor => ({
@@ -78,4 +78,69 @@ it("says what is on a square", () => {
   const ground = (x: number, y: number) => groundAt(look as unknown as MapLook, { x, y });
   expect([ground(2, 1), ground(2, 0), ground(1, 1)]).toEqual([[], ["solid square"], ["doorway"]]);
   expect(ground(0, 1)).toEqual(["solid square", "doorway"]);
+});
+
+describe("sidesOf", () => {
+  const read = readPlace(preview(PLACE), both, SIZE);
+  if (!read) throw new Error("no place");
+  const ref = { schema_id: "crew", id: "7" };
+  const reach = { squares: 4, directions: ["right" as const] };
+  const picture = { set: "sprites", id: 1, label: "Cook", field: "look" };
+  const cook: MapMark = {
+    kind: "person",
+    name: "Cook",
+    x: 4,
+    y: 3,
+    leads_to: null,
+    note: null,
+    record: ref,
+    reach,
+    picture,
+  };
+  /** What a draft comes to: their pictures in the record, and how far they see after it. */
+  const changed = (was: object | null, is: object | null, sees: object | null) => {
+    const half = (main: object | null, seen: object | null) => ({
+      ...preview(PLACE).before,
+      outcome: { main: { picture: main }, members: [], place: { ...PLACE, reach: seen } },
+    });
+    return { before: half(was, reach), after: half(is, sees) } as unknown as Place["changed"];
+  };
+  const place = (more: Partial<Place> = {}): Place => ({ ...read, rev: 1, locked: false, ...more });
+  const draft = [{ schemaId: "crew", entityId: "7", fields: { col: u8(6) } }];
+
+  it("has them where they were, and where your changes put them, as those have them look", () => {
+    const [shorter, other] = [
+      { ...reach, squares: 1 },
+      { ...picture, id: 2 },
+    ];
+    const both = sidesOf(cook, place({ changed: changed(picture, other, shorter) }), draft, 1);
+    expect(both).toEqual({
+      now: cook,
+      after: { ...cook, x: 6, picture: other, reach: shorter },
+    });
+    // Someone who no longer looks for anyone has no line.
+    const blind = sidesOf(cook, place({ changed: changed(picture, picture, null) }), [], 1);
+    expect(blind.after.reach).toBeUndefined();
+    expect(isDrawnAlike(blind.now, blind.after)).toBe(false);
+  });
+
+  it("leaves their sprite alone if the picture of the record is another one", () => {
+    const portrait = { ...picture, set: "portraits" };
+    const next = changed(portrait, { ...portrait, id: 5 }, reach);
+    const { now, after } = sidesOf(cook, place({ changed: next }), [], 1);
+    expect(after.picture).toBe(picture);
+    expect(isDrawnAlike(now, after)).toBe(true);
+  });
+
+  it("goes by the map until their record is read from its version", () => {
+    const moved = { ...cook, y: 5 };
+    const { now, after } = sidesOf(moved, place(), draft, 2);
+    expect([now.x, now.y, after.x, after.y]).toEqual([4, 5, 6, 5]);
+  });
+
+  it("has one side for someone without a place, or with somebody else's", () => {
+    const other = place({ ref: { ...ref, id: "8" } });
+    for (const at of [null, undefined, other])
+      expect(sidesOf(cook, at, draft, 1)).toEqual({ now: cook, after: cook });
+  });
 });

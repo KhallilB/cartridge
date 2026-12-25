@@ -1996,6 +1996,162 @@ describe("Moving whoever is picked", () => {
     await says("No changes");
   });
 
+  const side = (name: "Now" | "After") => sidebar().getByRole("button", { name });
+  const sides = () =>
+    ["Now", "After"].map((name) =>
+      sidebar().queryByRole("button", { name })?.getAttribute("aria-pressed"),
+    );
+  const NONE = [undefined, undefined];
+  const HOME = "MOSS WARDEN, 2 across, 4 down";
+
+  it("walks between Now and After from the editor", async () => {
+    await openMap();
+    await pick();
+    expect(sides()).toEqual(NONE);
+    await type("On the map", "Across", "6");
+    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 6 across, 4 down"]);
+    side("Now").focus();
+    fireEvent.click(side("Now"));
+    // Only the map goes back. What you typed is still there to be saved.
+    expect([sides(), stands(), at(), boxes()]).toEqual([
+      ["true", "false"],
+      HOME,
+      "2 across, 4 down",
+      ["6", "4"],
+    ]);
+    // One of the two is always shown.
+    fireEvent.click(side("Now"));
+    expect(sides()).toEqual(["true", "false"]);
+    arrow(side("Now"), "Right");
+    await waitFor(() => expect(document.activeElement).toBe(side("After")));
+    expect(boxes()).toEqual(["6", "4"]);
+    fireEvent.click(side("After"));
+    expect(stands()).toBe("MOSS WARDEN, 6 across, 4 down");
+    await says("1 change, not saved");
+  });
+
+  it("shows After as soon as you move or change them, and to whoever is picked next", async () => {
+    await openMap();
+    await pick();
+    canvas().focus();
+    arrow(canvas(), "Right");
+    fireEvent.click(side("Now"));
+    // The next square is counted from where your changes have them.
+    arrow(canvas(), "Right");
+    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 4 across, 4 down"]);
+    fireEvent.click(side("Now"));
+    press(2, 4);
+    move(3, 5);
+    expect([sides(), boxes()]).toEqual([
+      ["false", "true"],
+      ["3", "5"],
+    ]);
+    fireEvent.keyDown(canvas(), { key: "Escape" });
+    expect([sides(), stands(), boxes()]).toEqual([["true", "false"], HOME, ["4", "4"]]);
+    release(3, 5);
+    await type("On the map", "Sight", "5");
+    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 4 across, 4 down"]);
+    fireEvent.click(side("Now"));
+    fireEvent.click(mark("Person 3"));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(boxes()).toEqual(["8", "3"]));
+    arrow(canvas(), "Right");
+    expect(sides()).toEqual(["false", "true"]);
+  });
+
+  it.each(["Discard", "Save"])("has only one side again after %s", async (how) => {
+    await openMap();
+    await pick();
+    await type("On the map", "Across", "6");
+    fireEvent.click(side("Now"));
+    if (how === "Save") await save();
+    else fireEvent.click(button("Discard"));
+    await waitFor(() => expect(sides()).toEqual(NONE));
+    await says("No changes");
+    const x = how === "Save" ? 6 : 2;
+    expect(stands()).toBe(`MOSS WARDEN, ${x} across, 4 down`);
+  });
+
+  it("goes by a new version for Now, and keeps the focus when that leaves no other side", async () => {
+    const { saveElsewhere } = await openMap();
+    await pick();
+    await type("On the map", "Across", "6");
+    side("Now").focus();
+    fireEvent.click(side("Now"));
+    await saveElsewhere("people", "lower:1", { y: u8(6) });
+    await waitFor(() => expect(stands()).toBe("MOSS WARDEN, 2 across, 6 down"));
+    await waitFor(() => expect(isOff("Save")).toBe(false));
+    expect(sides()).toEqual(["true", "false"]);
+    expect(document.activeElement).toBe(side("Now"));
+    await saveElsewhere("people", "lower:1", { x: u8(6) });
+    await waitFor(() => expect(sides()).toEqual(NONE));
+    expect(stands()).toBe("MOSS WARDEN, 6 across, 6 down");
+    await says("No changes");
+    expect(document.activeElement).toBe(screen.getByText("No changes"));
+  });
+
+  it("offers no other side for a change the map doesn't show", async () => {
+    await openMap();
+    await pick();
+    await type("In battle", "Level", "20");
+    await says("1 change, not saved");
+    await waitFor(() => expect(button("Save").disabled).toBe(false));
+    expect(sides()).toEqual(NONE);
+  });
+
+  /** The ends of the picked line of sight, in squares, each time it is painted. */
+  function watchSight() {
+    let points: number[][] = [];
+    let lines: string[] = [];
+    const drawing = {
+      clearRect: () => {
+        lines = [];
+      },
+      beginPath: () => {
+        points = [];
+      },
+      moveTo: (x: number, y: number) => points.push([x, y]),
+      lineTo: (x: number, y: number) => points.push([x, y]),
+      stroke() {
+        const { lineWidth, strokeStyle } = this as { lineWidth?: number; strokeStyle?: string };
+        // Everyone else's has a dark edge of that width.
+        const isMine = lineWidth === 3 && !strokeStyle?.startsWith("rgba") && points.length === 4;
+        const [x = 0, y = 0] = points[1] ?? [];
+        if (isMine) lines.push(`${Math.floor((x - 8) / 32)}, ${Math.floor((y - 22) / 32)}`);
+      },
+    };
+    const context = new Proxy(drawing as object, {
+      get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as null);
+    document.documentElement.dataset.motion = "reduced";
+    return () => lines.at(-1);
+  }
+
+  it("moves the sight line with the person, and changes it with Sees", async () => {
+    const sees = watchSight();
+    await openMap();
+    await pick();
+    await waitFor(() => expect(sees()).toBe("6, 4"));
+    await type("On the map", "Sight", "2");
+    await waitFor(() => expect(sees()).toBe("4, 4"));
+    canvas().focus();
+    arrow(canvas(), "Right");
+    await waitFor(() => expect(sees()).toBe("5, 4"));
+    fireEvent.click(side("Now"));
+    await waitFor(() => expect(sees()).toBe("6, 4"));
+    fireEvent.click(side("After"));
+    await waitFor(() => expect(sees()).toBe("5, 4"));
+    await type("On the map", "Sight", "9");
+    // Up to the wall.
+    await waitFor(() => expect(sees()).toBe("10, 4"));
+    await type("On the map", "Sight", "0");
+    await waitFor(() => expect(sees()).toBeUndefined());
+    fireEvent.click(button("Discard"));
+    await waitFor(() => expect(sees()).toBe("6, 4"));
+    document.documentElement.removeAttribute("data-motion");
+  });
+
   it("lets no agent take the map away from under a drag", async () => {
     const { emit } = await openMap();
     fireEvent.click(button("Follow agent"));

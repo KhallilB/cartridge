@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
-import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
+import { SPRINGS } from "../ui/springs";
 import { MapMarks } from "./MapMarks";
 import {
   type Camera,
@@ -36,7 +36,6 @@ import {
   squareRect,
   stepCamera,
   stepZoom,
-  still,
   toMap,
   toSquare,
   zoomAt,
@@ -46,7 +45,7 @@ import { watchHand } from "./hand";
 import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
 import { type MapLook, type MapMark, type Square, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import { type Drag, type MapStore, freePlace } from "./mapStore";
+import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
 import {
   RINGS_PX,
   type Scene,
@@ -56,8 +55,9 @@ import {
   watchColour,
   watchDensity,
 } from "./paint";
-import { standsAt } from "./place";
+import { type Sides, sameSquare, standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
+import { type Walk, isOnPath, standStill, stepWalk, takePath } from "./walk";
 
 const FIT_PAD = 8;
 /** How long after the last wheel event the hand counts as gone. */
@@ -75,7 +75,7 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
 };
 const KEYS = Object.keys(ARROWS);
 
-type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey"> & {
+type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
   readonly art: HTMLCanvasElement;
 };
 interface StageParts {
@@ -87,8 +87,6 @@ interface StageParts {
   /** What the stage asks of its owner, always the latest. */
   readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick">>;
 }
-/** Where whoever is picked is painted, in squares, on the way to where they stand. */
-type Walk = Readonly<{ key: string; x: SpringState; y: SpringState }>;
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
 function createStage(parts: StageParts, store: MapStore, mapId: string) {
@@ -123,6 +121,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** The pointer that leads it, and how far that is from their square, as a head can be. */
   let grip: { x: number; y: number; readonly by: Square } | null = null;
   let walk: Walk | null = null;
+  /** The side that was painted last, to tell when it changes. */
+  let side: MapStageProps["showing"] = "after";
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
@@ -139,26 +139,38 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Works out what to draw, when that changes and not on every frame. */
   const compose = () => {
     if (!given) return;
-    const { art, look, unread, pickedKey } = given;
+    const { art, look, unread, pickedKey, showing = "after" } = given;
+    const key = moving?.key ?? pickedKey;
+    const shown = look?.marks.find((mark) => markKey(mark) === key);
+    // Someone who is dragged is picked, though that may not have been drawn yet.
+    const { sides } = given;
+    const { now, after } =
+      sides && markKey(sides.now) === key ? sides : { now: shown, after: shown };
     const marks = (look?.marks ?? NO_MARKS).map((mark) =>
-      moving && markKey(mark) === moving.key ? { ...mark, ...moving.to } : mark,
+      moving && mark === shown ? { ...mark, ...after, ...moving.to } : mark,
     );
+    const to = moving?.to ?? after;
+    // A copy, as on Now whoever is picked is that very mark.
+    const move = now && to && !sameSquare(now, to) ? { ghost: { ...now }, to } : undefined;
     const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
     const focused = find(focusedKey);
     if (!focused) focusedKey = null;
-    const known = sprites.of(marks);
+    // The ghost comes first, as the sprite that is kept until the next is read is the last one.
+    const all = move ? [move.ghost, ...marks] : marks;
+    const known = sprites.of(all);
     const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
-    area = marksArea(marks, known, isWaiting);
-    waits = look ? marks.some(isWaiting) : !unread;
-    // Someone who is dragged is picked, though that may not have been drawn yet.
-    const picked = find(moving?.key ?? pickedKey);
-    scene = composeScene(art, look && { ...look, marks }, known, picked, focused);
-    const key = picked && markKey(picked);
+    area = marksArea(all, known, isWaiting);
+    waits = look ? all.some(isWaiting) : !unread;
+    const picked = find(key);
+    scene = composeScene(art, look && { ...look, marks }, known, picked, focused, move);
     if (!picked || !key) walk = null;
-    else if (walk?.key !== key) {
-      const { x, y } = moving?.from ?? picked;
-      walk = { key, x: still(x), y: still(y) };
+    else {
+      if (walk?.key !== key) walk = standStill(key, moving?.from ?? picked);
+      const path = move && !moving ? { from: move.ghost, to: move.to } : null;
+      if (!isOnPath(walk, path))
+        walk = takePath(walk, showing === side ? null : path, showing === "now");
     }
+    side = showing;
   };
   const draw = () => {
     if (!scene || !motion) return;
@@ -168,13 +180,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     paintMap(canvas, scene, shown, clear, density, lag ?? undefined);
   };
   /** One step of whoever is picked towards their square. Says whether they are still on the way. */
-  const stepWalk = (dt: number) => {
+  const goOn = (dt: number) => {
     const picked = scene?.picked;
     if (!walk || !picked) return false;
     const spring = moving && !moving.dropped ? SPRINGS.press : SPRINGS.land;
-    const reduced = prefersReducedMotion();
-    const step = (from: SpringState, to: number) => stepSpring(from, to, spring, dt, reduced);
-    walk = { ...walk, x: step(walk.x, picked.x), y: step(walk.y, picked.y) };
+    walk = stepWalk(walk, picked, spring, dt, prefersReducedMotion());
     return !walk.x.settled || !walk.y.settled;
   };
   const tick = (now: number) => {
@@ -182,7 +192,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, target, dt, prefersReducedMotion());
-    const walks = stepWalk(dt);
+    const walks = goOn(dt);
     draw();
     const goesOn = walks || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
@@ -282,11 +292,22 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const at = canvas.getBoundingClientRect();
     return shown && toSquare(shown, clear, clientX - at.left, clientY - at.top);
   };
+  /** Where someone is painted, in squares. */
+  const paintedAt = (mark: MapMark): Square =>
+    walk && mark === scene?.picked ? { x: walk.x.value, y: walk.y.value } : mark;
+  /** Who is painted there. The ghost is below them all, and stands for whoever is picked. */
   const marksAt = (clientX: number, clientY: number) => {
     if (!shown || !scene) return [];
+    const { marks, picked, move } = scene;
     const at = canvas.getBoundingClientRect();
     const point = toMap(shown, clear, clientX - at.left, clientY - at.top);
-    return marksUnder(scene.marks, scene.sprites, point);
+    const under = marksUnder(
+      move ? [move.ghost, ...marks] : marks,
+      scene.sprites,
+      point,
+      paintedAt,
+    );
+    return picked && under.includes(picked) ? under.filter((mark) => mark !== move?.ghost) : under;
   };
   /** Asks for the square under the pointer, or under the nearest point of the stage. */
   const steer = () => {
@@ -343,9 +364,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const at = squareAt(x, y);
     const isFree = place === undefined || freePlace(store.getSnapshot());
     const isPicked = mark && markKey(mark) === pick?.key;
-    if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
+    // Nobody is where the ghost is, so there is nobody to take along.
+    const isNobody = !mark || mark === scene?.move?.ghost;
+    if (isNobody || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
       return () => carryMap(x, y);
-    const by = { x: at.x - mark.x, y: at.y - mark.y };
+    // On the way somewhere, they are taken from where they are, or where they will be.
+    const from = sameSquare(at, mark) ? mark : paintedAt(mark);
+    const by = { x: at.x - Math.round(from.x), y: at.y - Math.round(from.y) };
     return () => carryMark(markKey(mark), x, y, by);
   });
 
@@ -486,6 +511,9 @@ export interface MapStageProps {
   /** The version the map is shown at, where its sprites are read. */
   readonly source: PictureSource;
   readonly pickedKey: string | null;
+  /** Whoever is picked before and after your changes, and which of the two `look` has. */
+  readonly sides?: Sides | null;
+  readonly showing?: MapState["showing"];
   readonly store: MapStore;
   /** Whether someone can be moved, as far as is known before they are picked. */
   readonly canMove: (mark: MapMark) => boolean;
@@ -498,6 +526,7 @@ export interface MapStageProps {
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
   const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
+  const { sides, showing } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -521,8 +550,8 @@ export function MapStage(p: MapStageProps) {
     return () => mine.stop();
   }, [mapId, store, sprites]);
   useLayoutEffect(
-    () => stage.current?.show({ art, look, unread, pickedKey }),
-    [art, look, unread, pickedKey],
+    () => stage.current?.show({ art, look, unread, pickedKey, sides, showing }),
+    [art, look, unread, pickedKey, sides, showing],
   );
   useImperativeHandle(ref, () => stage.current as MapStageHandle);
 
@@ -573,7 +602,11 @@ export function MapStage(p: MapStageProps) {
         onFocus={(mark) => stage.current?.focus(mark)}
         onKeyDown={onKeyDown}
       />
-      <SpriteSets source={source} marks={marks} onRead={onRead} />
+      <SpriteSets
+        source={source}
+        marks={sides ? [...marks, sides.now, sides.after] : marks}
+        onRead={onRead}
+      />
     </div>
   );
 }

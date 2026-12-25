@@ -1,8 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import type { Direction } from "../outcome/model";
-import type { MapLook, MapMark } from "./look";
-import { composeScene, paintMap, paintPicture, watchColour, watchDensity } from "./paint";
+import type { MapLook, MapMark, Square } from "./look";
+import {
+  type Move,
+  composeScene,
+  paintMap,
+  paintPicture,
+  watchColour,
+  watchDensity,
+} from "./paint";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -35,12 +42,14 @@ interface Options {
   readonly picked?: MapMark;
   readonly focused?: MapMark;
   readonly camera?: Readonly<{ cx: number; cy: number }>;
+  readonly move?: Move;
+  readonly lag?: Square;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
 /** Every drawing call at a zoom, with the map's corner at the canvas's own. */
 function draw(zoom: number, options: Options = {}) {
-  const { marks = [], sprites = new Map(), picked, focused } = options;
+  const { marks = [], sprites = new Map(), picked, focused, move, lag } = options;
   const { camera = { cx: 80, cy: 80 } } = options;
   const calls: Call[] = [];
   const style: Record<string, unknown> = { imageSmoothingEnabled: true };
@@ -53,9 +62,9 @@ function draw(zoom: number, options: Options = {}) {
   const canvas = document.createElement("canvas");
   canvas.style.color = "rgb(1, 2, 3)";
   vi.spyOn(canvas, "getContext").mockReturnValue(context as unknown as null);
-  const scene = composeScene(ART, lookOf(marks), sprites, picked, focused);
+  const scene = composeScene(ART, lookOf(marks), sprites, picked, focused, move);
   const clear = { x: 0, y: 0, w: 160 * zoom, h: 160 * zoom };
-  paintMap(canvas, scene, { ...camera, zoom }, clear, 1);
+  paintMap(canvas, scene, { ...camera, zoom }, clear, 1, lag);
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
 const LEAD = "rgb(1, 2, 3)";
@@ -286,6 +295,109 @@ it("draws the picked person's line stronger, and last", () => {
     true,
   ]);
   expect(strokes.map(([, , style]) => style.lineWidth)).toEqual([3, 1, 5, 3]);
+});
+
+/** Someone picked who went from 2, 6 to `to`, with a sprite of a square, now and as they were. */
+function moved(to: Square, zoom = 1, more: Options = {}) {
+  const [picked, ghost] = [person(to.x, to.y), person(2, 6)];
+  const sprites = new Map([picked, ghost].map((mark) => [mark, size(16, 16)]));
+  const drawn = draw(zoom, { marks: [picked], sprites, picked, move: { ghost, to }, ...more });
+  return { drawn, picked, ghost, sprites };
+}
+const dots = (drawn: ReturnType<typeof draw>) => {
+  const all = drawn("beginPath", "moveTo", "lineTo", "stroke", "setLineDash");
+  const to = all.findIndex(([name, [dash]]) => name === "setLineDash" && `${dash}` !== "");
+  const from = all.map(([name]) => name).lastIndexOf("beginPath", to);
+  return all
+    .slice(Math.max(0, from), Math.max(0, to))
+    .filter(([name]) => name === "moveTo" || name === "lineTo");
+};
+
+it("draws the old place, the path and the new place", () => {
+  const { drawn, picked, ghost, sprites } = moved({ x: 6, y: 3 });
+  const [, old, now] = drawn("drawImage");
+  // Faint, and under everyone. Whoever moved is as they were, somewhere else.
+  expect(old?.[1]).toEqual([sprites.get(ghost), 32, 96, 16, 16]);
+  expect(old?.[2].globalAlpha).toBeLessThan(0.7);
+  expect(now?.[1]).toEqual([sprites.get(picked), 96, 48, 16, 16]);
+  expect(now?.[2].globalAlpha).toBe(1);
+  // Across, then up, from the edge of one square to the edge of the other.
+  const [start, corner, end] = dots(drawn).map(([, args]) => args);
+  expect(start).toEqual([48, 104]);
+  expect(corner).toEqual([104, 104]);
+  expect(end?.[0]).toBe(104);
+  expect(Number(end?.[1])).toBeGreaterThanOrEqual(64);
+  expect(Number(end?.[1])).toBeLessThan(80);
+  // Nothing after it is dotted.
+  expect(drawn("setLineDash").at(-1)?.[1]).toEqual([[]]);
+  expect(drawn("strokeRect").at(-1)?.[2].lineCap).toBe("butt");
+});
+
+it("marks the new place while they aren't on it, and the old one while they aren't on that", () => {
+  const boxes = (drawn: ReturnType<typeof draw>) =>
+    drawn("strokeRect").filter(([, args]) => `${args}` === "96,48,16,16").length;
+  const ghosts = (drawn: ReturnType<typeof draw>) =>
+    drawn("drawImage").filter(([, , style]) => Number(style.globalAlpha) < 1).length;
+  const to = { x: 6, y: 3 };
+  const there = moved(to).drawn;
+  expect([boxes(there), ghosts(there)]).toEqual([0, 1]);
+  const halfway = moved(to, 1, { lag: { x: -2, y: 0 } }).drawn;
+  expect([boxes(halfway), ghosts(halfway)]).toEqual([2, 1]);
+  const back = moved(to, 1, { lag: { x: -4, y: 3 } }).drawn;
+  expect([boxes(back), ghosts(back)]).toEqual([2, 0]);
+  // The path leads there all the while.
+  const path = (drawn: ReturnType<typeof draw>) => dots(drawn).map(([, args]) => args);
+  expect(path(back)).toEqual(path(there));
+});
+
+it("still draws the old place of someone without a sprite", () => {
+  const { drawn } = moved({ x: 6, y: 3 }, 1, { sprites: new Map() });
+  const [old] = drawn("arc");
+  expect(old?.[1].slice(0, 2)).toEqual([40, 104]);
+  expect(old?.[2].globalAlpha).toBeLessThan(0.7);
+});
+
+it.each([0.05, 0.5, 6])(
+  "points at the new place, also right beside the old one, at %sx",
+  (zoom) => {
+    for (const to of [
+      { x: 3, y: 6 },
+      { x: 2, y: 5 },
+      { x: 2, y: 7 },
+      { x: 1, y: 6 },
+    ]) {
+      const { drawn } = moved(to, zoom);
+      const tip = drawn("fill").length;
+      expect(tip).toBeGreaterThan(0);
+      // A leg without any length has no dots, and none go back.
+      const path = dots(drawn).map(([, args]) => args.map(Number));
+      const [from, end] = [path[0], path.at(-1)];
+      if (!from || !end) throw new Error("no path");
+      const along =
+        ((end[0] ?? 0) - (from[0] ?? 0)) * (to.x - 2) +
+        ((end[1] ?? 0) - (from[1] ?? 0)) * (to.y - 6);
+      expect(along).toBeGreaterThanOrEqual(0);
+    }
+  },
+);
+
+it("keeps the point of the path above a head that would hide it", () => {
+  const end = (height: number) => {
+    const [picked, ghost] = [person(2, 8), person(2, 1)];
+    const sprites = new Map([[picked, size(16, height)]]);
+    const drawn = draw(1, { marks: [picked], sprites, picked, move: { ghost, to: picked } });
+    return Number(dots(drawn).at(-1)?.[1][1]);
+  };
+  expect(end(16) - end(32)).toBe(16);
+});
+
+it("draws nothing extra for someone who hasn't moved", () => {
+  const who = person(6, 3, sees(3, "right"));
+  const drawn = draw(1, { marks: [who], picked: who, sprites: new Map([[who, size(16, 16)]]) });
+  expect(drawn("drawImage")).toHaveLength(2);
+  expect(drawn("setLineDash", "fill")).toEqual([]);
+  // The ring of the pick, dark and then in colour.
+  expect(drawn("strokeRect")).toHaveLength(2);
 });
 
 it("draws a picture onto its own canvas only once", () => {

@@ -21,7 +21,7 @@ import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, useMapState } from "./mapStore";
-import { sameSquare, standsAt } from "./place";
+import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
 import "./map.css";
 
@@ -93,6 +93,7 @@ export function MapViewer({
   const discards = useMapState(store, (state) => state.discards);
   const saved = useMapState(store, (state) => state.saved);
   const place = useMapState(store, (state) => state.place);
+  const showing = useMapState(store, (state) => state.showing);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
@@ -175,16 +176,18 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
-  /** With whoever is picked where your changes put them. */
+  const sides = useMemo(() => {
+    const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
+    return mark ? sidesOf(mark, place, draft, rev) : null;
+  }, [read, pickedKey, place, draft, rev]);
+  /** With whoever is picked as the side that is shown has them. */
   const shown = useMemo(() => {
-    const mark = place && read?.marks.find((mark) => markKey(mark) === refKey(place.ref));
-    if (!read || !place || !mark) return read;
-    // A newer version can have them elsewhere, before their record is read from it.
-    const at = standsAt(place, draft, place.rev === rev ? undefined : mark);
-    if (sameSquare(at, mark)) return read;
-    const marks = read.marks.map((each) => (each === mark ? { ...mark, ...at } : each));
-    return { ...read, marks };
-  }, [read, place, draft, rev]);
+    const side = sides?.[showing];
+    const mark = side && read?.marks.find((mark) => markKey(mark) === markKey(side));
+    if (!read || !mark || isDrawnAlike(mark, side)) return read;
+    return { ...read, marks: read.marks.map((each) => (each === mark ? side : each)) };
+  }, [read, sides, showing]);
+  const canCompare = draft.length > 0 && sides !== null && !isDrawnAlike(sides.now, sides.after);
   /** Asks first if that loses changes. `rowKey` is for a way back to the list. */
   const leave = (go: () => void, rowKey: string | null = null) => {
     const from = document.activeElement as HTMLElement | null;
@@ -367,6 +370,8 @@ export function MapViewer({
             unread={look.status === "error"}
             source={{ client, projectId, rev }}
             pickedKey={pickedKey}
+            sides={sides}
+            showing={showing}
             store={store}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
@@ -418,6 +423,7 @@ export function MapViewer({
                   capabilities={capabilities}
                   draft={draft}
                   discards={discards}
+                  canCompare={canCompare}
                   savedAs={saved?.key === pickedKey ? saved?.as : undefined}
                   store={store}
                   edits={edits}

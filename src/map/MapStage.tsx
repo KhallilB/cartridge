@@ -168,7 +168,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     scene = composeScene(art, look && { ...look, marks }, known, picked, focused, move);
     if (!picked || !key) walk = null;
     else {
-      if (walk?.key !== key) walk = standStill(key, moving?.from ?? picked);
+      if (walk?.key !== key) walk = standStill(key, picked);
       const path = move && !moving ? { from: move.ghost, to: move.to } : null;
       if (!isOnPath(walk, path))
         walk = takePath(walk, showing === side ? null : path, showing === "now");

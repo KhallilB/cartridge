@@ -20,6 +20,8 @@ export interface Drag {
   readonly key: string;
   readonly from: Square;
   readonly to: Square;
+  /** They left their square, and are moved also if they are dropped back on it. */
+  readonly away?: true;
   /** Let go before it was known whether they can be moved. */
   readonly dropped?: boolean;
 }
@@ -127,7 +129,7 @@ export const freePlace = ({ place }: MapState) => (place && !place.locked ? plac
 /** Writes the drag into the draft, once it is known which values that takes. */
 function finish(state: MapState): MapState {
   const { drag, draft } = state;
-  if (!drag || sameSquare(drag.from, drag.to)) return withDrag(state, null);
+  if (!drag || (!drag.away && sameSquare(drag.from, drag.to))) return withDrag(state, null);
   if (state.place === undefined) return withDrag(state, { ...drag, dropped: true });
   const place = freePlace(state);
   const left = withDrag(state, null);
@@ -190,17 +192,18 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       const { drag, place } = state;
       if (!drag || drag.dropped) return state;
       const to = place ? nearest(place, action.to) : action.to;
-      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to });
+      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to, away: true });
     }
     case "dragEnd":
       return finish(state);
     case "dragCancel":
       return withDrag(state, null);
     case "nudge": {
-      const { draft } = state;
+      const { draft, showing } = state;
       const place = freePlace(state);
       if (!place || state.drag) return state;
-      const at = standsAt(place, draft);
+      // From where they are seen, which is not where the changes put them on Now.
+      const at = standsAt(place, showing === "now" ? [] : draft);
       const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
       return sameSquare(at, to) ? state : withChange(state, moveTo(draft, place, to));
     }

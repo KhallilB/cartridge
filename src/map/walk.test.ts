@@ -58,10 +58,29 @@ it("leaves the path for somewhere else from where it is, at the speed it has", (
   expect(follow(left, { x: 0, y: 0 }).walk).toEqual(standStill("a", { x: 0, y: 0 }));
 });
 
-it("takes the path only from the end they stand on", () => {
+it("takes the path only from the end they stand on, and else leaves the one they are on", () => {
   const elsewhere = standStill("a", { x: 5, y: 5 });
-  expect(takePath(elsewhere, PATH, false)).toBe(elsewhere);
+  expect(takePath(elsewhere, PATH, false).path).toBeUndefined();
   expect(takePath(standStill("a", HOME), PATH, true).path).toBeUndefined();
+  let walk = takePath(standStill("a", THERE), PATH, true);
+  for (let i = 0; i < 6; i++) walk = step(walk, HOME);
+  const next = { from: HOME, to: { x: 0, y: 1 } };
+  const bent = takePath(walk, next, false);
+  expect([at(bent), bent.path]).toEqual([at(walk), undefined]);
+  const { seen, walk: end } = follow(bent, next.to);
+  let last = at(walk);
+  for (const now of seen) {
+    expect(Math.abs(now.x - last.x) + Math.abs(now.y - last.y)).toBeLessThan(2);
+    last = now;
+  }
+  expect(end).toEqual(standStill("a", next.to));
+});
+
+it("tells two paths from the same square apart", () => {
+  const walk = takePath(standStill("a", HOME), PATH, false);
+  expect(isOnPath(walk, { from: { ...HOME }, to: { ...THERE } })).toBe(true);
+  expect(isOnPath(walk, { from: HOME, to: { x: 6, y: 6 } })).toBe(false);
+  expect(isOnPath(walk, { from: { x: 2, y: 5 }, to: THERE })).toBe(false);
 });
 
 it("is there at once with reduced motion, also halfway", () => {

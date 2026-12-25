@@ -102,6 +102,13 @@ function changedMark(mark: MapMark, to: Square, { changed }: Place): MapMark {
   return { ...mark, ...to, picture, reach: is.place?.reach ?? undefined };
 }
 
+/** Whether an answer has a change that was taken back since. A place is known without one. */
+export function isOutdated({ edits, before }: PreviewRecord, asked: Fields): boolean {
+  const place = before.outcome?.place;
+  const isPlace = (name: string) => name === place?.x_field || name === place?.y_field;
+  return Object.keys(edits).some((name) => !isPlace(name) && !Object.hasOwn(asked, name));
+}
+
 /** Whoever is picked as the game has them, and as your changes do. */
 export type Sides = Readonly<Record<"now" | "after", MapMark>>;
 /** `mark` is from version `rev`, which their record may not have been read from yet. */

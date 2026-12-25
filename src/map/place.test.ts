@@ -7,6 +7,7 @@ import {
   type Place,
   groundAt,
   isDrawnAlike,
+  isOutdated,
   lightsOf,
   readPlace,
   sidesOf,
@@ -138,6 +139,14 @@ describe("sidesOf", () => {
     const { now, after } = sidesOf(cook, place({ changed: next }), [], 1);
     expect(after.picture).toBe(picture);
     expect(isDrawnAlike(now, after)).toBe(true);
+    // Their own one is seen, also when nothing else changes.
+    const look = sidesOf(
+      cook,
+      place({ changed: changed(picture, { ...picture, id: 5 }, reach) }),
+      [],
+      1,
+    );
+    expect(isDrawnAlike(look.now, look.after)).toBe(false);
   });
 
   it("goes by the map until their record is read from its version", () => {
@@ -147,7 +156,7 @@ describe("sidesOf", () => {
   });
 
   it("has one side for someone without a place, or with somebody else's", () => {
-    const other = place({ ref: { ...ref, id: "8" } });
+    const other = place({ ref: { ...ref, id: "8" }, x: { ...read.x, base: u8(9) } });
     for (const at of [null, undefined, other])
       expect(sidesOf(cook, at, draft, 1)).toEqual({ now: cook, after: cook });
   });
@@ -182,4 +191,10 @@ describe("lightsOf", () => {
     const { before, ...rest } = record(["col"]);
     expect(lights({ ...rest, before: { ...before, outcome: null } })).toEqual([]);
   });
+});
+
+it("tells an answer by a change taken back since, unless that only moved them", () => {
+  const answer = { ...preview(PLACE), edits: { col: u8(6), wage: u8(2) } } as PreviewRecord;
+  expect(isOutdated(answer, { wage: u8(3) })).toBe(false);
+  expect(isOutdated(answer, { col: u8(6) })).toBe(true);
 });

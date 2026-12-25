@@ -430,6 +430,13 @@ it("lights each part by its shape, not only its colour", () => {
     expect([lit, added.some((line) => / white$/.test(line))]).toEqual([lit, true]);
     expect([lit, added.length > 1]).toEqual([lit, true]);
   }
+  // The dots of the path are wider too.
+  const dotted = (...lit: Lit[]) =>
+    draw(1, { marks: [picked], picked, move, lit })("setLineDash", "stroke").findIndex(
+      ([name, , { lineWidth, strokeStyle }]) =>
+        name === "stroke" && lineWidth === 5 && `${strokeStyle}`.startsWith("rgba(255"),
+    );
+  expect([dotted() < 0, dotted("place") < 0]).toEqual([true, false]);
   // Only their own line of sight, and never without one.
   const other = person(1, 1, sees(3, "right"));
   const count = (lit: Lit[]) => draw(1, { marks: [other], picked: person(6, 3), lit })("stroke");

@@ -22,13 +22,13 @@ export const standStill = (key: string, { x, y }: Square): Walk => ({
   y: still(y),
 });
 
-/** Sends them along `path` if they rest at its other end. Without it they leave the one they are on. */
+/** Sends them along `path` if they rest at its other end. Else they leave the one they are on. */
 export function takePath(walk: Walk, path: Path | null, back: boolean): Walk {
-  if (!path) return { ...walk, path: undefined };
   const { x, y } = walk;
-  const start = back ? path.to : path.from;
-  const isThere = x.settled && y.settled && sameSquare({ x: x.value, y: y.value }, start);
-  return isThere ? { ...walk, path: { ...path, done: still(back ? 1 : 0) } } : walk;
+  const start = back ? path?.to : path?.from;
+  const isThere = start && x.settled && y.settled && sameSquare({ x: x.value, y: y.value }, start);
+  const taken = path && isThere ? { ...path, done: still(back ? 1 : 0) } : undefined;
+  return { ...walk, path: taken };
 }
 
 /** Whether they are on this path, in either direction. */

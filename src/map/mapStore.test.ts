@@ -160,12 +160,51 @@ describe("Moving someone", () => {
 
   it("changes nothing until the drag ends, and then only what moved", () => {
     const during = run(ready, start, to(6, 3));
-    expect(during.drag).toEqual({ key: bram.key, from: { x: 4, y: 3 }, to: { x: 6, y: 3 } });
+    const [from, there] = [
+      { x: 4, y: 3 },
+      { x: 6, y: 3 },
+    ];
+    expect(during.drag).toEqual({ key: bram.key, from, to: there, away: true });
     expect(during.draft).toBe(ready.draft);
     const after = run(during, { type: "dragEnd" });
     expect([after.drag, after.draft]).toEqual([null, draft({ col: u8(6) })]);
     // The same square again is nothing to draw.
     expect(run(during, to(6, 3))).toBe(during);
+  });
+
+  it("counts from where they are seen, also on Now", () => {
+    const show = (showing: "now" | "after"): MapAction => ({ type: "show", showing });
+    const end: MapAction = { type: "dragEnd" };
+    const now = run(ready, ...Array<MapAction>(5).fill(nudge(1, 0)), nudge(0, 1), show("now"));
+    expect(now.draft).toEqual(draft({ col: u8(9), line: u8(4) }));
+    const result = (...actions: MapAction[]) => {
+      const { draft, showing } = run(now, ...actions);
+      return [draft, showing];
+    };
+    expect(result(nudge(1, 0))).toEqual([draft({ col: u8(5) }), "after"]);
+    expect(result(start, to(6, 3), end)).toEqual([draft({ col: u8(6) }), "after"]);
+    // Dropped back where they are seen, they are there.
+    expect(result(start, to(6, 3), to(4, 3), end)).toEqual([[], "after"]);
+    // Neither a cancelled drag nor one that never left the square changes anything.
+    for (const actions of [
+      [start, to(6, 3), to(4, 3), { type: "dragCancel" } as const],
+      [start, to(4, 3), end],
+    ])
+      expect(result(...actions)).toEqual([now.draft, "now"]);
+    expect(result(show("after"), nudge(-1, 0))).toEqual([
+      draft({ col: u8(8), line: u8(4) }),
+      "after",
+    ]);
+  });
+
+  it("changes nothing with a key that goes past the edge of the map, also on Now", () => {
+    const edge = { ...place, x: { ...place.x, base: u8(1) } };
+    const now = run(open, { type: "place", key: bram.key, place: edge }, nudge(1, 0), nudge(1, 0), {
+      type: "show",
+      showing: "now",
+    });
+    expect(now.draft).toEqual(draft({ col: u8(3) }));
+    expect(run(now, nudge(-1, 0))).toBe(now);
   });
 
   it("stays inside the limits, by hand and by key", () => {

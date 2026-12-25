@@ -417,15 +417,17 @@ describe("leaving unsaved inspector edits", () => {
       await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
     });
 
-    it("asks before approving that suggestion's plain copy in Records", async () => {
+    it("doesn't ask when approving that same suggestion in Records, with its edits", async () => {
       const { committed } = await editInChat();
       await pick(/Game title/);
       const records = within(screen.getByLabelText("Records panel"));
-      const approve = await records.findByRole<HTMLButtonElement>("button", { name: "Approve" });
+      const approve = await records.findByRole<HTMLButtonElement>("button", {
+        name: "Approve with edits",
+      });
       await waitFor(() => expect(approve.disabled).toBe(false));
       fireEvent.click(approve);
-      expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
-      expect(committed).not.toHaveBeenCalled();
+      await waitFor(() => expect(committed).toHaveBeenCalledWith("p-own"));
+      expect(prompt()).toBeNull();
     });
 
     it("doesn't say saving the record loses its own edits, only the card's", async () => {
@@ -463,7 +465,7 @@ describe("leaving unsaved inspector edits", () => {
       expect(within(await screen.findByRole("dialog")).getByText(WORDS)).toBeTruthy();
     });
 
-    it("still warns about the record and its suggestion before leaving both", async () => {
+    it("warns about the record before leaving it, but not about its suggestion, which is kept", async () => {
       const { own } = await editInRecords();
       fireEvent.change(own, { target: { value: "200" } });
       await screen.findByText("1 change, not saved");
@@ -471,8 +473,7 @@ describe("leaving unsaved inspector edits", () => {
       const question = within(
         await screen.findByRole("dialog", { name: "Discard unsaved edits?" }),
       );
-      const words =
-        "Your changes to this record and your edits on the suggestion for Game title haven't been saved. Leaving now loses them.";
+      const words = "Your changes to this record haven't been saved. Leaving now loses them.";
       expect(question.getByText(words)).toBeTruthy();
       fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
       expect(await screen.findByRole("heading", { name: /Header Entry Point/ })).toBeTruthy();

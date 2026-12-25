@@ -415,7 +415,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                 "id": {"type": "string", "minLength": 1},
                 "project_id": {"type": "string", "minLength": 1},
                 "request_id": {"type": "string", "minLength": 1},
-                "target_revision": {"type": "integer", "minimum": 0},
+                "target_revision": {"type": "integer", "minimum": 0, "description": "The version to go back to. To undo only the latest change, use the version before it."},
                 "expected_revision": {"type": "integer", "minimum": 0}
             }
         }),

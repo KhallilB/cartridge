@@ -623,12 +623,10 @@ impl ProjectWriter {
         draft: ProposalDraft,
         target_revision: i64,
     ) -> Result<Proposal, RuntimeError> {
+        let made_for = draft.expected_revision;
         self.propose_with_check(draft, move |s, pid| {
-            let exists = s
-                .list_revisions(pid)?
-                .iter()
-                .any(|r| r.rev == target_revision);
-            exists.then_some(()).ok_or(Pe::NotFound)
+            let target = find_revision(s, pid, target_revision)?;
+            refuse_same_game(s, pid, made_for, &target.blob_sha256)
         })
         .await
     }
@@ -638,7 +636,8 @@ impl ProjectWriter {
         draft: ProposalDraft,
         rev: i64,
     ) -> Result<Proposal, RuntimeError> {
-        self.propose_revert(draft, rev).await
+        self.propose_with_check(draft, move |s, pid| find_revision(s, pid, rev).map(|_| ()))
+            .await
     }
 
     pub async fn propose_checkpoint_rewind(
@@ -646,10 +645,12 @@ impl ProjectWriter {
         draft: ProposalDraft,
         checkpoint_id: String,
     ) -> Result<Proposal, RuntimeError> {
+        let made_for = draft.expected_revision;
         self.propose_with_check(draft, move |s, pid| {
-            s.lookup_checkpoint(pid, &checkpoint_id)?
-                .map(|_| ())
-                .ok_or(Pe::NotFound)
+            let (_, sha256) = s
+                .lookup_checkpoint(pid, &checkpoint_id)?
+                .ok_or(Pe::NotFound)?;
+            refuse_same_game(s, pid, made_for, &sha256)
         })
         .await
     }
@@ -1089,11 +1090,27 @@ fn build_page<T: Serialize>(
 }
 
 fn head_revision(store: &ProjectStore, proj: &Project) -> StoreResult<Revision> {
-    store
-        .list_revisions(&proj.id)?
-        .into_iter()
-        .find(|r| r.rev == proj.head_rev)
-        .ok_or(Pe::NotFound)
+    find_revision(store, &proj.id, proj.head_rev)
+}
+
+fn find_revision(store: &ProjectStore, pid: &str, rev: i64) -> StoreResult<Revision> {
+    let mut revisions = store.list_revisions(pid)?.into_iter();
+    revisions.find(|r| r.rev == rev).ok_or(Pe::NotFound)
+}
+
+/// Compares with the version the suggestion was made for, so a repeated request still finds it.
+fn refuse_same_game(
+    store: &ProjectStore,
+    pid: &str,
+    made_for: i64,
+    sha256: &str,
+) -> StoreResult<()> {
+    if find_revision(store, pid, made_for)?.blob_sha256 != sha256 {
+        return Ok(());
+    }
+    Err(Pe::InvalidInput(format!(
+        "Version {made_for} is already the same as that one, so going back to it changes nothing. To undo the latest change, choose the version before it."
+    )))
 }
 
 fn publish_after_commit<T: serde::Serialize>(

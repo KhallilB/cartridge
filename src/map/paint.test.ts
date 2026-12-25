@@ -34,11 +34,14 @@ interface Options {
   readonly sprites?: ReadonlyMap<MapMark, HTMLCanvasElement>;
   readonly picked?: MapMark;
   readonly focused?: MapMark;
+  readonly camera?: Readonly<{ cx: number; cy: number }>;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
 /** Every drawing call at a zoom, with the map's corner at the canvas's own. */
-function draw(zoom: number, { marks = [], sprites = new Map(), picked, focused }: Options = {}) {
+function draw(zoom: number, options: Options = {}) {
+  const { marks = [], sprites = new Map(), picked, focused } = options;
+  const { camera = { cx: 80, cy: 80 } } = options;
   const calls: Call[] = [];
   const style: Record<string, unknown> = { imageSmoothingEnabled: true };
   const context = new Proxy(style, {
@@ -52,7 +55,7 @@ function draw(zoom: number, { marks = [], sprites = new Map(), picked, focused }
   vi.spyOn(canvas, "getContext").mockReturnValue(context as unknown as null);
   const scene = composeScene(ART, lookOf(marks), sprites, picked, focused);
   const clear = { x: 0, y: 0, w: 160 * zoom, h: 160 * zoom };
-  paintMap(canvas, scene, { cx: 80, cy: 80, zoom }, clear, 1);
+  paintMap(canvas, scene, { ...camera, zoom }, clear, 1);
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
 const LEAD = "rgb(1, 2, 3)";
@@ -119,17 +122,19 @@ it("draws doors, signs and items over the people in front of them", () => {
   expect(drawn("strokeRect").at(-1)?.[1]).toEqual([3 * 32 + 8, 3 * 32 + 8, 16, 16]);
 });
 
-it("rings whoever is picked in the project's colour, with a dark edge, over their sprite", () => {
+it("rings whoever is picked in the project's colour, with a dark edge, around their sprite", () => {
   const who = person(3, 3);
   const options = { marks: [who, door(3, 3)], sprites: new Map([[who, size(16, 32)]]) };
   expect(draw(2, options)("strokeRect").some(([, , s]) => s.strokeStyle === LEAD)).toBe(false);
   const drawn = draw(2, { ...options, picked: who });
   const [edge, ring] = drawn("strokeRect").slice(-2);
+  // Two pixels outside a sprite two squares tall, and painted before it.
   expect(ring?.[2]).toMatchObject({ strokeStyle: LEAD, lineWidth: 2 });
-  expect(ring?.[1]).toEqual([97, 97, 30, 30]);
+  expect(ring?.[1]).toEqual([94, 62, 36, 68]);
   expect(edge?.[1]).toEqual(ring?.[1]);
   expect(edge?.[2].lineWidth).toBeGreaterThan(2);
-  expect(drawn("drawImage", "strokeRect").at(-1)?.[0]).toBe("strokeRect");
+  const order = drawn("drawImage", "strokeRect", "fillRect", "arc").map(([name]) => name);
+  expect(order.slice(-4)).toEqual(["fillRect", "strokeRect", "strokeRect", "drawImage"]);
 });
 
 it("says how many people share a square, as one hides the other", () => {
@@ -140,8 +145,75 @@ it("says how many people share a square, as one hides the other", () => {
   expect(said([door(1, 1), person(1, 1, { record: { schema_id: "people", id: "c" } })])).toEqual([
     "3",
   ]);
-  // There is no room to read it on a small square.
-  expect(said([], 0.5)).toEqual([]);
+  expect(said([], 0.5)).toEqual(["2"]);
+  // There is no room to read it on a map smaller than that.
+  expect(said([], 0.4)).toEqual([]);
+});
+
+it("puts the number beside the sprites and their rings, inside the stage", () => {
+  const at = (x: number, y: number, zoom: number, ringed = {}) => {
+    const marks = ["a", "b"].map((id) => person(x, y, { record: { schema_id: "p", id } }));
+    const sprites = new Map(marks.map((mark) => [mark, size(16, 32)]));
+    const [mark] = marks;
+    const options = { marks, sprites, ...("pick" in ringed && { picked: mark }) };
+    const drawn = draw(zoom, { ...options, ...("focus" in ringed && { focused: mark }) });
+    // The last one, as the pick has a fill of its own.
+    return drawn("fillRect").at(-1)?.[1];
+  };
+  for (const zoom of [0.5, 1, 3]) {
+    const box = 16 * zoom;
+    expect(at(4, 4, zoom)).toEqual([5 * box, 3 * box, 12, 12]);
+    expect(at(4, 4, zoom, { pick: 1 })).toEqual([5 * box + 4, 3 * box - 4, 12, 12]);
+    expect(at(4, 4, zoom, { pick: 1, focus: 1 })).toEqual([5 * box + 8, 3 * box - 8, 12, 12]);
+    // On the other side at the right edge, and pushed down at the top.
+    expect(at(9, 0, zoom)).toEqual([9 * box - 12, 0, 12, 12]);
+  }
+});
+
+/** Two people on one square, others around them, and a stage of `size` that starts at `from`. */
+const numbered = (zoom: number, others: readonly MapMark[], at = [4, 4], from = [0, 0]) => {
+  const [x = 0, y = 0] = at;
+  const crowd = ["a", "b"].map((id) => person(x, y, { record: { schema_id: "p", id } }));
+  const marks = [...crowd, ...others];
+  const people = marks.filter(({ kind }) => kind === "person");
+  const sprites = new Map(people.map((mark) => [mark, size(16, 32)]));
+  const [left = 0, top = 0] = from;
+  return draw(zoom, { marks, sprites, camera: { cx: left + 80, cy: top + 80 } })("fillRect").map(
+    ([, args]) => args,
+  );
+};
+
+it("draws a number only while some of its people are in view", () => {
+  // They are painted from 64,48 to 80,80 on the map, and 160 by 160 of it is in view.
+  for (const away of [
+    [0, 80],
+    [80, 0],
+    [-96, 0],
+    [0, -112],
+  ]) {
+    expect(numbered(2, [], [4, 4], away)).toEqual([]);
+    const nearly = away.map((by) => by - Math.sign(by));
+    const [x = -1, y = -1] = (numbered(2, [], [4, 4], nearly)[0] ?? []) as number[];
+    // All of the number is inside.
+    expect([x >= 0, y >= 0, x <= 320 - 12, y <= 320 - 12]).toEqual([true, true, true, true]);
+  }
+});
+
+it("keeps the number off those around them, while there is a free side", () => {
+  const [right, left] = [person(5, 4), person(3, 4)];
+  const [above, below] = [person(4, 2), person(4, 6)];
+  for (const zoom of [0.5, 1]) {
+    const box = 16 * zoom;
+    const [across, up] = [4 * box, 3 * box];
+    const at = (...others: MapMark[]) => numbered(zoom, others)[0]?.slice(0, 2);
+    expect(at()).toEqual([across + box, up]);
+    expect(at(right)).toEqual([across - 12, up]);
+    expect(at(door(5, 3))).toEqual([across - 12, up]);
+    expect(at(right, left)).toEqual([across + box / 2 - 6, up - 12]);
+    expect(at(right, left, above)).toEqual([across + box / 2 - 6, up + 2 * box]);
+    // Nowhere is free, so it stays where you expect it.
+    expect(at(right, left, above, below)).toEqual([across + box, up]);
+  }
 });
 
 it("draws a clear ring around what has focus, also at the edge of the map", () => {
@@ -150,8 +222,8 @@ it("draws a clear ring around what has focus, also at the edge of the map", () =
     draw(2, { marks, focused, picked })("strokeRect").at(-1);
   expect(ring(undefined)).toBeUndefined();
   const [x, y, w, h] = ring(marks[1])?.[1] as number[];
-  expect([x, y]).toEqual([4 * 32 - 3, 4 * 32 - 3]);
-  expect([w, h]).toEqual([38, 38]);
+  expect([x, y]).toEqual([4 * 32 - 6, 4 * 32 - 6]);
+  expect([w, h]).toEqual([44, 44]);
   const [left, top] = ring(marks[0])?.[1] as number[];
   expect(Math.min(left ?? 0, top ?? 0)).toBeGreaterThan(0);
   // Larger than the pick's ring and in another colour, so each is seen beside the other.
@@ -174,6 +246,24 @@ it("draws a line for each way someone looks", () => {
   expect(to?.[0]).toBeLessThan(8 * 16);
 });
 
+it("shows the end of a short line behind someone's own head, on both sides of it", () => {
+  const ends = (squares: number, height: number) => {
+    const who = person(4, 4, sees(squares, "up"));
+    const drawn = draw(2, { marks: [who], sprites: new Map([[who, size(16, height)]]) });
+    return [drawn("moveTo")[1]?.[1][0], drawn("lineTo")[1]?.[1][0]].map(Number);
+  };
+  // The sprite is painted from 128 to 160.
+  const [from = 0, to = 0] = ends(1, 32);
+  expect([Math.min(from, to), Math.max(from, to)]).toEqual([118, 170]);
+  for (const [squares, height] of [
+    [3, 32],
+    [1, 16],
+  ] as const) {
+    const [a = 0, b = 0] = ends(squares, height);
+    expect([Math.min(a, b), Math.max(a, b)]).toEqual([136, 152]);
+  }
+});
+
 it("draws no line when sight isn't known", () => {
   expect(draw(1, { marks: [person(4, 4), door(1, 1)] })("moveTo", "lineTo")).toEqual([]);
   // Nor for someone who looks straight at the edge.
@@ -188,7 +278,14 @@ it("draws the picked person's line stronger, and last", () => {
   const [plain = 0, mine = 0] = [widths().at(-1), widths(marks[0]).at(-1)];
   expect(mine).toBeGreaterThan(plain);
   const strokes = draw(1, { marks, sprites, picked: marks[0] })("stroke");
-  expect(strokes.at(-1)?.[2].strokeStyle).toBe(LEAD);
+  // Dark and light for everyone else, then dark and the project's colour for the pick.
+  expect(strokes.map(([, , style]) => style.strokeStyle === LEAD)).toEqual([
+    false,
+    false,
+    false,
+    true,
+  ]);
+  expect(strokes.map(([, , style]) => style.lineWidth)).toEqual([3, 1, 5, 3]);
 });
 
 it("draws a picture onto its own canvas only once", () => {

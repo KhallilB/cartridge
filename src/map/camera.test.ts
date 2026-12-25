@@ -115,6 +115,23 @@ describe("Where the camera rests", () => {
     expect(keepOnMap(far, rect(0, 0, 64, 480), CLEAR)).toEqual({ cx: 32, cy: 50, zoom: 2 });
   });
 
+  it("rests beyond the map only as far as something is painted there", () => {
+    const room = rect(0, -20, 645, 500);
+    const at = (cx: number, cy: number, map = MAP, area = room) => {
+      const kept = keepOnMap({ cx, cy, zoom: 2 }, map, CLEAR, area);
+      return [kept.cx, kept.cy];
+    };
+    expect(at(9000, -9000)).toEqual([570, 30]);
+    expect(at(-9000, 9000)).toEqual([75, 430]);
+    expect(at(568, 35)).toEqual([568, 35]);
+    // A map 90 tall fits in 100. Its middle stays allowed, and a head on top may be shown too.
+    const low = rect(0, 0, 640, 90);
+    const cy = (from: number, over: number) =>
+      at(200, from, low, rect(0, -over, 640, 90 + over))[1];
+    expect([cy(45, 9), cy(-9000, 9), cy(9000, 9)]).toEqual([45, 41, 45]);
+    expect([cy(45, 30), cy(-9000, 30), cy(9000, 30)]).toEqual([45, 20, 45]);
+  });
+
   it("pans by screen pixels, and says when it is at the edge", () => {
     const camera = { cx: 300, cy: 200, zoom: 2 };
     expect(pan(camera, MAP, CLEAR, 40, -20)).toEqual({ cx: 320, cy: 190, zoom: 2 });

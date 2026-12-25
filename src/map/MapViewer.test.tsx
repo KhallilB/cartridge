@@ -162,16 +162,16 @@ describe("Picking on a map", () => {
     await row(/MOSS WARDEN/);
     for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
-    // On square 2, 4 from 32 to 48 across. 50 of the map's pixels fit on each side.
+    // On square 2, 4 from 32 to 48 across. 50 of the map's pixels fit on each side, 2 of them for the rings.
     fireEvent.click(await row(/MOSS WARDEN/));
-    expect(camera()).toEqual({ cx: 82, cy: 64, zoom: 4 });
+    expect(camera()).toEqual({ cx: 80, cy: 64, zoom: 4 });
     const moss = await row(/MOSS WARDEN/);
     moss.focus();
     fireEvent.keyDown(moss, { key: "ArrowDown" });
     expect(picked()).toEqual(["Keeper of the Lower Lantern Stair"]);
-    expect(camera()).toEqual({ cx: 94, cy: 64, zoom: 4 });
+    expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
     fireEvent.click(await row(/^Sign/));
-    expect(camera()).toEqual({ cx: 94, cy: 64, zoom: 4 });
+    expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
     // Picking on the map never moves it.
     const before = camera();
     fireEvent.click(await canvas(), { clientX: 1, clientY: 160 });
@@ -334,6 +334,29 @@ describe("Reaching the map with the keyboard", () => {
     fireEvent.click(door);
     fireEvent.click(skip);
     expect(document.activeElement).toBe(door);
+  });
+
+  it("clears the pick with Escape on either way past the map, before it closes the panel", async () => {
+    openMap();
+    const moss = await row(/MOSS WARDEN/);
+    for (const name of ["Skip to the list", "Skip to the map"]) {
+      const skip = screen.getByRole("button", { name });
+      fireEvent.click(moss);
+      expect(fireEvent.keyDown(skip, { key: "Escape" })).toBe(false);
+      expect(picked()).toEqual([]);
+      expect(fireEvent.keyDown(skip, { key: "Escape" })).toBe(true);
+    }
+  });
+
+  it("skips the marks on the way back from the list too", async () => {
+    openMap();
+    const first = await row(/MOSS WARDEN/);
+    const back = screen.getByRole("button", { name: "Skip to the map" });
+    const last = onMap().at(-1)?.button as HTMLElement;
+    expect(last.compareDocumentPosition(back)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(back.compareDocumentPosition(first)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(back);
+    expect(document.activeElement).toBe(await canvas());
   });
 
   const without = (...gone: string[]) =>

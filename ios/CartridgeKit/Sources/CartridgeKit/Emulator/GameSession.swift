@@ -20,7 +20,9 @@ public enum PauseReason: Equatable, Sendable {
   }
 
   public private(set) var state = State.paused(.leftApp)
-  public private(set) var notice: Notice?
+  /// The most serious one not dismissed yet.
+  public var notice: Notice? { notices.first }
+  private var notices: [Notice] = []
 
   /// The screen, a controller and a keyboard write here.
   @ObservationIgnored public var input = InputMixer() {
@@ -50,35 +52,33 @@ public enum PauseReason: Equatable, Sendable {
   public init(game: Data, files: SaveFiles, clock: Int64? = nil) throws {
     self.files = files
     gameSHA256 = Data(SHA256.hash(data: game))
+    // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
+    let core = try GameCore(game: game, clock: clock)
     var kept = try files.load(gameSHA256: gameSHA256)
-    let core = try Self.open(game, &kept, files: files, clock: clock)
-    if kept.momentSetAside { notice = .momentSetAside }
-    if kept.saveSetAside { notice = .saveSetAside }
+    try Self.goOn(core, &kept, files: files)
     number = kept.number
     loop = GameLoop(core: core)
     sound = loop.sound
+    if kept.saveSetAside { notices.append(.saveSetAside) }
+    if kept.momentSetAside { notices.append(.momentSetAside) }
   }
 
   isolated deinit { loop.finish() }
 
-  /// Off the main actor's hands, so the game's thread can have it.
-  private nonisolated static func open(
-    _ game: Data, _ kept: inout SaveFiles.Loaded, files: SaveFiles, clock: Int64?
-  ) throws -> sending GameCore {
-    let core = try GameCore(game: game, clock: clock)
+  /// From the moment if there is one, or else from the save.
+  private nonisolated static func goOn(_ core: GameCore, _ kept: inout SaveFiles.Loaded, files: SaveFiles) throws {
     if let moment = kept.moment {
       do {
         try core.resume(moment)
         // A moment holds no picture. Play one frame for it, then go back.
         core.run(keys: [])
         try core.resume(moment)
-        return core
+        return
       } catch {
         try files.setMomentAside(&kept)
       }
     }
     if let save = kept.save { try core.install(save: save) }
-    return core
   }
 
   public func resume() {
@@ -97,7 +97,8 @@ public enum PauseReason: Equatable, Sendable {
     send()
   }
 
-  public func dismissNotice() { notice = nil }
+  /// Shows the next one, if there is one.
+  public func dismissNotice() { notices = Array(notices.dropFirst()) }
 
   /// Pauses, lets go of every key and returns once the save and the moment are on disk.
   public func leaveForeground() {
@@ -106,7 +107,7 @@ public enum PauseReason: Equatable, Sendable {
     do {
       try keep()
     } catch {
-      notice = .notKept
+      if !notices.contains(.notKept) { notices.append(.notKept) }
     }
   }
 

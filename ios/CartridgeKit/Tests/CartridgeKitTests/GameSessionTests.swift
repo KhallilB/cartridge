@@ -265,6 +265,31 @@ private let counter = Data(
     #expect(hasRead(0xFF, screen))
   }
 
+  @Test(arguments: [true, false]) func aDamagedSaveIsToldBeforeAMomentThatIsNoGoodEither(isRefused: Bool) throws {
+    try folder.files.write(save: Data([1, 2, 3]), number: 1)
+    try folder.damage("save")
+    try writeRefusedMoment(save: Data(), number: 1)
+    if !isRefused { try folder.damage("moment") }
+    let session = try open(Data(batteryGame)).session
+    #expect(session.notice == .saveSetAside)
+    session.dismissNotice()
+    #expect(session.notice == .momentSetAside)
+    session.dismissNotice()
+    #expect(session.notice == nil)
+  }
+
+  @Test func aDamagedSaveIsStillNewsAfterAnOpeningThatFailed() throws {
+    try folder.files.write(save: Data([1, 2, 3]), number: 1)
+    try folder.damage("save")
+    let moment = folder.url.appending(path: "moment")
+    try writeRefusedMoment(save: Data(), number: 1)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: moment.path)
+    #expect(throws: SaveFiles.Failure.system(EACCES)) { try open(Data(batteryGame)) }
+    try FileManager.default.removeItem(at: moment)
+    #expect(throws: GameCoreError.notAGame) { try open(Data([1, 2, 3])) }
+    #expect(try open(Data(batteryGame)).session.notice == .saveSetAside)
+  }
+
   @Test func aKeyPressedWhilePausedDoesNothingOnceTheGameGoesOn() throws {
     let session = try GameSession(game: counter, files: folder.files)
     session.input.touch(.a, at: 1)

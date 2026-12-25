@@ -54,8 +54,8 @@ public enum PauseReason: Equatable, Sendable {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
-    var kept = try files.load(gameSHA256: gameSHA256)
-    try Self.goOn(core, &kept, files: files)
+    let kept = try files.load(gameSHA256: gameSHA256) { try Self.goOn(core, from: $0) }
+    if kept.moment == nil, let save = kept.save { try core.install(save: save) }
     keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
@@ -69,23 +69,14 @@ public enum PauseReason: Equatable, Sendable {
     keeper.finish()
   }
 
-  /// From the moment if there is one, or else from the save.
-  private nonisolated static func goOn(_ core: GameCore, _ kept: inout SaveFiles.Loaded, files: SaveFiles) throws {
-    if let moment = kept.moment {
-      do {
-        // mGBA sets the game's clock from its save only as the game restarts.
-        if !moment.save.isEmpty { try core.install(save: moment.save) }
-        try core.resume(moment)
-        // A moment holds no picture. Play one frame for it, then go back.
-        core.run(keys: [])
-        core.dropSound()
-        try core.resume(moment)
-        return
-      } catch {
-        try files.setMomentAside(&kept)
-      }
-    }
-    if let save = kept.save { try core.install(save: save) }
+  private nonisolated static func goOn(_ core: GameCore, from moment: Moment) throws {
+    // mGBA sets the game's clock from its save only as the game restarts.
+    if !moment.save.isEmpty { try core.install(save: moment.save) }
+    try core.resume(moment)
+    // A moment holds no picture. Play one frame for it, then go back.
+    core.run(keys: [])
+    core.dropSound()
+    try core.resume(moment)
   }
 
   public func resume() {

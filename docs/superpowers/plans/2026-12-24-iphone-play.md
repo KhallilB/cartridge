@@ -377,8 +377,8 @@ public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft
 public struct SaveFiles: Sendable { public init(folder: URL)
   public func write(save: Data, number: UInt64) throws         // one folder for each game
   public func write(moment: Moment, number: UInt64) throws
-  public func load(gameSHA256: Data) throws -> Loaded          // the newest good save, and a moment to go on from
-  public func setMomentAside(_: inout Loaded) throws }         // for one the emulator turns down; its save is written first
+  // The newest good save, and a moment to go on from. `play` tries the moment before any file moves.
+  public func load(gameSHA256: Data, play: (Moment) throws -> Void) throws -> Loaded }
 ```
 
 `resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back. The moment is written first, since it holds the save too.

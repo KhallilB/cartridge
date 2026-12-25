@@ -243,6 +243,25 @@ private let counter = Data(
     #expect(hasRead(0x5A, screen))
   }
 
+  @Test func aDamagedSaveIsStillNewsWhenARefusedMomentsSaveCantBeWritten() throws {
+    try folder.files.write(save: Data([1, 2, 3]), number: 1)
+    try folder.damage("save")
+    try writeRefusedMoment(save: Data(repeating: 0x5A, count: 32 * 1024), number: 2)
+    let before = (folder.bytes("save"), folder.bytes("moment"))
+    let inTheWay = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    #expect(throws: (any Error).self) { try open(Data(batteryGame)) }
+    let isUntouched = folder.bytes("save") == before.0 && folder.bytes("moment") == before.1
+    #expect(isUntouched)
+
+    try FileManager.default.removeItem(at: inTheWay)
+    let session = try open(Data(batteryGame)).session
+    #expect(session.notice == .saveSetAside)
+    session.dismissNotice()
+    #expect(session.notice == .momentSetAside)
+    #expect(try folder.files.load(gameSHA256: Data(count: 32)).save?.first == 0x5A)
+  }
+
   @Test func aRefusedMomentWithoutASaveStartsTheGameAfresh() async throws {
     try writeRefusedMoment(save: Data(), number: 1)
     let screen = try open(Data(batteryGame))

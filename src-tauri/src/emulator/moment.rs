@@ -46,6 +46,17 @@ impl fmt::Display for MomentError {
 impl std::error::Error for MomentError {}
 
 impl Moment {
+    /// A moment this app's emulator can go on from.
+    pub fn new(game_sha256: [u8; 32], save: Vec<u8>, state: Vec<u8>) -> Self {
+        Self {
+            game_sha256,
+            mgba_commit: MGBA_COMMIT,
+            state_version: state_version(),
+            save,
+            state,
+        }
+    }
+
     pub fn to_bytes(&self) -> Vec<u8> {
         let numbers = [
             self.state_version,

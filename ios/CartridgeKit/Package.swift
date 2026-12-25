@@ -9,6 +9,7 @@ let package = Package(
     // Made by ios/scripts/build-core.sh.
     .binaryTarget(name: "CartridgeCore", path: "../build/CartridgeCore.xcframework"),
     .target(name: "CartridgeKit", dependencies: ["CartridgeCore"]),
+    .executableTarget(name: "moment-probe", dependencies: ["CartridgeKit"]),
     .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
   ]
 )

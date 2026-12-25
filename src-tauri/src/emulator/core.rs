@@ -55,6 +55,22 @@ impl std::error::Error for EmulatorError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreState(pub(super) Vec<u64>);
 
+impl CoreState {
+    /// As a [`Moment`](super::moment::Moment) keeps it. A core refuses one of the wrong length.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let word = |part: &[u8]| {
+            let mut whole = [0; 8];
+            whole[..part.len()].copy_from_slice(part);
+            u64::from_ne_bytes(whole)
+        };
+        Self(bytes.chunks(8).map(word).collect())
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|word| word.to_ne_bytes()).collect()
+    }
+}
+
 /// Swappable backend interface isolating C FFI (or an out-of-process worker) from the runtime.
 pub trait EmulatorCore: Send {
     fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<(), EmulatorError>;

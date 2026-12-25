@@ -1,5 +1,6 @@
 use std::array;
 
+use crate::emulator::core::CoreState;
 use crate::emulator::mgba_ffi::{built_commit, state_version};
 use crate::emulator::moment::{Moment, MomentError, MAX_SAVE_BYTES, MAX_STATE_BYTES};
 
@@ -69,6 +70,13 @@ fn a_moment_cut_short_anywhere_is_refused() {
         let read = Moment::from_bytes(&EXAMPLE[..length]);
         assert_eq!(read, Err(expected), "{length} bytes");
     }
+}
+
+#[test]
+fn a_running_games_state_survives_being_bytes() {
+    let state = CoreState((0..5).map(|word| word * 0x0102_0304_0506_0708).collect());
+    assert_eq!(state.to_bytes().len(), 40);
+    assert_eq!(CoreState::from_bytes(&state.to_bytes()), state);
 }
 
 #[test]

@@ -60,7 +60,8 @@ PR CI stays fast by running Ubuntu-only checks by default and gating the heavier
 
 | Workflow | Runners | Runs on PR when… | Runs on `main` |
 | --- | --- | --- | --- |
-| `ci-frontend.yml` | `ubuntu-latest` | `src/**`, `index.html`, `package*.json`, `tsconfig.json`, `vite.config.ts`, `biome.json` | Yes (+ `npm run build`) |
+| `ci-ios.yml` | `macos-latest` | `ios/**`, `third_party/**`, `fixtures/{shared,play_test}/**`, `src-tauri/src/emulator/**` | Same paths |
+| `ci-frontend.yml` | `ubuntu-latest` | `src/**`, `fixtures/shared/**`, `scripts/**`, `index.html`, `package*.json`, `tsconfig.json`, `vite.config.ts`, `biome.json` | Yes (+ `npm run build`) |
 | `ci-rust.yml` | `ubuntu-latest` | `Cargo.*`, `rust-toolchain.toml`, `src-tauri/**`, `crates/**`, `profiles/**`, `fixtures/**`, `third_party/**` | Yes |
 | `ci-cross-platform.yml` | `macos-latest`, `windows-latest` | Native/FFI paths only: `third_party/**`, `rust-toolchain.toml`, `src-tauri/build.rs`, `src-tauri/wrapper.h`, `src-tauri/src/emulator/**` | Always (+ `workflow_dispatch`) |
 

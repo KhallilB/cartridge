@@ -9,6 +9,14 @@ description = "Single-binary Tauri v2 + pure-Rust retro ROM workbench"
 name = "cartridge_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Opens the made-up games, and what only they may use, to the example below.
+made-up-games = []
+
+[[example]]
+name = "moment_probe"
+required-features = ["made-up-games"]
+
 [build-dependencies]
 bindgen = "0.72"
 cmake = "0.1"

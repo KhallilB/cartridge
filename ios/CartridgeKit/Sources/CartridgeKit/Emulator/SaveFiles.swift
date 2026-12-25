@@ -107,9 +107,12 @@ public struct SaveFiles: Sendable {
   }
 
   private func read(_ kind: Kind) throws -> Read {
-    let place = folder.appending(path: kind.name)
-    guard FileManager.default.fileExists(atPath: place.path) else { return .missing }
-    let file = try FileHandle(forReadingFrom: place)
+    let file: FileHandle
+    do {
+      file = try opened(folder.appending(path: kind.name))
+    } catch Failure.system(ENOENT) {
+      return .missing
+    }
     defer { try? file.close() }
     let header = kind.magic.count + Self.checksumBytes
     let bytes = try file.read(upToCount: header + Self.numberBytes + kind.maxBytes + 1) ?? Data()
@@ -158,12 +161,19 @@ public struct SaveFiles: Sendable {
   }
 
   private func sync(_ place: URL) throws {
+    let file = try opened(place)
+    defer { try? file.close() }
+    // After fsync alone, a dead battery can still empty the drive's own memory.
+    if fcntl(file.fileDescriptor, F_FULLFSYNC) == 0 { return }
+    guard [ENOTSUP, ENOTTY, EINVAL].contains(errno), fsync(file.fileDescriptor) == 0 else {
+      throw Failure.system(errno)
+    }
+  }
+
+  private func opened(_ place: URL) throws -> FileHandle {
     let file = open(place.path, O_RDONLY)
     guard file >= 0 else { throw Failure.system(errno) }
-    defer { close(file) }
-    // After fsync alone, a dead battery can still empty the drive's own memory.
-    if fcntl(file, F_FULLFSYNC) == 0 { return }
-    guard [ENOTSUP, ENOTTY, EINVAL].contains(errno), fsync(file) == 0 else { throw Failure.system(errno) }
+    return FileHandle(fileDescriptor: file, closeOnDealloc: true)
   }
 
   private func newFile(_ kind: Kind) -> URL { folder.appending(path: "\(kind.name).new") }

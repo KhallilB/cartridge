@@ -150,9 +150,33 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     #expect(folder.names.isEmpty)
   }
 
-  @Test func aSaveThatCantBeReadStopsEverything() throws {
-    try FileManager.default.createDirectory(
-      at: folder.url.appending(path: "save"), withIntermediateDirectories: true)
-    #expect(throws: (any Error).self) { try folder.files.load(gameSHA256: game) }
+  @Test(arguments: ["save", "moment"]) func aFileThatCantBeReadStopsEverything(name: String) throws {
+    try folder.files.write(moment: moment(save: old), number: 1)
+    try folder.files.write(save: new, number: 2)
+    let other = name == "save" ? "moment" : "save"
+    let damaged = try folder.damage(other)
+    let place = folder.url.appending(path: name)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: place.path)
+    #expect(throws: SaveFiles.Failure.system(EACCES)) { try folder.files.load(gameSHA256: game) }
+    #expect(folder.names == ["moment", "save"], "nothing moved, so the damage is still news next time")
+
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: place.path)
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(folder.bytes("\(other).damaged-1") == damaged)
+    #expect(name == "save" ? kept.momentSetAside : kept.saveSetAside)
+    #expect(kept.save == (name == "save" ? new : old))
+  }
+
+  /// A file that can't even be looked for isn't a missing one.
+  @Test func aFolderThatCantBeSearchedStopsEverything() throws {
+    try folder.files.write(save: new, number: 1)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder.url.path)
+    #expect(throws: SaveFiles.Failure.system(EACCES)) { try folder.files.load(gameSHA256: game) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.url.path)
+    #expect(try folder.files.load(gameSHA256: game).save == new)
+
+    let file = Folder()
+    try Data().write(to: file.url)
+    #expect(throws: SaveFiles.Failure.system(ENOTDIR)) { try file.files.load(gameSHA256: game) }
   }
 }

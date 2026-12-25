@@ -131,6 +131,32 @@ final class PlayTests: XCTestCase {
     waitUntilHeard()
   }
 
+  @MainActor func testTheControllerIsDrawnOnlyWhileItMoves() {
+    /// Waits until it stops, while the game goes on.
+    func expectRest() {
+      wait("the controller is drawn") { self.report("drawn") > 0 }
+      wait("the controller comes to rest") {
+        let before = self.report("drawn")
+        self.waitUntilPlaying()
+        return self.report("drawn") == before
+      }
+    }
+    open()
+    waitUntilPlaying()
+    expectRest()
+    let before = report("drawn")
+    app.buttons["A"].tap()
+    wait("a key moves") { self.report("drawn") > before }
+    expectRest()
+
+    let drawn = report("drawn")
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    wait("it is drawn again") { self.report("drawn") > drawn }
+    expectRest()
+  }
+
   // MARK: Stopping
 
   @MainActor func testTheRoundKeyPausesAndAnyKeyPlaysOn() {

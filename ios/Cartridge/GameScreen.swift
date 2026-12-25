@@ -29,17 +29,21 @@ private struct OpenGame: View {
   let player: Player
   let session: GameSession
   let picture: GamePicture
+  @State private var areKeysDown = false
 
   var body: some View {
     GeometryReader { room in
       let safe = room.safeAreaInsets
+      let size = CGSize(
+        width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom)
       let layout = ControllerLayout(
-        size: CGSize(
-          width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom),
+        size: size,
         safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
       let isAttached = player.controllers.active != nil
-      let frame = isAttached ? layout.attachedGameFrame : layout.gameFrame
+      // The game waits for the keys to go down before it takes their room.
+      let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
+        ControllerView(player: player, layout: layout, size: size, isAttached: isAttached, areKeysDown: $areKeysDown)
         TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
         GameView(picture: picture, frame: frame, report: report)
         Group {

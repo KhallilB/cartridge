@@ -9,79 +9,99 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     let isStale = Atomic(false)
     let isHeard = Atomic(false)
     let timesDry = Atomic(0)
+    let helpings = Atomic(0)
   }
 
   private let ring: SoundRing
   private let speaker = Speaker()
   private let queue = DispatchQueue(label: "Sound", qos: .userInitiated)
-  private var engine = AVAudioEngine()
-  private var isWanted = false
+  private var engine: AVAudioEngine?
+  private var plan = SoundPlan()
 
   init(ring: SoundRing) {
     self.ring = ring
-    connect()
-    listen(.AVAudioEngineConfigurationChange) { $0.startAgain() }
-    listen(AVAudioSession.interruptionNotification) { $0.startAgain() }
-    listen(AVAudioSession.mediaServicesWereResetNotification) {
-      $0.engine.stop()
-      $0.startAgain()
+    listen(.AVAudioEngineConfigurationChange) { output, _ in
+      // An engine that still runs has already followed the change.
+      output.engine?.isRunning == false ? output.plan.engineBroke() : nil
     }
+    listen(AVAudioSession.interruptionNotification) { output, type in
+      type == .began ? output.plan.lost() : output.plan.mayStart()
+    }
+    listen(AVAudioSession.mediaServicesWereResetNotification) { output, _ in output.plan.engineBroke() }
   }
 
   func play(_ isOn: Bool) {
-    queue.async { [self] in
-      isWanted = isOn
-      if isOn { start() } else { engine.pause() }
-    }
+    queue.async { [self] in follow(plan.play(isOn)) }
   }
 
   /// How often the sound ran out while something was playing.
   var timesDry: Int { speaker.timesDry.load(ordering: .relaxed) }
 
-  private func listen(_ name: Notification.Name, _ act: @escaping @Sendable (SoundOutput) -> Void) {
+  /// How often the speaker was given all the game's sound it asked for.
+  var helpings: Int { speaker.helpings.load(ordering: .relaxed) }
+
+  private func listen(
+    _ name: Notification.Name,
+    _ next: @escaping @Sendable (SoundOutput, AVAudioSession.InterruptionType?) -> SoundPlan.Step?
+  ) {
     _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
-      let interruption = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-      guard let self, interruption != AVAudioSession.InterruptionType.began.rawValue else { return }
-      queue.async { act(self) }
+      let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+        .flatMap(AVAudioSession.InterruptionType.init)
+      self?.queue.async { [weak self] in
+        if let self { follow(next(self, type)) }
+      }
     }
   }
 
-  /// After a call or a change of headphones the old engine may have stopped for good, so make another.
-  private func startAgain() {
-    guard isWanted, !engine.isRunning else { return }
-    engine.stop()
-    engine = AVAudioEngine()
-    connect()
-    start()
+  private func follow(_ step: SoundPlan.Step?) {
+    switch step {
+    case .start(let withNewEngine):
+      if withNewEngine {
+        engine?.stop()
+        engine = makeEngine()
+      }
+      follow(plan.started(start()))
+    case .pause: engine?.pause()
+    case .waitASecond:
+      queue.asyncAfter(deadline: .now() + 1) { [weak self] in
+        if let self { follow(plan.secondPassed()) }
+      }
+    case nil: break
+    }
   }
 
-  private func start() {
-    guard isWanted, !engine.isRunning else { return }
+  private func start() -> Bool {
     // What waited while nothing was heard is old.
     speaker.isStale.store(true, ordering: .releasing)
     do {
       // Quiet when the phone is set to silent, and beside the player's own music.
       try AVAudioSession.sharedInstance().setCategory(.ambient)
       try AVAudioSession.sharedInstance().setActive(true)
-      try engine.start()
+      try engine?.start()
+      return true
     } catch {
-      // During a call it can't start, and iOS doesn't always say when the call is over.
-      queue.asyncAfter(deadline: .now() + 1) { [weak self] in self?.startAgain() }
+      return false
     }
   }
 
-  private func connect() {
+  private func makeEngine() -> AVAudioEngine {
+    let engine = AVAudioEngine()
     let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true)!
     let source = AVAudioSourceNode(format: format) { @Sendable [ring, speaker] _, _, count, list in
       let samples = UnsafeMutableBufferPointer<Int16>(UnsafeMutableAudioBufferListPointer(list)[0])
       if speaker.isStale.exchange(false, ordering: .acquiring) { ring.empty() }
       let filled = ring.read(into: samples) * 2
       let isFull = filled >= Int(count) * 2
-      if !isFull { samples[filled...].update(repeating: 0) }
+      if isFull {
+        speaker.helpings.add(1, ordering: .relaxed)
+      } else {
+        samples[filled...].update(repeating: 0)
+      }
       if speaker.isHeard.exchange(isFull, ordering: .relaxed), !isFull { speaker.timesDry.add(1, ordering: .relaxed) }
       return noErr
     }
     engine.attach(source)
     engine.connect(source, to: engine.mainMixerNode, format: AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2))
+    return engine
   }
 }

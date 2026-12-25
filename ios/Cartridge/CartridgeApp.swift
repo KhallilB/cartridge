@@ -143,7 +143,7 @@ import SwiftUI
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
-      return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0)"
+      return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
     }
   #endif
 }

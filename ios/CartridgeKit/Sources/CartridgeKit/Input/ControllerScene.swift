@@ -27,6 +27,14 @@ public struct ControllerScene: Equatable, Sendable {
   /// How far the body's top is level, each way from its middle, before it falls at 10°.
   public let shoulder: Float
 
+  /// How far light runs from the key furthest from the cartridge.
+  public var longestTrace: Float {
+    zip(keys, traces).map { key, trace in
+      abs(trace.lane - key.centre.x) + abs(trace.run - key.centre.y) + abs(trace.pin - trace.lane)
+        + abs(dock.y - trace.run)
+    }.max() ?? 0
+  }
+
   /// The desktop's tilt, from further away, so a key and its touch area line up.
   public static let tilt: Float = 0.4
   public static let eye: Float = 20

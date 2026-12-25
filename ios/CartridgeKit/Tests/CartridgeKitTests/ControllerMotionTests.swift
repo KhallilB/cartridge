@@ -83,6 +83,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(abs(released[0].from - 0.48727) < 1e-4)
   }
 
+  /// Light runs 6.5 units a second and fades for half a second. Sideways its longest way is twice as long.
+  @Test(arguments: [(Screen.approved, 2.86), (.approvedSideways, 5.86)])
+  func lightIsDrawnUntilItHasReachedTheDockAndFaded(screen: Screen, furthest: Double) {
+    var film = Film(motion: ControllerMotion(scene: screen.layout().scene))
+    film.motion.hold(.a, roundKey: false)
+    let seconds = Double(film.posesUntilStill().count) / 120
+    #expect(abs(seconds - furthest / 6.5 - 0.5) < 0.02, "\(seconds)")
+  }
+
   @Test func aSixthPressDropsTheOldestLight() {
     var film = Film()
     for count in 0..<6 {
@@ -150,8 +159,8 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(!film.isMoving, "the same place again is nothing new")
   }
 
-  @Test func everythingIsSoonStill() {
-    var film = Film()
+  @Test(arguments: [Screen.approved, .approvedSideways]) func everythingIsSoonStill(screen: Screen) {
+    var film = Film(motion: ControllerMotion(scene: screen.layout().scene))
     #expect(film.posesUntilStill().count == 2, "the first picture, and nothing after it")
     let changes: [(String, (inout ControllerMotion) -> Void)] = [
       ("press", { $0.hold([.a, .right], roundKey: false) }), ("release", { $0.hold([], roundKey: false) }),

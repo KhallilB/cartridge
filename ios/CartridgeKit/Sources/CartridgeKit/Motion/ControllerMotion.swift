@@ -28,8 +28,6 @@ public struct ControllerPose: Equatable, Sendable {
 /// A controller attaching and the cartridge in the hand are the iPhone's own.
 public struct ControllerMotion: Sendable {
   public static let pulsesPerKey = 5
-  /// Seconds for the light to run the longest trace and fade.
-  private static let lightLasts = 4.2 / 6.5 + 0.5
   /// Past this share of the way in, the cartridge goes in by itself.
   private static let catches = 0.6
   /// How deep the keys go into the table.
@@ -163,7 +161,7 @@ public struct ControllerMotion: Sendable {
     }
     let isFading = fadeGlow(dt)
     let lastPress = presses.compactMap(\.first?.at).max() ?? -.infinity
-    return isMoving || isFading || time - lastPress < Self.lightLasts
+    return isMoving || isFading || time - lastPress < lightLasts
   }
 
   public var pose: ControllerPose {
@@ -180,6 +178,9 @@ public struct ControllerMotion: Sendable {
   }
 
   private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
+
+  /// Seconds for the light to run the longest trace and fade.
+  private var lightLasts: Double { Double(scene.longestTrace) / 6.5 + 0.5 }
 
   /// Towards the keys that are held, so that the body's edge moves as far as the desktop's.
   private mutating func steer() {

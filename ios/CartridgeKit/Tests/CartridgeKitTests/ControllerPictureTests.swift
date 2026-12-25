@@ -1,0 +1,262 @@
+@testable import CartridgeKit
+import Foundation
+import ImageIO
+import Metal
+import Testing
+import UniformTypeIdentifiers
+
+private let device = MTLCreateSystemDefaultDevice()
+/// False skips the tests that draw. GitHub's Macs must draw, so there they fail instead.
+let canDraw = device != nil || ProcessInfo.processInfo.environment["CI"] != nil
+
+/// A drawing as red, green, blue and alpha for each pixel, from the top left.
+struct Drawing {
+  let width, height: Int
+  var bytes: [UInt8]
+
+  init(width: Int, height: Int) {
+    (self.width, self.height, bytes) = (width, height, [UInt8](repeating: 0, count: width * height * 4))
+  }
+
+  init(png: URL) throws {
+    let source = try #require(CGImageSourceCreateWithURL(png as CFURL, nil), "there is no \(png.lastPathComponent)")
+    let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    self.init(width: image.width, height: image.height)
+    try #require(page()).draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+  }
+
+  private mutating func page() -> CGContext? {
+    CGContext(
+      data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+  }
+
+  mutating func write(png: URL) throws {
+    let image = try #require(page()?.makeImage())
+    let file = try #require(CGImageDestinationCreateWithURL(png as CFURL, UTType.png.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(file, image, nil)
+    #expect(CGImageDestinationFinalize(file))
+  }
+
+  /// Pixels with a colour more than 8 of 255 away: their share of the whole, and of the worst square of 128.
+  func share(differingFrom other: Drawing) -> (whole: Double, worst: Double) {
+    guard (width, height) == (other.width, other.height) else { return (1, 1) }
+    var squares: [SIMD2<Int>: Int] = [:]
+    for pixel in 0..<width * height
+    where (pixel * 4..<pixel * 4 + 3).contains(where: { abs(Int(bytes[$0]) - Int(other.bytes[$0])) > 8 }) {
+      squares[[pixel % width / 128, pixel / width / 128], default: 0] += 1
+    }
+    return (
+      Double(squares.values.reduce(0, +)) / Double(width * height), Double(squares.values.max() ?? 0) / (128 * 128)
+    )
+  }
+
+  func looksLike(_ other: Drawing) -> Bool {
+    let share = share(differingFrom: other)
+    return share.whole <= 0.005 && share.worst <= 0.015
+  }
+}
+
+/// One of the approved pictures.
+struct Look: CustomTestStringConvertible {
+  var screen: Screen
+  var keys: KeySet = []
+  var isAttached = false
+  var colour: String
+  var name: String
+  /// With the keys gone, only the stone is left, and that has no colour.
+  var testDescription: String { isAttached ? name : "\(name)-\(colour)" }
+
+  static let all = ["cobalt", "amber"].flatMap { colour in
+    [
+      Look(screen: .tall, colour: colour, name: "rest"), Look(screen: .tall, keys: .a, colour: colour, name: "a"),
+      Look(screen: .tall, keys: [.up, .right], colour: colour, name: "diagonal"),
+      Look(screen: .tall, isAttached: true, colour: colour, name: "attached"),
+      Look(screen: .tallSideways, colour: colour, name: "sideways"),
+    ]
+  }
+
+  var scheme: Scheme { Scheme.all.first { $0.id == colour }! }
+
+  /// Two seconds after its keys went down.
+  func pose() -> ControllerPose {
+    var motion = ControllerMotion(scene: screen.layout().scene)
+    motion.hold(keys, roundKey: false)
+    motion.setAttached(isAttached)
+    for _ in 0..<240 { _ = motion.advance(1.0 / 120, reduced: false) }
+    return motion.pose
+  }
+
+  func picture() -> ControllerRenderer.Picture {
+    let layout = screen.layout()
+    return .init(
+      layout: layout, size: screen.size, hole: isAttached ? layout.attachedGameFrame : layout.gameFrame, pose: pose(),
+      scheme: scheme, isCalm: false)
+  }
+}
+
+extension Screen {
+  static let tall = upright[4]
+  static let tallSideways = sideways[4]
+}
+
+/// Draws onto a texture instead of the screen.
+final class Easel {
+  let renderer: ControllerRenderer
+  private let target: any MTLTexture
+  private let ratio: CGFloat
+
+  init(size: CGSize, ratio: CGFloat, renderer: ControllerRenderer? = nil) throws {
+    let device = try #require(device)
+    self.renderer = try renderer ?? ControllerRenderer(device: device)
+    let place = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: ControllerRenderer.pixelFormat, width: Int(size.width * ratio), height: Int(size.height * ratio),
+      mipmapped: false)
+    (place.usage, place.storageMode) = (.renderTarget, .shared)
+    (target, self.ratio) = (try #require(device.makeTexture(descriptor: place)), ratio)
+  }
+
+  func draw(_ picture: ControllerRenderer.Picture, _ step: ControllerRenderer.Step) throws {
+    let commands = try #require(renderer.draw(picture, step, ratio: ratio, on: target))
+    commands.commit()
+    commands.waitUntilCompleted()
+    #expect(commands.error == nil)
+  }
+
+  /// The picture as it is when drawing stops.
+  func rest(_ picture: ControllerRenderer.Picture) throws -> Drawing {
+    try draw(picture, .fresh())
+    for count in 1...ControllerRenderer.restingFrames { try draw(picture, .resting(count)) }
+    return drawing()
+  }
+
+  func drawing() -> Drawing {
+    var drawing = Drawing(width: target.width, height: target.height)
+    target.getBytes(
+      &drawing.bytes, bytesPerRow: target.width * 4, from: MTLRegionMake2D(0, 0, target.width, target.height),
+      mipmapLevel: 0)
+    for pixel in stride(from: 0, to: drawing.bytes.count, by: 4) { drawing.bytes.swapAt(pixel, pixel + 2) }
+    return drawing
+  }
+}
+
+@Suite(.enabled(if: canDraw, "this machine has no graphics")) struct LookControllerPictureTests {
+  private static let approved = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Approved")
+
+  /// CARTRIDGE_PICTURES=folder writes them there instead, at CARTRIDGE_RATIO pixels a point.
+  /// Look at them, then copy those at 1 into Approved.
+  @Test(arguments: Look.all) func theControllerLooksAsApproved(look: Look) throws {
+    let settings = ProcessInfo.processInfo.environment
+    if let folder = settings["CARTRIDGE_PICTURES"] {
+      let ratio = CGFloat(Double(settings["CARTRIDGE_RATIO"] ?? "") ?? 1)
+      var drawing = try Easel(size: look.screen.size, ratio: ratio).rest(look.picture())
+      return try drawing.write(png: URL(filePath: folder).appending(path: "\(look.testDescription).png"))
+    }
+    let (drawing, approved) = try (draw(look), approved(look))
+    #expect(drawing.looksLike(approved), "\(drawing.share(differingFrom: approved))")
+  }
+
+  private func draw(_ look: Look, _ change: (inout ControllerRenderer.Picture) -> Void = { _ in }) throws -> Drawing {
+    var picture = look.picture()
+    change(&picture)
+    return try Easel(size: look.screen.size, ratio: 1).rest(picture)
+  }
+
+  private func approved(_ look: Look) throws -> Drawing {
+    try Drawing(png: Self.approved.appending(path: "\(look.testDescription).png"))
+  }
+
+  @Test func aSmallChangeIsNotAsApproved() throws {
+    let look = Look.all[0]
+    let approved = try approved(look)
+    for key in 0..<11 {
+      let moved = try draw(look) { $0.scene = $0.scene.moving(key, by: 2 / 134) }
+      #expect(!moved.looksLike(approved), "key \(key), 2 points: \(moved.share(differingFrom: approved))")
+    }
+    let coloured = try draw(look) { $0.scheme = Scheme.all.first { $0.id == "aurora" }! }
+    #expect(!coloured.looksLike(approved))
+  }
+
+  // MARK: From one frame to the next
+
+  @Test func afterAChangeOfSizeNothingOfTheOldPictureIsLeft() throws {
+    let (held, rest, turned) = (Look.all[1].picture(), Look.all[0].picture(), Look.all[4].picture())
+    let used = try Easel(size: held.size, ratio: 1)
+    /// Whether each byte is what a renderer that has drawn nothing else makes.
+    func isClean(_ picture: ControllerRenderer.Picture, _ step: ControllerRenderer.Step) throws -> Bool {
+      try used.draw(held, .fresh())
+      let (after, clean) = try (
+        Easel(size: picture.size, ratio: 1, renderer: used.renderer), Easel(size: picture.size, ratio: 1)
+      )
+      for easel in [after, clean] { try easel.draw(picture, step) }
+      return after.drawing().bytes == clean.drawing().bytes
+    }
+    #expect(try isClean(rest, .fresh()))
+    #expect(try isClean(rest, .fresh(scale: 0.5)))
+    // A new size needs no telling.
+    for step in [.moving(scale: 0.5), .moving(scale: 1), .resting(1, strip: 1, of: 3)] as [ControllerRenderer.Step] {
+      #expect(try isClean(turned, step), "\(step)")
+    }
+  }
+
+  @Test func inStripsTheControllerLooksTheSame() throws {
+    let picture = Look.all[1].picture()
+    let (whole, strips) = try (Easel(size: picture.size, ratio: 1), Easel(size: picture.size, ratio: 1))
+    for easel in [whole, strips] { try easel.draw(picture, .fresh(scale: 0.5)) }
+    for count in 1...3 {
+      try whole.draw(picture, .resting(count))
+      for strip in 0..<5 { try strips.draw(picture, .resting(count, strip: strip, of: 5)) }
+    }
+    #expect(strips.drawing().bytes == whole.drawing().bytes)
+  }
+
+  /// Halfway there after one frame, and all the way after several.
+  @Test func movingFramesMixWithTheLast() throws {
+    let (held, rest) = (Look.all[1].picture(), Look.all[0].picture())
+    let easel = try Easel(size: held.size, ratio: 1)
+    let layout = Look.all[1].screen.layout()
+    /// Beside the letter on A.
+    func brightness(_ drawing: Drawing) -> Int {
+      let (x, y) = (Int(layout.keys[0].drawn.minX) + 10, Int(layout.keys[0].drawn.midY))
+      return Int(drawing.bytes[(y * drawing.width + x) * 4])
+    }
+    let dark = brightness(try easel.rest(rest))
+    try easel.draw(held, .moving(scale: 0.75))
+    let half = brightness(easel.drawing())
+    for _ in 0..<12 { try easel.draw(held, .moving(scale: 0.75)) }
+    let after = brightness(easel.drawing())
+    let light = brightness(try easel.rest(held))
+    #expect(light > dark + 60 && abs(after - light) < 6)
+    #expect(abs(half - (dark + light) / 2) < 6, "\(dark) \(half) \(light)")
+  }
+
+  /// A trace is lit all the way as soon as its key goes down, and stays as bright.
+  @Test func withLessMotionTheLightDoesntTravel() throws {
+    let look = Look.all[1]
+    /// How bright A's trace is where it goes into the dock.
+    func light(calm: Bool, after seconds: Double) throws -> Int {
+      var motion = ControllerMotion(scene: look.screen.layout().scene)
+      motion.hold(.a, roundKey: false)
+      for _ in 0..<Int(seconds * 120) { _ = motion.advance(1.0 / 120, reduced: calm) }
+      let drawing = try draw(look) { ($0.pose, $0.isCalm) = (motion.pose, calm) }
+      let layout = look.screen.layout()
+      let at = layout.scene.onScreen([layout.scene.traces[0].pin, layout.scene.dock.y - 0.1], height: 0, in: layout.sceneFrame)
+      return (-3...3).map { Int(drawing.bytes[(Int(at.y) * drawing.width + Int(at.x) + $0) * 4 + 1]) }.max() ?? 0
+    }
+    let (soon, late) = try (light(calm: true, after: 0.05), light(calm: true, after: 2))
+    #expect(try light(calm: false, after: 0.05) < soon - 40)
+    #expect(abs(soon - late) < 4)
+  }
+}
+
+extension ControllerScene {
+  fileprivate func moving(_ index: Int, by distance: Float) -> ControllerScene {
+    var keys = keys
+    let key = keys[index]
+    keys[index] = Key(
+      key: key.key, centre: key.centre + SIMD2(distance, 0), half: key.half, angle: key.angle, corner: key.corner)
+    return ControllerScene(
+      keys: keys, traces: traces, bodyCentre: bodyCentre, bodyHalf: bodyHalf, dock: dock, bodyCorner: bodyCorner,
+      halfWidth: halfWidth, shoulder: shoulder)
+  }
+}

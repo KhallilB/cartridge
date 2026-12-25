@@ -24,4 +24,4 @@ Cartridge itself is licensed under the GNU Affero General Public License v3.0 (A
 - **Upstream:** https://github.com/arrowtype/recursive (packaged via `@fontsource-variable/recursive`)
 - **Copyright:** The Recursive Project Authors (Stephen Nixon / Arrow Type)
 - **License:** SIL Open Font License 1.1 (OFL-1.1)
-- **Usage:** Bundled offline in Cartridge's WebView assets per ADR-0006 (`docs/design-language.md`). No network font requests are made at runtime.
+- **Usage:** Bundled offline in Cartridge's WebView assets per ADR-0006 (`docs/design-language.md`). No network font requests are made at runtime. The iPhone app ships the letters on its controller's keys as a picture (`ios/CartridgeKit/Sources/CartridgeKit/Look/key-marks.png`), not the font.

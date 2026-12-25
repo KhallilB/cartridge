@@ -12,8 +12,9 @@ let package = Package(
       name: "CartridgeKit", dependencies: ["CartridgeCore"],
       resources: [
         .process("Look/schemes.json"), .process("Look/Game.metal.txt"), .process("Look/Controller.metal.txt"),
+        .copy("Look/key-marks.png"),
       ]),
     .executableTarget(name: "moment-probe", dependencies: ["CartridgeKit"]),
-    .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
+    .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"], exclude: ["Approved"]),
   ]
 )

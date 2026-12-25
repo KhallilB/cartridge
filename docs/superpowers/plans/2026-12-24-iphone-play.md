@@ -230,10 +230,10 @@ A throwaway, so Khallil can judge the look and movement on their own phone befor
 
 **Files:** `wireframes/iphone-companion/` only. Untracked, never committed.
 
-- [ ] **Step 1:** Build one web page for a phone screen that uses the desktop's materials, light and springs, with a made-up picture in place of the game: upright and sideways, all ten keys by touch, the tray following a finger, a suggestion arriving, hold to approve, pulling the cartridge down to load, a controller attaching and leaving, and all eight schemes.
-- [ ] **Step 2:** Check it at 393 × 852 and 852 × 393 in the browser pane, with Reduce Motion on and off.
-- [ ] **Step 3:** Publish it as a private artifact and give Khallil the link to open on an iPhone.
-- [ ] **Step 4: Stop until Khallil approves the look.** Write the approved sizes and any changed rule into the spec and `docs/design-language.md`, including the shelf's exception to "one cartridge on screen" and hold to approve. Commit those two: `docs(design): add the iPhone's controller, tray and shelf`
+- [x] **Step 1:** Build one web page for a phone screen that uses the desktop's materials, light and springs, with a made-up picture in place of the game: upright and sideways, all ten keys by touch, the tray following a finger, a suggestion arriving, hold to approve, pulling the cartridge down to load, a controller attaching and leaving, and all eight schemes.
+- [x] **Step 2:** Check it at 393 × 852 and 852 × 393 in the browser pane, with Reduce Motion on and off.
+- [x] **Step 3:** Publish it as a private artifact and give Khallil the link to open on an iPhone.
+- [x] **Step 4: Stop until Khallil approves the look.** Write the approved sizes and any changed rule into the spec and `docs/design-language.md`, including the shelf's exception to "one cartridge on screen" and hold to approve. Commit those two: `docs(design): add the iPhone's controller, tray and shelf`
 
 ### Task 10: Keys under a thumb
 

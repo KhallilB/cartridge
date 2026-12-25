@@ -53,7 +53,7 @@ const selectName = (input: EventTarget | null, name: string) => {
  * goes on to the panel.
  */
 const fixKeys = (event: KeyboardEvent<HTMLDivElement>, name: string, dropSearch: () => void) => {
-  const { target, currentTarget, key } = event;
+  const { target, currentTarget, key, repeat } = event;
   if (!(target instanceof HTMLInputElement)) return;
   const open = target.getAttribute("aria-expanded") === "true";
   if (key === "Enter" && open && !target.getAttribute("aria-activedescendant")) {
@@ -76,7 +76,7 @@ const fixKeys = (event: KeyboardEvent<HTMLDivElement>, name: string, dropSearch:
     return;
   }
   currentTarget.dispatchEvent(
-    new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+    new window.KeyboardEvent("keydown", { key, repeat, bubbles: true, cancelable: true }),
   );
 };
 

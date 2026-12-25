@@ -835,6 +835,40 @@ describe("What the camera keeps", () => {
     expect([canvas.width, canvas.height]).toEqual([320, 240]);
   });
 
+  it("keeps whoever is picked in view at a new size, unless you had moved off them", () => {
+    const { store, rest, zoom, show, wheel } = open({ marks: [mark("1", 36, 4)] });
+    const resizeTo = (width: number, height: number) => {
+      stubStageSize(width, height);
+      act(() => {
+        for (const tell of resize) tell();
+      });
+      settle();
+    };
+    const isInView = () => {
+      const { cx = 0, zoom: by = 1 } = rest() ?? {};
+      const width = document.querySelector(".crt-map-stage")?.clientWidth ?? 0;
+      return 36 * 16 >= cx - width / by / 2 && 37 * 16 <= cx + width / by / 2;
+    };
+    show({ pickedKey: "people#1" });
+    resizeTo(300, 240);
+    // The whole map stays whole.
+    expect(store.getSnapshot().follow).toBe("whole");
+    resizeTo(640, 480);
+    zoom(1);
+    wheel({ deltaX: 9000, deltaY: -9000 });
+    letGo();
+    expect(isInView()).toBe(true);
+    resizeTo(200, 240);
+    expect(isInView()).toBe(true);
+    for (let i = 0; i < 9; i++) wheel({ deltaX: -900 });
+    letGo();
+    expect(isInView()).toBe(false);
+    const { cx } = rest() ?? {};
+    resizeTo(220, 240);
+    expect(rest()?.cx).toBeCloseTo(Math.max(cx ?? 0, 0), -2);
+    expect(isInView()).toBe(false);
+  });
+
   it("keeps your view when a newer version arrives, and stays on a map that shrank", () => {
     const { show, rest, wheel, zoom } = open();
     zoom(1.5);

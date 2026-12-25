@@ -13,7 +13,7 @@ const STORED_MAX_PX = 10_000;
 
 export const DEFAULT_WIDTHS: Readonly<Record<PaneId, number>> = {
   entities: 380,
-  map: 560,
+  map: 860,
   bytes: 620,
   changes: 520,
   checkpoints: 360,

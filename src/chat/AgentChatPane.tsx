@@ -212,7 +212,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     if (streaming) void agent?.cancelTurn();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "Escape" || !streaming || props.escapeCloses || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.repeat || !streaming || props.escapeCloses || e.defaultPrevented)
+      return;
     e.preventDefault();
     stop();
   };

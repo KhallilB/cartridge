@@ -173,14 +173,14 @@ describe("landing", () => {
     fireEvent.input(map(), { target: { value: "hold" }, inputType: "insertText" });
     fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Door.*\(/ }));
-    expect(screen.getByRole("button", { name: /^Door.*\(/, pressed: true })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Door" })).toBeTruthy();
 
     fireEvent.click(tool("Library"));
     fireEvent.click(await screen.findByRole("button", { name: "Open Tide Keep" }));
     await screen.findByRole("heading", { name: "Tide Keep · Original" });
     await waitFor(() => expect(map().value).toBe("Lower Stair"));
     await screen.findByRole("button", { name: /MOSS WARDEN.*\(/ });
-    expect(screen.queryByRole("button", { pressed: true, name: /\(\d+, \d+\)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "‹ On this map" })).toBeNull();
   });
 });
 
@@ -227,6 +227,23 @@ describe("drawer and dock", () => {
     press("Escape", {});
     expect(dock()).toBeNull();
     expect(chat()).toBeTruthy();
+  });
+
+  it("keeps a width you chose", async () => {
+    window.innerWidth = 2400;
+    const mapWidth = async (stored: string | null) => {
+      if (stored) localStorage.setItem("cartridge.ui.widths", stored);
+      const capabilities = [{ kind: "map_view", available: true, reason: null }] as const;
+      const { client } = createFakeStudio({ capabilities });
+      const { unmount } = render(<App client={client} initialProjectId="fake-dungeon" />);
+      await screen.findByRole("main", { name: "Agent chat" });
+      fireEvent.click(tool("Map"));
+      const width = document.getElementById("ws-drawer")?.style.getPropertyValue("--ws-pane-width");
+      unmount();
+      return width;
+    };
+    expect(await mapWidth(null)).toBe("860px");
+    expect(await mapWidth('{"map":560}')).toBe("560px");
   });
 
   it("resets a dragged width on double-click", async () => {
@@ -480,6 +497,7 @@ describe("keyboard", () => {
 
     press("Escape", {});
     expect(drawer()).toBeNull();
+    press("Escape", { repeat: true });
     expect(cancelInFlight).not.toHaveBeenCalled();
     press("Escape", {});
     expect(cancelInFlight).toHaveBeenCalledTimes(1);
@@ -501,6 +519,7 @@ describe("keyboard", () => {
 
     press("Escape", {});
     expect(drawer()).toBeNull();
+    press("Escape", { repeat: true });
     expect(cancelTurn).not.toHaveBeenCalled();
     press("Escape", {});
     expect(cancelTurn).toHaveBeenCalledTimes(1);

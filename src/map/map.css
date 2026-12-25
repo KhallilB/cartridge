@@ -2,11 +2,14 @@
 .crt-map-viewer {
   display: flex;
   flex-direction: column;
+  /* All of the panel, so that the map stays while the editor scrolls. */
+  height: 100cqh;
   gap: var(--crt-space-3);
   color: inherit;
 }
 .crt-map-toolbar {
   display: flex;
+  flex: none;
   flex-wrap: wrap;
   align-items: end;
   justify-content: space-between;
@@ -31,25 +34,26 @@
   align-items: center;
   gap: var(--crt-space-1);
 }
+/* To the panel's edges. mapLayout.ts says where the map and the editor go in it. */
 .crt-map-body {
   position: relative;
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-  gap: var(--crt-space-3);
-  align-items: start;
+  flex: 1 0 240px;
+  margin: 0 calc(-1 * var(--crt-pane-pad)) calc(-1 * var(--crt-pane-pad));
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-map-body:not(:last-child) {
+  margin-bottom: 0;
 }
 
 /* Its size never depends on the map or the zoom. The canvas fills it. */
 .crt-map-stage {
-  position: relative;
-  box-sizing: border-box;
-  width: 100%;
-  aspect-ratio: 4 / 3;
-  max-height: 70vh;
+  position: absolute;
+  top: var(--crt-stage-y);
+  left: var(--crt-stage-x);
+  width: var(--crt-stage-w);
+  height: var(--crt-stage-h);
   /* Never scrolls, also not for a button out of view, or the map would leave its place. */
   overflow: clip;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-control);
   background: var(--crt-stone-well);
 }
 
@@ -95,9 +99,35 @@
 }
 
 .crt-map-sidebar {
+  position: absolute;
+  top: var(--crt-editor-y);
+  left: var(--crt-editor-x);
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  width: var(--crt-editor-w);
+  height: var(--crt-editor-h);
+  background: var(--crt-stone-graphite);
+}
+/* Ends above Discard and Save, however tall they are, so they never cover what has focus. */
+.crt-map-scroll {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
   gap: var(--crt-space-2);
+  min-height: 0;
+  padding: var(--crt-pane-pad);
+  overflow-y: auto;
+}
+[data-editor="beside"] > .crt-map-sidebar {
+  border-left: 1px solid var(--crt-stone-border);
+}
+[data-editor="under"] > .crt-map-sidebar {
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-map-foot > .crt-inspector-foot {
+  position: static;
+  margin: 0;
 }
 
 .crt-map-heading {
@@ -106,18 +136,7 @@
   font-weight: var(--crt-weight-semibold);
 }
 
-.crt-map-event-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--crt-space-1);
-  max-height: 280px;
-  overflow-y: auto;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-control);
-  padding: var(--crt-space-1);
-}
-
-.crt-map-event-list ul {
+.crt-map-sidebar ul {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -133,8 +152,6 @@
 
 .crt-map-event-item {
   width: 100%;
-  /* Keeps a focused row clear of the picked mark's details, which stay in view below. */
-  scroll-margin-bottom: 96px;
   overflow-wrap: anywhere;
   text-align: left;
   background: transparent;
@@ -153,29 +170,26 @@
   background: var(--crt-stone-border);
 }
 
-.crt-map-event-item[aria-pressed="true"] {
-  outline: 2px solid var(--kb-color-ring);
-  outline-offset: -2px;
-}
-/* In view however long the list is, or a pick made on the map would seem to do nothing. */
 .crt-map-picked {
-  position: sticky;
-  /* Past the panel's own padding, or the list would show below. */
-  bottom: calc(-1 * var(--crt-pane-pad));
   display: flex;
   flex-direction: column;
   align-items: start;
-  gap: var(--crt-space-2);
-  background: var(--crt-stone-graphite);
+  gap: var(--crt-space-1);
   font-size: var(--crt-text-sm);
   overflow-wrap: anywhere;
 }
-.crt-map-picked:not(:empty) {
-  padding-block: var(--crt-space-2);
-  border-top: 1px solid var(--crt-stone-border);
+.crt-map-picked:empty {
+  display: none;
 }
 .crt-map-picked p {
   margin: 0;
+}
+.crt-map-way {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
 }
 
 /* Two records in one form, each as it looks in Records. */

@@ -245,9 +245,14 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const measure = () => {
     if (!box.clientWidth || !box.clientHeight) return;
+    const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
+    const wasSeen =
+      picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
     clear = { x: 0, y: 0, w: box.clientWidth, h: box.clientHeight };
     density = window.devicePixelRatio || 1;
     place();
+    // Whoever is being edited stays in view, unless you had moved the map off them.
+    if (wasSeen) bring(picked);
   };
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
   sizes?.observe(box);
@@ -393,7 +398,7 @@ export function MapStage(p: MapStageProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (!marks.some((mark) => markKey(mark) === pickedKey)) return;
+      if (e.repeat || !marks.some((mark) => markKey(mark) === pickedKey)) return;
       e.preventDefault();
       return onPick(null);
     }

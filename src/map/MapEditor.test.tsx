@@ -76,8 +76,10 @@ const row = (name: RegExp) =>
     if (!found) throw new Error(`no row for ${name}`);
     return found;
   });
-const pickedName = () =>
-  document.querySelector('.crt-map-event-item[aria-pressed="true"] span')?.textContent;
+/** On the map, where others can be picked while someone is. */
+const mark = (name: string) =>
+  document.querySelector(`.crt-map-mark[aria-label^="${name}"]`) as HTMLElement;
+const pickedName = () => document.querySelector(".crt-map-picked h3")?.textContent;
 const part = (name: "On the map" | "In battle") => screen.findByRole("region", { name });
 const box = async (block: "On the map" | "In battle", name: string) =>
   within(await part(block)).findByRole<HTMLInputElement>("textbox", { name });
@@ -87,6 +89,10 @@ async function type(block: "On the map" | "In battle", name: string, value: stri
   fireEvent.change(input, { target: { value } });
 }
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+/** Off for a moment, but still able to hold focus. */
+const isOff = (name: string) => button(name).getAttribute("aria-disabled") === "true";
+/** Whoever is picked, with what goes with them. */
+const sidebar = () => within(document.querySelector(".crt-map-sidebar") as HTMLElement);
 const questions = () => screen.queryAllByRole("dialog", { name: /^(Discard|Save a new)/ });
 const noQuestion = () => waitFor(() => expect(questions()).toEqual([]));
 const says = (text: string) => screen.findByText(text, { selector: "output" });
@@ -95,7 +101,7 @@ async function pick(name = /MOSS WARDEN/) {
   await part("On the map");
 }
 async function save() {
-  await waitFor(() => expect(button("Save").disabled).toBe(false));
+  await waitFor(() => expect([button("Save").disabled, isOff("Save")]).toEqual([false, false]));
   button("Save").focus();
   fireEvent.click(button("Save"));
 }
@@ -117,10 +123,10 @@ describe("Editing whoever is picked", () => {
     await pick();
     expect((await box("On the map", "Sight")).value).toBe("4");
     expect((await box("In battle", "Level")).value).toBe("8");
-    // Picking moves no focus by itself.
+    // Only focus that was on the list has to move.
     expect(document.activeElement).toBe(before);
     await says("No changes");
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     await waitFor(async () => expect((await box("On the map", "Across")).value).toBe("8"));
     expect(screen.queryByRole("region", { name: "In battle" })).toBeNull();
     expect(screen.queryByText(/fight/)).toBeNull();
@@ -164,7 +170,7 @@ describe("Editing whoever is picked", () => {
     await says("1 change, not saved");
     await type("On the map", "Sight", "4");
     await says("No changes");
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     expect(questions()).toEqual([]);
     expect(pickedName()).toBe("Person 3");
   });
@@ -196,7 +202,7 @@ describe("Editing whoever is picked", () => {
     await says("No changes");
     expect((await box("In battle", "Level")).value).toBe("8");
     broken = true;
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     const alert = await screen.findByText("This record can't be read.");
     expect(alert.closest("[role=alert]")?.textContent).toContain("damaged");
   });
@@ -227,8 +233,60 @@ describe("Saving", () => {
     expect((await box("In battle", "Level")).value).toBe("20");
     // The pressed button is gone, and the count took its place.
     await waitFor(() => expect(document.activeElement).toBe(screen.getByText("No changes")));
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     expect(questions()).toEqual([]);
+  });
+
+  it("saves with Enter from a value", async () => {
+    const { names } = await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await waitFor(() => expect(button("Save").disabled).toBe(false));
+    // What a browser does for Enter in a field, which needs the button to belong to the form.
+    const { form } = await box("On the map", "Sight");
+    expect(form?.contains(button("Save")) || button("Save").form === form).toBe(true);
+    act(() => form?.requestSubmit(button("Save")));
+    await screen.findByText("Saved as v1");
+    expect(names()).toEqual(["entity_propose", "changes_commit"]);
+  });
+
+  it("never scrolls Discard and Save, or covers a value with them", async () => {
+    await openMap();
+    await pick();
+    await type("In battle", "Level", "0");
+    const why = await screen.findByText("Can't be saved.");
+    const scrolls = (await box("In battle", "Level")).closest(".crt-map-scroll");
+    expect(scrolls).toBeTruthy();
+    for (const part of [why, button("Discard"), button("Save")])
+      expect(scrolls?.contains(part)).toBe(false);
+  });
+
+  it.each(["saved", "refused"])("keeps focus on Save until it is %s", async (end) => {
+    const gate = hold();
+    await openMap(async (name, _params, usual) => {
+      if (name !== "changes_commit") return usual();
+      await gate.held;
+      if (end === "refused") throw { code: "INTERNAL", message: "disk full" };
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    await waitFor(() => expect(isOff("Save")).toBe(true));
+    // A browser takes the focus away from a button that is really disabled. jsdom doesn't.
+    expect([document.activeElement, button("Save").disabled]).toEqual([button("Save"), false]);
+    fireEvent.click(button("Save"));
+    // Escape is for the editor, and not for the panel around it.
+    fireEvent.keyDown(button("Save"), { key: "Escape" });
+    expect(document.getElementById("ws-drawer")?.hidden).toBe(false);
+    fireEvent.click(mark("MOSS WARDEN"));
+    await gate.release();
+    if (end === "refused") {
+      await screen.findByText("Not saved.");
+      await waitFor(() => expect(isOff("Save")).toBe(false));
+      expect(document.activeElement).toBe(button("Save"));
+    } else await waitFor(() => expect(document.activeElement?.textContent).toBe("No changes"));
   });
 
   it("never shows the old values between saving and reading the new version", async () => {
@@ -351,7 +409,7 @@ describe("Saving", () => {
     await type("In battle", "Level", "20");
     await save();
     await screen.findByText("Saved as v1");
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     expect(questions()).toEqual([]);
     expect(pickedName()).toBe("Person 3");
     await gate.release();
@@ -416,7 +474,7 @@ describe("Saving", () => {
     await type("On the map", "Sight", "6");
     await save();
     await waitFor(() => expect(sent).toHaveLength(2));
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     await act(() => new Promise((done) => setTimeout(done, 100)));
     expect(questions()).toEqual([]);
     expect(pickedName()).toBe("MOSS WARDEN");
@@ -447,7 +505,7 @@ describe("Saving", () => {
     await type("On the map", "Sight", "6");
     await save();
     await waitFor(() => expect(sent).toHaveLength(2));
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     // Nobody can say yet whether this loses anything, but a slow answer holds nobody up.
     const question = await screen.findByRole("dialog", {}, { timeout: 4000 });
     expect(within(question).getByText(STILL_SAVING)).toBeTruthy();
@@ -480,7 +538,7 @@ describe("Saving", () => {
     await pick();
     await type("On the map", "Sight", "6");
     await save();
-    await waitFor(() => expect(button("Save").disabled).toBe(true));
+    await waitFor(() => expect(isOff("Save")).toBe(true));
     return { answer: answer.release, reread: reread.release };
   }
 
@@ -488,12 +546,12 @@ describe("Saving", () => {
     "lets the last choice win after a slow save: %s",
     async (last) => {
       const { answer, reread } = await saveSlowly();
-      if (last === "another person") fireEvent.click(await row(/Person 3/));
+      if (last === "another person") fireEvent.click(mark("Person 3"));
       else await openRecord(/Clay Knight/);
       await answer();
       // The first choice still waits while the new version is read.
       expect(pickedName()).toBe("MOSS WARDEN");
-      if (last === "another person") fireEvent.click(await row(/Keeper/));
+      if (last === "another person") fireEvent.click(mark("Keeper"));
       else fireEvent.click(button("Close side panel"));
       await reread();
       await waitFor(() => expect(versionShown()).toBe("v1"));
@@ -506,8 +564,8 @@ describe("Saving", () => {
 
   it("stays with whoever is picked when they are chosen again during a slow save", async () => {
     const { answer, reread } = await saveSlowly();
-    fireEvent.click(await row(/Person 3/));
-    fireEvent.click(await row(/MOSS WARDEN/));
+    fireEvent.click(mark("Person 3"));
+    fireEvent.click(mark("MOSS WARDEN"));
     await answer();
     await reread();
     await waitFor(() => expect(versionShown()).toBe("v1"));
@@ -560,7 +618,7 @@ describe("Saving", () => {
     await screen.findByText("Saved as v1");
     await noQuestion();
     // As after any other save here.
-    const status = () => document.querySelector(".crt-map-editor .crt-inspector-foot output");
+    const status = () => document.querySelector(".crt-map-foot output");
     await waitFor(() => expect(status()?.textContent).toBe("No changes"));
     expect(document.activeElement).toBe(status());
   });
@@ -606,7 +664,7 @@ describe("Escape with unsaved changes", () => {
     "a field": () => document.activeElement as HTMLElement,
     "the map": () => find(".crt-map-canvas"),
     "someone on the map": () => find(".crt-map-mark"),
-    "the list": () => find('.crt-map-event-item[aria-pressed="true"]'),
+    "the way back": () => button("‹ On this map"),
     "a skip button": () => find(".crt-map-skip"),
   };
 
@@ -636,6 +694,44 @@ describe("Escape with unsaved changes", () => {
     },
   );
 
+  it.each(Object.keys(places))("goes one step for one press from %s", async (at) => {
+    await openMap();
+    await pick();
+    const from = at === "a field" ? await box("On the map", "Sight") : places[at]?.();
+    from?.focus();
+    fireEvent.keyDown(from as HTMLElement, { key: "Escape", repeat: true });
+    expect(pickedName()).toBe("MOSS WARDEN");
+    fireEvent.keyDown(from as HTMLElement, { key: "Escape" });
+    expect(pickedName()).toBeUndefined();
+    const isOpen = () => !document.getElementById("ws-drawer")?.hidden;
+    for (let i = 0; i < 3; i++)
+      fireEvent.keyDown(document.activeElement as Element, { key: "Escape", repeat: true });
+    expect(isOpen()).toBe(true);
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    expect(isOpen()).toBe(false);
+  });
+
+  it("closes an open list of pictures first, and nothing else", async () => {
+    await openMap(async (name, _params, usual) => {
+      const reply = (await usual()) as { schemas: { fields: { display?: object }[] }[] };
+      if (name !== "entity_schemas") return reply;
+      const withPictures = (field: { display?: object }) =>
+        field.display ? { ...field, display: { ...field.display, picture: "kinds" } } : field;
+      const schemas = reply.schemas.map((schema) => ({
+        ...schema,
+        fields: schema.fields.map(withPictures),
+      }));
+      return { ...reply, schemas };
+    });
+    await pick();
+    fireEvent.click(await within(await part("In battle")).findByRole("button", { name: /^Kind/ }));
+    const choice = await screen.findByRole("option", { selected: true });
+    choice.focus();
+    fireEvent.keyDown(choice, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+    expect(pickedName()).toBe("MOSS WARDEN");
+  });
+
   it.each(Object.keys(places))("is left to an input method that is composing in %s", async (at) => {
     await openMap();
     await pick();
@@ -659,27 +755,17 @@ describe("Escape with unsaved changes", () => {
 
 describe("Leaving unsaved changes", () => {
   const WORDS = "Your changes on the map haven't been saved. Leaving now loses them.";
-  const mark = () =>
-    document.querySelector<HTMLElement>('.crt-map-mark[aria-label^="Person 3"]') as HTMLElement;
   const drawer = () => document.getElementById("ws-drawer") as HTMLElement;
   /** How to leave, and whether it worked. */
   const ways: Record<string, readonly [() => Promise<unknown>, () => boolean]> = {
-    "another person in the list": [
-      async () => fireEvent.click(await row(/Person 3/)),
-      () => pickedName() === "Person 3",
-    ],
-    "another person with the arrow keys": [
-      async () => {
-        const from = await row(/MOSS WARDEN/);
-        from.focus();
-        fireEvent.keyDown(from, { key: "ArrowDown" });
-      },
-      () => pickedName()?.startsWith("Keeper") === true,
+    "the list": [
+      async () => fireEvent.click(button("‹ On this map")),
+      () => pickedName() === undefined,
     ],
     "another person with Tab and Enter": [
       async () => {
-        mark().focus();
-        fireEvent.click(mark());
+        mark("Person 3").focus();
+        fireEvent.click(mark("Person 3"));
       },
       () => pickedName() === "Person 3",
     ],
@@ -726,8 +812,9 @@ describe("Leaving unsaved changes", () => {
       () => openRecord(/Lantern Bat/),
       () => screen.queryByRole("heading", { name: "Lantern Bat" }) !== null,
     ],
-    "the linked record": [
-      async () => fireEvent.click(button("Open linked record")),
+    "the person's record": [
+      async () =>
+        fireEvent.click(screen.getAllByRole("button", { name: "Open record" })[0] as HTMLElement),
       () => screen.queryByLabelText("Records panel") !== null,
     ],
   };
@@ -755,10 +842,11 @@ describe("Leaving unsaved changes", () => {
       expect(questions()).toEqual([]);
     }
     if (way === "another map") return;
-    if (pickedName() !== "MOSS WARDEN") fireEvent.click(await row(/MOSS WARDEN/));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    if (pickedName() !== "MOSS WARDEN") fireEvent.click(mark("MOSS WARDEN"));
     await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("4"));
-    const editor = within(screen.getByRole("form", { name: "Changes to MOSS WARDEN" }));
-    expect(editor.getByText("No changes")).toBeTruthy();
+    expect(screen.getByRole("form", { name: "Changes to MOSS WARDEN" })).toBeTruthy();
+    expect(sidebar().getByText("No changes")).toBeTruthy();
   });
 
   it("asks once before the emulator takes its place in a narrow window", async () => {
@@ -780,7 +868,7 @@ describe("Leaving unsaved changes", () => {
     await pick();
     await type("In battle", "Level", "20");
     await says("1 change, not saved");
-    const other = await row(/Person 3/);
+    const other = mark("Person 3");
     other.focus();
     fireEvent.click(other);
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
@@ -788,6 +876,33 @@ describe("Leaving unsaved changes", () => {
     expect(pickedName()).toBe("Person 3");
     await waitFor(() => expect(document.activeElement).toBe(other));
     await says("No changes");
+  });
+
+  it("goes back to the list with focus on the same person, also after the question", async () => {
+    await openMap();
+    await pick(/Person 3/);
+    const sight = await box("On the map", "Sight");
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    fireEvent.keyDown(sight, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+    await noQuestion();
+    await waitFor(() => expect(document.activeElement).toBe(sight));
+    fireEvent.keyDown(sight, { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    const person = await row(/Person 3/);
+    await waitFor(() => expect(document.activeElement).toBe(person));
+    // From someone on the map, who is still there afterwards.
+    fireEvent.click(person);
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    mark("Keeper").focus();
+    fireEvent.keyDown(mark("Keeper"), { key: "Escape" });
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(document.activeElement).toBe(await row(/Person 3/));
   });
 
   it("asks once when both a record and the map have changes", async () => {
@@ -836,9 +951,9 @@ describe("Leaving unsaved changes", () => {
     fireEvent.click(button("Discard"));
     await says("No changes");
     expect(await badge()).toBe(before);
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     expect(questions()).toEqual([]);
-    await pick();
+    fireEvent.click(mark("MOSS WARDEN"));
     await type("On the map", "Badge", "0");
     await says("1 change, not saved");
     fireEvent.click(button("Close side panel"));
@@ -856,7 +971,7 @@ describe("Leaving unsaved changes", () => {
     await type("On the map", "Badge", "0");
     await says("1 change, not saved");
     expect(button("Save").disabled).toBe(true);
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     await waitFor(() => expect(questions()).toHaveLength(1));
   });
 });
@@ -907,7 +1022,7 @@ describe("A new version", () => {
     expect((await box("On the map", "Sight")).value).toBe("6");
     expect((await box("In battle", "Level")).value).toBe("20");
     // It is no change of yours any more, also when a later version lacks it.
-    (await row(/MOSS WARDEN/)).focus();
+    button("‹ On this map").focus();
     await saveElsewhere("enemies", "0", { level: u8(8) });
     await waitFor(async () => expect((await box("In battle", "Level")).value).toBe("8"));
     await says("1 change, not saved");
@@ -928,6 +1043,34 @@ describe("A new version", () => {
   const HELD = "1 change is to something the map no longer shows.";
   const heldNotice = async () =>
     (await screen.findByText("Can't be saved here.")).closest("[role=status]")?.textContent;
+
+  it("keeps focus on Discard while a newer version is read, and near it if the person goes", async () => {
+    const gate = hold();
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name !== "map_look" || params.rev === 0) return reply;
+      await gate.held;
+      const { look, ...rest } = reply as { look: { marks: Mark[] } };
+      return params.rev === 1 ? reply : { ...rest, look: { ...look, marks: look.marks.slice(1) } };
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    button("Discard").focus();
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await says("Updating…");
+    expect([document.activeElement, button("Discard").disabled]).toEqual([
+      button("Discard"),
+      false,
+    ]);
+    await gate.release();
+    await says("1 change, not saved");
+    expect(document.activeElement).toBe(button("Discard"));
+    await saveElsewhere("rooms", "0", { light: u8(8) });
+    await screen.findByText("Can't be saved here.");
+    expect(document.activeElement).not.toBe(document.body);
+    expect(document.querySelector(".crt-map-viewer")?.contains(document.activeElement)).toBe(true);
+  });
 
   it("says so when changes are to a record that is no longer linked", async () => {
     const other = { schema_id: "enemies", id: "1" };
@@ -971,7 +1114,7 @@ describe("A new version", () => {
     await saveElsewhere("rooms", "0", { light: u8(9) });
     await screen.findByRole("textbox", { name: "Level" });
     await says("No changes");
-    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(mark("Person 3"));
     expect(questions()).toEqual([]);
   });
 

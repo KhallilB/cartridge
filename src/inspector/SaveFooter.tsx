@@ -12,6 +12,8 @@ export interface SaveFooterProps {
   readonly saving: boolean;
   readonly locked: boolean;
   readonly canSave: boolean;
+  /** The id of the form that Save is for, when this isn't inside it. */
+  readonly form?: string;
   /** Takes the focus once Discard and Save are gone. */
   readonly statusRef: RefObject<HTMLOutputElement | null>;
   readonly onDiscard: () => void;
@@ -50,6 +52,8 @@ export function SaveFooter(p: SaveFooterProps) {
                 variant="ghost"
                 size="sm"
                 disabled={locked}
+                // Its lock is short, and focus must not fall to the page meanwhile.
+                focusableWhenDisabled={locked}
                 onClick={p.onDiscard}
               >
                 Discard
@@ -58,10 +62,12 @@ export function SaveFooter(p: SaveFooterProps) {
             <ActionTooltip label="Save changes">
               <Button
                 type="submit"
+                form={p.form}
                 variant="primary"
                 size="sm"
                 loading={saving}
                 disabled={!p.canSave || locked}
+                focusableWhenDisabled={locked}
               >
                 Save
               </Button>

@@ -16,6 +16,7 @@ import { createMapStore } from "./mapStore";
 beforeEach(() => stubStageSize(400, 300));
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -34,6 +35,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
   const client: StudioClient = { ...fake, invokeCommand, pictures };
   const store = createMapStore();
   const onSelectLinkedEntity = vi.fn();
+  const onLeave = vi.fn((run: () => void) => run());
   const viewer = (headRev: number) => (
     <MapViewer
       client={client}
@@ -47,7 +49,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
       edits={{
         onSaving: () => {},
         onStay: () => {},
-        onLeave: (run) => run(),
+        onLeave,
         onBeforeCommit: (run) => run(),
         onUnsavedChange: () => {},
       }}
@@ -61,6 +63,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
   return {
     store,
     onSelectLinkedEntity,
+    onLeave,
     asked,
     pictures,
     showVersion: (rev: number) => rerender(viewer(rev)),
@@ -100,10 +103,8 @@ const isOff = (name: string) =>
   screen.getByRole("button", { name }).getAttribute("aria-disabled") === "true";
 const chooser = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
 const picked = () =>
-  screen
-    .queryAllByRole("button", { pressed: true })
-    .filter((button) => button.closest("li"))
-    .map((button) => button.querySelector("span")?.textContent);
+  [...document.querySelectorAll(".crt-map-picked h3")].map((name) => name.textContent);
+const wayBack = () => screen.getByRole("button", { name: "‹ On this map" });
 
 /** Clicks a square of Lower Stair at its first zoom, 2x, where it sits in the middle. */
 function clickSquare(map: HTMLCanvasElement, x: number, y: number) {
@@ -132,14 +133,29 @@ describe("Picking on a map", () => {
     expect(await canvas()).toBe(map);
   });
 
-  it("opens the linked record only when asked", async () => {
+  it("opens the person's record only when asked", async () => {
     const { onSelectLinkedEntity } = openMap();
     fireEvent.click(await row(/MOSS WARDEN/));
-    fireEvent.click(screen.getByRole("button", { name: "Open linked record" }));
-    const linked = { schemaId: "enemies", entityId: "0", label: null };
-    expect(onSelectLinkedEntity).toHaveBeenCalledExactlyOnceWith(linked);
-    fireEvent.click(await row(/Person 3/));
-    expect(screen.queryByRole("button", { name: "Open linked record" })).toBeNull();
+    expect(onSelectLinkedEntity).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Open record" }));
+    const person = { schemaId: "people", entityId: "lower:1", label: "MOSS WARDEN" };
+    expect(onSelectLinkedEntity).toHaveBeenCalledExactlyOnceWith(person);
+    fireEvent.click(wayBack());
+    // A door is no record.
+    fireEvent.click(await row(/^Door/));
+    expect(screen.queryByRole("button", { name: "Open record" })).toBeNull();
+  });
+
+  it("puts whoever is picked in the place of the list, and starts at the way back", async () => {
+    openMap();
+    const moss = await row(/MOSS WARDEN/);
+    const list = moss.closest(".crt-map-scroll") as HTMLElement;
+    moss.focus();
+    list.scrollTop = 90;
+    fireEvent.click(moss);
+    expect(rows(/\(\d+, \d+\)/)).toEqual([]);
+    expect(document.activeElement).toBe(wayBack());
+    expect([list.contains(wayBack()), list.scrollTop]).toEqual([true, 0]);
   });
 
   it("picks the next person when two share a square and it is clicked again", async () => {
@@ -153,8 +169,6 @@ describe("Picking on a map", () => {
     expect(click()).toEqual(["Keeper of the Lower Lantern Stair"]);
     expect(click()).toEqual(["Person 3"]);
     expect(click()).toEqual(["Keeper of the Lower Lantern Stair"]);
-    fireEvent.click(await row(/Person 3/));
-    expect(picked()).toEqual(["Person 3"]);
   });
 
   it("keeps the pick when you click empty ground", async () => {
@@ -177,11 +191,10 @@ describe("Picking on a map", () => {
     // On square 2, 4 from 32 to 48 across. 50 of the map's pixels fit on each side, 2 of them for the rings.
     fireEvent.click(await row(/MOSS WARDEN/));
     expect(camera()).toEqual({ cx: 80, cy: 64, zoom: 4 });
-    const moss = await row(/MOSS WARDEN/);
-    moss.focus();
-    fireEvent.keyDown(moss, { key: "ArrowDown" });
-    expect(picked()).toEqual(["Keeper of the Lower Lantern Stair"]);
+    fireEvent.click(wayBack());
+    fireEvent.click(await row(/^Keeper/));
     expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
+    fireEvent.click(wayBack());
     fireEvent.click(await row(/^Sign/));
     expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
     // Picking on the map never moves it.
@@ -208,36 +221,105 @@ describe("Picking on a map", () => {
     expect(asked("entity_search").map((params) => params.schema_id)).toEqual(["maps"]);
   });
 
-  it("moves through the whole list with the arrow keys, and Escape clears the pick", async () => {
-    openMap();
-    const last = await row(/Person 3/);
-    last.focus();
-    fireEvent.keyDown(last, { key: "ArrowDown" });
-    const door = await row(/^Door/);
-    expect(document.activeElement).toBe(door);
-    expect(picked()).toEqual(["Door"]);
-    fireEvent.keyDown(door, { key: "ArrowUp" });
-    expect(document.activeElement).toBe(last);
-    // Used here, so it must not also close the panel. The next one may.
-    expect(fireEvent.keyDown(last, { key: "Escape" })).toBe(false);
-    expect(picked()).toEqual([]);
-    expect(fireEvent.keyDown(last, { key: "Escape" })).toBe(true);
+  it("moves along the list with the arrow keys without picking", async () => {
+    const { store } = openMap();
+    const first = await row(/MOSS WARDEN/);
+    first.focus();
+    const press = (key: string) => {
+      const from = document.activeElement as HTMLElement;
+      const wasTaken = !fireEvent.keyDown(from, { key });
+      return [document.activeElement?.querySelector("span")?.textContent, wasTaken];
+    };
+    expect(press("ArrowDown")).toEqual(["Keeper of the Lower Lantern Stair", true]);
+    expect(press("ArrowDown")).toEqual(["Person 3", true]);
+    // From one group into the next, and no further than either end.
+    for (const name of ["Door", "Sign", "Sign"]) expect(press("ArrowDown")).toEqual([name, true]);
+    expect(press("ArrowUp")).toEqual(["Door", true]);
+    expect([picked(), store.getSnapshot().pick]).toEqual([[], null]);
+    // Nobody is picked, so this one closes the panel.
+    expect(press("Escape")).toEqual(["Door", false]);
   });
 
-  it.each([/^Open linked record$/, /^Go to Hold$/])(
-    "clears the pick when Escape is pressed on %s, and returns to its row",
-    async (button) => {
-      openMap();
-      const picks = await row(button.test("Go to Hold") ? /^Door/ : /MOSS WARDEN/);
-      fireEvent.click(picks);
-      const inDetails = await row(button);
-      inDetails.focus();
-      expect(fireEvent.keyDown(inDetails, { key: "Escape" })).toBe(false);
-      expect(picked()).toEqual([]);
-      expect(document.activeElement).toBe(picks);
-      expect(fireEvent.keyDown(picks, { key: "Escape" })).toBe(true);
-    },
-  );
+  it("goes back to the list with focus on the same person", async () => {
+    openMap();
+    const places: (readonly [RegExp, () => HTMLElement])[] = [
+      [/^Person 3/, wayBack],
+      [/^MOSS WARDEN/, () => screen.getByRole("button", { name: "Open record" })],
+      [/^Door/, () => screen.getByRole("button", { name: "Go to Hold" })],
+      [/^Sign/, () => screen.getByLabelText(/^Map of/)],
+      [/^Keeper/, () => onMap()[0]?.button as HTMLElement],
+    ];
+    for (const [name, from] of places) {
+      fireEvent.click(await row(name));
+      from().focus();
+      // Used here, so it must not also close the panel. The next one may.
+      expect(fireEvent.keyDown(from(), { key: "Escape" })).toBe(false);
+      const back = await row(name);
+      expect([picked(), document.activeElement]).toEqual([[], back]);
+      expect(fireEvent.keyDown(back, { key: "Escape" })).toBe(true);
+    }
+    fireEvent.click(await row(/^Person 3/));
+    fireEvent.click(wayBack());
+    expect(document.activeElement).toBe(await row(/^Person 3/));
+  });
+
+  it("closes the open list of maps with Escape before it goes back", async () => {
+    openMap();
+    fireEvent.click(await row(/MOSS WARDEN/));
+    chooser().focus();
+    fireEvent.input(chooser(), { target: { value: "hold" }, inputType: "insertText" });
+    await screen.findByRole("option", { name: "Hold" });
+    fireEvent.keyDown(chooser(), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("option")).toBeNull());
+    expect(picked()).toEqual(["MOSS WARDEN"]);
+    // Held down, it closed the list and does no more.
+    fireEvent.keyDown(chooser(), { key: "Escape", repeat: true });
+    expect(picked()).toEqual(["MOSS WARDEN"]);
+    fireEvent.keyDown(chooser(), { key: "Escape" });
+    expect(picked()).toEqual([]);
+  });
+
+  it("asks only once to go back with Escape on the map", async () => {
+    const { onLeave } = openMap();
+    fireEvent.click(await row(/MOSS WARDEN/));
+    onLeave.mockClear();
+    fireEvent.keyDown(await canvas(), { key: "Escape" });
+    expect(picked()).toEqual([]);
+    expect(onLeave).toHaveBeenCalledTimes(1);
+  });
+
+  it("puts the editor under the map below 640 px", async () => {
+    const told: (() => void)[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(tell: () => void) {
+          told.push(tell);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    stubStageSize(400, 300, [640, 700]);
+    openMap();
+    const editor = (await row(/MOSS WARDEN/)).closest("aside") as HTMLElement;
+    const body = editor.parentElement as HTMLElement;
+    const placed = () => [
+      body.dataset.editor,
+      ...["x", "y", "w", "h"].map((side) => body.style.getPropertyValue(`--crt-editor-${side}`)),
+    ];
+    expect(placed()).toEqual(["beside", "312px", "0px", "328px", "700px"]);
+    const resize = (width: number, height: number) => {
+      stubStageSize(400, 300, [width, height]);
+      for (const tell of told) act(tell);
+    };
+    resize(639, 700);
+    expect(placed()).toEqual(["under", "0px", "315px", "639px", "385px"]);
+    // Closed for a moment, it stays as it was.
+    resize(0, 0);
+    expect(placed()).toEqual(["under", "0px", "315px", "639px", "385px"]);
+  });
 
   const viewerItself = () => screen.getByRole("region", { name: "Map viewer" });
   const without = (...gone: string[]) =>
@@ -299,8 +381,7 @@ describe("Picking on a map", () => {
     await screen.findByText(/the list is damaged/);
     expect(pressEscape(await canvas())).toBe(true);
     showVersion(3);
-    await row(/MOSS WARDEN/);
-    expect(picked()).toEqual(["MOSS WARDEN"]);
+    await waitFor(() => expect(picked()).toEqual(["MOSS WARDEN"]));
   });
 });
 
@@ -312,7 +393,7 @@ describe("Reaching the map with the keyboard", () => {
     return found;
   };
 
-  it("picks with a button on the map, and stays there", async () => {
+  it("picks with a button on the map, and stays there until you go back to the list", async () => {
     const { store } = openMap();
     await row(/MOSS WARDEN/);
     expect(onMap().map(({ says }) => says)).toEqual([
@@ -330,11 +411,10 @@ describe("Reaching the map with the keyboard", () => {
     expect([document.activeElement, store.getSnapshot().camera]).toEqual([second, before]);
     expect(fireEvent.keyDown(second, { key: "Escape" })).toBe(false);
     expect(picked()).toEqual([]);
-    expect(document.activeElement).toBe(second);
-    expect(fireEvent.keyDown(second, { key: "Escape" })).toBe(true);
+    expect(document.activeElement).toBe(await row(/^Person 3/));
   });
 
-  it("skips the marks to the picked row of the list, or else its first", async () => {
+  it("skips the marks to the list, or to whoever is picked", async () => {
     openMap();
     const first = await row(/MOSS WARDEN/);
     const skip = screen.getByRole("button", { name: "Skip to the list" });
@@ -342,18 +422,19 @@ describe("Reaching the map with the keyboard", () => {
     expect(skip.compareDocumentPosition(await canvas())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     fireEvent.click(skip);
     expect(document.activeElement).toBe(first);
-    const door = await row(/^Door/);
-    fireEvent.click(door);
+    fireEvent.click(await row(/^Door/));
+    skip.focus();
+    expect(skip.textContent).toBe("Skip to the editor");
     fireEvent.click(skip);
-    expect(document.activeElement).toBe(door);
+    expect(document.activeElement).toBe(wayBack());
   });
 
   it("clears the pick with Escape on either way past the map, before it closes the panel", async () => {
     openMap();
-    const moss = await row(/MOSS WARDEN/);
+    await row(/MOSS WARDEN/);
     for (const name of ["Skip to the list", "Skip to the map"]) {
       const skip = screen.getByRole("button", { name });
-      fireEvent.click(moss);
+      fireEvent.click(await row(/MOSS WARDEN/));
       expect(fireEvent.keyDown(skip, { key: "Escape" })).toBe(false);
       expect(picked()).toEqual([]);
       expect(fireEvent.keyDown(skip, { key: "Escape" })).toBe(true);

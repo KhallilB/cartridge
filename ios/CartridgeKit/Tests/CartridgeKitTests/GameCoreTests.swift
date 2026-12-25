@@ -205,6 +205,9 @@ extension GameCore {
       #expect(throws: GameCoreError.stateRefused) { try core.resume(state: bad, save: other) }
       #expect(throws: GameCoreError.stateRefused) { try core.resume(state: bad, save: nil) }
     }
+    // Before another frame, or the game would write its save again.
+    #expect(same(try core.saveState(), state))
+    #expect(same(core.save, save))
     core.run(1)
     let (later, laterSave) = (try core.saveState(), core.save)
     #expect(throws: GameCoreError.saveRefused) { try core.install(save: Data()) }

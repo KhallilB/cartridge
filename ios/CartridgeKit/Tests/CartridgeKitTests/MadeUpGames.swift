@@ -21,7 +21,7 @@ let tone = madeUpGame([
 ])
 
 /// Shows the first byte of its save as the screen's colour at boot, and writes 0x5A there while A is held.
-/// mGBA must find the save chip itself. The program is `build_battery_rom`'s, in the same file, with a screen.
+/// mGBA must find the save chip itself. From `build_battery_rom` in src-tauri/src/emulator/test_rom.rs.
 let batteryGame = madeUpGame([
   0xE3A0_040E, 0xE3A0_1402, 0xE5D0_2000, 0xE5C1_2000, 0xE3A0_3301, 0xE3A0_C405, 0xE1CC_20B0, 0xE3A0_5000,
   0xE1C3_50B0, 0xE283_3E13, 0xE3A0_405A, 0xE280_6C55, 0xE286_6055, 0xE280_7C2A, 0xE287_70AA, 0xE3A0_80AA,

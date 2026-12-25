@@ -113,6 +113,7 @@ let neverSettles = Data(
     try await screen.play(5)
     try await look(screen)
     let gate = blockQueue()
+    defer { gate.signal() }
     try await screen.playToTheNextLook()
     // The first change is waiting to be written, and the game plays on.
     screen.session.input.touch(.a, at: screen.time)
@@ -137,6 +138,7 @@ let neverSettles = Data(
       try await screen.play(5)
       try await look(screen)
       let gate = blockQueue()
+      defer { gate.signal() }
       try await screen.playToTheNextLook()
       #expect(folder.names.isEmpty, "the write is waiting")
       DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() }

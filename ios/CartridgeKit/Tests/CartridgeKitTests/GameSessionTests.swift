@@ -388,6 +388,19 @@ private let counter = Data(
     #expect(abs(soundWaiting(in: screen.session).count / 2 - (2009 + 800)) < 20, "one frame's sound, not eleven")
   }
 
+  @Test func theGamesThreadEndsWithItsSession() async throws {
+    // The thread keeps the loop, and the loop keeps its sound.
+    weak var sound: SoundRing?
+    do {
+      let screen = try open(counter)
+      screen.session.resume()
+      try await screen.play(3)
+      sound = screen.session.sound
+      try #require(sound != nil)
+    }
+    try await waitUntil { sound == nil }
+  }
+
   @Test func theDrawingThreadNeverSeesHalfAPicture() async throws {
     let screen = try open(counter)
     let session = screen.session

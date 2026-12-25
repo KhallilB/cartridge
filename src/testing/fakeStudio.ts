@@ -9,6 +9,7 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
+import { fakeMapItems, fakeMapLook, fakeMapRecord } from "./fakeMaps";
 import { pictureReply } from "./fakePictures";
 
 export const FAKE_PROJECT_ID = "fake-dungeon";
@@ -270,13 +271,17 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     proposal_list: () => [...proposals.values()],
     entity_search: (p) => {
       const query = String(p.query ?? "").toLowerCase();
-      const items = [...at(p.rev).values()]
-        .filter((r) => r.schema_id === p.schema_id)
-        .filter((r) => [labelOf(r), r.id].some((text) => text.toLowerCase().includes(query)))
-        .map((r) => ({ id: r.id, label: labelOf(r) }));
+      const records = () => [...at(p.rev).values()].filter((r) => r.schema_id === p.schema_id);
+      const listed =
+        p.schema_id === "maps"
+          ? fakeMapItems
+          : records().map((r) => ({ id: r.id, label: labelOf(r) }));
+      const items = listed.filter(({ id, label }) =>
+        [label, id].some((text) => text.toLowerCase().includes(query)),
+      );
       return {
         project_id: FAKE_PROJECT_ID,
-        rev: head(),
+        rev: p.rev ?? head(),
         schema_id: p.schema_id,
         items,
         total: items.length,
@@ -286,7 +291,16 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         next_offset: null,
       };
     },
+    map_look: (p) => {
+      const look = fakeMapLook(p.map_id) ?? fail("NOT_FOUND", "no such map");
+      const window = { x: 0, y: 0, width: look.width, height: look.height };
+      return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), look, window };
+    },
     entity_get: (p) => {
+      if (p.schema_id === "maps") {
+        const record = fakeMapRecord(p.entity_id) ?? fail("NOT_FOUND", "no such map");
+        return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), record, names: {}, limits: {} };
+      }
       const key = keyOf(String(p.schema_id), String(p.entity_id));
       const record = at(p.rev).get(key) ?? fail("NOT_FOUND", "no such entity");
       const rev = p.rev ?? head();

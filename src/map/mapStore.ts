@@ -1,4 +1,4 @@
-/** Someone on a map. `key` is their record's id. */
+/** Someone or something on a map. `key` is its `markKey`. */
 export interface Pick {
   readonly mapId: string;
   readonly key: string;

@@ -50,6 +50,8 @@
   display: block;
   image-rendering: pixelated;
   image-rendering: crisp-edges;
+  /* The canvas draws the pick with this. It can't read light-dark() from a variable. */
+  color: var(--kb-color-ring);
   cursor: pointer;
 }
 
@@ -66,8 +68,6 @@
 }
 
 .crt-map-event-list {
-  list-style: none;
-  margin: 0;
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-1);
@@ -78,8 +78,23 @@
   padding: var(--crt-space-1);
 }
 
+.crt-map-event-list ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.crt-map-group {
+  margin: 0;
+  padding: var(--crt-space-1) var(--crt-space-2);
+  font-size: 12px;
+  font-weight: var(--crt-weight-semibold);
+  color: var(--kb-color-muted);
+}
+
 .crt-map-event-item {
   width: 100%;
+  overflow-wrap: anywhere;
   text-align: left;
   background: transparent;
   border: 0;
@@ -97,22 +112,18 @@
   background: var(--crt-stone-border);
 }
 
-.crt-map-event-item.is-selected {
+.crt-map-event-item[aria-pressed="true"] {
   outline: 2px solid var(--kb-color-ring);
   outline-offset: -2px;
 }
-.crt-map-meta {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--crt-space-1) var(--crt-space-2);
-  margin: 0;
+.crt-map-picked {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--crt-space-2);
   font-size: var(--crt-text-sm);
+  overflow-wrap: anywhere;
 }
-
-.crt-map-meta dt {
-  opacity: 0.7;
-}
-.crt-map-meta dd {
+.crt-map-picked p {
   margin: 0;
-  word-break: break-word;
 }

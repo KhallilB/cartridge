@@ -340,7 +340,7 @@ describe("Map", () => {
     const option = await screen.findByRole("option", { name: "Map 0:1" });
     fireEvent.pointerDown(option);
     fireEvent.click(option);
-    await waitFor(() => expect(params().at(-1)).toMatchObject({ entity_id: "0:1" }));
+    await waitFor(() => expect(params().at(-1)).toMatchObject({ map_id: "0:1" }));
     fireEvent.click(button("Zoom in"));
     expect(screen.getByText(/3x/)).toBeTruthy();
 

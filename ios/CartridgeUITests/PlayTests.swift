@@ -371,6 +371,18 @@ final class PlayTests: XCTestCase {
     XCTAssertEqual(question.buttons.allElementsBoundByIndex.map(\.label), ["Keep playing", "Start again"])
   }
 
+  @MainActor func testACartridgeTakenHoldOfAsItLandsStaysIn() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    pullOut()
+    app.buttons["Grab"].tap()
+    let question = app.alerts.firstMatch
+    XCTAssert(question.waitForExistence(timeout: 60))
+    question.buttons["Start again"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock", "the game never plays while it is out")
+  }
+
   @MainActor func testWithoutASaveItStartsAgainFromTheBeginning() {
     open()
     waitUntilPlaying()

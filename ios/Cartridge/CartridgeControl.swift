@@ -66,7 +66,8 @@ import QuartzCore
   /// The drawn one has arrived.
   func landed() {
     guard isOut, seat.isHome else { return }
-    isOut = false
+    // A finger that took hold of it on its way must not pull it out under the question.
+    (isOut, pull) = (false, nil)
     follow()
     onSeat()
   }

@@ -51,7 +51,11 @@ fn started(game: &[u8]) -> Outcome<MgbaCore> {
 
 /// Plays one frame and adds its sound to `sound`.
 fn play_frame(core: &mut MgbaCore, frame: u32, sound: &mut Sha256) -> Outcome<()> {
-    core.set_keys(if frame.is_multiple_of(7) { GBA_KEY_A } else { 0 });
+    core.set_keys(if frame.is_multiple_of(7) {
+        GBA_KEY_A
+    } else {
+        0
+    });
     core.step_frame()?;
     let mut samples = [0; 4096];
     let count = core.drain_audio(&mut samples);

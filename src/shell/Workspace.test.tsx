@@ -547,6 +547,21 @@ describe("keyboard", () => {
     expect(cancelInFlight).not.toHaveBeenCalled();
   });
 
+  it("doesn't stop the agent with the Escape that closed a panel, held under a tooltip", async () => {
+    const { client } = createFakeStudio();
+    const cancelInFlight = vi.fn(async () => {});
+    render(<App client={{ ...client, mcp: { cancelInFlight } as unknown as McpAccess }} />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    press("b");
+    press("Escape", {});
+    expect(drawer()).toBeNull();
+    // The focus goes back to what opened the panel, which then says what it is.
+    act(() => tool("Bytes").focus());
+    await waitFor(() => expect(document.querySelector(".kb-tooltip")).toBeTruthy());
+    press("Escape", { repeat: true });
+    expect(cancelInFlight).not.toHaveBeenCalled();
+  });
+
   it("keeps the palette away while a question is on screen", async () => {
     await openWorkspace();
     await editClayKnight();

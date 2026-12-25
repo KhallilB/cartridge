@@ -138,10 +138,10 @@ let neverSettles = Data(
       try await screen.play(5)
       try await look(screen)
       let gate = blockQueue()
-      defer { gate.signal() }
+      // This runs before the session goes, so the write is still waiting when it does.
+      defer { DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() } }
       try await screen.playToTheNextLook()
       #expect(folder.names.isEmpty, "the write is waiting")
-      DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() }
     }
     #expect(ended == nil)
     #expect(try onDisk().save?.first == 0x5A, "ending waited for it")
@@ -267,6 +267,7 @@ let neverSettles = Data(
     screen.session.resume()
     try await screen.play(5)
     let gate = blockQueue()
+    defer { gate.signal() }
     screen.session.pause(.person)
     // The older files are waiting to be written, and the game plays on.
     screen.session.resume()

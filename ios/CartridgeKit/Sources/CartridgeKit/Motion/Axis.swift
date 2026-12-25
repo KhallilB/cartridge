@@ -11,6 +11,8 @@ public struct Axis: Equatable, Sendable {
     self.spring = spring
   }
 
+  public var isMoving: Bool { value != target || velocity != 0 }
+
   public mutating func place(_ value: Double, velocity: Double = 0) {
     self.value = value
     self.velocity = velocity
@@ -21,6 +23,7 @@ public struct Axis: Equatable, Sendable {
   }
 
   /// True while moving.
+  @discardableResult
   public mutating func step(_ dt: Double, reduced: Bool) -> Bool {
     var state = SpringState(value: value, velocity: velocity)
     let moving = state.step(to: target, spring, dt: dt, reduced: reduced)

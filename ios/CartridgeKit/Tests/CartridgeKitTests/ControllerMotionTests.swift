@@ -1,0 +1,199 @@
+import CartridgeKit
+import Testing
+
+/// Plays the motion at 120 pictures a second.
+private struct Film {
+  var motion = ControllerMotion()
+  var isMoving = true
+
+  mutating func play(_ seconds: Double) {
+    for _ in 0..<Int((seconds * 120).rounded()) { isMoving = motion.advance(1.0 / 120, reduced: false) }
+  }
+
+  /// Every pose of the next `seconds`.
+  mutating func poses(_ seconds: Double) -> [ControllerPose] {
+    (0..<Int((seconds * 120).rounded())).map { _ in
+      play(1.0 / 120)
+      return motion.pose
+    }
+  }
+
+  mutating func secondsUntilStill() -> Double {
+    for frame in 1...1200 {
+      play(1.0 / 120)
+      if !isMoving { return Double(frame) / 120 }
+    }
+    return .infinity
+  }
+}
+
+private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().map { ($1.key, $0) })
+
+@Suite struct ControllerMotionTests {
+  @Test func aHeldKeyLightsAtOnceAndFadesAfterwards() throws {
+    let a = try #require(bits[.a])
+    var film = Film()
+    film.motion.hold(.a)
+    film.play(0.050)
+    #expect(film.motion.pose.glow[a] > 0.6)
+    #expect(film.motion.pose.sink[a] > 0.6)
+    film.play(0.5)
+    #expect(film.motion.pose.glow[a] == 1)
+    film.motion.hold([])
+    film.play(0.300)
+    #expect(film.motion.pose.glow[a] < 0.05)
+    #expect(abs(film.motion.pose.sink[a]) < 0.05)
+    #expect(film.motion.pose.glow.enumerated().allSatisfy { $0.offset == a || $0.element == 0 })
+  }
+
+  @Test func eachPressAndReleaseSendsALight() {
+    var film = Film()
+    film.motion.hold(.b)
+    film.play(0.1)
+    film.motion.hold([.b, .up])
+    film.play(0.05)
+    let pulses = film.motion.pose.pulses
+    #expect(pulses[1].map(\.pressed) == [true])
+    #expect(abs(pulses[1][0].age - 0.15) < 1e-5)
+    #expect(abs(pulses[6][0].age - 0.05) < 1e-5)
+    film.motion.hold([])
+    let released = film.motion.pose.pulses[1]
+    #expect(released.map(\.pressed) == [false, true])
+    // .34 + .66 × e^(−.15 / .1)
+    #expect(abs(released[0].from - 0.48727) < 1e-4)
+  }
+
+  @Test func aSixthPressDropsTheOldestLight() {
+    var film = Film()
+    for count in 0..<6 {
+      film.motion.hold(count.isMultiple(of: 2) ? .a : [])
+      film.play(0.025)
+    }
+    let ages = film.motion.pose.pulses[0].map { ($0.age * 40).rounded() }
+    #expect(ages == [1, 2, 3, 4, 5])
+  }
+
+  @Test func theBodyTipsTowardsTheKeys() {
+    func pose(_ keys: KeySet) -> ControllerPose {
+      var film = Film()
+      film.motion.hold(keys)
+      film.play(1)
+      return film.motion.pose
+    }
+    #expect(pose(.right).yaw > 0.005)
+    #expect(pose(.left).yaw == -pose(.right).yaw)
+    #expect(pose([.left, .right]).yaw == 0)
+    #expect(pose(.up).pitch == -pose(.down).pitch && pose(.up).pitch < 0)
+    #expect(abs(pose([.a, .b, .r, .right]).yaw - 1.1 * 0.021) < 1e-6, "however many are held")
+    #expect(pose([]).yaw == 0)
+  }
+
+  @Test func everythingIsSoonStill() {
+    var film = Film()
+    #expect(film.secondsUntilStill() < 0.05, "nothing has happened yet")
+    let changes: [(String, (inout ControllerMotion) -> Void)] = [
+      ("press", { $0.hold([.a, .right]) }), ("release", { $0.hold([]) }),
+      ("round key", { $0.hold([], roundKey: true) }), ("round key up", { $0.hold([]) }),
+      ("attach", { $0.setAttached(true) }), ("leave", { $0.setAttached(false) }),
+      (
+        "cartridge out",
+        {
+          $0.dragCartridge(to: 0.2)
+          _ = $0.dropCartridge()
+        }
+      ), ("cartridge in", { $0.seatCartridge() }),
+    ]
+    for (name, change) in changes {
+      change(&film.motion)
+      let seconds = film.secondsUntilStill()
+      #expect(seconds > 0.1 && seconds <= 1.5, "\(name): \(seconds) s")
+      let last = film.motion.pose
+      film.play(0.1)
+      #expect(!film.isMoving, "\(name) stays still")
+      #expect(film.motion.pose.sink == last.sink && film.motion.pose.seat == last.seat)
+    }
+  }
+
+  @Test func holdingTheSameKeysDrawsNothingNew() {
+    var film = Film()
+    film.motion.hold(.a)
+    film.play(1.6)
+    film.motion.hold(.a)
+    film.play(1.0 / 120)
+    #expect(!film.isMoving)
+  }
+
+  @Test func turningRoundHalfwayKeepsItsSpeed() {
+    var film = Film()
+    film.motion.setAttached(true)
+    film.play(0.08)
+    let before = film.motion.pose.present
+    film.play(1.0 / 120)
+    let turn = film.motion.pose.present
+    film.motion.setAttached(false)
+    let after = film.poses(1.5).map(\.present)
+    #expect(turn < 0.9 && turn > 0.1)
+    // It goes on falling a little before it comes back, and no step is bigger than the last one.
+    let speed = before - turn
+    #expect(after[0] < turn)
+    #expect(abs((turn - after[0]) - speed) < speed * 0.35)
+    #expect(after.last == 1)
+  }
+
+  @Test func theControllerLandsOnceWhenItComesBack() {
+    var film = Film()
+    film.motion.setAttached(true)
+    film.play(1.5)
+    #expect(film.motion.pose.present == 0)
+    film.motion.setAttached(false)
+    let poses = film.poses(1.5)
+    #expect((poses.map(\.lift).max() ?? 0) > 0.12)
+    #expect(knocks(poses) == 1)
+    #expect(poses.last?.dockDip == 0)
+  }
+
+  @Test func theCartridgeKnocksTheDockOnceAsItSeats() {
+    var film = Film()
+    film.motion.dragCartridge(to: 0.7)
+    film.play(0.2)
+    #expect(film.motion.pose.seat == 1.7, "it stays in the hand")
+    let seated = film.motion.dropCartridge()
+    #expect(seated)
+    let poses = film.poses(1.5)
+    #expect(knocks(poses) == 1)
+    #expect(poses.last?.seat == 2)
+  }
+
+  /// How many times the dock starts to move from rest.
+  private func knocks(_ poses: [ControllerPose]) -> Int {
+    let dips = [0] + poses.map(\.dockDip)
+    return zip(dips, dips.dropFirst()).filter { $0 == 0 && $1 != 0 }.count
+  }
+
+  @Test(arguments: [(0.61, true, Float(2)), (0.59, false, 1), (0, false, 1), (1, true, 2), (-3, false, 1), (9, true, 2)])
+  func aCartridgeLetGoPast60PercentSeats(depth: Double, isSeated: Bool, end: Float) {
+    var film = Film()
+    film.motion.dragCartridge(to: depth)
+    #expect((1...2).contains(film.motion.pose.seat))
+    #expect(film.motion.dropCartridge() == isSeated)
+    film.play(1.5)
+    #expect(film.motion.pose.seat == end)
+  }
+
+  @Test func withLessMotionOneStepReachesTheEnd() {
+    var motion = ControllerMotion()
+    motion.hold([.a, .right], roundKey: true)
+    motion.setAttached(true)
+    motion.dragCartridge(to: 0.3)
+    _ = motion.dropCartridge()
+    let isMoving = motion.advance(1.0 / 60, reduced: true)
+    #expect(!isMoving)
+    let pose = motion.pose
+    #expect(pose.sink == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1])
+    #expect(pose.glow == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.8])
+    #expect(pose.present == 0 && pose.seat == 1)
+    #expect(pose.lift == 0 && pose.pitch == 0 && pose.yaw == 0 && pose.dockDip == 0)
+    _ = motion.advance(1.0 / 60, reduced: true)
+    #expect(motion.pose.sink == pose.sink)
+  }
+}

@@ -1,4 +1,5 @@
 import CartridgeKit
+import CryptoKit
 import Dispatch
 import Foundation
 import Testing
@@ -31,6 +32,13 @@ private let neverSettles = Data(
   private func look(_ screen: PretendScreen) async throws {
     try await screen.playToTheNextLook()
     queue.sync {}
+  }
+
+  /// Nothing is written until the gate is signalled. It opens by itself in the end, so a broken session fails and doesn't hang.
+  private func blockQueue() -> DispatchSemaphore {
+    let gate = DispatchSemaphore(value: 0)
+    queue.async { _ = gate.wait(timeout: .now() + 60) }
+    return gate
   }
 
   /// What the phone has, as if the app had just died.
@@ -94,8 +102,7 @@ private let neverSettles = Data(
     screen.session.resume()
     try await screen.play(5)
     try await look(screen)
-    let gate = DispatchSemaphore(value: 0)
-    queue.async { gate.wait() }
+    let gate = blockQueue()
     try await screen.playToTheNextLook()
     // The first change is waiting to be written, and the game plays on.
     screen.session.input.touch(.a, at: screen.time)
@@ -155,21 +162,68 @@ private let neverSettles = Data(
     #expect(screen.session.notice == .notKept, "leaving is worth another warning")
   }
 
-  @Test func nothingIsWrittenWhilePaused() async throws {
+  @Test(arguments: [.person, .tray, .controllerLeft] as [PauseReason])
+  func pausingKeepsTheGameOnce(reason: PauseReason) async throws {
     let screen = try open()
     screen.session.resume()
     screen.session.input.touch(.a, at: 0)
     try await screen.play(30)
-    screen.session.pause(.person)
-    try await screen.refreshPaused(180)
+    screen.session.pause(reason)
     queue.sync {}
-    #expect(folder.names.isEmpty)
+    #expect(folder.names == ["moment", "save"], "long before the first look at the save")
+    let kept = try folder.files.load(gameSHA256: Data(SHA256.hash(data: game)))
+    #expect(kept.number == 1 && kept.save?.first == 0x5A)
+    #expect(kept.moment != nil && kept.moment?.save == kept.save)
+
+    try await screen.refreshPaused(180)
+    screen.session.pause(.leftApp)
     screen.session.resume()
     try await screen.play(30)
     queue.sync {}
-    #expect(folder.names.isEmpty, "the pause doesn't count as play")
-    try await playUntilKept(screen)
-    #expect(folder.names == ["save"])
+    #expect(try onDisk().number == 1, "nothing more while paused, and the pause doesn't count as play")
+  }
+
+  @Test func pausingDoesNotWaitForTheFiles() async throws {
+    let screen = try open()
+    screen.session.resume()
+    try await screen.play(5)
+    let gate = blockQueue()
+    screen.session.pause(.person)
+    #expect(folder.names.isEmpty)
+    gate.signal()
+    queue.sync {}
+    #expect(folder.names == ["moment", "save"])
+  }
+
+  @Test func leavingStraightAfterAPauseEndsWithTheNewestSave() async throws {
+    let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
+    let screen = PretendScreen(try GameSession(game: game, files: folder.files, savesOn: queue))
+    screen.session.resume()
+    try await screen.play(5)
+    let gate = blockQueue()
+    screen.session.pause(.person)
+    // The older files are waiting to be written, and the game plays on.
+    screen.session.resume()
+    screen.session.input.touch(.a, at: screen.time)
+    try await screen.play(10)
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() }
+    screen.session.pause(.person)
+    screen.session.leaveForeground()
+    let left = try folder.files.load(gameSHA256: Data(SHA256.hash(data: game)))
+    #expect(left.save?[1] == 0x22 && left.moment?.save[1] == 0x22)
+    queue.sync {}
+    let isTheSame = try onDisk().save == left.save && onDisk().number == left.number
+    #expect(isTheSame, "nothing older lands after it")
+  }
+
+  @Test func aPauseThatCantBeKeptIsSaid() async throws {
+    let screen = try open()
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "moment.new"), withIntermediateDirectories: true)
+    screen.session.resume()
+    try await screen.play(5)
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == .notKept }
   }
 
   @Test func aSaveStillBeingWrittenByTheGameWaitsUntilItSettles() async throws {

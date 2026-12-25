@@ -60,10 +60,10 @@ final class SaveKeeper: Sendable {
     }
   }
 
-  /// Returns once both are on disk or have failed, after any write still going on.
-  func keep(_ moment: Result<Moment, any Error>, save: Data?) {
-    let worked = queue.sync {
-      record.withLock { record in
+  /// Writes both after any write still going on, then calls `whenDone`.
+  func keep(_ moment: Result<Moment, any Error>, save: Data?, whenDone: @escaping @Sendable () -> Void) {
+    queue.async { [self] in
+      let worked = record.withLock { record in
         record.number += 1
         // The moment first. It holds the save too, so stopping in between loses nothing.
         let momentKept = Result { try files.write(moment: moment.get(), number: record.number) }
@@ -71,10 +71,11 @@ final class SaveKeeper: Sendable {
         let saveKept = Result { if let save { try record.write(save, to: files) } }
         return (try? (momentKept.get(), saveKept.get())) != nil
       }
+      failed.store(!worked, ordering: .releasing)
+      whenDone()
     }
-    failed.store(!worked, ordering: .releasing)
   }
 
-  /// Returns once no write is going on.
+  /// Returns once nothing is being written or waiting to be.
   func finish() { queue.sync {} }
 }

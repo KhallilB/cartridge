@@ -186,7 +186,9 @@ pub enum MomentError { NotAMoment, Truncated, TooLarge, OtherGame, OtherEmulator
 ```swift
 public struct Moment: Equatable, Sendable { public var gameSHA256, mgbaCommit: Data; public var stateVersion: UInt32; public var save, state: Data
   public init(bytes: Data) throws(MomentError); public var bytes: Data { get }
+  public init(gameSHA256: Data, mgbaCommit: Data, stateVersion: UInt32, save: Data, state: Data)
   public func check(game sha256: Data) throws(MomentError) }
+extension GameCore { public func resume(_ moment: Moment) throws(GameCoreError) }   // an empty save means none
 ```
 
 - [ ] **Step 1:** Failing tests on both sides: a round trip is equal; both read `moment.bin` to the same fields and write it back unchanged; every shorter copy is `Truncated` or `NotAMoment`; a declared save of 300 KiB is `TooLarge` before anything is allocated; an empty save is none; another game, commit or version is refused by name.
@@ -373,7 +375,7 @@ public struct SaveFiles: Sendable { public init(folder: URL)
   public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
 ```
 
-`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead.
+`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

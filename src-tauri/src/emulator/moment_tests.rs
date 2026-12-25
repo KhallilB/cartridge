@@ -72,6 +72,13 @@ fn a_moment_cut_short_anywhere_is_refused() {
 }
 
 #[test]
+fn missing_bytes_are_noticed_before_an_empty_state() {
+    let bytes = example_with_length(STATE_LENGTH_AT, 0);
+    let read = Moment::from_bytes(&bytes[..80]);
+    assert_eq!(read, Err(MomentError::Truncated));
+}
+
+#[test]
 fn a_size_over_the_limit_is_refused_though_its_bytes_are_missing() {
     assert_eq!((MAX_SAVE_BYTES, MAX_STATE_BYTES), (256 << 10, 1 << 20));
     for (at, length) in [

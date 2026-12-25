@@ -27,7 +27,9 @@ private func exampleFile(length: UInt32, at place: Int) throws -> Data {
     let file = try exampleFile()
     #expect(try Moment(bytes: file) == example)
     #expect(example.bytes == file)
-    #expect(try Moment(bytes: (Data([1, 2, 3]) + file).dropFirst(3)) == example, "from the middle of a file")
+    let fromTheMiddle = try Moment(bytes: (Data([1, 2, 3]) + file).dropFirst(3))
+    #expect(fromTheMiddle == example)
+    #expect(fromTheMiddle.state.startIndex == 0, "a copy, not a view of the file")
   }
 
   @Test func theLargestMomentAndOneWithoutASaveComeBackWhole() throws {
@@ -49,6 +51,11 @@ private func exampleFile(length: UInt32, at place: Int) throws -> Data {
         try Moment(bytes: file.prefix(length))
       }
     }
+  }
+
+  @Test func missingBytesAreNoticedBeforeAnEmptyState() throws {
+    let file = try exampleFile(length: 0, at: stateLengthAt).prefix(80)
+    #expect(throws: MomentError.truncated) { try Moment(bytes: file) }
   }
 
   @Test(arguments: [
@@ -89,8 +96,9 @@ private func exampleFile(length: UInt32, at place: Int) throws -> Data {
     }
   }
 
-  @Test func aRunningGameGoesOnFromItsMomentsBytes() throws {
-    let first = try GameCore(game: Data(batteryGame))
+  @Test(arguments: [batteryGame, homebrew])
+  func aRunningGameGoesOnFromItsMomentsBytes(game: [UInt8]) throws {
+    let first = try GameCore(game: Data(game))
     for _ in 0..<20 { first.run(keys: .a) }
     let moment = Moment(
       gameSHA256: example.gameSHA256, mgbaCommit: GameCore.emulatorCommit, stateVersion: GameCore.stateVersion,
@@ -98,8 +106,8 @@ private func exampleFile(length: UInt32, at place: Int) throws -> Data {
     let received = try Moment(bytes: moment.bytes)
     try received.check(game: example.gameSHA256)
 
-    let second = try GameCore(game: Data(batteryGame))
-    try second.resume(state: received.state, save: received.save)
+    let second = try GameCore(game: Data(game))
+    try second.resume(received)
     for core in [first, second] {
       for _ in 0..<30 { core.run(keys: []) }
     }

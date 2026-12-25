@@ -93,4 +93,6 @@ jobs:
       - name: A release holds no game
         run: |
           ios/scripts/check-app.sh
-          ! ios/scripts/check-app.sh ios/build/app/Build/Products/Debug-iphonesimulator/Cartridge.app
+          said=$(ios/scripts/check-app.sh ios/build/app/Build/Products/Debug-iphonesimulator/Cartridge.app 2>&1) && exit 1
+          echo "$said"
+          grep -q "a game is in" <<<"$said"

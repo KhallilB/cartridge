@@ -179,4 +179,36 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     try Data().write(to: file.url)
     #expect(throws: SaveFiles.Failure.system(ENOTDIR)) { try file.files.load(gameSHA256: game) }
   }
+
+  @Test func theFolderStaysOutOfBackups() throws {
+    try folder.files.write(save: new, number: 1)
+    let place = URL(fileURLWithPath: folder.url.path)
+    #expect(try place.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
+  }
+
+  /// Stricter files are out of reach while the phone is locked. The folder here gives that to any file not told otherwise.
+  @Test(.enabled("this disk has no file protection") { try passesOnProtection() })
+  func bothFilesOpenOnceThePhoneHasBeenUnlocked() throws {
+    try makeProtected(folder.url)
+    try folder.files.write(moment: moment(save: new), number: 1)
+    try folder.files.write(save: new, number: 1)
+    #expect(try protection(folder.url.appending(path: "save")) == .completeUntilFirstUserAuthentication)
+    #expect(try protection(folder.url.appending(path: "moment")) == .completeUntilFirstUserAuthentication)
+  }
+}
+
+private func passesOnProtection() throws -> Bool {
+  let folder = Folder(), plain = folder.url.appending(path: "plain")
+  try makeProtected(folder.url)
+  try Data([1]).write(to: plain)
+  return try protection(plain) == .complete
+}
+
+private func makeProtected(_ folder: URL) throws {
+  try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+  try (folder as NSURL).setResourceValue(URLFileProtection.complete, forKey: .fileProtectionKey)
+}
+
+private func protection(_ place: URL) throws -> URLFileProtection? {
+  try place.resourceValues(forKeys: [.fileProtectionKey]).fileProtection
 }

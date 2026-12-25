@@ -1,6 +1,8 @@
-import { type KeyboardEvent, type MouseEvent, useEffect, useRef } from "react";
+import { type KeyboardEvent, type MouseEvent, useEffect, useMemo, useRef } from "react";
+import { type Camera, type Rect, toSquare } from "./camera";
 import { type MapMark, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
+import { paintArt, paintMap, watchColour } from "./paint";
 
 export interface MapCanvasProps {
   readonly name: string;
@@ -24,59 +26,34 @@ export function MapCanvas({
   const picked = marks.find((mark) => markKey(mark) === pickedKey);
   const [width, height] = [image.widthPx * scale, image.heightPx * scale];
 
+  const art = useMemo(() => paintArt(image), [image]);
+  // The canvas is as large as the map for now, so the camera shows all of it and stays still.
+  const clear: Rect = useMemo(() => ({ x: 0, y: 0, w: width, h: height }), [height, width]);
+  const camera: Camera = useMemo(
+    () => ({ cx: image.widthPx / 2, cy: image.heightPx / 2, zoom: scale }),
+    [image, scale],
+  );
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.imageSmoothingEnabled = false;
-
-    const offscreen = Object.assign(document.createElement("canvas"), {
-      width: image.widthPx,
-      height: image.heightPx,
-    });
-    const offCtx = offscreen.getContext("2d");
-    if (offCtx && typeof ImageData !== "undefined") {
-      offCtx.putImageData(
-        new ImageData(new Uint8ClampedArray(image.pixels), image.widthPx, image.heightPx),
-        0,
-        0,
-      );
-      ctx.drawImage(offscreen, 0, 0, width, height);
-    }
-    const box = METATILE_PX * scale;
-    const lead = getComputedStyle(canvas).color;
-    // Whoever is picked goes last, so nobody else on the square covers the ring.
-    for (const mark of marks.filter((each) => each !== picked).concat(picked ?? [])) {
-      const selected = mark === picked;
-      // Only people fill their square, so a door or a sign reads as something smaller.
-      const inset = mark.kind === "person" ? 1 : box / 4;
-      const [x, y, size] = [mark.x * box + inset, mark.y * box + inset, box - 2 * inset];
-      ctx.lineWidth = selected ? 2 : 1;
-      ctx.strokeStyle = selected ? lead : "rgba(255, 255, 255, 0.85)";
-      ctx.strokeRect(x, y, size, size);
-      if (selected) {
-        ctx.save();
-        ctx.globalAlpha = 0.22;
-        ctx.fillStyle = lead;
-        ctx.fillRect(x, y, size, size);
-        ctx.restore();
-      }
-    }
-  }, [height, image, marks, picked, scale, width]);
+    const draw = () => paintMap(canvas, { art, marks, picked }, camera, clear, 1);
+    draw();
+    return watchColour(canvas, draw);
+  }, [art, camera, clear, marks, picked]);
 
   const handleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const [across, down] = [image.widthPx / METATILE_PX, image.heightPx / METATILE_PX];
-    onSquare(
-      Math.floor(((e.clientX - rect.left) / rect.width) * across),
-      Math.floor(((e.clientY - rect.top) / rect.height) * down),
+    const at = toSquare(
+      camera,
+      clear,
+      ((e.clientX - rect.left) / rect.width) * width,
+      ((e.clientY - rect.top) / rect.height) * height,
     );
+    onSquare(at.x, at.y);
   };
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (e.key === "Escape") {

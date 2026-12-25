@@ -311,6 +311,20 @@ describe("Finding a map", () => {
 });
 
 describe("What the map shows", () => {
+  it("keeps focus on a zoom button at its limit, and says it is there", async () => {
+    openMap();
+    await canvas();
+    for (const name of ["Zoom in", "Zoom out"]) {
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      for (let i = 0; i < 14; i++) fireEvent.click(button);
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      // A browser takes focus from a disabled button. This one only says that it is.
+      expect(button.hasAttribute("disabled")).toBe(false);
+      expect(document.activeElement).toBe(button);
+    }
+  });
+
   it("draws whole pixels at each zoom", async () => {
     openMap();
     const map = await canvas();

@@ -33,6 +33,7 @@ public final class GameCore {
   }
 
   /// Takes the sound made so far, left then right, and returns how many pairs it wrote.
+  /// Read after every frame: once about 4,096 pairs wait, mGBA drops new sound and keeps the old.
   public func readSound(into samples: UnsafeMutableBufferPointer<Int16>) -> Int {
     cc_read_sound(core, samples.baseAddress, samples.count / 2)
   }

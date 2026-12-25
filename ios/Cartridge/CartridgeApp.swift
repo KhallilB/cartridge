@@ -32,6 +32,7 @@ import SwiftUI
   let controllers = ControllerWatcher(source: SystemPads())
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
+  @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
   /// The controller in use went while the app was away.
@@ -52,6 +53,7 @@ import SwiftUI
       guard let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
       let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder))
       picture.start(session)
+      sound = SoundOutput(ring: session.sound)
       state = .open(session, picture)
       watchControllers()
       if isInFront { playOn() }
@@ -128,11 +130,12 @@ import SwiftUI
     follow()
   }
 
-  /// Drawing and the screen's own sleep go with the game, whatever stopped or started it.
+  /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
     guard case .open(let session, let picture) = state else { return }
     let isPlaying = session.state == .playing
     picture.isPlaying = isPlaying
+    sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
   }
 
@@ -140,7 +143,7 @@ import SwiftUI
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
-      return "\(picture.dot) frames=\(session.framesPlayed)"
+      return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0)"
     }
   #endif
 }

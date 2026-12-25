@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import { SearchableList } from "../outcome/ValueRow";
@@ -16,6 +16,9 @@ import "./map.css";
 
 const MAX_MAP_PAGES = 20;
 const NO_MARKS: readonly MapMark[] = [];
+const rowsIn = (viewer: Element) => [
+  ...viewer.querySelectorAll<HTMLElement>(".crt-map-event-item"),
+];
 
 export interface MapViewerProps {
   readonly client: StudioClient;
@@ -37,6 +40,8 @@ export function MapViewer({
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
+  /** What has focus in here, and which row of the list it is, or -1. */
+  const focused = useRef<{ readonly on: HTMLElement; readonly at: number }>(null);
   const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
   const waiting = art.status === "ready" && (look.status === "loading" || rev !== headRev);
   const slow = useSlow(waiting, `${mapId} ${headRev}`);
@@ -74,6 +79,15 @@ export function MapViewer({
     };
   }, [client, headRev, projectId, store]);
 
+  // Whatever had focus may be gone after any render, and focus must not fall to the page.
+  useLayoutEffect(() => {
+    if (!viewer.current || !focused.current) return;
+    const { on, at } = focused.current;
+    const rows = rowsIn(viewer.current);
+    if (on.isConnected) focused.current = { on, at: rows.indexOf(on) };
+    else (rows[Math.min(at, rows.length - 1)] ?? viewer.current).focus();
+  });
+
   const shown = look.status === "ready" ? look.value : null;
   const pickedKey = pick?.key ?? null;
   const onPick = (mark: MapMark | null) => {
@@ -92,7 +106,19 @@ export function MapViewer({
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
 
   return (
-    <section ref={viewer} className="crt-map-viewer" aria-label="Map viewer" tabIndex={-1}>
+    <section
+      ref={viewer}
+      className="crt-map-viewer"
+      aria-label="Map viewer"
+      tabIndex={-1}
+      onFocus={({ currentTarget, target }) => {
+        focused.current = { on: target, at: rowsIn(currentTarget).indexOf(target) };
+      }}
+      onBlur={({ target }) => {
+        // Leaving the window also blurs, but keeps the focus here for when you come back.
+        if (document.activeElement !== target) focused.current = null;
+      }}
+    >
       <div className="crt-map-toolbar">
         <SearchableList
           label="Map"

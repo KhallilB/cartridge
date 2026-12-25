@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import type { KeyboardEvent } from "react";
+import { type KeyboardEvent, useRef } from "react";
 import type { RecordRef } from "../outcome/model";
 import { type MapLook, type MapMark, type MarkKind, markKey } from "./look";
 
@@ -23,6 +23,7 @@ export interface MapPeopleProps {
 /** Everyone and everything on the open map, and more about whoever is picked. */
 export function MapPeople(p: MapPeopleProps) {
   const { look, pickedKey, mapNames, onPick } = p;
+  const pickedRow = useRef<HTMLButtonElement>(null);
   const groups = GROUPS.map(([kind, label]) => ({
     label,
     marks: look.marks.filter((mark) => mark.kind === kind),
@@ -31,11 +32,18 @@ export function MapPeople(p: MapPeopleProps) {
   const { leads_to: door = null, linked } = picked ?? {};
   const doorName = door !== null && door !== look.map.id && mapNames.get(door);
 
-  const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key === "Escape" && picked) {
-      e.preventDefault();
-      return onPick(null);
-    }
+  const clearOnEscape = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== "Escape" || !picked) return;
+    e.preventDefault();
+    onPick(null);
+  };
+  const onDetailsKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    // The focused button goes away with the pick, so its row takes the focus.
+    if (e.key === "Escape") pickedRow.current?.focus();
+    clearOnEscape(e);
+  };
+  const onListKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    clearOnEscape(e);
     const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
     if (!step) return;
     e.preventDefault();
@@ -53,7 +61,7 @@ export function MapPeople(p: MapPeopleProps) {
       <h3 className="crt-map-heading crt-voice-names">On this map</h3>
       {groups.length === 0 && <p className="wb-empty">Nobody and nothing to pick.</p>}
       {groups.length > 0 && (
-        <div className="crt-map-event-list" onKeyDown={onKeyDown}>
+        <div className="crt-map-event-list" onKeyDown={onListKeyDown}>
           {groups.map(({ label, marks }) => (
             <section key={label}>
               <h4 className="crt-map-group">{label}</h4>
@@ -61,6 +69,7 @@ export function MapPeople(p: MapPeopleProps) {
                 {marks.map((mark) => (
                   <li key={markKey(mark)}>
                     <button
+                      ref={mark === picked ? pickedRow : null}
                       type="button"
                       aria-pressed={mark === picked}
                       className="crt-map-event-item"
@@ -81,7 +90,7 @@ export function MapPeople(p: MapPeopleProps) {
           ))}
         </div>
       )}
-      <div className="crt-map-picked" aria-live="polite">
+      <div className="crt-map-picked" aria-live="polite" onKeyDown={onDetailsKeyDown}>
         {picked && (
           <>
             <h3 className="crt-map-heading crt-voice-names">{picked.name}</h3>

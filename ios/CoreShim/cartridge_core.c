@@ -112,7 +112,7 @@ void cc_run_frame(cc_core *core) {
 const uint8_t *cc_pixels(const cc_core *core) { return core->pixels; }
 
 size_t cc_read_sound(cc_core *core, int16_t *stereo, size_t max_frames) {
-  if (!core->loaded) return 0;
+  if (!core->loaded || !max_frames) return 0;
   blip_t *left = core->mgba->getAudioChannel(core->mgba, 0);
   blip_t *right = core->mgba->getAudioChannel(core->mgba, 1);
   // Both channels are filled together, so one count serves for both.

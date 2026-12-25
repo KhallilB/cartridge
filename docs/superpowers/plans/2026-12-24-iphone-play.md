@@ -156,7 +156,7 @@ public final class GameCore {            // not Sendable: owned by one thread
   public func readSound(into: UnsafeMutableBufferPointer<Int16>) -> Int   // stereo frames
   public func saveState() throws(GameCoreError) -> Data
   public func loadState(_ state: Data) throws(GameCoreError)              // keeps the newest save
-  public func resume(state: Data, save: Data?) throws(GameCoreError)      // a moment: save first, no reset
+  public func resume(state: Data, save: Data?) throws(GameCoreError)      // a moment and its save; no reset. Refused: nothing changes
   public var save: Data? { get }
   public func install(save: Data) throws(GameCoreError)                   // resets
   public static var stateVersion: UInt32 { get }; public static var emulatorCommit: Data { get }
@@ -370,6 +370,8 @@ public struct SaveFiles: Sendable { public init(folder: URL)
   public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
   public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
 ```
+
+`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

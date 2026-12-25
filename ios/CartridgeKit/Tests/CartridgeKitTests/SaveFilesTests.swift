@@ -155,12 +155,12 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
 
   @Test func whatCouldNotBeReadBackIsNotWritten() {
     let large = Data(count: Moment.maxSaveBytes + 1)
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: moment(save: large), number: 1) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: large, number: 1) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: Data(), number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(moment: moment(save: large), number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(save: large, number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(save: Data(), number: 1) }
     var withoutAState = moment(save: old)
     withoutAState.state = Data()
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: withoutAState, number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(moment: withoutAState, number: 1) }
     #expect(folder.names.isEmpty)
   }
 

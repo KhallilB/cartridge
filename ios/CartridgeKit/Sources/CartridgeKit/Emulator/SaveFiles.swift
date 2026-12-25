@@ -5,7 +5,7 @@ import Foundation
 /// Each file has a number. The highest is the newest, and a save and a moment written together share theirs.
 public struct SaveFiles: Sendable {
   public enum Failure: Error, Equatable, Sendable {
-    case tooLarge
+    case wrongSize
     case system(Int32)
   }
 
@@ -41,14 +41,14 @@ public struct SaveFiles: Sendable {
   }
 
   public func write(save: Data, number: UInt64) throws {
-    guard (1...Moment.maxSaveBytes).contains(save.count) else { throw Failure.tooLarge }
+    guard (1...Moment.maxSaveBytes).contains(save.count) else { throw Failure.wrongSize }
     try write(save, number: number, as: Self.save)
   }
 
   /// Refuses a moment that couldn't be read back.
   public func write(moment: Moment, number: UInt64) throws {
     guard moment.save.count <= Moment.maxSaveBytes, (1...Moment.maxStateBytes).contains(moment.state.count) else {
-      throw Failure.tooLarge
+      throw Failure.wrongSize
     }
     try write(moment.bytes, number: number, as: Self.moment)
   }

@@ -312,6 +312,8 @@ export function toSquare(camera: Camera, clear: Rect, px: number, py: number): {
 - "Whole map" is a toggle on the toolbar. "Follow change" joins it in 10b.
 - Picking someone from the list or a door calls `reveal`. It leaves `follow` as it is, and never moves when they are already in view. Picking on the map never moves the camera.
 - A click on empty ground does nothing. A click on a square with marks keeps today's rule: pick the first, or the next.
+- **Whole map always shows the whole map.** A map too large for half size rests at the exact zoom that fits, with smoothing on. That is the only resting place below 0.5.
+- Built as two pull requests: first the camera and painting, then the movement.
 - Marks look as they do now. Sprites come in 7b.
 - Build from the interfaces above. The prototype is a reference for feel, not a base to copy.
 
@@ -319,6 +321,7 @@ export function toSquare(camera: Camera, clear: Rect, px: number, py: number): {
 
 ```ts
 it("rests only at half steps")                        // 1.74 => 1.5, 0.2 => 0.5, 9 => 6
+it("shows all of a map too large for half size")
 it("fits a target inside the space panels leave")
 it("finds the same square at every zoom and offset")  // toSquare, 0.5 to 6
 it("keeps the spot under the pointer while zooming")

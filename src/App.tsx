@@ -430,7 +430,11 @@ export function App({
                   projectId={project.id}
                   headRev={headRev}
                   store={heldMap.store}
+                  schemas={ready.schemas}
+                  capabilities={ready.project.capabilities}
                   edits={edits.map}
+                  onCommitted={commits.onCommitted}
+                  onNotify={notify}
                   onSelectLinkedEntity={openEntity}
                 />
               }

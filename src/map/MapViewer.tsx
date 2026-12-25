@@ -8,13 +8,16 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import type { InspectorNotice } from "../inspector/SchemaInspector";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
+import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import { useSlow } from "../outcome/useSlow";
 import type { EntitySelection } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { MapEditor } from "./MapEditor";
 import { MapPeople } from "./MapPeople";
 import { MapStage, type MapStageHandle } from "./MapStage";
 import { ZOOM_MAX } from "./camera";
@@ -39,8 +42,12 @@ export interface MapViewerProps {
   /** Held by the owner, since this viewer unmounts whenever its tab is left. */
   readonly store: MapStore;
   readonly onSelectLinkedEntity: (selection: EntitySelection) => void;
+  readonly schemas: readonly EntitySchema[];
+  readonly capabilities: readonly CapabilityDescriptor[];
   /** Asked before changes would be lost. */
   readonly edits: MapGuard;
+  readonly onCommitted: (rev: number) => void | Promise<void>;
+  readonly onNotify: (notice: InspectorNotice) => void;
 }
 
 export function MapViewer({
@@ -49,7 +56,11 @@ export function MapViewer({
   headRev,
   store,
   onSelectLinkedEntity,
+  schemas,
+  capabilities,
   edits,
+  onCommitted,
+  onNotify,
 }: MapViewerProps) {
   const {
     mapId,
@@ -154,6 +165,7 @@ export function MapViewer({
     });
   };
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
+  const canShow = picked?.record && schemas.some(({ id }) => id === picked.record?.schema_id);
 
   /** The map can have hundreds of marks to tab through. */
   const skipMap = () => {
@@ -190,8 +202,10 @@ export function MapViewer({
       aria-label="Map viewer"
       tabIndex={-1}
       onFocus={({ currentTarget, target }) => {
-        const at = besides(currentTarget, target).indexOf(target);
-        focused.current = currentTarget.contains(target) ? { on: target, at } : null;
+        // The editor keeps its own focus while it is there, and a list it opens isn't in here.
+        const on = target.closest<HTMLElement>(".crt-map-editor") ?? target;
+        const at = besides(currentTarget, on).indexOf(on);
+        focused.current = currentTarget.contains(target) ? { on, at } : null;
       }}
       onBlur={({ target }) => {
         // Leaving the window also blurs, but keeps the focus here for when you come back.
@@ -302,6 +316,30 @@ export function MapViewer({
                 onOpenRecord={({ schema_id, id }) =>
                   onSelectLinkedEntity({ schemaId: schema_id, entityId: id, label: null })
                 }
+              />
+            )}
+            {canShow && picked?.record && (
+              <MapEditor
+                key={`${mapId} ${pickedKey}`}
+                client={client}
+                projectId={projectId}
+                rev={rev}
+                headRev={headRev}
+                name={picked.name}
+                person={picked.record}
+                linked={picked.linked}
+                schemas={schemas}
+                capabilities={capabilities}
+                draft={draft}
+                store={store}
+                edits={edits}
+                onEscape={() => {
+                  // The focused field goes away with the pick, so its row takes the focus.
+                  const row = viewer.current?.querySelector<HTMLElement>(PICKED);
+                  onPick(null, () => (row ?? viewer.current)?.focus());
+                }}
+                onCommitted={onCommitted}
+                onNotify={onNotify}
               />
             )}
             {slow && <p className="wb-empty">{newer || "Finding who is on this map…"}</p>}

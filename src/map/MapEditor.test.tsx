@@ -1,0 +1,732 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import type { StudioClient } from "../ipc/client";
+import { stubStageSize } from "../testing/fakeStage";
+import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  stubStageSize(400, 300);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+type Params = Record<string, unknown>;
+type Usual = () => Promise<unknown>;
+type Answer = (name: string, params: Params, usual: Usual) => unknown;
+const u8 = (value: number) => ({ kind: "u8", value });
+const SAVES = ["entity_propose", "entity_batch_propose", "changes_commit", "changes_reject"];
+
+/** The made-up game with its map open. `answer` can replace any reply. */
+async function openMap(
+  answer: Answer = (_n, _p, usual) => usual(),
+  edit = true,
+  isQuiet = () => false,
+) {
+  const capabilities = ["map_view", "entity_read", "entity_edit", "byte_diff"].map((kind) => ({
+    kind,
+    available: kind !== "entity_edit" || edit,
+    reason: kind === "entity_edit" && !edit ? "This build of the game is unknown" : null,
+  }));
+  const studio = createFakeStudio({ capabilities: capabilities as never });
+  const sent: [string, Params][] = [];
+  const client: StudioClient = {
+    ...studio.client,
+    subscribeStudioEvents: (onEvent, ...rest) =>
+      studio.client.subscribeStudioEvents(
+        (event) => {
+          if (!isQuiet()) onEvent(event);
+        },
+        ...rest,
+      ),
+    invokeCommand: async (name, params) => {
+      if (SAVES.includes(name)) sent.push([name, params]);
+      return answer(name, params, () => studio.client.invokeCommand(name, params));
+    },
+  };
+  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+  await screen.findByRole("main", { name: "Agent chat" });
+  fireEvent.click(rail("Map"));
+  await row(/MOSS WARDEN/);
+  /** Someone else saves these fields as a new version. */
+  const saveElsewhere = async (schema_id: string, entity_id: string, fields: object) => {
+    const project_id = FAKE_PROJECT_ID;
+    const target = { project_id, schema_id, entity_id, expected_revision: studio.headRev() };
+    const staged = await studio.client.invokeCommand("entity_propose", { ...target, fields });
+    const { id } = staged as { id: string };
+    await act(async () => {
+      await studio.client.invokeCommand("changes_commit", { project_id, proposal_id: id });
+    });
+  };
+  return { ...studio, sent, saveElsewhere, names: () => sent.map(([name]) => name) };
+}
+
+const rail = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
+const row = (name: RegExp) =>
+  waitFor(() => {
+    const found = screen
+      .getAllByRole("button", { name })
+      .find((button) => button.matches(".crt-map-event-item"));
+    if (!found) throw new Error(`no row for ${name}`);
+    return found;
+  });
+const pickedName = () =>
+  document.querySelector('.crt-map-event-item[aria-pressed="true"] span')?.textContent;
+const part = (name: "On the map" | "In battle") => screen.findByRole("region", { name });
+const box = async (block: "On the map" | "In battle", name: string) =>
+  within(await part(block)).findByRole<HTMLInputElement>("textbox", { name });
+async function type(block: "On the map" | "In battle", name: string, value: string) {
+  const input = await box(block, name);
+  input.focus();
+  fireEvent.change(input, { target: { value } });
+}
+const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
+const questions = () => screen.queryAllByRole("dialog", { name: /^(Discard|Save a new)/ });
+const noQuestion = () => waitFor(() => expect(questions()).toEqual([]));
+const says = (text: string) => screen.findByText(text, { selector: "output" });
+async function pick(name = /MOSS WARDEN/) {
+  fireEvent.click(await row(name));
+  await part("On the map");
+}
+async function save() {
+  await waitFor(() => expect(button("Save").disabled).toBe(false));
+  button("Save").focus();
+  fireEvent.click(button("Save"));
+}
+const versionShown = () => document.querySelector(".crt-map-zoom span")?.textContent?.split(" ")[0];
+const hold = () => {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { held, release: () => act(async () => release()) };
+};
+const PERSON = { schema_id: "people", entity_id: "lower:1" };
+const FIGHT = { schema_id: "enemies", entity_id: "0" };
+
+describe("Editing whoever is picked", () => {
+  it("shows On the map and In battle for a trainer, and only the first for anyone else", async () => {
+    await openMap();
+    const before = document.activeElement;
+    await pick();
+    expect((await box("On the map", "Sight")).value).toBe("4");
+    expect((await box("In battle", "Level")).value).toBe("8");
+    // Picking moves no focus by itself.
+    expect(document.activeElement).toBe(before);
+    await says("No changes");
+    fireEvent.click(await row(/Person 3/));
+    await waitFor(async () => expect((await box("On the map", "Across")).value).toBe("8"));
+    expect(screen.queryByRole("region", { name: "In battle" })).toBeNull();
+    expect(screen.queryByText(/fight/)).toBeNull();
+  });
+
+  it("asks for both records at once, also when nothing has changed", async () => {
+    const { calls } = await openMap();
+    await pick();
+    const asked = calls.filter(([name]) => name === "change_preview").map(([, { edits }]) => edits);
+    expect(asked).toEqual([
+      [
+        { ...PERSON, fields: {} },
+        { ...FIGHT, fields: {} },
+      ],
+    ]);
+  });
+
+  it("says a person's fight can't be read in place of In battle", async () => {
+    await openMap();
+    await pick(/Keeper/);
+    const said = screen.getAllByText("This person's fight can't be read");
+    expect(said).toHaveLength(1);
+    expect((await part("On the map")).contains(said[0] as HTMLElement)).toBe(false);
+    expect(screen.queryByRole("region", { name: "In battle" })).toBeNull();
+    // They can still be changed. Without anything to look out for there is no fight to miss.
+    await type("On the map", "Sight", "0");
+    await waitFor(() => expect(screen.queryByText(/fight can't be read/)).toBeNull());
+  });
+
+  it("shows what is there today for a door", async () => {
+    await openMap();
+    fireEvent.click(await row(/^Door/));
+    expect(await screen.findByText(/Doors can't be changed yet/)).toBeTruthy();
+    expect(screen.queryByRole("region", { name: "On the map" })).toBeNull();
+  });
+
+  it("a value put back to what it was is not a change", async () => {
+    await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await type("On the map", "Sight", "4");
+    await says("No changes");
+    fireEvent.click(await row(/Person 3/));
+    expect(questions()).toEqual([]);
+    expect(pickedName()).toBe("Person 3");
+  });
+
+  it("can't be edited when the game can't be, and says why", async () => {
+    await openMap(undefined, false);
+    await pick();
+    expect(screen.getByText("Can't be changed.").closest("[role=status]")?.textContent).toContain(
+      "This build of the game is unknown",
+    );
+    expect((await box("On the map", "Sight")).readOnly).toBe(true);
+    expect((await box("In battle", "Level")).readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+
+  it("says why it can't be saved, and that the record can't be read", async () => {
+    let broken = false;
+    await openMap((name, _params, usual) => {
+      if (name === "change_preview" && broken) throw { code: "CODEC", message: "damaged" };
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "0");
+    const why = await screen.findByText("Can't be saved.");
+    expect(why.closest("[role=status]")?.textContent).toMatch(/Level: Must be 1 to 100/i);
+    expect(button("Save").disabled).toBe(true);
+    button("Discard").focus();
+    fireEvent.click(button("Discard"));
+    await says("No changes");
+    expect((await box("In battle", "Level")).value).toBe("8");
+    broken = true;
+    fireEvent.click(await row(/Person 3/));
+    const alert = await screen.findByText("This record can't be read.");
+    expect(alert.closest("[role=alert]")?.textContent).toContain("damaged");
+  });
+});
+
+describe("Saving", () => {
+  it("saves both records as one version", async () => {
+    const { sent, names, headRev } = await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await type("In battle", "Level", "20");
+    await says("2 changes, not saved");
+    await save();
+    expect(await screen.findByText("Saved as v1")).toBeTruthy();
+    expect(screen.getByText("2 changes to MOSS WARDEN.")).toBeTruthy();
+    expect(names()).toEqual(["entity_batch_propose", "changes_commit"]);
+    expect(sent[0]?.[1]).toMatchObject({
+      expected_revision: 0,
+      edits: [
+        { ...PERSON, fields: { sight: u8(6) } },
+        { ...FIGHT, fields: { level: u8(20) } },
+      ],
+    });
+    expect(headRev()).toBe(1);
+    await says("No changes");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    expect((await box("In battle", "Level")).value).toBe("20");
+    // The pressed button is gone, and the count took its place.
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByText("No changes")));
+    fireEvent.click(await row(/Person 3/));
+    expect(questions()).toEqual([]);
+  });
+
+  it("never shows the old values between saving and reading the new version", async () => {
+    const gate = hold();
+    await openMap(async (name, params, usual) => {
+      if (name === "change_preview" && params.rev === 1) await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "20");
+    await save();
+    await screen.findByText("Saved as v1");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("Updating…");
+    expect((await box("In battle", "Level")).value).toBe("20");
+    // Nothing typed now would be about the version on screen.
+    expect((await box("In battle", "Level")).readOnly).toBe(true);
+    await gate.release();
+    await says("No changes");
+    expect((await box("In battle", "Level")).value).toBe("20");
+  });
+
+  it("saves neither when one is refused, and keeps your changes", async () => {
+    const { names, headRev } = await openMap((name, _params, usual) => {
+      if (name === "entity_batch_propose")
+        throw { code: "INVALID_PARAMS", message: "Level: this one can't change" };
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await type("In battle", "Level", "20");
+    await save();
+    const why = await screen.findByText("Not saved.");
+    expect(why.closest("[role=alert]")?.textContent).toContain("Level: this one can't change");
+    expect(names()).toEqual(["entity_batch_propose"]);
+    expect(headRev()).toBe(0);
+    await says("2 changes, not saved");
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    expect((await box("In battle", "Level")).value).toBe("20");
+    // It says so until something changes.
+    await type("In battle", "Level", "21");
+    await waitFor(() => expect(screen.queryByText("Not saved.")).toBeNull());
+  });
+
+  it("doesn't leave a suggestion behind when the version it was for is gone", async () => {
+    const { names, saveElsewhere } = await openMap(async (name, _params, usual) => {
+      if (name === "changes_commit" && names().length === 2)
+        await saveElsewhere("rooms", "0", { light: u8(9) });
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    const why = await screen.findByText("Not saved.");
+    expect(why.closest("[role=alert]")?.textContent).toContain("The game changed in the meantime.");
+    expect(names()).toEqual(["entity_propose", "changes_commit", "changes_reject"]);
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("1 change, not saved");
+    await save();
+    expect(await screen.findByText("Saved as v2")).toBeTruthy();
+  });
+
+  it("saves one record without the other when only one changed", async () => {
+    const { sent, names } = await openMap();
+    await pick();
+    await type("In battle", "Level", "20");
+    await save();
+    await screen.findByText("Saved as v1");
+    expect(names()).toEqual(["entity_propose", "changes_commit"]);
+    expect(sent[0]?.[1]).toMatchObject({ ...FIGHT, fields: { level: u8(20) } });
+  });
+
+  it("saves only what After shows", async () => {
+    const gate = hold();
+    const { names, sent } = await openMap(async (name, params, usual) => {
+      const isLast = JSON.stringify(params).includes('"value":21');
+      if (name === "change_preview" && isLast) await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "20");
+    await within(await part("In battle")).findByText("Lv 20");
+    await type("In battle", "Level", "21");
+    await save();
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    // After still shows 20, so nothing is sent yet.
+    expect(names()).toEqual([]);
+    expect((await box("In battle", "Level")).readOnly).toBe(true);
+    await gate.release();
+    await screen.findByText("Saved as v1");
+    expect(sent[0]?.[1]).toMatchObject({ fields: { level: u8(21) } });
+  });
+
+  it("saves nothing when a new version comes in before After is shown", async () => {
+    const gate = hold();
+    const { names, saveElsewhere } = await openMap(async (name, params, usual) => {
+      const isLast = JSON.stringify(params).includes('"value":21');
+      if (name === "change_preview" && isLast && params.rev === 0) await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "21");
+    await save();
+    await saveElsewhere("enemies", "0", { hp: { kind: "u16", value: 500 } });
+    await gate.release();
+    expect(await screen.findByText("Not saved.")).toBeTruthy();
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("1 change, not saved");
+    expect(names()).toEqual([]);
+    expect((await box("In battle", "Hit points")).value).toBe("500");
+  });
+
+  it("doesn't ask about what is saved while the new version is read", async () => {
+    const gate = hold();
+    await openMap(async (name, params, usual) => {
+      if (name === "change_preview" && params.rev === 1) await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "20");
+    await save();
+    await screen.findByText("Saved as v1");
+    fireEvent.click(await row(/Person 3/));
+    expect(questions()).toEqual([]);
+    expect(pickedName()).toBe("Person 3");
+    await gate.release();
+  });
+
+  it("doesn't save a value that another change removes", async () => {
+    type Reply = { schemas: { id: string; fields: { name: string; display?: object }[] }[] };
+    type Edit = { schema_id: string; fields: Record<string, { value: number }> };
+    const { sent } = await openMap(async (name, params, usual) => {
+      if (name === "entity_schemas") {
+        const { schemas } = (await usual()) as Reply;
+        const display = { short_label: null, group: null, names: null, picture: null };
+        const member = 0;
+        const mark = (field: { name: string }) =>
+          field.name === "hp"
+            ? { ...field, display: { ...display, technical: false, member } }
+            : field;
+        return {
+          ...((await usual()) as Reply),
+          schemas: schemas.map((s) => ({ ...s, fields: s.fields.map(mark) })),
+        };
+      }
+      const reply = await usual();
+      const [, fight] = (params.edits as Edit[] | undefined) ?? [];
+      // Below level 5 this one has no hit points to change.
+      if (name !== "change_preview" || !((fight?.fields.level?.value ?? 9) < 5)) return reply;
+      const { records, ...rest } = reply as {
+        records: { after: { record: { fields: Record<string, unknown> } } | null }[];
+      };
+      const [person, last] = records as [(typeof records)[0], (typeof records)[0]];
+      if (fight?.fields.hp)
+        return { ...rest, records: [person, { ...last, after: null, error: "Hit points: gone" }] };
+      if (last.after) {
+        const { hp: _, ...left } = last.after.record.fields;
+        last.after = { ...last.after, record: { ...last.after.record, fields: left } };
+      }
+      return { ...rest, records };
+    });
+    await pick();
+    await type("In battle", "Hit points", "50");
+    await type("In battle", "Level", "3");
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Hit points" })).toBeNull());
+    await says("1 change, not saved");
+    await save();
+    await screen.findByText("Saved as v1");
+    expect(sent[0]?.[1].fields).toEqual({ level: u8(3) });
+    await says("No changes");
+  });
+
+  it("keeps changes to someone else when an earlier save is answered late", async () => {
+    const gate = hold();
+    const { headRev, sent } = await openMap(async (name, _params, usual) => {
+      if (name === "changes_commit") await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("0"));
+    await type("On the map", "Sight", "6");
+    await gate.release();
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    expect(headRev()).toBe(1);
+    await says("1 change, not saved");
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    await save();
+    await screen.findByText("Saved as v2");
+    expect(sent[2]?.[1]).toMatchObject({ entity_id: "lower:3", fields: { sight: u8(6) } });
+  });
+
+  it("asks about a record's changes, which a new version loses, but not about its own", async () => {
+    const { names } = await openMap();
+    await openRecord(/Lantern Bat/);
+    const level = await screen.findByRole("textbox", { name: "Level" });
+    fireEvent.change(level, { target: { value: "12" } });
+    await says("1 change, not saved");
+    fireEvent.click(rail("Map"));
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    const question = within(await screen.findByRole("dialog"));
+    expect(
+      question.getByText("Your changes to this record haven't been saved, and this loses them."),
+    ).toBeTruthy();
+    fireEvent.click(question.getByRole("button", { name: "Keep editing" }));
+    await noQuestion();
+    expect(names()).toEqual([]);
+    await save();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await screen.findByText("Saved as v1");
+  });
+});
+
+/** From the search over everything, which works in any tool. */
+async function openRecord(name: RegExp) {
+  fireEvent.keyDown(window, { key: "k", metaKey: true });
+  const palette = await screen.findByRole("dialog", { name: "Find a record" });
+  fireEvent.click(await within(palette).findByRole("button", { name }));
+}
+
+describe("Leaving unsaved changes", () => {
+  const WORDS = "Your changes on the map haven't been saved. Leaving now loses them.";
+  const mark = () =>
+    document.querySelector<HTMLElement>('.crt-map-mark[aria-label^="Person 3"]') as HTMLElement;
+  const drawer = () => document.getElementById("ws-drawer") as HTMLElement;
+  /** How to leave, and whether it worked. */
+  const ways: Record<string, readonly [() => Promise<unknown>, () => boolean]> = {
+    "another person in the list": [
+      async () => fireEvent.click(await row(/Person 3/)),
+      () => pickedName() === "Person 3",
+    ],
+    "another person with the arrow keys": [
+      async () => {
+        const from = await row(/MOSS WARDEN/);
+        from.focus();
+        fireEvent.keyDown(from, { key: "ArrowDown" });
+      },
+      () => pickedName()?.startsWith("Keeper") === true,
+    ],
+    "another person with Tab and Enter": [
+      async () => {
+        mark().focus();
+        fireEvent.click(mark());
+      },
+      () => pickedName() === "Person 3",
+    ],
+    "another person with a click on the map": [
+      async () => {
+        const map = screen.getByLabelText(/^Map of/);
+        // Square 8,3 at 2x, in the middle of 400 by 300.
+        fireEvent.click(map, { clientX: 8 + 8.5 * 32, clientY: 22 + 3.5 * 32 });
+      },
+      () => pickedName()?.startsWith("Keeper") === true,
+    ],
+    "nobody, with Escape on the map": [
+      async () => fireEvent.keyDown(screen.getByLabelText(/^Map of/), { key: "Escape" }),
+      () => pickedName() === undefined,
+    ],
+    "nobody, with Escape in the editor": [
+      async () => fireEvent.keyDown(await box("On the map", "Sight"), { key: "Escape" }),
+      () => pickedName() === undefined,
+    ],
+    "another map": [
+      async () => {
+        const chooser = screen.getByRole("combobox", { name: "Map" });
+        chooser.focus();
+        fireEvent.input(chooser, { target: { value: "hold" }, inputType: "insertText" });
+        const option = await screen.findByRole("option", { name: "Hold" });
+        fireEvent.pointerDown(option);
+        fireEvent.click(option);
+      },
+      () => screen.queryByLabelText(/^Map of Hold/) !== null,
+    ],
+    "the closed panel": [
+      async () => fireEvent.click(button("Close side panel")),
+      () => drawer().hidden,
+    ],
+    "the closed panel, by its shortcut": [
+      async () => fireEvent.keyDown(window, { key: "b", metaKey: true }),
+      () => drawer().hidden,
+    ],
+    "another tool": [
+      async () => fireEvent.click(rail("Changes")),
+      () => screen.queryByLabelText("Changes panel") !== null,
+    ],
+    "a record": [
+      () => openRecord(/Lantern Bat/),
+      () => screen.queryByRole("heading", { name: "Lantern Bat" }) !== null,
+    ],
+    "the linked record": [
+      async () => fireEvent.click(button("Open linked record")),
+      () => screen.queryByLabelText("Records panel") !== null,
+    ],
+  };
+
+  it.each(Object.keys(ways))("asks once before %s, and keeps them unless told", async (way) => {
+    const [go, isThere] = ways[way] as (typeof ways)[string];
+    await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await go();
+    await waitFor(() => expect(questions()).toHaveLength(1));
+    expect(within(questions()[0] as HTMLElement).getByText(WORDS)).toBeTruthy();
+    fireEvent.click(button("Keep editing"));
+    await noQuestion();
+    expect(pickedName()).toBe("MOSS WARDEN");
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    await go();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(isThere()).toBe(true));
+    await noQuestion();
+    await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+    if (!screen.queryByLabelText("Map panel") || drawer().hidden) {
+      fireEvent.click(rail("Map"));
+      expect(questions()).toEqual([]);
+    }
+    if (way === "another map") return;
+    if (pickedName() !== "MOSS WARDEN") fireEvent.click(await row(/MOSS WARDEN/));
+    await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("4"));
+    const editor = within(screen.getByRole("form", { name: "Changes to MOSS WARDEN" }));
+    expect(editor.getByText("No changes")).toBeTruthy();
+  });
+
+  it("asks once before the emulator takes its place in a narrow window", async () => {
+    window.innerWidth = 1024;
+    await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    fireEvent.click(button("Show emulator"));
+    await waitFor(() => expect(questions()).toHaveLength(1));
+    expect(drawer().hidden).toBe(false);
+    fireEvent.click(button("Discard edits"));
+    await waitFor(() => expect(drawer().hidden).toBe(true));
+    await noQuestion();
+  });
+
+  it("asks before picking someone else with unsaved changes", async () => {
+    await openMap();
+    await pick();
+    await type("In battle", "Level", "20");
+    await says("1 change, not saved");
+    const other = await row(/Person 3/);
+    other.focus();
+    fireEvent.click(other);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    expect(pickedName()).toBe("Person 3");
+    await waitFor(() => expect(document.activeElement).toBe(other));
+    await says("No changes");
+  });
+
+  it("asks once when both a record and the map have changes", async () => {
+    await openMap();
+    await openRecord(/Lantern Bat/);
+    const level = await screen.findByRole("textbox", { name: "Level" });
+    fireEvent.change(level, { target: { value: "12" } });
+    await says("1 change, not saved");
+    fireEvent.click(rail("Map"));
+    await pick();
+    await type("On the map", "Sight", "6");
+    await openRecord(/Clay Knight/);
+    const question = within(await screen.findByRole("dialog", { name: "Discard unsaved edits?" }));
+    const words =
+      "Your changes to this record and your changes on the map haven't been saved. Leaving now loses them.";
+    expect(question.getByText(words)).toBeTruthy();
+    fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
+    expect(await screen.findByRole("heading", { name: "Clay Knight" })).toBeTruthy();
+    await noQuestion();
+  });
+
+  it("lets no agent leave them, and asks nobody about it", async () => {
+    const { emit } = await openMap();
+    fireEvent.click(button("Follow agent"));
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    (document.activeElement as HTMLElement).blur();
+    act(() => emit("ui.navigate", { pane: "changes", entity_type: null, entity_id: null }));
+    act(() => emit("agent.focus", { entity_type: "enemies", entity_id: "2", summary: "" }));
+    expect(questions()).toEqual([]);
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    fireEvent.click(button("Discard"));
+    await says("No changes");
+    act(() => emit("ui.navigate", { pane: "changes", entity_type: null, entity_id: null }));
+    expect(screen.getByLabelText("Changes panel")).toBeTruthy();
+  });
+
+  it("asks about text that can't be read as a value yet", async () => {
+    await openMap();
+    await pick();
+    await type("On the map", "Badge", "0");
+    await says("1 change, not saved");
+    expect(button("Save").disabled).toBe(true);
+    fireEvent.click(await row(/Person 3/));
+    await waitFor(() => expect(questions()).toHaveLength(1));
+  });
+});
+
+describe("A new version", () => {
+  it("is read after a refused save, also when nobody told of it", async () => {
+    let quiet = false;
+    const { saveElsewhere, names } = await openMap(
+      async (name, _params, usual) => {
+        if (name === "changes_commit" && names().length === 2)
+          await saveElsewhere("enemies", "0", { hp: { kind: "u16", value: 500 } });
+        return usual();
+      },
+      true,
+      () => quiet,
+    );
+    await pick();
+    await type("On the map", "Sight", "6");
+    quiet = true;
+    await save();
+    await screen.findByText("Not saved.");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await waitFor(async () => expect((await box("In battle", "Hit points")).value).toBe("500"));
+    await says("1 change, not saved");
+  });
+
+  it("does not ask when a new version arrives", async () => {
+    const { saveElsewhere } = await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    expect(questions()).toEqual([]);
+    await says("1 change, not saved");
+  });
+
+  it("keeps unsaved changes through a new version, and rereads Now", async () => {
+    const { saveElsewhere, sent } = await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await type("In battle", "Level", "20");
+    await says("2 changes, not saved");
+    // One of the two is in the new version already.
+    await saveElsewhere("enemies", "0", { level: u8(20), hp: { kind: "u16", value: 500 } });
+    await waitFor(async () => expect((await box("In battle", "Hit points")).value).toBe("500"));
+    await says("1 change, not saved");
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    expect((await box("In battle", "Level")).value).toBe("20");
+    // It is no change of yours any more, also when a later version lacks it.
+    (await row(/MOSS WARDEN/)).focus();
+    await saveElsewhere("enemies", "0", { level: u8(8) });
+    await waitFor(async () => expect((await box("In battle", "Level")).value).toBe("8"));
+    await says("1 change, not saved");
+    await save();
+    await screen.findByText("Saved as v3");
+    expect(sent[0]?.[1]).toMatchObject({ ...PERSON, expected_revision: 2 });
+  });
+
+  it("keeps the focus on the map when whoever is picked is gone from it", async () => {
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name !== "map_look" || params.rev !== 1) return reply;
+      const { look, ...rest } = reply as { look: { marks: { name: string }[] } };
+      return { ...rest, look: { ...look, marks: look.marks.slice(1) } };
+    });
+    await pick();
+    (await box("On the map", "Sight")).focus();
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(screen.queryByRole("region", { name: "On the map" })).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Map viewer" }));
+  });
+
+  it("stays on screen while a new version is read", async () => {
+    const gate = hold();
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      if (name === "change_preview" && params.rev === 1) await gate.held;
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "20");
+    await within(await part("In battle")).findByText("Lv 20");
+    const input = await box("In battle", "Level");
+    await saveElsewhere("enemies", "0", { hp: { kind: "u16", value: 500 } });
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("Updating…");
+    // Now, After and what was typed are all still there, from one version.
+    const fight = within(await part("In battle"));
+    expect(fight.getByText("Lv 8")).toBeTruthy();
+    expect(fight.getByText("Lv 20")).toBeTruthy();
+    expect((await box("In battle", "Hit points")).value).toBe("40");
+    expect(document.activeElement).toBe(input);
+    await gate.release();
+    await waitFor(async () => expect((await box("In battle", "Hit points")).value).toBe("500"));
+    expect(await box("In battle", "Level")).toBe(input);
+    expect(input.value).toBe("20");
+    expect(document.activeElement).toBe(input);
+  });
+});

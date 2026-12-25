@@ -1,0 +1,321 @@
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { type RecordEdit, count } from "../approvals/model";
+import { recordKey } from "../approvals/useSuggestedRecords";
+import { commitEdit, revisionOf, stageEdits, whyNotSaved } from "../approvals/versionActions";
+import { SaveFooter } from "../inspector/SaveFooter";
+import type { InspectorNotice } from "../inspector/SchemaInspector";
+import { resolveEditCapability, validateDraft } from "../inspector/model";
+import type { EditGuard } from "../inspector/useUnsavedEdits";
+import type { StudioClient } from "../ipc/client";
+import { parseErrorPayload } from "../ipc/contracts";
+import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import { RecordChange } from "../outcome/RecordChange";
+import { type PreviewRecord, type RecordRef, isStillThere } from "../outcome/model";
+import { type Names, useNames } from "../outcome/useNames";
+import { latestRecords, usePreview } from "../outcome/usePreview";
+import { isPopupOpen } from "../shell/useShortcuts";
+import { SlimAlert } from "../ui/SlimAlert";
+import { formatVersionLabel } from "../ui/versionLabel";
+import { fieldsFor } from "./draftEdits";
+import type { MapStore } from "./mapStore";
+
+type Edits = readonly RecordEdit[];
+
+export interface MapEditorProps {
+  readonly client: StudioClient;
+  readonly projectId: string;
+  /** The version the map shows, which can be behind `headRev` for a moment. */
+  readonly rev: number;
+  readonly headRev: number;
+  readonly name: string;
+  readonly person: RecordRef;
+  /** The record behind this one, if there is one. */
+  readonly linked: RecordRef | undefined;
+  readonly schemas: readonly EntitySchema[];
+  readonly capabilities: readonly CapabilityDescriptor[];
+  readonly draft: Edits;
+  readonly store: MapStore;
+  readonly edits: EditGuard;
+  readonly onEscape: () => void;
+  readonly onCommitted: (rev: number) => void | Promise<void>;
+  readonly onNotify: (notice: InspectorNotice) => void;
+}
+
+type SaveState =
+  | { readonly kind: "idle" | "saving" }
+  /** Until After has caught up with the edits, at the version Save was pressed in. */
+  | { readonly kind: "waiting"; readonly rev: number }
+  | { readonly kind: "error"; readonly message: string };
+
+/** A complete answer, which stays on screen until the next one is. */
+interface Read {
+  readonly rev: number;
+  readonly answers: readonly PreviewRecord[];
+  readonly names: Names;
+  readonly asked: Edits;
+}
+
+interface Saved {
+  readonly rev: number;
+  readonly as: number;
+  readonly edits: Edits;
+}
+type Errors = Readonly<Record<string, string>>;
+
+const NO_EDITS: Edits = [];
+const MOVED_ON = { code: "REVISION_CONFLICT", message: "" };
+const NO_NAMES: Names = new Map();
+const editTo = (ref: RecordRef, fields: RecordEdit["fields"]): RecordEdit => ({
+  schemaId: ref.schema_id,
+  entityId: ref.id,
+  fields,
+});
+const refOf = ({ schema_id, entity_id: id }: PreviewRecord): RecordRef => ({ schema_id, id });
+const isAny = ({ fields }: RecordEdit) => Object.keys(fields).length > 0;
+const countFields = (edits: Edits) =>
+  edits.reduce((sum, { fields }) => sum + Object.keys(fields).length, 0);
+
+/** What the first record says about the second, when the second can't be shown. */
+const linkProblem = ({ before, after }: PreviewRecord) =>
+  (after?.outcome ?? before.outcome)?.link_problem;
+
+/** The same without that, as it is said where the second record would be. */
+function withoutProblem(answer: PreviewRecord): PreviewRecord {
+  const strip = <T extends PreviewRecord["after"]>(view: T): T =>
+    view?.outcome
+      ? { ...view, outcome: { ...view.outcome, link_problem: undefined } as typeof view.outcome }
+      : view;
+  return { ...answer, before: strip(answer.before), after: strip(answer.after) };
+}
+
+/** Whoever is picked and the record behind them, before and after, saved together. */
+export function MapEditor(p: MapEditorProps) {
+  const { client, projectId, rev, headRev, schemas, draft, store, onCommitted } = p;
+  const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
+  /** Saved from `rev`, but not on screen until the version that has it is. */
+  const [saved, setSaved] = useState<Saved | null>(null);
+  /** Why typed text can't be read, by record and then by field. */
+  const [rawErrors, setRawErrors] = useState<Readonly<Record<string, Errors>>>({});
+  const [epoch, setEpoch] = useState(0);
+  const statusRef = useRef<HTMLOutputElement>(null);
+  const popupWasOpen = useRef(false);
+  const id = useId();
+
+  const schemaOf = (ref: RecordRef) => schemas.find((schema) => schema.id === ref.schema_id);
+  const refs = [p.person, ...(p.linked && schemaOf(p.linked) ? [p.linked] : [])];
+  const kept = saved?.rev === rev ? saved.edits : NO_EDITS;
+  const own = refs.map((ref) => editTo(ref, fieldsFor(draft, ref)));
+  const asked = own.map(({ schemaId, entityId, fields }) => {
+    const ref = { schema_id: schemaId, id: entityId };
+    return editTo(ref, { ...fieldsFor(kept, ref), ...fields });
+  });
+  const preview = usePreview(client, projectId, rev, asked, undefined, schemas);
+  const lists = refs.flatMap(
+    (ref) => schemaOf(ref)?.fields.flatMap(({ display }) => display?.names ?? []) ?? [],
+  );
+  const names = useNames(client, projectId, rev, lists);
+  const answers = latestRecords(preview);
+  const isRead = answers.length > 0 && names !== null;
+  const [last, setLast] = useState<Read | null>(null);
+  const isNew =
+    last?.answers !== answers ||
+    last.names !== names ||
+    JSON.stringify(last.asked) !== JSON.stringify(asked);
+  if (isRead && isNew) setLast({ rev, answers, names, asked });
+  const unreadable = preview.status === "failed" && answers.length === 0 ? preview.message : null;
+  const now = isRead ? { rev, answers, names, asked } : unreadable === null ? last : null;
+
+  // What the newer version already has is no longer a change, also once a later one lacks it.
+  const isFresh = isRead && kept === NO_EDITS;
+  useEffect(() => {
+    if (isFresh) store.dispatch({ type: "rebase", now: answers });
+  }, [isFresh, answers, store]);
+
+  const isFailed = preview.status === "failed";
+  const updating = !isRead || preview.status === "loading" || preview.updating;
+  const refreshing = rev !== headRev || (now !== null && now.rev !== rev);
+  const saving = saveState.kind === "waiting" || saveState.kind === "saving";
+  const locked = saving || refreshing;
+  const editCap = resolveEditCapability(p.capabilities);
+
+  const blocks = (now?.answers ?? []).flatMap((answer, i) => {
+    const schema = schemaOf(refOf(answer));
+    if (!now || !schema) return [];
+    const key = recordKey(editTo(refOf(answer), {}));
+    const { record, limits } = answer.before;
+    const values = { ...record.fields, ...now.asked[i]?.fields };
+    const isKept = (name: string) => isFailed || isStillThere(answer, name);
+    const fields = schema.fields.filter(({ name }) => Object.hasOwn(values, name));
+    const typed = rawErrors[key] ?? {};
+    const baseline = { baseline: record.fields, values, dirtyFields: new Set<string>() };
+    const invalid = validateDraft({ ...schema, fields }, baseline, limits);
+    const errors = Object.entries({ ...invalid, ...typed }).filter(([name]) => isKept(name));
+    const changed = new Set([
+      ...Object.keys(fieldsFor(draft, refOf(answer))),
+      ...Object.keys(typed),
+    ]);
+    const [name, reason] = errors[0] ?? [];
+    const label = fields.find((field) => field.name === name)?.label;
+    return {
+      key,
+      schema,
+      answer,
+      values,
+      errors: Object.fromEntries(errors),
+      changed: [...changed],
+      kept: [...changed].filter(isKept),
+      reason: (isFailed ? null : answer.error) ?? (label ? `${label}: ${reason}` : null),
+    };
+  });
+  const reason = blocks.find((block) => block.reason !== null)?.reason ?? null;
+  const isShown = (edit: RecordEdit) => blocks.some(({ key }) => key === recordKey(edit));
+  const elsewhere = countFields(draft.filter((edit) => !isShown(edit)));
+  // While a member is on its way back, its edits are the only ones left, and still count.
+  const changes =
+    elsewhere + blocks.flatMap((block) => block.kept).length ||
+    blocks.flatMap((block) => block.changed).length;
+  const canSave = isRead && reason === null && own.some(isAny);
+
+  const { onUnsavedChange } = p.edits;
+  const halfTyped = Object.values(rawErrors).some((own) => Object.keys(own).length > 0);
+  useEffect(() => {
+    onUnsavedChange("typed", halfTyped);
+    return () => onUnsavedChange("typed", false);
+  }, [onUnsavedChange, halfTyped]);
+
+  const onRawError = (key: string, field: string, error: string | null) =>
+    setRawErrors((prev) => {
+      const { [field]: old = null, ...rest } = prev[key] ?? {};
+      if (old === error) return prev;
+      return { ...prev, [key]: error === null ? rest : { ...rest, [field]: error } };
+    });
+
+  const save = async (edits: Edits) => {
+    setSaveState({ kind: "saving" });
+    try {
+      const staged = await stageEdits(client, projectId, rev, edits);
+      const next = revisionOf(await commitEdit(client, projectId, staged), rev + 1);
+      setSaved({ rev, as: next, edits: asked });
+      store.dispatch({ type: "saved", edits: asked });
+      // Stays locked until the new version is known, so that nothing is typed into the old one.
+      await onCommitted(next);
+      setSaveState({ kind: "idle" });
+      const description = `${count(countFields(edits), "change")} to ${p.name}.`;
+      p.onNotify({ title: `Saved as ${formatVersionLabel(next)}`, description, type: "success" });
+    } catch (err) {
+      setSaveState({ kind: "error", message: whyNotSaved(err) });
+      if (parseErrorPayload(err).code === "REVISION_CONFLICT") void onCommitted(rev + 1);
+    }
+  };
+
+  // Only what After shows is saved. If it can't be shown at all, every edit is.
+  useEffect(() => {
+    if (saveState.kind !== "waiting") return;
+    // Nobody has seen what these edits do in a newer version.
+    if (saveState.rev !== headRev) setSaveState({ kind: "error", message: whyNotSaved(MOVED_ON) });
+    else if (updating) return;
+    else if (!canSave) setSaveState({ kind: "idle" });
+    else {
+      const shown = isFailed ? asked : answers.map((a) => editTo(refOf(a), a.edits));
+      void save(shown.filter(isAny));
+    }
+  });
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.defaultPrevented || popupWasOpen.current) return;
+    e.preventDefault();
+    p.onEscape();
+  };
+
+  if (!now && unreadable === null) return <p className="wb-empty">Loading…</p>;
+  const problem = !p.linked && blocks[0] ? linkProblem(blocks[0].answer) : undefined;
+  const notice =
+    saveState.kind === "error" ? (
+      <SlimAlert tone="danger" title="Not saved.">
+        {saveState.message}
+      </SlimAlert>
+    ) : reason !== null && changes > 0 ? (
+      <SlimAlert tone="warning" title="Can't be saved.">
+        {reason}
+      </SlimAlert>
+    ) : null;
+
+  return (
+    <form
+      className="crt-inspector crt-map-editor"
+      // The browser would refuse a value that was already past its limit; validateDraft allows it.
+      noValidate
+      aria-label={`Changes to ${p.name}`}
+      aria-busy={refreshing || undefined}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!editCap.editable || locked || !canSave) return;
+        p.edits.onBeforeCommit(() => setSaveState({ kind: "waiting", rev }), undefined, statusRef);
+      }}
+      onKeyDownCapture={() => {
+        popupWasOpen.current = isPopupOpen();
+      }}
+      onKeyDown={onKeyDown}
+    >
+      {!editCap.editable && (
+        <SlimAlert tone="warning" title="Can't be changed.">
+          {editCap.reason}
+        </SlimAlert>
+      )}
+      {unreadable !== null && (
+        <SlimAlert tone="danger" title="This record can't be read.">
+          {unreadable}
+        </SlimAlert>
+      )}
+      {blocks.map(({ key, schema, answer, values, errors }, i) => (
+        <section key={key} className="crt-map-block" aria-labelledby={`${id}-${i}`}>
+          <h4 id={`${id}-${i}`} className="crt-map-heading crt-voice-names">
+            {i === 0 ? "On the map" : "In battle"}
+          </h4>
+          <RecordChange
+            schema={schema}
+            preview={problem === undefined ? answer : withoutProblem(answer)}
+            failed={isFailed ? preview.message : null}
+            updating={updating}
+            values={values}
+            names={now?.names ?? NO_NAMES}
+            pictures={{ client, projectId, rev: now?.rev ?? rev }}
+            errors={errors}
+            source="you"
+            locked={!editCap.editable || locked}
+            waiting={editCap.editable && locked}
+            saved={false}
+            savedAt={saved && now && now.rev >= saved.as ? saved.as : undefined}
+            onChange={(field, value) => {
+              if (!editCap.editable || locked) return;
+              if (saveState.kind === "error") setSaveState({ kind: "idle" });
+              const ref = refOf(answer);
+              const base = fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field];
+              store.dispatch({ type: "change", ref, field, value, base });
+            }}
+            onRawError={(field, error) => onRawError(key, field, error)}
+            epoch={epoch}
+          />
+        </section>
+      ))}
+      {problem !== undefined && <p className="crt-map-problem">{problem}</p>}
+      {(editCap.editable || refreshing || notice) && (
+        <SaveFooter
+          notice={notice}
+          changes={changes}
+          refreshing={refreshing}
+          saving={saving}
+          locked={locked}
+          canSave={canSave}
+          statusRef={statusRef}
+          onDiscard={() => {
+            store.dispatch({ type: "discard" });
+            setRawErrors({});
+            setEpoch((n) => n + 1);
+            setSaveState({ kind: "idle" });
+          }}
+        />
+      )}
+    </form>
+  );
+}

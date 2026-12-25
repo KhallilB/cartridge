@@ -1,0 +1,25 @@
+// Writes the numbers the iPhone shares with the desktop. Run it after changing a spring, scheme or key.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { createServer } from "vite";
+
+process.chdir(new URL("..", import.meta.url).pathname);
+const defaults = "fixtures/shared/controller-defaults.json";
+const { actions } = JSON.parse(readFileSync(defaults, "utf8"));
+
+const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+const { sharedFixtures } = await vite.ssrLoadModule("/src/testing/sharedFixtures.ts");
+const files = Object.entries(sharedFixtures(actions)).map(([name, value]) => [
+  `fixtures/shared/${name}.json`,
+  value,
+]);
+await vite.close();
+
+files.push([
+  "ios/CartridgeKit/Sources/CartridgeKit/Look/schemes.json",
+  files.find(([path]) => path.endsWith("schemes.json"))[1],
+]);
+for (const [path, value] of files) writeFileSync(path, JSON.stringify(value));
+execFileSync("npx", ["biome", "format", "--write", ...files.map(([path]) => path)], {
+  stdio: "inherit",
+});

@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - "src/**"
+      - "fixtures/shared/**"
+      - "scripts/**"
       - "index.html"
       - "package.json"
       - "package-lock.json"
@@ -15,6 +17,8 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "fixtures/shared/**"
+      - "scripts/**"
       - "index.html"
       - "package.json"
       - "package-lock.json"

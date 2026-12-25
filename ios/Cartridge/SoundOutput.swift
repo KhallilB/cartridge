@@ -25,7 +25,7 @@ nonisolated final class SoundOutput: @unchecked Sendable {
       output.engine?.isRunning == false ? output.plan.engineBroke() : nil
     }
     listen(AVAudioSession.interruptionNotification) { output, type in
-      type == .began ? output.plan.lost() : output.plan.mayStart()
+      type == .began ? output.plan.lost() : output.plan.engineBroke()
     }
     listen(AVAudioSession.mediaServicesWereResetNotification) { output, _ in output.plan.engineBroke() }
   }

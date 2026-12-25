@@ -29,7 +29,7 @@ public struct SoundPlan: Sendable {
     return isStarted ? nil : lost()
   }
 
-  /// A call or an alarm took the sound. iOS doesn't always say when it is over, so don't count on `mayStart`.
+  /// A call or an alarm took the sound. iOS doesn't always say when it is over, so keep trying.
   public mutating func lost() -> Step? {
     (isRunning, needsNewEngine) = (false, true)
     guard isWanted, !isWaiting else { return nil }
@@ -42,10 +42,7 @@ public struct SoundPlan: Sendable {
     return start()
   }
 
-  /// The call is over.
-  public mutating func mayStart() -> Step? { start() }
-
-  /// The engine stopped for good, as when headphones come or go, but nothing else has the sound.
+  /// The call is over, or headphones came or went. An engine that started during the call may run unheard.
   public mutating func engineBroke() -> Step? {
     (isRunning, needsNewEngine) = (false, true)
     return start()

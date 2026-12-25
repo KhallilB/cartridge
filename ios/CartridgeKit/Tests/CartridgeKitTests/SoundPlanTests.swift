@@ -24,10 +24,18 @@ import Testing
   @Test mutating func soundComesBackAtOnceWhenTheCallSaysItIsOver() {
     play()
     #expect(plan.lost() == .waitASecond)
-    #expect(plan.mayStart() == .start(withNewEngine: true))
+    #expect(plan.engineBroke() == .start(withNewEngine: true))
     #expect(plan.started(true) == nil)
     #expect(plan.secondPassed() == nil, "sound that is back isn't started twice")
     #expect(plan.lost() == .waitASecond, "the next call is waited for too")
+  }
+
+  @Test mutating func anEngineThatStartedDuringTheCallIsReplacedWhenItEnds() {
+    play()
+    #expect(plan.lost() == .waitASecond)
+    #expect(plan.secondPassed() == .start(withNewEngine: true))
+    #expect(plan.started(true) == nil, "it may be running unheard")
+    #expect(plan.engineBroke() == .start(withNewEngine: true))
   }
 
   @Test mutating func pausingTwiceDuringACallLeavesOneWait() {
@@ -47,7 +55,6 @@ import Testing
     #expect(plan.lost() == .waitASecond)
     #expect(plan.play(false) == .pause)
     #expect(plan.secondPassed() == nil)
-    #expect(plan.mayStart() == nil)
     #expect(plan.engineBroke() == nil)
     #expect(plan.lost() == nil)
     #expect(plan.play(true) == .start(withNewEngine: true))

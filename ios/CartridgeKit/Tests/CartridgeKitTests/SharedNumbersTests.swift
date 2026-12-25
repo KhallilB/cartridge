@@ -12,6 +12,13 @@ private struct SpringNumbers: Decodable {
   let rising, turning: [SIMD2<Double>]
 }
 
+private struct OddStep: Decodable {
+  let spring: String
+  let value, velocity, target, dt: Double
+  let reduced, moving: Bool
+  let after: SIMD2<Double>
+}
+
 @Suite struct SharedNumbersTests {
   @Test func springsMoveAsTheDesktopsDo() throws {
     let numbers: [String: SpringNumbers] = try shared("springs")
@@ -34,6 +41,20 @@ private struct SpringNumbers: Decodable {
           #expect(abs(axis.velocity - expected[1]) < 1e-9, "\(spring) step \(step)")
         }
       }
+    }
+  }
+
+  @Test func oddStepsMatchTheDesktopsToo() throws {
+    let steps: [OddStep] = try shared("spring-steps")
+    #expect(steps.count == 36)
+    for step in steps {
+      var axis = Axis(step.value, try #require(Spring(rawValue: step.spring)))
+      axis.kick(step.velocity)
+      axis.target = step.target
+      let isMoving = axis.step(step.dt, reduced: step.reduced)
+      #expect(isMoving == step.moving, "\(step)")
+      #expect(abs(axis.value - step.after[0]) < 1e-9, "\(step)")
+      #expect(abs(axis.velocity - step.after[1]) < 1e-9, "\(step)")
     }
   }
 
@@ -84,31 +105,5 @@ private struct SpringNumbers: Decodable {
     #expect(furthest > 0.02)
     #expect(steps < 60)
     #expect(axis.value == 0 && axis.velocity == 0)
-  }
-
-  @Test func lessMotionGoesStraightToTheEnd() {
-    var axis = Axis(0, .settle)
-    axis.target = 1
-    let isMoving = axis.step(0, reduced: true)
-    #expect(!isMoving)
-    #expect(axis.value == 1 && axis.velocity == 0)
-  }
-
-  @Test func noTimePassingChangesNothing() {
-    var axis = Axis(0, .settle)
-    axis.target = 1
-    let isMoving = axis.step(0, reduced: false)
-    #expect(isMoving)
-    #expect(axis.value == 0)
-  }
-
-  @Test func aLongStallCountsAsATenthOfASecond() {
-    var stalled = Axis(0, .settle)
-    var steady = Axis(0, .settle)
-    stalled.target = 1
-    steady.target = 1
-    _ = stalled.step(5, reduced: false)
-    _ = steady.step(0.1, reduced: false)
-    #expect(stalled == steady)
   }
 }

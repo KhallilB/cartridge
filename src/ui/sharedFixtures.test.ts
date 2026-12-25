@@ -2,12 +2,19 @@ import { expect, it } from "vitest";
 import defaults from "../../fixtures/shared/controller-defaults.json";
 import keys from "../../fixtures/shared/keys.json";
 import schemes from "../../fixtures/shared/schemes.json";
+import springSteps from "../../fixtures/shared/spring-steps.json";
 import springs from "../../fixtures/shared/springs.json";
 import carried from "../../ios/CartridgeKit/Sources/CartridgeKit/Look/schemes.json";
 import { sharedFixtures } from "../testing/sharedFixtures";
 
 it("the files the iPhone reads match the desktop: run node scripts/shared-fixtures.mjs", () => {
-  const files = { springs, schemes, keys, "controller-defaults": defaults };
+  const files = {
+    springs,
+    "spring-steps": springSteps,
+    schemes,
+    keys,
+    "controller-defaults": defaults,
+  };
   expect(files).toEqual(sharedFixtures(defaults.actions));
 });
 

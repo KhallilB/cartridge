@@ -45,6 +45,28 @@ function steps(config: SpringConfig, turnsAt: number): number[][] {
   });
 }
 
+/** One step from anywhere: no time, time running back, a stall, less motion, a kick, and what counts as still. */
+function oddSteps() {
+  const starts = [
+    { value: 0.2, velocity: 3, target: 1, dt: 0, reduced: false },
+    { value: 0.2, velocity: 3, target: 1, dt: -1, reduced: false },
+    { value: 0.2, velocity: 3, target: 1, dt: 0.5, reduced: false },
+    { value: 0.2, velocity: 3, target: 1, dt: STEP, reduced: true },
+    { value: 1, velocity: 2, target: 1, dt: STEP, reduced: false },
+    { value: 1.00009, velocity: 0, target: 1, dt: 1e-9, reduced: false },
+    { value: 1.00011, velocity: 0, target: 1, dt: 1e-9, reduced: false },
+    { value: 1, velocity: 0.00009, target: 1, dt: 1e-9, reduced: false },
+    { value: 1, velocity: 0.00011, target: 1, dt: 1e-9, reduced: false },
+  ];
+  return Object.entries(SPRINGS).flatMap(([spring, config]) =>
+    starts.map(({ target, dt, reduced, ...from }) => {
+      const to = stepSpring({ ...from, settled: false }, target, config, dt, reduced);
+      const after = [to.value, to.velocity];
+      return { spring, ...from, target, dt, reduced, after, moving: !to.settled };
+    }),
+  );
+}
+
 function linear({ l, c, h }: OklchColor): number[] {
   return oklchToLinearSrgb(l, c, h).map((part) => Number(part.toFixed(6)));
 }
@@ -53,7 +75,11 @@ const keyName = (action: string) => action.toLowerCase();
 
 const buttonNames = (buttons: GamepadButtonBindings) =>
   Object.fromEntries(
-    GBA_ACTIONS.map((action) => [keyName(action), BUTTON_NAMES[buttons[action] ?? -1]]),
+    GBA_ACTIONS.map((action) => {
+      const name = BUTTON_NAMES[buttons[action] ?? -1];
+      if (!name) throw new Error(`no Swift name for the button of ${action}`);
+      return [keyName(action), name];
+    }),
   );
 
 /** The files in `fixtures/shared`. `actions` are the iPhone's own, kept from the file itself. */
@@ -70,6 +96,7 @@ export function sharedFixtures(actions: Readonly<Record<string, string>>) {
         },
       ]),
     ),
+    "spring-steps": oddSteps(),
     schemes: SCHEME_IDS.map((id) => {
       const { label, film, body, deep } = computeSchemePalette(id);
       return {

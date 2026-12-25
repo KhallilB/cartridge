@@ -177,3 +177,15 @@
 .crt-map-picked p {
   margin: 0;
 }
+
+/* Two records in one form, each as it looks in Records. */
+.crt-map-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+  min-width: 0;
+}
+.crt-map-problem {
+  margin: 0;
+  font-size: var(--crt-text-sm);
+}

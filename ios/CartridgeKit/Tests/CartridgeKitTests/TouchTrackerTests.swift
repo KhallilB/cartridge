@@ -120,6 +120,18 @@ import Testing
     #expect(touches.keys == [])
   }
 
+  /// The lift can go missing, and the system then hands the same id to a new finger.
+  @Test func aFingerThatLandsAgainForgetsItsOldKey() throws {
+    var touches = TouchTracker(layout: layout)
+    touches.began(1, at: try centre(.a))
+    touches.began(1, at: try centre(.l))
+    #expect(touches.keys == .l)
+    touches.began(1, at: CGPoint(x: layout.gameFrame.midX, y: layout.gameFrame.midY))
+    #expect(touches.keys == [])
+    touches.moved(1, to: try centre(.l))
+    #expect(touches.keys == [])
+  }
+
   @Test func releaseAllForgetsFingersStillDown() throws {
     var touches = TouchTracker(layout: layout)
     touches.began(1, at: onDpad(degrees: 0))

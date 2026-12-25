@@ -25,8 +25,7 @@ public struct TouchTracker {
   }
 
   public mutating func began(_ id: Int, at place: CGPoint) {
-    guard let hold = hold(at: place) else { return }
-    fingers[id] = (hold, keys(for: hold, at: place))
+    fingers[id] = hold(at: place).map { ($0, keys(for: $0, at: place)) }
   }
 
   /// A finger off its key presses nothing until it comes back. Only the D-pad follows one that strays.

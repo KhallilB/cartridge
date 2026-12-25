@@ -7,25 +7,49 @@ final class SaveKeeper: Sendable {
   private struct Record {
     /// The last number given to a file. One is never used twice, even if the write failed.
     var number: UInt64
-    /// The newest save known to be on disk. Nil after a failed write, which may have changed the file.
-    var kept: Data?
-    /// The save at the last look, and how many looks in a row have found one not on disk.
+    /// What the file `save` holds. Nil after a failed write, which may have changed it.
+    var onDisk: Data?
+    var standing: SaveFiles.Standing
+    /// The save at the last look, and how many looks in a row have found one to write.
     var seen: Data?
     var looks = 0
     /// Whether the last write of each failed.
     var saveFailed = false, momentFailed = false
 
-    mutating func write(_ save: Data, to files: SaveFiles) throws {
-      (kept, saveFailed) = (nil, true)
-      try files.write(save: save, number: number)
-      (kept, saveFailed, looks) = (save, false, 0)
+    /// The game may be partway through saving, so wait until two looks agree. One that never settles is written anyway.
+    mutating func look(at save: Data, _ files: SaveFiles) {
+      let isSettled = save == seen
+      seen = save
+      looks = save == onDisk && standing != .unsettled ? 0 : looks + 1
+      guard looks > 0, isSettled || looks >= SaveKeeper.mostLooks else { return }
+      number += 1
+      write(save, isSettled: isSettled, to: files)
     }
 
-    /// The game may be partway through saving, so wait until two looks agree. One that never settles is written anyway.
-    mutating func isDue(_ save: Data) -> Bool {
-      defer { seen = save }
-      looks = save == kept ? 0 : looks + 1
-      return looks > 0 && (save == seen || looks >= SaveKeeper.mostLooks)
+    /// Without its moment, a half-made save waits for the next look. After leaving there is none.
+    mutating func keep(_ save: Data, isLeaving: Bool, _ files: SaveFiles) {
+      let isSame = save == onDisk
+      // Writing it beside its moment would make it look like one the game goes on from.
+      if isSame, standing == .doubtful { return }
+      let isSettled = save == seen || isSame && standing == .settled
+      if isSettled || isLeaving || !momentFailed {
+        write(save, isSettled: isSettled, evenAlone: isLeaving, to: files)
+      }
+    }
+
+    /// `evenAlone` writes a half-made save even if the good one before it can't be kept.
+    private mutating func write(_ save: Data, isSettled: Bool, evenAlone: Bool = false, to files: SaveFiles) {
+      saveFailed = true
+      do {
+        if !isSettled, standing == .settled {
+          do { try files.keepSaveBefore() } catch where evenAlone {}
+        }
+        // A failed write of the same bytes changes nothing.
+        if save != onDisk { onDisk = nil }
+        try files.write(save: save, number: number)
+      } catch { return }
+      if isSettled { files.dropSaveBefore() }
+      (onDisk, standing, saveFailed, looks) = (save, isSettled ? .settled : .unsettled, false, 0)
     }
   }
 
@@ -41,7 +65,7 @@ final class SaveKeeper: Sendable {
   init(files: SaveFiles, loaded: SaveFiles.Loaded, queue: DispatchQueue) {
     self.files = files
     self.queue = queue
-    record = Mutex(Record(number: loaded.number, kept: loaded.save))
+    record = Mutex(Record(number: loaded.number, onDisk: loaded.onDisk, standing: loaded.standing))
   }
 
   /// Whether the last write of the save or of the moment failed.
@@ -54,10 +78,8 @@ final class SaveKeeper: Sendable {
     isBusy.store(true, ordering: .relaxed)
     queue.async { [self] in
       let isNews = record.withLock { record in
-        guard record.isDue(save) else { return false }
         let hadFailed = record.saveFailed
-        record.number += 1
-        try? record.write(save, to: files)
+        record.look(at: save, files)
         failed.store(record.saveFailed || record.momentFailed, ordering: .releasing)
         return record.saveFailed != hadFailed && (record.saveFailed || !record.momentFailed)
       }
@@ -67,14 +89,16 @@ final class SaveKeeper: Sendable {
   }
 
   /// Writes both after any write still going on, then calls `whenDone`.
-  func keep(_ moment: Result<Moment, any Error>, save: Data?, whenDone: @escaping @Sendable () -> Void) {
+  func keep(
+    _ moment: Result<Moment, any Error>, save: Data?, isLeaving: Bool, whenDone: @escaping @Sendable () -> Void
+  ) {
     queue.async { [self] in
       record.withLock { record in
         record.number += 1
         // The moment first. It holds the save too, so stopping in between loses nothing.
         record.momentFailed = (try? files.write(moment: moment.get(), number: record.number)) == nil
         // Without its moment too: the higher number beats an older one.
-        if let save { try? record.write(save, to: files) }
+        if let save { record.keep(save, isLeaving: isLeaving, files) }
         failed.store(record.saveFailed || record.momentFailed, ordering: .releasing)
       }
       whenDone()

@@ -91,7 +91,7 @@ public enum PauseReason: Equatable, Sendable {
   /// The first reason stays until the game goes on. The save and the moment are written without waiting for them.
   public func pause(_ reason: PauseReason) {
     guard stop(reason) else { return }
-    keep { [weak self] in Task { @MainActor in self?.tellIfNotKept() } }
+    keep(isLeaving: false) { [weak self] in Task { @MainActor in self?.tellIfNotKept() } }
   }
 
   /// False if the game was paused already.
@@ -112,19 +112,19 @@ public enum PauseReason: Equatable, Sendable {
   public func leaveForeground() {
     stop(.leftApp)
     input.holdUntilReleased()
-    keep()
+    keep(isLeaving: true)
     keeper.finish()
     tellIfNotKept()
   }
 
-  private func keep(whenDone: @escaping @Sendable () -> Void = {}) {
+  private func keep(isLeaving: Bool, whenDone: @escaping @Sendable () -> Void = {}) {
     let (state, save) = loop.withCore { core in (Result { try core.saveState() }, core.save) }
     let moment = Result {
       Moment(
         gameSHA256: gameSHA256, mgbaCommit: GameCore.emulatorCommit, stateVersion: GameCore.stateVersion,
         save: save ?? Data(), state: try state.get())
     }
-    keeper.keep(moment, save: save, whenDone: whenDone)
+    keeper.keep(moment, save: save, isLeaving: isLeaving, whenDone: whenDone)
   }
 
   private func tellIfNotKept() {

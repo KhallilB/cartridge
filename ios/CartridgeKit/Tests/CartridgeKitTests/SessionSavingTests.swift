@@ -5,7 +5,7 @@ import Foundation
 import Testing
 
 /// Writes another number to its save on every frame, at line 160.
-private let neverSettles = Data(
+let neverSettles = Data(
   madeUpGame([
     0xE3A0_0301, 0xE3A0_440E, 0xE3A0_5000, 0xE1D0_30B6, 0xE353_00A0, 0x1AFF_FFFC, 0xE285_5001, 0xE5C4_5000,
     0xE1D0_30B6, 0xE353_00A0, 0x0AFF_FFFC, 0xEAFF_FFF6,

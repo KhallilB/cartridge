@@ -211,7 +211,7 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
   }
 }
 
-private func passesOnProtection() throws -> Bool {
+func passesOnProtection() throws -> Bool {
   let folder = Folder(), plain = folder.url.appending(path: "plain")
   do {
     try makeProtected(folder.url)
@@ -222,11 +222,11 @@ private func passesOnProtection() throws -> Bool {
   return try protection(plain) == .complete
 }
 
-private func makeProtected(_ folder: URL) throws {
+func makeProtected(_ folder: URL) throws {
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
   try (folder as NSURL).setResourceValue(URLFileProtection.complete, forKey: .fileProtectionKey)
 }
 
-private func protection(_ place: URL) throws -> URLFileProtection? {
+func protection(_ place: URL) throws -> URLFileProtection? {
   try place.resourceValues(forKeys: [.fileProtectionKey]).fileProtection
 }

@@ -18,6 +18,19 @@ public struct SaveFiles: Sendable {
     public var number: UInt64 = 0
     /// These were damaged and are kept under another name.
     public var saveSetAside = false, momentSetAside = false
+    /// What the file `save` holds. A newer moment can be ahead of it.
+    var onDisk: Data?
+    var standing = Standing.settled
+  }
+
+  /// How sure it is that the file `save` isn't half-made.
+  /// Unless it is settled, `save.before` holds the last one that was.
+  enum Standing {
+    case settled
+    /// Not yet. Once the game has played on without changing it, it is.
+    case unsettled
+    /// The game started again from the file, so staying the same proves nothing. Only a new save can settle it.
+    case doubtful
   }
 
   private struct Kind {
@@ -53,6 +66,18 @@ public struct SaveFiles: Sendable {
     try write(moment.bytes, number: number, as: Self.moment)
   }
 
+  /// Gives the file `save` a second name, so replacing it can't cost the player that save. The first one kept stays.
+  func keepSaveBefore() throws {
+    guard link(folder.appending(path: Self.save.name).path, saveBefore.path) == 0 else {
+      if [EEXIST, ENOENT].contains(errno) { return }
+      throw Failure.system(errno)
+    }
+    // On disk before `save` is replaced, even if the battery dies.
+    try sync(folder)
+  }
+
+  func dropSaveBefore() { unlink(saveBefore.path) }
+
   /// Throws when a file is there but can't be read. Going on would let a blank save replace it.
   /// `play` tries a moment that should run here. If it throws, the moment is set aside as damaged.
   public func load(gameSHA256: Data, play: (Moment) throws -> Void = { _ in }) throws -> Loaded {
@@ -62,11 +87,12 @@ public struct SaveFiles: Sendable {
     var loaded = Loaded()
     var momentGoesTo: String?
     var saveIsOnlyInMoment = false
+    var wereWrittenTogether = false
 
     switch saveFile {
     case .missing: break
     case .damaged: loaded.saveSetAside = true
-    case .found(let number, let save): (loaded.number, loaded.save) = (number, save)
+    case .found(let number, let save): (loaded.number, loaded.save, loaded.onDisk) = (number, save, save)
     }
     switch momentFile {
     case .missing: break
@@ -82,6 +108,7 @@ public struct SaveFiles: Sendable {
           do {
             try play(moment)
             loaded.moment = moment
+            wereWrittenTogether = number == loaded.number
           } catch {
             momentGoesTo = "damaged"
           }
@@ -96,9 +123,17 @@ public struct SaveFiles: Sendable {
     let rescued = momentGoesTo != nil && saveIsOnlyInMoment ? loaded.save : nil
     if let rescued { try prepare(rescued, number: loaded.number, as: Self.save) }
     if loaded.saveSetAside { try setAside(Self.save, as: "damaged") }
-    if rescued != nil { try putInPlace(Self.save) }
+    if let rescued {
+      // It may be half-made. Without a second name for the older one, the newest still counts.
+      if rescued != loaded.onDisk { try? keepSaveBefore() }
+      try putInPlace(Self.save)
+      loaded.onDisk = rescued
+    }
     if let momentGoesTo { try setAside(Self.moment, as: momentGoesTo) }
     loaded.momentSetAside = momentGoesTo == "damaged"
+    if FileManager.default.fileExists(atPath: saveBefore.path) {
+      loaded.standing = wereWrittenTogether ? .unsettled : .doubtful
+    }
     return loaded
   }
 
@@ -176,6 +211,8 @@ public struct SaveFiles: Sendable {
     guard file >= 0 else { throw Failure.system(errno) }
     return FileHandle(fileDescriptor: file, closeOnDealloc: true)
   }
+
+  private var saveBefore: URL { folder.appending(path: "save.before") }
 
   private func newFile(_ kind: Kind) -> URL { folder.appending(path: "\(kind.name).new") }
 

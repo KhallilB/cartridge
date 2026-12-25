@@ -74,13 +74,6 @@ private final class DockEasel {
     return renderer.layersDrawn - before
   }
 
-  /// Whether the graphics chip had room for its layers.
-  func prepares(_ picture: DockRenderer.Picture) throws -> Bool {
-    let commands = try #require(queue.makeCommandBuffer())
-    defer { commands.commit() }
-    return renderer.prepare(picture, ratio: ratio, in: commands)
-  }
-
   func drawing(_ picture: DockRenderer.Picture) throws -> Drawing {
     try draw(picture)
     return Drawing(target)
@@ -168,15 +161,16 @@ private final class DockEasel {
   }
 
   @Test func aWindowPictureWithNoRoomIsDrawnOnceThereIsSome() throws {
-    let picture = DockLook.all[0].picture()
-    let easel = try DockEasel(size: picture.frame.size, ratio: 1)
-    let make = easel.renderer.makeTexture
+    var picture = Look.all[0].picture()
+    picture.dock = DockLook.all[0].picture()
+    let (used, clean) = (try Easel(size: picture.size, ratio: 1), try Easel(size: picture.size, ratio: 1))
+    let make = used.renderer.dock.makeTexture
     // Only the window's picture is kept in this format.
-    easel.renderer.makeTexture = { $0.pixelFormat == .rgba8Unorm ? nil : make($0) }
-    #expect(try !easel.prepares(picture), "so the whole frame is tried again")
-    easel.renderer.makeTexture = make
-    let clean = try DockEasel(size: picture.frame.size, ratio: 1).drawing(picture)
-    #expect(try easel.drawing(picture).bytes == clean.bytes)
+    used.renderer.dock.makeTexture = { $0.pixelFormat == .rgba8Unorm ? nil : make($0) }
+    #expect(used.refuses(picture), "so the whole frame is tried again")
+    used.renderer.dock.makeTexture = make
+    for easel in [used, clean] { try easel.draw(picture, .fresh()) }
+    #expect(used.drawing().bytes == clean.drawing().bytes)
   }
 
   @Test func aFadedDockIsNotThere() throws {

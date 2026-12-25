@@ -52,7 +52,7 @@ public final class ControllerRenderer {
   private let queue: any MTLCommandQueue
   private let controller, mixed, shown: any MTLRenderPipelineState
   private let marks: any MTLTexture
-  private let dock: DockRenderer
+  let dock: DockRenderer
   private var mix, small: (any MTLTexture)?
   private var shot = 0
 

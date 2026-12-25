@@ -131,6 +131,11 @@ final class Easel {
     #expect(commands.error == nil)
   }
 
+  /// Whether there is no room for it. Like the app, it then shows nothing.
+  func refuses(_ picture: ControllerRenderer.Picture) -> Bool {
+    renderer.draw(picture, .fresh(), ratio: ratio, on: target) == nil
+  }
+
   /// The picture as it is when drawing stops.
   func rest(_ picture: ControllerRenderer.Picture) throws -> Drawing {
     try draw(picture, .fresh())

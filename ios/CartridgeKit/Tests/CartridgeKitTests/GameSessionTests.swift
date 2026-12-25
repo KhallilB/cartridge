@@ -58,6 +58,11 @@ private let counter = Data(
   return Array(samples.prefix(pairs * 2))
 }
 
+/// Whether `batteryGame` read a save starting with `byte` when it started: five bits of red, then green.
+@MainActor private func hasRead(_ byte: UInt8, _ screen: PretendScreen) -> Bool {
+  screen.colour[0] >> 3 == byte & 31 && screen.colour[1] >> 3 == byte >> 5
+}
+
 @MainActor @Suite struct GameSessionTests {
   private let folder = Folder()
 
@@ -144,8 +149,7 @@ private let counter = Data(
     #expect(folder.bytes("moment.damaged-1") == damaged, "kept exactly as it was")
     second.session.resume()
     try await second.play(20)
-    // 0x5A as `batteryGame` shows it: five bits of red, then green.
-    #expect(second.colour[0] >> 3 == 0x5A & 31 && second.colour[1] >> 3 == 0x5A >> 5)
+    #expect(hasRead(0x5A, second))
     second.session.dismissNotice()
     #expect(second.session.notice == nil)
   }
@@ -190,7 +194,7 @@ private let counter = Data(
     let screen = try open(game)
     screen.session.resume()
     try await screen.play(20)
-    #expect(screen.colour[0] >> 3 == 0x21 & 31 && screen.colour[1] >> 3 == 0x21 >> 5, "the game read the save")
+    #expect(hasRead(0x21, screen))
   }
 
   @Test func aSaveThatCantBeWrittenIsSaid() async throws {
@@ -198,6 +202,32 @@ private let counter = Data(
     try Data().write(to: folder.url)  // a file where the folder should go
     session.leaveForeground()
     #expect(session.notice == .notKept)
+  }
+
+  /// The files are as the app leaves them when it dies right after the save, with no moment to go with it.
+  @Test func anOldMomentNeverBringsBackAnOlderSave() async throws {
+    try folder.files.write(save: Data(repeating: 0x21, count: 32 * 1024), number: 1)
+    let first = try open(Data(batteryGame))
+    first.session.resume()
+    try await first.play(20)
+    first.session.leaveForeground()
+    let oldMoment = folder.bytes("moment")
+
+    first.session.resume()
+    first.session.input.touch(.a, at: first.time)
+    try await first.play(30)
+    // In the way of the new moment, and not of the save.
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "moment.new"), withIntermediateDirectories: true)
+    first.session.leaveForeground()
+    #expect(first.session.notice == .notKept)
+    let isStillThere = oldMoment != nil && folder.bytes("moment") == oldMoment
+    #expect(isStillThere)
+
+    let second = try open(Data(batteryGame))
+    second.session.resume()
+    try await second.play(20)
+    #expect(hasRead(0x5A, second))
   }
 
   @Test func aKeyPressedWhilePausedDoesNothingOnceTheGameGoesOn() throws {

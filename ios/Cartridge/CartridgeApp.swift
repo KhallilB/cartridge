@@ -117,7 +117,7 @@ import SwiftUI
     isInFront = true
     if session?.state == .paused(.leftApp) {
       playOn()
-      if leftWhileAway { pause(.controllerLeft) }
+      if leftWhileAway, controllers.active == nil { pause(.controllerLeft) }
     }
     leftWhileAway = false
   }

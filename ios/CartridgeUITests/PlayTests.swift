@@ -193,6 +193,20 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
   }
 
+  @MainActor func testAControllerThatCameBackWhileAwayPlaysOn() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Detach when away"].tap()
+    app.buttons["Come back too"].tap()
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    waitUntilPlaying()
+    XCTAssertFalse(app.buttons["Right"].exists, "the controller is back")
+  }
+
   // MARK: When a file is wrong
 
   @MainActor func testASaveThatCantBeReadIsSaidAndTriedAgain() throws {

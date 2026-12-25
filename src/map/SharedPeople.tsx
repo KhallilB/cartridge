@@ -14,6 +14,9 @@ export interface SharedPeopleProps {
   readonly onPick: (mapId: string, person: RecordRef) => void;
 }
 
+/** The most records one preview may ask about. */
+const BATCH_PEOPLE = 100;
+
 const isSame = (a: RecordRef, b: RecordRef) => a.schema_id === b.schema_id && a.id === b.id;
 const refOf = ({ schema_id, entity_id: id }: PreviewRecord): RecordRef => ({ schema_id, id });
 
@@ -43,9 +46,11 @@ export function SharedPeople(p: SharedPeopleProps) {
       entityId,
       fields: {},
     }));
-    const reading = asked.length > 0 ? previewEdits(client, projectId, rev, asked) : null;
-    reading?.then(
-      (people) => active && setRead(people),
+    const batches = Array.from({ length: Math.ceil(asked.length / BATCH_PEOPLE) }, (_, i) =>
+      asked.slice(i * BATCH_PEOPLE, (i + 1) * BATCH_PEOPLE),
+    );
+    Promise.all(batches.map((batch) => previewEdits(client, projectId, rev, batch))).then(
+      (people) => active && setRead(people.flat()),
       () => active && setRead([]),
     );
     return () => {

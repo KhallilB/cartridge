@@ -28,6 +28,8 @@ async function open(picked: PreviewRecord, listed: PreviewRecord[], more: Record
   const asked: { schema_id: string; entity_id: string }[] = [];
   const invokeCommand = async (_name: string, params: Record<string, unknown>) => {
     const edits = params.edits as typeof asked;
+    // The runtime's MAX_ENTITY_BATCH_EDITS.
+    if (edits.length > 100) throw new Error("Send 1 to 100 edits at a time");
     asked.push(...edits);
     const records = edits.map(({ entity_id }) => listed.find((p) => p.entity_id === entity_id));
     return { project_id: "p1", rev: params.rev, records };
@@ -76,4 +78,12 @@ it("reads people only, as a map is no one to pick", async () => {
   const { names, asked } = await open(person("1:0", "Porter", "1", 5), [], more);
   await new Promise((done) => setTimeout(done, 20));
   expect([names(), asked]).toEqual([[], []]);
+});
+
+it("links to everyone when more of them change than one request may ask about", async () => {
+  const picked = person("1:0", "Porter", "1", 0);
+  const others = Array.from({ length: 201 }, (_, i) => person(`1:${i + 1}`, "Porter", "1", i + 1));
+  const { names } = await open(picked, others);
+  const all = others.map((_, i) => `Porter, ${i + 1} across, 2 down`);
+  await waitFor(() => expect(names()).toEqual(all));
 });

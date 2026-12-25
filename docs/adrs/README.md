@@ -39,3 +39,6 @@ Routine bug fixes, local refactors, and new `.toml` game profiles under an exist
 | [ADR-0015](ADR-0015-play-controller.md) | Show who is playing on a lit controller with its own shader | Accepted |
 | [ADR-0016](ADR-0016-profiles-describe-record-outcomes.md) | Profiles describe what a record's values mean and add up to | Accepted |
 | [ADR-0017](ADR-0017-adapters-describe-maps-and-map-people-are-editable.md) | Adapters describe maps, and map people are edited as records | Accepted |
+| [ADR-0018](ADR-0018-native-iphone-app-with-its-own-emulator.md) | A native iPhone app that runs the game itself | Accepted |
+| [ADR-0019](ADR-0019-paired-phone-over-private-networks.md) | A paired phone may connect over private networks and approve changes | Accepted |
+| [ADR-0020](ADR-0020-one-device-holds-a-projects-game.md) | One device at a time holds a project's running game | Accepted |

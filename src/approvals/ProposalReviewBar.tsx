@@ -1,8 +1,16 @@
-import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { EntityRecord } from "../inspector/model";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { ProposalCard, type ProposalCardProps } from "./ProposalCard";
+import { useAdjustmentStore } from "./adjustments";
 import { isEditTo, parseProposalPayload, recordEditsIn } from "./model";
 
 type CardProps = Omit<
@@ -47,6 +55,12 @@ function Waiting({ children }: { readonly children: ReactNode }) {
 export function ProposalReviewBar(props: ProposalReviewBarProps) {
   const { proposals, schema, record, schemas, onBeforeApprove, ...card } = props;
   const known = useMemo(() => schemas ?? (schema && [schema]), [schemas, schema]);
+  const adjustments = useAdjustmentStore(props.adjustments);
+  // As text, so that typing in a suggestion doesn't draw all of them again.
+  const adjusted = useSyncExternalStore(adjustments.subscribe, () =>
+    JSON.stringify(proposals.flatMap(({ id }) => (adjustments.all().has(id) ? [id] : []))),
+  );
+  const isAdjusted = useMemo(() => new Set<string>(JSON.parse(adjusted)), [adjusted]);
   const [inUse, setInUse] = useState<ReadonlySet<string>>(new Set());
   const onInUse = useCallback((id: string, isInUse: boolean) => {
     setInUse((all) => {
@@ -58,7 +72,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
   const visible = proposals.filter(
     (p) =>
       p.status === "pending" &&
-      (p.expected_revision === props.headRev || inUse.has(p.id)) &&
+      (p.expected_revision === props.headRev || inUse.has(p.id) || isAdjusted.has(p.id)) &&
       editsOf(p.patch_json).some((edit) => isEditTo(edit, record)),
   );
   if (!record || visible.length === 0) return null;
@@ -68,6 +82,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
         <ProposalCard
           key={proposal.id}
           {...card}
+          adjustments={adjustments}
           proposal={proposal}
           schemas={known}
           openRecord={record}

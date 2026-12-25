@@ -81,7 +81,7 @@ fn play(game: &[u8], moment: &[u8]) -> Outcome<()> {
     moment.fits(&Sha256::digest(game).into())?;
     let mut core = started(game)?;
     let save = (!moment.save.is_empty()).then_some(&moment.save[..]);
-    core.rewind(&CoreState::from_bytes(&moment.state), save)?;
+    core.rewind(&CoreState::from_bytes(&moment.state)?, save)?;
 
     let (mut pictures, mut sound) = (Sha256::new(), Sha256::new());
     let mut picture = vec![0; FRAME_RGBA_BYTES];

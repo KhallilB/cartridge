@@ -1610,6 +1610,23 @@ describe("Moving someone on the stage", () => {
     expect(onSquare).toHaveBeenCalledTimes(1);
   });
 
+  it("picks with Ctrl held, but nobody where a press ends that began elsewhere", () => {
+    const { canvas, onSquare } = ready();
+    const start = on(20, 15);
+    const clickAt = (away: number) => {
+      const end = { ...start, clientX: start.clientX + away, ctrlKey: true };
+      fireEvent.pointerDown(canvas, { pointerId: 1, ...start, ctrlKey: true });
+      fireEvent.pointerUp(canvas, { pointerId: 1, ...end });
+      fireEvent.click(canvas, end);
+      return onSquare.mock.calls.length;
+    };
+    expect([clickAt(0), clickAt(3), clickAt(4), clickAt(160)]).toEqual([1, 2, 2, 2]);
+    // What comes after is a click of its own.
+    press(canvas, 5, 5);
+    release(canvas, 5, 5);
+    expect(onSquare).toHaveBeenCalledTimes(3);
+  });
+
   it("is no click when the pointer was lost before it moved", () => {
     const { canvas, onSquare } = ready();
     press(canvas, 20, 15);

@@ -367,8 +367,12 @@ final class PlayTests: XCTestCase {
   @MainActor func testADamagedSaveIsSaidUntilDismissed() throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data("not a save".utf8).write(to: folder.appending(path: "save"))
-    open()
+    open("-pretend-controller")
     XCTAssert(text("Your save was damaged").waitForExistence(timeout: 60))
+    let middle = moveAndPause()
+    app.buttons["Start again"].tap()
+    wait("the game starts from its beginning") { self.report("x") == middle }
+    XCTAssert(text("Your save was damaged").exists)
     app.buttons["OK"].tap()
     XCTAssert(text("Your save was damaged").waitForNonExistence(timeout: 60))
     waitUntilPlaying()

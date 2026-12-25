@@ -42,6 +42,8 @@ import SwiftUI
   @ObservationIgnored private var picture: GamePicture?
   /// The next game to open starts from its save. This stays when opening fails, for "Try again".
   @ObservationIgnored private var startsAgain = false
+  /// News from the game before it, which stays until it is dismissed.
+  @ObservationIgnored private var undismissed: [GameSession.Notice] = []
   /// The controller in use went while the app was away.
   @ObservationIgnored private var leftWhileAway = false
 
@@ -70,7 +72,7 @@ import SwiftUI
   /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
   func startAgain() {
     guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
-    startsAgain = true
+    (startsAgain, undismissed) = (true, session.notices)
     sound?.play(false)
     do {
       try openSession(on: picture)
@@ -88,7 +90,8 @@ import SwiftUI
 
   private func openSession(on picture: GamePicture) throws {
     guard let place = Self.game, let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
-    let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain)
+    let session = try GameSession(
+      game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed)
     startsAgain = false
     window = session.window ?? window
     picture.show(session)

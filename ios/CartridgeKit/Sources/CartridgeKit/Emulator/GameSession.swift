@@ -22,7 +22,8 @@ public enum PauseReason: Equatable, Sendable {
   public private(set) var state = State.paused(.leftApp)
   /// The most serious one not dismissed yet.
   public var notice: Notice? { notices.first }
-  private var notices: [Notice] = []
+  /// All of those, the most serious first.
+  public private(set) var notices: [Notice] = []
 
   /// The screen, a controller and a keyboard write here.
   @ObservationIgnored public var input = InputMixer() {
@@ -49,9 +50,9 @@ public enum PauseReason: Equatable, Sendable {
   private let gameSHA256: Data
 
   /// Opens the game where it was left, paused. With `startsAgain`, it starts from its newest save instead.
-  /// `clock` and `queue` are for tests.
+  /// `undismissed` is news from the session before it. `clock` and `queue` are for tests.
   public init(
-    game: Data, files: SaveFiles, startsAgain: Bool = false, clock: Int64? = nil,
+    game: Data, files: SaveFiles, startsAgain: Bool = false, undismissed: [Notice] = [], clock: Int64? = nil,
     savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
   ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
@@ -66,8 +67,8 @@ public enum PauseReason: Equatable, Sendable {
     var pixels = Data()
     if kept.moment != nil { loop.pictures.withNewest { pixels = Data($0) } }
     window = WindowPicture(width: 240, height: 160, pixels: pixels)
-    if kept.saveSetAside { notices.append(.saveSetAside) }
-    if kept.momentSetAside { notices.append(.momentSetAside) }
+    if kept.saveSetAside || undismissed.contains(.saveSetAside) { notices.append(.saveSetAside) }
+    if kept.momentSetAside || undismissed.contains(.momentSetAside) { notices.append(.momentSetAside) }
   }
 
   isolated deinit {

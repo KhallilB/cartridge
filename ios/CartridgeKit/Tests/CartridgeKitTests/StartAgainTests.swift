@@ -11,9 +11,13 @@ import Testing
   private let game = Data(batteryGame)
   private let old = Data(repeating: 0x21, count: 32 * 1024)
 
-  private func open(_ game: Data? = nil, startsAgain: Bool = false) throws -> PretendScreen {
+  private func open(
+    _ game: Data? = nil, startsAgain: Bool = false, undismissed: [GameSession.Notice] = []
+  ) throws -> PretendScreen {
     let screen = PretendScreen(
-      try GameSession(game: game ?? self.game, files: folder.files, startsAgain: startsAgain, savesOn: queue))
+      try GameSession(
+        game: game ?? self.game, files: folder.files, startsAgain: startsAgain, undismissed: undismissed,
+        savesOn: queue))
     screen.session.resume()
     return screen
   }
@@ -176,6 +180,28 @@ import Testing
     let again = try open(startsAgain: true)
     try await again.play(20)
     #expect(hasRead(0x5A, again))
+  }
+
+  @Test func newsNobodyDismissedIsStillThere() async throws {
+    _ = try await leaveAGameThatSaved()
+    try folder.damage("save")
+    try folder.damage("moment")
+    let first = try open()
+    #expect(first.session.notices == [.saveSetAside, .momentSetAside])
+    #expect(first.session.leaveForeground())
+    let second = try open(startsAgain: true, undismissed: first.session.notices)
+    #expect(second.session.notices == [.saveSetAside, .momentSetAside], "the most serious first")
+    second.session.dismiss(.saveSetAside)
+    second.session.input.touch(.a, at: second.time)
+    try await second.play(20)
+    #expect(second.session.leaveForeground())
+    try folder.damage("save")
+    let third = try open(startsAgain: true, undismissed: second.session.notices)
+    #expect(third.session.notices == [.saveSetAside, .momentSetAside], "older news never hides a new loss")
+    #expect(third.session.leaveForeground())
+    third.session.dismiss(.saveSetAside)
+    third.session.dismiss(.momentSetAside)
+    #expect(try open(startsAgain: true, undismissed: third.session.notices).session.notices.isEmpty)
   }
 
   @Test func tenTimesLeaveNothingBehindAndTheNumbersRise() async throws {

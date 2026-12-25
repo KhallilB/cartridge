@@ -105,7 +105,13 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private func tellThreads() {
     threads.withLock { threads in
       for (loop, follow) in threads {
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in follow(watch.withLock { $0.isOn }) }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+          let isOn = watch.withLock { $0.isOn }
+          follow(isOn)
+          #if DEBUG
+            following.withLock { $0[ObjectIdentifier(loop)] = isOn }
+          #endif
+        }
         CFRunLoopWakeUp(loop)
       }
     }
@@ -123,9 +129,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   private func draw(_ update: CAMetalDisplayLink.Update) {
-    guard let session = session.withLock({ $0 }) else { return }
-    let now = (frames: session.framesPlayed, width: update.drawable.texture.width)
-    guard now != drawn else {
+    let session = session.withLock { $0 }
+    let now = (frames: session?.framesPlayed ?? -1, width: update.drawable.texture.width)
+    guard let session, now != drawn else {
       let isOn = watch.withLock { watch in
         watch.refreshed(drew: false)
         return watch.isOn
@@ -146,6 +152,11 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   #if DEBUG
+    private let following = Mutex<[ObjectIdentifier: Bool]>([:])
+
+    /// How many of its threads follow the screen now.
+    var links: Int { following.withLock { $0.values.count { $0 } } }
+
     private let place = Atomic(0)
 
     /// Where the made-up game's white dot is, for the tests.

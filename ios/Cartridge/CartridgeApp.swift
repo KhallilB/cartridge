@@ -80,6 +80,7 @@ import SwiftUI
       picture.show(nil)
       sound = nil
       state = .failed(Self.words(for: error))
+      follow()
     }
   }
 
@@ -173,9 +174,8 @@ import SwiftUI
 
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
-    guard case .open(let session, let picture) = state else { return }
-    let isPlaying = session.state == .playing
-    picture.follow(isPlaying: isPlaying, isInFront: isInFront)
+    let isPlaying = isPlaying
+    picture?.follow(isPlaying: isPlaying, isInFront: isInFront)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
     // A pause lets go of every key.
@@ -184,6 +184,9 @@ import SwiftUI
 
   #if DEBUG
     @ObservationIgnored weak var controllerPicture: ControllerPicture?
+
+    /// How many threads still follow the screen, for the tests.
+    var links: Int { picture?.links ?? 0 }
 
     /// What the tests read.
     var report: String {

@@ -325,6 +325,29 @@ final class PlayTests: XCTestCase {
     XCTAssertEqual(report("x"), middle, "from its beginning, not from where it was")
   }
 
+  @MainActor func testAfterAFailedStartNothingFollowsTheScreen() throws {
+    open("-pretend-controller")
+    _ = moveAndPause()
+    // A folder where the save should be can be opened but not read.
+    let save = folder.appending(path: "save")
+    wait("the pause is kept") { FileManager.default.fileExists(atPath: save.path) }
+    app.buttons["Play on"].tap()
+    waitUntilPlaying()
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    wait("nothing follows the screen") { self.app.staticTexts["links=0"].exists }
+
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    wait("nor after coming back") { self.app.staticTexts["links=0"].exists }
+    try FileManager.default.removeItem(at: save)
+    app.buttons["Try again"].tap()
+    waitUntilPlaying()
+  }
+
   // MARK: When a file is wrong
 
   @MainActor func testASaveThatCantBeReadIsSaidAndTriedAgain() throws {

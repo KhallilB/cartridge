@@ -14,6 +14,9 @@ struct GameScreen: View {
         VStack(spacing: 20) {
           Text(words).multilineTextAlignment(.center)
           Button("Try again") { Task { await player.open() } }.buttonStyle(.borderedProminent)
+          #if DEBUG
+            RunningLinks(player: player)
+          #endif
         }
         .padding(32)
       case .open(let session, let picture): OpenGame(player: player, session: session, picture: picture)

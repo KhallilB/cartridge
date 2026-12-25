@@ -33,7 +33,11 @@ final class SaveKeeper: Sendable {
     mutating func keep(_ save: Data, isLeaving: Bool, _ files: SaveFiles) {
       let isSame = save == onDisk
       // Writing it beside its moment would make it look like one the game goes on from.
-      if isSame, standing == .doubtful { return }
+      if isSame, standing == .doubtful {
+        // A newer one may have failed, but the game has gone back to this one.
+        saveFailed = false
+        return
+      }
       let isSettled = isWhole(save)
       if isSettled || isLeaving || !momentFailed {
         write(save, isSettled: isSettled, evenAlone: isLeaving, to: files)
@@ -48,7 +52,8 @@ final class SaveKeeper: Sendable {
       // Failing to write bytes that are on disk already loses nothing and changes nothing.
       saveFailed = save != onDisk
       do {
-        if !isSettled, standing == .settled {
+        // A doubtful save may be a whole one, and it may be the only one.
+        if !isSettled, standing != .unsettled {
           do { try files.keepSaveBefore() } catch where evenAlone {}
         }
         if save != onDisk { onDisk = nil }

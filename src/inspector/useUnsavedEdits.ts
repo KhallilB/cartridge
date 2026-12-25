@@ -30,6 +30,8 @@ export interface EditGuard {
 export interface MapGuard extends EditGuard {
   /** Asks before whoever is picked is left. `focusAfter` is as for a new version. */
   readonly onLeave: (run: () => void, focusAfter?: FocusTarget) => void;
+  /** Whoever is picked was chosen again, so nothing waits to leave them any more. */
+  readonly onStay: () => void;
   /** While its changes are being saved, leaving waits for the answer. */
   readonly onSaving: (saving: boolean) => void;
 }
@@ -86,25 +88,30 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
   const pending = useRef<{ readonly timer: number; readonly askAgain: () => void } | null>(null);
 
   const guards = useMemo(() => {
+    const dropPending = () => {
+      clearTimeout(pending.current?.timer);
+      pending.current = null;
+    };
     const ask = (run: () => void, reason: Reason, late = false) => {
       const { leaving, counts, focusAfter, fromMap = false } = reason;
       const adjusted = latestFind
         .current()
         .map(({ id, name }): Part => ({ id, name, place: null }));
       const lost = [...parts.current.values(), ...adjusted].filter(counts);
-      if (lost.length === 0) return run();
       const by = window.event;
       // Escape held down after it closed the question would only open it again.
-      if (by instanceof KeyboardEvent && by.key === "Escape" && by.repeat) return;
+      const isHeld = by instanceof KeyboardEvent && by.key === "Escape" && by.repeat;
+      if (lost.length > 0 && isHeld) return;
+      // The last choice of where to go is the one that counts.
+      if (leaving) dropPending();
+      if (lost.length === 0) return run();
       const map = lost.some(isOnMap);
       const saving = map && isSaving.current;
       if (saving && !late) {
         const askAgain = (late = false) => {
-          clearTimeout(pending.current?.timer);
-          pending.current = null;
+          dropPending();
           ask(run, reason, late);
         };
-        clearTimeout(pending.current?.timer);
         const timer = window.setTimeout(() => askAgain(true), SAVE_WAIT_MS);
         pending.current = { timer, askAgain };
         return;
@@ -146,6 +153,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       ...guard("map"),
       onLeave: (run, focusAfter) =>
         ask(run, { leaving: true, counts: isOnMap, focusAfter, fromMap: true }),
+      onStay: dropPending,
       onSaving: (saving) => {
         isSaving.current = saving;
         if (!saving) pending.current?.askAgain();

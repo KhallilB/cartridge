@@ -19,6 +19,9 @@ const POPUP = `${DIALOG}, :is([role='menu'], [role='listbox']):not([hidden] *, [
 export const isPopupOpen = () => document.querySelector(POPUP) !== null;
 export const isDialogOpen = () => document.querySelector(DIALOG) !== null;
 
+/** Whether an input method uses this key. WebKit ends composing just before its last key. */
+export const isComposing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
 /** Workbench-wide keys. Cmd+R stays with the emulator, which owns loading a build. */
 export function useShortcuts(shortcuts: Shortcuts): void {
   const latest = useRef(shortcuts);

@@ -46,6 +46,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
       capabilities={[]}
       edits={{
         onSaving: () => {},
+        onStay: () => {},
         onLeave: (run) => run(),
         onBeforeCommit: (run) => run(),
         onUnsavedChange: () => {},

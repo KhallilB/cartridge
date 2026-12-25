@@ -16,6 +16,7 @@ import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from
 import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import { useSlow } from "../outcome/useSlow";
+import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
@@ -159,7 +160,10 @@ export function MapViewer({
   /** `then` runs once they are picked, which can be after a question or never. */
   const onPick = (mark: MapMark | null, then?: () => void) => {
     const key = mark && markKey(mark);
-    if (key === pickedKey) return then?.();
+    if (key === pickedKey) {
+      edits.onStay();
+      return then?.();
+    }
     leave(() => {
       if (mapId === null || key === null) store.dispatch({ type: "clearPick" });
       else store.dispatch({ type: "pick", pick: { mapId, key } });
@@ -207,6 +211,10 @@ export function MapViewer({
       className="crt-map-viewer"
       aria-label="Map viewer"
       tabIndex={-1}
+      onKeyDownCapture={(e) => {
+        // It ends what is being composed, and must not also clear the pick or close the panel.
+        if (e.key === "Escape" && isComposing(e.nativeEvent)) e.stopPropagation();
+      }}
       onFocus={({ currentTarget, target }) => {
         // The editor keeps its own focus while it is there, and a list it opens isn't in here.
         const on = target.closest<HTMLElement>(".crt-map-editor") ?? target;

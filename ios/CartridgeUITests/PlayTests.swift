@@ -284,7 +284,8 @@ final class PlayTests: XCTestCase {
     open()
     waitUntilPlaying()
     let drawn = report("drawn")
-    pull(9)
+    // Less than 5 is a tap. From 10 on it stays out, or 9 on the smallest iPhone.
+    pull(7)
     wait("the cartridge moves") { self.report("drawn") > drawn }
     waitUntilPlaying()
     XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")

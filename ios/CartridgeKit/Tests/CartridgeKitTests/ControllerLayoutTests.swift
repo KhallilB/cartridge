@@ -16,6 +16,7 @@ struct Screen: CustomTestStringConvertible {
   }
 
   static let approved = Screen(393, 852, Insets(top: 59, bottom: 34))
+  static let short = Screen(320, 480, Insets(top: 20))
   static let approvedSideways = Screen(852, 393, Insets(leading: 59, bottom: 21, trailing: 59))
   static let upright = [
     Screen(320, 568, Insets(top: 20)), Screen(375, 667, Insets(top: 20)),
@@ -47,8 +48,8 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
   @Test func theApprovedScreenLooksAsApproved() {
     let layout = Screen.approved.layout()
     #expect(isClose(layout.gameFrame, CGRect(x: 0, y: 59, width: 393, height: 262)))
-    #expect(isClose(layout.cartridge, CGRect(x: 118.1, y: 330.6, width: 156.8, height: 99.2)))
-    #expect(isClose(layout.roundKey, around(196.5, 550.6, 52, 52)))
+    #expect(isClose(layout.cartridge, CGRect(x: 132.8, y: 328.8, width: 127.4, height: 80.6)))
+    #expect(isClose(layout.roundKey, around(196.5, 520.7, 52, 52)))
     #expect(isClose(layout.attachedGameFrame, CGRect(x: 0, y: 307.5, width: 393, height: 262)))
     #expect(isClose(layout.attachedRoundKey, around(292.5, 640.3, 52, 52)))
     #expect(abs(layout.attachedDockFrame.minY + 148 * 0.6 - 660.7) < 0.6)
@@ -58,13 +59,55 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
       (.b, around(268, 673.6, 64, 58.9), around(268, 673.6, 74, 74)),
       (.select, around(165.5, 794, 46, 29), around(165.5, 794, 60, 44)),
       (.start, around(227.5, 794, 46, 29), around(227.5, 794, 60, 44)),
-      (.r, around(319, 519.1, 104, 34), around(319, 519.1, 120, 52)),
-      (.l, around(74, 519.1, 104, 34), around(74, 519.1, 120, 52)),
+      (.r, around(319, 489.2, 104, 34), around(319, 489.2, 120, 52)),
+      (.l, around(74, 489.2, 104, 34), around(74, 489.2, 120, 52)),
     ]
     for (area, (key, drawn, touch)) in zip(layout.keys, expected) {
       #expect(area.key == key)
       #expect(isClose(area.drawn, drawn) && isClose(area.touch, touch), "\(area)")
     }
+  }
+
+  /// `cartridge` is how wide it is drawn. The thumbs' keys are where they were when it was larger.
+  /// Only on the shortest screen had they made room for it, so there they are now 4 points higher and a little larger.
+  @Test(arguments: [
+    (Screen.approved, cartridge: 124.8, dpad: around(96, 658.6, 164, 164), a: CGPoint(x: 342, y: 637.6),
+      b: CGPoint(x: 268, y: 673.6), select: CGPoint(x: 165.5, y: 794)),
+    (Screen.upright[4], 127.7, around(98.2, 676.2, 167.8, 167.8), CGPoint(x: 349.8, y: 654.7),
+      CGPoint(x: 274.1, y: 691.5), CGPoint(x: 169.3, y: 815.5)),
+    (Screen.upright[5], 139.7, around(107.5, 739.5, 183.6, 183.6), CGPoint(x: 382.9, y: 716),
+      CGPoint(x: 300.1, y: 756.3), CGPoint(x: 185.3, y: 895.1)),
+    (Screen.upright[1], 109.9, around(88.3, 546.2, 149.8, 149.8), CGPoint(x: 327.8, y: 527),
+      CGPoint(x: 260.3, y: 559.9), CGPoint(x: 157.9, y: 643.1)),
+  ])
+  func theCartridgeIsSmallAndTheThumbsKeysStayWhereTheyWere(
+    screen: Screen, cartridge: Double, dpad: CGRect, a: CGPoint, b: CGPoint, select: CGPoint
+  ) {
+    let layout = screen.layout()
+    #expect(abs(layout.dockFrame.width * 192 / 260 - CGFloat(cartridge)) < 0.1)
+    #expect(isClose(square(layout.dpad), dpad, within: 0.2))
+    for (area, place) in zip(layout.keys, [a, b, select]) {
+      #expect(abs(area.touch.midX - place.x) < 0.1 && abs(area.touch.midY - place.y) < 0.1, "\(area)")
+    }
+  }
+
+  /// This screen is shorter than any iPhone's. 62.5 points is as small as the cartridge ever was.
+  @Test func onTheShortestScreenTheCartridgeIsNoSmallerThanBefore() {
+    let layout = Screen.short.layout()
+    #expect(abs(layout.dockFrame.width * 192 / 260 - 62.5) < 0.1)
+  }
+
+  /// No iPhone that runs the app is narrower than 375 points.
+  @Test(arguments: Screen.upright.dropFirst()) func theTracesRunApartBetweenTheDockAndTheBody(screen: Screen) {
+    let layout = screen.layout()
+    let runs = layout.scene.traces.map { trace in
+      layout.scene.onScreen([0, trace.run], height: 0, in: layout.sceneFrame).y
+    }
+    #expect(runs.allSatisfy { $0 > layout.dockFrame.maxY - 48 * layout.dockFrame.width / 260 }, "\(runs)")
+    #expect(runs.max()! < layout.body.minY - 3, "\(runs) \(layout.body.minY)")
+    // The shader's trace and its bright edges are 0.019 wide.
+    let rows = Set(layout.scene.traces.map(\.run)).sorted()
+    #expect(zip(rows, rows.dropFirst()).allSatisfy { $1 - $0 > 0.019 || $1 - $0 < 0.001 }, "\(rows)")
   }
 
   @Test func theApprovedScreenLooksAsApprovedSideways() {

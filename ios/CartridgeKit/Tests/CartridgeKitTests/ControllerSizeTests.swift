@@ -54,7 +54,7 @@ import Testing
 
   /// Only the scene says where these five are drawn. The numbers are the approved places, in points.
   @Test(arguments: [
-    (Screen.approved, [[149, 658.6], [43, 658.6], [96, 609.8], [96, 707.4], [196.5, 550.6]]),
+    (Screen.approved, [[149, 658.6], [43, 658.6], [96, 609.8], [96, 707.4], [196.5, 520.7]]),
     (.approvedSideways, [[114.1, 316.5], [28.9, 316.5], [71.5, 277.3], [71.5, 355.7], [784, 116.7]]),
   ] as [(Screen, [[Double]])])
   func theArrowsAndTheRoundKeyAreWhereTheyWereApproved(screen: Screen, middles: [[Double]]) {
@@ -85,7 +85,7 @@ import Testing
 
   /// The mock-up's own numbers. Its camera looks at the body's middle and this one at the picture's, hence the slack.
   @Test(arguments: [
-    (Screen.approved, SIMD2<Float>(1.4401, 1.4742)), (.approvedSideways, SIMD2(3.1751, 1.5458)),
+    (Screen.approved, SIMD2<Float>(1.4401, 1.5984)), (.approvedSideways, SIMD2(3.1751, 1.5458)),
   ])
   func theBodyIsTheMockUps(screen: Screen, half: SIMD2<Float>) {
     let scene = screen.layout().scene
@@ -97,11 +97,11 @@ import Testing
   /// Sideways the mock-up lets Up, Down, Right and Select cross. Here they run a few points lower or higher.
   @Test(arguments: [
     (
-      Screen.approved, dock: 436.2,
+      Screen.approved, dock: 414.6,
       [
-        [348, 616.9, 458.4, 242.6], [268, 652.9, 463.6, 222.1], [165.5, 783.8, 471.4, 201.6],
-        [227.5, 783.8, 466.2, 211.9], [150.9, 641.8, 468.8, 191.4], [36.1, 641.8, 458.4, 150.4],
-        [92, 593, 463.6, 170.9], [105, 690.7, 466.2, 181.1], [309, 507.2, 461, 232.3], [72.9, 507.2, 461, 160.7],
+        [348, 616.9, 432.6, 233.9], [268, 652.9, 437.8, 217.3], [165.5, 783.8, 445.6, 200.7],
+        [227.5, 783.8, 440.4, 209], [150.9, 641.8, 443, 192.3], [36.1, 641.8, 432.6, 159.1],
+        [92, 593, 437.8, 175.7], [105, 690.7, 440.4, 184], [309, 477.3, 435.2, 225.6], [72.9, 477.3, 435.2, 167.4],
       ]
     ),
     (

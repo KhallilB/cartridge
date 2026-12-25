@@ -139,7 +139,7 @@ private struct Places {
 
   init(upright size: CGSize, safeArea: Insets, scale: CGFloat, lift: CGFloat) {
     unit = size.width / 393
-    traceRuns = (39.75, 3.25)
+    traceRuns = (39.75, 4)
     level = 56 * unit
     game = CGRect(x: 0, y: safeArea.top, width: size.width, height: size.width / 1.5)
     let edge = 14 * unit
@@ -149,7 +149,7 @@ private struct Places {
 
     /// `squeeze` goes from 0 to 1 on a short screen: first the dock gives way, and with it the top row.
     func rows(_ squeeze: CGFloat) -> (dockScale: CGFloat, top: CGFloat, row: CGFloat, thumbs: CGFloat) {
-      let dockScale = 0.8 * unit * (1 - squeeze / 2)
+      let dockScale = unit * (0.65 - 0.25 * squeeze)
       let row = unit * (1 - squeeze / 4)
       let top = game.maxY + 199.25 * dockScale
       return (dockScale, top, row, top + 70.2 * row + max(44, 52 * row) / 2)

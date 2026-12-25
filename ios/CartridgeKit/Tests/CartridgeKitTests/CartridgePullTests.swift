@@ -19,7 +19,7 @@ private struct Dice: RandomNumberGenerator {
 }
 
 @MainActor @Suite struct CartridgePullTests {
-  /// Points the cartridge rises in one lift on the approved screen.
+  /// Points the cartridge rises in one lift.
   private let points: CGFloat = 13.6
 
   // MARK: The finger

@@ -68,6 +68,7 @@ import Testing
     let hand = Hand()
     for round in 1...2 {
       hand.pullOut()
+      hand.control.landed()
       #expect(hand.control.isOut && hand.outs == round && hand.questions == round - 1)
       hand.control.grab(at: 0, points: 10)
       hand.control.letGo()
@@ -163,6 +164,7 @@ import Testing
     #expect(asked == (place == .underTheQuestion ? 1 : 0))
     hand.control.putHome()
     hand.play()
+    hand.control.pull(to: -100)
     hand.control.letGo()
     hand.play()
     #expect(!hand.control.isOut && !hand.control.isUp && hand.questions == asked)

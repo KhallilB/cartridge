@@ -227,6 +227,7 @@ export function MapViewer({
             name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
             image={art.value}
             look={shown}
+            unread={look.status === "error"}
             source={{ client, projectId, rev }}
             pickedKey={pickedKey}
             store={store}

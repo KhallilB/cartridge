@@ -8,6 +8,7 @@ export function createSprites() {
   const sets = new Map<string, Pictures>();
   /** What each one was last drawn as, by its key. */
   let shown = new Map<string, HTMLCanvasElement>();
+  const readOf = ({ picture }: MapMark) => picture && sets.get(picture.set)?.get(picture.id);
   return {
     read(set: string, pictures: Pictures) {
       sets.set(set, pictures);
@@ -16,7 +17,7 @@ export function createSprites() {
     of(marks: readonly MapMark[]): ReadonlyMap<MapMark, HTMLCanvasElement> {
       const found = marks.flatMap((mark) => {
         if (!mark.picture) return [];
-        const image = sets.get(mark.picture.set)?.get(mark.picture.id);
+        const image = readOf(mark);
         const sprite =
           image === undefined ? shown.get(markKey(mark)) : image && paintPicture(image);
         return sprite ? [[mark, sprite] as const] : [];
@@ -24,6 +25,8 @@ export function createSprites() {
       shown = new Map(found.map(([mark, sprite]) => [markKey(mark), sprite]));
       return new Map(found);
     },
+    /** Whether a picture is still being read. One that can't be is not on its way. */
+    waits: (mark: MapMark) => mark.picture !== undefined && readOf(mark) === undefined,
   };
 }
 export type Sprites = ReturnType<typeof createSprites>;

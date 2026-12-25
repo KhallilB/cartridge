@@ -255,7 +255,7 @@ The projects on your computer, each as its own coloured cartridge lying on stone
 
 ### The approved look
 
-Khallil approved the moving mock-up on 2026-12-24, with one change: the round key moved to the exact middle. It has not been held on a real iPhone. The sideways D-pad is the tightest fit, so judge that first.
+Khallil approved the moving mock-up on 2026-12-24, with one change: the round key moved to the exact middle. Whether it was seen on a real iPhone is not recorded. The sideways D-pad is the tightest fit, so judge that first.
 
 Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top and 34 at the bottom, or 59 left and right and 21 at the bottom when sideways. Touch is the area that answers a finger.
 

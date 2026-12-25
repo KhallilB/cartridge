@@ -96,6 +96,7 @@ The design didn't settle these. Khallil approved all eight on 2026-12-25.
 The table's **Needs** column says what must be in first. Everything by hand also needs the four finished pull requests.
 
 - **Start now, side by side:** 11 and 13a. Both start from `main` and touch no map file. 13a also fixes something people can hit today: adjust a suggestion in Records, leave that record, and after a warning the adjustment is gone. The chat never knew about it either.
+- **Hold step 11's pull request until step 14 is ready**, then merge them one after the other. Khallil decided this on 2026-12-25. Once 11 is in, any connected agent can replace a suggestion you have adjusted, and only 14 offers your changes back. Nothing before 14 needs 11.
 - **The longest chain** is 7a to 14, thirteen pull requests, and then 17. Finish 7a to 10b first. That is the whole by-hand half, and it is useful alone.
 - **15a to 16b** can go beside 12 to 14 once 9a is in. Two builders at most: `mapStore.ts`, `MapStage.tsx` and `App.tsx` are touched by nearly every step.
 
@@ -115,7 +116,7 @@ The table's **Needs** column says what must be in first. Everything by hand also
 | 12b | See what it suggests | CRT-106, part 2 | 12a, 13a | 250 |
 | 13b | Review on the map | CRT-107, part 1 | 12b | 380 |
 | 13c | Several people, and the card's picture | CRT-107, part 2 | 13b | 300 |
-| 14 | Nothing of yours is lost | CRT-108 | 11, 13c | 250 |
+| 14 | Nothing of yours is lost | CRT-108 | 11 (held for this), 13c | 250 |
 | 15a | The chat knows who is picked | CRT-109, part 1 | 9a | 380 |
 | 15b | It knows your changes, and offers starters | CRT-109, part 2 | 13a, 15a | 250 |
 | 16a | Point at people and squares | CRT-110, part 1 | 15a | 380 |
@@ -200,7 +201,7 @@ Every step: write the named tests, see each fail for the right reason, write the
 
 ### Step 11: A newer suggestion can replace a waiting one
 
-CRT-105. From `main`.
+CRT-105. From `main`. Build it now, but hold its pull request until step 14.
 
 **Files:** `src-tauri/src/persistence/store.rs`, `src-tauri/src/runtime/{writer,entities,workspace}.rs` and tests; `src/approvals/model.ts`, `src/chat/ChatProposalCard.tsx` and tests.
 

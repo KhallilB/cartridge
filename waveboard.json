@@ -42,7 +42,8 @@
       "adapters",
       "emulator",
       "mcp",
-      "ui"
+      "ui",
+      "ios"
     ],
     "verticals": [
       "core",
@@ -103,12 +104,15 @@
       { "id": "adapters", "label": "Platform & Gen 3 Adapters", "areas": ["adapters"] },
       { "id": "emulator", "label": "Embedded libmgba & Scenarios", "areas": ["emulator"] },
       { "id": "mcp", "label": "MCP Gateway & Shims", "areas": ["mcp"] },
-      { "id": "ui", "label": "React WebView & UX", "areas": ["ui"] }
+      { "id": "ui", "label": "React WebView & UX", "areas": ["ui"] },
+      { "id": "ios", "label": "iPhone App", "areas": ["ios"] }
     ],
     "seams": [
       { "id": "command-registry", "label": "Command Registry & StudioEvent", "paths": ["src-tauri/src/runtime/"] },
       { "id": "sqlite-schema", "label": "SQLite WAL & Blob Store", "paths": ["src-tauri/src/persistence/"] },
-      { "id": "web-shell", "label": "3-Pane React Shell & IPC", "paths": ["src/"] }
+      { "id": "web-shell", "label": "3-Pane React Shell & IPC", "paths": ["src/"] },
+      { "id": "ios-app", "label": "iPhone App & CartridgeKit", "paths": ["ios/"] },
+      { "id": "shared-core", "label": "Pinned mGBA & Shared Fixtures", "paths": ["third_party/", "fixtures/shared/"] }
     ],
     "checkpoints": [],
     "presets": []
@@ -119,12 +123,16 @@
       "src-tauri/src/**/*.rs",
       "src-tauri/tests/**/*.rs",
       "crates/*/src/**/*.rs",
-      "crates/*/tests/**/*.rs"
+      "crates/*/tests/**/*.rs",
+      "ios/CartridgeKit/Tests/**/*.swift",
+      "ios/CartridgeUITests/**/*.swift"
     ],
     "unwalked": [
       "node_modules",
       ".waveboard/worktrees",
       ".claude/worktrees",
+      "ios/build",
+      "ios/CartridgeKit/.build",
       "dist"
     ],
     "commands": [],
@@ -158,6 +166,11 @@
         "match": { "seam": "sqlite-schema" },
         "tier": "frontier",
         "reason": "SQLite WAL, atomic blobs, and CAS transactions"
+      },
+      {
+        "match": { "area": "ios" },
+        "tier": "balanced",
+        "reason": "Swift package, SwiftUI and Metal against a written brief"
       },
       {
         "match": { "area": "ui" },

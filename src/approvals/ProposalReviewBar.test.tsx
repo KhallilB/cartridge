@@ -222,7 +222,10 @@ describe("ProposalReviewBar", () => {
     expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "Game sections hdr-title");
     fireEvent.change(box, { target: { value: "0x08000200" } });
     expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");
+    // A value is kept with the project's suggestions, so losing the card doesn't lose it.
     fireEvent.change(box, { target: { value: "0x08000300" } });
+    expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");
+    fireEvent.change(box, { target: { value: "0x08zz" } });
     expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", true, "Game sections hdr-title");
     unmount();
     expect(onUnsavedChange).toHaveBeenLastCalledWith("prop-1", false, "Game sections hdr-title");

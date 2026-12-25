@@ -1,0 +1,14 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// One triangle that covers the whole drawing.
+vertex float4 cover(uint corner [[vertex_id]]) {
+  return float4(corner == 1 ? 3 : -1, corner == 2 ? 3 : -1, 0, 1);
+}
+
+// The game's pixel under the middle of this one. Whole numbers only, so every phone rounds the same way.
+fragment float4 game(float4 place [[position]], constant uint2 &size [[buffer(0)]],
+                     texture2d<float> picture [[texture(0)]]) {
+  uint2 pixels = uint2(picture.get_width(), picture.get_height());
+  return picture.read((2 * uint2(place.xy) + 1) * pixels / (2 * size));
+}

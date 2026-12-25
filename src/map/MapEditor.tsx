@@ -1,4 +1,6 @@
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import { Button } from "@kb.ui/react";
+import { useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { type RecordEdit, count } from "../approvals/model";
 import { recordKey } from "../approvals/useSuggestedRecords";
 import { commitEdit, revisionOf, stageEdits, whyNotSaved } from "../approvals/versionActions";
@@ -13,7 +15,6 @@ import { RecordChange } from "../outcome/RecordChange";
 import { type PreviewRecord, type RecordRef, isStillThere } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import { latestRecords, usePreview } from "../outcome/usePreview";
-import { isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { fieldsFor } from "./draftEdits";
@@ -37,7 +38,9 @@ export interface MapEditorProps {
   readonly discards: number;
   readonly store: MapStore;
   readonly edits: MapGuard;
-  readonly onEscape: () => void;
+  /** Where Discard and Save go, below what scrolls. */
+  readonly foot: HTMLElement | null;
+  readonly onOpenRecord: (record: RecordRef) => void;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
 }
@@ -107,7 +110,6 @@ export function MapEditor(p: MapEditorProps) {
   const [epoch, setEpoch] = useState(p.discards);
   if (epoch !== p.discards) setEpoch(p.discards);
   const statusRef = useRef<HTMLOutputElement>(null);
-  const popupWasOpen = useRef(false);
   const id = useId();
 
   const schemaOf = (ref: RecordRef) => schemas.find((schema) => schema.id === ref.schema_id);
@@ -238,12 +240,6 @@ export function MapEditor(p: MapEditorProps) {
     }
   });
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.defaultPrevented || popupWasOpen.current) return;
-    e.preventDefault();
-    p.onEscape();
-  };
-
   if (!now && unreadable === null) return <p className="wb-empty">Loading…</p>;
   const problem = !p.linked && blocks[0] ? linkProblem(blocks[0].answer) : undefined;
   const notice =
@@ -261,6 +257,7 @@ export function MapEditor(p: MapEditorProps) {
 
   return (
     <form
+      id={id}
       className="crt-inspector crt-map-editor"
       // The browser would refuse a value that was already past its limit; validateDraft allows it.
       noValidate
@@ -271,10 +268,6 @@ export function MapEditor(p: MapEditorProps) {
         if (!editCap.editable || locked || !canSave) return;
         p.edits.onBeforeCommit(() => setSaveState({ kind: "waiting", rev }), undefined, statusRef);
       }}
-      onKeyDownCapture={() => {
-        popupWasOpen.current = isPopupOpen();
-      }}
-      onKeyDown={onKeyDown}
     >
       {!editCap.editable && (
         <SlimAlert tone="warning" title="Can't be changed.">
@@ -288,9 +281,21 @@ export function MapEditor(p: MapEditorProps) {
       )}
       {blocks.map(({ key, schema, answer, values, errors }, i) => (
         <section key={key} className="crt-map-block" aria-labelledby={`${id}-${i}`}>
-          <h4 id={`${id}-${i}`} className="crt-map-heading crt-voice-names">
-            {i === 0 ? "On the map" : "In battle"}
-          </h4>
+          <div className="crt-map-way">
+            <h4 id={`${id}-${i}`} className="crt-map-heading crt-voice-names">
+              {i === 0 ? "On the map" : "In battle"}
+            </h4>
+            {i > 0 && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => p.onOpenRecord(refOf(answer))}
+              >
+                Open record
+              </Button>
+            )}
+          </div>
           <RecordChange
             schema={schema}
             preview={problem === undefined ? answer : withoutProblem(answer)}
@@ -318,18 +323,22 @@ export function MapEditor(p: MapEditorProps) {
         </section>
       ))}
       {problem !== undefined && <p className="crt-map-problem">{problem}</p>}
-      {(editCap.editable || refreshing || notice) && (
-        <SaveFooter
-          notice={notice}
-          changes={changes}
-          refreshing={refreshing}
-          saving={saving}
-          locked={locked}
-          canSave={canSave}
-          statusRef={statusRef}
-          onDiscard={() => store.dispatch({ type: "discard" })}
-        />
-      )}
+      {p.foot &&
+        (editCap.editable || refreshing || notice) &&
+        createPortal(
+          <SaveFooter
+            form={id}
+            notice={notice}
+            changes={changes}
+            refreshing={refreshing}
+            saving={saving}
+            locked={locked}
+            canSave={canSave}
+            statusRef={statusRef}
+            onDiscard={() => store.dispatch({ type: "discard" })}
+          />,
+          p.foot,
+        )}
     </form>
   );
 }

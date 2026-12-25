@@ -219,7 +219,8 @@ import SwiftUI
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
     let isPlaying = isPlaying
-    picture?.follow(isPlaying: isPlaying, isInFront: isInFront)
+    // Without a game nothing is drawn, so nothing would ever say that the last picture is up.
+    picture?.follow(isPlaying: isPlaying, isInFront: isInFront && session != nil)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
     // A pause lets go of every key.

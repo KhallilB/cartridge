@@ -543,9 +543,11 @@ final class PlayTests: XCTestCase {
     // A folder where the save should be can be opened but not read.
     let inTheWay = folder.appending(path: "save")
     try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
-    open()
+    open("-pretend-controller")
     XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
     XCTAssertFalse(app.images["Game"].exists, "never without its save")
+    wait("both threads have started") { self.reportWithoutAGame("asks") >= 3 }
+    leaveAndSeeThatNothingFollowsTheScreen()
     app.buttons["Try again"].tap()
     XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
     try FileManager.default.removeItem(at: inTheWay)

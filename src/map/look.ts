@@ -50,9 +50,6 @@ export interface MapLook {
 export const markKey = ({ record, kind, x, y, name, leads_to }: MapMark): string =>
   record ? `${record.schema_id}#${record.id}` : `${kind}@${x},${y}/${name}/${leads_to ?? ""}`;
 
-export const marksAt = (look: MapLook, x: number, y: number): readonly MapMark[] =>
-  look.marks.filter((mark) => mark.x === x && mark.y === y);
-
 /** Top to bottom, then left to right. Those on one square keep their order. */
 export const inReadingOrder = (marks: readonly MapMark[]): readonly MapMark[] =>
   [...marks].sort((a, b) => a.y - b.y || a.x - b.x);
@@ -79,16 +76,10 @@ export const reachSquares = (look: MapLook, at: Square, reach: Reach): readonly 
     return seen;
   });
 
-/** Who a click on a square picks: the first one there, or the one after whoever is picked. */
-export function nextMarkAt(
-  look: MapLook,
-  x: number,
-  y: number,
-  picked: string | null,
-): MapMark | null {
-  const here = marksAt(look, x, y);
-  const at = here.findIndex((mark) => markKey(mark) === picked);
-  return here[(at + 1) % here.length] ?? null;
+/** Who a click picks of those under it: the first, or the one after whoever is picked. */
+export function nextMark(under: readonly MapMark[], picked: string | null): MapMark | null {
+  const at = under.findIndex((mark) => markKey(mark) === picked);
+  return under[(at + 1) % under.length] ?? null;
 }
 
 function readMark(raw: unknown): MapMark | null {

@@ -16,7 +16,9 @@ import {
   type Motion,
   type Rect,
   ZOOM_MIN,
+  around,
   fitWhole,
+  grow,
   hasRoom,
   keepOnMap,
   mapCorner,
@@ -24,6 +26,7 @@ import {
   pan,
   restAt,
   reveal,
+  sameCamera,
   seen,
   settleZoom,
   shift,
@@ -31,14 +34,24 @@ import {
   squareRect,
   stepCamera,
   stepZoom,
+  toMap,
   toSquare,
   zoomAt,
 } from "./camera";
 import { watchHand } from "./hand";
+import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
 import { type MapLook, type MapMark, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import type { MapStore } from "./mapStore";
-import { type Scene, composeScene, paintArt, paintMap, watchColour, watchDensity } from "./paint";
+import {
+  RINGS_PX,
+  type Scene,
+  composeScene,
+  paintArt,
+  paintMap,
+  watchColour,
+  watchDensity,
+} from "./paint";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
 
 const FIT_PAD = 8;
@@ -46,6 +59,8 @@ const FIT_PAD = 8;
 const LET_GO_MS = 150;
 /** How long the wheel may turn during a pinch before it counts as over, if the fingers don't move. */
 const LOST_MS = 2000;
+/** How many pixels of a pan sideways can count against a scroll down that follows it. */
+const MAX_LEAD = 100;
 const NO_MARKS: readonly MapMark[] = [];
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
@@ -68,6 +83,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const { canvas, box, layer, sprites } = parts;
   let given: Shown | null = null;
   let scene: Scene | null = null;
+  let area: Rect | null = null;
   let focusedKey: string | null = null;
   let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
   let clear: Rect = map;
@@ -89,6 +105,15 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
+  const isWhole = () => store.getSnapshot().follow === "whole";
+  /** Where the camera may go: the map, and any heads and rings past it, but not from the whole map. */
+  const room = (zoom: number): Rect => {
+    if (isWhole()) return map;
+    // While the marks aren't known, someone may stand at any edge.
+    if (!given?.look) return grow(map, SPRITE_ROOM);
+    return area ? around(map, grow(area, RINGS_PX / zoom)) : map;
+  };
+  const keep = (next: Camera) => keepOnMap(next, map, clear, room(next.zoom));
 
   /** Works out what to draw, when that changes and not on every frame. */
   const compose = () => {
@@ -98,7 +123,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
     const focused = find(focusedKey);
     if (!focused) focusedKey = null;
-    scene = composeScene(art, look, sprites.of(marks), find(pickedKey), focused);
+    const known = sprites.of(marks);
+    area = marksArea(marks, known);
+    scene = composeScene(art, look, known, find(pickedKey), focused);
   };
   const draw = () => {
     if (!scene || !motion) return;
@@ -136,7 +163,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const zoomTo = (zoom: number, { x, y }: typeof anchor) => {
     if (!target) return;
     const next = zoomAt(target, clear, x, y, zoom - target.zoom);
-    aim(zoom < ZOOM_MIN ? whole() : keepOnMap(next, map, clear));
+    aim(zoom < ZOOM_MIN ? whole() : keep(next));
   };
   /** The fingers of a pinch are there, or known to be gone. */
   const found = () => {
@@ -167,7 +194,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (pinching) lost ??= setTimeout(letGo, LOST_MS);
     // A pan can start before a pinch has come to rest.
     if (!pinching && target && target.zoom !== store.getSnapshot().camera?.zoom) letGo();
-    const next = target && pan(target, map, clear, dx, dy);
+    const next = target && pan(target, map, clear, dx, dy, room(target.zoom));
     if (!next || !target || !motion) return;
     const { cx, cy, zoom } = target;
     motion = shift(motion, (next.cx - cx) * zoom, (next.cy - cy) * zoom);
@@ -194,11 +221,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Merely reaching an edge doesn't count, and nor does a stray step halfway through a pan. */
   const takes = (dx: number, dy: number) => {
     if (pinching || !target) return pinching;
-    const room = hasRoom(target, map, clear);
+    const { across, down } = hasRoom(target, room(target.zoom), clear);
     const further = Math.abs(dx) - Math.abs(dy);
-    const goes = further > 0 ? room.across : room.down;
+    const goes = further > 0 ? across : down;
     const strays = !goes && loose && lead >= 0;
-    lead = goes ? Math.max(0, lead) + Math.abs(further) : lead - Math.abs(further);
+    const step = Math.abs(further);
+    lead = goes ? Math.min(MAX_LEAD, Math.max(0, lead) + step) : lead - step;
     return goes || strays;
   };
 
@@ -206,9 +234,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const place = () => {
     if (!scene || !clear.w || !clear.h) return;
     letGo();
-    const { follow, camera } = store.getSnapshot();
-    const held = target ?? camera;
-    aim(follow === "whole" || !held ? whole() : keepOnMap(held, map, clear));
+    const held = target ?? store.getSnapshot().camera;
+    aim(isWhole() || !held ? whole() : keep(held));
   };
   const measure = () => {
     if (!box.clientWidth || !box.clientHeight) return;
@@ -231,7 +258,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const bring = (mark: MapMark) => {
     letGo();
-    if (target) aim(reveal(target, squareRect(mark), clear));
+    // Everyone is already in view on the whole map, which must stay whole.
+    if (!target || !scene || isWhole()) return;
+    const painted = grow(markRect(mark, scene.sprites), RINGS_PX / target.zoom);
+    // The square comes last, as it counts most when not all of it fits.
+    aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
   };
 
   return {
@@ -245,8 +276,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       else wake();
     },
     /** Keeps the whole map in view, or stops doing so. Nothing else rests below half a step. */
-    follow(on: boolean) {
+    follow(asked: boolean) {
       letGo();
+      // Off its place, it goes back there first.
+      const on = asked || (isWhole() && !sameCamera(target, whole()));
       if (on) store.dispatch({ type: "follow", follow: "whole" });
       else if (target && target.zoom >= ZOOM_MIN) free();
       if (on && target) aim(whole());
@@ -261,7 +294,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     /** A quarter of what is in view, each time. */
     nudge([across, down]: readonly [number, number]) {
       letGo();
-      const next = target && pan(target, map, clear, (across * clear.w) / 4, (down * clear.h) / 4);
+      if (!target) return;
+      const [dx, dy] = [(across * clear.w) / 4, (down * clear.h) / 4];
+      const next = pan(target, map, clear, dx, dy, room(target.zoom));
       if (!next) return;
       free();
       aim(next);
@@ -279,6 +314,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     squareAt(clientX: number, clientY: number) {
       const at = canvas.getBoundingClientRect();
       return shown && toSquare(shown, clear, clientX - at.left, clientY - at.top);
+    },
+    marksAt(clientX: number, clientY: number) {
+      if (!shown || !scene) return [];
+      const at = canvas.getBoundingClientRect();
+      const point = toMap(shown, clear, clientX - at.left, clientY - at.top);
+      return marksUnder(scene.marks, scene.sprites, point);
     },
     stop() {
       letGo();
@@ -304,7 +345,8 @@ export interface MapStageProps {
   readonly store: MapStore;
   /** Picked with the keyboard, or cleared. */
   readonly onPick: (mark: MapMark | null) => void;
-  readonly onSquare: (x: number, y: number) => void;
+  /** Clicked: the square, and who is painted there, the top one first. */
+  readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
 }
 
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
@@ -334,7 +376,7 @@ export function MapStage(p: MapStageProps) {
   };
   const onClick = (e: MouseEvent) => {
     const at = stage.current?.squareAt(e.clientX, e.clientY);
-    if (at) p.onSquare(at.x, at.y);
+    if (at) p.onSquare(at.x, at.y, stage.current?.marksAt(e.clientX, e.clientY) ?? []);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

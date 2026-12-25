@@ -41,48 +41,60 @@ export function settleZoom(zoom: number, least: number): number {
   return zoom - least < ZOOM_MIN - zoom ? least : ZOOM_MIN;
 }
 
-/** Moves only as far as `rect` asks. Its middle is shown when moving can't help. */
-function align(camera: Camera, rect: Rect, clear: Rect, fills: boolean): Camera {
+/** The smallest move that shows all of `target`, or its middle when it is too large. */
+export function reveal(camera: Camera, target: Rect, clear: Rect): Camera {
   const along = (centre: number, from: number, size: number, space: number) => {
     const half = space / camera.zoom / 2;
     const [start, end] = [from + half, from + size - half];
-    const larger = end > start;
-    if (larger !== fills) return (start + end) / 2;
-    return larger ? between(start, centre, end) : between(end, centre, start);
+    return end > start ? (start + end) / 2 : between(end, centre, start);
   };
   return {
-    cx: along(camera.cx, rect.x, rect.w, clear.w),
-    cy: along(camera.cy, rect.y, rect.h, clear.h),
+    cx: along(camera.cx, target.x, target.w, clear.w),
+    cy: along(camera.cy, target.y, target.h, clear.h),
     zoom: camera.zoom,
   };
 }
 
-/** The smallest move that shows all of `target`. */
-export const reveal = (camera: Camera, target: Rect, clear: Rect) =>
-  align(camera, target, clear, false);
+/** Stops at the edges of `room`: the map, and what is painted past it. A map that fits may always
+ * sit in the middle, and moves from there only as far as shows the rest of `room`. */
+export function keepOnMap({ cx, cy, zoom }: Camera, map: Rect, clear: Rect, room = map): Camera {
+  const along = (centre: number, side: "x" | "y", length: "w" | "h") => {
+    const half = clear[length] / zoom / 2;
+    const middle = map[side] + map[length] / 2;
+    const [first, last] = [room[side] + half, room[side] + room[length] - half];
+    const ends = last > first ? [first, last] : [between(last, middle, first)];
+    if (map[length] <= 2 * half) ends.push(middle);
+    return between(Math.min(...ends), centre, Math.max(...ends));
+  };
+  return { cx: along(cx, "x", "w"), cy: along(cy, "y", "h"), zoom };
+}
 
-/** Stops at the map's edges. A side that fits in the space sits in the middle. */
-export const keepOnMap = (camera: Camera, map: Rect, clear: Rect) =>
-  align(camera, map, clear, true);
-
-/** Whether the map is larger than its space each way. Half a pixel can't be seen. */
+/** Whether `map`, or all there is to see, is larger than its space each way. Half a pixel can't be seen. */
 export const hasRoom = ({ zoom }: Camera, map: Rect, clear: Rect) => ({
   across: map.w * zoom > clear.w + 0.5,
   down: map.h * zoom > clear.h + 0.5,
 });
 
-/** Moves by some screen pixels, up to the map's edges but never pulled back to them. Null when stuck. */
-export function pan(camera: Camera, map: Rect, clear: Rect, dx: number, dy: number) {
+/** Moves by some screen pixels, up to the edges but never pulled back to them. Null when stuck. */
+export function pan(
+  camera: Camera,
+  map: Rect,
+  clear: Rect,
+  dx: number,
+  dy: number,
+  room = map,
+): Camera | null {
   const { cx, cy, zoom } = camera;
   const asked = { cx: cx + dx / zoom, cy: cy + dy / zoom, zoom };
-  const kept = keepOnMap(asked, map, clear);
+  const kept = keepOnMap(asked, map, clear, room);
   const along = (from: number, to: number, edge: number) =>
     between(Math.min(from, edge), to, Math.max(from, edge));
   const next = { cx: along(cx, asked.cx, kept.cx), cy: along(cy, asked.cy, kept.cy), zoom };
   return sameCamera(next, camera) ? null : next;
 }
 
-const mapPoint = ({ cx, cy, zoom }: Camera, clear: Rect, px: number, py: number) => ({
+/** The map pixel at a point on the stage. */
+export const toMap = ({ cx, cy, zoom }: Camera, clear: Rect, px: number, py: number) => ({
   x: cx + (px - clear.x - clear.w / 2) / zoom,
   y: cy + (py - clear.y - clear.h / 2) / zoom,
 });
@@ -111,14 +123,14 @@ export function zoomAt(
   by: number,
   least = ZOOM_MIN,
 ): Camera {
-  const { x, y } = mapPoint(camera, clear, px, py);
+  const { x, y } = toMap(camera, clear, px, py);
   const zoom = between(least, camera.zoom + by, ZOOM_MAX);
   const left = camera.zoom / zoom;
   return { cx: x + (camera.cx - x) * left, cy: y + (camera.cy - y) * left, zoom };
 }
 
 export function toSquare(camera: Camera, clear: Rect, px: number, py: number) {
-  const { x, y } = mapPoint(camera, clear, px, py);
+  const { x, y } = toMap(camera, clear, px, py);
   return { x: Math.floor(x / METATILE_PX), y: Math.floor(y / METATILE_PX) };
 }
 
@@ -129,6 +141,23 @@ export const squareRect = ({ x, y }: { readonly x: number; readonly y: number })
   w: METATILE_PX,
   h: METATILE_PX,
 });
+
+export function around(a: Rect, b: Rect): Rect {
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)];
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+export const grow = ({ x, y, w, h }: Rect, by: number): Rect => ({
+  x: x - by,
+  y: y - by,
+  w: w + 2 * by,
+  h: h + 2 * by,
+});
+
+/** Touching isn't enough, nor is a rounding error. */
+export const overlaps = (a: Rect, b: Rect) =>
+  Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 0.01 &&
+  Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 0.01;
 
 /** At a half step, moves the map onto whole screen pixels, so every square is drawn alike. */
 export function snap(camera: Camera, clear: Rect, density: number): Camera {

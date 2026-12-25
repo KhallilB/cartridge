@@ -1,4 +1,5 @@
-import { type Camera, type Rect, ZOOM_MIN, mapCorner } from "./camera";
+import { type Camera, type Rect, ZOOM_MIN, around, grow, mapCorner, overlaps } from "./camera";
+import { markRect, placeRect, spriteRect } from "./hit";
 import { type MapLook, type MapMark, type Square, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 
@@ -22,21 +23,22 @@ export function paintArt({ widthPx, heightPx, pixels }: DecodedMapImage): HTMLCa
 }
 
 type SightLine = Readonly<{ from: MapMark; to: Square }>;
+/** Those on one square, who hide each other, and all that is painted of them. */
+type Crowd = Readonly<{ count: number; painted: Rect; near: readonly Rect[] } & Square>;
 /** Everything on the map, worked out before it moves. */
 export interface Scene {
   readonly art: HTMLCanvasElement;
-  /** In the order they are drawn. */
+  /** From the bottom up. Whoever is picked is painted over them all, but keeps their place here. */
   readonly marks: readonly MapMark[];
   /** Those left out get a plain marker. */
   readonly sprites: ReadonlyMap<MapMark, HTMLCanvasElement>;
   readonly sight: readonly SightLine[];
-  /** Squares with several people, who hide each other. */
-  readonly crowds: readonly (Square & { readonly count: number })[];
+  readonly crowds: readonly Crowd[];
   readonly picked: MapMark | undefined;
   readonly focused: MapMark | undefined;
 }
 
-/** Nearer people cover those behind, but nobody covers a door, a sign or whoever is picked. */
+/** People go from back to front, and doors, signs and items over them. */
 export function composeScene(
   art: HTMLCanvasElement,
   look: MapLook | null,
@@ -44,12 +46,11 @@ export function composeScene(
   picked: MapMark | undefined,
   focused: MapMark | undefined,
 ): Scene {
-  const all = look?.marks ?? [];
+  // Whoever is first on a shared square is on top, so a click picks them first.
+  const all = [...(look?.marks ?? [])].reverse();
   const isPerson = (mark: MapMark) => mark.kind === "person";
-  // Whoever a click picks first on a shared square is the one on top.
-  const people = [...all.filter(isPerson)].reverse().sort((a, b) => a.y - b.y);
-  const places = all.filter((mark) => !isPerson(mark));
-  const marks = [...people, ...places].filter((mark) => mark !== picked).concat(picked ?? []);
+  const people = all.filter(isPerson).sort((a, b) => a.y - b.y);
+  const marks = [...people, ...all.filter((mark) => !isPerson(mark))];
   const sight = marks.flatMap((from) =>
     (from.reach?.directions ?? []).flatMap((way) => {
       const reach = { squares: from.reach?.squares ?? 0, directions: [way] };
@@ -57,17 +58,28 @@ export function composeScene(
       return to ? [{ from, to }] : [];
     }),
   );
-  const crowds = new Map<string, Square & { count: number }>();
-  for (const { x, y } of people) {
-    const count = (crowds.get(`${x},${y}`)?.count ?? 0) + 1;
-    crowds.set(`${x},${y}`, { x, y, count });
+  const crowds = new Map<string, Crowd>();
+  for (const person of people) {
+    const [{ x, y }, rect] = [person, markRect(person, sprites)];
+    const { count, painted } = crowds.get(`${x},${y}`) ?? { count: 0, painted: rect };
+    crowds.set(`${x},${y}`, { x, y, count: count + 1, painted: around(painted, rect), near: [] });
   }
-  const shared = [...crowds.values()].filter(({ count }) => count > 1);
+  const shared = [...crowds.values()].flatMap((crowd) => {
+    if (crowd.count < 2) return [];
+    // As far as a number and the rings before it reach at the smallest zoom they are drawn at.
+    const reach = grow(crowd.painted, (BADGE_PX + RINGS_PX) / ZOOM_MIN);
+    const others = marks.filter((mark) => mark.x !== crowd.x || mark.y !== crowd.y);
+    const near = others.map((mark) => (isPerson(mark) ? markRect(mark, sprites) : placeRect(mark)));
+    return [{ ...crowd, near: near.filter((rect) => overlaps(rect, reach)) }];
+  });
   return { art, marks, sprites, sight, crowds: shared, picked, focused };
 }
 
 const [LIGHT, SHADE] = ["rgba(255, 255, 255, 0.85)", "rgba(12, 14, 18, 0.7)"];
 const BADGE_PX = 12;
+/** How far out the middle of the pick's ring and of the focus ring are, and the room both need. */
+const [PICK_PX, FOCUS_PX] = [2, 6];
+export const RINGS_PX = FOCUS_PX + 2;
 
 /** Strokes twice, dark and then in `colour`, so that it shows on any art. */
 function edged(ctx: CanvasRenderingContext2D, colour: string, width: number, stroke: () => void) {
@@ -110,6 +122,12 @@ export function paintMap(
   const left = (x: number) => corner.x + x * box;
   const top = (y: number) => corner.y + y * box;
 
+  /** A part of the map on the canvas, with some screen pixels around it. */
+  const onCanvas = (rect: Rect, by = 0) => {
+    const { x, y, w, h } = grow(rect, by / zoom);
+    return [corner.x + x * zoom, corner.y + y * zoom, w * zoom, h * zoom] as const;
+  };
+
   const paintSight = (lines: readonly SightLine[], colour: string, width: number) => {
     if (lines.length === 0) return;
     ctx.beginPath();
@@ -118,63 +136,100 @@ export function paintMap(
       const [endX, endY] = [to.x + 0.5 + dx * 0.3, to.y + 0.5 + dy * 0.3];
       ctx.moveTo(left(from.x + 0.5 + dx * 0.5), top(from.y + 0.5 + dy * 0.5));
       ctx.lineTo(left(endX), top(endY));
-      // A bar where it ends, so it can't be taken for part of the art.
-      ctx.moveTo(left(endX - dy * 0.25), top(endY - dx * 0.25));
-      ctx.lineTo(left(endX + dy * 0.25), top(endY + dx * 0.25));
+      // A bar where it ends. One behind their own head sticks out on both sides of it.
+      const head = scene.sprites.get(from);
+      const hides = dy < 0 && head && top(endY) > top(from.y + 1) - head.height * zoom;
+      const half = hides ? head.width / METATILE_PX / 2 + (RINGS_PX + 2) / box : 0.25;
+      ctx.moveTo(left(endX - dy * half), top(endY - dx * half));
+      ctx.lineTo(left(endX + dy * half), top(endY + dx * half));
     }
     edged(ctx, colour, width, () => ctx.stroke());
   };
   const linesOf = (mine: boolean) => scene.sight.filter(({ from }) => (from === picked) === mine);
-  paintSight(linesOf(false), LIGHT, 1);
-  paintSight(linesOf(true), lead, 3);
 
-  for (const mark of scene.marks) {
+  const paintMark = (mark: MapMark) => {
     const isPerson = mark.kind === "person";
-    // Only people fill their square, so a door or a sign reads as something smaller.
-    const inset = isPerson ? Math.min(1, box / 4) : box / 4;
-    const size = box - 2 * inset;
-    const ring = [left(mark.x) + inset, top(mark.y) + inset, size, size] as const;
+    const ring = isPerson
+      ? onCanvas(markRect(mark, scene.sprites), PICK_PX)
+      : onCanvas(placeRect(mark));
     if (mark === picked) {
+      // Around the whole sprite and before it, so that nothing covers who it is.
       ctx.globalAlpha = 0.22;
       ctx.fillStyle = lead;
       ctx.fillRect(...ring);
       ctx.globalAlpha = 1;
+      edged(ctx, lead, 2, () => ctx.strokeRect(...ring));
     }
     const sprite = scene.sprites.get(mark);
-    if (sprite) {
-      // On the bottom of its square and in the middle, on whole pixels of the art.
-      const x = left(mark.x) + Math.round((METATILE_PX - sprite.width) / 2) * zoom;
-      const y = top(mark.y + 1) - sprite.height * zoom;
-      ctx.drawImage(sprite, x, y, sprite.width * zoom, sprite.height * zoom);
-    } else if (isPerson) {
+    if (sprite) ctx.drawImage(sprite, ...onCanvas(spriteRect(mark, sprite)));
+    else if (isPerson) {
       ctx.beginPath();
       ctx.arc(left(mark.x + 0.5), top(mark.y + 0.5), box * 0.3, 0, 2 * Math.PI);
       ctx.fillStyle = LIGHT;
       ctx.fill();
       edged(ctx, LIGHT, 1, () => ctx.stroke());
     } else if (mark !== picked) edged(ctx, LIGHT, 1, () => ctx.strokeRect(...ring));
-    if (mark === picked) edged(ctx, lead, 2, () => ctx.strokeRect(...ring));
-  }
+  };
 
-  if (box >= METATILE_PX) {
+  const paintFocus = () => {
+    if (!focused) return;
+    const [x, y, w, h] = onCanvas(markRect(focused, scene.sprites), FOCUS_PX);
+    // Pushed inside where the stage would cut it off, and in another colour than the pick's.
+    const [fromX, fromY] = [Math.max(2, x), Math.max(2, y)];
+    const [wide, high] = [
+      Math.min(clear.w - 2, x + w) - fromX,
+      Math.min(clear.h - 2, y + h) - fromY,
+    ];
+    if (wide > 0 && high > 0)
+      edged(ctx, "white", 2, () => ctx.strokeRect(fromX, fromY, wide, high));
+  };
+
+  const isOn = ({ x, y }: Square, mark: MapMark | undefined) => mark?.x === x && mark.y === y;
+  /** Beside the head and past any ring, on the first side that is inside the stage and free. */
+  const paintCount = (crowd: Crowd) => {
+    const onMap = (x: number, y: number, w: number, h: number): Rect => ({
+      x: (x - corner.x) / zoom,
+      y: (y - corner.y) / zoom,
+      w: w / zoom,
+      h: h / zoom,
+    });
+    if (!overlaps(crowd.painted, onMap(0, 0, clear.w, clear.h))) return;
+    const by = isOn(crowd, focused) ? RINGS_PX : isOn(crowd, picked) ? PICK_PX + 2 : 0;
+    const [x, y, w, h] = onCanvas(crowd.painted, by);
+    const beside = Math.max(0, Math.min(y, clear.h - BADGE_PX));
+    const sides = [
+      [x + w, beside],
+      [x - BADGE_PX, beside],
+      [x + (w - BADGE_PX) / 2, y - BADGE_PX],
+      [x + (w - BADGE_PX) / 2, y + h],
+    ] as const;
+    const inside = sides.filter(
+      ([atX, atY]) =>
+        atX >= 0 && atX + BADGE_PX <= clear.w && atY >= 0 && atY + BADGE_PX <= clear.h,
+    );
+    const isFree = ([atX, atY]: (typeof sides)[number]) =>
+      !crowd.near.some((rect) => overlaps(rect, onMap(atX, atY, BADGE_PX, BADGE_PX)));
+    const [atX, atY] = inside.find(isFree) ?? inside[0] ?? sides[0];
     ctx.font = `600 ${BADGE_PX - 2}px sans-serif`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    for (const { x, y, count } of scene.crowds) {
-      // Partly outside the square, to leave the person and the pick's ring in view.
-      const [atX, atY] = [left(x + 1) - BADGE_PX / 3, top(y + 1) - BADGE_PX / 3];
-      ctx.fillStyle = "rgb(12, 14, 18)";
-      ctx.fillRect(atX - BADGE_PX / 2, atY - BADGE_PX / 2, BADGE_PX, BADGE_PX);
-      ctx.fillStyle = "white";
-      ctx.fillText(`${count}`, atX, atY);
-    }
-  }
-  if (!focused) return;
-  // Around the pick's own ring and not in its colour, and pushed inside where the stage would cut it off.
-  const [x, y] = [Math.max(2, left(focused.x) - 3), Math.max(2, top(focused.y) - 3)];
-  const [right, bottom] = [left(focused.x + 1) + 3, top(focused.y + 1) + 3];
-  const [w, h] = [Math.min(clear.w - 2, right) - x, Math.min(clear.h - 2, bottom) - y];
-  if (w > 0 && h > 0) edged(ctx, "white", 2, () => ctx.strokeRect(x, y, w, h));
+    ctx.fillStyle = "rgb(12, 14, 18)";
+    ctx.fillRect(atX, atY, BADGE_PX, BADGE_PX);
+    ctx.fillStyle = "white";
+    ctx.fillText(`${crowd.count}`, atX + BADGE_PX / 2, atY + BADGE_PX / 2);
+  };
+  // Smaller squares have no room for a number that can be read.
+  const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
+
+  paintSight(linesOf(false), LIGHT, 1);
+  for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
+  for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
+  if (focused !== picked) paintFocus();
+  // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
+  paintSight(linesOf(true), lead, 3);
+  if (picked) paintMark(picked);
+  if (focused === picked) paintFocus();
+  for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
 }
 
 /** Tells when the window moves to a screen of another density, which may not change its size. */

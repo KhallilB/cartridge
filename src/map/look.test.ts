@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Direction } from "../outcome/model";
-import { type MapLook, markKey, marksAt, nextMarkAt, parseMapLook, reachSquares } from "./look";
+import { type MapLook, markKey, nextMark, parseMapLook, reachSquares } from "./look";
 
 const person = (id: string, x: number, y: number) => ({
   kind: "person",
@@ -39,6 +39,9 @@ function lookOf(raw: unknown): MapLook {
   return parsed.value.look;
 }
 
+const on = (look: MapLook, x: number, y: number) =>
+  look.marks.filter((mark) => mark.x === x && mark.y === y);
+
 describe("parseMapLook", () => {
   it("reads a map with everyone and everything on it", () => {
     const parsed = parseMapLook(reply());
@@ -75,16 +78,13 @@ describe("parseMapLook", () => {
     const hiddenRoom = { ...sign, name: "Hidden room" };
     const look = lookOf(reply({ marks: [door, attic, door, sign, hiddenRoom, sign] }));
     expect(look.marks).toEqual(lookOf(reply({ marks: [door, attic, sign, hiddenRoom] })).marks);
-    const first = nextMarkAt(look, 0, 1, null);
-    const second = nextMarkAt(look, 0, 1, first && markKey(first));
+    const first = nextMark(on(look, 0, 1), null);
+    const second = nextMark(on(look, 0, 1), first && markKey(first));
     expect([first?.leads_to, second?.leads_to]).toEqual(["hold", "attic"]);
   });
 });
 
 describe("marks", () => {
-  const look = parseMapLook(reply());
-  const onMap = look.ok ? look.value.look : null;
-
   it("are known by their record, or else by what they say and where", () => {
     expect(lookOf(reply()).marks.map(markKey)).toEqual([
       "people#1",
@@ -94,14 +94,9 @@ describe("marks", () => {
     ]);
   });
 
-  it("are found by square", () => {
-    expect(onMap && marksAt(onMap, 2, 1).map(markKey)).toEqual(["people#1", "people#2"]);
-    expect(onMap && marksAt(onMap, 3, 0)).toEqual([]);
-  });
-
   it("take turns when they share a square", () => {
     const next = (picked: string | null, x = 2, y = 1) => {
-      const mark = nextMarkAt(lookOf(reply()), x, y, picked);
+      const mark = nextMark(on(lookOf(reply()), x, y), picked);
       return mark && markKey(mark);
     };
     expect(next(null)).toBe("people#1");

@@ -1,5 +1,13 @@
 import { Button, ToggleButton } from "@kb.ui/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  type KeyboardEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import { SearchableList } from "../outcome/ValueRow";
@@ -9,7 +17,7 @@ import { formatVersionLabel } from "../ui/versionLabel";
 import { MapPeople } from "./MapPeople";
 import { MapStage, type MapStageHandle } from "./MapStage";
 import { ZOOM_MAX } from "./camera";
-import { MAX_LOOK_SIDE, type MapMark, markKey, nextMarkAt } from "./look";
+import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark } from "./look";
 import { METATILE_PX } from "./mapModel";
 import type { MapStore } from "./mapStore";
 import { useMapView } from "./useMapLook";
@@ -111,6 +119,18 @@ export function MapViewer({
     const picked = viewer.current?.querySelector<HTMLElement>(`${ROW}[aria-pressed="true"]`);
     (picked ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
   };
+  const skipBack = () => viewer.current?.querySelector<HTMLElement>(".crt-map-canvas")?.focus();
+  const hasMarks = shown !== null && shown.marks.length > 0;
+  const skip = {
+    size: "sm",
+    variant: "secondary",
+    className: "crt-map-skip",
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !shown?.marks.some((mark) => markKey(mark) === pickedKey)) return;
+      e.preventDefault();
+      onPick(null);
+    },
+  } as const;
 
   const mapOptions = useMemo(
     () => (maps ?? []).map((m) => ({ value: m.id, label: m.label })),
@@ -195,8 +215,8 @@ export function MapViewer({
         <p className="wb-empty">Loading map…</p>
       ) : (
         <div className="crt-map-body">
-          {shown && shown.marks.length > 0 && (
-            <Button size="sm" variant="secondary" className="crt-map-skip" onClick={skipMap}>
+          {hasMarks && (
+            <Button {...skip} onClick={skipMap}>
               Skip to the list
             </Button>
           )}
@@ -211,12 +231,17 @@ export function MapViewer({
             pickedKey={pickedKey}
             store={store}
             onPick={onPick}
-            onSquare={(x, y) => {
+            onSquare={(_x, _y, under) => {
               // Empty ground keeps the pick, so a double click there can mean something else.
-              const mark = shown && nextMarkAt(shown, x, y, pickedKey);
+              const mark = nextMark(under, pickedKey);
               if (mark) onPick(mark);
             }}
           />
+          {hasMarks && (
+            <Button {...skip} onClick={skipBack}>
+              Skip to the map
+            </Button>
+          )}
           <aside className="crt-map-sidebar">
             {shown && (
               <MapPeople

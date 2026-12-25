@@ -131,6 +131,7 @@ interface Options {
   readonly marks?: readonly MapMark[];
   readonly pickedKey?: string | null;
   readonly client?: StudioClient;
+  readonly look?: null;
 }
 const NO_PICTURES = {} as StudioClient;
 /** A 40 by 30 map at first: 640 by 480 of its own pixels, which just fits at 0.5x. */
@@ -140,6 +141,7 @@ function open({
   marks = MARKS,
   pickedKey = null,
   client = NO_PICTURES,
+  look,
 }: Options = {}) {
   const held = store ?? createMapStore();
   if (!store) held.dispatch({ type: "openMap", mapId: "deck" });
@@ -168,7 +170,7 @@ function open({
       {...props}
     />
   );
-  const { rerender, unmount } = render(view());
+  const { rerender, unmount } = render(view(look === null ? { look } : {}));
   const canvas = screen.getByLabelText<HTMLCanvasElement>(/^Map of Deck/);
   const wheel = (init: WheelEventInit) => {
     const event = createEvent.wheel(canvas, { cancelable: true, ...init });
@@ -302,8 +304,13 @@ describe("Moving the map", () => {
     const rest = Array.from({ length: 6 }, () => taken({ deltaX: 1, deltaY: 30 }));
     expect(rest.slice(1)).toEqual([false, false, false, false, false]);
     letGo();
-    // A long pan sideways outweighs a few steps that stray.
-    for (let i = 0; i < 6; i++) taken({ deltaX: 30, deltaY: 2 });
+    // Weighed only up to a point, or a long pan would hold on for as long again.
+    for (let i = 0; i < 40; i++) taken({ deltaX: 90, deltaY: 2 });
+    const after = Array.from({ length: 8 }, () => taken({ deltaX: 1, deltaY: 30 }));
+    expect([after[0], after.at(-1)]).toEqual([true, false]);
+    letGo();
+    // A pan sideways outweighs a few steps that stray.
+    for (let i = 0; i < 6; i++) taken({ deltaX: -30, deltaY: 2 });
     expect([1, 2, 3].map(() => taken({ deltaX: 1, deltaY: 30 }))).toEqual([true, true, true]);
   });
 
@@ -451,7 +458,7 @@ describe("A map too large for half a step", () => {
     expect(rest()).toEqual({ cx: 800, cy: 800, zoom: LEAST });
     expect(at()).toEqual({ x: 40, y: 0, w: 240, h: 240 });
     fireEvent.click(canvas, { clientX: 40 + 2.4 * 70.5, clientY: 2.4 * 99.5 });
-    expect(onSquare).toHaveBeenLastCalledWith(70, 99);
+    expect(onSquare).toHaveBeenLastCalledWith(70, 99, []);
   });
 
   it("zooms in to a half and on, and back out to the whole map and no further", () => {
@@ -660,6 +667,18 @@ describe("Pinching", () => {
     expect(pinched.wheel({ deltaY: 40 }).defaultPrevented).toBe(false);
     cleanup();
 
+    // Also when that wheel can't zoom any further.
+    const near = open();
+    near.zoom(5);
+    settle();
+    gesture(near.canvas, "gesturestart");
+    gesture(near.canvas, "gesturechange", 2);
+    expect(near.rest()?.zoom).toBe(5.5);
+    near.wheel({ deltaY: -30, ctrlKey: true, ...spot });
+    letGo();
+    expect(near.rest()?.zoom).toBe(6);
+    cleanup();
+
     const { wheel, canvas } = lost();
     const steps = (count: number) =>
       Array.from({ length: count }, () => {
@@ -831,7 +850,7 @@ describe("Picking on the stage", () => {
     const { canvas, onSquare, zoom } = open({ size: [8, 6] });
     const click = (clientX: number, clientY: number) => {
       fireEvent.click(canvas, { clientX, clientY });
-      return onSquare.mock.lastCall;
+      return onSquare.mock.lastCall?.slice(0, 2);
     };
     // Drawn at 32,24 with squares of 32.
     expect(click(33, 25)).toEqual([0, 0]);
@@ -898,9 +917,8 @@ describe("Reaching the marks with Tab", () => {
   });
 
   it("brings what gets focus into view with a ring around it, without picking it", () => {
-    const { onPick, rest, store, zoom } = open({ marks: [mark("1", 20, 15), mark("2", 39, 29)] });
+    const { onPick, rest, zoom } = open({ marks: [mark("1", 20, 15), mark("2", 39, 29)] });
     zoom(1.5);
-    act(() => store.dispatch({ type: "follow", follow: "whole" }));
     settle();
     const [near, far] = theButtons() as [HTMLElement, HTMLElement];
     const before = rest();
@@ -910,10 +928,10 @@ describe("Reaching the marks with Tab", () => {
     expect(rest()).toBe(before);
     expect(rings).toBeGreaterThan(0);
     act(() => far.focus());
-    expect(rest()).toEqual({ cx: 560, cy: 420, zoom: 2 });
+    // In the corner of the map, and a little past it for the ring.
+    expect(rest()).toEqual({ cx: 564, cy: 424, zoom: 2 });
     expect(settle()).toBeGreaterThan(10);
     expect(waiting.size).toBe(0);
-    expect(store.getSnapshot().follow).toBe("whole");
     expect(onPick).not.toHaveBeenCalled();
     act(() => far.blur());
     rings = 0;
@@ -941,7 +959,7 @@ describe("Reaching the marks with Tab", () => {
     act(() => first.focus());
     for (let i = 0; i < 4; i++) fireEvent.keyDown(first, { key: "ArrowRight", shiftKey: true });
     const mine = rest();
-    expect(mine?.cx).toBe(240);
+    expect(mine?.cx).toBe(236);
     // The window leaves and returns, and the button keeps its focus through both.
     fireEvent.blur(first);
     fireEvent.focus(first);
@@ -970,6 +988,11 @@ describe("Reaching the marks with Tab", () => {
     frame();
     expect(place().x).toBe(at().x);
     expect(at().x).toBe(x - 40);
+    wheel({ deltaY: -12, ctrlKey: true, clientX: 100, clientY: 80 });
+    frame();
+    expect(at().w).toBeGreaterThan(w);
+    expect(place().w).toBeCloseTo(at().w, 6);
+    expect(place().x).toBeCloseTo(at().x, 6);
     expect(heard).not.toHaveBeenCalled();
     letGo();
     zoom(1);
@@ -1062,6 +1085,126 @@ describe("Sprites on the stage", () => {
     show({ rev: 3, look });
     await arrive();
     expect(widths()).toEqual([]);
+  });
+
+  /** Sprites 16 wide and as tall as the number of their picture. */
+  const tallClient = () => {
+    const { client } = pictureClient(() => 1);
+    const pictures = async ({ ids }: { ids: readonly number[] }) =>
+      new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
+        .buffer;
+    return { ...client, pictures };
+  };
+
+  it("finds who is painted under a click, also by their head", async () => {
+    const [front, behind] = [looks("1", 5, 32), { ...looks("2", 5, 32), y: 4 }];
+    const { canvas, onSquare, zoom, show } = open({ client: tallClient(), marks: [front, behind] });
+    await arrive();
+    zoom(1.5);
+    settle();
+    const click = (x: number, y: number) => {
+      const { x: left, y: top } = at();
+      fireEvent.click(canvas, { clientX: left + x * 32, clientY: top + y * 32 });
+      const [atX, atY, under] = onSquare.mock.lastCall as [number, number, MapMark[]];
+      return [atX, atY, under.map(({ name }) => name)];
+    };
+    expect(click(5.5, 3.5)).toEqual([5, 3, ["Person 2"]]);
+    expect(click(5.5, 4.5)).toEqual([5, 4, ["Person 1", "Person 2"]]);
+    // Whoever is picked is painted over the rest, but clicks still go round in one order.
+    show({ pickedKey: "people#2" });
+    expect(click(5.5, 4.5)).toEqual([5, 4, ["Person 1", "Person 2"]]);
+  });
+
+  it("brings a whole sprite into view with room for its rings, but doesn't move for a late one", async () => {
+    const above = { ...looks("1", 20, 48), y: 10 };
+    const { stage, rest, zoom, wheel } = open({ client: tallClient(), marks: [above] });
+    zoom(2.5);
+    for (let i = 0; i < 9; i++) wheel({ deltaY: 900 });
+    letGo();
+    act(() => stage().reveal(above));
+    // Its square is 160 from the top, and nothing more is known yet.
+    const top = () => (rest()?.cy ?? 0) - 40;
+    expect(top()).toBeLessThan(160);
+    expect(top()).toBeGreaterThan(150);
+    const before = rest();
+    await arrive();
+    expect(copies).toHaveLength(1);
+    expect(rest()).toBe(before);
+    act(() => stage().reveal(above));
+    // Three squares tall, so its head is at 128.
+    expect(top()).toBeLessThan(128);
+    expect(top()).toBeGreaterThan(118);
+  });
+
+  it("keeps a head at the edge in view through a pan, a new size, and leaving and coming back", async () => {
+    const client = tallClient();
+    const top = { ...looks("1", 20, 32), y: 0 };
+    const { stage, rest, zoom, wheel, store, unmount } = open({ client, marks: [top] });
+    await arrive();
+    zoom(2);
+    act(() => stage().reveal(top));
+    // 48 of the map's pixels are half of the space, and the head and its rings need 19.2 above it.
+    expect(rest()?.cy).toBeCloseTo(48 - 19.2, 9);
+    const { cx = 0, cy } = rest() ?? {};
+    wheel({ deltaX: 5 });
+    letGo();
+    expect(rest()).toEqual({ cx: cx + 2, cy, zoom: 2.5 });
+    act(() => {
+      for (const tell of resize) tell();
+    });
+    expect(rest()?.cy).toBe(cy);
+    unmount();
+    // Read again, so nobody knows yet how tall they are.
+    const back = open({ client: tallClient(), marks: [top], store });
+    expect(back.rest()?.cy).toBe(cy);
+    await arrive();
+    back.unmount();
+    // Also when the marks are only read after the map.
+    const late = open({ client, marks: [top], store, look: null });
+    act(() => {
+      for (const tell of resize) tell();
+    });
+    expect(late.rest()?.cy).toBe(cy);
+    // Further up there is nothing. The keys reach as far.
+    late.show({});
+    await arrive();
+    fireEvent.keyDown(late.canvas, { key: "ArrowDown", shiftKey: true });
+    for (let i = 0; i < 2; i++) fireEvent.keyDown(late.canvas, { key: "ArrowUp", shiftKey: true });
+    expect(late.rest()?.cy).toBeCloseTo(cy ?? 0, 9);
+    late.wheel({ deltaY: -900 });
+    letGo();
+    expect(late.rest()?.cy).toBeCloseTo(cy ?? 0, 9);
+  });
+
+  it("never moves the whole map for someone, and puts it back when it is off its place", async () => {
+    for (const size of [
+      [100, 100],
+      [40, 30],
+    ] as const) {
+      const [right, bottom] = [size[0] - 1, size[1] - 1];
+      const marks = [
+        [0, 0],
+        [right, 0],
+        [0, bottom],
+        [right, bottom],
+      ].map(([x = 0, y = 0], i) => ({
+        ...looks(`${i}`, x, 32),
+        y,
+      }));
+      const { stage, rest, store, zoom } = open({ client: tallClient(), size, marks });
+      await arrive();
+      const whole = rest();
+      for (const each of marks) act(() => stage().reveal(each));
+      for (const button of theButtons()) act(() => button.focus());
+      expect(rest()).toBe(whole);
+      expect(store.getSnapshot().follow).toBe("whole");
+      // However it got there.
+      zoom(1);
+      act(() => store.dispatch({ type: "follow", follow: "whole" }));
+      act(() => stage().follow(false));
+      expect(store.getSnapshot()).toMatchObject({ follow: "whole", camera: whole });
+      cleanup();
+    }
   });
 
   it("shows sprites at once when you come back to a map", async () => {

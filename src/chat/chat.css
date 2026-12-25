@@ -118,7 +118,19 @@
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
+  min-height: 0;
   padding-bottom: var(--crt-space-3);
+}
+
+/* A long notice scrolls in a short chat, so the message box stays in sight. */
+.crt-chat-foot > [role="alert"] {
+  align-items: safe center;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.crt-chat-foot > .crt-composer {
+  flex: none;
 }
 
 .crt-chat-latest {

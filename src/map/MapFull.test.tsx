@@ -372,4 +372,139 @@ describe("Full window", () => {
     expect(centre.getAttribute("style") || "").not.toMatch(/left|width/);
     expect(body.dataset.editor).toBe("under");
   });
+
+  /** Where everything is after each frame, which come only when asked for. */
+  async function openByFrame(motion: "auto" | "reduced") {
+    localStorage.setItem("cartridge.ui.motion", motion);
+    let waiting = new Map<number, FrameRequestCallback>();
+    let [id, now] = [0, 0];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      waiting.set(++id, run);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (asked: number) => waiting.delete(asked));
+    const frame = () =>
+      act(() => {
+        const due = [...waiting.values()];
+        waiting = new Map();
+        now += 1000 / 60;
+        for (const run of due) run(now);
+      });
+    await openMap();
+    await pick();
+    const settle = () => {
+      for (let i = 0; i < 300 && waiting.size > 0; i++) frame();
+      expect(waiting.size).toBe(0);
+    };
+    settle();
+    const side = document.querySelector(".crt-map-sidebar") as HTMLElement;
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const seen = () => [
+      ...[byId("ws-drawer").style.width, centre.style.left, centre.style.top].map(px),
+      ...[centre.style.width, centre.style.height, side.style.width, side.style.height].map(px),
+      ...(side.style.transform.match(/-?[\d.]+(?=px)/g) ?? []).map(Number),
+    ];
+    return { frame, settle, seen, waits: () => waiting.size };
+  }
+  const gaps = (a: readonly number[], b: readonly number[]) => a.map((v, i) => (b[i] ?? 0) - v);
+
+  it("turns back halfway without a jump", async () => {
+    const { frame, settle, seen } = await openByFrame("auto");
+    const widths: string[] = [];
+    const watch = () => {
+      const { width } = canvas().style;
+      if (widths.at(-1) !== width) widths.push(width);
+    };
+    watch();
+    fireEvent.click(fillButton());
+    // The first frame is where everything was: the panel at 492, and the chat beside it.
+    const places = [seen()];
+    expect(places[0]).toEqual([492, 493, 0, 478, 828, 492, 385, 0, 315]);
+    const run = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        frame();
+        watch();
+        places.push(seen());
+      }
+    };
+    run(8);
+    const steps = () => places.slice(1).map((next, i) => gaps(places[i] ?? next, next));
+    const before = steps().at(-1) ?? [];
+    fireEvent.click(fillButton());
+    expect(isOut(byId("ws-dock"))).toBe(false);
+    expect(seen()).toEqual(places.at(-1));
+    run(1);
+    // It keeps its speed at first, then slows down and turns.
+    for (const [i, step] of (steps().at(-1) ?? []).entries()) {
+      const speed = before[i] ?? 0;
+      expect(Math.abs(step - speed)).toBeLessThanOrEqual(Math.abs(speed));
+      if (Math.abs(speed) > 1) expect(Math.sign(step)).toBe(Math.sign(speed));
+    }
+    run(12);
+    const back = steps().at(-1) ?? [];
+    expect(back.map(Math.sign)).toEqual(before.map((step) => -Math.sign(step)));
+    // Turned once more, it still ends in a filled window, and then in its own place.
+    fireEvent.click(fillButton());
+    settle();
+    watch();
+    expect(seen()).toEqual([1392, 12, 416, 400, 400, 440, 676, 940, 12]);
+    fireEvent.click(fillButton());
+    settle();
+    watch();
+    expect([isSpread(), byId("ws-drawer").style.width]).toEqual([false, ""]);
+    // The canvas took its last size once each way.
+    expect(widths).toEqual(["400px", "1392px", "400px"]);
+  });
+
+  it("never lays the chat out halfway between two places", async () => {
+    // A browser lays out when a size is read. A chat without its height then loses its scroll.
+    const { settle } = await openByFrame("auto");
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const panes = centre.parentElement as HTMLElement;
+    const read: boolean[] = [];
+    for (const [side, size] of Object.entries({ clientWidth: 1392, clientHeight: 828 }))
+      Object.defineProperty(panes, side, {
+        configurable: true,
+        get() {
+          read.push((panes.dataset.filled !== undefined) === (centre.style.height !== ""));
+          return size;
+        },
+      });
+    for (const _ of ["there", "back"]) {
+      fireEvent.click(fillButton());
+      settle();
+    }
+    expect(read.length).toBeGreaterThan(20);
+    expect(read).not.toContain(false);
+  });
+
+  it("switches at once with reduced motion", async () => {
+    const { seen, settle } = await openByFrame("reduced");
+    fireEvent.click(fillButton());
+    expect(seen()).toEqual([1392, 12, 416, 400, 400, 440, 676, 940, 12]);
+    settle();
+    fireEvent.click(fillButton());
+    expect(isSpread()).toBe(false);
+    settle();
+  });
+
+  it("brings whoever is dropped under the chat back into view", async () => {
+    await openMap();
+    await pick();
+    key("f", document.body);
+    await still();
+    for (let i = 0; i < 6; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    await still();
+    press(2, 4);
+    // To the middle of the chat, whichever square that shows.
+    const at = { clientX: 212, clientY: 488 };
+    fireEvent.pointerMove(canvas(), { ...pointer, buttons: 1, ...at });
+    fireEvent.pointerUp(canvas(), { ...pointer, ...at });
+    await still();
+    const [x = 0, y = 0] = (stands()?.match(/\d+/g) ?? []).map(Number);
+    // Above the chat there is more room than beside it here.
+    const { clientX, clientY } = on(x, y);
+    expect(clientY).toBeLessThan(404 - 40);
+    expect(clientX).toBeLessThan(928);
+  });
 });

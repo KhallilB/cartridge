@@ -96,6 +96,10 @@ function useStickToEnd(changed: unknown) {
   const content = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
   const stick = useRef(true);
+  /** What was read at the top, and how far into it, from the last time you scrolled. */
+  const reading = useRef<{ readonly row: Element; readonly part: number } | null>(null);
+  /** The size and position this set or saw last, as a new size also scrolls. */
+  const known = useRef({ width: 0, height: 0, top: 0 });
   const toEnd = useCallback(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -106,14 +110,38 @@ function useStickToEnd(changed: unknown) {
   }, [changed, toEnd]);
   useEffect(() => {
     // A card grows after its record loads, with no new item to announce it.
-    if (!content.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => stick.current && toEnd());
+    const el = scroller.current;
+    if (!el || !content.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = el;
+      const { row, part } = reading.current ?? {};
+      const isResized = width !== known.current.width || height !== known.current.height;
+      if (stick.current) toEnd();
+      else if (isResized && row?.isConnected && part !== undefined) {
+        // Its words take more or fewer lines now, and what you were reading stays at the top.
+        const at = row.getBoundingClientRect();
+        el.scrollTop += at.top + at.height * part - el.getBoundingClientRect().top;
+      }
+      known.current = { width, height, top: el.scrollTop };
+    });
     observer.observe(content.current);
+    observer.observe(el);
     return () => observer.disconnect();
   }, [toEnd]);
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
+    const { width, height, top } = known.current;
+    const isResized = width !== el.clientWidth || height !== el.clientHeight;
+    // Without an observer nothing is known, and every scroll is yours.
+    if (width > 0 && (isResized || top === el.scrollTop)) return;
+    const from = el.getBoundingClientRect().top;
+    const row = [...(content.current?.children ?? [])].find(
+      (each) => each.getBoundingClientRect().bottom > from,
+    );
+    const at = row?.getBoundingClientRect();
+    reading.current = row && at ? { row, part: (from - at.top) / (at.height || 1) } : null;
+    known.current.top = el.scrollTop;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
     setAtEnd(stick.current);
   };

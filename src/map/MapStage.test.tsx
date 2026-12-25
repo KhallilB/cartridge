@@ -6,7 +6,7 @@ import type { StudioClient } from "../ipc/client";
 import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
-import type { Camera } from "./camera";
+import type { Camera, Rect } from "./camera";
 import { type MapLook, type MapMark, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
 import type { Place, Sides } from "./place";
@@ -228,6 +228,13 @@ const letGo = () => {
   return settle();
 };
 
+const ALL = { x: 0, y: 0, w: 320, h: 240 };
+const filled = (clear: Rect, covered: readonly Rect[] = []): MapSpace => ({
+  full: true,
+  clear,
+  covered,
+});
+
 describe("Moving the map", () => {
   it("starts at the whole map, and paints the art only once", () => {
     const { rest, show, zoom } = open({ size: [8, 6] });
@@ -242,7 +249,7 @@ describe("Moving the map", () => {
   });
 
   it("shows the whole map in what is clear, on a canvas that goes on under the rest", () => {
-    const space = { current: { full: true, clear: { x: 100, y: 20, w: 200, h: 200 } } };
+    const space = { current: filled({ x: 100, y: 20, w: 200, h: 200 }) };
     const { canvas, onSquare } = open({ size: [8, 6], space });
     settle();
     // 128 by 96 of its own pixels at 1x, in the middle of that.
@@ -250,6 +257,89 @@ describe("Moving the map", () => {
     expect([canvas.style.width, canvas.style.height]).toEqual(["320px", "240px"]);
     fireEvent.click(canvas, { clientX: 136 + 17, clientY: 72 + 1 });
     expect(onSquare).toHaveBeenCalledWith(1, 0, expect.anything());
+  });
+
+  it("goes on from what is seen as the window fills, and back to the same view", () => {
+    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const { wheel, zoom, rest, stage } = open({ space });
+    zoom(1.5);
+    settle();
+    wheel({ deltaX: 90, deltaY: -40 });
+    letGo();
+    const [before, corner] = [rest(), at()];
+    const turn = (next: MapSpace) => {
+      space.current = next;
+      act(() => stage().measure());
+    };
+    // To the right of a chat, on a canvas four times as large.
+    stubStageSize(640, 480);
+    turn(filled({ x: 200, y: 0, w: 440, h: 480 }));
+    let last = corner;
+    const step = () => {
+      frame();
+      const moved = Math.hypot(at().x - last.x, at().y - last.y);
+      last = at();
+      return moved;
+    };
+    const steps = [0, 1, 2, 3, 4, 5, 6, 7].map(step);
+    expect(steps[0]).toBeLessThan(Math.max(...steps) / 2);
+    expect(Math.max(...steps)).toBeGreaterThan(10);
+    // Halfway back, it slows down before it turns.
+    turn({ full: false, clear: ALL, covered: [] });
+    const [first = 0, ...others] = [0, 1, 2, 3, 4, 5].map(step);
+    expect(first).toBeLessThan((steps.at(-1) ?? 0) * 1.5);
+    expect(others[1]).toBeLessThan(first);
+    settle();
+    expect([rest(), at()]).toEqual([before, corner]);
+    turn(filled({ x: 200, y: 0, w: 440, h: 480 }));
+    settle();
+    expect(rest()).toMatchObject({ cx: before?.cx, zoom: before?.zoom });
+    turn({ full: false, clear: ALL, covered: [] });
+    // The canvas is the last to change, and nothing on it does.
+    settle();
+    stubStageSize(320, 240);
+    act(() => stage().measure());
+    expect(waiting.size).toBe(0);
+    expect([rest(), at()]).toEqual([before, corner]);
+  });
+
+  it("goes back to where it was when the filled window had room to spare", () => {
+    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const { wheel, zoom, rest, stage } = open({ space });
+    zoom(1.5);
+    settle();
+    wheel({ deltaX: 90, deltaY: -40 });
+    letGo();
+    const before = rest();
+    // All of the map fits, so it is in the middle there.
+    stubStageSize(1600, 1200);
+    space.current = filled({ x: 0, y: 0, w: 1600, h: 1200 });
+    act(() => stage().measure());
+    settle();
+    expect(rest()).not.toEqual(before);
+    space.current = { full: false, clear: ALL, covered: [] };
+    act(() => stage().measure());
+    settle();
+    expect(rest()).toEqual(before);
+  });
+
+  it("stays where you moved it in a filled window", () => {
+    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const { wheel, zoom, rest, stage } = open({ space });
+    zoom(1.5);
+    settle();
+    const before = rest();
+    space.current = filled({ x: 100, y: 0, w: 220, h: 240 });
+    act(() => stage().measure());
+    settle();
+    wheel({ deltaX: 64, deltaY: 32 });
+    letGo();
+    const moved = rest();
+    space.current = { full: false, clear: ALL, covered: [] };
+    act(() => stage().measure());
+    settle();
+    expect(rest()).toEqual(moved);
+    expect(rest()).not.toEqual(before);
   });
 
   it("stops asking for frames once everything has settled", () => {

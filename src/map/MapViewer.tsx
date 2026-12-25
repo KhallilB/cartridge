@@ -21,6 +21,7 @@ import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
 import type { Fill, Filled } from "../shell/fill";
 import { Icon } from "../shell/icons";
+import { mixBoxes } from "../shell/layout";
 import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
@@ -55,23 +56,41 @@ function floatOver(body: Element, { float, space }: Filled): Rect {
 /** Keeps everything in its place as the panel changes size, without drawing it all again. */
 function layOut(body: HTMLElement, fill: Fill | undefined, onPlaced: (space: MapSpace) => void) {
   const viewer = body.parentElement;
+  let filled: Filled | null = null;
+  /** The editor's place in the panel and in a filled window. */
+  let ends: readonly [Rect, Rect] | null = null;
+  const move = () => {
+    const aside = body.querySelector<HTMLElement>(".crt-map-sidebar");
+    if (!aside) return;
+    const at = ends && fill && mixBoxes(...ends, fill.at());
+    aside.style.transform = at ? `translate(${at.x}px, ${at.y}px)` : "";
+    aside.style.width = at ? `${at.w}px` : "";
+    aside.style.height = at ? `${at.h}px` : "";
+  };
   const place = () => {
-    const filled = fill?.get() ?? null;
+    filled = fill?.get() ?? null;
     const kept = filled && `calc(${filled.rest}px - 2 * var(--crt-pane-pad))`;
     viewer?.style.setProperty("--crt-map-toolbar", kept);
+    body.style.width = filled ? `${filled.wide}px` : "";
     const [w, h] = [body.clientWidth, body.clientHeight];
     // A closed panel has no size, and opens again as it was.
     if (!w || !h) return;
-    const chat = filled && floatOver(body, filled);
-    const { stage, editor, clear } = mapLayout(w, h, chat, true);
-    body.dataset.editor = filled ? "over" : editor.x > 0 ? "beside" : "under";
-    for (const [name, rect] of Object.entries({ stage, editor }))
+    const own = mapLayout(filled?.rest ?? w, h, null, true);
+    const over = filled && mapLayout(w, h, floatOver(body, filled), true);
+    body.dataset.editor = filled?.full ? "over" : own.editor.x > 0 ? "beside" : "under";
+    // All of the window until it is back, so the canvas changes size only once each way.
+    const stage = over?.stage ?? own.stage;
+    for (const [name, rect] of Object.entries({ stage, editor: own.editor }))
       for (const [side, px] of Object.entries(rect))
         body.style.setProperty(`--crt-${name}-${side}`, `${px}px`);
-    onPlaced({ clear, full: filled !== null });
+    ends = over && [own.editor, over.editor];
+    move();
+    if (!over || !filled?.full) return onPlaced({ full: false, clear: own.clear, covered: [] });
+    const covered = [over.editor, ...(over.chat ? [over.chat] : [])];
+    onPlaced({ full: true, clear: over.clear, covered });
   };
   place();
-  const unsubscribe = fill?.subscribe(place);
+  const unsubscribe = fill?.subscribe(() => (fill.get() === filled ? move() : place()));
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
   sizes?.observe(body);
   return () => {

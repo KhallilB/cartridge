@@ -24,11 +24,14 @@ import {
   hasRoom,
   keepOnMap,
   mapCorner,
+  middle,
   nearestOnMap,
+  overlaps,
   pan,
   restAt,
   reveal,
   sameCamera,
+  sameRect,
   seen,
   settleZoom,
   shift,
@@ -80,6 +83,8 @@ export interface MapSpace {
   readonly clear: Rect;
   /** Whether that is in a filled window. */
   readonly full: boolean;
+  /** What floats over the stage, and hides whoever is under it. */
+  readonly covered: readonly Rect[];
 }
 type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
   readonly art: HTMLCanvasElement;
@@ -110,6 +115,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Of the canvas, which goes on under what floats over it. */
   let size: Pick<Rect, "w" | "h"> = map;
   let density = 1;
+  let full = false;
+  /** Where the last switch to or from a filled window came from, for as long as nothing moved. */
+  let came: { readonly from: Camera; readonly to: Camera } | null = null;
   let target: Camera | null = null;
   /** To be shown once the stage has a size, if they are still picked by then. */
   let wanted: MapMark | null = null;
@@ -417,16 +425,30 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (wanted) bring(wanted);
   };
   const measure = () => {
-    if (!box.clientWidth || !box.clientHeight) return press.cancel();
+    const [w, h] = [box.clientWidth, box.clientHeight];
+    if (!w || !h) return press.cancel();
+    const next = space?.current ?? { full: false, clear: { x: 0, y: 0, w, h } };
+    const isSame = sameRect(next.clear, clear) && next.full === full;
+    size = { w, h };
+    // Only the canvas has another size, so nothing on it moves.
+    if (isSame && density === (window.devicePixelRatio || 1)) return draw();
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
     const wasSeen =
       picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
-    size = { w: box.clientWidth, h: box.clientHeight };
-    clear = space?.current?.clear ?? { x: 0, y: 0, ...size };
+    const [from, turns] = [target, next.full !== full];
+    if (turns) {
+      full = next.full;
+      // Seen where it was, now around another middle, so it goes on from there.
+      const [was, is] = [middle(clear), middle(next.clear)];
+      motion = motion && shift(motion, is.x - was.x, is.y - was.y);
+      if (came && sameCamera(target, came.to)) target = came.from;
+    }
+    clear = next.clear;
     density = window.devicePixelRatio || 1;
     place();
     // Whoever is being edited stays in view, unless you had moved the map off them.
     if (wasSeen) bring(picked);
+    came = turns && from && target ? { from, to: target } : null;
   };
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
   sizes?.observe(box);
@@ -454,6 +476,19 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // The square comes last, as it counts most when not all of it fits.
     aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
   };
+  /** Whoever is picked, where your changes put them. The map itself hears of those later. */
+  const movedMark = (): MapMark | null => {
+    const { place, draft, pick } = store.getSnapshot();
+    const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
+    return place && mark ? { ...mark, ...standsAt(place, draft) } : null;
+  };
+  const isCovered = (mark: MapMark) => {
+    if (!target) return false;
+    const { x, y } = mapCorner(target, clear);
+    const box = METATILE_PX * target.zoom;
+    const at = { x: x + mark.x * box, y: y + mark.y * box, w: box, h: box };
+    return space?.current?.covered.some((over) => overlaps(at, over)) ?? false;
+  };
   const unsubscribe = store.subscribe(() => {
     const { drag, lit: next } = store.getSnapshot();
     if (next !== lit) wake();
@@ -461,6 +496,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (drag === moving) return;
     moving = drag;
     refresh();
+    // Dropped under the editor or the chat, they would be gone from sight.
+    const mark = drag ? null : movedMark();
+    if (mark && isCovered(mark)) bring(mark, sprites.of([mark]));
   });
 
   return {
@@ -504,11 +542,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       // The pointer says where they go.
       if (moving) return true;
       store.dispatch({ type: "nudge", dx, dy });
-      const { place, draft, pick } = store.getSnapshot();
-      const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
-      if (!place || !mark) return true;
-      const moved = { ...mark, ...standsAt(place, draft) };
-      bring(moved, sprites.of([moved]));
+      const moved = movedMark();
+      if (moved) bring(moved, sprites.of([moved]));
       return true;
     },
     measure,

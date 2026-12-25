@@ -35,6 +35,12 @@ export function floatingChat(width: number, height: number): Box {
   return { x: FLOAT_GAP, y: height - h - FLOAT_GAP, w, h };
 }
 
+/** Part of the way from one place to another. */
+export function mixBoxes(from: Box, to: Box, at: number): Box {
+  const mix = (side: keyof Box) => from[side] + (to[side] - from[side]) * at;
+  return { x: mix("x"), y: mix("y"), w: mix("w"), h: mix("h") };
+}
+
 interface Request {
   /** Wanted width in pixels, or null while closed. */
   readonly drawer: number | null;

@@ -305,19 +305,39 @@ body,
 }
 
 /* A side panel fills the window. The chat floats over it, and the game stays behind it as it was.
-   useFill.ts says where the chat goes. */
+   useFill.ts says how wide the panel is and where the chat is, also on the way there and back. */
 .ws-shell .ws-panes[data-filled] > .ws-drawer {
   position: absolute;
-  inset: 0;
+  inset: 0 auto 0 0;
   z-index: 1;
-  width: auto;
+}
+
+.ws-shell[data-wide="true"] .ws-panes[data-filled] > .ws-drawer {
   transition: none;
+}
+
+/* Closed from there it leaves by its width, and is already where a closed one waits. */
+.ws-shell[data-wide="true"] .ws-panes[data-filled] > .ws-drawer[hidden] {
+  left: var(--ws-pane-width);
+  display: flex;
+}
+
+/* What is in it can be as wide as the window before the panel is. */
+.ws-panes[data-filled] .ws-pane-body {
+  overflow-x: hidden;
+}
+
+.ws-shell .ws-panes > .ws-centre {
+  transition: border-radius var(--crt-settle), box-shadow var(--crt-settle);
 }
 
 .ws-shell .ws-panes[data-filled] > .ws-centre {
   position: absolute;
   z-index: 2;
   background: var(--crt-stone-graphite);
+}
+
+.ws-shell .ws-panes[data-filled="over"] > .ws-centre {
   border-radius: var(--crt-radius-value);
   box-shadow: 0 0 0 1px var(--crt-stone-border), var(--crt-depth-over);
 }

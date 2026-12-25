@@ -1,5 +1,12 @@
 import { Button, Textarea } from "@kb.ui/react";
-import { type KeyboardEvent, type RefObject, useId, useLayoutEffect, useState } from "react";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useState,
+} from "react";
 import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
 import { useEntitySearch } from "../shell/useEntitySearch";
@@ -37,6 +44,12 @@ export interface ComposerProps {
   readonly onNewChat?: () => void;
 }
 
+function fitText(input: HTMLTextAreaElement | null) {
+  if (!input) return;
+  input.style.height = "auto";
+  input.style.height = `${input.scrollHeight}px`;
+}
+
 export function Composer(props: ComposerProps) {
   const { client, projectId, romSize, schemas, draft, onDraftChange, inputRef } = props;
   const { streaming, onSend, onStop, agentStatus } = props;
@@ -66,12 +79,20 @@ export function Composer(props: ComposerProps) {
   const showList = mention !== null && (options.length > 0 || search.status === "searching");
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the text is what changes the height.
-  useLayoutEffect(() => {
+  useLayoutEffect(() => fitText(inputRef.current), [draft.text, inputRef]);
+  useEffect(() => {
     const input = inputRef.current;
-    if (!input) return;
-    input.style.height = "auto";
-    input.style.height = `${input.scrollHeight}px`;
-  }, [draft.text, inputRef]);
+    if (!input || typeof ResizeObserver === "undefined") return;
+    let width = input.clientWidth;
+    // In a narrower box the same text takes more lines.
+    const sizes = new ResizeObserver(() => {
+      if (input.clientWidth === width) return;
+      width = input.clientWidth;
+      fitText(input);
+    });
+    sizes.observe(input);
+    return () => sizes.disconnect();
+  }, [inputRef]);
 
   const readMention = (text: string, caret: number | null) => {
     setMention(caret === null ? null : activeMention(text, caret));

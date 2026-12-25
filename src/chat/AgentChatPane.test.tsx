@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APPROVED_WITH_EDITS } from "../approvals/versionActions";
 import type { AgentAccess, StudioClient } from "../ipc/client";
@@ -169,6 +169,80 @@ describe("AgentChatPane", () => {
     );
     expect(invoke.mock.calls.filter(([n]) => n === "changes_reject")).toHaveLength(1);
     expect(onReload).toHaveBeenCalledWith(1);
+  });
+
+  it("keeps what you were reading at the top as the chat gets narrower, and back", () => {
+    const told = new Set<() => void>();
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(readonly tell: () => void) {
+          told.add(tell);
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {
+          told.delete(this.tell);
+        }
+      },
+    );
+    let width = 800;
+    let top = 0;
+    /** Each row holds 160,000 px of words, so half as wide it is twice as high. */
+    const high = () => 160000 / width;
+    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => 300);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => 6 * high());
+    vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(() => top);
+    vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation((to) => {
+      top = Math.max(0, Math.min(6 * high() - 300, to));
+    });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: Element,
+    ) {
+      const isRow = this.parentElement?.classList.contains("crt-chat-feed");
+      const at = isRow ? [...(this.parentElement?.children ?? [])].indexOf(this) : 0;
+      return isRow ? new DOMRect(0, at * high() - top, width, high()) : new DOMRect(0, 0, 0, 300);
+    });
+    const activity = [1, 2, 3, 4, 5, 6].map((seq) =>
+      ev(seq, "revision.committed", { rev: seq, summary: `Change ${seq}` }),
+    );
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={6}
+        activity={activity}
+        proposals={[]}
+      />,
+    );
+    const scroller = document.querySelector(".crt-chat-scroll") as HTMLElement;
+    const resize = (to: number) => {
+      width = to;
+      // The browser scrolls when the end comes closer than the position was.
+      fireEvent.scroll(scroller);
+      act(() => {
+        for (const tell of told) tell();
+      });
+      fireEvent.scroll(scroller);
+    };
+    resize(800);
+    expect(top).toBe(900);
+    // A quarter into the third one.
+    scroller.scrollTop = 450;
+    fireEvent.scroll(scroller);
+    resize(400);
+    expect(top).toBe(900);
+    resize(560);
+    resize(800);
+    expect(top).toBeCloseTo(450);
+    // At the end it stays at the end.
+    scroller.scrollTop = 900;
+    fireEvent.scroll(scroller);
+    resize(400);
+    expect(top).toBe(2100);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it("offers to load the version while the emulator is behind, and loads through its owner", async () => {

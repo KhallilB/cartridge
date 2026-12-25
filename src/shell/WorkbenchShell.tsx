@@ -100,9 +100,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     return { "--ws-pane-width": `${width}px` } as CSSProperties;
   };
   const inPlace = wide
-    ? { rest: fitted.drawer, edges: 0 }
+    ? { rest: fitted.drawer || widthOf(tool), edges: 0 }
     : { rest: Math.min(DRAWER_NARROW_PX, available), edges: 2 };
-  useFill({ fill, full, ...inPlace });
+  // One pixel more for the handle between them.
+  const beside = (px: number) => (wide && px > 0 ? px + 1 : 0);
+  const [left, right] = [beside(fitted.drawer), beside(fitted.dock)];
+  useFill({ fill, full, ...inPlace, open: drawerOpen, left, right });
   const percent = (px: number) => (px / available) * 100;
   const pixels = (pct: number) => Math.round((pct / 100) * available);
 
@@ -142,6 +145,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             aria-label={`${TOOL_LABELS[tool]} panel`}
             tabIndex={-1}
             hidden={!drawerOpen}
+            inert={!drawerOpen}
             style={paneStyle("drawer", tool)}
           >
             <div className="ws-pane-head">

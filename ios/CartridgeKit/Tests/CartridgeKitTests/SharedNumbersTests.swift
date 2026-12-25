@@ -46,7 +46,7 @@ private struct OddStep: Decodable {
 
   @Test func oddStepsMatchTheDesktopsToo() throws {
     let steps: [OddStep] = try shared("spring-steps")
-    #expect(steps.count == 36)
+    #expect(steps.count == 40)
     for step in steps {
       var axis = Axis(step.value, try #require(Spring(rawValue: step.spring)))
       axis.kick(step.velocity)

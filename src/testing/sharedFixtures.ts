@@ -52,6 +52,7 @@ function oddSteps() {
     { value: 0.2, velocity: 3, target: 1, dt: -1, reduced: false },
     { value: 0.2, velocity: 3, target: 1, dt: 0.5, reduced: false },
     { value: 0.2, velocity: 3, target: 1, dt: STEP, reduced: true },
+    { value: 0.2, velocity: 3, target: 1, dt: 0, reduced: true },
     { value: 1, velocity: 2, target: 1, dt: STEP, reduced: false },
     { value: 1.00009, velocity: 0, target: 1, dt: 1e-9, reduced: false },
     { value: 1.00011, velocity: 0, target: 1, dt: 1e-9, reduced: false },

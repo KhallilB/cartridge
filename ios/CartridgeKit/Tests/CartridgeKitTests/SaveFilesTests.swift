@@ -2,31 +2,40 @@ import CartridgeKit
 import Foundation
 import Testing
 
+/// What a moment was made for.
+enum MadeFor: CaseIterable { case thisGame, otherVersion, otherEmulator }
+/// What became of the save beside a newer moment.
+enum SaveIs: CaseIterable { case damaged, missing, older }
+
 @Suite struct SaveFilesTests {
   private let folder = Folder()
   private let game = Data(repeating: 7, count: 32)
+  private let old = Data(repeating: 1, count: 512), new = Data(repeating: 2, count: 512)
 
-  private var moment: Moment {
+  private func moment(_ madeFor: MadeFor = .thisGame, save: Data) -> Moment {
     Moment(
-      gameSHA256: game, mgbaCommit: GameCore.emulatorCommit, stateVersion: GameCore.stateVersion,
-      save: Data([1, 2, 3]), state: Data([4, 5]))
+      gameSHA256: madeFor == .otherVersion ? Data(count: 32) : game,
+      mgbaCommit: madeFor == .otherEmulator ? Data(count: 20) : GameCore.emulatorCommit,
+      stateVersion: GameCore.stateVersion, save: save, state: Data([4, 5]))
   }
 
   @Test func whatIsWrittenIsRead() throws {
     let empty = try folder.files.load(gameSHA256: game)
-    #expect(empty.save == nil && empty.moment == nil && !empty.saveSetAside && !empty.momentSetAside)
-    for byte in [1, 2] as [UInt8] {
-      try folder.files.write(save: Data(repeating: byte, count: 512))
-      try folder.files.write(moment: moment)
+    #expect(empty.save == nil && empty.moment == nil && empty.number == 0)
+    #expect(!empty.saveSetAside && !empty.momentSetAside)
+    for (number, save) in [(1, old), (2, new)] as [(UInt64, Data)] {
+      try folder.files.write(moment: moment(save: save), number: number)
+      try folder.files.write(save: save, number: number)
       let kept = try folder.files.load(gameSHA256: game)
-      #expect(kept.save == Data(repeating: byte, count: 512))
-      #expect(kept.moment == moment)
+      #expect(kept.save == save)
+      #expect(kept.moment == moment(save: save))
+      #expect(kept.number == number)
     }
     #expect(folder.names == ["moment", "save"], "nothing left over from writing")
   }
 
   @Test func anyChangedByteOrLengthIsDamage() throws {
-    try folder.files.write(save: Data([9, 8, 7]))
+    try folder.files.write(save: Data([9, 8, 7]), number: 1)
     let whole = try #require(folder.bytes("save"))
     let place = folder.url.appending(path: "save")
     var broken = whole.indices.map { index in
@@ -34,33 +43,89 @@ import Testing
       bytes[index] ^= 0x10
       return bytes
     }
-    broken += [Data(), whole.prefix(40), whole.dropLast(), whole + [0]]
+    broken += [Data(), whole.prefix(40), whole.prefix(48), whole.dropLast(), whole + [0]]
     for (count, bytes) in broken.enumerated() {
       try bytes.write(to: place)
       let kept = try folder.files.load(gameSHA256: game)
-      #expect(kept.save == nil && kept.saveSetAside)
+      #expect(kept.save == nil && kept.saveSetAside && kept.number == 0)
       #expect(folder.bytes("save.damaged-\(count + 1)") == bytes)
       #expect(folder.bytes("save") == nil)
     }
   }
 
-  @Test func anotherGamesOrEmulatorsMomentIsLeftAlone() throws {
-    var other = moment
-    other.mgbaCommit = Data(count: 20)
-    for (written, asked) in [(moment, Data(count: 32)), (other, game)] {
-      try folder.files.write(moment: written)
-      let kept = try folder.files.load(gameSHA256: asked)
-      #expect(kept.moment == nil && !kept.momentSetAside)
-      #expect(folder.names == ["moment"])
+  @Test(arguments: SaveIs.allCases, MadeFor.allCases)
+  func theNewestSaveIsFoundInsideAMoment(save: SaveIs, madeFor: MadeFor) throws {
+    if save != .missing { try folder.files.write(save: old, number: 4) }
+    let damaged = save == .damaged ? try folder.damage("save") : nil
+    try folder.files.write(moment: moment(madeFor, save: new), number: 5)
+    let whole = folder.bytes("moment")
+
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == new)
+    #expect(kept.number == 5)
+    #expect(kept.saveSetAside == (save == .damaged) && !kept.momentSetAside)
+    #expect(folder.bytes("save.damaged-1") == damaged)
+    #expect(kept.moment == (madeFor == .thisGame ? moment(save: new) : nil))
+    if madeFor != .thisGame {
+      #expect(folder.bytes("moment") == nil)
+      #expect(folder.bytes("moment.other-1") == whole, "kept exactly as it was")
+      let withoutIt = try folder.files.load(gameSHA256: game)
+      #expect(withoutIt.save == new && withoutIt.number == 5, "the save no longer needs it")
+      #expect(!withoutIt.saveSetAside)
     }
   }
 
+  @Test(arguments: MadeFor.allCases) func aNewerSaveBeatsAnOlderMoment(madeFor: MadeFor) throws {
+    try folder.files.write(moment: moment(madeFor, save: old), number: 4)
+    try folder.files.write(save: new, number: 5)
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == new && kept.number == 5)
+    #expect(kept.moment == nil, "going on from it would bring the old save back")
+    #expect(!kept.saveSetAside && !kept.momentSetAside)
+  }
+
+  @Test(arguments: MadeFor.allCases) func aMomentWithoutASaveNeverReplacesOne(madeFor: MadeFor) throws {
+    try folder.files.write(save: old, number: 4)
+    try folder.files.write(moment: moment(madeFor, save: Data()), number: 5)
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == old && kept.moment == nil && kept.number == 5)
+  }
+
+  /// No space, for one. A folder in the new file's place stands in for it.
+  @Test func aSaveThatCantBeTakenOutOfAMomentStaysThereAndTheDamageIsStillNews() throws {
+    try folder.files.write(save: old, number: 4)
+    try folder.damage("save")
+    try folder.files.write(moment: moment(.otherVersion, save: new), number: 5)
+    let inTheWay = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    let before = (folder.bytes("save"), folder.bytes("moment"))
+    #expect(throws: (any Error).self) { try folder.files.load(gameSHA256: game) }
+    #expect(folder.bytes("save") == before.0 && folder.bytes("moment") == before.1)
+
+    try? FileManager.default.removeItem(at: inTheWay)
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == new && kept.saveSetAside)
+  }
+
+  @Test func aGameWithoutASaveStillGoesOn() throws {
+    try folder.files.write(moment: moment(save: Data()), number: 1)
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == nil && kept.moment == moment(save: Data()))
+  }
+
+  @Test func everyMomentForAnotherVersionIsKept() throws {
+    for number in 1...3 as ClosedRange<UInt64> {
+      try folder.files.write(moment: moment(.otherVersion, save: Data()), number: number)
+      _ = try folder.files.load(gameSHA256: game)
+    }
+    #expect(folder.names == ["moment.other-1", "moment.other-2", "moment.other-3"])
+  }
+
   @Test func whatCouldNotBeReadBackIsNotWritten() {
-    var large = moment
-    large.save = Data(count: Moment.maxSaveBytes + 1)
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: large) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: large.save) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: Data()) }
+    let large = Data(count: Moment.maxSaveBytes + 1)
+    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: moment(save: large), number: 1) }
+    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: large, number: 1) }
+    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: Data(), number: 1) }
     #expect(folder.names.isEmpty)
   }
 

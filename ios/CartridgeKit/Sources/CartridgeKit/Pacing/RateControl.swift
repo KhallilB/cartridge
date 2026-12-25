@@ -5,6 +5,7 @@ public struct RateControl {
   private var learned = 0.0
 
   public init(target: Int, limit: Double = 0.005) {
+    precondition(target > 0)
     self.target = Double(target)
     self.limit = limit
   }

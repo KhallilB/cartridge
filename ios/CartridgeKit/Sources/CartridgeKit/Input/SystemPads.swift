@@ -8,7 +8,7 @@
     private var seen: [ObjectIdentifier: Int] = [:]
     private var nextId = 0
 
-    private static let typedKeys: [(GCKeyCode, KeySet)] = [
+    nonisolated private static let typedKeys: [(GCKeyCode, KeySet)] = [
       (.keyX, .a), (.keyZ, .b), (.deleteOrBackspace, .select), (.returnOrEnter, .start), (.rightArrow, .right),
       (.leftArrow, .left), (.upArrow, .up), (.downArrow, .down), (.keyS, .r), (.keyA, .l),
     ]
@@ -22,7 +22,7 @@
       listen(.GCControllerDidDisconnect) { [weak self] in ($0 as? GCController).map { self?.left($0) } }
       listen(.GCKeyboardDidConnect) { [weak self] in ($0 as? GCKeyboard).map { self?.watch($0) } }
       listen(.GCKeyboardDidDisconnect) { [weak self] _ in self?.report(.typed([])) }
-      GCController.controllers().forEach(arrived)
+      for controller in GCController.controllers() { arrived(controller) }
       if let keyboard = GCKeyboard.coalesced { watch(keyboard) }
     }
 

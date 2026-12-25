@@ -52,25 +52,36 @@ public struct ControllerMap: Codable, Equatable, Sendable {
       try file.decode([String: Lenient].self, forKey: .keys),
       try file.decodeIfPresent([String: Lenient].self, forKey: .actions)
     )
-    self = .nintendo
-    let defaults = self
+    let defaults = decoder.userInfo[Self.fallback] as? ControllerMap ?? .nintendo
+    self = defaults
     let zone = (try? file.decode(Float.self, forKey: .deadZone)) ?? deadZone
     deadZone = (0...0.95).contains(zone) ? zone : deadZone
-    keys = keyTexts.filter { defaults.keys[$0.key] != nil }.compactMapValues(\.button)
-    if let actionTexts { actions = actionTexts.filter { defaults.actions[$0.key] != nil }.compactMapValues(\.button) }
 
-    for (name, text) in keyTexts where text.button == nil {
-      if let button = defaults.keys[name], job(of: button) == nil { keys[name] = button }
+    var saved: [(job: Job, button: PadButton?)] = KeySet.names.compactMap { name, key in
+      keyTexts[name].map { (.key(key), $0.button) }
     }
-    for (name, text) in actionTexts ?? [:] where text.button == nil {
-      if let button = defaults.actions[name], job(of: button) == nil { actions[name] = button }
+    keys = [:]
+    if let actionTexts {
+      saved += AppAction.allCases.compactMap { action in
+        actionTexts[action.rawValue].map { (.action(action), $0.button) }
+      }
+      actions = [:]
     }
+    // The buttons that can be read first. Each does one job, whatever the file says.
+    let known = saved.compactMap { job, button in button.map { (job, $0) } }
+    let unknown = saved.compactMap { job, button in button == nil ? defaults.button(for: job).map { (job, $0) } : nil }
+    for (job, button) in known + unknown where self.job(of: button) == nil { set(button, for: job) }
   }
 
-  /// The map in `saved`, or `fallback` when none of it can be read.
+  /// The map in `saved`, with `fallback` for what can't be read.
   public static func read(_ saved: Data, orElse fallback: ControllerMap) -> ControllerMap {
-    (try? JSONDecoder().decode(ControllerMap.self, from: saved)) ?? fallback
+    let decoder = JSONDecoder()
+    decoder.userInfo[Self.fallback] = fallback
+    return (try? decoder.decode(ControllerMap.self, from: saved)) ?? fallback
   }
+
+  /// Where a decoder finds the map to fall back on.
+  public static let fallback = CodingUserInfoKey(rawValue: "fallback")!
 
   public func button(for job: Job) -> PadButton? {
     switch job {

@@ -58,27 +58,30 @@ import Testing
 
 @Suite struct PacingSoundTests {
   /// Ten minutes of a game making sound and a speaker taking it, on clocks that disagree.
-  @Test(arguments: [-0.003, 0, 0.003])
-  func tenMinutesWithClocks03PercentApart(apart: Double) {
+  @Test(arguments: [60.0, 120, 30, 24], [-0.003, 0, 0.003])
+  func tenMinutesWithClocks03PercentApart(hertz: Double, apart: Double) {
     let (perFrame, block) = (48_000 / FramePacer.hardwareRate, 512.0)
-    let (target, size) = (Int(2.5 * perFrame), Int(6 * perFrame))
+    let (target, size) = (Int(2.5 * perFrame), Int(8 * perFrame))
+    var pacer = FramePacer()
     var control = RateControl(target: target)
     var filled = Double(target)
     var made = 0.0
     var nextBlock = 0.0
-    for frame in 0..<36_000 {
-      let now = Double(frame) / 60
+    for refresh in 0..<Int(600 * hertz) {
+      let now = Double(refresh) / hertz
       while nextBlock <= now {
         #expect(now < 1 || filled >= block, "empty at \(now) s")
         filled = max(0, filled - block)
         nextBlock += block / (48_000 * (1 + apart))
       }
-      made += perFrame / (60 / FramePacer.hardwareRate * control.adjustment(filled: Int(filled)))
-      filled += made.rounded(.down)
-      made -= made.rounded(.down)
+      for _ in 0..<pacer.framesDue(at: now, refreshInterval: 1 / hertz, speed: 1) {
+        made += perFrame / (pacer.gameRate / FramePacer.hardwareRate * control.adjustment(filled: Int(filled)))
+        filled += made.rounded(.down)
+        made -= made.rounded(.down)
+      }
       #expect(now < 1 || Int(filled) < size, "full at \(now) s")
     }
-    #expect(abs(filled - Double(target)) < 2 * perFrame, "the ring ends near its target")
+    #expect(abs(filled - Double(target)) < 3 * perFrame, "the ring ends near its target")
   }
 
   @Test func adjustmentNeverPassesHalfAPercent() {

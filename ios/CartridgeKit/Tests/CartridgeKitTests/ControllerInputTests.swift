@@ -48,16 +48,25 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
        "actions": {"fast": "l1", "rewind": "r1", "tray": "touchpad"}, "deadZone": 0.4, "rumble": true}
       """
     let map = ControllerMap.read(Data(saved.utf8), orElse: .xbox)
-    #expect(map.keys == ["a": .west, "b": .south, "start": .menu, "select": .options])
+    #expect(map.keys == ["a": .west, "b": .east, "start": .menu, "select": .options])
     #expect(map.actions == ["fast": .l1, "tray": .l2])
     #expect(map.deadZone == 0.4)
   }
 
   @Test func anUnreadableButtonNeverTakesOneInUse() {
-    let map = ControllerMap.read(Data(#"{"keys": {"a": "paddle", "b": "east"}, "deadZone": 4}"#.utf8), orElse: .xbox)
-    #expect(map.keys == ["b": .east])
+    let saved = Data(#"{"keys": {"a": "paddle", "b": "east"}, "deadZone": 4}"#.utf8)
+    #expect(ControllerMap.read(saved, orElse: .nintendo).keys == ["b": .east], "A's own is taken")
+    let map = ControllerMap.read(saved, orElse: .xbox)
+    #expect(map.keys == ["a": .south, "b": .east])
     #expect(map.actions == ControllerMap.nintendo.actions)
     #expect(map.deadZone == 0.35)
+  }
+
+  @Test func aSavedButtonNeverDoesTwoJobs() {
+    let map = ControllerMap.read(
+      Data(#"{"keys": {"a": "south", "b": "south"}, "actions": {"fast": "south", "tray": "x"}}"#.utf8), orElse: .xbox)
+    #expect(map.keys == ["a": .south])
+    #expect(map.actions == ["tray": .l2])
   }
 
   @Test(arguments: ["", "{}", "[1]", #"{"keys": 3}"#])
@@ -132,15 +141,33 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     #expect(input.keys(at: 0).isEmpty)
     #expect(input.actions.isEmpty)
 
+    input.pad(held(.east, .south), map: .nintendo)
+    #expect(input.keys(at: 0.1).isEmpty, "one more button isn't letting go")
     input.pad(up, map: .nintendo)
-    input.pad(held(.south), map: .nintendo)
-    #expect(input.keys(at: 0.2).isEmpty, "a finger is still on the screen")
-    input.touch([], at: 0.3)
-    #expect(input.keys(at: 0.3).isEmpty, "and now only the controller is held")
-    input.pad(up, map: .nintendo)
-    #expect(input.keys(at: 0.4).isEmpty)
     input.pad(held(.east), map: .nintendo)
-    #expect(input.keys(at: 0.5) == .a)
+    #expect(input.keys(at: 0.2) == .a, "the finger on B still waits")
+    input.touch([], at: 0.3)
+    input.touch(.b, at: 0.4)
+    #expect(input.keys(at: 0.4) == [.a, .b])
+  }
+
+  @Test func aWornStickDoesntSilenceTheScreen() {
+    var input = InputMixer()
+    input.pad(held(stick: [0.5, 0]), map: .nintendo)
+    input.holdUntilReleased()
+    input.touch(.a, at: 1)
+    #expect(input.keys(at: 1) == .a)
+  }
+
+  @Test func slidingAcrossTheDpadNeverPressesBothWays() {
+    var input = InputMixer()
+    input.touch(.left, at: 1)
+    input.touch(.right, at: 1.020)
+    #expect(input.keys(at: 1.021) == .right)
+    input.touch(.up, at: 1.040)
+    #expect(input.keys(at: 1.041) == [.right, .up])
+    input.touch(.down, at: 1.060)
+    #expect(input.keys(at: 1.061) == [.right, .down])
   }
 
   @Test func aPauseEndsAQuickTapAtOnce() {

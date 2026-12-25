@@ -1827,7 +1827,7 @@ describe("Moving someone on the stage", () => {
 
   const HOME = { x: 20, y: 15 };
   /** Person 1 with a sprite, moved from HOME to `to`, on the side that is shown. */
-  async function changed(to = { x: 23, y: 17 }) {
+  async function changed(to = { x: 23, y: 17 }, other = mark("2", 5, 5)) {
     // 16 wide, and as tall as their number says.
     const pictures = async ({ ids }: { ids: readonly number[] }) =>
       new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
@@ -1836,11 +1836,11 @@ describe("Moving someone on the stage", () => {
     const picture = { set: "crew", id: 16, label: "Porter", field: null };
     const now = { ...mark("1", 20, 15), picture };
     const sides = { now, after: { ...now, ...to } };
-    const stage = ready({ marks: [now, mark("2", 5, 5)], client });
+    const stage = ready({ marks: [now, other], client });
     /** The browser takes a frame between two changes, so that nothing is ever painted in between. */
     const show = (showing: "now" | "after", more: Partial<Sides> = {}) => {
       const next = { ...sides, ...more };
-      const look = lookOf(40, 30, [next[showing], mark("2", 5, 5)]);
+      const look = lookOf(40, 30, [next[showing], other]);
       stage.show({ look, sides: next, showing, pickedKey: "people#1" });
     };
     await act(() => vi.advanceTimersByTimeAsync(20));
@@ -1944,6 +1944,17 @@ describe("Moving someone on the stage", () => {
     move(canvas, 20, 15);
     settle();
     expect(copies).toHaveLength(1);
+  });
+
+  it("drags whoever stands where the ghost is", async () => {
+    const { canvas, rest, onPick } = await changed({ x: 24, y: 15 }, mark("2", 20, 15));
+    const before = rest();
+    press(canvas, 20, 15);
+    move(canvas, 21, 15);
+    expect(onPick.mock.lastCall?.[0]).toMatchObject({ name: "Person 2" });
+    release(canvas, 21, 15);
+    letGo();
+    expect(rest()).toEqual(before);
   });
 
   it("keeps showing them as they were and as they are when a look changes too", async () => {

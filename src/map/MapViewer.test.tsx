@@ -153,6 +153,65 @@ describe("Picking on a map", () => {
     expect(fireEvent.keyDown(last, { key: "Escape" })).toBe(true);
   });
 
+  it.each([/^Open linked record$/, /^Go to Hold$/])(
+    "clears the pick when Escape is pressed on %s, and returns to its row",
+    async (button) => {
+      openMap();
+      const picks = await row(button.test("Go to Hold") ? /^Door/ : /MOSS WARDEN/);
+      fireEvent.click(picks);
+      const inDetails = await row(button);
+      inDetails.focus();
+      expect(fireEvent.keyDown(inDetails, { key: "Escape" })).toBe(false);
+      expect(picked()).toEqual([]);
+      expect(document.activeElement).toBe(picks);
+      expect(fireEvent.keyDown(picks, { key: "Escape" })).toBe(true);
+    },
+  );
+
+  const viewerItself = () => screen.getByRole("region", { name: "Map viewer" });
+  const without = (...gone: string[]) =>
+    lower({ marks: lower({}).marks.filter((mark) => !gone.includes(mark.name)) });
+  it.each([
+    ["the row now in its place", /MOSS WARDEN/, without("MOSS WARDEN"), /^Keeper/],
+    ["the last row when it was last", /^Sign/, without("Sign"), /^Door/],
+    ["the viewer when nobody is left", /MOSS WARDEN/, lower({ marks: [] }), null],
+    ["the viewer when the marks can't be read", /MOSS WARDEN/, null, null],
+  ])("moves focus from a row that is gone to %s", async (_where, from, look, to) => {
+    const { showVersion } = openMap((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, look) : usual(),
+    );
+    const gone = await row(from);
+    gone.focus();
+    showVersion(1);
+    await waitFor(() => expect(gone.isConnected).toBe(false));
+    expect(document.activeElement).toBe(to ? await row(to) : viewerItself());
+  });
+
+  it("moves focus from a row that went while the window was in the background", async () => {
+    const { showVersion } = openMap((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, without("MOSS WARDEN")) : usual(),
+    );
+    const gone = await row(/MOSS WARDEN/);
+    gone.focus();
+    // Leaving the window blurs the row, but it stays the focused one.
+    fireEvent.blur(gone);
+    showVersion(1);
+    await waitFor(() => expect(gone.isConnected).toBe(false));
+    expect(document.activeElement).toBe(await row(/^Keeper/));
+  });
+
+  it("leaves focus alone when a row goes after focus has left it", async () => {
+    const { showVersion } = openMap((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, without("MOSS WARDEN")) : usual(),
+    );
+    const gone = await row(/MOSS WARDEN/);
+    gone.focus();
+    gone.blur();
+    showVersion(1);
+    await waitFor(() => expect(gone.isConnected).toBe(false));
+    expect(document.activeElement).toBe(document.body);
+  });
+
   it("lets Escape through when the picked person is gone, and picks them again once back", async () => {
     const { showVersion } = openMap((name, params, usual) => {
       if (name !== "map_look" || params.rev === 0 || params.rev === 3) return usual();
@@ -182,6 +241,58 @@ describe("Finding a map", () => {
     expect(await chooseMap("hold", "Hold")).toEqual(["Hold"]);
     expect(await canvas("Hold")).toBeTruthy();
     expect(chooser().value).toBe("Hold");
+  });
+
+  it("says what a door is, and goes to its map", async () => {
+    openMap();
+    fireEvent.click(await row(/^Door.*Hold$/));
+    expect(screen.getByText("Goes to Hold. Doors can't be changed yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Hold" }));
+    expect(await canvas("Hold")).toBeTruthy();
+    expect(picked()).toEqual([]);
+    // The pressed button is gone, so focus must not fall back to the page.
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Map viewer" }));
+  });
+
+  it("keeps a door to a map that isn't listed, without a way to go there", async () => {
+    const marks = lower({}).marks.map((m) => (m.kind === "door" ? { ...m, leads_to: "attic" } : m));
+    openMap((name, params, usual) =>
+      name === "map_look" ? lookReply(params.rev, lower({ marks })) : usual(),
+    );
+    fireEvent.click(await row(/^Door/));
+    expect(picked()).toEqual(["Door"]);
+    expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
+  });
+
+  it("offers no way to go to the map already open, but still says where the door leads", async () => {
+    const note = "Goes to Lower Stair. Doors can't be changed yet.";
+    const marks = lower({}).marks.map((m) =>
+      m.kind === "door" ? { ...m, leads_to: "lower", note } : m,
+    );
+    openMap((name, params, usual) =>
+      name === "map_look" ? lookReply(params.rev, lower({ marks })) : usual(),
+    );
+    fireEvent.click(await row(/^Door.*Lower Stair$/));
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
+  });
+
+  it("goes through either of two doors on one square", async () => {
+    const doors = lower({}).marks.filter((mark) => mark.kind === "door");
+    const marks = doors.flatMap((door) => [door, { ...door, leads_to: "attic" }]);
+    openMap(async (name, params, usual) => {
+      if (name === "map_look" && params.map_id === "lower")
+        return lookReply(params.rev, lower({ marks }));
+      if (name !== "entity_search") return usual();
+      const listed = (await usual()) as { items: unknown[] };
+      return { ...listed, items: [...listed.items, { id: "attic", label: "Attic" }] };
+    });
+    await row(/^Door.*Hold$/);
+    const map = await canvas();
+    clickSquare(map, 5, 7);
+    expect(screen.getByRole("button", { name: "Go to Hold" })).toBeTruthy();
+    clickSquare(map, 5, 7);
+    expect(screen.getByRole("button", { name: "Go to Attic" })).toBeTruthy();
   });
 
   it("reads every page of the map list", async () => {
@@ -310,6 +421,17 @@ describe("What the map shows", () => {
     expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull();
   });
 
+  it("shows no other map while the one just chosen loads", async () => {
+    openMap((_name, params, usual) =>
+      params.entity_id === "hold" || params.map_id === "hold" ? new Promise(() => {}) : usual(),
+    );
+    await row(/MOSS WARDEN/);
+    await chooseMap("hold", "Hold");
+    expect(screen.getByText("Loading map…")).toBeTruthy();
+    expect(screen.queryByLabelText(/^Map of/)).toBeNull();
+    expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull();
+  });
+
   it("shows the map without marks when map_look fails", async () => {
     openMap((name, _params, usual) => {
       if (name === "map_look") throw { code: "CODEC", message: "the list is damaged" };
@@ -334,6 +456,26 @@ describe("What the map shows", () => {
     showVersion(1);
     expect(await canvas()).toBeTruthy();
     expect(screen.queryByText(/This map can't be loaded/)).toBeNull();
+  });
+
+  it("says a newer version is loading instead of keeping the old error", async () => {
+    let arrive = () => {};
+    const { showVersion } = openMap((name, params, usual) => {
+      if (name !== "entity_get") return usual();
+      if (params.rev === 0) return Promise.reject({ message: "Damaged" });
+      return new Promise((resolve) => {
+        arrive = () => resolve(usual());
+      });
+    });
+    expect(await screen.findByText(/This map can't be loaded/)).toBeTruthy();
+    // The marks settle too, so nothing of the old version is still on its way.
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    showVersion(1);
+    expect(screen.getByText("Loading map…")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(shownVersion()).toBe(1);
+    await act(async () => arrive());
+    expect(await canvas()).toBeTruthy();
   });
 
   it("refuses marks that belong to another version", async () => {
@@ -409,6 +551,44 @@ describe("When maps can't be read", () => {
     await waitFor(() =>
       expect(screen.getAllByRole("alert")[0]?.textContent).toContain("list unavailable"),
     );
+    expect(await canvas()).toBeTruthy();
+  });
+
+  it.each([
+    ["answers", (usual: () => Promise<unknown>) => usual()],
+    ["fails", () => Promise.reject({ message: "list unavailable" })],
+  ])("ignores an older version's list that %s late", async (_how, settle) => {
+    let arrive = () => {};
+    const { showVersion } = openMap(async (name, params, usual) => {
+      if (name !== "entity_search") return usual();
+      if (params.rev === 0)
+        return new Promise((resolve) => {
+          arrive = () => resolve(settle(usual));
+        });
+      const listed = (await usual()) as { items: { id: string }[] };
+      return { ...listed, items: listed.items.map((m) => ({ ...m, label: `New ${m.id}` })) };
+    });
+    showVersion(1);
+    await waitFor(() => expect(chooser().value).toBe("New lower"));
+    await act(async () => {
+      arrive();
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(chooser().value).toBe("New lower");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("drops the list's error once a newer version's list loads", async () => {
+    const { showVersion } = openMap((name, params, usual) => {
+      if (name === "entity_search" && params.rev === 1)
+        throw { code: "IO", message: "list unavailable" };
+      return usual();
+    });
+    await canvas();
+    showVersion(1);
+    expect(await screen.findByText(/list unavailable/)).toBeTruthy();
+    showVersion(2);
+    await waitFor(() => expect(screen.queryByText(/list unavailable/)).toBeNull());
     expect(await canvas()).toBeTruthy();
   });
 });

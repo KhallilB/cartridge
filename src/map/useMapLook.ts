@@ -57,5 +57,7 @@ export function useMapView(
     });
     return () => load.abort();
   }, [client, mapId, projectId, rev]);
-  return held?.mapId === mapId ? held : { rev, art: LOADING, look: LOADING };
+  // An older version's error says nothing about this one, so it isn't kept.
+  const keeps = held?.mapId === mapId && (held.rev === rev || held.art.status !== "error");
+  return keeps ? held : { rev, art: LOADING, look: LOADING };
 }

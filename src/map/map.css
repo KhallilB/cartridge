@@ -94,6 +94,8 @@
 
 .crt-map-event-item {
   width: 100%;
+  /* Keeps a focused row clear of the picked mark's details, which stay in view below. */
+  scroll-margin-bottom: 96px;
   overflow-wrap: anywhere;
   text-align: left;
   background: transparent;
@@ -116,13 +118,22 @@
   outline: 2px solid var(--kb-color-ring);
   outline-offset: -2px;
 }
+/* In view however long the list is, or a pick made on the map would seem to do nothing. */
 .crt-map-picked {
+  position: sticky;
+  /* Past the panel's own padding, or the list would show below. */
+  bottom: calc(-1 * var(--crt-pane-pad));
   display: flex;
   flex-direction: column;
   align-items: start;
   gap: var(--crt-space-2);
+  background: var(--crt-stone-graphite);
   font-size: var(--crt-text-sm);
   overflow-wrap: anywhere;
+}
+.crt-map-picked:not(:empty) {
+  padding-block: var(--crt-space-2);
+  border-top: 1px solid var(--crt-stone-border);
 }
 .crt-map-picked p {
   margin: 0;

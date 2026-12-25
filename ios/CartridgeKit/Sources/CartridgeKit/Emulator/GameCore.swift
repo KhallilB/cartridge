@@ -114,7 +114,11 @@ public final class GameCore {
   /// The save chip as far as mGBA has found it, or else the save put in.
   private func chipContents() -> Data {
     var contents = Data(count: cc_copy_save(core, nil, 0))
-    _ = contents.withUnsafeMutableBytes { cc_copy_save(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
+    let copied = contents.withUnsafeMutableBytes {
+      cc_copy_save(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+    }
+    // Out of memory. Stopping, as Swift's own copies do, beats keeping zeros as the player's save.
+    precondition(copied == contents.count, "the save could not be copied")
     return contents
   }
 }

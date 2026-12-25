@@ -187,7 +187,7 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
   }
 
   /// Stricter files are out of reach while the phone is locked. The folder here gives that to any file not told otherwise.
-  @Test(.enabled("this disk has no file protection") { try passesOnProtection() })
+  @Test(.enabled("the screen is locked, or this disk has no file protection") { try passesOnProtection() })
   func bothFilesOpenOnceThePhoneHasBeenUnlocked() throws {
     try makeProtected(folder.url)
     try folder.files.write(moment: moment(save: new), number: 1)
@@ -199,8 +199,12 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
 
 private func passesOnProtection() throws -> Bool {
   let folder = Folder(), plain = folder.url.appending(path: "plain")
-  try makeProtected(folder.url)
-  try Data([1]).write(to: plain)
+  do {
+    try makeProtected(folder.url)
+    try Data([1]).write(to: plain)
+  } catch CocoaError.fileWriteNoPermission {
+    return false  // The strictest files can't be made while the screen is locked.
+  }
   return try protection(plain) == .complete
 }
 

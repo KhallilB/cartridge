@@ -173,6 +173,8 @@ public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt1
 
 The same layout in Rust and Swift, all little-endian: `"CRTMOMT1"` · game SHA-256 (32) · mGBA commit (20) · state version (u32) · save length (u32) · state length (u32) · save bytes · state bytes. Both lengths come first, so a copy cut short inside the state is caught.
 
+Both readers refuse in the same order: a wrong first 8 bytes is `NotAMoment`; a header cut short is `Truncated`; either length over its limit is `TooLarge`, even when bytes are missing too; missing bytes are `Truncated`; an empty state or extra bytes at the end are `NotAMoment`. `OtherGame` is checked before `OtherEmulator`.
+
 ```rust
 pub struct Moment { pub game_sha256: [u8; 32], pub mgba_commit: [u8; 20], pub state_version: u32, pub save: Vec<u8>, pub state: Vec<u8> }
 impl Moment { pub fn to_bytes(&self) -> Vec<u8>; pub fn from_bytes(bytes: &[u8]) -> Result<Self, MomentError>;

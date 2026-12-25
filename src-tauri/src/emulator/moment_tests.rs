@@ -73,6 +73,7 @@ fn a_moment_cut_short_anywhere_is_refused() {
 
 #[test]
 fn a_size_over_the_limit_is_refused_though_its_bytes_are_missing() {
+    assert_eq!((MAX_SAVE_BYTES, MAX_STATE_BYTES), (256 << 10, 1 << 20));
     for (at, length) in [
         (SAVE_LENGTH_AT, 300 * 1024),
         (SAVE_LENGTH_AT, MAX_SAVE_BYTES + 1),
@@ -105,6 +106,8 @@ fn a_moment_only_fits_its_own_game_and_emulator() {
     let game = example().game_sha256;
     assert_eq!(ours().fits(&game), Ok(()));
     assert_eq!(ours().fits(&[9; 32]), Err(MomentError::OtherGame));
+    let neither = example().fits(&[9; 32]);
+    assert_eq!(neither, Err(MomentError::OtherGame), "the game comes first");
 
     let mut other_commit = ours();
     other_commit.mgba_commit[19] ^= 1;

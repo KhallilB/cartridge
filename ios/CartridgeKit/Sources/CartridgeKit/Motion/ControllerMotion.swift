@@ -110,6 +110,11 @@ public struct ControllerMotion: Sendable {
     return isSeated
   }
 
+  /// A call, or leaving the app, ends a pull without a choice: the cartridge goes back where it was.
+  public mutating func cancelDrag() {
+    if isInHand { letGo(to: restsAt) }
+  }
+
   /// A tap presses in a cartridge that is out, and this is true. One that is in only nudges its dock.
   public mutating func tapCartridge() -> Bool {
     if restsAt == 1 {

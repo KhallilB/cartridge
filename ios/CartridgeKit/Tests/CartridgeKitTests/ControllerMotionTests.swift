@@ -252,6 +252,31 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(knocks(pressed) == 1 && abs(deepest(pressed) - 0.0239) < 0.0003)
   }
 
+  /// A call or leaving the app ends the pull without anyone letting go.
+  @Test(arguments: [(false, 0.1, 1), (false, 0.7, 1), (false, 0.9, 0), (true, 0.1, 0), (true, 0.7, 0), (true, 1, 0)])
+  func anInterruptedPullPutsTheCartridgeBackWhereItWas(wasOut: Bool, depth: Double, times: Int) {
+    var film = Film()
+    if wasOut {
+      film.motion.dragCartridge(to: 0)
+      _ = film.motion.dropCartridge()
+      film.play(1.5)
+    }
+    let before = film.motion.pose.seat
+    for part in 1...5 {
+      film.motion.dragCartridge(to: depth * Double(part) / 5 + (wasOut ? 0 : 1 - Double(part) / 5))
+      film.play(1.0 / 120)
+    }
+    let hand = film.motion.pose
+    film.motion.cancelDrag()
+    let poses = film.poses(1.5)
+    expectNoJump(poses, from: hand)
+    #expect(poses.last?.seat == before)
+    #expect(knocks(poses) == times)
+    film.motion.cancelDrag()
+    film.play(1.0 / 120)
+    #expect(!film.isMoving, "with nothing in the hand there is nothing to put back")
+  }
+
   private func deepest(_ poses: [ControllerPose]) -> Float { poses.map(\.dockDip).max() ?? 0 }
 
   /// How many times the dock starts to move from rest.

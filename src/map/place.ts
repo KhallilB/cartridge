@@ -1,12 +1,33 @@
 import type { RecordEdit } from "../approvals/model";
 import { type FieldValue, resolveIntBounds, withLimit } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
-import { type PreviewRecord, type RecordRef, numberIn } from "../outcome/model";
+import { type PreviewRecord, type RecordRef, isStillThere, numberIn } from "../outcome/model";
 import { fieldsFor, mergeEdit } from "./draftEdits";
 import { type MapLook, type MapMark, type Square, markKey, refKey } from "./look";
 
 type Edits = readonly RecordEdit[];
 type Fields = RecordEdit["fields"];
+
+/** What the map can light of whoever is picked: their square and path, their sight, or them. */
+export type Lit = "place" | "sight" | "look";
+/** Which of their values the map shows, and as what. */
+export function lightsOf(answer: PreviewRecord): ReadonlyMap<string, Lit> {
+  const { record, outcome } = answer.before;
+  const place = outcome?.place;
+  const parts: readonly (readonly [string | null | undefined, Lit])[] = [
+    [place?.x_field, "place"],
+    [place?.y_field, "place"],
+    [place?.reach_field, "sight"],
+    [outcome?.main.picture?.field, "look"],
+  ];
+  return new Map(
+    parts.flatMap(([field, lit]) =>
+      field && Object.hasOwn(record.fields, field) && isStillThere(answer, field)
+        ? [[field, lit] as const]
+        : [],
+    ),
+  );
+}
 
 /** The value that holds one half of a place, and the numbers it can be. */
 export interface PlaceValue {
@@ -79,6 +100,13 @@ function changedMark(mark: MapMark, to: Square, { changed }: Place): MapMark {
   const isSprite = was.main.picture?.set === mark.picture?.set;
   const picture = isSprite ? (is.main.picture ?? undefined) : mark.picture;
   return { ...mark, ...to, picture, reach: is.place?.reach ?? undefined };
+}
+
+/** Whether an answer has a change that was taken back since. A place is known without one. */
+export function isOutdated({ edits, before }: PreviewRecord, asked: Fields): boolean {
+  const place = before.outcome?.place;
+  const isPlace = (name: string) => name === place?.x_field || name === place?.y_field;
+  return Object.keys(edits).some((name) => !isPlace(name) && !Object.hasOwn(asked, name));
 }
 
 /** Whoever is picked as the game has them, and as your changes do. */

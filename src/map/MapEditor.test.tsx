@@ -2036,9 +2036,9 @@ describe("Moving whoever is picked", () => {
     canvas().focus();
     arrow(canvas(), "Right");
     fireEvent.click(side("Now"));
-    // The next square is counted from where your changes have them.
-    arrow(canvas(), "Right");
-    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 4 across, 4 down"]);
+    // The next square is counted from where they are seen.
+    arrow(canvas(), "Down");
+    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 2 across, 5 down"]);
     fireEvent.click(side("Now"));
     press(2, 4);
     move(3, 5);
@@ -2047,10 +2047,10 @@ describe("Moving whoever is picked", () => {
       ["3", "5"],
     ]);
     fireEvent.keyDown(canvas(), { key: "Escape" });
-    expect([sides(), stands(), boxes()]).toEqual([["true", "false"], HOME, ["4", "4"]]);
+    expect([sides(), stands(), boxes()]).toEqual([["true", "false"], HOME, ["2", "5"]]);
     release(3, 5);
     await type("On the map", "Sight", "5");
-    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 4 across, 4 down"]);
+    expect([sides(), stands()]).toEqual([["false", "true"], "MOSS WARDEN, 2 across, 5 down"]);
     fireEvent.click(side("Now"));
     fireEvent.click(mark("Person 3"));
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
@@ -2083,11 +2083,13 @@ describe("Moving whoever is picked", () => {
     await waitFor(() => expect(isOff("Save")).toBe(false));
     expect(sides()).toEqual(["true", "false"]);
     expect(document.activeElement).toBe(side("Now"));
+    // Another change is left, and that is not one the map shows.
+    await type("In battle", "Level", "20");
+    side("Now").focus();
     await saveElsewhere("people", "lower:1", { x: u8(6) });
     await waitFor(() => expect(sides()).toEqual(NONE));
     expect(stands()).toBe("MOSS WARDEN, 6 across, 6 down");
-    await says("No changes");
-    expect(document.activeElement).toBe(screen.getByText("No changes"));
+    expect(document.activeElement).toBe(await says("1 change, not saved"));
   });
 
   it("offers no other side for a change the map doesn't show", async () => {
@@ -2100,7 +2102,7 @@ describe("Moving whoever is picked", () => {
   });
 
   /** The ends of the picked line of sight, in squares, each time it is painted. */
-  function watchSight() {
+  function watchSight(...widths: number[]) {
     let points: number[][] = [];
     let lines: string[] = [];
     const drawing = {
@@ -2115,7 +2117,10 @@ describe("Moving whoever is picked", () => {
       stroke() {
         const { lineWidth, strokeStyle } = this as { lineWidth?: number; strokeStyle?: string };
         // Everyone else's has a dark edge of that width.
-        const isMine = lineWidth === 3 && !strokeStyle?.startsWith("rgba") && points.length === 4;
+        const isMine =
+          widths.includes(lineWidth ?? 0) &&
+          !strokeStyle?.startsWith("rgba") &&
+          points.length === 4;
         const [x = 0, y = 0] = points[1] ?? [];
         if (isMine) lines.push(`${Math.floor((x - 8) / 32)}, ${Math.floor((y - 22) / 32)}`);
       },
@@ -2129,7 +2134,8 @@ describe("Moving whoever is picked", () => {
   }
 
   it("moves the sight line with the person, and changes it with Sees", async () => {
-    const sees = watchSight();
+    // It is wider while Sees is in hand.
+    const sees = watchSight(3, 5);
     await openMap();
     await pick();
     await waitFor(() => expect(sees()).toBe("6, 4"));
@@ -2150,6 +2156,182 @@ describe("Moving whoever is picked", () => {
     fireEvent.click(button("Discard"));
     await waitFor(() => expect(sees()).toBe("6, 4"));
     document.documentElement.removeAttribute("data-motion");
+  });
+
+  it("goes back to what Sees was as soon as it is discarded, also with a slow preview", async () => {
+    const sees = watchSight(3, 5);
+    let gate: ReturnType<typeof hold> | null = null;
+    await openMap(async (name, _params, usual) => {
+      if (name === "change_preview") await gate?.held;
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "2");
+    await waitFor(() => expect(sees()).toBe("4, 4"));
+    gate = hold();
+    button("Discard").focus();
+    fireEvent.click(button("Discard"));
+    await waitFor(() => expect(sees()).toBe("6, 4"));
+    await type("On the map", "Across", "3");
+    // The answer to Sees is still the last one there is.
+    await waitFor(() => expect(sees()).toBe("7, 4"));
+    await gate.release();
+    await waitFor(() => expect(isOff("Save")).toBe(false));
+    expect(sees()).toBe("7, 4");
+    document.documentElement.removeAttribute("data-motion");
+  });
+
+  it.each(["slow", "failed"])("bends their way halfway, also with a %s preview", async (how) => {
+    const seen: number[][] = [];
+    let [offX, offY] = [0, 0];
+    const drawing = {
+      setTransform: () => {
+        [offX, offY] = [0, 0];
+      },
+      translate: (x: number, y: number) => {
+        [offX, offY] = [x, y];
+      },
+      fillRect(x: number, y: number, width: number) {
+        // The ring of whoever is picked is 2 px larger than a square on each side.
+        const isRing = (this as { globalAlpha?: number }).globalAlpha === 0.22 && width === 36;
+        if (isRing) seen.push([(x + offX - 6) / 32, (y + offY - 20) / 32]);
+      },
+    };
+    const context = new Proxy(drawing as object, {
+      get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as null);
+    let clock = 0;
+    vi.stubGlobal("requestAnimationFrame", (draw: (now: number) => void) =>
+      setTimeout(() => {
+        clock += 1000 / 60;
+        draw(clock);
+      }, 4),
+    );
+    vi.stubGlobal("cancelAnimationFrame", clearTimeout);
+    let isLate = false;
+    await openMap(async (name, _params, usual) => {
+      if (name !== "change_preview" || !isLate) return usual();
+      if (how === "failed") throw { code: "INTERNAL", message: "no answer" };
+      await new Promise((done) => setTimeout(done, 700));
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Across", "9");
+    const across = () => seen.at(-1)?.[0] ?? 0;
+    await waitFor(() => expect(across()).toBe(9));
+    isLate = true;
+    seen.length = 0;
+    fireEvent.click(side("Now"));
+    await waitFor(() => expect(across()).toBeLessThan(8), { interval: 2 });
+    await type("On the map", "Across", "3");
+    await waitFor(() => expect(across()).toBe(3));
+    await new Promise((done) => setTimeout(done, 800));
+    const steps = seen.map(([x = 0], i) => Math.abs(x - (seen[i - 1]?.[0] ?? x)));
+    expect(Math.max(...steps)).toBeLessThan(3);
+    expect(across()).toBe(3);
+  });
+
+  const row = async (name: string) =>
+    (await box("On the map", name)).closest<HTMLElement>(".crt-value-row");
+  /** The values that stand out, by their labels. */
+  const lit = () =>
+    [...sidebar().getByRole("form").querySelectorAll(".crt-value-row[data-pointed]")].map(
+      (each) => each.querySelector(".crt-value-label")?.textContent,
+    );
+
+  it("lights the sight line when Sees is pointed at or focused", async () => {
+    const lights = watchSight(5);
+    await openMap();
+    await pick();
+    const [sight, across] = [await row("Sight"), await row("Across")];
+    if (!sight || !across) throw new Error("no rows");
+    expect(lights()).toBeUndefined();
+    fireEvent.pointerEnter(sight);
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    fireEvent.pointerLeave(sight);
+    await waitFor(() => expect(lights()).toBeUndefined());
+    (await box("On the map", "Sight")).focus();
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    // Pointing elsewhere leaves the light of the box you are in.
+    fireEvent.pointerEnter(across);
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    (await box("In battle", "Level")).focus();
+    await waitFor(() => expect(lights()).toBeUndefined());
+    document.documentElement.removeAttribute("data-motion");
+  });
+
+  it("lights nothing of the battle, also where that has a value of the same name", async () => {
+    await openMap(async (name, _params, usual) => {
+      const reply = (await usual()) as { records: Record<string, never>[] };
+      if (name !== "change_preview") return reply;
+      const records = reply.records.map((record) => {
+        const { before } = record as unknown as {
+          before: { record: { fields: object }; outcome: { place?: object } };
+        };
+        const { place } = before.outcome;
+        if (!place) return record;
+        const fields = { ...before.record.fields, level: u8(4) };
+        const outcome = { ...before.outcome, place: { ...place, reach_field: "level" } };
+        const view = { ...before, record: { ...before.record, fields }, outcome };
+        return { ...record, before: view, after: view };
+      });
+      return { ...reply, records };
+    });
+    await pick();
+    await box("In battle", "Level");
+    fireEvent.pointerMove(canvas(), on(2, 4));
+    expect(lit()).toEqual(["Across", "Down"]);
+  });
+
+  it("offers no other side between a save and the version it makes", async () => {
+    let gate: ReturnType<typeof hold> | null = null;
+    await openMap(async (name, _params, usual) => {
+      if (name === "project_get") await gate?.held;
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "2");
+    await waitFor(() => expect(sides()).toEqual(["false", "true"]));
+    gate = hold();
+    await save();
+    await waitFor(() => expect(sides()).toEqual(NONE));
+    await gate.release();
+    await waitFor(() => expect(stands()).toBe("MOSS WARDEN, 2 across, 4 down"));
+    expect(sides()).toEqual(NONE);
+  });
+
+  it("lets the light go out with the editor", async () => {
+    const lights = watchSight(5);
+    await openMap();
+    await pick();
+    (await box("On the map", "Sight")).focus();
+    await waitFor(() => expect(lights()).toBe("6, 4"));
+    fireEvent.click(sidebar().getByRole("button", { name: "‹ On this map" }));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "On the map" })).toBeNull());
+    await pick();
+    await box("On the map", "Sight");
+    expect(lights()).toBeUndefined();
+    document.documentElement.removeAttribute("data-motion");
+  });
+
+  it("lights the values when the person is pointed at", async () => {
+    await openMap();
+    await pick();
+    await box("On the map", "Sight");
+    expect(lit()).toEqual([]);
+    fireEvent.pointerMove(canvas(), on(2, 4));
+    // Everything the map shows of them, and nothing of their battle.
+    expect(lit()).toEqual(["Across", "Down", "Sight"]);
+    fireEvent.pointerMove(canvas(), on(5, 6));
+    expect(lit()).toEqual([]);
+    fireEvent.pointerMove(canvas(), on(2, 4));
+    fireEvent.pointerLeave(canvas());
+    expect(lit()).toEqual([]);
+    mark("MOSS WARDEN").focus();
+    await waitFor(() => expect(lit()).toEqual(["Across", "Down", "Sight"]));
+    canvas().focus();
+    await waitFor(() => expect(lit()).toEqual([]));
   });
 
   it("lets no agent take the map away from under a drag", async () => {

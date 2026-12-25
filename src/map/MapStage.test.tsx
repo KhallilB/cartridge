@@ -1896,6 +1896,72 @@ describe("Moving someone on the stage", () => {
     stop();
   });
 
+  /** Lets frames pass, and gives where they were painted. A long way takes 2.6 squares at most. */
+  const walked = (stands: () => { x: number; y: number }, frames: number) =>
+    Array.from({ length: frames }, () => {
+      const before = stands();
+      frame();
+      const now = stands();
+      expect(Math.abs(now.x - before.x) + Math.abs(now.y - before.y)).toBeLessThan(3);
+      return now;
+    });
+  const LEFT = {
+    ...mark("1", 14, 15),
+    picture: { set: "crew", id: 16, label: "Porter", field: null },
+  };
+
+  it.each([0, 3, 90])(
+    "bends their way when it changes halfway, and what it comes to is known %s frames later",
+    async (later) => {
+      const { show, stands } = await changed({ x: 27, y: 17 });
+      show("now");
+      walked(stands, 6);
+      expect(stands().x).toBeGreaterThan(21);
+      show("after", { after: LEFT });
+      walked(stands, later);
+      show("after", { after: { ...LEFT, reach: { squares: 2, directions: ["up"] } } });
+      walked(stands, 90);
+      settle();
+      expect(stands()).toEqual(near({ x: 14, y: 15 }));
+      // And again on the other side.
+      show("now");
+      walked(stands, 4);
+      show("now", { after: { ...LEFT, x: 30 } });
+      walked(stands, 90);
+      expect(stands()).toEqual(near(HOME));
+    },
+  );
+
+  it("stays on the path when something else is drawn halfway", async () => {
+    const { show, stands } = await changed();
+    show("now");
+    const seen = walked(stands, 3);
+    for (let i = 0; i < 12; i++) {
+      show("now");
+      seen.push(...walked(stands, 1));
+    }
+    expect(seen.every(({ x, y }) => Math.abs(x - 23) < 0.01 || Math.abs(y - 15) < 0.01)).toBe(true);
+    expect(seen.some(({ x }) => x > 20.5 && x < 22.5)).toBe(true);
+  });
+
+  it("goes straight to a new place, and takes the path only between Now and After", async () => {
+    const { show, stands } = await changed(HOME);
+    show("after", { after: { ...LEFT, y: 21 } });
+    const seen = walked(stands, 8);
+    expect(seen.some(({ x, y }) => x < 19 && y > 16)).toBe(true);
+  });
+
+  it("has the sprite of the other side before that is shown", async () => {
+    const { show } = await changed();
+    const picture = { set: "crew", id: 32, label: "Diver", field: null };
+    const after = { ...mark("1", 23, 17), picture };
+    show("now", { after });
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    show("after", { after });
+    frame();
+    expect(copies.at(-1)?.from.height).toBe(32);
+  });
+
   it("shows the ghost and path with reduced motion", async () => {
     const { show, stands, old } = await changed();
     document.documentElement.dataset.motion = "reduced";
@@ -1921,6 +1987,10 @@ describe("Moving someone on the stage", () => {
     expect(x).toBeLessThan(23);
     expect(x).toBeGreaterThan(20.5);
     expect([found(x, 15), found(24, 15)]).toEqual([["Person 1"], []]);
+    // Nearly home they are over their ghost, and still one person.
+    for (let i = 0; i < 40 && stands().x > 20.3; i++) frame();
+    expect(stands().x).toBeGreaterThan(20.01);
+    expect(found(20, 15)).toEqual(["Person 1"]);
   });
 
   it("drags them from where they are caught, and the map from the ghost", async () => {
@@ -1964,6 +2034,47 @@ describe("Moving someone on the stage", () => {
     await act(() => vi.advanceTimersByTimeAsync(20));
     settle();
     expect(copies.map(({ from }) => from.height)).toEqual([16, 32]);
+  });
+
+  it("doesn't count someone over the ghost as them, but does count a drag", async () => {
+    const { canvas, store } = await changed({ x: 24, y: 15 }, mark("2", 20, 15));
+    const pointed = () => store.getSnapshot().pointed;
+    fireEvent.pointerMove(canvas, { pointerType: "mouse", ...on(20, 15) });
+    expect(pointed()).toBe(false);
+    press(canvas, 24, 15);
+    // They follow on a spring, so the pointer is ahead of them.
+    move(canvas, 30, 10);
+    expect(pointed()).toBe(true);
+  });
+
+  it("tells when they are pointed at, by where they are painted and by their button", async () => {
+    const { canvas, show, store } = await changed({ x: 24, y: 15 });
+    const pointed = () => store.getSnapshot().pointed;
+    const at = (x: number, y: number) => {
+      fireEvent.pointerMove(canvas, { pointerType: "mouse", ...on(x, y) });
+      return pointed();
+    };
+    expect(pointed()).toBe(false);
+    // Themselves, their ghost, nobody and someone else.
+    expect([at(24, 15), at(20, 15), at(22, 15), at(5, 5)]).toEqual([true, true, false, false]);
+    // They walk off under a pointer that stays.
+    expect(at(24, 15)).toBe(true);
+    show("now");
+    settle();
+    expect(pointed()).toBe(false);
+    show("after");
+    settle();
+    expect(pointed()).toBe(true);
+    fireEvent.pointerLeave(canvas);
+    expect(pointed()).toBe(false);
+    const button = screen.getByRole("button", { name: /^Person 1/ });
+    act(() => button.focus());
+    expect(pointed()).toBe(true);
+    act(() => screen.getByRole("button", { name: /^Person 2/ }).focus());
+    expect(pointed()).toBe(false);
+    act(() => button.focus());
+    cleanup();
+    expect(pointed()).toBe(false);
   });
 
   it("moves the picked person with the arrow keys, from the map and from their own button", () => {

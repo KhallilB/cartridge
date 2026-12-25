@@ -15,7 +15,7 @@ import {
   memberName,
   withTitles,
 } from "./model";
-import { useHighlight } from "./useHighlight";
+import { type Highlight, useHighlight } from "./useHighlight";
 import { useSlow } from "./useSlow";
 
 export interface RecordChangeProps
@@ -45,6 +45,8 @@ export interface RecordChangeProps
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
   readonly onChange: (field: string, value: FieldValue) => void;
+  /** For an owner that shows the values somewhere else too. */
+  readonly highlight?: Highlight;
   /** What to show under the number of others who change too. */
   readonly others?: (shared: Shared) => ReactNode;
 }
@@ -67,7 +69,8 @@ export function RecordChange(p: RecordChangeProps) {
   const { schema, preview, failed, locked, only, updating = false, waiting = false } = p;
   const { before, after } = preview;
   const error = failed === null ? preview.error : null;
-  const highlight = useHighlight();
+  const own = useHighlight();
+  const highlight = p.highlight ?? own;
   const slow = useSlow(updating, JSON.stringify(p.values));
   const [opening, setOpening] = useState<{ readonly field: string } | null>(null);
 

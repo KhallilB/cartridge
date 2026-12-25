@@ -21,7 +21,8 @@ import { SharedPeople } from "./SharedPeople";
 import { fieldsFor } from "./draftEdits";
 import { type MapLook, refKey } from "./look";
 import { type MapStore, useMapState } from "./mapStore";
-import { type Place, placeFields, readPlace } from "./place";
+import { type Place, isOutdated, placeFields, readPlace } from "./place";
+import { useMapLights } from "./useMapLights";
 
 type Edits = readonly RecordEdit[];
 
@@ -205,7 +206,7 @@ export function MapEditor(p: MapEditorProps) {
   const self = now?.answers[0];
   const kind = schemaOf(p.person);
   const readAt = now?.rev ?? rev;
-  const hasEdits = now?.asked[0] !== undefined && isAny(now.asked[0]);
+  const isOld = self !== undefined && isOutdated(self, now?.asked[0]?.fields ?? {});
   const isLocked = locked || !editCap.editable;
   const place = useMemo((): Place | null | undefined => {
     if (!self || !kind) return unreadable === null ? undefined : null;
@@ -214,9 +215,10 @@ export function MapEditor(p: MapEditorProps) {
     // What was just saved is no change either, though the version on screen lacks it.
     const has = fieldsFor(kept, read.ref);
     const [x, y] = [read.x, read.y].map((of) => ({ ...of, base: has[of.field] ?? of.base }));
-    const changed = hasEdits ? self : undefined;
+    const changed = isOld ? undefined : self;
     return x && y ? { ...read, x, y, rev: readAt, locked: isLocked, changed } : null;
-  }, [self, hasEdits, kind, width, height, kept, readAt, isLocked, unreadable]);
+  }, [self, isOld, kind, width, height, kept, readAt, isLocked, unreadable]);
+  const highlight = useMapLights(store, self);
   const personKey = refKey(p.person);
   // Before anything is drawn, so that the map and the boxes never disagree.
   useLayoutEffect(
@@ -390,6 +392,7 @@ export function MapEditor(p: MapEditorProps) {
             pictures={{ client, projectId, rev: now?.rev ?? rev }}
             errors={errors}
             source="you"
+            highlight={i === 0 ? highlight : undefined}
             locked={!editCap.editable || locked}
             waiting={editCap.editable && locked}
             saved={false}

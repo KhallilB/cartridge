@@ -5,7 +5,7 @@ import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
 import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
 import type { Square } from "./look";
-import { type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
+import { type Lit, type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
 /** Someone or something on a map. `key` is its `markKey`. */
 export interface Pick {
@@ -20,6 +20,8 @@ export interface Drag {
   readonly key: string;
   readonly from: Square;
   readonly to: Square;
+  /** They left their square, and are moved also if they are dropped back on it. */
+  readonly away?: true;
   /** Let go before it was known whether they can be moved. */
   readonly dropped?: boolean;
 }
@@ -46,6 +48,10 @@ export interface MapState {
   readonly drag: Drag | null;
   /** Whether the map has whoever is picked as the game does, or as your changes do. */
   readonly showing: "now" | "after";
+  /** What the values pointed at in the editor are on the map. */
+  readonly lit: readonly Lit[];
+  /** Whether whoever is picked is pointed at on the map. */
+  readonly pointed: boolean;
 }
 
 export type MapAction =
@@ -75,6 +81,8 @@ export type MapAction =
   | { readonly type: "dragCancel" }
   | { readonly type: "nudge"; readonly dx: number; readonly dy: number }
   | { readonly type: "show"; readonly showing: MapState["showing"] }
+  | { readonly type: "light"; readonly lit: MapState["lit"] }
+  | { readonly type: "pointAt"; readonly on: boolean }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
       readonly type: "rest";
@@ -101,6 +109,8 @@ const CLOSED: MapState = {
   place: undefined,
   drag: null,
   showing: "after",
+  lit: [],
+  pointed: false,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -119,7 +129,7 @@ export const freePlace = ({ place }: MapState) => (place && !place.locked ? plac
 /** Writes the drag into the draft, once it is known which values that takes. */
 function finish(state: MapState): MapState {
   const { drag, draft } = state;
-  if (!drag || sameSquare(drag.from, drag.to)) return withDrag(state, null);
+  if (!drag || (!drag.away && sameSquare(drag.from, drag.to))) return withDrag(state, null);
   if (state.place === undefined) return withDrag(state, { ...drag, dropped: true });
   const place = freePlace(state);
   const left = withDrag(state, null);
@@ -182,22 +192,27 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       const { drag, place } = state;
       if (!drag || drag.dropped) return state;
       const to = place ? nearest(place, action.to) : action.to;
-      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to });
+      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to, away: true });
     }
     case "dragEnd":
       return finish(state);
     case "dragCancel":
       return withDrag(state, null);
     case "nudge": {
-      const { draft } = state;
+      const { draft, showing } = state;
       const place = freePlace(state);
       if (!place || state.drag) return state;
-      const at = standsAt(place, draft);
+      // From where they are seen, which is not where the changes put them on Now.
+      const at = standsAt(place, showing === "now" ? [] : draft);
       const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
       return sameSquare(at, to) ? state : withChange(state, moveTo(draft, place, to));
     }
     case "show":
       return show(state, action.showing);
+    case "light":
+      return `${action.lit}` === `${state.lit}` ? state : { ...state, lit: action.lit };
+    case "pointAt":
+      return action.on === state.pointed ? state : { ...state, pointed: action.on };
     case "follow":
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {
@@ -224,7 +239,10 @@ export function createMapStore(): MapStore {
       };
     },
     dispatch(action) {
-      state = mapReducer(state, action);
+      const next = mapReducer(state, action);
+      // Some are asked for on every frame, and mostly change nothing.
+      if (next === state) return;
+      state = next;
       for (const listener of listeners) listener();
     },
   };

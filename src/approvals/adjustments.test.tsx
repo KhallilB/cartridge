@@ -226,6 +226,8 @@ const gate = () => {
   const answer = new Promise<void>((pass, fail) => {
     settle = { pass, fail };
   });
+  // It can fail before anyone waits for it. Whoever does still hears of it.
+  answer.catch(() => {});
   return { ...settle, wait: () => answer };
 };
 const BUSY = { code: "INTERNAL", message: "disk is full" };

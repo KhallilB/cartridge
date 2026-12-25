@@ -339,7 +339,7 @@ public struct ControllerMap: Codable, Equatable, Sendable { public static let ni
 public struct InputMixer { public init()
   public mutating func touch(_: KeySet, at time: Double)        // a tap lasts at least 0.080 s
   public mutating func pad(_: PadState?, map: ControllerMap)
-  public mutating func holdUntilReleased()          // ignore everything until all buttons are up
+  public mutating func holdUntilReleased()          // the screen, controller and keyboard each wait until let go
   public mutating func keys(at time: Double) -> KeySet; public var actions: Set<AppAction> { get } }
 ```
 
@@ -358,10 +358,10 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
 
 ```swift
 @MainActor @Observable public final class GameSession {
-  public init(game: Data, files: SaveFiles)
+  public init(game: Data, files: SaveFiles) throws   // a file that can't be read stops it, so no blank save replaces it
   public var input: InputMixer                    // the screen and the watcher write here
   public private(set) var state: State            // .playing, .paused(PauseReason)
-  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside
+  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside, .notKept
   public func resume(); public func pause(_ reason: PauseReason)
   public var speed: Int                           // 1, 2, 4
   public func leaveForeground()                   // returns after the files are written
@@ -377,7 +377,9 @@ public struct SaveFiles: Sendable { public init(folder: URL)
   public func load(gameSHA256: Data) throws -> Loaded }        // the newest good save, and a moment to go on from
 ```
 
-`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.
+`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back. The moment is written first, since it holds the save too.
+
+The save is written when the app stops being in front, not every two seconds as on the desktop. A crash in the middle of play loses that sitting's progress.
 
 Both files carry a number inside what the checksum covers, and the next one written is higher than any read. A save and a moment written together share theirs. `load` gives the newest good save, even one found only inside a moment for another version of the game or another emulator. It offers the moment only when no save is newer. A damaged file is set aside as `….damaged-1`, and a moment that can't run here as `moment.other-1`, once a save found only inside it is on disk as `save`. Nothing is deleted.
 

@@ -78,6 +78,7 @@ public enum PauseReason: Equatable, Sendable {
         try core.resume(moment)
         // A moment holds no picture. Play one frame for it, then go back.
         core.run(keys: [])
+        core.dropSound()
         try core.resume(moment)
         return
       } catch {

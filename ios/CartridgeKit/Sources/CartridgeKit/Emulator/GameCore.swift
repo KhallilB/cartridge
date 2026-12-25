@@ -42,6 +42,11 @@ public final class GameCore {
     cc_read_sound(core, samples.baseAddress, samples.count / 2)
   }
 
+  /// Throws away the sound made so far.
+  func dropSound() {
+    withUnsafeTemporaryAllocation(of: Int16.self, capacity: 2048) { while readSound(into: $0) > 0 {} }
+  }
+
   public func saveState() throws(GameCoreError) -> Data {
     var state = Data(count: cc_state_size(core))
     let saved = state.withUnsafeMutableBytes {

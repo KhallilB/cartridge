@@ -355,6 +355,18 @@ private let counter = Data(
     try await waitUntil { sound == nil }
   }
 
+  @Test func comingBackPlaysNoSoundFromTheFrameShownWhileWaiting() async throws {
+    let first = try open(Data(tone))
+    first.session.resume()
+    try await first.play(20)
+    first.session.leaveForeground()
+    let second = try open(Data(tone))
+    second.session.resume()
+    try await second.play()
+    let pairs = soundWaiting(in: second.session).count / 2 - 2009  // the silence it starts on
+    #expect(abs(pairs - 803) < 40, "one frame's sound, not two")
+  }
+
   @Test func theDrawingThreadNeverSeesHalfAPicture() async throws {
     let screen = try open(counter)
     let session = screen.session

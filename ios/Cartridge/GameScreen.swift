@@ -37,10 +37,13 @@ private struct OpenGame: View {
         size: CGSize(
           width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom),
         safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
-      let frame = layout.gameFrame
+      let isAttached = player.controllers.active != nil
+      let frame = isAttached ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
+        TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
         GameView(picture: picture, frame: frame, report: report)
         Group {
+          if case .paused(let reason) = session.state { paused(reason) }
           if let notice = session.notice { news(notice).frame(maxHeight: .infinity, alignment: .top) }
         }
         .frame(width: frame.width, height: frame.height)
@@ -50,7 +53,13 @@ private struct OpenGame: View {
     }
     .onChange(of: session.state, initial: true) {
       player.follow()
+      if case .paused(let reason) = session.state, reason != .leftApp {
+        AccessibilityNotification.Announcement(words(reason)).post()
+      }
     }
+    #if DEBUG
+      .overlay { PretendController() }
+    #endif
   }
 
   private var report: () -> String? {
@@ -59,6 +68,23 @@ private struct OpenGame: View {
     #else
       { nil }
     #endif
+  }
+
+  private func paused(_ reason: PauseReason) -> some View {
+    VStack(spacing: 8) {
+      Text(words(reason)).font(.title3.bold())
+      Text("Tap the screen or press any key to play on.").font(.subheadline)
+    }
+    .multilineTextAlignment(.center)
+    .padding()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(.black.opacity(0.7))
+    .accessibilityElement(children: .combine)
+    .allowsHitTesting(false)
+  }
+
+  private func words(_ reason: PauseReason) -> String {
+    reason == .controllerLeft ? "Paused. Your controller disconnected." : "Paused"
   }
 
   private func news(_ notice: GameSession.Notice) -> some View {

@@ -29,6 +29,9 @@ import SwiftUI
   }
 
   private(set) var state = State.opening
+  let controllers = ControllerWatcher(source: SystemPads())
+  /// The keys held may have changed.
+  @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
 
@@ -48,6 +51,7 @@ import SwiftUI
       let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder))
       picture.start(session)
       state = .open(session, picture)
+      watchControllers()
       if isInFront { playOn() }
     } catch {
       state = .failed(Self.words(for: error))
@@ -71,7 +75,34 @@ import SwiftUI
     return isSave ? "Your save can't be read right now. The game won't start without it." : "The game couldn't start."
   }
 
-  private func playOn() {
+  private func watchControllers() {
+    controllers.onState = { [weak self] pad in
+      let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
+      self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
+    }
+    controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
+    controllers.onLeft = { [weak self] in self?.pause(.controllerLeft) }
+    controllers.start()
+  }
+
+  /// Any key plays on, but one held since before the pause must be let go first.
+  func press(_ change: (inout InputMixer) -> Void) {
+    guard let session else { return }
+    change(&session.input)
+    if !isPlaying, !heldKeys.isEmpty { playOn() }
+    onKeys()
+  }
+
+  var heldKeys: KeySet {
+    var input = session?.input ?? InputMixer()
+    return input.keys(at: CACurrentMediaTime())
+  }
+
+  var isPlaying: Bool { session?.state == .playing }
+
+  func pause(_ reason: PauseReason) { session?.pause(reason) }
+
+  func playOn() {
     guard isInFront else { return }
     session?.resume()
   }

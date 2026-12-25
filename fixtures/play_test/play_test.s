@@ -231,8 +231,7 @@ squares:
     .byte   32, 76              @ Down
     .byte   216, 8              @ R
     .byte   8, 8                @ L
-    .byte   0
-    .balign 4, 0
+    .word   0                   @ a whole word, because clang versions pad code differently
 
 draw_dot:                       @ r4 colour
     mov     r0, r8
@@ -354,4 +353,4 @@ save_command:                   @ r0 command, r1 where it goes
     bx      lr
 
     .pool
-    .balign 2048, 0             @ mGBA takes any size but a power of two for a bad copy
+    .org    2048                @ mGBA takes any size but a power of two for a bad copy

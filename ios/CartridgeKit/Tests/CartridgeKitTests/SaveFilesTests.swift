@@ -75,6 +75,20 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     }
   }
 
+  /// An ordinary leave, and then another version of the game or of the app.
+  @Test(arguments: MadeFor.allCases) func aSaveAndAMomentWrittenTogetherBothCount(madeFor: MadeFor) throws {
+    try folder.files.write(moment: moment(madeFor, save: new), number: 5)
+    try folder.files.write(save: new, number: 5)
+    let (save, whole) = (folder.bytes("save"), folder.bytes("moment"))
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == new && kept.number == 5)
+    #expect(!kept.saveSetAside && !kept.momentSetAside)
+    #expect(kept.moment == (madeFor == .thisGame ? moment(save: new) : nil))
+    #expect(folder.bytes("save") == save, "not written again")
+    #expect(folder.bytes(madeFor == .thisGame ? "moment" : "moment.other-1") == whole)
+    #expect(folder.names.count == 2)
+  }
+
   @Test(arguments: MadeFor.allCases) func aNewerSaveBeatsAnOlderMoment(madeFor: MadeFor) throws {
     try folder.files.write(moment: moment(madeFor, save: old), number: 4)
     try folder.files.write(save: new, number: 5)

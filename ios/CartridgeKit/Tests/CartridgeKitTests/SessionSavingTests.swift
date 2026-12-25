@@ -117,6 +117,24 @@ private let neverSettles = Data(
     #expect(screen.session.notice == nil)
   }
 
+  @Test func aSessionThatEndsDuringAWriteStillKeepsTheSave() async throws {
+    weak var ended: GameSession?
+    do {
+      let screen = try open()
+      ended = screen.session
+      screen.session.resume()
+      screen.session.input.touch(.a, at: 0)
+      try await screen.play(5)
+      try await look(screen)
+      let gate = blockQueue()
+      try await screen.playToTheNextLook()
+      #expect(folder.names.isEmpty, "the write is waiting")
+      DispatchQueue.global().asyncAfter(deadline: .now() + 0.1) { gate.signal() }
+    }
+    #expect(ended == nil)
+    #expect(try onDisk().save?.first == 0x5A, "ending waited for it")
+  }
+
   @Test func aFailedWriteIsSaidAndTriedAgain() async throws {
     let screen = try open()
     let inTheWay = folder.url.appending(path: "save.new")

@@ -169,6 +169,20 @@ const savesAs = (id: string) =>
   });
 
 describe("SchemaInspector", () => {
+  it("says who else changes with a record before anything is edited", () => {
+    render(
+      <SchemaInspector
+        projectId="p1"
+        rev={2}
+        schema={SPELL_SCHEMA}
+        record={SPELL_RECORD}
+        shared={{ text: "2 other wardens change too", records: [] }}
+        capabilities={EDITABLE_CAPS}
+      />,
+    );
+    expect(screen.getAllByText("2 other wardens change too")).toHaveLength(1);
+  });
+
   it("renders both trainer-style and generic homebrew schemas purely from EntitySchema", () => {
     const { rerender } = render(
       <SchemaInspector

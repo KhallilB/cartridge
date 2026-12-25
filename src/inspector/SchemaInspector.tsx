@@ -9,7 +9,7 @@ import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
-import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model";
+import { type Outcome, type PreviewRecord, type RecordView, isStillThere } from "../outcome/model";
 import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
@@ -57,6 +57,8 @@ export interface SchemaInspectorProps {
   readonly ownNames?: RecordDetail["names"];
   /** What the record looks like in the game, as it is saved. */
   readonly outcome?: Outcome | null;
+  /** Other records that change along with this one. */
+  readonly shared?: RecordView["shared"];
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
@@ -138,7 +140,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const shown: PreviewRecord = answer ?? {
     schema_id: p.schema.id,
     entity_id: p.record.id,
-    before: { record: p.record, names: p.ownNames ?? {}, limits, outcome: p.outcome ?? null },
+    before: {
+      record: p.record,
+      names: p.ownNames ?? {},
+      limits,
+      outcome: p.outcome ?? null,
+      shared: p.shared,
+    },
     after: null,
     notes: [],
     error: null,

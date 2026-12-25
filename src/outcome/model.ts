@@ -42,9 +42,44 @@ export interface OutcomePiece {
   readonly details: readonly OutcomePart[];
 }
 
+export interface RecordRef {
+  readonly schema_id: string;
+  readonly id: string;
+}
+
+const DIRECTIONS = ["up", "down", "left", "right"] as const;
+export type Direction = (typeof DIRECTIONS)[number];
+
+export interface Reach {
+  readonly squares: number;
+  readonly directions: readonly Direction[];
+}
+
+/** Where a record stands on a map, and which of its values say so. */
+export interface OutcomePlace {
+  readonly map: RecordRef;
+  readonly map_name: string;
+  readonly x: number;
+  readonly y: number;
+  readonly x_field: string;
+  readonly y_field: string;
+  readonly reach: Reach | null;
+  readonly reach_field: string | null;
+}
+
+/** Other records that change along with this one. The list may include this one. */
+export interface Shared {
+  readonly text: string;
+  readonly records: readonly RecordRef[];
+}
+
 export interface Outcome {
   readonly main: OutcomePiece;
   readonly members: readonly OutcomePiece[];
+  readonly place?: OutcomePlace;
+  readonly linked?: RecordRef;
+  /** Why a link that should exist can't be shown. */
+  readonly link_problem?: string;
 }
 
 export interface FieldOffer {
@@ -60,6 +95,7 @@ export interface OutcomeNote {
 
 export interface RecordView extends RecordDetail {
   readonly outcome: Outcome | null;
+  readonly shared?: Shared;
 }
 
 export interface PreviewRecord {
@@ -128,13 +164,18 @@ export const memberName = (group: string | null | undefined, member: number): st
 
 /** The same outcome with a name in place of every blank title. */
 export function withTitles(
-  { main, members }: Outcome,
+  outcome: Outcome,
   record: string,
   memberAt: (member: number) => string,
 ): Outcome {
+  const { main, members } = outcome;
   const named = (piece: OutcomePiece, name: string): OutcomePiece =>
     piece.title.text.trim() ? piece : { ...piece, title: { ...piece.title, text: name } };
-  return { main: named(main, record), members: members.map((m, i) => named(m, memberAt(i))) };
+  return {
+    ...outcome,
+    main: named(main, record),
+    members: members.map((m, i) => named(m, memberAt(i))),
+  };
 }
 
 const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
@@ -176,11 +217,58 @@ function readPiece(raw: unknown): OutcomePiece | null {
   return { picture, title, details };
 }
 
+const readRef = (raw: unknown): RecordRef | null =>
+  isObj(raw) && typeof raw.schema_id === "string" && typeof raw.id === "string"
+    ? { schema_id: raw.schema_id, id: raw.id }
+    : null;
+
+const readDirection = (raw: unknown): Direction | null =>
+  DIRECTIONS.find((direction) => direction === raw) ?? null;
+
+function readReach(raw: unknown): Reach | null {
+  if (!isObj(raw) || !isCount(raw.squares)) return null;
+  const directions = each(raw.directions, readDirection);
+  return directions ? { squares: raw.squares, directions } : null;
+}
+
+function readPlace(raw: unknown): OutcomePlace | null {
+  if (!isObj(raw)) return null;
+  const { map_name, x, y, x_field, y_field, reach_field = null } = raw;
+  const map = readRef(raw.map);
+  const reach = readReach(raw.reach);
+  if (!map || typeof map_name !== "string" || !isCount(x) || !isCount(y)) return null;
+  if (typeof x_field !== "string" || typeof y_field !== "string") return null;
+  if ((!reach && (raw.reach ?? null) !== null) || !isTextOrNull(reach_field)) return null;
+  return { map, map_name, x, y, x_field, y_field, reach, reach_field };
+}
+
+const readShared = (raw: unknown): Shared | null => {
+  if (!isObj(raw) || typeof raw.text !== "string") return null;
+  const records = each(raw.records, readRef);
+  return records ? { text: raw.text, records } : null;
+};
+
+const readText = (raw: unknown): string | null => (typeof raw === "string" ? raw : null);
+
+/** Undefined when it is missing or null, and null when it can't be read. */
+const optional = <T>(raw: unknown, read: (value: unknown) => T | null): T | null | undefined =>
+  (raw ?? null) === null ? undefined : read(raw);
+
 function readOutcome(raw: unknown): Outcome | null {
   if (!isObj(raw)) return null;
   const main = readPiece(raw.main);
   const members = each(raw.members, readPiece);
-  return main && members ? { main, members } : null;
+  const place = optional(raw.place, readPlace);
+  const linked = optional(raw.linked, readRef);
+  const link_problem = optional(raw.link_problem, readText);
+  if (!main || !members || place === null || linked === null || link_problem === null) return null;
+  return {
+    main,
+    members,
+    ...(place && { place }),
+    ...(linked && { linked }),
+    ...(link_problem !== undefined && { link_problem }),
+  };
 }
 
 export function parseRecordView(raw: unknown): ParseResult<RecordView> {
@@ -189,7 +277,9 @@ export function parseRecordView(raw: unknown): ParseResult<RecordView> {
   const rawOutcome = isObj(raw) ? (raw.outcome ?? null) : null;
   const outcome = readOutcome(rawOutcome);
   if (rawOutcome !== null && !outcome) return { ok: false, error: "invalid outcome" };
-  return { ok: true, value: { ...detail.value, outcome } };
+  const shared = optional(isObj(raw) ? raw.shared : null, readShared);
+  if (shared === null) return { ok: false, error: "invalid shared list" };
+  return { ok: true, value: { ...detail.value, outcome, ...(shared && { shared }) } };
 }
 
 function readNote(raw: unknown): OutcomeNote | null {

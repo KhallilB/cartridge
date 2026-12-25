@@ -951,3 +951,146 @@ describe("RecordChange", () => {
     expect(level().value).toBe("8");
   });
 });
+
+describe("RecordChange for someone on a map", () => {
+  const MAP = "Bellwater Orchard, Lower Terraces";
+  const WARDEN: EntitySchema = {
+    id: "wardens",
+    label: "Wardens",
+    fields: [u8("across_at", "Across"), u8("down_at", "Down")],
+  };
+  const PROBLEM = "This warden's duel can't be read";
+  const SHARED = "2 other wardens change too";
+  const stands = (across: number, down = 7, extra: Partial<Outcome> = {}): RecordView => ({
+    record: {
+      schema_id: "wardens",
+      id: "0",
+      fields: { across_at: num(across), down_at: num(down) },
+    },
+    names: {},
+    limits: {},
+    outcome: {
+      main: { picture: null, title: { text: "Tansy", field: null }, details: [] },
+      members: [],
+      place: {
+        map: { schema_id: "areas", id: "3" },
+        map_name: MAP,
+        x: across,
+        y: down,
+        x_field: "across_at",
+        y_field: "down_at",
+        reach: null,
+        reach_field: null,
+      },
+      ...extra,
+    },
+  });
+  const showWarden = (across: number, more: Overrides = {}) =>
+    show({
+      schema: WARDEN,
+      before: stands(11),
+      after: stands(across),
+      values: { across_at: num(across), down_at: num(7) },
+      ...more,
+    });
+  const marked = (figure: string, text: string) =>
+    side(figure).getByText(text).closest("[data-changed]") !== null;
+  const times = (text: string) => screen.queryAllByText(text).length;
+
+  it("shows a move as two places, and marks only what moved", () => {
+    showWarden(12);
+    expect(side("Now").getByText(MAP)).toBeTruthy();
+    expect(side("Now").getByText("11 across")).toBeTruthy();
+    expect(side("Now").getByText("7 down")).toBeTruthy();
+    expect(side("After").getByText("7 down")).toBeTruthy();
+    expect(marked("After", "12 across")).toBe(true);
+    expect(marked("After", "7 down")).toBe(false);
+    expect(marked("After", MAP)).toBe(false);
+  });
+
+  it("opens Across and Down from where someone stands", async () => {
+    showWarden(11);
+    for (const [name, box] of [
+      [/^11 across, change across$/, "Across"],
+      [/^7 down, change down$/, "Down"],
+    ] as const) {
+      fireEvent.click(part(name));
+      const input = screen.getByRole("textbox", { name: box });
+      await waitFor(() => expect(document.activeElement).toBe(input));
+    }
+  });
+
+  it("says once that a fight can't be read", () => {
+    const extra = { link_problem: PROBLEM };
+    const { update } = showWarden(12, {
+      before: stands(11, 7, extra),
+      after: stands(12, 7, extra),
+    });
+    expect(times(PROBLEM)).toBe(1);
+    // An After without the problem has mended it.
+    update({
+      schema: WARDEN,
+      before: stands(11, 7, extra),
+      after: stands(12),
+      values: { across_at: num(12), down_at: num(7) },
+    });
+    expect(times(PROBLEM)).toBe(0);
+  });
+
+  it("keeps saying that a fight can't be read when After has no result", () => {
+    const shared = (text: string) => ({ text, records: [] });
+    showWarden(12, {
+      before: { ...stands(11, 7, { link_problem: PROBLEM }), shared: shared(SHARED) },
+      after: { ...stands(12), outcome: null, shared: shared("3 other wardens change too") },
+    });
+    expect(times(PROBLEM)).toBe(1);
+    // Who else changes is known without a result, so it is still After's.
+    expect([times(SHARED), times("3 other wardens change too")]).toEqual([0, 1]);
+  });
+
+  it("makes room for a place that only After has", () => {
+    const makesRoom = () => document.querySelector(".crt-record-change[data-place]") !== null;
+    const before = stands(11, 7, { place: undefined });
+    const { update } = showWarden(12, { before });
+    expect(side("After").getByText("12 across")).toBeTruthy();
+    expect(makesRoom()).toBe(true);
+    const values = { across_at: num(11), down_at: num(7) };
+    update({ schema: WARDEN, before, after: before, values });
+    expect(makesRoom()).toBe(false);
+  });
+
+  it("says once that a change reaches others", () => {
+    const shared = (view: RecordView, text: string): RecordView => ({
+      ...view,
+      shared: { text, records: [{ schema_id: "wardens", id: "0" }] },
+    });
+    const after = shared(stands(12), "3 other wardens change too");
+    const before = shared(stands(11), SHARED);
+    const { update } = showWarden(12, { before, after });
+    expect([times(SHARED), times("3 other wardens change too")]).toEqual([0, 1]);
+    expect(result().queryByRole("button", { name: /other wardens/ })).toBeNull();
+
+    const values = { across_at: num(12), down_at: num(7) };
+    update({ schema: WARDEN, before, after, values, failed: "The game file can't be read" });
+    expect([times(SHARED), times("3 other wardens change too")]).toEqual([1, 0]);
+  });
+
+  it("says that a change reaches others even without a result", () => {
+    const view = { ...stands(11), outcome: null, shared: { text: SHARED, records: [] } };
+    showWarden(11, { before: view, after: view });
+    expect(times(SHARED)).toBe(1);
+  });
+
+  it("says where someone ends up in the spoken summary", () => {
+    vi.useFakeTimers();
+    try {
+      showWarden(12);
+      act(() => vi.advanceTimersByTime(1000));
+      expect(result().getByRole("status").textContent).toBe(
+        `After: Tansy, ${MAP}, 12 across, 7 down`,
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

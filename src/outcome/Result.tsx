@@ -9,6 +9,7 @@ import {
   type OutcomePart,
   type OutcomePicture,
   type OutcomePiece,
+  type OutcomePlace,
   partInWords,
 } from "./model";
 import { type PictureSource, usePictures } from "./usePictures";
@@ -137,6 +138,50 @@ function Piece({ piece, was, compared, links, titleClass, pictures }: PieceProps
   );
 }
 
+const squaresOf = ({ x, y, x_field, y_field }: OutcomePlace) => [
+  { field: x_field, at: x, text: `${x} across` },
+  { field: y_field, at: y, text: `${y} down` },
+];
+
+interface PlaceProps {
+  readonly place: OutcomePlace;
+  /** Where it stood before the change. */
+  readonly was?: OutcomePlace;
+  readonly compared: boolean;
+  readonly links?: PartLinks;
+}
+
+/** The map, and how far across and down it someone stands. */
+function Place({ place, was, compared, links }: PlaceProps) {
+  const before = was && squaresOf(was);
+  const renamed = compared ? was?.map_name !== place.map_name : undefined;
+  return (
+    <div className="crt-result-place">
+      <Part field={null} text={place.map_name} className="crt-result-map" changed={renamed}>
+        <Text changed={renamed}>{place.map_name}</Text>
+      </Part>
+      <div>
+        {squaresOf(place).map(({ field, at, text }, i) => {
+          const changed = compared ? before?.[i]?.at !== at : undefined;
+          return (
+            <Part
+              // biome-ignore lint/suspicious/noArrayIndexKey: across, then down.
+              key={i}
+              field={field}
+              text={text}
+              links={links}
+              className="crt-voice-counts"
+              changed={changed}
+            >
+              <Text changed={changed}>{text}</Text>
+            </Part>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 interface SideProps {
   readonly element: Ref<HTMLElement>;
   readonly caption: string;
@@ -198,6 +243,14 @@ function Side(p: SideProps) {
               titleClass="crt-result-title crt-voice-names"
             />
           </div>
+          {outcome.place && (
+            <Place
+              place={outcome.place}
+              was={was?.place}
+              compared={was !== undefined}
+              links={links}
+            />
+          )}
           {outcome.members.map((member, i) => (
             // biome-ignore lint/suspicious/noArrayIndexKey: a member is known only by its place.
             <div key={i} className="crt-result-member">
@@ -222,12 +275,14 @@ function Side(p: SideProps) {
   );
 }
 
-const inWords = ({ main, members }: Outcome, pictured: boolean, facts: readonly Fact[]) => {
+const inWords = (outcome: Outcome, pictured: boolean, facts: readonly Fact[]) => {
+  const { main, members, place } = outcome;
   const [first, ...rest] = [main, ...members].map(({ title, details }) =>
     [title, ...details].map(partInWords).join(" "),
   );
   return [
     first,
+    ...(place ? [place.map_name, ...squaresOf(place).map(({ text }) => text)] : []),
     ...(pictured && main.picture ? [`${main.picture.label} picture`] : []),
     ...rest,
     ...facts

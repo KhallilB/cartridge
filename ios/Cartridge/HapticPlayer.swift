@@ -1,5 +1,6 @@
 import CartridgeKit
 import CoreHaptics
+import QuartzCore
 
 /// Plays taps from a queue of its own, the only place that starts the engine or waits for it.
 /// A phone without haptics, or one that is busy, just stays still.
@@ -12,14 +13,15 @@ nonisolated final class HapticPlayer: @unchecked Sendable {
   private var isRunning = false
 
   func play(_ tap: Haptics.Tap) {
+    let asked = CACurrentMediaTime()
     queue.async { [self] in
       guard CHHapticEngine.capabilitiesForHardware().supportsHaptics else { return }
       // The next tap tries again with a new engine.
-      do { try start(tap) } catch { forget() }
+      do { try start(tap, asked: asked) } catch { forget() }
     }
   }
 
-  private func start(_ tap: Haptics.Tap) throws {
+  private func start(_ tap: Haptics.Tap, asked: Double) throws {
     dispatchPrecondition(condition: .onQueue(queue))
     let engine = try engine ?? make()
     self.engine = engine
@@ -27,6 +29,7 @@ nonisolated final class HapticPlayer: @unchecked Sendable {
     isRunning = true
     let player = try players[tap] ?? engine.makePlayer(with: Self.pattern(tap))
     players[tap] = player
+    guard Haptics.isStillFelt(asked: asked, now: CACurrentMediaTime()) else { return }
     try player.start(atTime: CHHapticTimeImmediate)
   }
 
@@ -36,8 +39,8 @@ nonisolated final class HapticPlayer: @unchecked Sendable {
     engine.playsHapticsOnly = true
     engine.isAutoShutdownEnabled = true
     // iOS calls these from a thread of its own. After a reset the players no longer work.
-    engine.stoppedHandler = { [weak self] _ in self?.queue.async { self?.isRunning = false } }
-    engine.resetHandler = { [weak self] in self?.queue.async { self?.forget() } }
+    engine.stoppedHandler = { [weak self] _ in self?.queue.async { [weak self] in self?.isRunning = false } }
+    engine.resetHandler = { [weak self] in self?.queue.async { [weak self] in self?.forget() } }
     return engine
   }
 

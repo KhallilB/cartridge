@@ -85,6 +85,7 @@ final class TouchPadView: UIView {
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     for touch in touches { tracker?.ended(touch.hash) }
     let isRoundKeyLeft = roundKeyTouch.map { !touches.contains($0) } ?? false
+    // Before the keys are let go below, or that would be felt as the fingers lifting.
     player.haptics.take(leaving: tracker?.keys ?? [], roundKey: isRoundKeyLeft)
     forget(touches)
   }

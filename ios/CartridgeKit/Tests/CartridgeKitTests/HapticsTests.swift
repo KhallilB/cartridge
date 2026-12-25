@@ -9,46 +9,46 @@ import Testing
     let session: GameSession
     var isAttached = false
     private(set) var felt: [Haptics.Tap] = []
-    private var endOfPicture: [@MainActor () -> Void] = []
+    private var endOfTurn: [@MainActor () -> Void] = []
     private let folder = Folder()
 
     init(isOn: Bool = true) throws {
       session = try GameSession(game: Data(homebrew), files: folder.files)
       weak var phone: Phone?
-      haptics = Haptics(isOn: isOn) { phone?.endOfPicture.append($0) }
+      haptics = Haptics(isOn: isOn) { phone?.endOfTurn.append($0) }
       phone = self
       haptics.onTap = { [unowned self] in felt.append($0) }
       haptics.isAttached = { [unowned self] in isAttached }
       session.onInput = { [haptics] in haptics.hold($0.fingers) }
       session.resume()
-      nextPicture()
+      nextTurn()
     }
 
     /// What is held when the time is `time`.
     func touch(_ keys: KeySet, at time: Double = 1) { session.input.touch(keys, at: time) }
 
-    func nextPicture() {
-      let work = endOfPicture
-      endOfPicture = []
+    func nextTurn() {
+      let work = endOfTurn
+      endOfTurn = []
       for work in work { work() }
     }
 
-    /// What was felt since the last time, once this picture is over.
+    /// What was felt since the last time, once this turn is over.
     func feel() -> [Haptics.Tap] {
-      nextPicture()
+      nextTurn()
       defer { felt = [] }
       return felt
     }
   }
 
-  @Test func tenKeysInOnePictureGiveOneTap() throws {
+  @Test func tenKeysAtOnceGiveOneTap() throws {
     let phone = try Phone()
     var held: KeySet = []
     for (_, key) in KeySet.names {
       held.formUnion(key)
       phone.touch(held)
     }
-    #expect(phone.felt.isEmpty, "a picture isn't over until every finger in it has been seen")
+    #expect(phone.felt.isEmpty, "nothing until every finger that moved with it has been seen")
     #expect(phone.feel() == [.press])
     #expect(phone.feel().isEmpty, "a held key says nothing more")
     for (_, key) in KeySet.names {
@@ -69,7 +69,7 @@ import Testing
     #expect(phone.feel().isEmpty)
   }
 
-  @Test func theFirmestWinsWithinOnePicture() throws {
+  @Test func theFirmestOfThoseAtOnceWins() throws {
     let phone = try Phone()
     phone.touch(.a)
     _ = phone.feel()
@@ -87,6 +87,12 @@ import Testing
   @Test func aReleaseIsSofterThanAPressAndAKnockIsFirmer() {
     let strengths = [Haptics.Tap.release, .press, .knock].map(\.intensity)
     #expect(0 < strengths[0] && strengths[0] < strengths[1] && strengths[1] < strengths[2] && strengths[2] <= 1)
+  }
+
+  /// An engine can take a while to start. What waited for it would be felt late, and all at once.
+  @Test func aTapThatHadToWaitIsNotPlayedLate() {
+    for wait in [0, 0.008, 0.049] { #expect(Haptics.isStillFelt(asked: 100, now: 100 + wait), "\(wait)") }
+    for wait in [0.051, 0.2, 5] { #expect(!Haptics.isStillFelt(asked: 100, now: 100 + wait), "\(wait)") }
   }
 
   @Test func slidingAcrossTheDpadTapsForEachNewDirection() throws {

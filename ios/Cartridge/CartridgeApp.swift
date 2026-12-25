@@ -31,6 +31,7 @@ import SwiftUI
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
   let cartridge: CartridgeControl
+  /// Fingers that iOS reports together are seen in one turn of the main queue.
   let haptics = Haptics { work in DispatchQueue.main.async { work() } }
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
@@ -86,4 +86,53 @@ it("links to everyone when more of them change than one request may ask about", 
   const { names } = await open(picked, others);
   const all = others.map((_, i) => `Porter, ${i + 1} across, 2 down`);
   await waitFor(() => expect(names()).toEqual(all));
+});
+
+it("links to nobody rather than to some when a part of them can't be read", async () => {
+  const picked = person("1:0", "Porter", "1", 0);
+  const others = Array.from({ length: 101 }, (_, i) => person(`1:${i + 1}`, "Porter", "1", i + 1));
+  const read = vi.fn(async (_name: string, params: Record<string, unknown>) => {
+    const edits = params.edits as { entity_id: string }[];
+    if (edits.length === 1) throw { code: "CODEC", message: "damaged" };
+    const records = edits.map((edit) => others.find((p) => p.entity_id === edit.entity_id));
+    return { project_id: "p1", rev: params.rev, records };
+  });
+  const shared = {
+    text: "",
+    records: others.map(({ entity_id: id }) => ({ schema_id: "people", id })),
+  };
+  const client = { invokeCommand: read } as unknown as StudioClient;
+  const rest = { projectId: "p1", rev: 0, person: picked, onPick: vi.fn() };
+  render(<SharedPeople client={client} shared={shared} {...rest} />);
+  await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  await act(() => new Promise((done) => setTimeout(done, 20)));
+  expect(screen.queryAllByRole("button")).toEqual([]);
+});
+
+it("leaves out a late answer for whoever was picked before", async () => {
+  const [first, second] = [person("1:1", "Porter", "1", 1), person("1:2", "Stoker", "1", 2)];
+  const answers = new Map<string, () => void>();
+  const invokeCommand = async (_name: string, params: Record<string, unknown>) => {
+    const [{ entity_id }] = params.edits as [{ entity_id: string }];
+    await new Promise<void>((done) => answers.set(entity_id, done));
+    const records = [first, second].filter((p) => p.entity_id === entity_id);
+    return { project_id: "p1", rev: params.rev, records };
+  };
+  const client = { invokeCommand } as unknown as StudioClient;
+  const rest = { client, projectId: "p1", rev: 0, onPick: vi.fn() };
+  const people = (picked: string, other: string) => {
+    const shared = { text: "", records: [{ schema_id: "people", id: other }] };
+    return <SharedPeople {...rest} shared={shared} person={person(picked, "Cook", "1", 9)} />;
+  };
+  const { rerender } = render(people("1:8", "1:1"));
+  rerender(people("1:9", "1:2"));
+  const answer = (id: string) =>
+    act(async () => {
+      answers.get(id)?.();
+      await new Promise((done) => setTimeout(done, 20));
+    });
+  await answer("1:2");
+  await answer("1:1");
+  const names = screen.getAllByRole("button").map((button) => button.textContent);
+  expect(names).toEqual(["Stoker, 2 across, 2 down"]);
 });

@@ -311,8 +311,9 @@ export function EmulatorPane({
 
   useEffect(() => {
     // Asks the target, since the dialog may have closed by the time the key arrives.
-    const isStop = (e: KeyboardEvent) =>
-      e.key === "Escape" && !(e.target instanceof Element && e.target.closest(DIALOG));
+    const isInDialog = ({ target }: Event) => target instanceof Element && target.closest(DIALOG);
+    // Held down, it is still the press that closed something else.
+    const isStop = (e: KeyboardEvent) => e.key === "Escape" && !e.repeat && !isInDialog(e);
     // Not captured, so whatever has focus gets to use Escape first.
     const onKey = (e: KeyboardEvent) => {
       if (isStop(e) && !e.defaultPrevented) stopAgent();

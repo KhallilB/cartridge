@@ -320,6 +320,45 @@ describe("Saving", () => {
     } else await waitFor(() => expect(document.activeElement?.textContent).toBe("No changes"));
   });
 
+  it.each(["Save", "Discard"])(
+    "goes back with Escape from a locked %s once it is saved",
+    async (on) => {
+      const gate = hold();
+      await openMap(async (name, _params, usual) => {
+        if (name === "changes_commit") await gate.held;
+        return usual();
+      });
+      await pick();
+      await type("On the map", "Sight", "6");
+      await save();
+      await waitFor(() => expect(isOff(on)).toBe(true));
+      button(on).focus();
+      fireEvent.keyDown(button(on), { key: "Escape" });
+      expect(pickedName()).toBe("MOSS WARDEN");
+      await gate.release();
+      await waitFor(() => expect(pickedName()).toBeUndefined());
+      expect([questions(), document.getElementById("ws-drawer")?.hidden]).toEqual([[], false]);
+    },
+  );
+
+  it("can't discard what is on its way", async () => {
+    const gate = hold();
+    await openMap(async (name, _params, usual) => {
+      if (name !== "changes_commit") return usual();
+      await gate.held;
+      throw { code: "INTERNAL", message: "disk full" };
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    await waitFor(() => expect(isOff("Save")).toBe(true));
+    fireEvent.click(button("Discard"));
+    await gate.release();
+    await screen.findByText("Not saved.");
+    await says("1 change, not saved");
+    expect((await box("On the map", "Sight")).value).toBe("6");
+  });
+
   it("never shows the old values between saving and reading the new version", async () => {
     const gate = hold();
     await openMap(async (name, params, usual) => {

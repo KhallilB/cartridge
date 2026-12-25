@@ -251,7 +251,10 @@ export function MapViewer({
       }}
       onKeyDown={(e) => {
         // One step at a time: a list that is open, then the pick, then the panel.
-        if (e.key !== "Escape" || e.defaultPrevented || !picked) return;
+        if (e.key !== "Escape" || !picked) return;
+        // A button that is off refuses every key, but has no use for this one.
+        const isOff = (e.target as Element).matches("[aria-disabled=true]");
+        if (e.defaultPrevented && !isOff) return;
         // Held down, it is still the press that brought you here.
         if (e.repeat) return;
         e.preventDefault();

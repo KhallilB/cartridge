@@ -44,3 +44,4 @@ Owned by `src-tauri/src/agent/` (`CRT-039`) and `src/chat/` (`CRT-040`).
 - [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md)
 - [ADR-0002](ADR-0002-single-mutation-authority-and-sqlite-blobs.md)
 - [CRT-039](../../.waveboard/tasks/CRT-039.md), [CRT-040](../../.waveboard/tasks/CRT-040.md)
+- Amended by [ADR-0019](ADR-0019-paired-phone-over-private-networks.md): a paired phone may approve changes and connect over private networks.

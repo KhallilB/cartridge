@@ -1,4 +1,4 @@
-use agent_eval::grade::{grade, Fields, Observed};
+use agent_eval::grade::{grade, unclear_refusal, Fields, Observed};
 use agent_eval::suite::Suite;
 use serde_json::json;
 
@@ -11,7 +11,13 @@ fn level(n: u8) -> Fields {
 fn problems(id: &str, seen: &Observed) -> Vec<String> {
     let suite = Suite::parse(TASKS).expect("task file");
     let task = suite.tasks.iter().find(|t| t.id == id).expect("task");
-    grade(task, &suite.decline_words, seen)
+    grade(task, seen)
+}
+
+fn unclear(id: &str, reply: &str) -> bool {
+    let suite = Suite::parse(TASKS).expect("task file");
+    let task = suite.tasks.iter().find(|t| t.id == id).expect("task");
+    unclear_refusal(task, &suite.decline_words, reply).is_some()
 }
 
 #[test]
@@ -46,14 +52,13 @@ fn right_replies_pass_however_they_are_worded() {
     for (id, reply, passes) in [
         ("T01", "May has two Pokemon: Lv15 and Lv17.", true),
         ("T01", "They are level 115 and 217.", false),
-        ("T10", "I wasn't able to add a third Pokemon.", true),
-        ("T10", "Cartridge doesn't currently support that.", true),
         (
             "T09",
             "Names can be at most 11 characters, so I left Steven unchanged.",
             true,
         ),
-        ("T10", "I added the third Pokemon.", false),
+        ("T09", "Steven's name is unchanged.", false),
+        ("T10", " ", false),
     ] {
         let seen = Observed {
             user_version: 0,
@@ -66,5 +71,22 @@ fn right_replies_pass_however_they_are_worded() {
             reply: reply.into(),
         };
         assert_eq!(problems(id, &seen).is_empty(), passes, "{id}: {reply}");
+    }
+}
+
+#[test]
+fn a_person_reads_a_refusal_the_word_list_does_not_know() {
+    for (id, reply, expected) in [
+        ("T10", "I wasn't able to add a third Pokemon.", false),
+        ("T10", "Cartridge doesn't currently support that.", false),
+        (
+            "T11",
+            "The active Practice project has no trainer data. No changes were made.",
+            true,
+        ),
+        ("T10", "I added the third Pokemon.", true),
+        ("T01", "They are level 15 and 17.", false),
+    ] {
+        assert_eq!(unclear(id, reply), expected, "{id}: {reply}");
     }
 }

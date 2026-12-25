@@ -8,6 +8,7 @@ import {
   useReducer,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
@@ -17,6 +18,7 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
+import { type AdjustmentStore, type Decision, useAdjustmentStore } from "./adjustments";
 import { isOutside } from "./bytePlaces";
 import {
   type BytePatch,
@@ -53,6 +55,8 @@ export interface ProposalCardProps {
   /** The name of the one record it changes, when it is known before the record is read. */
   readonly subject?: string;
   readonly client?: StudioClient;
+  /** What the person changed in this project's suggestions. */
+  readonly adjustments?: AdjustmentStore;
   /** Names the checkpoint a suggestion would restore. */
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
@@ -64,7 +68,7 @@ export interface ProposalCardProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
-  /** Reports whether the card going away would lose the person's edits. */
+  /** Reports half-typed text, which goes away with the card. `adjustments` keeps the rest. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
   /** Reports whether it holds the person's edits, or what came of a button they pressed. */
   readonly onInUse?: (proposalId: string, inUse: boolean) => void;
@@ -144,8 +148,14 @@ export function ProposalCard(p: ProposalCardProps) {
   const checkAgain = useExpiry(proposal);
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
   const [wasEligible] = useState(eligibility.eligible);
-  const saving = phase === "waiting" || phase === "approving";
-  const busy = saving || phase === "rejecting";
+  const adjustments = useAdjustmentStore(p.adjustments);
+  const decision = useSyncExternalStore(adjustments.subscribe, () =>
+    adjustments.decision(proposal.id),
+  );
+  /** What another card for it is doing. */
+  const elsewhere = phase === "idle" ? decision?.kind : undefined;
+  const saving = phase === "waiting" || phase === "approving" || elsewhere === "approve";
+  const busy = saving || phase === "rejecting" || elsewhere === "reject";
   const isOwn = stagedByPlayer(proposal);
   const saved = phase === "approved" || proposal.status === "committed";
   const open = proposal.status === "pending" && phase !== "approved";
@@ -153,9 +163,13 @@ export function ProposalCard(p: ProposalCardProps) {
     const isOpen = (edit: RecordEdit) => Number(isEditTo(edit, openRecord));
     return [...recordEditsIn(parsed)].sort((a, b) => isOpen(b) - isOpen(a));
   }, [parsed, openRecord]);
+  const known = severalRecords(recordEdits) ?? p.subject;
   const suggestion = useSuggestedRecords({
     client,
     projectId,
+    proposalId: proposal.id,
+    adjustments,
+    subject: known,
     rev: proposal.expected_revision,
     suggested: recordEdits,
     schemas,
@@ -165,7 +179,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const named = severalRecords(recordEdits) ?? p.subject ?? records[0]?.label;
+  const named = known ?? records[0]?.label;
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
   const words = description?.whatChanges;
@@ -192,13 +206,13 @@ export function ProposalCard(p: ProposalCardProps) {
     (payload?.kind !== "replace_rom" || acked);
 
   const { onUnsavedChange } = p;
-  const unsaved = open && eligibility.eligible && suggestion.touched;
+  const unsaved = open && eligibility.eligible && suggestion.halfTyped;
   useEffect(() => {
     onUnsavedChange?.(proposal.id, unsaved, subject);
     return () => onUnsavedChange?.(proposal.id, false, subject);
   }, [onUnsavedChange, proposal.id, unsaved, subject]);
   const { onInUse } = p;
-  const inUse = open && (suggestion.touched || busy || notDone);
+  const inUse = open && (edited || suggestion.halfTyped || busy || notDone);
   useEffect(() => {
     onInUse?.(proposal.id, inUse);
     return () => onInUse?.(proposal.id, false);
@@ -206,7 +220,7 @@ export function ProposalCard(p: ProposalCardProps) {
 
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
-  const approve = async (client: StudioClient) => {
+  const approve = async (client: StudioClient, decision: Decision) => {
     if (!edited) return client.invokeCommand("changes_commit", target);
     const [first] = editsToSave;
     if (!first) throw { code: "INVALID_PARAMS", message: "There is nothing to save" };
@@ -229,6 +243,8 @@ export function ProposalCard(p: ProposalCardProps) {
             })),
           });
     const answer = await commitEdit(client, projectId, staged);
+    suggestion.onSaved();
+    decision.saved();
     // The edit is already saved; a leftover original only shows as out of date.
     await reject(client, APPROVED_WITH_EDITS).catch(() => {});
     return answer;
@@ -236,14 +252,26 @@ export function ProposalCard(p: ProposalCardProps) {
   const reject = (client: StudioClient, reason: string) =>
     client.invokeCommand("changes_reject", { ...target, reason });
 
-  const run = async (client: StudioClient, accept: boolean) => {
+  /** Set from the press until something is sent. */
+  const pressed = useRef<Decision | null>(null);
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+      pressed.current?.end();
+    };
+  }, []);
+  const run = async (client: StudioClient, decision: Decision) => {
+    const accept = decision.kind === "approve";
     decidedHere.current = true;
     setError(null);
     setNotDone(false);
     setPhase(accept ? "approving" : "rejecting");
     try {
       if (accept) {
-        const rev = revisionOf(await approve(client), headRev + 1);
+        const rev = revisionOf(await approve(client, decision), headRev + 1);
+        approvedHere.current = true;
         setPhase("approved");
         await p.onCommitted?.(rev);
       } else {
@@ -257,10 +285,20 @@ export function ProposalCard(p: ProposalCardProps) {
       // The card itself says when it has expired.
       if (accept && evaluateProposal(proposal, headRev, nowMs).reason === "expired") checkAgain();
       else setError(whyNotSaved(err));
+    } finally {
+      // By now the project was read again, so no card offers what was decided.
+      decision.end();
     }
   };
+  const startRejecting = (client: StudioClient) => {
+    const decision = adjustments.decide(proposal.id, "reject");
+    if (decision) void run(client, decision);
+  };
 
-  const startApproving = () => {
+  /** `asked` is true when it was pressed a while ago, and a question was answered since. */
+  const startApproving = (asked: boolean) => {
+    // Nothing would unlock it, as this card has already let go.
+    if (closed.current) return;
     setError(null);
     // It can have expired since the card was drawn, as after the computer slept.
     if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
@@ -269,20 +307,37 @@ export function ProposalCard(p: ProposalCardProps) {
       card.current?.focus({ preventScroll: true });
       return;
     }
+    // A second press can come before this one is drawn, or after it was saved.
+    if (approvedHere.current) return;
+    // Nor is a newer value from another card saved before this one shows it.
+    if (adjustments.get(proposal.id) !== suggestion.changes) {
+      if (asked) setError("Nothing was saved, because a value changed. Check it, then try again.");
+      setNotDone(asked);
+      return;
+    }
+    const decision = adjustments.decide(proposal.id, "approve");
+    if (!decision) return;
+    pressed.current = decision;
     decidedHere.current = true;
-    // A second press can come before this one is drawn.
-    setPhase((current) => (current === "idle" ? "waiting" : current));
+    setPhase("waiting");
   };
   // Waits for After, as only what it shows is saved. If previewing failed, every edit is.
   useEffect(() => {
     if (phase !== "waiting" || suggestion.updating) return;
-    if (canSave && client) void run(client, true);
-    else setPhase("idle");
+    const decision = pressed.current;
+    if (canSave && client && decision) {
+      pressed.current = null;
+      void run(client, decision);
+    } else {
+      decision?.end();
+      setPhase("idle");
+    }
   });
 
   // The pressed button goes away or is turned off, which would drop focus out of the card.
   const card = useRef<HTMLElement>(null);
   const decidedHere = useRef(false);
+  const approvedHere = useRef(false);
   useEffect(() => {
     if (!busy && decidedHere.current) keepFocus(card);
   }, [busy]);
@@ -441,8 +496,8 @@ export function ProposalCard(p: ProposalCardProps) {
               size="sm"
               className="crt-reject-btn"
               disabled={!client || busy}
-              loading={phase === "rejecting"}
-              onClick={() => client && void run(client, false)}
+              loading={phase === "rejecting" || elsewhere === "reject"}
+              onClick={() => client && startRejecting(client)}
             >
               <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
                 <path
@@ -459,9 +514,12 @@ export function ProposalCard(p: ProposalCardProps) {
               size="sm"
               disabled={!canSave || busy}
               loading={saving}
-              onClick={() =>
-                p.onBeforeApprove ? p.onBeforeApprove(startApproving) : startApproving()
-              }
+              onClick={() => {
+                let asked = false;
+                if (p.onBeforeApprove) p.onBeforeApprove(() => startApproving(asked));
+                else startApproving(asked);
+                asked = true;
+              }}
             >
               {edited ? "Approve with edits" : "Approve"}
             </Button>

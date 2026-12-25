@@ -9,50 +9,63 @@ public struct InputMixer: Sendable {
   private var padState = PadState()
   private var map = ControllerMap.nintendo
   private var typed: KeySet = []
-  private var isWaitingForRelease = false
+  /// These must let go of everything before they count again.
+  private var waiting: Set<Source> = []
+
+  private enum Source { case screen, pad, keyboard }
 
   public init() {}
 
   /// The keys fingers hold now.
   public mutating func touch(_ keys: KeySet, at time: Double) {
-    if !isWaitingForRelease {
+    if !waiting.contains(.screen) {
       for (_, key) in KeySet.names where keys.contains(key) && !touched.contains(key) {
         earliestRelease[key] = time + Self.shortestTap
+        // No thumb presses both ways at once.
+        if let other = Self.opposites[key] { earliestRelease[other] = nil }
       }
     }
     touched = keys
-    stopWaitingIfReleased()
+    if keys.isEmpty { waiting.remove(.screen) }
   }
+
+  private static let opposites: [KeySet: KeySet] = [.left: .right, .right: .left, .up: .down, .down: .up]
 
   /// The controller's buttons now, or nil once it has gone.
   public mutating func pad(_ state: PadState?, map: ControllerMap) {
     padState = state ?? PadState()
     self.map = map
-    stopWaitingIfReleased()
+    if padState.pressed.isEmpty && stickKeys.isEmpty { waiting.remove(.pad) }
   }
 
   /// The keys a keyboard holds now.
   public mutating func keyboard(_ keys: KeySet) {
     typed = keys
-    stopWaitingIfReleased()
+    if keys.isEmpty { waiting.remove(.keyboard) }
   }
 
-  /// Presses nothing until every button has been let go. Used when the game stops or something opens over it.
+  /// What is held now presses nothing until it is let go. Used when the game stops or something opens over it.
+  /// Each source waits for itself, so a worn stick can't silence the screen.
   public mutating func holdUntilReleased() {
     earliestRelease = [:]
-    isWaitingForRelease = true
-    stopWaitingIfReleased()
+    waiting = [.screen, .pad, .keyboard]
+    touch(touched, at: 0)
+    pad(padState, map: map)
+    keyboard(typed)
   }
 
   public mutating func keys(at time: Double) -> KeySet {
-    if isWaitingForRelease { return [] }
     earliestRelease = earliestRelease.filter { $0.value > time }
-    return earliestRelease.keys.reduce(touched.union(typed).union(padKeys)) { $0.union($1) }
+    var keys = earliestRelease.keys.reduce(KeySet()) { $0.union($1) }
+    if !waiting.contains(.screen) { keys.formUnion(touched) }
+    if !waiting.contains(.pad) { keys.formUnion(padKeys) }
+    if !waiting.contains(.keyboard) { keys.formUnion(typed) }
+    return keys
   }
 
   public var actions: Set<AppAction> {
-    if isWaitingForRelease { return [] }
-    return Set(AppAction.allCases.filter { action in map.actions[action.rawValue].map(padState.pressed.contains) ?? false })
+    if waiting.contains(.pad) { return [] }
+    return Set(AppAction.allCases.filter { map.button(for: .action($0)).map(padState.pressed.contains) ?? false })
   }
 
   private var padKeys: KeySet {
@@ -71,9 +84,5 @@ public struct InputMixer: Sendable {
     if stick.y > zone { keys.insert(.up) }
     if stick.y < -zone { keys.insert(.down) }
     return keys
-  }
-
-  private mutating func stopWaitingIfReleased() {
-    if touched.isEmpty && typed.isEmpty && padState.pressed.isEmpty && stickKeys.isEmpty { isWaitingForRelease = false }
   }
 }

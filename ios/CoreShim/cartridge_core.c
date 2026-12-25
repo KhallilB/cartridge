@@ -8,7 +8,6 @@
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
-#include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/serialize.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -79,15 +78,13 @@ void cc_destroy(cc_core *core) {
 
 bool cc_load_game(cc_core *core, const uint8_t *bytes, size_t len) {
   struct mCore *mgba = core->mgba;
-  struct VFile *file = len < SMALLEST_GAME ? NULL : VFileMemChunk(bytes, len);
+  // mGBA leaves too much of the last game behind, such as pointers into its freed bytes.
+  struct VFile *file = core->loaded || len < SMALLEST_GAME ? NULL : VFileMemChunk(bytes, len);
   if (!file) return false;
   if (!mgba->isROM(file)) {
     file->close(file);
     return false;
   }
-  // loadROM lets go of the last game only when both are of one kind: a cartridge or a multiboot game.
-  mgba->unloadROM(mgba);
-  GBAUnloadMB(mgba->board);
   core->loaded = mgba->loadROM(mgba, file);
   if (!core->loaded) file->close(file);
   cc_reset(core);

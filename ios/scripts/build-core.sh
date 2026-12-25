@@ -76,7 +76,7 @@ build() {
   cp "$ios"/CoreShim/{cartridge_core.h,module.modulemap} "$work/headers/"
   # With its own process group, a part can be stopped along with its compilers.
   set -m
-  trap 'for job in $(jobs -rp); do kill -- "-$job"; done' EXIT
+  trap 'for job in $(jobs -rp); do kill -- "-$job" || true; done' EXIT
   for part in "${parts[@]}"; do
     build_part "$part" >"$work/$part.log" 2>&1 &
     started+=($!)

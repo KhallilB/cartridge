@@ -42,6 +42,12 @@ private final class Player {
     }
   }
 
+  /// The play-test game's clock row: one block, 4 pixels apart, for each second past the minute.
+  var secondsShown: Int {
+    let row = picture[(150 * 240)..<(151 * 240)]
+    return stride(from: row.startIndex, to: row.endIndex, by: 4).count { row[$0] != black }
+  }
+
   func readSound(atMost pairs: Int = 4096) -> [Int16] {
     var samples = [Int16](repeating: 0, count: pairs * 2)
     let read = cc_read_sound(core, &samples, pairs)
@@ -86,19 +92,8 @@ private let tone = madeUpGame([
 private let blueScreen: [UInt32] = [
   0xE3A0_0405, 0xE3A0_1B1F, 0xE1C0_10B0, 0xE3A0_0301, 0xE3A0_1000, 0xE1C0_10B0, 0xEAFF_FFFE,
 ]
-
-private enum Game {
-  case redCartridge, blueCartridge, blueMultiboot
-
-  var file: [UInt8] {
-    switch self {
-    case .redCartridge: homebrew
-    case .blueCartridge: madeUpGame(blueScreen)
-    // mGBA takes a game that starts with a jump like this for a multiboot one, which runs from memory.
-    case .blueMultiboot: madeUpGame([0xEA00_0002, 0, 0, 0] + blueScreen)
-    }
-  }
-}
+/// mGBA takes a game that starts with a jump like this for a multiboot one, which runs from memory.
+private let blueMultiboot = madeUpGame([0xEA00_0002, 0, 0, 0] + blueScreen)
 
 /// The desktop's play-test game, its words read from the Rust file that holds them.
 private func playTestGame() throws -> [UInt8] {
@@ -121,35 +116,53 @@ private func playTestGame() throws -> [UInt8] {
     #expect(Set(player.picture) == [red])
   }
 
-  @Test func aFileThatIsNotAGameIsRefusedAndTheGameKeepsPlaying() throws {
-    let player = try Player(game: homebrew)
-    player.hold(0, frames: 60)
+  @Test func aFileThatIsNotAGameIsRefusedAndAGameCanStillBeLoaded() throws {
+    let player = try Player()
     let garbage = [UInt8](repeating: 0xAA, count: 0xB2) + [0] + [UInt8](repeating: 0xAA, count: 400)
     for file in [[], [UInt8](homebrew.prefix(100)), [UInt8](homebrew.prefix(0xBF)), garbage] {
       #expect(!cc_load_game(player.core, file, file.count), "\(file.count) bytes")
+      #expect(cc_state_size(player.core) == 0, "no game is loaded")
     }
+    try #require(cc_load_game(player.core, homebrew, homebrew.count))
     player.hold(keyA, frames: 15)
     #expect(Set(player.picture) == [green])
   }
 
-  @Test(arguments: [
-    (Game.redCartridge, Game.blueCartridge), (.redCartridge, .blueMultiboot),
-    (.blueMultiboot, .redCartridge), (.blueMultiboot, .blueCartridge),
-  ])
-  private func aSecondGameStartsWithNothingOfTheFirst(first: Game, second: Game) throws {
-    let player = try Player(game: first.file)
-    player.hold(0, frames: 20)
-    let save = [UInt8](repeating: 0x77, count: 100)
-    #expect(cc_load_save(player.core, save, save.count))
+  @Test(arguments: [madeUpGame(blueScreen), blueMultiboot])
+  func aSecondGameIsRefusedAndTheFirstPlaysOn(second: [UInt8]) throws {
+    let player = try Player(game: homebrew)
+    player.hold(0, frames: 60)
+    let firstSave = [UInt8](repeating: 0x77, count: 100)
+    try #require(cc_load_save(player.core, firstSave, firstSave.count))
+    let (picture, save, state) = (player.picture, player.save(), try player.state())
 
-    try #require(cc_load_game(player.core, second.file, second.file.count))
-    #expect(player.save().isEmpty, "the first game's save is gone")
-    player.hold(0, frames: 20)
-    #expect(Set(player.picture) == [second == .redCartridge ? red : blue])
-    let fresh = try Player(game: second.file)
-    fresh.hold(0, frames: 20)
-    // Work memory fills the last 288 KiB. mGBA leaves the old picture in video memory, as a reset does.
-    #expect(try player.state().suffix(288 * 1024) == fresh.state().suffix(288 * 1024))
+    #expect(!cc_load_game(player.core, second, second.count))
+    #expect(player.picture == picture)
+    #expect(player.save() == save)
+    #expect(try player.state() == state)
+    player.hold(keyA, frames: 15)
+    #expect(Set(player.picture) == [green])
+  }
+
+  @Test func aNewCorePlaysTheNextGameAfterTheLastOneIsGone() throws {
+    let clockGame = try playTestGame()
+    func playClockGame() throws {
+      let player = try Player()
+      cc_fit_save_chip_and_clock(player.core, "CTPT")
+      cc_pin_clock(player.core, 1_767_225_607)
+      try #require(cc_load_game(player.core, clockGame, clockGame.count))
+      player.hold(0, frames: 3)
+      #expect(player.secondsShown == 7)
+    }
+    func playMultibootGame() throws {
+      let player = try Player(game: blueMultiboot)
+      #expect(player.save().isEmpty)
+      player.hold(0, frames: 20)
+      #expect(Set(player.picture) == [blue])
+    }
+    try playClockGame()
+    try playMultibootGame()
+    try playClockGame()
   }
 
   @Test func aLoadedSaveIsKeptWholeUntilTheGameUsesItsSaveChip() throws {
@@ -159,6 +172,9 @@ private func playTestGame() throws -> [UInt8] {
     #expect(cc_load_save(player.core, save, save.count))
     player.hold(0, frames: 20)
     #expect(player.save() == save)
+    let newer = [UInt8](repeating: 0x11, count: 200)
+    #expect(cc_load_save(player.core, newer, newer.count))
+    #expect(player.save() == newer)
   }
 
   @Test func aStateThatIsDamagedOrTheWrongLengthIsRefusedAndTheGameIsUntouched() throws {
@@ -264,9 +280,7 @@ private func playTestGame() throws -> [UInt8] {
       cc_pin_clock(player.core, 1_767_225_600 + Int64(seconds))
       cc_reset(player.core)
       player.hold(0, frames: 3)
-      // One block, 4 pixels apart, for each second past the minute.
-      let row = player.picture[(150 * 240)..<(151 * 240)]
-      #expect(stride(from: row.startIndex, to: row.endIndex, by: 4).count { row[$0] != black } == seconds)
+      #expect(player.secondsShown == seconds)
     }
   }
 

@@ -13,7 +13,8 @@ typedef struct cc_core cc_core;
 cc_core *cc_create(uint32_t sample_rate);
 void cc_destroy(cc_core *core);
 
-// Copies the bytes, then resets. A file that is not a game is refused, and any game already loaded stays.
+// Copies the bytes, then resets. Refuses a file that is not a game; the core may then try another.
+// One game for each core: once a game is loaded, any other is refused and the first plays on.
 bool cc_load_game(cc_core *core, const uint8_t *bytes, size_t len);
 void cc_reset(cc_core *core);
 

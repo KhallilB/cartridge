@@ -51,3 +51,4 @@ Owned by `src-tauri/src/persistence/battery_saves.rs` and `src-tauri/src/emulato
 ## Links
 - Extends [ADR-0002](ADR-0002-single-mutation-authority-and-sqlite-blobs.md) and [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md)
 - [CRT-048](../../.waveboard/tasks/CRT-048.md), [CRT-012](../../.waveboard/tasks/CRT-012.md)
+- Amended by [ADR-0020](ADR-0020-one-device-holds-a-projects-game.md): kept copies of a save, and saving them as files.

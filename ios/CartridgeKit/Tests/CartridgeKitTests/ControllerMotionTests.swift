@@ -373,6 +373,21 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(!film.isMoving, "with nothing in the hand there is nothing to put back")
   }
 
+  @Test func lettingGoOfNothingMovesNothing() {
+    var film = Film()
+    #expect(film.motion.dropCartridge() == true, "it is in")
+    film.motion.dragCartridge(to: 0)
+    #expect(film.motion.dropCartridge() == false)
+    film.motion.seatCartridge()
+    film.play(0.02)
+    // On its way in, but not yet past 60%.
+    #expect(film.motion.pose.seat < 1.6 && film.motion.dropCartridge() == true)
+    #expect(film.poses(1.5).last?.seat == 2)
+    #expect(film.motion.dropCartridge() == true)
+    film.play(1.0 / 120)
+    #expect(!film.isMoving)
+  }
+
   private func deepest(_ poses: [ControllerPose]) -> Float { poses.map(\.dockDip).max() ?? 0 }
 
   /// How many times the dock starts to move from rest.

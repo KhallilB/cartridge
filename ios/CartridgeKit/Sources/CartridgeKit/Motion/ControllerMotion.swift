@@ -108,7 +108,9 @@ public struct ControllerMotion: Sendable {
   }
 
   /// Let go: past 60% of the way in it seats and this is true. Otherwise it goes back out.
+  /// With nothing in the hand it only says where the cartridge is.
   public mutating func dropCartridge() -> Bool {
+    guard isInHand else { return restsAt == 2 }
     let isSeated = seat.value - 1 > Self.catches
     letGo(to: isSeated ? 2 : 1)
     return isSeated

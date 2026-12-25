@@ -5,6 +5,8 @@
   /// A controller for the tests, who can't plug one in: it holds Right, and it can leave.
   struct PretendController: View {
     @State private var controller: GCVirtualController?
+    @State private var leavesWhenAway = false
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
       if CommandLine.arguments.contains("-pretend-controller") {
@@ -18,7 +20,9 @@
           }
           Button("Hold Right") { controller?.setPosition(CGPoint(x: 1, y: 0), forDirectionPadElement: GCInputDirectionPad) }
           Button("Detach") { controller?.disconnect() }
+          Button("Detach when away") { leavesWhenAway = true }
         }
+        .onChange(of: phase) { if leavesWhenAway, phase == .background { controller?.disconnect() } }
         .buttonStyle(.bordered)
         .frame(maxHeight: .infinity, alignment: .top)
       }

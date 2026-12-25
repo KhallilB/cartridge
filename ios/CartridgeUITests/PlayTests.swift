@@ -34,6 +34,19 @@ final class PlayTests: XCTestCase {
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
   }
 
+  /// The dot's place once the picture has caught up with the keys.
+  @MainActor private func restingX() -> Int {
+    var place = report("x")
+    for _ in 0..<20 {
+      waitUntilPlaying()
+      let next = report("x")
+      if next == place { return place }
+      place = next
+    }
+    XCTFail("the dot never stands still")
+    return place
+  }
+
   /// Nothing moves for as long as it takes to look twenty times.
   @MainActor private func expectStandingStill() {
     let before = report("frames")
@@ -115,10 +128,19 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
 
     app.buttons["Pause"].tap()
-    XCTAssert(text("Paused").waitForExistence(timeout: 60))
-    app.buttons["B"].tap()
+    XCTAssert(text("press A to play on").waitForExistence(timeout: 60))
+    app.buttons["A"].tap()
     waitUntilPlaying()
     XCTAssertFalse(text("Paused").exists)
+  }
+
+  @MainActor func testAnotherFingerNeverUndoesThePause() {
+    open()
+    waitUntilPlaying()
+    // Two fingers land in one touch event.
+    app.buttons["Pause"].pinch(withScale: 1.2, velocity: 1)
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    expectStandingStill()
   }
 
   @MainActor func testGoingHomeAndBackGoesOn() {
@@ -127,7 +149,7 @@ final class PlayTests: XCTestCase {
     let start = report("x")
     app.buttons["Left"].press(forDuration: 0.3)
     wait("the dot moves left") { self.report("x") < start }
-    let (place, frames) = (report("x"), report("frames"))
+    let (place, frames) = (restingX(), report("frames"))
     XCUIDevice.shared.press(.home)
     XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
     app.activate()
@@ -154,6 +176,21 @@ final class PlayTests: XCTestCase {
     app.activate()
     XCTAssert(text("Paused").waitForExistence(timeout: 60))
     expectStandingStill()
+  }
+
+  @MainActor func testAControllerThatLeftWhileAwayPausesAndSaysSo() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Detach when away"].tap()
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(text("Your controller disconnected").waitForExistence(timeout: 60))
+    expectStandingStill()
+    app.images["Game"].tap()
+    waitUntilPlaying()
   }
 
   // MARK: When a file is wrong

@@ -87,6 +87,24 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     #expect(input.actions == [.fast, .tray])
   }
 
+  @Test func aWaveringStickIsNoPressButEveryKeyIs() {
+    var input = InputMixer()
+    input.holdUntilReleased()
+    for push in [0.3, 0.4, 0.3, 0.4] as [Float] { input.pad(held(stick: [push, 0]), map: .nintendo) }
+    #expect(input.keys(at: 0) == .right)
+    #expect(!input.isPressed(at: 0))
+    input.pad(held(.right, stick: [0.4, 0]), map: .nintendo)
+    #expect(input.isPressed(at: 0), "the D-pad")
+    input.pad(held(.east), map: .nintendo)
+    #expect(input.isPressed(at: 0), "a button")
+    input.pad(nil, map: .nintendo)
+    input.keyboard(.b)
+    #expect(input.isPressed(at: 0), "a typed key")
+    input.keyboard([])
+    input.touch(.l, at: 0)
+    #expect(input.isPressed(at: 0), "a key on the screen")
+  }
+
   @Test func stickMovesOnlyPastTheDeadZone() {
     var input = InputMixer()
     let places: [(SIMD2<Float>, KeySet)] = [

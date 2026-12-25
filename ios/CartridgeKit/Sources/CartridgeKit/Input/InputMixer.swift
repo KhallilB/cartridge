@@ -63,6 +63,13 @@ public struct InputMixer: Sendable {
     return keys
   }
 
+  /// Whether a key is held on purpose. A worn stick can waver by itself, so sticks don't count.
+  public func isPressed(at time: Double) -> Bool {
+    var input = self
+    input.padState.stick = .zero
+    return !input.keys(at: time).isEmpty
+  }
+
   public var actions: Set<AppAction> {
     if waiting.contains(.pad) { return [] }
     return Set(AppAction.allCases.filter { map.button(for: .action($0)).map(padState.pressed.contains) ?? false })

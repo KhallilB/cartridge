@@ -34,6 +34,8 @@ import SwiftUI
   @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
+  /// The controller in use went while the app was away.
+  @ObservationIgnored private var leftWhileAway = false
 
   private var session: GameSession? {
     if case .open(let session, _) = state { session } else { nil }
@@ -81,15 +83,19 @@ import SwiftUI
       self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
-    controllers.onLeft = { [weak self] in self?.pause(.controllerLeft) }
+    controllers.onLeft = { [weak self] in self?.controllerLeft() }
     controllers.start()
+  }
+
+  private func controllerLeft() {
+    if isInFront { pause(.controllerLeft) } else { leftWhileAway = true }
   }
 
   /// Any key plays on, but one held since before the pause must be let go first.
   func press(_ change: (inout InputMixer) -> Void) {
     guard let session else { return }
     change(&session.input)
-    if !isPlaying, !heldKeys.isEmpty { playOn() }
+    if !isPlaying, session.input.isPressed(at: CACurrentMediaTime()) { playOn() }
     onKeys()
   }
 
@@ -109,7 +115,11 @@ import SwiftUI
 
   func cameToFront() {
     isInFront = true
-    if session?.state == .paused(.leftApp) { playOn() }
+    if session?.state == .paused(.leftApp) {
+      playOn()
+      if leftWhileAway { pause(.controllerLeft) }
+    }
+    leftWhileAway = false
   }
 
   func left() {

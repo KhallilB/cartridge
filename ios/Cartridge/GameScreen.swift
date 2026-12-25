@@ -73,7 +73,7 @@ private struct OpenGame: View {
   private func paused(_ reason: PauseReason) -> some View {
     VStack(spacing: 8) {
       Text(words(reason)).font(.title3.bold())
-      Text("Tap the screen or press any key to play on.").font(.subheadline)
+      Text("Tap the screen or press A to play on.").font(.subheadline)
     }
     .multilineTextAlignment(.center)
     .padding()

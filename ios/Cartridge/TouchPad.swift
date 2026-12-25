@@ -61,15 +61,13 @@ final class TouchPadView: UIView {
   // MARK: Fingers
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-    for touch in touches {
-      let place = touch.location(in: self)
-      if !player.isPlaying {
-        taps.insert(touch)
-      } else if roundKey.contains(place) {
-        player.pause(.person)
-        continue
-      }
-      if !isAttached { tracker?.began(touch.hash, at: place) }
+    if player.isPlaying, touches.contains(where: { roundKey.contains($0.location(in: self)) }) {
+      // Fingers that land with this one must not play on again.
+      return player.pause(.person)
+    }
+    if !player.isPlaying { taps.formUnion(touches) }
+    if !isAttached {
+      for touch in touches { tracker?.began(touch.hash, at: touch.location(in: self)) }
     }
     send()
   }

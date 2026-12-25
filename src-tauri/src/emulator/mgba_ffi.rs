@@ -144,6 +144,8 @@ impl MgbaCore {
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"useBios".as_ptr(), 0);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"skipBios".as_ptr(), 1);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"logLevel".as_ptr(), 0);
+            // Unset means silence. The iPhone must use the same value: it changes state bytes.
+            sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"volume".as_ptr(), 0x100);
             sys::mCoreLoadForeignConfig(m, &m.config);
 
             if let Some(set_audio_buf) = m.setAudioBufferSize {

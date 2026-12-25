@@ -3,6 +3,8 @@ pub mod core;
 pub mod mgba_ffi;
 pub mod service;
 #[cfg(test)]
+mod sound_tests;
+#[cfg(test)]
 pub(crate) mod test_rom;
 
 pub use core::{

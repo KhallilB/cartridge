@@ -372,7 +372,7 @@ public struct SaveFiles: Sendable { public init(folder: URL)
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 
-- [ ] **Step 1:** Failing package tests: a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
+- [ ] **Step 1:** Failing package tests: only normal speed makes sound, and faster play leaves nothing behind to be heard later, as on the desktop; a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
 - [ ] **Step 2:** Implement the session and files. Run `swift test --package-path ios/CartridgeKit --filter Session`. Expected: pass. Commit: `feat(ios): keep a game running and its save safe`
 
 ### Task 14: The app plays

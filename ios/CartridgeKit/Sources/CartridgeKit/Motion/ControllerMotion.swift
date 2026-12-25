@@ -32,8 +32,6 @@ public struct ControllerPose: Equatable, Sendable {
 /// A controller attaching and the cartridge in the hand are the iPhone's own.
 public struct ControllerMotion: Sendable {
   public static let pulsesPerKey = 5
-  /// Past this share of the way in, the cartridge goes in by itself.
-  private static let catches = 0.6
   /// How deep the keys go into the table.
   private static let sunk = -0.33
 
@@ -59,7 +57,6 @@ public struct ControllerMotion: Sendable {
 
   private var time = 0.0
   private var held: KeySet = []
-  private var isInHand = false
   /// The keys are all the way down, so the game and the dock are in their other places.
   public private(set) var areKeysDown = false
   /// Something changed since the last picture.
@@ -72,10 +69,7 @@ public struct ControllerMotion: Sendable {
   private var keysUp = Axis(1, .land), present = Axis(1, .settle), dockShown = Axis(1, .settle)
   private var roundKeyUp = Axis(0, .land)
   private var isAttached = false, isDockWanted = false
-  private var seat = Axis(2, .land)
-  /// Where the cartridge goes when nobody holds it: 1 is out, 2 is in.
-  private var restsAt = 2.0
-  private var mustKnock = false
+  public var cartridge = CartridgeSeat()
 
   /// The controller as it is drawn now. Turning the phone gives a new one.
   public var scene: ControllerScene { didSet { if scene != oldValue { isStale = true } } }
@@ -114,52 +108,40 @@ public struct ControllerMotion: Sendable {
     isStale = true
   }
 
-  /// Follows the finger: 0 is standing out of the dock, 1 is all the way in.
+  /// Follows the finger: 0 is standing out of the dock, 1 is all the way in. Pulled higher, it is below 0.
   public mutating func dragCartridge(to depth: Double) {
-    isInHand = true
-    mustKnock = false
-    seat.place(1 + min(max(depth, 0), 1))
-    seat.target = seat.value
-    isStale = true
+    move(.drag(lift: 1 - depth))
+  }
+
+  public mutating func move(_ move: CartridgeMove) {
+    // One that is in only nudges its dock.
+    if move == .tap, !cartridge.isOut { dock.kick(0.8) }
+    let before = cartridge
+    cartridge.take(move)
+    if cartridge != before { isStale = true }
   }
 
   /// Let go: past 60% of the way in it seats and this is true. Otherwise it goes back out.
   /// With nothing in the hand it only says where the cartridge is.
   public mutating func dropCartridge() -> Bool {
-    guard isInHand else { return restsAt == 2 }
-    let isSeated = seat.value - 1 > Self.catches
-    letGo(to: isSeated ? 2 : 1)
-    return isSeated
+    move(.drop)
+    return !cartridge.isOut
   }
 
   /// A call, or leaving the app, ends a pull without a choice: the cartridge goes back where it was.
   public mutating func cancelDrag() {
-    if isInHand { letGo(to: restsAt) }
+    move(.cancel)
   }
 
   /// A tap presses in a cartridge that is out, and this is true. One that is in only nudges its dock.
   public mutating func tapCartridge() -> Bool {
-    if restsAt == 1 {
-      seatCartridge()
-      return true
-    }
-    dock.kick(0.8)
-    isStale = true
-    return false
+    defer { move(.tap) }
+    return cartridge.isOut
   }
 
   /// Puts the cartridge in without a hand.
   public mutating func seatCartridge() {
-    letGo(to: 2)
-  }
-
-  private mutating func letGo(to place: Double) {
-    isInHand = false
-    restsAt = place
-    seat.target = place
-    // Too close to home, it only slides in.
-    mustKnock = place == 2 && (mustKnock || seat.value < 1.85)
-    isStale = true
+    move(.pressIn)
   }
 
   /// Moves everything on by `dt` seconds. False when nothing is left to draw.
@@ -175,10 +157,7 @@ public struct ControllerMotion: Sendable {
       for axis in axes { self[keyPath: axis].step(dt, reduced: reduced) }
       for index in sink.indices { sink[index].step(dt, reduced: reduced) }
     } while aim() && reduced
-    if mustKnock && seat.value >= 1.98 {
-      mustKnock = false
-      if !reduced { dock.kick(1.5) }
-    }
+    if cartridge.knocks(), !reduced { dock.kick(1.5) }
     let isFading = fadeGlow(dt, reduced: reduced)
     let lastPress = presses.compactMap(\.first?.at).max() ?? -.infinity
     return isMoving || isFading || !reduced && time - lastPress < lightLasts
@@ -215,12 +194,12 @@ public struct ControllerMotion: Sendable {
         row.map { .init(age: Float(time - $0.at), from: Float($0.from), pressed: $0.isDown) }
       },
       lift: Float(Self.lift(keysUp.value)), pitch: Float(pitch.value * up), yaw: Float(yaw.value * up),
-      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value),
+      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(cartridge.place.value),
       dockShown: Float(min(max(dockShown.value, 0), 1)), roundKeyUp: Float(max(roundKeyUp.value, 0)))
   }
 
   private var axes: [WritableKeyPath<Self, Axis>] {
-    [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat, \.dockShown, \.roundKeyUp]
+    [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.cartridge.place, \.dockShown, \.roundKeyUp]
   }
 
   /// Seconds for the light to run the longest trace and fade to 3%, which nobody can see.

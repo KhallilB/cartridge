@@ -4,6 +4,8 @@ import Observation
 
 public enum PauseReason: Equatable, Sendable {
   case person, tray, controllerLeft, leftApp
+  /// The cartridge is out of its dock.
+  case out
 }
 
 /// One game being played, with its save and its place kept on the phone.
@@ -88,7 +90,7 @@ public enum PauseReason: Equatable, Sendable {
   }
 
   public func resume() {
-    guard state != .playing else { return }
+    guard state != .playing, state != .paused(.out) else { return }
     input.holdUntilReleased()
     state = .playing
     loop.start { [keeper, weak self] core in
@@ -96,15 +98,24 @@ public enum PauseReason: Equatable, Sendable {
     }
   }
 
-  /// The first reason stays until the game goes on. The save and the moment are written without waiting for them.
+  /// The first reason stays until the game goes on, unless the cartridge comes out.
+  /// The save and the moment are written without waiting for them.
   public func pause(_ reason: PauseReason) {
     guard stop(reason) else { return }
     keep(isLeaving: false) { [weak self] in Task { @MainActor in self?.tellIfNotKept() } }
   }
 
+  /// The cartridge is in its dock again. The game stays paused.
+  public func putBack() {
+    if state == .paused(.out) { state = .paused(.person) }
+  }
+
   /// False if the game was paused already.
   @discardableResult private func stop(_ reason: PauseReason) -> Bool {
-    guard state == .playing else { return false }
+    guard state == .playing else {
+      if reason == .out { state = .paused(.out) }
+      return false
+    }
     state = .paused(reason)
     loop.stop()
     input.holdUntilReleased()

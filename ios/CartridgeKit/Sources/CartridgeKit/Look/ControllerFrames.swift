@@ -96,6 +96,17 @@ public struct ControllerFrames: Sendable {
     unseen.formUnion(held)
   }
 
+  public mutating func move(_ move: CartridgeMove) {
+    motion.move(move)
+    tryAgain()
+  }
+
+  /// The one that is drawn.
+  public var cartridge: CartridgeSeat {
+    get { motion.cartridge }
+    set { (motion.cartridge, isStale) = (newValue, true) }
+  }
+
   /// The screen may have lost its picture.
   public mutating func drawAgain() {
     isStale = true

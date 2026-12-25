@@ -416,6 +416,7 @@ The first thing that can be held and played, with plain drawing.
 public struct ControllerMotion {
   public init(scene: ControllerScene); public var scene: ControllerScene     // a new one when the phone turns
   public mutating func hold(_ keys: KeySet, roundKey: Bool); public mutating func setAttached(_: Bool)
+  public mutating func move(_: CartridgeMove); public var cartridge: CartridgeSeat               // Task 17: drag, drop, cancel, tap, pressIn
   public mutating func dragCartridge(to: Double); public mutating func dropCartridge() -> Bool   // true: seated
   public mutating func cancelDrag()                                         // interrupted: back where it was
   public mutating func tapCartridge() -> Bool; public mutating func seatCartridge()              // true: it was out
@@ -423,7 +424,7 @@ public struct ControllerMotion {
   public var pose: ControllerPose { get } }
 public struct ControllerPose: Equatable, Sendable { public struct Pulse: Equatable, Sendable { public var age, from: Float; public var pressed: Bool }
   public var sink, glow: [Float]; public var pulses: [[Pulse]]      // ten keys, then the round key; five pulses for each of the ten, newest first
-  public var lift, pitch, yaw, dockDip, present, seat: Float }      // lift −.33 sunk, 0 up; present 0…1; seat 1 out, 2 in, a little past each as it arrives
+  public var lift, pitch, yaw, dockDip, present, seat, dockShown, roundKeyUp: Float }      // lift −.33 sunk, 0 up; present 0…1; seat 1 out, 2 in, a little past each as it arrives
 ```
 
 Where the approved mock-up and the desktop differ, the mock-up wins:
@@ -431,9 +432,9 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 - A real controller arriving sinks the keys on Settle. When it leaves they rise straight up on Land, with no extra lift, no tip and no knock on the dock.
 - Seating knocks the dock with a fixed 1.5, once, and only when the cartridge was let go more than .15 out. A tap on a seated cartridge nudges it with .8, and on one that is out presses it in.
 - The body leans by where each key is drawn, scaled by the drawn body's own size, and is level while the keys are down. The arrows lean it their own way.
-- The pull's full range, two lifts and then a rubber band to 2.25, comes with Task 17.
+- The pull goes two lifts high and then stretches to 2.25. The first lift takes 2.2 times the finger's way (`CartridgePull`).
 - The caller keeps the keys down until the game is nearly home, by calling `setAttached(false)` only then (Tasks 14 and 16).
-- The dock's own view fades it out and in on Settle as it changes place (Task 17). The pose doesn't carry that.
+- The dock fades out on Settle at its old place, jumps, and fades in at the new one. The pose carries it as `dockShown`, and the round key that stands by itself as `roundKeyUp` (Task 17).
 
 - [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
 - [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
@@ -450,11 +451,13 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 ### Task 17: The dock and cartridge
 
-**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/DockRenderer.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `ios/Cartridge/CartridgeControl.swift`, more approved pictures.
+**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/{DockRenderer,WindowPicture}.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `…/Input/{DockPeek,CartridgePull}.swift`, `…/Motion/CartridgeSeat.swift`, `ios/Cartridge/{CartridgeControl,ThreadCount}.swift`, more approved pictures. Modify `GameSession.swift`, `SaveFiles.swift`, the controller's files and the app's.
 
-- [ ] **Step 1:** Port `dock.frag` and `cast.frag`'s cartridge path. Draw back, cartridge, front over the controller, moved by `dockDip` and `seat`.
-- [ ] **Step 2:** Pull the cartridge up and down with a finger. Past 60% it seats and calls `onSeat`; in this plan that starts the game again from its save, after asking.
-- [ ] **Step 3:** In `swift test`, compare seated, half up and out, in Cobalt and Amber. UI test: a short pull springs back and changes nothing; a full pull asks. Commit: `feat(ios): seat the cartridge by hand`
+- [x] **Step 1:** Port the approved mock-up's dock and cartridge, which win over `dock.frag` and `cast.frag`. Draw back, cartridge, front over the controller, moved by `dockDip` and `seat`. Each is kept and drawn again only when what it shows changes. The window shows the game as it was when it was opened. One ridge, and nothing that claims a version or a connection.
+- [x] **Step 2:** With a real controller attached, the first touch only brings the dock and the round key up, for three seconds. They stay while a finger is on them or the cartridge is out.
+- [x] **Step 3:** Pull the cartridge up with a finger. Let go at .4 lifts or less, it springs back and the game goes on. Higher, it stays out and the game pauses with its own reason, `out`: nothing plays on until it is pressed in, by a finger, a tap, VoiceOver or the controller's "load version" button. Leaving the app puts it home, and the game stays paused.
+- [x] **Step 4:** Pressed back in, it asks "Start again from your last save?" with **Keep playing** first. **Start again** keeps the game as leaving does, then opens it from its newest save. The moment stays on the phone until the new game writes its own. If the game can't be kept, it doesn't start again. The game's threads and textures are used again.
+- [x] **Step 5:** In `swift test`, compare seated, half up and out, in Cobalt and Amber, and seated sideways. UI tests: a short pull springs back and changes nothing; a full pull pauses and asks; Keep playing leaves the dot where it was; Start again starts from the save; starting again ten times leaves no thread behind. Commits: `feat(ios): cast the cartridge's dock`, `cast the cartridge in its dock`, `show the cartridge in its dock`, `bring the dock up beside a real controller`, `start a game again from its last save`, `seat the cartridge by hand`
 
 ### Task 18: Haptics and the controls screen
 

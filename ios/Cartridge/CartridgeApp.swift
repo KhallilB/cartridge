@@ -31,6 +31,10 @@ import SwiftUI
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
   let cartridge = CartridgeControl()
+  /// The cartridge is back in, and the player is asked whether to start again.
+  private(set) var isAsking = false
+  /// What that would start from. Otherwise it is the game's beginning.
+  private(set) var hasSave = false
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
@@ -54,6 +58,11 @@ import SwiftUI
     if case .open(let session, _) = state { session } else { nil }
   }
 
+  init() {
+    cartridge.onOut = { [weak self] in self?.pause(.out) }
+    cartridge.onSeat = { [weak self] in self?.ask() }
+  }
+
   func open() async {
     // Two sessions on one game's files would cost the player a save.
     guard session == nil, !isOpening else { return }
@@ -71,6 +80,7 @@ import SwiftUI
 
   /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
   func startAgain() {
+    isAsking = false
     guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
     (startsAgain, undismissed) = (true, session.notices)
     sound?.play(false)
@@ -119,10 +129,27 @@ import SwiftUI
     return isSave ? "Your save can't be read right now. The game won't start without it." : "The game couldn't start."
   }
 
+  /// Asks whether to start again. The game waits for the answer.
+  func ask() {
+    guard let session else { return }
+    session.pause(.person)
+    session.putBack()
+    session.input.holdUntilReleased()
+    (isAsking, hasSave) = (true, session.hasSave)
+  }
+
+  /// The question is closed, and the game goes on where it was.
+  func keepPlaying() {
+    guard isAsking else { return }
+    isAsking = false
+    playOn()
+  }
+
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
       let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
       self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
+      if self?.input.actions.contains(.loadVersion) == true { self?.cartridge.pressIn() }
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
@@ -138,7 +165,10 @@ import SwiftUI
   func press(_ change: (inout InputMixer) -> Void) {
     guard let session else { return }
     change(&session.input)
-    if !isPlaying, session.input.isPressed(at: CACurrentMediaTime()) { playOn() }
+    if isAsking {
+      // A controller can't reach the question's buttons, so A and B choose the first.
+      if !heldKeys.isDisjoint(with: [.a, .b]) { keepPlaying() }
+    } else if !isPlaying, session.input.isPressed(at: CACurrentMediaTime()) { playOn() }
     onKeys()
   }
 
@@ -155,7 +185,7 @@ import SwiftUI
   func pause(_ reason: PauseReason) { session?.pause(reason) }
 
   func playOn() {
-    guard isInFront else { return }
+    guard isInFront, !isAsking else { return }
     session?.resume()
   }
 
@@ -171,7 +201,9 @@ import SwiftUI
 
   func left() {
     isInFront = false
+    cartridge.putHome()
     session?.leaveForeground()
+    session?.putBack()
     follow()
   }
 
@@ -196,7 +228,8 @@ import SwiftUI
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " drawn=\(drawn) peeks=\(cartridge.timesShown) speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
+        + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
         + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }
   #endif

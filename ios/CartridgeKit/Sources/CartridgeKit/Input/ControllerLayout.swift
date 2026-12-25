@@ -29,7 +29,7 @@ public struct ControllerLayout: Equatable, Sendable {
   /// With a real controller attached, the keys are gone and these take over.
   public let attachedGameFrame, attachedDockFrame, attachedRoundKey: CGRect
   /// A finger here moves the cartridge.
-  public let cartridge: CGRect
+  public let cartridge, attachedCartridge: CGRect
   public let dpad: Pad
   /// A, B, Select, Start, R and L.
   public let keys: [KeyArea]
@@ -59,10 +59,7 @@ public struct ControllerLayout: Equatable, Sendable {
     isSideways = size.width > size.height
     gameFrame = places.game
     dockFrame = Self.stage(at: places.dock, scale: places.dockScale)
-    let reach = max(44, 98 * places.dockScale)
-    cartridge = CGRect(
-      x: places.dock.x - reach, y: places.dock.y - 120 * places.dockScale, width: 2 * reach,
-      height: 124 * places.dockScale)
+    cartridge = Self.cartridge(in: dockFrame)
     dpad = places.dpad
     keys = places.keys
     roundKey = places.roundKey.touch
@@ -90,6 +87,18 @@ public struct ControllerLayout: Equatable, Sendable {
       attachedRoundKey = CGRect(
         centre: CGPoint(x: size.width / 2 + 96 * unit, y: below + 70.8 * unit), size: roundKey.size)
     }
+    attachedCartridge = Self.cartridge(in: attachedDockFrame)
+  }
+
+  /// How far the cartridge rises in one lift.
+  public func liftPoints(isAttached: Bool) -> CGFloat {
+    17 / 260 * (isAttached ? attachedDockFrame : dockFrame).width
+  }
+
+  private static func cartridge(in stage: CGRect) -> CGRect {
+    let scale = stage.width / 260, reach = max(44, 98 * scale)
+    return CGRect(
+      x: stage.midX - reach, y: stage.minY + 28 * scale, width: 2 * reach, height: max(46, 124 * scale))
   }
 
   private static func stage(at floor: CGPoint, scale: CGFloat) -> CGRect {

@@ -411,7 +411,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
   func aCartridgeLetGoPast60PercentSeats(depth: Double, isSeated: Bool, end: Float) {
     var film = Film()
     film.motion.dragCartridge(to: depth)
-    #expect((1...2).contains(film.motion.pose.seat))
+    #expect((-0.25...2).contains(film.motion.pose.seat), "from the most a finger can stretch it to home")
     #expect(film.motion.dropCartridge() == isSeated)
     film.play(1.5)
     #expect(film.motion.pose.seat == end)

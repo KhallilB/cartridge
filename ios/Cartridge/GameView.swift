@@ -40,6 +40,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   /// Another game, or none. The threads stay.
   func show(_ session: GameSession?) {
     self.session.withLock { $0 = session }
+    #if DEBUG
+      seenBlocks.store(0, ordering: .relaxed)
+    #endif
     change { $0.wake() }
   }
 
@@ -157,12 +160,17 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     /// How many of its threads follow the screen now.
     var links: Int { following.withLock { $0.values.count { $0 } } }
 
-    private let place = Atomic(0)
+    private let place = Atomic(0), seenBlocks = Atomic(0)
+
+    /// The number the made-up game has saved. It shows that many blocks while Select is held.
+    var blocks: Int { seenBlocks.load(ordering: .relaxed) }
 
     /// Where the made-up game's white dot is, for the tests.
     var dot: String { "x=\(place.load(ordering: .relaxed) >> 8) y=\(place.load(ordering: .relaxed) & 255)" }
 
     private func findDot(in picture: UnsafeRawBufferPointer) {
+      let count = stride(from: 1, to: 240, by: 4).count { picture[(138 * 240 + $0) * 4 + 1] > 200 }
+      if count > 0 { seenBlocks.store(count, ordering: .relaxed) }
       func isWhite(_ x: Int, _ y: Int) -> Bool { picture[(y * 240 + x) * 4..<(y * 240 + x) * 4 + 3].allSatisfy { $0 == 255 } }
       // It is four pixels wide, so one of every four finds it.
       for y in stride(from: 8, to: 92, by: 4) {

@@ -30,6 +30,7 @@ final class PlayTests: XCTestCase {
   }
 
   @MainActor private func waitUntilPlaying() {
+    XCTAssert(app.images["Game"].waitForExistence(timeout: 60))
     let before = report("frames")
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
   }
@@ -263,6 +264,121 @@ final class PlayTests: XCTestCase {
     app.activate()
     waitUntilPlaying()
     XCTAssertFalse(app.buttons["Right"].exists, "the controller is back")
+  }
+
+  // MARK: The cartridge
+
+  /// Pulls the cartridge up by as many points, or down when it is less than 0.
+  @MainActor private func pull(_ points: CGFloat) {
+    let start = app.buttons["Cartridge"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+    start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -points)))
+  }
+
+  @MainActor private func pullOut() {
+    pull(60)
+    XCTAssert(text("Press the cartridge in").waitForExistence(timeout: 60))
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "Out")
+  }
+
+  @MainActor func testAShortPullSpringsBackAndTheGameGoesOn() {
+    open()
+    waitUntilPlaying()
+    let drawn = report("drawn")
+    pull(9)
+    wait("the cartridge moves") { self.report("drawn") > drawn }
+    waitUntilPlaying()
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+    XCTAssertFalse(text("Paused").exists || app.alerts.firstMatch.exists)
+  }
+
+  @MainActor func testPullingTheCartridgeOutPausesAndKeepPlayingGoesOn() {
+    open()
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+    let place = restingX()
+    pullOut()
+    app.images["Game"].tap()
+    app.buttons["A"].tap()
+    app.buttons["Play on"].tap()
+    expectStandingStill()
+    XCTAssert(text("Press the cartridge in").exists, "nothing plays on while it is out")
+
+    app.buttons["Cartridge"].tap()
+    let question = app.alerts.firstMatch
+    XCTAssert(question.waitForExistence(timeout: 60))
+    expectStandingStill()
+    question.buttons["Keep playing"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), place)
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+  }
+
+  @MainActor func testStartAgainStartsFromTheSave() {
+    /// Holds Select, which shows the number the game has saved.
+    func saved() -> Int {
+      app.buttons["Select"].press(forDuration: 0.5)
+      return report("blocks")
+    }
+    open()
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Start"].press(forDuration: 0.2)
+    app.buttons["Start"].press(forDuration: 0.2)
+    wait("the game saves") { saved() == 2 }
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+
+    pullOut()
+    pull(-60)
+    let question = app.alerts["Start again from your last save?"]
+    XCTAssert(question.waitForExistence(timeout: 60))
+    XCTAssert(question.staticTexts["Anything since that save is lost."].exists)
+    question.buttons["Start again"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), middle, "it has started again")
+    wait("the save is there") { saved() == 2 }
+  }
+
+  @MainActor func testWithoutASaveItStartsAgainFromTheBeginning() {
+    open()
+    waitUntilPlaying()
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    XCTAssert(app.alerts["Start again from the beginning?"].waitForExistence(timeout: 60))
+  }
+
+  @MainActor func testLeavingWhileTheCartridgeIsOutPutsItHomeAndStaysPaused() {
+    open()
+    waitUntilPlaying()
+    pullOut()
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(text("press A to play on").waitForExistence(timeout: 60))
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+    XCTAssertFalse(app.alerts.firstMatch.exists)
+    expectStandingStill()
+    app.images["Game"].tap()
+    waitUntilPlaying()
+  }
+
+  @MainActor func testBesideAControllerTheCartridgeStaysUpWhileItIsOut() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    // The first pull may only bring the dock up.
+    wait("the cartridge comes out") {
+      if !self.text("Press the cartridge in").exists { self.pull(60) }
+      return self.text("Press the cartridge in").exists
+    }
+    app.buttons["Hold Right"].tap()
+    expectStandingStill()
+    Thread.sleep(forTimeInterval: 4)  // longer than the dock stays up by itself
+    app.buttons["Cartridge"].tap()
+    XCTAssert(app.alerts.firstMatch.waitForExistence(timeout: 60), "the first touch reached it")
   }
 
   // MARK: Starting again

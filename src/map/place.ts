@@ -1,0 +1,96 @@
+import type { RecordEdit } from "../approvals/model";
+import { type FieldValue, resolveIntBounds, withLimit } from "../inspector/model";
+import type { EntitySchema } from "../ipc/types";
+import { type PreviewRecord, type RecordRef, numberIn } from "../outcome/model";
+import { fieldsFor, mergeEdit } from "./draftEdits";
+import type { MapLook, MapMark, Square } from "./look";
+
+type Edits = readonly RecordEdit[];
+type Fields = RecordEdit["fields"];
+
+/** The value that holds one half of a place, and the numbers it can be. */
+export interface PlaceValue {
+  readonly field: string;
+  /** What is there without the draft, which is no change. */
+  readonly base: FieldValue;
+  readonly min: number;
+  readonly max: number;
+}
+
+/** Which values say where whoever is picked stands. */
+export interface Place {
+  readonly rev: number;
+  readonly ref: RecordRef;
+  readonly x: PlaceValue;
+  readonly y: PlaceValue;
+  /** For a moment, or because nothing in this game can be changed. */
+  readonly locked: boolean;
+}
+
+/** Reads it from a preview. Null when it isn't known, or can't be changed. */
+export function readPlace(
+  { schema_id, entity_id, before }: PreviewRecord,
+  { fields }: EntitySchema,
+  { width, height }: Pick<MapLook, "width" | "height">,
+): Pick<Place, "ref" | "x" | "y"> | null {
+  const place = before.outcome?.place;
+  const read = (name: string | undefined, at: number | undefined, size: number) => {
+    const field = fields.find((each) => each.name === name);
+    const base = name === undefined ? undefined : before.record.fields[name];
+    const bounds = field && resolveIntBounds(withLimit(field, before.limits[field.name]));
+    if (!field || !base || !bounds || field.constraints.readonly) return null;
+    // The value must be the square itself, or writing another would put them somewhere else.
+    if (numberIn(base) !== at) return null;
+    // Nobody leaves the map, also where a value could hold more than that.
+    const [min, max] = [Math.max(0, bounds.min), Math.min(size - 1, bounds.max)];
+    return min <= max ? { field: field.name, base, min, max } : null;
+  };
+  const [x, y] = [read(place?.x_field, place?.x, width), read(place?.y_field, place?.y, height)];
+  return x && y ? { ref: { schema_id, id: entity_id }, x, y } : null;
+}
+
+const within = ({ min, max }: PlaceValue, at: number) => Math.min(max, Math.max(min, at));
+/** The nearest square they may stand on. */
+export const nearest = ({ x, y }: Place, to: Square): Square => ({
+  x: within(x, to.x),
+  y: within(y, to.y),
+});
+
+export const sameSquare = (a: Square, b: Square) => a.x === b.x && a.y === b.y;
+
+/** Where the draft puts them. A number that is no place, such as one half typed, moves nobody. */
+export function standsAt(place: Place, draft: Edits, home?: Square): Square {
+  const fields = fieldsFor(draft, place.ref);
+  const read = (value: PlaceValue, from: number | undefined) => {
+    const typed = numberIn(fields[value.field]);
+    const isPlace = typed !== null && typed === within(value, typed);
+    return isPlace ? typed : (from ?? numberIn(value.base) ?? 0);
+  };
+  return { x: read(place.x, home?.x), y: read(place.y, home?.y) };
+}
+
+/** A square as the two values that say it. */
+export const placeFields = ({ x, y }: Place, to: Square): Fields => ({
+  [x.field]: { ...x.base, value: to.x } as FieldValue,
+  [y.field]: { ...y.base, value: to.y } as FieldValue,
+});
+
+/** The draft with them on another square, which is no change if they are back where they were. */
+export function moveTo(draft: Edits, place: Place, to: Square): Edits {
+  const fields = placeFields(place, to);
+  return [place.x, place.y].reduce((edits, { field, base }) => {
+    const value = fields[field];
+    return value ? mergeEdit(edits, place.ref, field, value, base) : edits;
+  }, draft);
+}
+
+export const inWords = ({ x, y }: Square) => `${x} across, ${y} down`;
+
+/** What is on a square that someone may not want to stand on. */
+export function groundAt({ rows, marks }: MapLook, at: Square): readonly string[] {
+  const isDoor = (mark: MapMark) => mark.kind === "door" && sameSquare(mark, at);
+  return [
+    ...(rows[at.y]?.[at.x] === "#" ? ["solid square"] : []),
+    ...(marks.some(isDoor) ? ["doorway"] : []),
+  ];
+}

@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
+import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
 import { MapMarks } from "./MapMarks";
 import {
   type Camera,
@@ -34,6 +35,7 @@ import {
   squareRect,
   stepCamera,
   stepZoom,
+  still,
   toMap,
   toSquare,
   zoomAt,
@@ -42,7 +44,7 @@ import { watchHand } from "./hand";
 import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
 import { type MapLook, type MapMark, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import type { MapStore } from "./mapStore";
+import { type MapStore, freePlace } from "./mapStore";
 import {
   RINGS_PX,
   type Scene,
@@ -52,6 +54,7 @@ import {
   watchColour,
   watchDensity,
 } from "./paint";
+import { standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
 
 const FIT_PAD = 8;
@@ -68,6 +71,7 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowUp: [0, -1],
   ArrowDown: [0, 1],
 };
+const KEYS = Object.keys(ARROWS);
 
 type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey"> & {
   readonly art: HTMLCanvasElement;
@@ -79,6 +83,8 @@ interface StageParts {
   readonly layer: HTMLElement;
   readonly sprites: Sprites;
 }
+/** Where whoever is picked is painted, in squares, on the way to where they stand. */
+type Walk = Readonly<{ key: string; x: SpringState; y: SpringState }>;
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
 function createStage(parts: StageParts, store: MapStore, mapId: string) {
@@ -108,6 +114,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** How much more a pan has gone a way the map can move than a way it can't. */
   let lead = 0;
   let anchor = { x: 0, y: 0 };
+  let walk: Walk | null = null;
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
@@ -133,22 +140,40 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
     area = marksArea(marks, known, isWaiting);
     waits = look ? marks.some(isWaiting) : !unread;
-    scene = composeScene(art, look, known, find(pickedKey), focused);
+    const picked = find(pickedKey);
+    scene = composeScene(art, look, known, picked, focused);
+    const key = picked && markKey(picked);
+    if (!picked || !key) walk = null;
+    else if (walk?.key !== key) {
+      walk = { key, x: still(picked.x), y: still(picked.y) };
+    }
   };
   const draw = () => {
     if (!scene || !motion) return;
     shown = snap(seen(motion), clear, density);
-    paintMap(canvas, scene, shown, clear, density);
+    const { picked } = scene;
+    const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
+    paintMap(canvas, scene, shown, clear, density, lag ?? undefined);
+  };
+  /** One step of whoever is picked towards their square. Says whether they are still on the way. */
+  const stepWalk = (dt: number) => {
+    const picked = scene?.picked;
+    if (!walk || !picked) return false;
+    const reduced = prefersReducedMotion();
+    const step = (from: SpringState, to: number) => stepSpring(from, to, SPRINGS.land, dt, reduced);
+    walk = { ...walk, x: step(walk.x, picked.x), y: step(walk.y, picked.y) };
+    return !walk.x.settled || !walk.y.settled;
   };
   const tick = (now: number) => {
     raf = 0;
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, target, dt, prefersReducedMotion());
+    const walks = stepWalk(dt);
     draw();
-    const moving = motion.some((one) => !one.settled);
-    last = moving ? now : null;
-    if (moving) wake();
+    const goesOn = walks || motion.some((one) => !one.settled);
+    last = goesOn ? now : null;
+    if (goesOn) wake();
   };
   const wake = () => {
     if (raf === 0) raf = requestAnimationFrame(tick);
@@ -273,12 +298,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (resized || (waited && !waits && !loose)) place();
     else wake();
   };
-  const bring = (mark: MapMark) => {
+  const bring = (mark: MapMark, sprites = scene?.sprites) => {
     letGo();
     wanted = target ? null : mark;
     // Everyone is already in view on the whole map, which must stay whole.
-    if (!target || !scene || isWhole()) return;
-    const painted = grow(markRect(mark, scene.sprites), RINGS_PX / target.zoom);
+    if (!target || !sprites || isWhole()) return;
+    const painted = grow(markRect(mark, sprites), RINGS_PX / target.zoom);
     // The square comes last, as it counts most when not all of it fits.
     aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
   };
@@ -318,7 +343,18 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       free();
       aim(next);
     },
-    reveal: bring,
+    /** Moves whoever is picked by a square. Says whether they can be moved at all. */
+    step([dx, dy]: readonly [number, number]) {
+      if (!freePlace(store.getSnapshot())) return false;
+      store.dispatch({ type: "nudge", dx, dy });
+      const { place, draft, pick } = store.getSnapshot();
+      const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
+      if (!place || !mark) return true;
+      const moved = { ...mark, ...standsAt(place, draft) };
+      bring(moved, sprites.of([moved]));
+      return true;
+    },
+    reveal: (mark: MapMark) => bring(mark),
     refresh: () => refresh(),
     /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
     focus(mark: MapMark | null) {
@@ -362,6 +398,8 @@ export interface MapStageProps {
   readonly source: PictureSource;
   readonly pickedKey: string | null;
   readonly store: MapStore;
+  /** Whether someone can be moved, as far as is known before they are picked. */
+  readonly canMove: (mark: MapMark) => boolean;
   /** Picked with the keyboard, or cleared. */
   readonly onPick: (mark: MapMark | null) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
@@ -378,6 +416,8 @@ export function MapStage(p: MapStageProps) {
   const [sprites] = useState(createSprites);
   const art = useMemo(() => paintArt(image), [image]);
   const marks = look?.marks ?? NO_MARKS;
+  const picked = marks.find((mark) => markKey(mark) === pickedKey);
+  const moves = picked !== undefined && p.canMove(picked);
 
   useLayoutEffect(() => {
     if (!canvas.current || !box.current || !layer.current) return;
@@ -403,14 +443,20 @@ export function MapStage(p: MapStageProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (e.repeat || !marks.some((mark) => markKey(mark) === pickedKey)) return;
+      if (e.repeat || !picked) return;
       e.preventDefault();
       return onPick(null);
     }
-    const arrow = e.shiftKey && ARROWS[e.key];
-    if (!arrow) return;
+    const arrow = ARROWS[e.key];
+    if (!arrow || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.shiftKey) stage.current?.nudge(arrow);
+    // Someone else's button is no place to move whoever is picked from.
+    else if (
+      (e.target as Element).getAttribute("aria-pressed") === "false" ||
+      !stage.current?.step(arrow)
+    )
+      return;
     e.preventDefault();
-    stage.current?.nudge(arrow);
   };
 
   return (
@@ -420,7 +466,7 @@ export function MapStage(p: MapStageProps) {
         tabIndex={0}
         className="crt-map-canvas"
         aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
-        aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown Shift+ArrowLeft Shift+ArrowRight"
+        aria-keyshortcuts={[...(moves ? KEYS : []), ...KEYS.map((key) => `Shift+${key}`)].join(" ")}
         onClick={onClick}
         onKeyDown={onKeyDown}
       />

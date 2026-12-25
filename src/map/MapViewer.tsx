@@ -2,6 +2,7 @@ import { Button, ToggleButton } from "@kb.ui/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
+import { resolveEditCapability } from "../inspector/model";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
@@ -20,6 +21,7 @@ import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import type { MapStore, Pick } from "./mapStore";
+import { sameSquare, standsAt } from "./place";
 import { useMapView } from "./useMapLook";
 import "./map.css";
 
@@ -81,16 +83,8 @@ export function MapViewer({
   onNotify,
   onLoadLatest,
 }: MapViewerProps) {
-  const {
-    mapId,
-    pick,
-    follow,
-    camera: view,
-    least,
-    draft,
-    discards,
-    saved,
-  } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const { mapId, pick, follow, camera: view, least, draft, discards, saved, place } = state;
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
@@ -172,7 +166,17 @@ export function MapViewer({
 
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
-  const shown = look.status === "ready" ? look.value : null;
+  const read = look.status === "ready" ? look.value : null;
+  /** With whoever is picked where your changes put them. */
+  const shown = useMemo(() => {
+    const mark = place && read?.marks.find((mark) => markKey(mark) === refKey(place.ref));
+    if (!read || !place || !mark) return read;
+    // A newer version can have them elsewhere, before their record is read from it.
+    const at = standsAt(place, draft, place.rev === rev ? undefined : mark);
+    if (sameSquare(at, mark)) return read;
+    const marks = read.marks.map((each) => (each === mark ? { ...mark, ...at } : each));
+    return { ...read, marks };
+  }, [read, place, draft, rev]);
   /** Asks first if that loses changes. `rowKey` is for a way back to the list. */
   const leave = (go: () => void, rowKey: string | null = null) => {
     const from = document.activeElement as HTMLElement | null;
@@ -205,7 +209,9 @@ export function MapViewer({
     }, pickedKey);
   const heldStatus = useRef<HTMLOutputElement>(null);
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
-  const canShow = picked?.record && schemas.some(({ id }) => id === picked.record?.schema_id);
+  const hasSchema = ({ record }: MapMark) => schemas.some(({ id }) => id === record?.schema_id);
+  const canShow = picked && hasSchema(picked);
+  const { editable } = resolveEditCapability(capabilities);
 
   const arrived = pick?.bring ? picked : undefined;
   useEffect(() => {
@@ -346,6 +352,7 @@ export function MapViewer({
             source={{ client, projectId, rev }}
             pickedKey={pickedKey}
             store={store}
+            canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
             onSquare={(_x, _y, under) => {
               // Empty ground keeps the pick, so a double click there can mean something else.
@@ -362,9 +369,10 @@ export function MapViewer({
             <div ref={scroller} className="crt-map-scroll">
               {/* Always there, so that a pick made on the map is read out. */}
               <div className="crt-map-picked" aria-live="polite">
-                {picked && (
+                {picked && shown && (
                   <PickedMark
                     mark={picked}
+                    look={shown}
                     mapId={mapId ?? ""}
                     mapNames={mapNames}
                     backRef={back}
@@ -378,13 +386,14 @@ export function MapViewer({
               {shown && !picked && (
                 <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
               )}
-              {canShow && picked?.record && (
+              {canShow && shown && picked.record && (
                 <MapEditor
                   key={`${mapId} ${pickedKey}`}
                   client={client}
                   projectId={projectId}
                   rev={rev}
                   headRev={headRev}
+                  look={shown}
                   name={picked.name}
                   person={picked.record}
                   linked={picked.linked}

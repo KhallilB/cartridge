@@ -9,6 +9,7 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
+import { refKey } from "../map/look";
 import { fakeMapItems, fakeMapLook, fakeMapRecord, fakePeople } from "./fakeMaps";
 import { pictureReply } from "./fakePictures";
 
@@ -341,7 +342,14 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       };
     },
     map_look: (p) => {
-      const look = fakeMapLook(p.map_id) ?? fail("NOT_FOUND", "no such map");
+      const found = fakeMapLook(p.map_id) ?? fail("NOT_FOUND", "no such map");
+      // Some tests ask for a version that was never saved, where nobody has moved.
+      const world = worlds[Number(p.rev ?? head())];
+      const marks = found.marks.map((mark) => {
+        const { x, y } = (mark.record && world?.get(refKey(mark.record))?.fields) ?? {};
+        return x && y ? { ...mark, x: Number(x.value), y: Number(y.value) } : mark;
+      });
+      const look = { ...found, marks };
       const window = { x: 0, y: 0, width: look.width, height: look.height };
       return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), look, window };
     },

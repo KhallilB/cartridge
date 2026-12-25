@@ -3,6 +3,7 @@ import type { FieldValue } from "../inspector/model";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
 import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
+import { type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
 /** Someone or something on a map. `key` is its `markKey`. */
 export interface Pick {
@@ -28,6 +29,8 @@ export interface MapState {
   readonly discards: number;
   /** Whoever was saved last, and as which version. */
   readonly saved: { readonly key: string; readonly as: number } | null;
+  /** Of whoever is picked. Undefined until it is read, and null when they can't be moved. */
+  readonly place: Place | null | undefined;
 }
 
 export type MapAction =
@@ -50,6 +53,8 @@ export type MapAction =
     }
   /** A newer version was read, which may already have some of the changes. */
   | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
+  | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
+  | { readonly type: "nudge"; readonly dx: number; readonly dy: number }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
       readonly type: "rest";
@@ -73,10 +78,14 @@ const CLOSED: MapState = {
   draft: [],
   discards: 0,
   saved: null,
+  place: undefined,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
   draft === state.draft ? state : { ...state, draft };
+
+/** The place of whoever is picked, while they can be moved. */
+export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
 
 export function mapReducer(state: MapState, action: MapAction): MapState {
   switch (action.type) {
@@ -88,13 +97,16 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         draft: state.draft,
         discards: state.discards,
         saved: state.saved,
+        place: undefined,
       };
     case "pick": {
       const { pick } = action;
+      const isSame = pick.key === state.pick?.key && pick.mapId === state.mapId;
+      if (isSame) return { ...state, pick };
       return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
     }
     case "clearPick":
-      return { ...state, pick: null };
+      return { ...state, pick: null, place: undefined };
     case "change":
       return withDraft(
         state,
@@ -109,6 +121,19 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       };
     case "rebase":
       return withDraft(state, rebaseEdits(state.draft, action.now));
+    case "place": {
+      // Whoever was picked before can still report.
+      if (action.key !== state.pick?.key) return state;
+      return { ...state, place: action.place };
+    }
+    case "nudge": {
+      const { draft } = state;
+      const place = freePlace(state);
+      if (!place) return state;
+      const at = standsAt(place, draft);
+      const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
+      return sameSquare(at, to) ? state : withDraft(state, moveTo(draft, place, to));
+    }
     case "follow":
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {

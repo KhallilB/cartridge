@@ -1,7 +1,8 @@
 import { Button } from "@kb.ui/react";
-import type { KeyboardEvent, Ref } from "react";
+import { type KeyboardEvent, type Ref, useEffect, useRef, useState } from "react";
 import type { RecordRef } from "../outcome/model";
 import { type MapLook, type MapMark, type MarkKind, markKey } from "./look";
+import { groundAt, inWords } from "./place";
 
 const GROUPS: readonly (readonly [MarkKind, string])[] = [
   ["person", "People"],
@@ -73,6 +74,7 @@ export function MapPeople({ look, mapNames, onPick }: MapPeopleProps) {
 
 export interface PickedMarkProps {
   readonly mark: MapMark;
+  readonly look: MapLook;
   /** The open map, which a door on it can also lead to. */
   readonly mapId: string;
   readonly mapNames: MapNames;
@@ -82,8 +84,39 @@ export interface PickedMarkProps {
   readonly onOpenRecord: (record: RecordRef, name: string) => void;
 }
 
+/** How long someone has to stand still before it is read out where. */
+const STILL_MS = 500;
+
+/** Where they are at every moment, which is read out only once they stand still. */
+function Whereabouts({ mark, look }: Pick<PickedMarkProps, "mark" | "look">) {
+  const words = inWords(mark);
+  const full = [mark.name, words, ...groundAt(look, mark)].join(", ");
+  const known = useRef(words);
+  const [first] = useState(words);
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    if (known.current === words) return;
+    const timer = setTimeout(() => {
+      known.current = words;
+      setSaid(full);
+    }, STILL_MS);
+    return () => clearTimeout(timer);
+  }, [words, full]);
+  return (
+    <>
+      <p
+        className="wb-palette-meta crt-voice-counts"
+        aria-hidden={said !== "" || words !== first || undefined}
+      >
+        {words}
+      </p>
+      <p className="crt-sr-only">{said}</p>
+    </>
+  );
+}
+
 /** Whoever or whatever is picked, and the way back to the list. */
-export function PickedMark({ mark, mapId, mapNames, ...on }: PickedMarkProps) {
+export function PickedMark({ mark, look, mapId, mapNames, ...on }: PickedMarkProps) {
   const { name, record, leads_to: door } = mark;
   const doorName = door !== null && door !== mapId && mapNames.get(door);
   return (
@@ -99,9 +132,7 @@ export function PickedMark({ mark, mapId, mapNames, ...on }: PickedMarkProps) {
         )}
       </div>
       <h3 className="crt-map-heading crt-voice-names">{name}</h3>
-      <p className="wb-palette-meta crt-voice-counts">
-        {mark.x} across, {mark.y} down
-      </p>
+      <Whereabouts key={markKey(mark)} mark={mark} look={look} />
       {mark.note !== null && <p>{mark.note}</p>}
       {door !== null && doorName && (
         <Button size="sm" variant="secondary" onClick={() => on.onGoTo(door)}>

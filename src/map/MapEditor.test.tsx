@@ -1596,3 +1596,126 @@ describe("Loading what was saved", () => {
     expect(offer()).toBeNull();
   });
 });
+
+describe("Moving whoever is picked", () => {
+  const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+  const boxes = () =>
+    ["Across", "Down"].map(
+      (name) => sidebar().getByRole<HTMLInputElement>("textbox", { name }).value,
+    );
+  const at = () => document.querySelector(".crt-map-picked p")?.textContent;
+  const stands = () => mark("MOSS WARDEN").getAttribute("aria-label");
+  const said = () => document.querySelector(".crt-map-picked .crt-sr-only")?.textContent;
+  const arrow = (target: Element, key: string) => fireEvent.keyDown(target, { key: `Arrow${key}` });
+
+  it("moves the picked person with the arrow keys, and says where they are", async () => {
+    await openMap();
+    await pick();
+    // It is read with the name, once.
+    const shown = () => document.querySelector(".crt-map-picked p");
+    expect([at(), said()]).toEqual(["2 across, 4 down", ""]);
+    expect(shown()?.closest("[aria-hidden=true]")).toBeNull();
+    canvas().focus();
+    arrow(canvas(), "Right");
+    arrow(canvas(), "Right");
+    arrow(canvas(), "Up");
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect([boxes(), said()]).toEqual([["4", "3"], ""]);
+    // Each square is shown at once, but would be read out in the middle of a run.
+    expect(shown()?.closest("[aria-hidden=true]")).toBeTruthy();
+    // Only the last of a run is read.
+    await waitFor(() => expect(said()).toBe("MOSS WARDEN, 4 across, 3 down, solid square"));
+    const own = mark("MOSS WARDEN");
+    own.focus();
+    for (let i = 0; i < 4; i++) arrow(own, "Down");
+    expect(document.activeElement).toBe(own);
+    expect(boxes()).toEqual(["4", "7"]);
+    expect(stands()).toBe("MOSS WARDEN, 4 across, 7 down");
+    await waitFor(() => expect(said()).toContain("4 across, 7 down"));
+    // The same key once more has nowhere to go.
+    arrow(own, "Down");
+    expect(boxes()).toEqual(["4", "7"]);
+    await says("2 changes, not saved");
+  });
+
+  it("does nothing with arrows while a text box or list has focus", async () => {
+    await openMap();
+    await pick();
+    const badge = await box("On the map", "Badge");
+    const map = screen.getByRole("combobox", { name: "Map" });
+    const back = screen.getByRole("button", { name: "‹ On this map" });
+    // The list comes last, as Down opens it.
+    for (const target of [badge, back, mark("Person 3"), map])
+      for (const key of ["Left", "Right", "Up", "Down"]) {
+        act(() => target.focus());
+        arrow(target, key);
+      }
+    fireEvent.keyDown(map, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("listbox")).toBeNull());
+    expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
+    await says("No changes");
+  });
+
+  it("leaves Up and Down to a number box, one step each, and the map follows", async () => {
+    await openMap();
+    await pick();
+    const down = await box("On the map", "Down");
+    act(() => down.focus());
+    arrow(down, "Up");
+    expect([boxes(), stands()]).toEqual([["2", "5"], "MOSS WARDEN, 2 across, 5 down"]);
+    arrow(down, "Down");
+    arrow(down, "Down");
+    expect([boxes(), stands()]).toEqual([["2", "3"], "MOSS WARDEN, 2 across, 3 down"]);
+    for (const key of ["Left", "Right"]) arrow(down, key);
+    expect(boxes()).toEqual(["2", "3"]);
+  });
+
+  it("moves nobody while a save runs", async () => {
+    const gate = hold();
+    await openMap(async (name, _params, usual) => {
+      if (name === "changes_commit") await gate.held;
+      return usual();
+    });
+    await pick();
+    canvas().focus();
+    arrow(canvas(), "Right");
+    await waitFor(() => expect([button("Save").disabled, isOff("Save")]).toEqual([false, false]));
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(boxes()).toEqual(["3", "4"]));
+    arrow(canvas(), "Down");
+    expect([boxes(), stands()]).toEqual([["3", "4"], "MOSS WARDEN, 3 across, 4 down"]);
+    await gate.release();
+    await says("No changes");
+    expect([boxes(), stands()]).toEqual([["3", "4"], "MOSS WARDEN, 3 across, 4 down"]);
+  });
+
+  it("moves nobody in a game that can't be edited", async () => {
+    await openMap(undefined, false);
+    await pick();
+    canvas().focus();
+    expect(arrow(canvas(), "Right")).toBe(true);
+    expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
+  });
+
+  it("moves nobody whose place can't be read", async () => {
+    await openMap(async (name, _params, usual) => {
+      const reply = (await usual()) as { records: Record<string, unknown>[] };
+      if (name !== "change_preview") return reply;
+      const strip = (view: unknown) => {
+        const { outcome, ...rest } = view as { outcome?: object };
+        return { ...rest, outcome: outcome && { ...outcome, place: undefined } };
+      };
+      const records = reply.records.map((r) => ({
+        ...r,
+        before: strip(r.before),
+        after: r.after && strip(r.after),
+      }));
+      return { ...reply, records };
+    });
+    await pick();
+    canvas().focus();
+    arrow(canvas(), "Right");
+    expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
+    await says("No changes");
+  });
+});

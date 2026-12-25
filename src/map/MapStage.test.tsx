@@ -6,8 +6,10 @@ import type { StudioClient } from "../ipc/client";
 import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { MapStage, type MapStageHandle } from "./MapStage";
-import type { MapLook, MapMark } from "./look";
+import type { Camera } from "./camera";
+import { type MapLook, type MapMark, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
+import type { Place } from "./place";
 
 const mark = (id: string, x: number, y = x): MapMark => ({
   kind: "person",
@@ -44,6 +46,7 @@ interface Copy {
 let drawn: Omit<Copy, "from">[] = [];
 let painted = 0;
 let copies: Copy[] = [];
+let moved: [number, number] = [0, 0];
 let frames = 0;
 let rings = 0;
 let waiting = new Map<number, FrameRequestCallback>();
@@ -102,10 +105,16 @@ beforeEach(() => {
   );
   const drawing = {
     putImageData: () => painted++,
+    setTransform: () => {
+      moved = [0, 0];
+    },
+    translate: (x: number, y: number) => {
+      moved = [x, y];
+    },
     strokeRect: () => rings++,
     drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
       // No sprite in here is as wide as a map.
-      if (from.width <= 16) return copies.push({ from, x, y, w, h });
+      if (from.width <= 16) return copies.push({ from, x: x + moved[0], y: y + moved[1], w, h });
       frames++;
       copies = [];
       return drawn.push({ x, y, w, h });
@@ -132,6 +141,9 @@ interface Options {
   readonly pickedKey?: string | null;
   readonly client?: StudioClient;
   readonly look?: null;
+  /** Whether someone who is dragged is picked, and whether they can be moved at all. */
+  readonly picks?: boolean;
+  readonly canMove?: (mark: MapMark) => boolean;
 }
 const NO_PICTURES = {} as StudioClient;
 /** A 40 by 30 map at first: 640 by 480 of its own pixels, which just fits at 0.5x. */
@@ -142,10 +154,16 @@ function open({
   pickedKey = null,
   client = NO_PICTURES,
   look,
+  picks = false,
+  canMove = () => false,
 }: Options = {}) {
   const held = store ?? createMapStore();
   if (!store) held.dispatch({ type: "openMap", mapId: "deck" });
-  const [onPick, onSquare] = [vi.fn(), vi.fn()];
+  const onSquare = vi.fn();
+  /** Picks at once, as it does with nothing to ask about. */
+  const onPick = vi.fn((mark: MapMark | null) => {
+    if (mark && picks) held.dispatch({ type: "pick", pick: { mapId: "deck", key: markKey(mark) } });
+  });
   const ref: RefObject<MapStageHandle | null> = createRef();
   const image = art(...size);
   interface Shown {
@@ -168,6 +186,7 @@ function open({
       store={held}
       onPick={onPick}
       onSquare={onSquare}
+      canMove={canMove}
       {...props}
     />
   );
@@ -1382,5 +1401,77 @@ describe("Sprites on the stage", () => {
     copies = [];
     open({ client, marks, store: first.store });
     expect(widths()).toEqual([5]);
+  });
+});
+
+describe("Moving someone on the stage", () => {
+  const u8 = (value: number) => ({ kind: "u8", value }) as const;
+  /** Person 1 stands on 20, 15, in the middle of the map. */
+  const PEOPLE = [mark("1", 20, 15), mark("2", 5, 5)];
+  const place = (more: Partial<Place> = {}): Place => ({
+    rev: 1,
+    ref: { schema_id: "people", id: "1" },
+    x: { field: "x", base: u8(20), min: 0, max: 39 },
+    y: { field: "y", base: u8(15), min: 0, max: 29 },
+    locked: false,
+    ...more,
+  });
+  /** At 2x, with Person 1 picked and ready to be moved. A square is 32 wide. */
+  function ready(options: Options = {}, value: Place | null | undefined = place()) {
+    const canMove = (mark: MapMark) => mark.kind === "person";
+    const store = createMapStore();
+    const pick = { mapId: "deck", key: "people#1" };
+    store.dispatch({ type: "pick", pick });
+    store.dispatch({ type: "place", key: pick.key, place: value });
+    const all = { marks: PEOPLE, picks: true, canMove, store, pickedKey: "people#1", ...options };
+    const stage = open(all);
+    stage.zoom(1.5);
+    settle();
+    stage.onPick.mockClear();
+    return stage;
+  }
+  const draftOf = (store: MapStore) => store.getSnapshot().draft[0]?.fields;
+
+  it("moves the picked person with the arrow keys, from the map and from their own button", () => {
+    const { canvas, store } = ready();
+    expect(fireEvent.keyDown(canvas, { key: "ArrowRight" })).toBe(false);
+    expect(draftOf(store)).toEqual({ x: u8(21) });
+    const [other, own] = theButtons() as [HTMLElement, HTMLElement];
+    expect(fireEvent.keyDown(own, { key: "ArrowUp" })).toBe(false);
+    expect(draftOf(store)).toEqual({ x: u8(21), y: u8(14) });
+    // Someone else's button is not theirs, and keys with others are something else's.
+    expect(fireEvent.keyDown(other, { key: "ArrowUp" })).toBe(true);
+    for (const more of [{ ctrlKey: true }, { altKey: true }, { metaKey: true }])
+      expect(fireEvent.keyDown(canvas, { key: "ArrowUp", ...more })).toBe(true);
+    expect(draftOf(store)).toEqual({ x: u8(21), y: u8(14) });
+    const before = store.getSnapshot().camera;
+    fireEvent.keyDown(canvas, { key: "ArrowUp", shiftKey: true });
+    expect(draftOf(store)).toEqual({ x: u8(21), y: u8(14) });
+    expect(store.getSnapshot().camera).not.toBe(before);
+  });
+
+  it("brings someone back into view when a key moves them out of it, and only then", () => {
+    const { canvas, show, rest, store } = ready();
+    const nudge = (key: string, x: number, y: number) => {
+      fireEvent.keyDown(canvas, { key });
+      show({ look: lookOf(40, 30, [mark("1", x, y), mark("2", 5, 5)]), pickedKey: "people#1" });
+    };
+    const middle = rest();
+    nudge("ArrowRight", 21, 15);
+    expect(rest()).toBe(middle);
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas, { key: "ArrowLeft", shiftKey: true });
+    const away = rest();
+    expect(away?.cx).toBeLessThan(200);
+    nudge("ArrowRight", 22, 15);
+    // 80 of the map's pixels fit on each side of the middle, 4 of them for the rings.
+    expect(rest()?.cx).toBe(23 * 16 + 4 - 80);
+    act(() =>
+      store.dispatch({ type: "rest", mapId: "deck", camera: rest() as Camera, least: 0.5 }),
+    );
+    // A new version that moves them brings nobody back.
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(canvas, { key: "ArrowLeft", shiftKey: true });
+    const mine = rest();
+    show({ look: lookOf(40, 30, [mark("1", 30, 15)]), pickedKey: "people#1" });
+    expect(rest()).toBe(mine);
   });
 });

@@ -1,4 +1,4 @@
-import { Button } from "@kb.ui/react";
+import { Button, ToggleButton } from "@kb.ui/react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
@@ -6,11 +6,12 @@ import { SearchableList } from "../outcome/ValueRow";
 import { useSlow } from "../outcome/useSlow";
 import type { EntitySelection } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { MapCanvas } from "./MapCanvas";
 import { MapPeople } from "./MapPeople";
+import { MapStage, type MapStageHandle } from "./MapStage";
+import { ZOOM_MAX } from "./camera";
 import { MAX_LOOK_SIDE, type MapMark, markKey, nextMarkAt } from "./look";
 import { METATILE_PX } from "./mapModel";
-import { MAX_SCALE, MIN_SCALE, type MapStore } from "./mapStore";
+import type { MapStore } from "./mapStore";
 import { useMapView } from "./useMapLook";
 import "./map.css";
 
@@ -36,12 +37,19 @@ export function MapViewer({
   store,
   onSelectLinkedEntity,
 }: MapViewerProps) {
-  const { mapId, scale, pick } = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const {
+    mapId,
+    pick,
+    follow,
+    camera: view,
+    least,
+  } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
   /** What has focus in here, and which row of the list it is, or -1. */
   const focused = useRef<{ readonly on: HTMLElement; readonly at: number }>(null);
+  const stage = useRef<MapStageHandle>(null);
   const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
   const waiting = art.status === "ready" && (look.status === "loading" || rev !== headRev);
   const slow = useSlow(waiting, `${mapId} ${headRev}`);
@@ -84,10 +92,12 @@ export function MapViewer({
     if (!viewer.current || !focused.current) return;
     const { on, at } = focused.current;
     const rows = rowsIn(viewer.current);
-    if (on.isConnected) focused.current = { on, at: rows.indexOf(on) };
+    if (on.isConnected && !on.matches(":disabled")) focused.current = { on, at: rows.indexOf(on) };
     else (rows[Math.min(at, rows.length - 1)] ?? viewer.current).focus();
   });
 
+  // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
+  const camera = art.status === "ready" ? view : null;
   const shown = look.status === "ready" ? look.value : null;
   const pickedKey = pick?.key ?? null;
   const onPick = (mark: MapMark | null) => {
@@ -128,15 +138,24 @@ export function MapViewer({
         />
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
-            {formatVersionLabel(rev)} · {scale}x
+            {formatVersionLabel(rev)}
+            {camera && ` · ${Number(camera.zoom.toFixed(2))}x`}
           </span>
+          <ToggleButton
+            size="sm"
+            pressed={follow === "whole"}
+            disabled={!camera}
+            onPressedChange={(on) => stage.current?.follow(on)}
+          >
+            Whole map
+          </ToggleButton>
           <Button
             size="sm"
             variant="ghost"
             aria-label="Zoom out"
-            disabled={scale <= MIN_SCALE}
+            disabled={!camera || camera.zoom <= least}
             focusableWhenDisabled
-            onClick={() => store.dispatch({ type: "zoom", by: -1 })}
+            onClick={() => stage.current?.zoom(-1)}
           >
             −
           </Button>
@@ -144,9 +163,9 @@ export function MapViewer({
             size="sm"
             variant="ghost"
             aria-label="Zoom in"
-            disabled={scale >= MAX_SCALE}
+            disabled={!camera || camera.zoom >= ZOOM_MAX}
             focusableWhenDisabled
-            onClick={() => store.dispatch({ type: "zoom", by: 1 })}
+            onClick={() => stage.current?.zoom(1)}
           >
             +
           </Button>
@@ -169,23 +188,31 @@ export function MapViewer({
         <p className="wb-empty">Loading map…</p>
       ) : (
         <div className="crt-map-body">
-          <div className="crt-map-stage">
-            <MapCanvas
-              name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
-              image={art.value}
-              marks={shown?.marks ?? NO_MARKS}
-              pickedKey={pickedKey}
-              scale={scale}
-              onPick={onPick}
-              onSquare={(x, y) => shown && onPick(nextMarkAt(shown, x, y, pickedKey))}
-            />
-          </div>
+          <MapStage
+            key={mapId}
+            ref={stage}
+            mapId={mapId ?? ""}
+            name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
+            image={art.value}
+            marks={shown?.marks ?? NO_MARKS}
+            pickedKey={pickedKey}
+            store={store}
+            onPick={onPick}
+            onSquare={(x, y) => {
+              // Empty ground keeps the pick, so a double click there can mean something else.
+              const mark = shown && nextMarkAt(shown, x, y, pickedKey);
+              if (mark) onPick(mark);
+            }}
+          />
           <aside className="crt-map-sidebar">
             {shown && (
               <MapPeople
                 look={shown}
                 pickedKey={pickedKey}
-                onPick={onPick}
+                onPick={(mark) => {
+                  onPick(mark);
+                  if (mark) stage.current?.reveal(mark);
+                }}
                 mapNames={mapNames}
                 onGoTo={(next) => {
                   store.dispatch({ type: "openMap", mapId: next });

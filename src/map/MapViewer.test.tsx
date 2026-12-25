@@ -3,14 +3,16 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { formatVersionLabel } from "../ui/versionLabel";
 import { MapViewer as ControlledMapViewer, type MapViewerProps } from "./MapViewer";
-import { FIRST_MAP_VIEW, METATILE_PX, type MapView } from "./mapModel";
+import { METATILE_PX } from "./mapModel";
+import { createMapStore } from "./mapStore";
 
 afterEach(cleanup);
 
-function MapViewer(props: Omit<MapViewerProps, "view" | "onViewChange">) {
-  const [view, setView] = useState(FIRST_MAP_VIEW);
-  return <ControlledMapViewer {...props} view={view} onViewChange={setView} />;
+function MapViewer(props: Omit<MapViewerProps, "store">) {
+  const [store] = useState(createMapStore);
+  return <ControlledMapViewer {...props} store={store} />;
 }
 
 function makeMapPayload(rev: number) {
@@ -233,9 +235,9 @@ describe("MapViewer", () => {
     fireEvent.click(canvas, { clientX: 1 * METATILE_PX * 2 + 4, clientY: 1 * METATILE_PX * 2 + 4 });
     expect(onSelectLinkedEntity).not.toHaveBeenCalled();
 
-    // Explicit activation from the sidebar event button opens the linked entity using schema label.
-    fireEvent.click(screen.getByRole("button", { name: /NPC #1/ }));
-    expect(onSelectLinkedEntity).toHaveBeenCalledWith({
+    // Only the button for it opens the linked record.
+    fireEvent.click(screen.getByRole("button", { name: "Open linked record" }));
+    expect(onSelectLinkedEntity).toHaveBeenCalledExactlyOnceWith({
       schemaId: "trainers",
       entityId: "42",
       label: "Rivals 42",
@@ -246,6 +248,75 @@ describe("MapViewer", () => {
     fireEvent.keyDown(list, { key: "ArrowDown" });
     fireEvent.click(screen.getByRole("button", { name: /NPC #2/ }));
     expect(await screen.findByText(/0x00100010/)).toBeTruthy();
+  });
+
+  it("keeps the map open when someone is picked from the list", async () => {
+    const onSelectLinkedEntity = vi.fn();
+    const { client } = makeClient(() => "42");
+    render(
+      <MapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={onSelectLinkedEntity}
+      />,
+    );
+    const person = await screen.findByRole("button", { name: /NPC #1/ });
+    fireEvent.click(person);
+    expect(person.getAttribute("aria-pressed")).toBe("true");
+    expect(onSelectLinkedEntity).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(/Map 0:0/)).toBeTruthy();
+  });
+
+  it("keeps the pick when a newer version loads, and after the panel was closed", async () => {
+    const { client } = makeClient((rev) => (rev === 0 ? "12" : "99"));
+    const store = createMapStore();
+    const viewer = (headRev: number) => (
+      <ControlledMapViewer
+        client={client}
+        projectId="p-1"
+        headRev={headRev}
+        schemas={SCHEMAS}
+        store={store}
+        onSelectLinkedEntity={vi.fn()}
+      />
+    );
+    const person = () => screen.findByRole("button", { name: /NPC #1/ });
+    const { rerender, unmount } = render(viewer(0));
+    fireEvent.click(await person());
+    rerender(viewer(1));
+    expect(await screen.findByText("Rivals 99")).toBeTruthy();
+    expect((await person()).getAttribute("aria-pressed")).toBe("true");
+    unmount();
+    render(viewer(1));
+    expect((await person()).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("finds a map by its name", async () => {
+    const { client: usual } = makeClient(() => "");
+    const invokeCommand = vi.fn(async (name: string, params: Record<string, unknown>) => {
+      if (name !== "entity_search" || params.schema_id !== "maps")
+        return usual.invokeCommand(name, params);
+      const names = ["Lower Stair", "Hold", "Upper Stair"];
+      const items = names.map((label, i) => ({ id: `0:${i}`, label }));
+      const page = { offset: 0, limit: 100, total: 3, truncated: false, next_offset: null };
+      return { project_id: "p-1", rev: 0, schema_id: "maps", items, ...page };
+    });
+    const client = { ...usual, invokeCommand };
+    render(
+      <MapViewer client={client} projectId="p-1" headRev={0} onSelectLinkedEntity={vi.fn()} />,
+    );
+    const chooser = await screen.findByRole<HTMLInputElement>("combobox", { name: "Map" });
+    await waitFor(() => expect(chooser.value).toBe("Lower Stair"));
+    chooser.focus();
+    fireEvent.input(chooser, { target: { value: "hold" }, inputType: "insertText" });
+    const option = await screen.findByRole("option", { name: "Hold" });
+    expect(screen.getAllByRole("option")).toHaveLength(1);
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(chooser.value).toBe("Hold"));
+    expect(invokeCommand.mock.calls.some(([, p]) => p.entity_id === "0:1")).toBe(true);
   });
 
   it("refreshes map and event data live when headRev advances (AC-003)", async () => {
@@ -278,7 +349,7 @@ describe("MapViewer", () => {
     expect(await screen.findByText(/Rivals 99/)).toBeTruthy();
   });
 
-  it("paginates map picker searches and renders kbui Select instead of native select", async () => {
+  it("paginates map picker searches and renders a kbui list instead of a native select", async () => {
     const { client, invokeCommand } = makeClient(() => "12", true);
     const { container } = render(
       <MapViewer
@@ -399,21 +470,18 @@ describe("MapViewer", () => {
       invokeCommand,
       subscribeStudioEvents: () => () => {},
     };
-    function RememberedMap() {
-      const [view, setView] = useState<MapView>({ ...FIRST_MAP_VIEW, mapId: "0:0" });
-      return (
-        <ControlledMapViewer
-          client={client}
-          projectId="p-1"
-          headRev={0}
-          schemas={[{ id: "maps", label: "Maps", fields: [] }]}
-          onSelectLinkedEntity={vi.fn()}
-          view={view}
-          onViewChange={setView}
-        />
-      );
-    }
-    render(<RememberedMap />);
+    const store = createMapStore();
+    store.dispatch({ type: "openMap", mapId: "0:0" });
+    render(
+      <ControlledMapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={[{ id: "maps", label: "Maps", fields: [] }]}
+        onSelectLinkedEntity={vi.fn()}
+        store={store}
+      />,
+    );
 
     expect((await screen.findByRole("alert")).textContent).toContain("list unavailable");
     finishMap();
@@ -481,6 +549,90 @@ describe("MapViewer", () => {
     npc2.focus();
     fireEvent.keyDown(npc2, { key: "ArrowDown" });
     expect(document.activeElement).toBe(npc3);
+    expect(npc3.getAttribute("aria-pressed")).toBe("true");
+    expect(npc2.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("clears the pick on the first Escape in the list and lets the next one through", async () => {
+    render(
+      <MapViewer
+        client={makeClient(() => "").client}
+        projectId="p-1"
+        headRev={0}
+        schemas={SCHEMAS}
+        onSelectLinkedEntity={vi.fn()}
+      />,
+    );
+    const person = await screen.findByRole("button", { name: /NPC #1/ });
+    fireEvent.click(person);
+    // Used here, so it must not also close the panel.
+    expect(fireEvent.keyDown(person, { key: "Escape" })).toBe(false);
+    expect(person.getAttribute("aria-pressed")).toBe("false");
+    expect(fireEvent.keyDown(person, { key: "Escape" })).toBe(true);
+  });
+
+  it("lets Escape through when the picked person is gone, and picks them again once back", async () => {
+    const { client: usual } = makeClient(() => "");
+    const invokeCommand = async (name: string, params: Record<string, unknown>) => {
+      const reply = await usual.invokeCommand(name, params);
+      if (name !== "entity_get_batch" || params.rev !== 1) return reply;
+      return batchOf(1, [makeEventPayload(1, "0:0:1", 2, 2, 1, "")]);
+    };
+    const client = { ...usual, invokeCommand };
+    const store = createMapStore();
+    const viewer = (headRev: number) => (
+      <ControlledMapViewer
+        client={client}
+        projectId="p-1"
+        headRev={headRev}
+        schemas={SCHEMAS}
+        store={store}
+        onSelectLinkedEntity={vi.fn()}
+      />
+    );
+    const { rerender } = render(viewer(0));
+    fireEvent.click(await screen.findByRole("button", { name: /NPC #1/ }));
+    rerender(viewer(1));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /NPC #1/ })).toBeNull());
+    for (const place of [
+      screen.getByLabelText(/Map 0:0/),
+      screen.getByRole("button", { name: /NPC #2/ }),
+    ])
+      expect(fireEvent.keyDown(place, { key: "Escape" })).toBe(true);
+    rerender(viewer(2));
+    const back = await screen.findByRole("button", { name: /NPC #1/ });
+    expect(back.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("says when a version has no maps, and forgets the old map and pick", async () => {
+    const { client: usual } = makeClient(() => "");
+    const invokeCommand = async (name: string, params: Record<string, unknown>) => {
+      const reply = await usual.invokeCommand(name, params);
+      const isEmpty = params.schema_id === "maps" && name === "entity_search" && params.rev === 1;
+      return isEmpty ? { ...(reply as object), items: [], total: 0 } : reply;
+    };
+    const client = { ...usual, invokeCommand };
+    const store = createMapStore();
+    const viewer = (headRev: number) => (
+      <ControlledMapViewer
+        client={client}
+        projectId="p-1"
+        headRev={headRev}
+        schemas={SCHEMAS}
+        store={store}
+        onSelectLinkedEntity={vi.fn()}
+      />
+    );
+    const { rerender } = render(viewer(0));
+    fireEvent.click(await screen.findByRole("button", { name: /NPC #1/ }));
+    rerender(viewer(1));
+    expect(await screen.findByText("This version has no maps.")).toBeTruthy();
+    expect(store.getSnapshot()).toMatchObject({ mapId: null, pick: null });
+    expect(screen.queryByText("Loading map…")).toBeNull();
+    expect(screen.queryByLabelText(/^Map 0:0/)).toBeNull();
+    expect(screen.getByText(/2x/).textContent).toContain(formatVersionLabel(1));
+    rerender(viewer(2));
+    expect(await screen.findByLabelText(/Map 0:0/)).toBeTruthy();
   });
 
   it("stops loading a map once the user has switched to another", async () => {
@@ -525,7 +677,9 @@ describe("MapViewer", () => {
       invokeCommand.mock.calls.some(([, p]) => p.entity_id === id || p.query === `${id}:`);
     await waitFor(() => expect(asked("0:0")).toBe(true));
 
-    fireEvent.click(screen.getByRole("combobox", { name: /Map/ }));
+    const chooser = screen.getByRole("combobox", { name: /Map/ });
+    chooser.focus();
+    fireEvent.input(chooser, { target: { value: "0:1" }, inputType: "insertText" });
     const option = await screen.findByRole("option", { name: "Map 0:1" });
     fireEvent.pointerDown(option);
     fireEvent.click(option);

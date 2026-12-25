@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
 import { MapViewer } from "../map/MapViewer";
+import { createMapStore } from "../map/mapStore";
 import { ToolPanels, useToolViews } from "./ToolPanels";
 import type { ToolId } from "./layout";
 
@@ -39,6 +40,7 @@ function setup(options: {
     subscribeStudioEvents: () => () => {},
   };
   const onOpenTool = vi.fn();
+  const mapStore = createMapStore();
   function Panels({ tool, headRev }: { tool: ToolId; headRev: number }) {
     const [views, setViews] = useToolViews("p-1");
     return (
@@ -56,16 +58,15 @@ function setup(options: {
         onViews={setViews}
         onOpenTool={onOpenTool}
         inspector={<input aria-label="Unsaved field" />}
-        map={(mapView, onViewChange) => (
+        map={
           <MapViewer
             client={client}
             projectId="p-1"
             headRev={headRev}
-            view={mapView}
-            onViewChange={onViewChange}
+            store={mapStore}
             onSelectLinkedEntity={() => {}}
           />
-        )}
+        }
         onSelectEntity={() => {}}
         onCommitted={() => {}}
         onBeforeCommit={(run) => run()}
@@ -332,9 +333,10 @@ describe("Map", () => {
         };
       },
     });
-    const picker = await screen.findByRole("combobox", { name: /Map/ });
-    await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
-    fireEvent.click(picker);
+    const picker = await screen.findByRole<HTMLInputElement>("combobox", { name: /Map/ });
+    await waitFor(() => expect(picker.value).toBe("Map 0:0"));
+    picker.focus();
+    fireEvent.input(picker, { target: { value: "0:1" }, inputType: "insertText" });
     const option = await screen.findByRole("option", { name: "Map 0:1" });
     fireEvent.pointerDown(option);
     fireEvent.click(option);
@@ -347,7 +349,7 @@ describe("Map", () => {
     show("map");
     expect(screen.getByText(/3x/)).toBeTruthy();
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: /Map/ }).textContent).toContain("Map 0:1"),
+      expect(screen.getByRole<HTMLInputElement>("combobox", { name: /Map/ }).value).toBe("Map 0:1"),
     );
     expect(
       params()
@@ -365,8 +367,8 @@ describe("Map", () => {
         return { ...p, items, total: 1, truncated: false, next_offset: null };
       },
     });
-    const picker = await screen.findByRole("combobox", { name: /Map/ });
-    await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
+    const picker = await screen.findByRole<HTMLInputElement>("combobox", { name: /Map/ });
+    await waitFor(() => expect(picker.value).toBe("Map 0:0"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(count("entity_search")).toBe(1);
   });

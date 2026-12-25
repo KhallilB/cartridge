@@ -35,7 +35,7 @@ public struct ControllerMotion: Sendable {
   /// How deep the keys go into the table.
   private static let sunk = -0.33
 
-  /// How far each arrow leans the body its own way. Placed like the other keys, left of the middle, Right would lean it left.
+  /// How far each arrow leans the body its own way. By its place, left of the middle, Right would lean left.
   private static let arrowLeans: [KeySet: SIMD2<Double>] = [
     .right: [0.5, 0], .left: [-0.5, 0], .up: [0, 0.235], .down: [0, -0.235],
   ]
@@ -79,7 +79,7 @@ public struct ControllerMotion: Sendable {
     self.scene = scene
   }
 
-  public mutating func hold(_ keys: KeySet, roundKey: Bool = false) {
+  public mutating func hold(_ keys: KeySet, roundKey: Bool) {
     for (index, (_, key)) in KeySet.names.enumerated() where keys.contains(key) != held.contains(key) {
       let isDown = keys.contains(key)
       let left = presses[index].first?.brightness(at: time) ?? 0
@@ -152,7 +152,8 @@ public struct ControllerMotion: Sendable {
     if reduced { return finish() }
     steer()
     // Asked before moving, so the picture at the very end is still drawn.
-    let isMoving = isStale || isInHand || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
+    let isMoving =
+      isStale || isInHand || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
     isStale = false
     for axis in axes { self[keyPath: axis].step(dt, reduced: false) }
     for index in sink.indices { sink[index].step(dt, reduced: false) }

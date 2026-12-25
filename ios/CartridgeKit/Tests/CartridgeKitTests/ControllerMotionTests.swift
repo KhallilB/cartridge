@@ -1,7 +1,7 @@
 import CartridgeKit
 import Testing
 
-/// No spring here crosses more than a tenth of its way in one picture of 120 a second.
+/// The most each may move in one picture of 120 a second. The springs' own top speeds are just under these.
 private func expectNoJump(
   _ poses: [ControllerPose], from first: ControllerPose, sourceLocation: SourceLocation = #_sourceLocation
 ) {
@@ -13,6 +13,13 @@ private func expectNoJump(
     let values = ([first] + poses).map { $0[keyPath: field] }
     let step = zip(values, values.dropFirst()).map { abs($1 - $0) }.max() ?? 0
     #expect(step < limit, "\(name) jumps by \(step)", sourceLocation: sourceLocation)
+  }
+  for (field, name, limit) in [(\ControllerPose.sink, "sink", 0.17), (\.glow, "glow", 0.33)] as [(_, _, Float)] {
+    for key in 0..<11 {
+      let values = ([first] + poses).map { $0[keyPath: field][key] }
+      let step = zip(values, values.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+      #expect(step < limit, "\(name) \(key) jumps by \(step)", sourceLocation: sourceLocation)
+    }
   }
 }
 
@@ -33,12 +40,10 @@ private struct Film {
     }
   }
 
-  mutating func secondsUntilStill() -> Double {
-    for frame in 1...1200 {
-      play(1.0 / 120)
-      if !isMoving { return Double(frame) / 120 }
-    }
-    return .infinity
+  mutating func posesUntilStill() -> [ControllerPose] {
+    var poses: [ControllerPose] = []
+    repeat { poses += self.poses(1.0 / 120) } while isMoving && poses.count < 1200
+    return poses
   }
 }
 
@@ -48,13 +53,13 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
   @Test func aHeldKeyLightsAtOnceAndFadesAfterwards() throws {
     let a = try #require(bits[.a])
     var film = Film()
-    film.motion.hold(.a)
+    film.motion.hold(.a, roundKey: false)
     film.play(0.050)
     #expect(film.motion.pose.glow[a] > 0.6)
     #expect(film.motion.pose.sink[a] > 0.6)
     film.play(0.5)
     #expect(film.motion.pose.glow[a] == 1)
-    film.motion.hold([])
+    film.motion.hold([], roundKey: false)
     film.play(0.300)
     #expect(film.motion.pose.glow[a] < 0.05)
     #expect(abs(film.motion.pose.sink[a]) < 0.05)
@@ -63,15 +68,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
 
   @Test func eachPressAndReleaseSendsALight() {
     var film = Film()
-    film.motion.hold(.b)
+    film.motion.hold(.b, roundKey: false)
     film.play(0.1)
-    film.motion.hold([.b, .up])
+    film.motion.hold([.b, .up], roundKey: false)
     film.play(0.05)
     let pulses = film.motion.pose.pulses
     #expect(pulses[1].map(\.pressed) == [true])
     #expect(abs(pulses[1][0].age - 0.15) < 1e-5)
     #expect(abs(pulses[6][0].age - 0.05) < 1e-5)
-    film.motion.hold([])
+    film.motion.hold([], roundKey: false)
     let released = film.motion.pose.pulses[1]
     #expect(released.map(\.pressed) == [false, true])
     // .34 + .66 × e^(−.15 / .1)
@@ -81,7 +86,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
   @Test func aSixthPressDropsTheOldestLight() {
     var film = Film()
     for count in 0..<6 {
-      film.motion.hold(count.isMultiple(of: 2) ? .a : [])
+      film.motion.hold(count.isMultiple(of: 2) ? .a : [], roundKey: false)
       film.play(0.025)
     }
     let ages = film.motion.pose.pulses[0].map { ($0.age * 40).rounded() }
@@ -96,7 +101,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     /// Right and up, in the desktop's units.
     func lean(_ keys: KeySet) -> SIMD2<Double> {
       var film = Film(motion: ControllerMotion(scene: scene))
-      film.motion.hold(keys)
+      film.motion.hold(keys, roundKey: false)
       let poses = film.poses(1)
       expectNoJump(poses, from: Film().motion.pose)
       let end = poses[poses.count - 1]
@@ -117,14 +122,14 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
 
   @Test func theBodyIsLevelWhileARealControllerIsAttached() {
     var film = Film()
-    film.motion.hold([.r, .right])
+    film.motion.hold([.r, .right], roundKey: false)
     film.play(1)
     #expect(film.motion.pose.yaw > 0.01 && film.motion.pose.pitch < -0.004)
     film.motion.setAttached(true)
     let poses = film.poses(1.5)
     #expect(zip(poses, poses.dropFirst()).allSatisfy { abs($1.yaw) <= abs($0.yaw) }, "it levels out as the keys sink")
     #expect(poses.last?.yaw == 0 && poses.last?.pitch == 0)
-    film.motion.hold(.l)
+    film.motion.hold(.l, roundKey: false)
     #expect(film.poses(1.5).allSatisfy { $0.yaw == 0 && $0.pitch == 0 })
     film.motion.setAttached(false)
     #expect((film.poses(1.5).last?.yaw ?? 0) < -0.01, "L is still held")
@@ -132,7 +137,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
 
   @Test func turningThePhoneDrawsTheControllerAgain() {
     var film = Film()
-    film.motion.hold(.r)
+    film.motion.hold(.r, roundKey: false)
     film.play(2)
     #expect(!film.isMoving)
     let before = film.motion.pose
@@ -147,10 +152,10 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
 
   @Test func everythingIsSoonStill() {
     var film = Film()
-    #expect(film.secondsUntilStill() < 0.05, "nothing has happened yet")
+    #expect(film.posesUntilStill().count == 2, "the first picture, and nothing after it")
     let changes: [(String, (inout ControllerMotion) -> Void)] = [
-      ("press", { $0.hold([.a, .right]) }), ("release", { $0.hold([]) }),
-      ("round key", { $0.hold([], roundKey: true) }), ("round key up", { $0.hold([]) }),
+      ("press", { $0.hold([.a, .right], roundKey: false) }), ("release", { $0.hold([], roundKey: false) }),
+      ("round key", { $0.hold([], roundKey: true) }), ("round key up", { $0.hold([], roundKey: false) }),
       ("attach", { $0.setAttached(true) }), ("leave", { $0.setAttached(false) }),
       (
         "cartridge out",
@@ -162,7 +167,10 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     ]
     for (name, change) in changes {
       change(&film.motion)
-      let seconds = film.secondsUntilStill()
+      let start = film.motion.pose
+      let poses = film.posesUntilStill()
+      expectNoJump(poses, from: start)
+      let seconds = Double(poses.count) / 120
       #expect(seconds > 0.1 && seconds <= 1.5, "\(name): \(seconds) s")
       let last = film.motion.pose
       film.play(0.1)
@@ -171,11 +179,39 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     }
   }
 
+  @Test func whatChangedAndStoppedBetweenTwoPicturesIsStillDrawn() {
+    var film = Film()
+    film.motion.dragCartridge(to: 0)
+    _ = film.motion.dropCartridge()
+    film.play(1.5)
+    #expect(!film.isMoving && film.motion.pose.seat == 1)
+    film.motion.dragCartridge(to: 1)
+    _ = film.motion.dropCartridge()
+    #expect(film.motion.pose.seat == 2, "all the way in, with nowhere left to go")
+    film.play(1.0 / 120)
+    #expect(film.isMoving)
+    film.play(1)
+    #expect(!film.isMoving)
+  }
+
+  @Test func theRoundKeyKeepsItsOwnFinger() {
+    var film = Film()
+    film.motion.hold(.a, roundKey: true)
+    let pressed = film.poses(0.5)
+    expectNoJump(pressed, from: Film().motion.pose)
+    film.motion.hold([], roundKey: true)
+    let released = film.poses(0.5)
+    expectNoJump(released, from: pressed[pressed.count - 1])
+    #expect(released.last?.sink[10] == 1 && released.last?.sink[0] == 0)
+    film.motion.hold([], roundKey: false)
+    #expect(film.poses(0.5).last?.sink[10] == 0)
+  }
+
   @Test func holdingTheSameKeysDrawsNothingNew() {
     var film = Film()
-    film.motion.hold(.a)
+    film.motion.hold(.a, roundKey: false)
     film.play(1.6)
-    film.motion.hold(.a)
+    film.motion.hold(.a, roundKey: false)
     film.play(1.0 / 120)
     #expect(!film.isMoving)
   }
@@ -327,7 +363,9 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     return zip(dips, dips.dropFirst()).filter { $0 == 0 && $1 != 0 }.count
   }
 
-  @Test(arguments: [(0.61, true, Float(2)), (0.59, false, 1), (0, false, 1), (1, true, 2), (-3, false, 1), (9, true, 2)])
+  @Test(arguments: [
+    (0.61, true, Float(2)), (0.59, false, 1), (0, false, 1), (1, true, 2), (-3, false, 1), (9, true, 2),
+  ])
   func aCartridgeLetGoPast60PercentSeats(depth: Double, isSeated: Bool, end: Float) {
     var film = Film()
     film.motion.dragCartridge(to: depth)

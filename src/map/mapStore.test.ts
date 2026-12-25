@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { type MapAction, type MapState, createMapStore, mapReducer } from "./mapStore";
+import { type MapAction, type MapState, createMapStore, escapeStep, mapReducer } from "./mapStore";
 import type { Place } from "./place";
 
 const bram = { mapId: "deck", key: "people#1" };
@@ -18,6 +18,7 @@ const open: MapState = {
   showing: "after",
   lit: [],
   pointed: false,
+  full: false,
 };
 const whole = {
   follow: "whole",
@@ -27,6 +28,7 @@ const whole = {
   discards: 0,
   saved: null,
   drag: null,
+  full: false,
   showing: "after",
   lit: [],
   pointed: false,
@@ -288,5 +290,34 @@ describe("createMapStore", () => {
     store.dispatch({ type: "pick", pick: bram });
     expect(store.getSnapshot().pick).toEqual(bram);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("full window", () => {
+  const state = { ...open, full: true };
+
+  it("stays full as a door leads to another map, and as someone is picked", () => {
+    expect(mapReducer(state, { type: "openMap", mapId: "hold" }).full).toBe(true);
+    const pick = { mapId: "hold", key: "people#9" };
+    expect(mapReducer(state, { type: "pick", pick }).full).toBe(true);
+  });
+
+  it("needs a map to fill the window with", () => {
+    const none = mapReducer(state, { type: "openMap", mapId: null });
+    expect(none.full).toBe(false);
+    expect(mapReducer(none, { type: "fill", full: true })).toBe(none);
+    expect(mapReducer(state, { type: "fill", full: true })).toBe(state);
+  });
+
+  it("is left with Escape after a drag, and before the pick", () => {
+    const drag = { key: "people#1", from: { x: 1, y: 1 }, to: { x: 2, y: 1 } };
+    const steps = [];
+    let now: MapState = { ...state, drag };
+    for (let step = escapeStep(now); step; step = escapeStep(now)) {
+      steps.push(step.type);
+      now = mapReducer(now, step);
+    }
+    expect(steps).toEqual(["dragCancel", "fill", "clearPick"]);
+    expect([now.drag, now.full, now.pick]).toEqual([null, false, null]);
   });
 });

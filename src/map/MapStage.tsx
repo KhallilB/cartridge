@@ -75,6 +75,12 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
 };
 const KEYS = Object.keys(ARROWS);
 
+/** Where the camera shows things, as other things can float over the stage. */
+export interface MapSpace {
+  readonly clear: Rect;
+  /** Whether that is in a filled window. */
+  readonly full: boolean;
+}
 type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
   readonly art: HTMLCanvasElement;
 };
@@ -84,13 +90,15 @@ interface StageParts {
   /** The buttons over the marks. They move with the map. */
   readonly layer: HTMLElement;
   readonly sprites: Sprites;
+  /** All of the stage, unless its owner says otherwise. */
+  readonly space?: RefObject<MapSpace | null> | undefined;
   /** What the stage asks of its owner, always the latest. */
   readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick">>;
 }
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
 function createStage(parts: StageParts, store: MapStore, mapId: string) {
-  const { canvas, box, layer, sprites, owner } = parts;
+  const { canvas, box, layer, sprites, space, owner } = parts;
   let given: Shown | null = null;
   let scene: Scene | null = null;
   let area: Rect | null = null;
@@ -99,6 +107,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let focusedKey: string | null = null;
   let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
   let clear: Rect = map;
+  /** Of the canvas, which goes on under what floats over it. */
+  let size: Pick<Rect, "w" | "h"> = map;
   let density = 1;
   let target: Camera | null = null;
   /** To be shown once the stage has a size, if they are still picked by then. */
@@ -180,7 +190,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     shown = snap(seen(motion), clear, density);
     const { picked } = scene;
     const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
-    paintMap(canvas, scene, shown, clear, density, lag ?? undefined, lit);
+    paintMap(canvas, scene, shown, clear, density, lag ?? undefined, lit, size);
   };
   /** One step of whoever is picked towards their square. Says whether they are still on the way. */
   const goOn = (dt: number) => {
@@ -338,8 +348,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const steer = () => {
     if (!grip) return;
     const { left, top } = canvas.getBoundingClientRect();
-    const x = Math.min(left + clear.w - 1, Math.max(left, grip.x));
-    const y = Math.min(top + clear.h - 1, Math.max(top, grip.y));
+    const x = Math.min(left + size.w - 1, Math.max(left, grip.x));
+    const y = Math.min(top + size.h - 1, Math.max(top, grip.y));
     const at = squareAt(x, y);
     if (!at) return;
     const within = (to: number, size: number) => Math.min(size / METATILE_PX - 1, Math.max(0, to));
@@ -411,7 +421,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
     const wasSeen =
       picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
-    clear = { x: 0, y: 0, w: box.clientWidth, h: box.clientHeight };
+    size = { w: box.clientWidth, h: box.clientHeight };
+    clear = space?.current?.clear ?? { x: 0, y: 0, ...size };
     density = window.devicePixelRatio || 1;
     place();
     // Whoever is being edited stays in view, unless you had moved the map off them.
@@ -500,6 +511,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       bring(moved, sprites.of([moved]));
       return true;
     },
+    measure,
     reveal: (mark: MapMark) => bring(mark),
     wasDrag: press.wasDrag,
     refresh: () => refresh(),
@@ -527,7 +539,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
 }
 type Stage = ReturnType<typeof createStage>;
-export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal">;
+export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal" | "measure">;
 
 export interface MapStageProps {
   readonly ref?: Ref<MapStageHandle>;
@@ -545,22 +557,28 @@ export interface MapStageProps {
   readonly sides?: Sides | null;
   readonly showing?: MapState["showing"];
   readonly store: MapStore;
+  /** Where the camera shows things. All of the stage without it. */
+  readonly space?: RefObject<MapSpace | null>;
   /** Whether someone can be moved, as far as is known before they are picked. */
   readonly canMove: (mark: MapMark) => boolean;
   /** Picked with the keyboard, or cleared. */
   readonly onPick: (mark: MapMark | null) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
+  /** Clicked twice in a row on ground where nobody and nothing is. */
+  readonly onEmptyTwice?: () => void;
 }
 
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
   const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
-  const { sides, showing } = p;
+  const { sides, showing, space } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<Stage | null>(null);
+  /** Whether every click of a double click so far was on empty ground. */
+  const onEmpty = useRef(false);
   const [sprites] = useState(createSprites);
   const art = useMemo(() => paintArt(image), [image]);
   const marks = look?.marks ?? NO_MARKS;
@@ -574,11 +592,11 @@ export function MapStage(p: MapStageProps) {
   useLayoutEffect(() => {
     if (!canvas.current || !box.current || !layer.current) return;
     const on = { canvas: canvas.current, box: box.current, layer: layer.current };
-    const parts = { ...on, sprites, owner };
+    const parts = { ...on, sprites, space, owner };
     const mine = createStage(parts, store, mapId);
     stage.current = mine;
     return () => mine.stop();
-  }, [mapId, store, sprites]);
+  }, [mapId, store, sprites, space]);
   useLayoutEffect(
     () => stage.current?.show({ art, look, unread, pickedKey, sides, showing }),
     [art, look, unread, pickedKey, sides, showing],
@@ -590,14 +608,17 @@ export function MapStage(p: MapStageProps) {
     stage.current?.refresh();
   };
   const onClick = (e: MouseEvent) => {
-    if (stage.current?.wasDrag(e)) return;
+    const isDrag = stage.current?.wasDrag(e) ?? false;
+    const under = stage.current?.marksAt(e.clientX, e.clientY) ?? [];
+    // The first of the two can have landed on someone, or ended a pan.
+    onEmpty.current = !isDrag && under.length === 0 && (e.detail < 2 || onEmpty.current);
     const at = stage.current?.squareAt(e.clientX, e.clientY);
-    if (at) p.onSquare(at.x, at.y, stage.current?.marksAt(e.clientX, e.clientY) ?? []);
+    if (at && !isDrag) p.onSquare(at.x, at.y, under);
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (e.repeat || !picked) return;
+      if (e.repeat || !picked || store.getSnapshot().full) return;
       e.preventDefault();
       return onPick(null);
     }
@@ -622,6 +643,7 @@ export function MapStage(p: MapStageProps) {
         aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
         aria-keyshortcuts={[...(moves ? KEYS : []), ...KEYS.map((key) => `Shift+${key}`)].join(" ")}
         onClick={onClick}
+        onDoubleClick={() => onEmpty.current && p.onEmptyTwice?.()}
         onKeyDown={onKeyDown}
       />
       <MapMarks

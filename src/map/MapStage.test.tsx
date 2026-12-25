@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
-import { MapStage, type MapStageHandle } from "./MapStage";
+import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
 import type { Camera } from "./camera";
 import { type MapLook, type MapMark, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
@@ -144,6 +144,7 @@ interface Options {
   /** Whether someone who is dragged is picked, and whether they can be moved at all. */
   readonly picks?: boolean;
   readonly canMove?: (mark: MapMark) => boolean;
+  readonly space?: RefObject<MapSpace | null>;
 }
 const NO_PICTURES = {} as StudioClient;
 /** A 40 by 30 map at first: 640 by 480 of its own pixels, which just fits at 0.5x. */
@@ -156,6 +157,7 @@ function open({
   look,
   picks = false,
   canMove = () => false,
+  space,
 }: Options = {}) {
   const held = store ?? createMapStore();
   if (!store) held.dispatch({ type: "openMap", mapId: "deck" });
@@ -189,6 +191,7 @@ function open({
       onPick={onPick}
       onSquare={onSquare}
       canMove={canMove}
+      space={space}
       {...props}
     />
   );
@@ -236,6 +239,17 @@ describe("Moving the map", () => {
     show({ pickedKey: "people#1" });
     settle();
     expect(painted).toBe(1);
+  });
+
+  it("shows the whole map in what is clear, on a canvas that goes on under the rest", () => {
+    const space = { current: { full: true, clear: { x: 100, y: 20, w: 200, h: 200 } } };
+    const { canvas, onSquare } = open({ size: [8, 6], space });
+    settle();
+    // 128 by 96 of its own pixels at 1x, in the middle of that.
+    expect(at()).toEqual({ x: 136, y: 72, w: 128, h: 96 });
+    expect([canvas.style.width, canvas.style.height]).toEqual(["320px", "240px"]);
+    fireEvent.click(canvas, { clientX: 136 + 17, clientY: 72 + 1 });
+    expect(onSquare).toHaveBeenCalledWith(1, 0, expect.anything());
   });
 
   it("stops asking for frames once everything has settled", () => {

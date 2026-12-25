@@ -39,6 +39,7 @@ const PATHS = {
       <path d="M9.5 3v10" />
     </>
   ),
+  fill: <path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9" />,
   chevron: <path d="m4.5 6.5 3.5 3.5 3.5-3.5" />,
   close: <path d="m4 4 8 8M12 4l-8 8" />,
 } as const satisfies Record<string, ReactNode>;

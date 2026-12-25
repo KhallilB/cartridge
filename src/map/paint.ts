@@ -118,8 +118,10 @@ export function paintMap(
   lag: Square = { x: 0, y: 0 },
   /** Which parts of whoever is picked are pointed at in the editor. */
   lit: readonly Lit[] = [],
+  /** Of all of the canvas, which can go on past what is clear. */
+  size: Pick<Rect, "w" | "h"> = clear,
 ): void {
-  const [width, height] = [clear.w * density, clear.h * density].map(Math.round);
+  const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
     Object.assign(canvas, { width, height });
     canvas.style.width = `${canvas.width / density}px`;
@@ -274,10 +276,7 @@ export function paintMap(
     const [x, y, w, h] = onCanvas(markRect(focused, scene.sprites), FOCUS_PX);
     // Pushed inside where the stage would cut it off, and in another colour than the pick's.
     const [fromX, fromY] = [Math.max(2, x), Math.max(2, y)];
-    const [wide, high] = [
-      Math.min(clear.w - 2, x + w) - fromX,
-      Math.min(clear.h - 2, y + h) - fromY,
-    ];
+    const [wide, high] = [Math.min(size.w - 2, x + w) - fromX, Math.min(size.h - 2, y + h) - fromY];
     if (wide > 0 && high > 0)
       edged(ctx, "white", 2, () => ctx.strokeRect(fromX, fromY, wide, high));
   };
@@ -291,10 +290,10 @@ export function paintMap(
       w: w / zoom,
       h: h / zoom,
     });
-    if (!overlaps(crowd.painted, onMap(0, 0, clear.w, clear.h))) return;
+    if (!overlaps(crowd.painted, onMap(0, 0, size.w, size.h))) return;
     const by = isOn(crowd, focused) ? RINGS_PX : isOn(crowd, picked) ? PICK_PX + 2 : 0;
     const [x, y, w, h] = onCanvas(crowd.painted, by);
-    const beside = Math.max(0, Math.min(y, clear.h - BADGE_PX));
+    const beside = Math.max(0, Math.min(y, size.h - BADGE_PX));
     const sides = [
       [x + w, beside],
       [x - BADGE_PX, beside],
@@ -302,8 +301,7 @@ export function paintMap(
       [x + (w - BADGE_PX) / 2, y + h],
     ] as const;
     const inside = sides.filter(
-      ([atX, atY]) =>
-        atX >= 0 && atX + BADGE_PX <= clear.w && atY >= 0 && atY + BADGE_PX <= clear.h,
+      ([atX, atY]) => atX >= 0 && atX + BADGE_PX <= size.w && atY >= 0 && atY + BADGE_PX <= size.h,
     );
     const isFree = ([atX, atY]: (typeof sides)[number]) =>
       !crowd.near.some((rect) => overlaps(rect, onMap(atX, atY, BADGE_PX, BADGE_PX)));

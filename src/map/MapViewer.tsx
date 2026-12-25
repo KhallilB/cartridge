@@ -1,5 +1,14 @@
 import { Button, ToggleButton } from "@kb.ui/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type Ref,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability } from "../inspector/model";
@@ -10,17 +19,20 @@ import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
+import type { Fill, Filled } from "../shell/fill";
+import { Icon } from "../shell/icons";
 import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
+import { ActionTooltip } from "../ui/ActionTooltip";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
-import { MapStage, type MapStageHandle } from "./MapStage";
-import { ZOOM_MAX } from "./camera";
+import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
+import { type Rect, ZOOM_MAX } from "./camera";
 import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
-import { type MapStore, type Pick, useMapState } from "./mapStore";
+import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
 import "./map.css";
@@ -33,24 +45,39 @@ const besides = (viewer: Element, on: HTMLElement) => [
   ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
 ];
 
+/** What floats over a filled window, seen from the corner of the map's space. */
+function floatOver(body: Element, { float, space }: Filled): Rect {
+  const [at, from] = [body.getBoundingClientRect(), space.getBoundingClientRect()];
+  const [x, y] = [from.left + space.clientLeft, from.top + space.clientTop];
+  return { ...float, x: x + float.x - at.left, y: y + float.y - at.top };
+}
+
 /** Keeps everything in its place as the panel changes size, without drawing it all again. */
-function layOut(body: HTMLElement | null) {
-  if (!body) return;
+function layOut(body: HTMLElement, fill: Fill | undefined, onPlaced: (space: MapSpace) => void) {
+  const viewer = body.parentElement;
   const place = () => {
+    const filled = fill?.get() ?? null;
+    const kept = filled && `calc(${filled.rest}px - 2 * var(--crt-pane-pad))`;
+    viewer?.style.setProperty("--crt-map-toolbar", kept);
     const [w, h] = [body.clientWidth, body.clientHeight];
     // A closed panel has no size, and opens again as it was.
     if (!w || !h) return;
-    const { stage, editor } = mapLayout(w, h, false, true);
-    body.dataset.editor = editor.x > 0 ? "beside" : "under";
+    const chat = filled && floatOver(body, filled);
+    const { stage, editor, clear } = mapLayout(w, h, chat, true);
+    body.dataset.editor = filled ? "over" : editor.x > 0 ? "beside" : "under";
     for (const [name, rect] of Object.entries({ stage, editor }))
       for (const [side, px] of Object.entries(rect))
         body.style.setProperty(`--crt-${name}-${side}`, `${px}px`);
+    onPlaced({ clear, full: filled !== null });
   };
   place();
-  if (typeof ResizeObserver === "undefined") return;
-  const sizes = new ResizeObserver(place);
-  sizes.observe(body);
-  return () => sizes.disconnect();
+  const unsubscribe = fill?.subscribe(place);
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+  sizes?.observe(body);
+  return () => {
+    unsubscribe?.();
+    sizes?.disconnect();
+  };
 }
 
 export interface MapViewerProps {
@@ -68,6 +95,10 @@ export interface MapViewerProps {
   readonly onNotify: (notice: InspectorNotice) => void;
   /** Only while a game runs an older version. */
   readonly onLoadLatest?: (() => Promise<void> | void) | undefined;
+  /** How the panel is laid out while it fills the window. */
+  readonly fill?: Fill | undefined;
+  /** Goes back one step, for an Escape pressed elsewhere. Says whether there was one. */
+  readonly stepBackRef?: Ref<() => boolean>;
 }
 
 export function MapViewer({
@@ -82,6 +113,8 @@ export function MapViewer({
   onCommitted,
   onNotify,
   onLoadLatest,
+  fill,
+  stepBackRef,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
   const mapId = useMapState(store, (state) => state.mapId);
@@ -94,12 +127,24 @@ export function MapViewer({
   const saved = useMapState(store, (state) => state.saved);
   const place = useMapState(store, (state) => state.place);
   const showing = useMapState(store, (state) => state.showing);
+  const full = useMapState(store, (state) => state.full);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
   /** What has focus in here, and which row of the list or button on the map it is, or -1. */
   const focused = useRef<{ readonly on: HTMLElement; readonly at: number }>(null);
   const stage = useRef<MapStageHandle>(null);
+  const space = useRef<MapSpace>(null);
+  const bodyRef = useCallback(
+    (body: HTMLElement | null) => {
+      if (!body) return;
+      return layOut(body, fill, (next) => {
+        space.current = next;
+        stage.current?.measure();
+      });
+    },
+    [fill],
+  );
   const scroller = useRef<HTMLDivElement>(null);
   const [foot, setFoot] = useState<HTMLElement | null>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -188,6 +233,7 @@ export function MapViewer({
     return { ...read, marks: read.marks.map((each) => (each === mark ? side : each)) };
   }, [read, sides, showing]);
   const canCompare = draft.length > 0 && sides !== null && !isDrawnAlike(sides.now, sides.after);
+  const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   /** Asks first if that loses changes. `rowKey` is for a way back to the list. */
   const leave = (go: () => void, rowKey: string | null = null) => {
     const from = document.activeElement as HTMLElement | null;
@@ -213,13 +259,28 @@ export function MapViewer({
     if (key === pickedKey) edits.onStay();
     else if (mapId !== null) goTo({ mapId, key, bring });
   };
-  const goBack = () =>
+  const goBack = () => {
+    // From the chat, the focus stays there.
+    const isHere = viewer.current?.contains(document.activeElement);
+    const row = isHere || document.activeElement === document.body ? pickedKey : null;
     leave(() => {
       store.dispatch({ type: "clearPick" });
-      returnTo.current = pickedKey;
-    }, pickedKey);
+      returnTo.current = row;
+    }, row);
+  };
+  const onFill = () => store.dispatch({ type: "fill", full: !full });
+  const nextStep = () => {
+    const step = escapeStep(store.getSnapshot());
+    return step?.type === "clearPick" && !picked ? null : step;
+  };
+  const stepBack = () => {
+    const step = nextStep();
+    if (step?.type === "clearPick") goBack();
+    else if (step) store.dispatch(step);
+    return step !== null;
+  };
+  useImperativeHandle(stepBackRef, () => stepBack);
   const heldStatus = useRef<HTMLOutputElement>(null);
-  const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   const hasSchema = ({ record }: MapMark) => schemas.some(({ id }) => id === record?.schema_id);
   const canShow = picked && hasSchema(picked);
   const isEditing = art.status === "ready" && Boolean(canShow);
@@ -275,15 +336,15 @@ export function MapViewer({
         if (e.key === "Escape" && isComposing(e.nativeEvent)) e.stopPropagation();
       }}
       onKeyDown={(e) => {
-        // One step at a time: a list that is open, then the pick, then the panel.
-        if (e.key !== "Escape" || !picked) return;
+        // One step at a time: a list that is open, then those of the map, then the panel.
+        if (e.key !== "Escape" || !nextStep()) return;
         // A button that is off refuses every key, but has no use for this one.
         const isOff = (e.target as Element).matches("[aria-disabled=true]");
         if (e.defaultPrevented && !isOff) return;
         // Held down, it is still the press that brought you here.
         if (e.repeat) return;
         e.preventDefault();
-        goBack();
+        stepBack();
       }}
       onFocus={({ currentTarget, target }) => {
         // The editor keeps its own focus while it is there, and a list it opens isn't in here.
@@ -336,6 +397,20 @@ export function MapViewer({
           >
             +
           </Button>
+          <ActionTooltip label={full ? "Leave full window" : "Fill the window"} shortcut="F">
+            <Button
+              size="sm"
+              variant="ghost"
+              className="crt-map-fill"
+              aria-label="Fill the window"
+              aria-pressed={full}
+              aria-keyshortcuts="F"
+              disabled={mapId === null}
+              onClick={onFill}
+            >
+              <Icon name="fill" size={14} />
+            </Button>
+          </ActionTooltip>
         </div>
       </div>
 
@@ -354,7 +429,7 @@ export function MapViewer({
       ) : art.status === "loading" ? (
         <p className="wb-empty">Loading map…</p>
       ) : (
-        <div ref={layOut} className="crt-map-body">
+        <div ref={bodyRef} className="crt-map-body">
           {hasMarks && (
             <Button {...skip} onClick={skipMap}>
               {picked ? "Skip to the editor" : "Skip to the list"}
@@ -373,6 +448,8 @@ export function MapViewer({
             sides={sides}
             showing={showing}
             store={store}
+            space={space}
+            onEmptyTwice={onFill}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
             onSquare={(_x, _y, under) => {

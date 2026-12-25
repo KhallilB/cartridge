@@ -44,7 +44,12 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
       // Nobody can be changed here. MapEditor.test.tsx has that.
       schemas={[]}
       capabilities={[]}
-      edits={{ onLeave: (run) => run(), onBeforeCommit: (run) => run(), onUnsavedChange: () => {} }}
+      edits={{
+        onSaving: () => {},
+        onLeave: (run) => run(),
+        onBeforeCommit: (run) => run(),
+        onUnsavedChange: () => {},
+      }}
       onCommitted={() => {}}
       onNotify={() => {}}
     />

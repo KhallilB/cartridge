@@ -12,11 +12,13 @@ export interface DiscardEditsDialogProps {
   readonly discardFocusRef: RefObject<HTMLElement | null>;
   /** Takes focus after a yes that discards nothing. Without it, focus goes back. */
   readonly saveFocusRef?: RefObject<HTMLElement | null> | undefined;
+  /** What led to the question. The same key press must not answer it. */
+  readonly openedBy?: Event | undefined;
 }
 
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
 
-function inWords({ record, map = false, suggestions, leaving }: LostEdits): string {
+function inWords({ record, map = false, suggestions, leaving, saving }: LostEdits): string {
   const [name, ...others] = suggestions;
   const on = others.length > 0 ? `${suggestions.length} suggestions` : `the suggestion for ${name}`;
   if (!leaving) {
@@ -27,10 +29,14 @@ function inWords({ record, map = false, suggestions, leaving }: LostEdits): stri
   }
   const edits = [
     ...(record ? ["changes to this record"] : []),
-    ...(map ? ["changes on the map"] : []),
+    ...(map && !saving ? ["changes on the map"] : []),
     ...(name === undefined ? [] : [`edits on ${on}`]),
   ];
-  return `Your ${edits.join(" and your ")} haven't been saved. Leaving now loses them.`;
+  const unsaved = `Your ${edits.join(" and your ")} haven't been saved. Leaving now loses them.`;
+  if (!saving) return unsaved;
+  const late =
+    "Your changes on the map are still being saved. If that fails, leaving now loses them.";
+  return edits.length > 0 ? `${unsaved} ${late}` : late;
 }
 
 export function DiscardEditsDialog({
@@ -40,6 +46,7 @@ export function DiscardEditsDialog({
   onDiscard,
   discardFocusRef,
   saveFocusRef,
+  openedBy,
 }: DiscardEditsDialogProps) {
   const discarded = useRef(false);
   const discards = lost.record || lost.leaving;
@@ -51,7 +58,14 @@ export function DiscardEditsDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && close(false)}>
+    <Dialog
+      open={open}
+      onOpenChange={(next, { event }) => {
+        // The dialog is there before the press that opened it gets to the document.
+        const isHeld = event instanceof KeyboardEvent && event.key === "Escape" && event.repeat;
+        if (!next && !isHeld && (!event || event !== openedBy)) close(false);
+      }}
+    >
       <Dialog.Content
         title={discards ? "Discard unsaved edits?" : "Save a new version?"}
         description={inWords(lost)}

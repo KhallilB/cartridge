@@ -3,8 +3,16 @@ import { type MapState, createMapStore, mapReducer } from "./mapStore";
 
 const bram = { mapId: "deck", key: "people#1" };
 const camera = { cx: 40, cy: 32, zoom: 2.5 };
-const open: MapState = { mapId: "deck", pick: bram, follow: "free", camera, least: 0.5, draft: [] };
-const whole = { follow: "whole", camera: null, least: 0.5, draft: [] };
+const open: MapState = {
+  mapId: "deck",
+  pick: bram,
+  follow: "free",
+  camera,
+  least: 0.5,
+  draft: [],
+  discards: 0,
+};
+const whole = { follow: "whole", camera: null, least: 0.5, draft: [], discards: 0 };
 
 describe("mapReducer", () => {
   it("drops the pick when a map opens", () => {
@@ -33,7 +41,8 @@ describe("mapReducer", () => {
     expect(mapReducer(changed, { type: "clearPick" }).draft).toBe(changed.draft);
     expect(mapReducer(changed, { type: "saved", edits: draft }).draft).toEqual([]);
     expect(mapReducer(changed, { type: "discard" }).draft).toEqual([]);
-    expect(mapReducer(open, { type: "discard" })).toBe(open);
+    // Half-typed text is in no draft, but goes too.
+    expect(mapReducer(open, { type: "discard" }).discards).toBe(open.discards + 1);
   });
 
   it("remembers where the camera rests, but not from a map that is closing", () => {

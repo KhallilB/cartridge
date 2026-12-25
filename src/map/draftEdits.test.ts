@@ -50,6 +50,8 @@ describe("rebaseEdits", () => {
     const draft = [edit("people", { x: u8(3) })];
     expect(rebaseEdits(draft, [read("people", { x: u8(2) })])).toBe(draft);
     expect(rebaseEdits(draft, [read("enemies", { x: u8(3) })])).toBe(draft);
+    const other = { ...read("people", { x: u8(3) }), entity_id: "lower:2" };
+    expect(rebaseEdits(draft, [other])).toBe(draft);
   });
 });
 

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { flushSync } from "react-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { StudioClient } from "../ipc/client";
@@ -400,6 +401,42 @@ describe("Saving", () => {
     await says("No changes");
   });
 
+  const STILL_SAVING =
+    "Your changes on the map are still being saved. If that fails, leaving now loses them.";
+
+  it.each(["is saved", "is refused"])("waits to leave until it %s", async (outcome) => {
+    const gate = hold();
+    const { sent } = await openMap(async (name, _params, usual) => {
+      if (name !== "changes_commit") return usual();
+      await gate.held;
+      if (outcome === "is refused") throw { code: "INTERNAL", message: "disk full" };
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    await waitFor(() => expect(sent).toHaveLength(2));
+    fireEvent.click(await row(/Person 3/));
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect(questions()).toEqual([]);
+    expect(pickedName()).toBe("MOSS WARDEN");
+    await gate.release();
+    if (outcome === "is saved") {
+      // At once, and not when it would have stopped waiting.
+      await waitFor(() => expect(pickedName()).toBe("Person 3"), { timeout: 1000 });
+      expect(questions()).toEqual([]);
+      await says("No changes");
+      return;
+    }
+    const question = within(await screen.findByRole("dialog"));
+    expect(question.getByText(/^Your changes on the map haven't been saved/)).toBeTruthy();
+    fireEvent.click(question.getByRole("button", { name: "Keep editing" }));
+    await noQuestion();
+    expect(pickedName()).toBe("MOSS WARDEN");
+    expect(screen.getByText("Not saved.")).toBeTruthy();
+    await says("1 change, not saved");
+  });
+
   it("keeps changes to someone else when an earlier save is answered late", async () => {
     const gate = hold();
     const { headRev, sent } = await openMap(async (name, _params, usual) => {
@@ -411,7 +448,10 @@ describe("Saving", () => {
     await save();
     await waitFor(() => expect(sent).toHaveLength(2));
     fireEvent.click(await row(/Person 3/));
-    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    // Nobody can say yet whether this loses anything, but a slow answer holds nobody up.
+    const question = await screen.findByRole("dialog", {}, { timeout: 4000 });
+    expect(within(question).getByText(STILL_SAVING)).toBeTruthy();
+    fireEvent.click(button("Discard edits"));
     await noQuestion();
     await waitFor(async () => expect((await box("On the map", "Sight")).value).toBe("0"));
     await type("On the map", "Sight", "6");
@@ -445,6 +485,32 @@ describe("Saving", () => {
     await save();
     fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
     await screen.findByText("Saved as v1");
+    await noQuestion();
+    // As after any other save here.
+    const status = () => document.querySelector(".crt-map-editor .crt-inspector-foot output");
+    await waitFor(() => expect(status()?.textContent).toBe("No changes"));
+    expect(document.activeElement).toBe(status());
+  });
+
+  it("saves every edit when After can't be worked out", async () => {
+    let broken = false;
+    const { sent } = await openMap((name, _params, usual) => {
+      if (name === "change_preview" && broken) throw { code: "INTERNAL", message: "no answer" };
+      return usual();
+    });
+    await pick();
+    await type("In battle", "Level", "20");
+    await within(await part("In battle")).findByText("Lv 20");
+    broken = true;
+    await type("In battle", "Level", "21");
+    await type("On the map", "Sight", "6");
+    await screen.findAllByText(/no answer/);
+    await save();
+    await screen.findByText("Saved as v1");
+    expect(sent[0]?.[1].edits).toEqual([
+      { ...PERSON, fields: { sight: u8(6) } },
+      { ...FIGHT, fields: { level: u8(21) } },
+    ]);
   });
 });
 
@@ -454,6 +520,49 @@ async function openRecord(name: RegExp) {
   const palette = await screen.findByRole("dialog", { name: "Find a record" });
   fireEvent.click(await within(palette).findByRole("button", { name }));
 }
+
+/** A browser draws what a key did before the same press gets to the document. jsdom doesn't. */
+const drawInBetween = () => flushSync(() => {});
+
+describe("Escape with unsaved changes", () => {
+  beforeEach(() => document.body.addEventListener("keydown", drawInBetween));
+  afterEach(() => document.body.removeEventListener("keydown", drawInBetween));
+
+  const find = (selector: string) => document.querySelector(selector) as HTMLElement;
+  const places: Record<string, () => HTMLElement> = {
+    "a field": () => document.activeElement as HTMLElement,
+    "the map": () => find(".crt-map-canvas"),
+    "someone on the map": () => find(".crt-map-mark"),
+    "the list": () => find('.crt-map-event-item[aria-pressed="true"]'),
+    "a skip button": () => find(".crt-map-skip"),
+  };
+
+  it.each(Object.keys(places))(
+    "leaves the question open from %s until the next one",
+    async (at) => {
+      await openMap();
+      await pick();
+      await type("On the map", "Sight", "6");
+      await says("1 change, not saved");
+      const from = places[at]?.() as HTMLElement;
+      from.focus();
+      fireEvent.keyDown(from, { key: "Escape" });
+      expect(questions()).toHaveLength(1);
+      // Held down, it goes on arriving in the question.
+      fireEvent.keyDown(button("Keep editing"), { key: "Escape", repeat: true });
+      expect(questions()).toHaveLength(1);
+      fireEvent.keyDown(button("Keep editing"), { key: "Escape" });
+      await noQuestion();
+      // Held down again, it doesn't ask the same once more.
+      fireEvent.keyDown(from, { key: "Escape", repeat: true });
+      expect(questions()).toEqual([]);
+      expect(pickedName()).toBe("MOSS WARDEN");
+      expect((await box("On the map", "Sight")).value).toBe("6");
+      fireEvent.keyDown(from, { key: "Escape" });
+      expect(questions()).toHaveLength(1);
+    },
+  );
+});
 
 describe("Leaving unsaved changes", () => {
   const WORDS = "Your changes on the map haven't been saved. Leaving now loses them.";
@@ -624,6 +733,30 @@ describe("Leaving unsaved changes", () => {
     expect(screen.getByLabelText("Changes panel")).toBeTruthy();
   });
 
+  it("forgets half-typed text on Discard, from the footer and from the question", async () => {
+    await openMap();
+    await pick();
+    const badge = async () => (await box("On the map", "Badge")).value;
+    const before = await badge();
+    await type("On the map", "Badge", "0");
+    await says("1 change, not saved");
+    fireEvent.click(button("Discard"));
+    await says("No changes");
+    expect(await badge()).toBe(before);
+    fireEvent.click(await row(/Person 3/));
+    expect(questions()).toEqual([]);
+    await pick();
+    await type("On the map", "Badge", "0");
+    await says("1 change, not saved");
+    fireEvent.click(button("Close side panel"));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(drawer().hidden).toBe(true));
+    await noQuestion();
+    fireEvent.click(rail("Map"));
+    await says("No changes");
+    expect(await badge()).toBe(before);
+  });
+
   it("asks about text that can't be read as a value yet", async () => {
     await openMap();
     await pick();
@@ -688,6 +821,91 @@ describe("A new version", () => {
     await save();
     await screen.findByText("Saved as v3");
     expect(sent[0]?.[1]).toMatchObject({ ...PERSON, expected_revision: 2 });
+  });
+
+  type Mark = { linked: object | null };
+  /** From version 1 on, the map has other people, or can't be read. */
+  const changeMap = (change: (marks: Mark[]) => Mark[]) =>
+    openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name !== "map_look" || params.rev === 0) return reply;
+      const { look, ...rest } = reply as { look: { marks: Mark[] } };
+      return { ...rest, look: { ...look, marks: change(look.marks) } };
+    });
+  const HELD = "1 change is to something the map no longer shows.";
+  const heldNotice = async () =>
+    (await screen.findByText("Can't be saved here.")).closest("[role=status]")?.textContent;
+
+  it("says so when changes are to a record that is no longer linked", async () => {
+    const other = { schema_id: "enemies", id: "1" };
+    const { saveElsewhere, sent } = await changeMap(([first, ...rest]) => [
+      { ...first, linked: other },
+      ...rest,
+    ]);
+    await pick();
+    await type("In battle", "Level", "20");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    expect(await heldNotice()).toContain(HELD);
+    await says("1 change, not saved");
+    expect((await box("In battle", "Level")).value).not.toBe("20");
+    expect(button("Save").disabled).toBe(true);
+    // What is on screen can still be saved, without the rest.
+    await type("On the map", "Sight", "6");
+    await says("2 changes, not saved");
+    await save();
+    await screen.findByText("Saved as v2");
+    expect(sent[0]?.[1]).toMatchObject({ ...PERSON, fields: { sight: u8(6) } });
+    await says("1 change, not saved");
+    expect(await heldNotice()).toContain(HELD);
+    fireEvent.click(button("Discard"));
+    await says("No changes");
+    expect(screen.queryByText("Can't be saved here.")).toBeNull();
+  });
+
+  it("forgets half-typed text for a record that is no longer linked", async () => {
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      const reply = await usual();
+      if (name !== "map_look" || params.rev !== 0) return reply;
+      const { look, ...rest } = reply as { look: { marks: Mark[] } };
+      const [first, ...others] = look.marks;
+      const linked = { schema_id: "people", id: "lower:3" };
+      return { ...rest, look: { ...look, marks: [{ ...first, linked }, ...others] } };
+    });
+    await pick();
+    await type("In battle", "Badge", "0");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await screen.findByRole("textbox", { name: "Level" });
+    await says("No changes");
+    fireEvent.click(await row(/Person 3/));
+    expect(questions()).toEqual([]);
+  });
+
+  it.each([
+    ["whoever is picked is gone", (marks: Mark[]) => marks.slice(1)],
+    [
+      "the marks can't be read",
+      () => {
+        throw { code: "CODEC", message: "damaged" };
+      },
+    ],
+  ])("says so when changes are left and %s", async (_, change) => {
+    const { saveElsewhere } = await changeMap(change);
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    expect(await heldNotice()).toContain(HELD);
+    expect(screen.queryByRole("region", { name: "On the map" })).toBeNull();
+    await says("1 change, not saved");
+    expect(questions()).toEqual([]);
+    button("Discard").focus();
+    fireEvent.click(button("Discard"));
+    await waitFor(() => expect(screen.queryByText("Can't be saved here.")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Map viewer" }));
+    fireEvent.click(rail("Changes"));
+    expect(questions()).toEqual([]);
   });
 
   it("keeps the focus on the map when whoever is picked is gone from it", async () => {

@@ -22,6 +22,8 @@ export interface MapState {
   readonly least: number;
   /** Your unsaved changes. They outlast a new version and the map itself. */
   readonly draft: readonly RecordEdit[];
+  /** How often they were discarded, which half-typed text goes by. */
+  readonly discards: number;
 }
 
 export type MapAction =
@@ -61,6 +63,7 @@ const CLOSED: MapState = {
   camera: null,
   least: ZOOM_MIN,
   draft: [],
+  discards: 0,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -74,6 +77,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         mapId: action.mapId,
         pick: null,
         draft: state.draft,
+        discards: state.discards,
       };
     case "pick": {
       const { pick } = action;
@@ -87,7 +91,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
       );
     case "discard":
-      return state.draft.length > 0 ? { ...state, draft: [] } : state;
+      return { ...state, draft: [], discards: state.discards + 1 };
     case "saved":
       return withDraft(state, withoutSaved(state.draft, action.edits));
     case "rebase":

@@ -488,6 +488,7 @@ it("picks, and does not move, on a press of less than 4 px")
 it("asks before dragging someone else when you have unsaved changes")
 it("can't drag a door or a sign")
 it("counts no change for someone who moved back")
+it("shows and saves the dragged place after a number was typed in the editor")
 ```
 
 - [ ] Commit `feat(map): move people by dragging or with the arrow keys`
@@ -678,6 +679,7 @@ CRT-107, part 1. Needs 12b.
 - The review closes when the map panel stops showing (mismatch 3), and when the suggestion is approved, rejected or out of date, saying which. Its line in the chat takes focus if it would be lost.
 - Your unsaved changes for the same person are kept while a review is open. Naming and restoring them on screen is step 14.
 - Follow change fits everyone the suggestion moves on this map.
+- **A number box can undo a drag.** Once typed in, Base UI's `NumberField` ignores new values until it loses focus, then writes its own text back. Make a drag's value win: end the edit in that box when a drag starts. The same goes for the map editor in 9a, where a drag and the arrow keys change the boxes beside them.
 
 **Tests:**
 
@@ -691,6 +693,7 @@ it("approves with edits after a drag")                             // both recor
 it("Escape leaves the review after a drag and before full window")
 it("closes when the suggestion is settled or out of date elsewhere, and says why")
 it("keeps your own unsaved changes apart from the suggestion's")
+it("shows and saves the dragged place after a number was typed in the card")
 it("approves by keyboard alone")
 ```
 

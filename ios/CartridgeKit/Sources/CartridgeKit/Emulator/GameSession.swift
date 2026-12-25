@@ -43,27 +43,31 @@ public enum PauseReason: Equatable, Sendable {
   /// Only for the speaker's thread. Already at its rate, 48,000 pairs a second.
   public nonisolated let sound: SoundRing
   private nonisolated let loop: GameLoop
-  private let files: SaveFiles
+  private let keeper: SaveKeeper
   private let gameSHA256: Data
-  /// The last number given to a file. One is never used twice, even if the write failed.
-  @ObservationIgnored private var number: UInt64
 
-  /// Opens the game where it was left, paused. `clock` is for tests with made-up games.
-  public init(game: Data, files: SaveFiles, clock: Int64? = nil) throws {
-    self.files = files
+  /// Opens the game where it was left, paused. `clock` and `queue` are for tests.
+  public init(
+    game: Data, files: SaveFiles, clock: Int64? = nil,
+    savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
+  ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
     var kept = try files.load(gameSHA256: gameSHA256)
     try Self.goOn(core, &kept, files: files)
-    number = kept.number
+    keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
     if kept.saveSetAside { notices.append(.saveSetAside) }
     if kept.momentSetAside { notices.append(.momentSetAside) }
   }
 
-  isolated deinit { loop.finish() }
+  isolated deinit {
+    loop.stop()
+    loop.finish()
+    keeper.finish()
+  }
 
   /// From the moment if there is one, or else from the save.
   private nonisolated static func goOn(_ core: GameCore, _ kept: inout SaveFiles.Loaded, files: SaveFiles) throws {
@@ -87,7 +91,9 @@ public enum PauseReason: Equatable, Sendable {
     guard state != .playing else { return }
     input.holdUntilReleased()
     state = .playing
-    loop.start()
+    loop.start { [keeper, weak self] core in
+      keeper.look(at: core) { Task { @MainActor in self?.tellIfNotKept() } }
+    }
   }
 
   /// The first reason stays until the game goes on.
@@ -103,29 +109,23 @@ public enum PauseReason: Equatable, Sendable {
   public func dismissNotice() { notices = Array(notices.dropFirst()) }
 
   /// Pauses, lets go of every key and returns once the save and the moment are on disk.
+  /// Call it before opening the same game again.
   public func leaveForeground() {
     pause(.leftApp)
     input.holdUntilReleased()
-    do {
-      try keep()
-    } catch {
-      if !notices.contains(.notKept) { notices.append(.notKept) }
-    }
-  }
-
-  private func keep() throws {
     let (state, save) = loop.withCore { core in (Result { try core.saveState() }, core.save) }
-    number += 1
-    // The moment first. It holds the save too, so stopping in between loses nothing.
-    let momentKept = Result {
-      let moment = Moment(
+    let moment = Result {
+      Moment(
         gameSHA256: gameSHA256, mgbaCommit: GameCore.emulatorCommit, stateVersion: GameCore.stateVersion,
         save: save ?? Data(), state: try state.get())
-      try files.write(moment: moment, number: number)
     }
-    // Without its moment too: the higher number beats an older one.
-    if let save { try files.write(save: save, number: number) }
-    try momentKept.get()
+    keeper.keep(moment, save: save)
+    tellIfNotKept()
+  }
+
+  private func tellIfNotKept() {
+    notices.removeAll { $0 == .notKept }
+    if keeper.isFailing { notices.append(.notKept) }
   }
 
   private func send() {

@@ -11,56 +11,10 @@ private let counter = Data(
     0xE285_5001, 0xE1C4_50B0, 0xE1D0_30B6, 0xE353_00A0, 0x0AFF_FFFC, 0xEAFF_FFF6,
   ]))
 
-/// Drives a session as a 60 Hz screen would, waiting for each frame.
-@MainActor private final class PretendScreen {
-  let session: GameSession
-  private var refreshes = 0
-  var time: Double { Double(refreshes) / 60 }
-
-  init(_ session: GameSession) { self.session = session }
-
-  func play(_ count: Int = 1) async throws {
-    for _ in 0..<count {
-      let before = session.framesPlayed
-      refreshes += 1
-      session.screenRefreshed(at: time, interval: 1 / 60)
-      try await waitUntil { session.framesPlayed > before }
-    }
-  }
-
-  /// A refresh that should play nothing. A second one can't overtake the first, so nothing is left running.
-  func refreshPaused() async throws {
-    let before = session.framesPlayed
-    for _ in 0..<20 {
-      refreshes += 1
-      session.screenRefreshed(at: time, interval: 1 / 60)
-      try await Task.sleep(for: .milliseconds(1))
-    }
-    #expect(session.framesPlayed == before)
-  }
-
-  var colour: [UInt8] {
-    var colour: [UInt8] = []
-    session.withNewestPicture { colour = Array($0.prefix(3)) }
-    return colour
-  }
-}
-
-@MainActor private func waitUntil(_ isDone: () -> Bool) async throws {
-  // Only a broken loop gets anywhere near this.
-  for _ in 0..<20_000 where !isDone() { try await Task.sleep(for: .milliseconds(1)) }
-  try #require(isDone())
-}
-
 @MainActor private func soundWaiting(in session: GameSession) -> [Int16] {
   var samples = [Int16](repeating: 0, count: session.sound.capacity * 2)
   let pairs = samples.withUnsafeMutableBufferPointer { session.sound.read(into: $0) }
   return Array(samples.prefix(pairs * 2))
-}
-
-/// Whether `batteryGame` read a save starting with `byte` when it started: five bits of red, then green.
-@MainActor private func hasRead(_ byte: UInt8, _ screen: PretendScreen) -> Bool {
-  screen.colour[0] >> 3 == byte & 31 && screen.colour[1] >> 3 == byte >> 5
 }
 
 /// The seconds on the play-test game's clock: a row of blocks, 4 pixels apart.

@@ -1,0 +1,80 @@
+import Dispatch
+import Foundation
+import Synchronization
+
+/// Writes a game's files on a queue of its own, one at a time and in the order the saves were read.
+final class SaveKeeper: Sendable {
+  private struct Record {
+    /// The last number given to a file. One is never used twice, even if the write failed.
+    var number: UInt64
+    /// The newest save known to be on disk.
+    var kept: Data?
+    /// The save at the last look, and how many looks in a row have found one not on disk.
+    var seen: Data?
+    var looks = 0
+
+    mutating func write(_ save: Data, to files: SaveFiles) throws {
+      try files.write(save: save, number: number)
+      (kept, looks) = (save, 0)
+    }
+
+    /// The game may be partway through saving, so wait until two looks agree. One that never settles is written anyway.
+    mutating func isDue(_ save: Data) -> Bool {
+      defer { seen = save }
+      looks = save == kept ? 0 : looks + 1
+      return looks > 0 && (save == seen || looks >= SaveKeeper.mostLooks)
+    }
+  }
+
+  private static let mostLooks = 5
+
+  private let files: SaveFiles
+  private let queue: DispatchQueue
+  /// Only used on the queue, so nothing waits for it.
+  private let record: Mutex<Record>
+  private let isBusy = Atomic(false)
+  private let failed = Atomic(false)
+
+  init(files: SaveFiles, loaded: SaveFiles.Loaded, queue: DispatchQueue) {
+    self.files = files
+    self.queue = queue
+    record = Mutex(Record(number: loaded.number, kept: loaded.save))
+  }
+
+  /// Whether the last write failed.
+  var isFailing: Bool { failed.load(ordering: .acquiring) }
+
+  /// For the game's thread, which never waits here. During a write, the save is left for the next look.
+  /// `onChange` is called when writing starts to fail, and when it works again.
+  func look(at core: GameCore, onChange: @escaping @Sendable () -> Void) {
+    guard !isBusy.load(ordering: .acquiring), let save = core.save else { return }
+    isBusy.store(true, ordering: .relaxed)
+    queue.async { [self] in
+      let worked = record.withLock { record -> Bool? in
+        guard record.isDue(save) else { return nil }
+        record.number += 1
+        return (try? record.write(save, to: files)) != nil
+      }
+      if let worked, failed.exchange(!worked, ordering: .acquiringAndReleasing) == worked { onChange() }
+      isBusy.store(false, ordering: .releasing)
+    }
+  }
+
+  /// Returns once both are on disk or have failed, after any write still going on.
+  func keep(_ moment: Result<Moment, any Error>, save: Data?) {
+    let worked = queue.sync {
+      record.withLock { record in
+        record.number += 1
+        // The moment first. It holds the save too, so stopping in between loses nothing.
+        let momentKept = Result { try files.write(moment: moment.get(), number: record.number) }
+        // Without its moment too: the higher number beats an older one.
+        let saveKept = Result { if let save { try record.write(save, to: files) } }
+        return (try? (momentKept.get(), saveKept.get())) != nil
+      }
+    }
+    failed.store(!worked, ordering: .releasing)
+  }
+
+  /// Returns once no write is going on.
+  func finish() { queue.sync {} }
+}

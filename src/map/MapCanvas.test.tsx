@@ -7,6 +7,7 @@ import type { MapMark } from "./look";
 afterEach(cleanup);
 
 const IMAGE = { widthPx: 32, heightPx: 32, pixels: new Uint8ClampedArray(32 * 32 * 4) };
+const onNothing = () => {};
 const mark = (id: string, x: number): MapMark => ({
   kind: "person",
   name: `Person ${id}`,
@@ -77,6 +78,7 @@ it("draws whoever is picked last, so nobody else on the square covers the ring",
     lineWidth: 0,
     strokeRect: () => widths.push(context.lineWidth),
     clearRect: () => {},
+    setTransform: () => {},
     drawImage: () => {},
     fillRect: () => {},
     putImageData: () => {},
@@ -99,4 +101,63 @@ it("draws whoever is picked last, so nobody else on the square covers the ring",
   );
   getContext.mockRestore();
   expect(widths).toEqual([1, 1, 2]);
+});
+
+it("paints the art once, however often the map is drawn or zoomed", () => {
+  const putImageData = vi.fn();
+  const drawImage = vi.fn();
+  const context = new Proxy({ putImageData, drawImage } as object, {
+    get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    set: () => true,
+  });
+  vi.stubGlobal("ImageData", class {});
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue(context as unknown as null);
+  const view = (scale: number, pickedKey: string | null) => (
+    <MapCanvas
+      name="Deck"
+      image={IMAGE}
+      marks={MARKS}
+      pickedKey={pickedKey}
+      scale={scale}
+      onPick={() => {}}
+      onSquare={() => {}}
+    />
+  );
+  const { rerender } = render(view(2, null));
+  rerender(view(2, "people#1"));
+  rerender(view(3, "people#1"));
+  getContext.mockRestore();
+  vi.unstubAllGlobals();
+  expect(drawImage.mock.lastCall?.slice(1)).toEqual([0, 0, 96, 96]);
+  expect(drawImage).toHaveBeenCalledTimes(3);
+  expect(putImageData).toHaveBeenCalledTimes(1);
+});
+
+it("draws the pick again when the project's colour changes", async () => {
+  const drawn: unknown[] = [];
+  const context = new Proxy({ drawImage: () => drawn.push(1) } as object, {
+    get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    set: () => true,
+  });
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue(context as unknown as null);
+  const view = (scheme: string) => (
+    <div data-theme="dark" data-scheme={scheme}>
+      <MapCanvas
+        {...{ name: "Deck", image: IMAGE, marks: MARKS, pickedKey: "people#1" }}
+        scale={2}
+        onPick={onNothing}
+        onSquare={onNothing}
+      />
+    </div>
+  );
+  const { rerender } = render(view("teal"));
+  const before = drawn.length;
+  rerender(view("amber"));
+  await Promise.resolve();
+  expect(drawn.length).toBe(before + 1);
+  getContext.mockRestore();
 });

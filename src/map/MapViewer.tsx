@@ -135,6 +135,7 @@ export function MapViewer({
             variant="ghost"
             aria-label="Zoom out"
             disabled={scale <= MIN_SCALE}
+            focusableWhenDisabled
             onClick={() => store.dispatch({ type: "zoom", by: -1 })}
           >
             −
@@ -144,6 +145,7 @@ export function MapViewer({
             variant="ghost"
             aria-label="Zoom in"
             disabled={scale >= MAX_SCALE}
+            focusableWhenDisabled
             onClick={() => store.dispatch({ type: "zoom", by: 1 })}
           >
             +

@@ -69,7 +69,9 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowDown: [0, 1],
 };
 
-type Shown = Pick<MapStageProps, "look" | "pickedKey"> & { readonly art: HTMLCanvasElement };
+type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey"> & {
+  readonly art: HTMLCanvasElement;
+};
 interface StageParts {
   readonly canvas: HTMLCanvasElement;
   readonly box: HTMLElement;
@@ -84,6 +86,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let given: Shown | null = null;
   let scene: Scene | null = null;
   let area: Rect | null = null;
+  /** Marks or sprites are on their way, so there is more room for now. */
+  let waits = false;
   let focusedKey: string | null = null;
   let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
   let clear: Rect = map;
@@ -110,7 +114,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const room = (zoom: number): Rect => {
     if (isWhole()) return map;
     // While the marks aren't known, someone may stand at any edge.
-    if (!given?.look) return grow(map, SPRITE_ROOM);
+    if (!given?.look && !given?.unread) return grow(map, SPRITE_ROOM);
     return area ? around(map, grow(area, RINGS_PX / zoom)) : map;
   };
   const keep = (next: Camera) => keepOnMap(next, map, clear, room(next.zoom));
@@ -118,13 +122,15 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Works out what to draw, when that changes and not on every frame. */
   const compose = () => {
     if (!given) return;
-    const { art, look, pickedKey } = given;
+    const { art, look, unread, pickedKey } = given;
     const marks = look?.marks ?? NO_MARKS;
     const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
     const focused = find(focusedKey);
     if (!focused) focusedKey = null;
     const known = sprites.of(marks);
-    area = marksArea(marks, known);
+    const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
+    area = marksArea(marks, known, isWaiting);
+    waits = look ? marks.some(isWaiting) : !unread;
     scene = composeScene(art, look, known, find(pickedKey), focused);
   };
   const draw = () => {
@@ -221,7 +227,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Merely reaching an edge doesn't count, and nor does a stray step halfway through a pan. */
   const takes = (dx: number, dy: number) => {
     if (pinching || !target) return pinching;
-    const { across, down } = hasRoom(target, room(target.zoom), clear);
+    const { across, down } = hasRoom(target, map, clear, room(target.zoom));
     const further = Math.abs(dx) - Math.abs(dy);
     const goes = further > 0 ? across : down;
     const strays = !goes && loose && lead >= 0;
@@ -252,9 +258,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   ];
   measure();
 
-  const refresh = () => {
+  const refresh = (resized = false) => {
+    const waited = waits;
     compose();
-    wake();
+    // The extra room is gone. A hand still on the map gets there when it lets go.
+    if (resized || (waited && !waits && !loose)) place();
+    else wake();
   };
   const bring = (mark: MapMark) => {
     letGo();
@@ -270,10 +279,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const { width: w, height: h } = next.art;
       const resized = map.w !== w || map.h !== h;
       given = next;
-      compose();
       map = { x: 0, y: 0, w, h };
-      if (resized) place();
-      else wake();
+      refresh(resized);
     },
     /** Keeps the whole map in view, or stops doing so. Nothing else rests below half a step. */
     follow(asked: boolean) {
@@ -302,7 +309,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       aim(next);
     },
     reveal: bring,
-    refresh,
+    refresh: () => refresh(),
     /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
     focus(mark: MapMark | null) {
       const key = mark && markKey(mark);
@@ -339,6 +346,8 @@ export interface MapStageProps {
   readonly image: DecodedMapImage;
   /** Null while who and what is on the map isn't known. */
   readonly look: MapLook | null;
+  /** That can't be known, so nobody more is coming. */
+  readonly unread?: boolean;
   /** The version the map is shown at, where its sprites are read. */
   readonly source: PictureSource;
   readonly pickedKey: string | null;
@@ -351,7 +360,7 @@ export interface MapStageProps {
 
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
-  const { ref, mapId, name, image, look, source, pickedKey, store, onPick } = p;
+  const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -367,7 +376,10 @@ export function MapStage(p: MapStageProps) {
     stage.current = mine;
     return () => mine.stop();
   }, [mapId, store, sprites]);
-  useLayoutEffect(() => stage.current?.show({ art, look, pickedKey }), [art, look, pickedKey]);
+  useLayoutEffect(
+    () => stage.current?.show({ art, look, unread, pickedKey }),
+    [art, look, unread, pickedKey],
+  );
   useImperativeHandle(ref, () => stage.current as MapStageHandle);
 
   const onRead = (set: string, pictures: Pictures) => {

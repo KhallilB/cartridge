@@ -101,6 +101,23 @@ describe("Where the camera rests", () => {
     expect(room(300 / 2048 + 1e-9, rect(0, 0, 2048, 1024))).toEqual({ across: false, down: false });
   });
 
+  it("knows it can pan wherever the camera can go, also on a map that fits", () => {
+    const down = (map: Rect, over: number, space: number) => {
+      const [clear, area] = [rect(0, 0, 300, space), rect(0, -over, map.w, map.h + over)];
+      const to = (cy: number) => keepOnMap({ cx: 0, cy, zoom: 1 }, map, clear, area).cy;
+      const { down } = hasRoom({ cx: 0, cy: 0, zoom: 1 }, map, clear, area);
+      expect(down).toBe(to(9000) - to(-9000) > 0.5);
+      return down;
+    };
+    // 27 to spare on each side, and a head that needs 48 above.
+    expect(down(rect(0, 0, 300, 340), 48, 394)).toBe(true);
+    // Its middle already shows a head that needs less than that, and nothing at all needs none.
+    expect(down(rect(0, 0, 300, 340), 20, 394)).toBe(false);
+    expect(down(rect(0, 0, 300, 340), 27.3, 394)).toBe(false);
+    expect(down(rect(0, 0, 300, 340), 0, 394)).toBe(false);
+    expect(down(rect(0, 0, 300, 500), 0, 394)).toBe(true);
+  });
+
   it("makes the smallest move that shows someone, and none when they are in view", () => {
     const camera = { cx: 200, cy: 200, zoom: 2 };
     expect(reveal(camera, rect(200, 200, 16, 16), CLEAR)).toEqual(camera);

@@ -55,25 +55,35 @@ export function reveal(camera: Camera, target: Rect, clear: Rect): Camera {
   };
 }
 
-/** Stops at the edges of `room`: the map, and what is painted past it. A map that fits may always
- * sit in the middle, and moves from there only as far as shows the rest of `room`. */
-export function keepOnMap({ cx, cy, zoom }: Camera, map: Rect, clear: Rect, room = map): Camera {
-  const along = (centre: number, side: "x" | "y", length: "w" | "h") => {
+/** How far the centre may go each way: to the edges of `room`, which is the map and what is painted
+ * past it. A map that fits may always sit in the middle, and moves only to show the rest of `room`. */
+function limits(zoom: number, map: Rect, clear: Rect, room: Rect) {
+  const along = (side: "x" | "y", length: "w" | "h") => {
     const half = clear[length] / zoom / 2;
     const middle = map[side] + map[length] / 2;
     const [first, last] = [room[side] + half, room[side] + room[length] - half];
     const ends = last > first ? [first, last] : [between(last, middle, first)];
     if (map[length] <= 2 * half) ends.push(middle);
-    return between(Math.min(...ends), centre, Math.max(...ends));
+    return { low: Math.min(...ends), high: Math.max(...ends) };
   };
-  return { cx: along(cx, "x", "w"), cy: along(cy, "y", "h"), zoom };
+  return { across: along("x", "w"), down: along("y", "h") };
 }
 
-/** Whether `map`, or all there is to see, is larger than its space each way. Half a pixel can't be seen. */
-export const hasRoom = ({ zoom }: Camera, map: Rect, clear: Rect) => ({
-  across: map.w * zoom > clear.w + 0.5,
-  down: map.h * zoom > clear.h + 0.5,
-});
+export function keepOnMap({ cx, cy, zoom }: Camera, map: Rect, clear: Rect, room = map): Camera {
+  const { across, down } = limits(zoom, map, clear, room);
+  return {
+    cx: between(across.low, cx, across.high),
+    cy: between(down.low, cy, down.high),
+    zoom,
+  };
+}
+
+/** Whether the camera can go anywhere each way. Half a pixel can't be seen. */
+export function hasRoom({ zoom }: Camera, map: Rect, clear: Rect, room = map) {
+  const { across, down } = limits(zoom, map, clear, room);
+  const isSeen = ({ low, high }: typeof down) => (high - low) * zoom > 0.5;
+  return { across: isSeen(across), down: isSeen(down) };
+}
 
 /** Moves by some screen pixels, up to the edges but never pulled back to them. Null when stuck. */
 export function pan(

@@ -22,13 +22,17 @@ export const markRect = (mark: MapMark, sprites: SpriteSizes) =>
 /** A door, a sign or an item is painted smaller than its square, with people around it. */
 export const placeRect = (mark: Square): Rect => grow(squareRect(mark), -METATILE_PX / 4);
 
-/** Room for a sprite that isn't in yet, in the map's own pixels each way. */
+/** Room for a sprite that is still being read, in the map's own pixels each way. */
 export const SPRITE_ROOM = 64;
 const UNREAD: Size = { width: SPRITE_ROOM, height: SPRITE_ROOM };
 /** All that the marks cover, or null without any. A head can stick out past the map. */
-export const marksArea = (marks: readonly MapMark[], sprites: SpriteSizes) =>
+export const marksArea = (
+  marks: readonly MapMark[],
+  sprites: SpriteSizes,
+  waits: (mark: MapMark) => boolean,
+) =>
   marks.reduce<Rect | null>((area, mark) => {
-    const rect = withSprite(mark, sprites.get(mark) ?? (mark.picture && UNREAD));
+    const rect = withSprite(mark, sprites.get(mark) ?? (waits(mark) ? UNREAD : undefined));
     return area ? around(area, rect) : rect;
   }, null);
 

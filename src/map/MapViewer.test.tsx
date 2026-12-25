@@ -737,6 +737,20 @@ describe("What the map shows", () => {
     expect(await canvas()).toBeTruthy();
   });
 
+  it("can't be moved off a map whose marks can't be read", async () => {
+    const { store } = openMap((name, _params, usual) => {
+      if (name === "map_look") throw { code: "CODEC", message: "the list is damaged" };
+      return usual();
+    });
+    const map = await canvas();
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    for (let i = 0; i < 9; i++) fireEvent.keyDown(map, { key: "ArrowUp", shiftKey: true });
+    // Half of the space is 50 of the map's own pixels, so its top edge is at the top.
+    expect(store.getSnapshot().camera).toMatchObject({ cy: 50, zoom: 3 });
+  });
+
   it("refuses marks that belong to another version", async () => {
     openMap((name, _params, usual) => (name === "map_look" ? lookReply(7, lower({})) : usual()));
     expect((await screen.findByRole("alert")).textContent).toContain("a different map");

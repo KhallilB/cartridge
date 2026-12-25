@@ -152,6 +152,7 @@ function open({
     readonly pickedKey?: string | null;
     readonly image?: typeof image;
     readonly look?: MapLook | null;
+    readonly unread?: boolean;
     readonly rev?: number;
   }
   const first = lookOf(...size, marks);
@@ -291,6 +292,32 @@ describe("Moving the map", () => {
     for (let i = 0; i < 9; i++) wheel({ deltaX: 900 });
     // Still taken at the edge, or the panel would start to move halfway through a pan.
     expect(taken({ deltaX: 900 })).toBe(true);
+  });
+
+  it("takes the wheel as far as the keys go, also on a map smaller than its space", () => {
+    // 80 of its own pixels in 240, and 224 at 2.5x: 8 to spare above it, where a ring reaches 8.
+    const { wheel, canvas, rest, zoom, stage } = open({ size: [5, 5], marks: [mark("1", 2, 0)] });
+    stubStageSize(320, 210);
+    act(() => {
+      for (const tell of resize) tell();
+    });
+    const down = () => wheel({ deltaY: -5 }).defaultPrevented;
+    // The whole map, with nowhere to go.
+    expect(down()).toBe(false);
+    zoom(0.5);
+    act(() => stage().follow(false));
+    const middle = rest()?.cy;
+    expect(rest()).toEqual({ cx: 40, cy: 40, zoom: 2.5 });
+    fireEvent.keyDown(canvas, { key: "ArrowUp", shiftKey: true });
+    expect(rest()?.cy).toBeLessThan(middle ?? 0);
+    expect(down()).toBe(true);
+  });
+
+  it("leaves the wheel alone on a small map with nobody at its edge", () => {
+    const { wheel, zoom } = open({ size: [5, 5], marks: [mark("1", 2)] });
+    zoom(-0.5);
+    settle();
+    expect(wheel({ deltaY: -5 }).defaultPrevented).toBe(false);
   });
 
   it("gives a downward scroll back to the panel after a step sideways", () => {
@@ -1174,6 +1201,58 @@ describe("Sprites on the stage", () => {
     late.wheel({ deltaY: -900 });
     letGo();
     expect(late.rest()?.cy).toBeCloseTo(cy ?? 0, 9);
+  });
+
+  /** Scrolls up until nothing moves, and says where that is. */
+  const upFrom = ({ wheel, rest }: ReturnType<typeof open>) => {
+    for (let i = 0; i < 9; i++) wheel({ deltaY: -900 });
+    letGo();
+    return rest()?.cy;
+  };
+
+  it("leaves room past the map only while its marks load, not when they can't be read", () => {
+    const view = open({ look: null });
+    view.zoom(1.5);
+    // At 2x, half of the space is 60 of the map's own pixels.
+    expect(upFrom(view)).toBe(60 - 64);
+    view.show({ look: null, unread: true });
+    expect(view.rest()?.cy).toBe(60);
+    expect(upFrom(view)).toBe(60);
+  });
+
+  it("takes that room back when nobody turns out to stand there, but not from under a hand", () => {
+    const view = open({ look: null, marks: [mark("1", 20, 15)] });
+    view.zoom(1.5);
+    upFrom(view);
+    view.show({});
+    expect(view.rest()?.cy).toBe(60);
+    view.show({ look: null });
+    upFrom(view);
+    view.wheel({ deltaX: 4 });
+    const held = document.querySelector<HTMLElement>(".crt-map-marks")?.style.transform;
+    view.show({});
+    expect(document.querySelector<HTMLElement>(".crt-map-marks")?.style.transform).toBe(held);
+    letGo();
+    expect(view.rest()?.cy).toBe(60);
+  });
+
+  it("leaves no room for a sprite that can't be read", async () => {
+    const { client, pictures } = pictureClient((id) => id);
+    let fail = () => {};
+    pictures.mockReturnValueOnce(
+      new Promise((_, reject) => {
+        fail = () => reject({ code: "CODEC", message: "damaged" });
+      }),
+    );
+    const view = open({ client, marks: [{ ...looks("1", 20, 5), y: 0 }] });
+    await arrive();
+    view.zoom(1.5);
+    // The most a sprite may reach past the top, and 4 for its rings.
+    expect(upFrom(view)).toBe(60 - 48 - 4);
+    fail();
+    await arrive();
+    expect(view.rest()?.cy).toBe(60 - 4);
+    expect(upFrom(view)).toBe(60 - 4);
   });
 
   it("never moves the whole map for someone, and puts it back when it is off its place", async () => {

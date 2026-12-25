@@ -25,7 +25,7 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
-import { createMapStore } from "./map/mapStore";
+import { type MapStore, createMapStore } from "./map/mapStore";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -84,12 +84,19 @@ export function App({
   /** Whether an agent may move the drawer now. */
   const canFollow = useCallback(() => {
     if (edits.isAsking() || latestAdjustments.current.deciding()) return false;
-    return !edits.hasRecordEdits() && !isKeyboardInDrawer();
+    return !edits.hasPanelEdits() && !isKeyboardInDrawer();
   }, [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const layout = useWorkspaceLayout();
+  const mapStore = useRef<MapStore | null>(null);
+  const layout = useWorkspaceLayout((tool, run, focusAfter) => {
+    if (tool !== "map") return run();
+    edits.map.onLeave(() => {
+      mapStore.current?.dispatch({ type: "discard" });
+      run();
+    }, focusAfter);
+  });
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
@@ -115,6 +122,7 @@ export function App({
   const [heldMap, setHeldMap] = useState(() => ({ projectId, store: createMapStore() }));
   // Another project starts on its own first map.
   if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
+  mapStore.current = heldMap.store;
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -232,7 +240,7 @@ export function App({
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
       if (same) show();
-      else edits.leaveRecord(show);
+      else edits.openRecord(show);
     },
     [edits, openTool, store],
   );
@@ -422,6 +430,7 @@ export function App({
                   projectId={project.id}
                   headRev={headRev}
                   store={heldMap.store}
+                  edits={edits.map}
                   onSelectLinkedEntity={openEntity}
                 />
               }
@@ -507,7 +516,12 @@ export function App({
         pickRom={pickRom}
         onCreated={openFromLibrary}
       />
-      <DiscardEditsDialog {...discardQuestion} discardFocusRef={discardFocus} />
+      <DiscardEditsDialog
+        {...discardQuestion}
+        discardFocusRef={
+          (discardQuestion.lost?.map && discardQuestion.saveFocusRef) || discardFocus
+        }
+      />
       <CommandPalette
         open={overlay === "palette"}
         client={client}

@@ -1,4 +1,8 @@
+import type { RecordEdit } from "../approvals/model";
+import type { FieldValue } from "../inspector/model";
+import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
+import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
 
 /** Someone or something on a map. `key` is its `markKey`. */
 export interface Pick {
@@ -16,12 +20,26 @@ export interface MapState {
   readonly camera: Camera | null;
   /** The smallest zoom it can rest at here. */
   readonly least: number;
+  /** Your unsaved changes. They outlast a new version and the map itself. */
+  readonly draft: readonly RecordEdit[];
 }
 
 export type MapAction =
   | { readonly type: "openMap"; readonly mapId: string | null }
   | { readonly type: "pick"; readonly pick: Pick }
   | { readonly type: "clearPick" }
+  | {
+      readonly type: "change";
+      readonly ref: RecordRef;
+      readonly field: string;
+      readonly value: FieldValue;
+      /** What the game has, which is no change. */
+      readonly base: FieldValue | undefined;
+    }
+  | { readonly type: "discard" }
+  | { readonly type: "saved"; readonly edits: readonly RecordEdit[] }
+  /** A newer version was read, which may already have some of the changes. */
+  | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
       readonly type: "rest";
@@ -42,7 +60,11 @@ const CLOSED: MapState = {
   follow: "whole",
   camera: null,
   least: ZOOM_MIN,
+  draft: [],
 };
+
+const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
+  draft === state.draft ? state : { ...state, draft };
 
 export function mapReducer(state: MapState, action: MapAction): MapState {
   switch (action.type) {
@@ -51,6 +73,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         ...(action.mapId === state.mapId ? state : CLOSED),
         mapId: action.mapId,
         pick: null,
+        draft: state.draft,
       };
     case "pick": {
       const { pick } = action;
@@ -58,6 +81,17 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     }
     case "clearPick":
       return { ...state, pick: null };
+    case "change":
+      return withDraft(
+        state,
+        mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
+      );
+    case "discard":
+      return state.draft.length > 0 ? { ...state, draft: [] } : state;
+    case "saved":
+      return withDraft(state, withoutSaved(state.draft, action.edits));
+    case "rebase":
+      return withDraft(state, rebaseEdits(state.draft, action.now));
     case "follow":
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {

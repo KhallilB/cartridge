@@ -41,6 +41,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
       headRev={headRev}
       store={store}
       onSelectLinkedEntity={onSelectLinkedEntity}
+      edits={{ onLeave: (run) => run(), onBeforeCommit: (run) => run(), onUnsavedChange: () => {} }}
     />
   );
   const { rerender } = render(viewer(0));

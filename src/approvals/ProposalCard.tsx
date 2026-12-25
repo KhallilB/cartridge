@@ -10,7 +10,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { type EntityRecord, buildEntityProposePayload } from "../inspector/model";
+import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { capabilityCopy } from "../shell/capabilityCopy";
@@ -36,8 +36,8 @@ import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords
 import {
   APPROVED_WITH_EDITS,
   commitEdit,
-  newRequestId,
   revisionOf,
+  stageEdits,
   stagedByPlayer,
   whyNotSaved,
 } from "./versionActions";
@@ -222,26 +222,8 @@ export function ProposalCard(p: ProposalCardProps) {
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
   const approve = async (client: StudioClient, decision: Decision) => {
     if (!edited) return client.invokeCommand("changes_commit", target);
-    const [first] = editsToSave;
-    if (!first) throw { code: "INVALID_PARAMS", message: "There is nothing to save" };
-    const requestId = newRequestId("edit");
-    const { schemaId, entityId, fields } = first;
-    const staged =
-      records.length === 1
-        ? await client.invokeCommand(
-            "entity_propose",
-            buildEntityProposePayload(projectId, requestId, headRev, schemaId, entityId, fields),
-          )
-        : await client.invokeCommand("entity_batch_propose", {
-            project_id: projectId,
-            request_id: requestId,
-            expected_revision: headRev,
-            edits: editsToSave.map((edit) => ({
-              schema_id: edit.schemaId,
-              entity_id: edit.entityId,
-              fields: edit.fields,
-            })),
-          });
+    const several = records.length > 1;
+    const staged = await stageEdits(client, projectId, headRev, editsToSave, several);
     const answer = await commitEdit(client, projectId, staged);
     suggestion.onSaved();
     decision.saved();

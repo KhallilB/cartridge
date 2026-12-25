@@ -70,6 +70,11 @@ function setup(options: {
             headRev={headRev}
             store={mapStore}
             onSelectLinkedEntity={() => {}}
+            edits={{
+              onLeave: (run) => run(),
+              onBeforeCommit: (run) => run(),
+              onUnsavedChange: () => {},
+            }}
           />
         }
         onSelectEntity={() => {}}

@@ -3,8 +3,8 @@ import { type MapState, createMapStore, mapReducer } from "./mapStore";
 
 const bram = { mapId: "deck", key: "people#1" };
 const camera = { cx: 40, cy: 32, zoom: 2.5 };
-const open: MapState = { mapId: "deck", pick: bram, follow: "free", camera, least: 0.5 };
-const whole = { follow: "whole", camera: null, least: 0.5 };
+const open: MapState = { mapId: "deck", pick: bram, follow: "free", camera, least: 0.5, draft: [] };
+const whole = { follow: "whole", camera: null, least: 0.5, draft: [] };
 
 describe("mapReducer", () => {
   it("drops the pick when a map opens", () => {
@@ -20,6 +20,20 @@ describe("mapReducer", () => {
     const pick = { mapId: "hold", key: "people#2" };
     expect(mapReducer(open, { type: "pick", pick })).toEqual({ mapId: "hold", pick, ...whole });
     expect(mapReducer(open, { type: "clearPick" })).toEqual({ ...open, pick: null });
+  });
+
+  it("keeps unsaved changes when another map opens, and forgets them only when told", () => {
+    const u8 = (value: number) => ({ kind: "u8", value }) as const;
+    const ref = { schema_id: "people", id: "1" };
+    const x = { type: "change", ref, field: "x", value: u8(3), base: u8(2) } as const;
+    const changed = mapReducer(open, x);
+    const draft = [{ schemaId: "people", entityId: "1", fields: { x: u8(3) } }];
+    expect(changed.draft).toEqual(draft);
+    expect(mapReducer(changed, { type: "openMap", mapId: "hold" }).draft).toBe(changed.draft);
+    expect(mapReducer(changed, { type: "clearPick" }).draft).toBe(changed.draft);
+    expect(mapReducer(changed, { type: "saved", edits: draft }).draft).toEqual([]);
+    expect(mapReducer(changed, { type: "discard" }).draft).toEqual([]);
+    expect(mapReducer(open, { type: "discard" })).toBe(open);
   });
 
   it("remembers where the camera rests, but not from a map that is closing", () => {

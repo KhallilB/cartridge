@@ -1,0 +1,114 @@
+import CartridgeKit
+import Foundation
+import Testing
+
+private func shared<T: Decodable>(_ name: String, as type: T.Type = T.self) throws -> T {
+  let file = repository.appending(path: "fixtures/shared/\(name).json")
+  return try JSONDecoder().decode(type, from: Data(contentsOf: file))
+}
+
+private struct SpringNumbers: Decodable {
+  let frequency, damping: Double
+  let rising, turning: [SIMD2<Double>]
+}
+
+@Suite struct SharedNumbersTests {
+  @Test func springsMoveAsTheDesktopsDo() throws {
+    let numbers: [String: SpringNumbers] = try shared("springs")
+    #expect(Set(numbers.keys) == Set(Spring.allCases.map(\.rawValue)))
+    for spring in Spring.allCases {
+      let desktop = try #require(numbers[spring.rawValue])
+      #expect(spring.frequency == desktop.frequency)
+      #expect(spring.damping == desktop.damping)
+      #expect(desktop.rising.count == 30)
+      #expect(desktop.turning.count == 30)
+      var rising = Axis(0, spring)
+      var turning = Axis(0, spring)
+      for step in 0..<30 {
+        rising.target = 1
+        turning.target = step < 10 ? 1 : 0
+        _ = rising.step(1.0 / 60, reduced: false)
+        _ = turning.step(1.0 / 60, reduced: false)
+        for (axis, expected) in [(rising, desktop.rising[step]), (turning, desktop.turning[step])] {
+          #expect(abs(axis.value - expected[0]) < 1e-9, "\(spring) step \(step)")
+          #expect(abs(axis.velocity - expected[1]) < 1e-9, "\(spring) step \(step)")
+        }
+      }
+    }
+  }
+
+  @Test func allEightSchemesHaveTheDesktopsColours() throws {
+    let desktop: [Scheme] = try shared("schemes")
+    #expect(Scheme.all.map(\.id) == desktop.map(\.id))
+    #expect(Scheme.all.count == 8)
+    for (ours, theirs) in zip(Scheme.all, desktop) {
+      #expect(ours.name == theirs.name)
+      #expect(ours.ridges.count == 12)
+      let colours = [ours.film, ours.body, ours.deep, ours.metal] + ours.ridges
+      let expected = [theirs.film, theirs.body, theirs.deep, theirs.metal] + theirs.ridges
+      for (colour, right) in zip(colours, expected) {
+        for part in 0..<3 { #expect(abs(colour[part] - right[part]) < 1e-5, "\(ours.name)") }
+      }
+    }
+  }
+
+  @Test func keysHaveTheDesktopsBits() throws {
+    let bits: [String: UInt16] = try shared("keys")
+    let ours: [String: KeySet] = [
+      "a": .a, "b": .b, "select": .select, "start": .start, "right": .right, "left": .left, "up": .up,
+      "down": .down, "r": .r, "l": .l,
+    ]
+    #expect(ours.mapValues(\.rawValue) == bits)
+  }
+}
+
+@Suite struct AxisTests {
+  @Test func anAxisAtRestStaysStill() {
+    var axis = Axis(0.4, .land)
+    let isMoving = axis.step(1.0 / 60, reduced: false)
+    #expect(!isMoving)
+    #expect(axis.value == 0.4)
+  }
+
+  @Test func aKickMovesAnAxisAndItComesBack() {
+    var axis = Axis(0, .press)
+    axis.kick(2)
+    axis.kick(1)
+    #expect(axis.velocity == 3)
+    var steps = 0
+    var furthest = 0.0
+    while axis.step(1.0 / 60, reduced: false) && steps < 200 {
+      furthest = max(furthest, axis.value)
+      steps += 1
+    }
+    #expect(furthest > 0.02)
+    #expect(steps < 60)
+    #expect(axis.value == 0 && axis.velocity == 0)
+  }
+
+  @Test func lessMotionGoesStraightToTheEnd() {
+    var axis = Axis(0, .settle)
+    axis.target = 1
+    let isMoving = axis.step(0, reduced: true)
+    #expect(!isMoving)
+    #expect(axis.value == 1 && axis.velocity == 0)
+  }
+
+  @Test func noTimePassingChangesNothing() {
+    var axis = Axis(0, .settle)
+    axis.target = 1
+    let isMoving = axis.step(0, reduced: false)
+    #expect(isMoving)
+    #expect(axis.value == 0)
+  }
+
+  @Test func aLongStallCountsAsATenthOfASecond() {
+    var stalled = Axis(0, .settle)
+    var steady = Axis(0, .settle)
+    stalled.target = 1
+    steady.target = 1
+    _ = stalled.step(5, reduced: false)
+    _ = steady.step(0.1, reduced: false)
+    #expect(stalled == steady)
+  }
+}

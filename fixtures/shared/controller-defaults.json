@@ -1,0 +1,28 @@
+{
+  "deadZone": 0.35,
+  "nintendo": {
+    "a": "east",
+    "b": "south",
+    "select": "options",
+    "start": "menu",
+    "right": "right",
+    "left": "left",
+    "up": "up",
+    "down": "down",
+    "r": "r1",
+    "l": "l1"
+  },
+  "xbox": {
+    "a": "south",
+    "b": "east",
+    "select": "options",
+    "start": "menu",
+    "right": "right",
+    "left": "left",
+    "up": "up",
+    "down": "down",
+    "r": "r1",
+    "l": "l1"
+  },
+  "actions": { "fast": "r2", "tray": "l2", "loadVersion": "r3" }
+}

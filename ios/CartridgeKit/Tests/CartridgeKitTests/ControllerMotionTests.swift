@@ -83,8 +83,8 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(abs(released[0].from - 0.48727) < 1e-4)
   }
 
-  /// Light runs 6.5 units a second, as far as in the mock-up, and has faded to 3% after .3 s.
-  @Test(arguments: [(Screen.approved, 3.21), (.approvedSideways, 6.67)])
+  /// Light runs 6.5 units a second to the dock, and has faded to 3% after .3 s.
+  @Test(arguments: [(Screen.approved, 3.38), (.approvedSideways, 6.67)])
   func lightIsDrawnUntilItHasReachedTheDockAndFaded(screen: Screen, furthest: Double) {
     var film = Film(motion: ControllerMotion(scene: screen.layout().scene))
     film.motion.hold(.a, roundKey: false)

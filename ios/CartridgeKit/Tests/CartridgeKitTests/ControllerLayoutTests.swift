@@ -1,0 +1,173 @@
+import CartridgeKit
+import Foundation
+import Testing
+
+struct Screen: CustomTestStringConvertible {
+  let size: CGSize
+  let safeArea: Insets
+  var testDescription: String { "\(Int(size.width)) × \(Int(size.height))" }
+
+  func layout(scale: Double = 1, lift: Double = 0.5) -> ControllerLayout {
+    ControllerLayout(size: size, safeArea: safeArea, scale: scale, lift: lift)
+  }
+
+  private init(_ width: CGFloat, _ height: CGFloat, _ safeArea: Insets) {
+    (size, self.safeArea) = (CGSize(width: width, height: height), safeArea)
+  }
+
+  static let approved = Screen(393, 852, Insets(top: 59, bottom: 34))
+  static let approvedSideways = Screen(852, 393, Insets(leading: 59, bottom: 21, trailing: 59))
+  static let upright = [
+    Screen(320, 568, Insets(top: 20)), Screen(375, 667, Insets(top: 20)),
+    Screen(375, 812, Insets(top: 50, bottom: 34)), approved,
+    Screen(402, 874, Insets(top: 62, bottom: 34)), Screen(440, 956, Insets(top: 62, bottom: 34)),
+  ]
+  static let sideways = [
+    Screen(568, 320, Insets()), Screen(667, 375, Insets()),
+    Screen(812, 375, Insets(leading: 50, bottom: 21, trailing: 50)), approvedSideways,
+    Screen(956, 440, Insets(leading: 62, bottom: 21, trailing: 62)),
+  ]
+  static let all = upright + sideways
+}
+
+private let settings: [(scale: Double, lift: Double)] = [0.85, 1, 1.2].flatMap { scale in
+  [0, 0.5, 1].map { (scale, $0) }
+}
+
+private func isClose(_ a: CGRect, _ b: CGRect, within limit: CGFloat = 0.6) -> Bool {
+  max(abs(a.minX - b.minX), abs(a.minY - b.minY), abs(a.maxX - b.maxX), abs(a.maxY - b.maxY)) <= limit
+}
+
+private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+  CGRect(x: x - width / 2, y: y - height / 2, width: width, height: height)
+}
+
+@Suite struct InputLayoutTests {
+  @Test func theApprovedScreenLooksAsApproved() {
+    let layout = Screen.approved.layout()
+    #expect(isClose(layout.gameFrame, CGRect(x: 0, y: 59, width: 393, height: 262)))
+    #expect(isClose(layout.cartridge, CGRect(x: 118.1, y: 330.6, width: 156.8, height: 99.2)))
+    #expect(isClose(layout.roundKey, around(196.5, 550.6, 52, 52)))
+    #expect(isClose(layout.attachedGameFrame, CGRect(x: 0, y: 307.5, width: 393, height: 262)))
+    #expect(isClose(layout.attachedRoundKey, around(292.5, 640.3, 52, 52)))
+    #expect(abs(layout.attachedDockFrame.minY + 148 * 0.6 - 660.7) < 0.6)
+    #expect(isClose(square(layout.dpad), around(96, 658.6, 164, 164)))
+    let expected = [
+      (KeySet.a, around(342, 637.6, 64, 58.9), around(342, 637.6, 74, 74)),
+      (.b, around(268, 673.6, 64, 58.9), around(268, 673.6, 74, 74)),
+      (.select, around(165.5, 794, 46, 29), around(165.5, 794, 60, 44)),
+      (.start, around(227.5, 794, 46, 29), around(227.5, 794, 60, 44)),
+      (.r, around(319, 519.1, 104, 34), around(319, 519.1, 120, 52)),
+      (.l, around(74, 519.1, 104, 34), around(74, 519.1, 120, 52)),
+    ]
+    for (area, (key, drawn, touch)) in zip(layout.keys, expected) {
+      #expect(area.key == key)
+      #expect(isClose(area.drawn, drawn) && isClose(area.touch, touch), "\(area)")
+    }
+  }
+
+  @Test func theApprovedScreenLooksAsApprovedSideways() {
+    let layout = Screen.approvedSideways.layout()
+    #expect(isClose(layout.gameFrame, CGRect(x: 138, y: 4.5, width: 576, height: 384)))
+    #expect(isClose(layout.cartridge, CGRect(x: 36, y: 73.5, width: 88, height: 54.2)))
+    #expect(isClose(layout.roundKey, around(784, 116.7, 54, 54)))
+    #expect(isClose(layout.attachedGameFrame, CGRect(x: 131.25, y: 0, width: 589.5, height: 393)))
+    #expect(isClose(square(layout.dpad), around(71.5, 316.5, 133, 133)))
+    let expected = [
+      (KeySet.a, around(814.4, 297.5, 55.3, 50.9), around(814.4, 297.5, 65.3, 65.3)),
+      (.b, around(749.1, 333.5, 55.3, 50.9), around(749.1, 333.5, 65.3, 65.3)),
+      (.select, around(102, 191.6, 44, 27), around(102, 191.6, 60, 44)),
+      (.start, around(750, 191.6, 44, 27), around(750, 191.6, 60, 44)),
+      (.r, around(784, 44.6, 102, 27), around(784, 44.6, 120, 50)),
+      (.l, around(68, 44.6, 102, 27), around(68, 44.6, 120, 50)),
+    ]
+    for (area, (key, drawn, touch)) in zip(layout.keys, expected) {
+      #expect(area.key == key)
+      #expect(isClose(area.drawn, drawn) && isClose(area.touch, touch), "\(area)")
+    }
+  }
+
+  @Test(arguments: Screen.all)
+  func everyAreaIsAtLeast44PointsAndNoneOverlap(screen: Screen) {
+    for (scale, lift) in settings {
+      let layout = screen.layout(scale: scale, lift: lift)
+      let areas = layout.keys.map(\.touch) + [square(layout.dpad), layout.roundKey, layout.cartridge]
+      let whole = CGRect(origin: .zero, size: screen.size)
+      for (index, area) in areas.enumerated() {
+        #expect(area.width >= 43.999 && area.height >= 43.999 || index == areas.count - 1, "\(index) \(area)")
+        #expect(whole.insetBy(dx: -0.01, dy: -0.01).contains(area), "\(index) \(area)")
+        for other in areas[(index + 1)...] {
+          let shared = area.intersection(other)
+          #expect(shared.isNull || shared.width < 0.01 || shared.height < 0.01, "\(scale) \(lift): \(area) \(other)")
+        }
+        #expect(isApart(area, layout.gameFrame), "\(index) covers the game at \(scale), \(lift)")
+      }
+    }
+  }
+
+  @Test(arguments: Screen.all)
+  func gameKeepsThreeToTwoAndFitsTheSafeArea(screen: Screen) {
+    for layout in settings.map({ screen.layout(scale: $0.scale, lift: $0.lift) }) {
+      for game in [layout.gameFrame, layout.attachedGameFrame] {
+        #expect(abs(game.width / game.height - 1.5) < 0.001)
+        #expect(game.minX >= screen.safeArea.leading && game.maxX <= screen.size.width - screen.safeArea.trailing)
+        #expect(game.minY >= screen.safeArea.top)
+        // Sideways only the Home bar's thin line crosses the picture, as approved.
+        let bottom = layout.isSideways ? 0 : screen.safeArea.bottom
+        #expect(game.maxY <= screen.size.height - bottom)
+      }
+    }
+  }
+
+  @Test(arguments: Screen.all)
+  func touchAreasSitOverWhatIsDrawn(screen: Screen) {
+    for (scale, lift) in settings {
+      let layout = screen.layout(scale: scale, lift: lift)
+      #expect(layout.scene.keys.count == 11)
+      for key in layout.scene.keys {
+        let dpad = square(layout.dpad)
+        let area = layout.keys.first { $0.key == key.key }?.touch ?? (key.key.isEmpty ? layout.roundKey : dpad)
+        for corner in [SIMD2<Float>(-1, -1), [1, -1], [-1, 1], [1, 1]] {
+          let flat = corner * key.half
+          let (sine, cosine) = (sin(key.angle), cos(key.angle))
+          let turned = SIMD2(flat.x * cosine - flat.y * sine, flat.x * sine + flat.y * cosine)
+          let shown = layout.scene.onScreen(key.centre + turned, in: layout.sceneFrame)
+          #expect(area.insetBy(dx: -0.5, dy: -0.5).contains(shown), "\(key.key) \(shown) \(area)")
+        }
+      }
+    }
+  }
+
+  @Test(arguments: Screen.all)
+  func liftRaisesTheThumbsKeysAndScaleGrowsThem(screen: Screen) {
+    let heights = [0, 0.5, 1].map { screen.layout(lift: $0).dpad.centre.y }
+    #expect(heights[0] >= heights[1] && heights[1] >= heights[2])
+    let sizes = [0.85, 1, 1.2].map { screen.layout(scale: $0).dpad.radius }
+    #expect(sizes[0] <= sizes[1] && sizes[1] <= sizes[2])
+  }
+
+  @Test(arguments: Screen.all)
+  func tracesReachTheDockWithoutCrossing(screen: Screen) {
+    let scene = screen.layout().scene
+    let traces = [5, 9, 6, 7, 4, 2, 3, 1, 8, 0].map { scene.traces[$0] }
+    #expect(traces.count == 10)
+    for (left, right) in zip(traces, traces.dropFirst()) {
+      #expect(left.lane < right.lane)
+      #expect(left.pin < right.pin)
+    }
+    for (index, trace) in traces.enumerated() {
+      for (other, lane) in traces.enumerated() where other != index {
+        // Another trace stands in the way if it is still in its lane at this height.
+        let isBetween = lane.lane > min(trace.lane, trace.pin) && lane.lane < max(trace.lane, trace.pin)
+        #expect(!(isBetween && lane.run >= trace.run), "\(index) crosses \(other)")
+      }
+    }
+  }
+}
+
+func square(_ pad: Pad) -> CGRect { around(pad.centre.x, pad.centre.y, 2 * pad.radius, 2 * pad.radius) }
+
+private func isApart(_ a: CGRect, _ b: CGRect) -> Bool {
+  let shared = a.intersection(b)
+  return shared.isNull || shared.width < 0.01 || shared.height < 0.01
+}

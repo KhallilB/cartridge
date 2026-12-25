@@ -199,17 +199,60 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(axis.value == land.value && axis.velocity == land.velocity)
   }
 
-  @Test func theCartridgeKnocksTheDockOnceAsItSeats() {
+  /// It knocks as hard from anywhere, but not when it was hardly out.
+  @Test(arguments: [(0.61, 1), (0.7, 1), (0.84, 1), (0.86, 0), (1, 0)])
+  func aSeatingCartridgeKnocksTheDockOnce(depth: Double, times: Int) {
     var film = Film()
-    film.motion.dragCartridge(to: 0.7)
+    film.motion.dragCartridge(to: depth)
     film.play(0.2)
-    #expect(film.motion.pose.seat == 1.7, "it stays in the hand")
-    let seated = film.motion.dropCartridge()
-    #expect(seated)
+    #expect(film.motion.pose.seat == Float(1 + depth), "it stays in the hand")
+    let hand = film.motion.pose
+    #expect(film.motion.dropCartridge() == true)
     let poses = film.poses(1.5)
-    #expect(knocks(poses) == 1)
-    #expect(poses.last?.seat == 2)
+    expectNoJump(poses, from: hand)
+    #expect(knocks(poses) == times)
+    if times == 1 { #expect(abs(deepest(poses) - 0.0239) < 0.0003, "\(deepest(poses))") }
+    let first = poses.firstIndex { $0.dockDip != 0 } ?? 0
+    #expect(times == 0 || abs(poses[first].seat - 2) < 0.05, "only once it is in")
+    #expect(poses.last?.seat == 2 && poses.last?.dockDip == 0)
   }
+
+  @Test func theDockIsKnockedAgainNextTimeOnly() {
+    var film = Film()
+    film.motion.dragCartridge(to: 0)
+    #expect(film.motion.dropCartridge() == false)
+    #expect(knocks(film.poses(1.5)) == 0, "going out is quiet")
+    for _ in 0..<2 {
+      film.motion.seatCartridge()
+      let start = film.poses(0.1)
+      film.motion.seatCartridge()
+      #expect(knocks(start + film.poses(1.4)) == 1, "asked twice, it still knocks once")
+      film.motion.seatCartridge()
+      #expect(knocks(film.poses(1.5)) == 0, "it was in already")
+      film.motion.dragCartridge(to: 0.1)
+      _ = film.motion.dropCartridge()
+      film.play(1.5)
+    }
+  }
+
+  @Test func aTapNudgesASeatedCartridgeAndPressesInOneThatIsOut() {
+    var film = Film()
+    #expect(film.motion.tapCartridge() == false)
+    let nudged = film.poses(1.5)
+    #expect(knocks(nudged) == 1)
+    // .8 against a seating's 1.5.
+    #expect(abs(deepest(nudged) - 0.0127) < 0.0003, "\(deepest(nudged))")
+    #expect(nudged.allSatisfy { $0.seat == 2 })
+    film.motion.dragCartridge(to: 0)
+    _ = film.motion.dropCartridge()
+    film.play(1.5)
+    #expect(film.motion.tapCartridge() == true)
+    let pressed = film.poses(1.5)
+    #expect(pressed.last?.seat == 2)
+    #expect(knocks(pressed) == 1 && abs(deepest(pressed) - 0.0239) < 0.0003)
+  }
+
+  private func deepest(_ poses: [ControllerPose]) -> Float { poses.map(\.dockDip).max() ?? 0 }
 
   /// How many times the dock starts to move from rest.
   private func knocks(_ poses: [ControllerPose]) -> Int {

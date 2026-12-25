@@ -20,7 +20,7 @@ public struct ControllerPose: Equatable, Sendable {
   public var pitch, yaw, dockDip: Float
   /// How much of the controller shows: 0 beside a real one, 1 without.
   public var present: Float
-  /// 1 when the cartridge stands out of its dock, 2 when it is seated.
+  /// 1 when the cartridge stands out of its dock, 2 when it is seated. It passes each a little as it arrives.
   public var seat: Float
 }
 
@@ -66,7 +66,9 @@ public struct ControllerMotion: Sendable {
   private var pitch = Axis(0, .land), yaw = Axis(0, .land), dock = Axis(0, .land)
   private var keysUp = Axis(1, .land), present = Axis(1, .settle)
   private var seat = Axis(2, .land)
-  private var cartridgeMustLand = false
+  /// Where the cartridge goes when nobody holds it: 1 is out, 2 is in.
+  private var restsAt = 2.0
+  private var mustKnock = false
 
   /// Starts at rest, with the cartridge seated.
   public init() {}
@@ -95,26 +97,41 @@ public struct ControllerMotion: Sendable {
   /// Follows the finger: 0 is standing out of the dock, 1 is all the way in.
   public mutating func dragCartridge(to depth: Double) {
     isInHand = true
+    mustKnock = false
     seat.place(1 + min(max(depth, 0), 1))
     seat.target = seat.value
-    if depth < 0.88 { cartridgeMustLand = true }
     isStale = true
   }
 
   /// Let go: past 60% of the way in it seats and this is true. Otherwise it goes back out.
   public mutating func dropCartridge() -> Bool {
     let isSeated = seat.value - 1 > Self.catches
-    isInHand = false
-    seat.target = isSeated ? 2 : 1
-    isStale = true
+    letGo(to: isSeated ? 2 : 1)
     return isSeated
+  }
+
+  /// A tap presses in a cartridge that is out, and this is true. One that is in only nudges its dock.
+  public mutating func tapCartridge() -> Bool {
+    if restsAt == 1 {
+      seatCartridge()
+      return true
+    }
+    dock.kick(0.8)
+    isStale = true
+    return false
   }
 
   /// Puts the cartridge in without a hand.
   public mutating func seatCartridge() {
-    if seat.value < 1.88 { cartridgeMustLand = true }
+    letGo(to: 2)
+  }
+
+  private mutating func letGo(to place: Double) {
     isInHand = false
-    seat.target = 2
+    restsAt = place
+    seat.target = place
+    // Too close to home, it only slides in.
+    mustKnock = place == 2 && (mustKnock || seat.value < 1.85)
     isStale = true
   }
 
@@ -128,7 +145,10 @@ public struct ControllerMotion: Sendable {
     isStale = false
     for axis in axes { self[keyPath: axis].step(dt, reduced: false) }
     for index in sink.indices { sink[index].step(dt, reduced: false) }
-    land()
+    if mustKnock && seat.value >= 1.98 {
+      mustKnock = false
+      dock.kick(1.5)
+    }
     let isFading = fadeGlow(dt)
     let lastPress = presses.compactMap(\.first?.at).max() ?? -.infinity
     return isMoving || isFading || time - lastPress < Self.lightLasts
@@ -142,7 +162,7 @@ public struct ControllerMotion: Sendable {
         row.map { .init(age: Float(time - $0.at), from: Float($0.from), pressed: $0.isDown) }
       },
       lift: Float(Self.sunk * (1 - keysUp.value)), pitch: Float(pitch.value), yaw: Float(yaw.value),
-      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(max(1, seat.value)))
+      dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value))
   }
 
   private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
@@ -152,16 +172,6 @@ public struct ControllerMotion: Sendable {
     for (key, keyX, keyY) in Self.leans where held.contains(key) { (x, y) = (x + keyX, y + keyY) }
     pitch.target = -min(max(y, -0.5), 0.5) * 0.03
     yaw.target = min(max(x, -1.1), 1.1) * 0.021
-  }
-
-  /// What comes down hard enough bounces a little and pushes the dock, once.
-  private mutating func land() {
-    if cartridgeMustLand && !isInHand && seat.target == 2 && seat.value > 1.988 {
-      cartridgeMustLand = false
-      let impact = min(3.2, abs(seat.velocity))
-      seat.place(1.988, velocity: -impact * 0.2)
-      dock.kick(impact * 0.62)
-    }
   }
 
   private mutating func fadeGlow(_ dt: Double) -> Bool {
@@ -186,7 +196,7 @@ public struct ControllerMotion: Sendable {
   /// Less motion keeps the meaning and drops the journey. Only a finger still moves the cartridge.
   private mutating func finish() -> Bool {
     (pitch.target, yaw.target) = (0, 0)
-    (cartridgeMustLand, isStale) = (false, false)
+    (mustKnock, isStale) = (false, false)
     for axis in axes { self[keyPath: axis].step(1, reduced: true) }
     for index in sink.indices { sink[index].step(1, reduced: true) }
     for index in glow.indices { glow[index] = goalGlow(index) }

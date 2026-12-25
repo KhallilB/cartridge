@@ -71,5 +71,6 @@ jobs:
         run: |
           mkdir -p dist
           cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p cartridge --example moment_probe --features made-up-games -- -D warnings
       - name: Unit & integration tests
         run: cargo test --workspace

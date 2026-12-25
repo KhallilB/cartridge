@@ -41,7 +41,7 @@ Pending step 2 of the specification.
 
 ## Validation
 - **Planned:** The same moment played for 60 frames on both cores, in both directions. The specification's speed targets on a real iPhone.
-- **Executed:** mGBA 0.10.5 compiles for iPhone and for the arm64 simulator with the desktop's main flags (`cmake`, 2026-12-24). It has not been run there. mGBA's source gives a saved moment a fixed size and byte order (`src/gba/serialize.c`).
+- **Executed:** mGBA 0.10.5 compiles for iPhone and for the arm64 simulator with the desktop's main flags (`cmake`, 2026-12-24). It has not been run there. mGBA's source gives a saved moment a fixed size and byte order (`src/gba/serialize.c`). `ios/scripts/check-moments.sh` plays every build's moment in every other and fails on any difference. On x86_64 Linux, with the Swift package built from source, the desktop's Rust and the iPhone's Swift gave the same pictures, state, save and sound for 60 frames, both ways, in four made-up games (2026-12-25). The Mac and simulator builds run in the same script and are not recorded here yet.
 
 ## Links
 - Builds on [ADR-0001](ADR-0001-tauri-pure-rust-in-process.md), [ADR-0004](ADR-0004-in-process-libmgba-zero-json-media.md) and [ADR-0015](ADR-0015-play-controller.md).

@@ -11,6 +11,7 @@ let package = Package(
     .target(
       name: "CartridgeKit", dependencies: ["CartridgeCore"],
       resources: [.process("Look/schemes.json")]),
+    .executableTarget(name: "moment-probe", dependencies: ["CartridgeKit"]),
     .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
   ]
 )

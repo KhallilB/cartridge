@@ -39,6 +39,12 @@
     grid-template-columns: 324px minmax(0, 1fr);
     gap: var(--crt-space-5);
     align-items: start;
+    /* The record is wide here but its result isn't, so a place takes its narrow form. */
+    > .crt-result-block {
+      --crt-place-name: 3;
+      --crt-place-rows: 2;
+      --crt-place-flow: column;
+    }
   }
 }
 /* Room for a few members' pictures at full size. */

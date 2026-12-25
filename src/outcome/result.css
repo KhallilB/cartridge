@@ -34,7 +34,14 @@
 }
 /* Two lines for a map's name, and one for the square. */
 :where(.crt-record-change[data-place]) > * {
-  --crt-result-place: calc(max(38px, var(--crt-result-line)) + var(--crt-result-line));
+  --crt-place-name: 2;
+  --crt-place-rows: 1;
+  --crt-place-flow: row;
+  --crt-result-place: calc(
+    max(var(--crt-place-name) * 18px + 2px, var(--crt-result-line)) +
+    var(--crt-place-rows) *
+    var(--crt-result-line)
+  );
 }
 :where(.crt-record-change[data-portrait]) > * {
   --crt-result-portrait: 136px;
@@ -194,6 +201,8 @@
 }
 .crt-result-place > div {
   display: flex;
+  flex-direction: var(--crt-place-flow);
+  align-items: center;
   justify-content: center;
   column-gap: var(--crt-space-1);
   max-width: 100%;
@@ -209,19 +218,14 @@
   text-align: center;
   white-space: normal;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: var(--crt-place-name);
 }
 /* Half of a narrow one gives the name a third line, and across and down one each. */
 @container crt-record (width < 354px) {
   :where(.crt-record-change[data-place]) > * {
-    --crt-result-place: calc(56px + 2 * var(--crt-result-line));
-  }
-  .crt-result-map .crt-result-text > span {
-    -webkit-line-clamp: 3;
-  }
-  .crt-result-place > div {
-    flex-direction: column;
-    align-items: center;
+    --crt-place-name: 3;
+    --crt-place-rows: 2;
+    --crt-place-flow: column;
   }
 }
 /* The whole part can be pressed. What is seen is the plate inside it. */

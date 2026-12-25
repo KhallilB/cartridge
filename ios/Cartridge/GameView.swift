@@ -15,8 +15,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private var clock: CADisplayLink?
   private var link: CAMetalDisplayLink?
   private var drawn = (frames: -1, width: 0)
-  /// Set before either thread starts.
-  private var session: GameSession?
+  private let session = Mutex<GameSession?>(nil)
 
   /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
   @MainActor static func make() async throws -> GamePicture {
@@ -35,10 +34,16 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     layer.pixelFormat = GameRenderer.pixelFormat
     layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     layer.isOpaque = true
+    start()
   }
 
-  func start(_ session: GameSession) {
-    self.session = session
+  /// Another game, or none. The threads stay.
+  func show(_ session: GameSession?) {
+    self.session.withLock { $0 = session }
+    change { $0.wake() }
+  }
+
+  private func start() {
     let rates = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     run("Clock") { [self] in
       let clock = CADisplayLink(target: self, selector: #selector(refreshed))
@@ -108,6 +113,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
 
   /// The link's own two times, since a refresh that was missed doesn't make the screen slower.
   @objc private func refreshed(_ clock: CADisplayLink) {
+    let session = session.withLock { $0 }
     session?.screenRefreshed(at: clock.targetTimestamp, interval: clock.targetTimestamp - clock.timestamp)
   }
 
@@ -117,7 +123,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   private func draw(_ update: CAMetalDisplayLink.Update) {
-    guard let session else { return }
+    guard let session = session.withLock({ $0 }) else { return }
     let now = (frames: session.framesPlayed, width: update.drawable.texture.width)
     guard now != drawn else {
       let isOn = watch.withLock { watch in

@@ -48,15 +48,16 @@ public enum PauseReason: Equatable, Sendable {
   private let keeper: SaveKeeper
   private let gameSHA256: Data
 
-  /// Opens the game where it was left, paused. `clock` and `queue` are for tests.
+  /// Opens the game where it was left, paused. With `startsAgain`, it starts from its newest save instead.
+  /// `clock` and `queue` are for tests.
   public init(
-    game: Data, files: SaveFiles, clock: Int64? = nil,
+    game: Data, files: SaveFiles, startsAgain: Bool = false, clock: Int64? = nil,
     savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
   ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
-    let kept = try files.load(gameSHA256: gameSHA256) { try Self.goOn(core, from: $0) }
+    let kept = try files.load(gameSHA256: gameSHA256, onlySave: startsAgain) { try Self.goOn(core, from: $0) }
     if kept.moment == nil, let save = kept.save { try core.install(save: save) }
     keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
@@ -113,14 +114,22 @@ public enum PauseReason: Equatable, Sendable {
   /// Takes the one the player saw, since a more serious one may have come first meanwhile.
   public func dismiss(_ notice: Notice) { notices.removeAll { $0 == notice } }
 
-  /// Pauses, lets go of every key and returns once the save and the moment are on disk.
+  /// Whether the game has saved anything to start again from.
+  public var hasSave: Bool {
+    guard let save = loop.withCore({ $0.save }) else { return false }
+    // An empty chip is all ones. What the game's clock adds at the end is shorter than any chip.
+    return save.prefix(save.count / 512 * 512).contains { $0 != 0xFF }
+  }
+
+  /// Pauses, lets go of every key and returns once the save and the moment are on disk. False if one isn't.
   /// Call it before opening the same game again.
-  public func leaveForeground() {
+  @discardableResult public func leaveForeground() -> Bool {
     stop(.leftApp)
     input.holdUntilReleased()
     keep(isLeaving: true)
     keeper.finish()
     tellIfNotKept()
+    return !keeper.isFailing
   }
 
   private func keep(isLeaving: Bool, whenDone: @escaping @Sendable () -> Void = {}) {

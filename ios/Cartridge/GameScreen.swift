@@ -44,7 +44,7 @@ private struct OpenGame: View {
       let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
         ControllerView(
-          player: player, layout: layout, size: size, window: session.window, isAttached: isAttached,
+          player: player, layout: layout, size: size, window: player.window, isAttached: isAttached,
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
         GameView(picture: picture, frame: frame, report: report)
@@ -65,7 +65,7 @@ private struct OpenGame: View {
       }
     }
     #if DEBUG
-      .overlay { PretendController() }
+      .overlay { PretendController(player: player) }
     #endif
   }
 

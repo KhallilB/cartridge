@@ -37,8 +37,16 @@ import SwiftUI
   @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
+  @ObservationIgnored private var isWatching = false
+  /// Kept while games come and go, so its threads and textures are made once.
+  @ObservationIgnored private var picture: GamePicture?
+  /// The next game to open starts from its save. This stays when opening fails, for "Try again".
+  @ObservationIgnored private var startsAgain = false
   /// The controller in use went while the app was away.
   @ObservationIgnored private var leftWhileAway = false
+
+  /// The picture in the cartridge's window. A game that started again has none of its own.
+  private(set) var window: WindowPicture?
 
   private var session: GameSession? {
     if case .open(let session, _) = state { session } else { nil }
@@ -47,21 +55,47 @@ import SwiftUI
   func open() async {
     // Two sessions on one game's files would cost the player a save.
     guard session == nil, !isOpening else { return }
-    guard let place = Bundle.main.url(forResource: "play-test", withExtension: nil) else { return state = .noGames }
+    guard Self.game != nil else { return state = .noGames }
     (state, isOpening) = (.opening, true)
     defer { isOpening = false }
     do {
-      let picture = try await GamePicture.make()
-      guard let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
-      let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder))
-      picture.start(session)
-      sound = SoundOutput(ring: session.sound)
-      state = .open(session, picture)
-      watchControllers()
-      if isInFront { playOn() }
+      let picture = if let picture { picture } else { try await GamePicture.make() }
+      self.picture = picture
+      try openSession(on: picture)
     } catch {
       state = .failed(Self.words(for: error))
     }
+  }
+
+  /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
+  func startAgain() {
+    guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
+    startsAgain = true
+    sound?.play(false)
+    do {
+      try openSession(on: picture)
+      // What is held now presses nothing in the new game until it is let go.
+      self.session?.input = session.input
+    } catch {
+      picture.show(nil)
+      sound = nil
+      state = .failed(Self.words(for: error))
+    }
+  }
+
+  private static let game = Bundle.main.url(forResource: "play-test", withExtension: nil)
+
+  private func openSession(on picture: GamePicture) throws {
+    guard let place = Self.game, let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
+    let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain)
+    startsAgain = false
+    window = session.window ?? window
+    picture.show(session)
+    sound = SoundOutput(ring: session.sound)
+    state = .open(session, picture)
+    if !isWatching { watchControllers() }
+    if isInFront { playOn() }
+    follow()
   }
 
   private static var folder: URL {
@@ -89,6 +123,7 @@ import SwiftUI
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
     controllers.start()
+    isWatching = true
   }
 
   private func controllerLeft() {
@@ -155,7 +190,8 @@ import SwiftUI
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " drawn=\(drawn) peeks=\(cartridge.timesShown) speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
+        + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }
   #endif
 }

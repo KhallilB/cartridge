@@ -80,7 +80,10 @@ public struct SaveFiles: Sendable {
 
   /// Throws when a file is there but can't be read. Going on would let a blank save replace it.
   /// `play` tries a moment that should run here. If it throws, the moment is set aside as damaged.
-  public func load(gameSHA256: Data, play: (Moment) throws -> Void = { _ in }) throws -> Loaded {
+  /// With `onlySave`, a good moment stays where it is and isn't used.
+  public func load(
+    gameSHA256: Data, onlySave: Bool = false, play: (Moment) throws -> Void = { _ in }
+  ) throws -> Loaded {
     // Reading, trying the moment and rescuing its save all come before any move, so a failure loses no news of damage.
     let (saveFile, momentFile) = (try read(Self.save), try read(Self.moment))
     for kind in [Self.save, Self.moment] { unlink(newFile(kind).path) }
@@ -104,7 +107,7 @@ public struct SaveFiles: Sendable {
         let isNewest = loaded.save == nil || !moment.save.isEmpty && number >= loaded.number
         if (try? moment.check(game: gameSHA256)) == nil {
           momentGoesTo = "other"
-        } else if isNewest {
+        } else if isNewest, !onlySave {
           do {
             try play(moment)
             loaded.moment = moment
@@ -119,8 +122,8 @@ public struct SaveFiles: Sendable {
       loaded.number = max(loaded.number, number)
     }
 
-    // The save is whole on disk before the file that had it moves.
-    let rescued = momentGoesTo != nil && saveIsOnlyInMoment ? loaded.save : nil
+    // The save is whole on disk before the file that had it moves, or the game starts from it.
+    let rescued = (momentGoesTo != nil || onlySave) && saveIsOnlyInMoment ? loaded.save : nil
     if let rescued { try prepare(rescued, number: loaded.number, as: Self.save) }
     if loaded.saveSetAside { try setAside(Self.save, as: "damaged") }
     if let rescued {

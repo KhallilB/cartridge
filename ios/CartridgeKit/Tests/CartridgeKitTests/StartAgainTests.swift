@@ -1,0 +1,200 @@
+@testable import CartridgeKit
+import CryptoKit
+import Dispatch
+import Foundation
+import Testing
+
+/// Starting the game again from its save: the old session is left, and another opens on the same files.
+@MainActor @Suite struct StartAgainTests {
+  private let folder = Folder()
+  private let queue = DispatchQueue(label: "Saves in a test")
+  private let game = Data(batteryGame)
+  private let old = Data(repeating: 0x21, count: 32 * 1024)
+
+  private func open(_ game: Data? = nil, startsAgain: Bool = false) throws -> PretendScreen {
+    let screen = PretendScreen(
+      try GameSession(game: game ?? self.game, files: folder.files, startsAgain: startsAgain, savesOn: queue))
+    screen.session.resume()
+    return screen
+  }
+
+  private func kept(_ game: Data? = nil) throws -> SaveFiles.Loaded {
+    try folder.files.load(gameSHA256: Data(SHA256.hash(data: game ?? self.game)))
+  }
+
+  /// Leaves a game that read 0x21 as it started, and has just saved 0x5A. It is too soon to tell if that save is whole.
+  private func leaveAGameThatSaved() async throws -> PretendScreen {
+    try folder.files.write(save: old, number: 1)
+    let screen = try open()
+    try await screen.play(20)
+    screen.session.input.touch(.a, at: screen.time)
+    try await screen.play(10)
+    #expect(hasRead(0x21, screen))
+    #expect(screen.session.leaveForeground(), "both are on disk")
+    return screen
+  }
+
+  @Test func itStartsFromTheNewestSaveAndNotFromTheMoment() async throws {
+    _ = try await leaveAGameThatSaved()
+    let again = try open(startsAgain: true)
+    #expect(again.session.window == nil, "it isn't where the game was left")
+    #expect(again.session.notice == nil)
+    try await again.play(20)
+    #expect(hasRead(0x5A, again), "only a game that starts reads its save")
+  }
+
+  @Test func theMomentStaysUntilTheNewGameIsKept() async throws {
+    _ = try await leaveAGameThatSaved()
+    let before = folder.bytes("moment"), number = try kept().number
+    let again = try open(startsAgain: true)
+    try await again.play(20)
+    #expect(folder.names == ["moment", "save", "save.before"], "nothing was set aside")
+    let isUntouched = before != nil && folder.bytes("moment") == before
+    #expect(isUntouched)
+
+    again.session.pause(.person)
+    queue.sync {}
+    let after = try kept()
+    #expect(after.number > number)
+    #expect(after.moment != nil && after.save?.first == 0x5A)
+    let isNew = folder.bytes("moment") != before
+    #expect(isNew)
+  }
+
+  /// Killed before anything new was written, the app opens the game where it was left.
+  @Test func aKillRightAfterItCostsNothing() async throws {
+    let first = try await leaveAGameThatSaved()
+    _ = try open(startsAgain: true)
+    let next = try open()
+    #expect(next.colour == first.colour && hasRead(0x21, next), "the moment, not a new start")
+    #expect(next.session.notice == nil)
+  }
+
+  @Test func aSaveMadeAfterItBeatsTheMomentFromBefore() async throws {
+    let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
+    let first = try open(game)
+    try await first.play(10)
+    #expect(first.session.leaveForeground())
+    let again = try open(game, startsAgain: true)
+    try await again.play(10)
+    again.session.input.touch(.a, at: again.time)
+    try await again.play(5)
+    for _ in 0..<2 {
+      try await again.playToTheNextLook()
+      queue.sync {}
+    }
+    let after = try kept(game)
+    #expect(after.save?[1] == 0x22 && after.moment == nil)
+  }
+
+  @Test func aGameWithoutASaveStartsFromItsBeginning() async throws {
+    let game = Data(homebrew)
+    let first = try open(game)
+    first.session.input.touch(.a, at: 0)
+    try await first.play(20)
+    #expect(!first.session.hasSave)
+    #expect(first.session.leaveForeground())
+    let again = try open(game, startsAgain: true)
+    #expect(again.colour != first.colour)
+    try await again.play(20)
+    #expect(again.colour == [255, 0, 0])
+    #expect(folder.names == ["moment"] && again.session.notice == nil)
+  }
+
+  @Test func anEmptySaveChipIsNoSave() async throws {
+    let clock = Data(repeating: 0x07, count: 16)
+    for (save, isOne) in [(Data(repeating: 0xFF, count: 128 * 1024), false), (Data([0]) + old.dropFirst(), true)] {
+      try folder.files.write(save: save + clock, number: 1)
+      #expect(try open().session.hasSave == isOne)
+    }
+  }
+
+  /// The good save before a half-made one stays until the new game has saved.
+  @Test func startingFromAHalfMadeSaveKeepsTheGoodOne() async throws {
+    let game = Data(pokeGame(atBoot: [], onA: [Poke(1, 0x22)]))
+    try folder.files.write(save: old, number: 1)
+    let good = folder.bytes("save")
+    let first = try open(game)
+    try await first.play(10)
+    first.session.input.touch(.a, at: first.time)
+    try await first.play(5)
+    #expect(first.session.leaveForeground())
+    #expect(folder.names == ["moment", "save", "save.before"])
+
+    let again = try open(game, startsAgain: true)
+    try await again.play()
+    for _ in 0..<6 {
+      try await again.playToTheNextLook()
+      queue.sync {}
+    }
+    #expect(again.session.leaveForeground())
+    let isStillThere = good != nil && folder.bytes("save.before") == good
+    #expect(isStillThere, "staying the same doesn't make it whole")
+  }
+
+  /// When only the moment has the newest save, that is on disk by itself before the game runs.
+  @Test func aSaveOnlyTheMomentHasIsWrittenFirst() async throws {
+    _ = try await leaveAGameThatSaved()
+    let moment = folder.bytes("moment")
+    try folder.files.write(save: old, number: 1)
+    let good = folder.bytes("save")
+    let again = try open(startsAgain: true)
+    #expect(folder.names == ["moment", "save", "save.before"])
+    let areUntouched = folder.bytes("moment") == moment && folder.bytes("save.before") == good
+    #expect(areUntouched)
+    let copy = Folder()
+    try FileManager.default.createDirectory(at: copy.url, withIntermediateDirectories: true)
+    try #require(folder.bytes("save")).write(to: copy.url.appending(path: "save"))
+    #expect(try copy.files.load(gameSHA256: Data(count: 32)).save?.first == 0x5A)
+    try await again.play(20)
+    #expect(hasRead(0x5A, again))
+  }
+
+  @Test(arguments: ["moment.new", "save.new"])
+  func leavingSaysWhenItCouldNotKeepEverything(inTheWay: String) async throws {
+    try folder.files.write(save: old, number: 1)
+    let screen = try open()
+    screen.session.input.touch(.a, at: 0)
+    try await screen.play(10)
+    let place = folder.url.appending(path: inTheWay)
+    try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+    #expect(!screen.session.leaveForeground(), "so the game must not start again")
+    #expect(screen.session.notice == .notKept)
+    try FileManager.default.removeItem(at: place)
+    #expect(screen.session.leaveForeground())
+  }
+
+  @Test func afterAnOpeningThatFailedItCanBeTriedAgain() async throws {
+    _ = try await leaveAGameThatSaved()
+    let save = folder.url.appending(path: "save"), names = folder.names, moment = folder.bytes("moment")
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: save.path)
+    #expect(throws: SaveFiles.Failure.system(EACCES)) { try open(startsAgain: true) }
+    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: save.path)
+    let isUntouched = folder.names == names && folder.bytes("moment") == moment
+    #expect(isUntouched)
+    let again = try open(startsAgain: true)
+    try await again.play(20)
+    #expect(hasRead(0x5A, again))
+  }
+
+  @Test func tenTimesLeaveNothingBehindAndTheNumbersRise() async throws {
+    struct Weak { weak var sound: SoundRing? }
+    var earlier: [Weak] = []
+    var screen = try await leaveAGameThatSaved()
+    var number = try kept().number
+    for _ in 0..<10 {
+      earlier.append(Weak(sound: screen.session.sound))
+      #expect(screen.session.leaveForeground())
+      screen = try open(startsAgain: true)
+      try await screen.play(20)
+      #expect(hasRead(0x5A, screen))
+      #expect(screen.session.leaveForeground())
+      let next = try kept().number
+      #expect(next > number)
+      number = next
+    }
+    // A session's thread keeps its loop, and the loop keeps its sound.
+    try await waitUntil { earlier.allSatisfy { $0.sound == nil } }
+    #expect(folder.names == ["moment", "save", "save.before"])
+  }
+}

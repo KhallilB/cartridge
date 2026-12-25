@@ -265,6 +265,66 @@ final class PlayTests: XCTestCase {
     XCTAssertFalse(app.buttons["Right"].exists, "the controller is back")
   }
 
+  // MARK: Starting again
+
+  @MainActor func testStartingAgainTenTimesLeavesNothingBehind() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    wait("the controller is drawn") { self.report("drawn") > 0 }
+    let (threads, middle) = (report("threads"), report("x"))
+    XCTAssertGreaterThan(threads, 0)
+    for _ in 0..<10 {
+      app.buttons["Right"].press(forDuration: 0.3)
+      wait("the dot moves right") { self.report("x") > middle }
+      app.buttons["Start again"].tap()
+      wait("the game starts from its beginning") { self.report("x") == middle }
+    }
+    waitUntilHeard()
+    wait("the earlier games' threads end") { self.report("threads") == threads }
+    wait("the earlier games' sound ends") { self.report("speakers") == 1 }
+  }
+
+  /// Holds Right until the dot has moved, and pauses.
+  @MainActor private func moveAndPause() -> Int {
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    return middle
+  }
+
+  @MainActor func testAGameThatCantBeKeptNeverStartsAgain() throws {
+    open("-pretend-controller")
+    _ = moveAndPause()
+    let place = report("x")
+    let inTheWay = folder.appending(path: "moment.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your progress isn't being saved").waitForExistence(timeout: 60))
+    app.buttons["Play on"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), place, "the same game goes on")
+  }
+
+  @MainActor func testStartingAgainThatFailsCanBeTriedAgain() throws {
+    open("-pretend-controller")
+    let middle = moveAndPause()
+    // A folder where the save should be can be opened but not read.
+    let save = folder.appending(path: "save"), aside = folder.appending(path: "aside")
+    wait("the pause is kept") { FileManager.default.fileExists(atPath: save.path) }
+    try FileManager.default.moveItem(at: save, to: aside)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.moveItem(at: aside, to: save)
+    app.buttons["Try again"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), middle, "from its beginning, not from where it was")
+  }
+
   // MARK: When a file is wrong
 
   @MainActor func testASaveThatCantBeReadIsSaidAndTriedAgain() throws {

@@ -1,8 +1,10 @@
+import { useSyncExternalStore } from "react";
 import type { RecordEdit } from "../approvals/model";
 import type { FieldValue } from "../inspector/model";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
 import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
+import type { Square } from "./look";
 import { type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
 /** Someone or something on a map. `key` is its `markKey`. */
@@ -11,6 +13,15 @@ export interface Pick {
   readonly key: string;
   /** Until they are on screen, when picked somewhere else than on the map. */
   readonly bring?: boolean;
+}
+
+/** Someone on their way to another square, which changes nothing yet. */
+export interface Drag {
+  readonly key: string;
+  readonly from: Square;
+  readonly to: Square;
+  /** Let go before it was known whether they can be moved. */
+  readonly dropped?: boolean;
 }
 
 export interface MapState {
@@ -31,6 +42,8 @@ export interface MapState {
   readonly saved: { readonly key: string; readonly as: number } | null;
   /** Of whoever is picked. Undefined until it is read, and null when they can't be moved. */
   readonly place: Place | null | undefined;
+  /** Always of whoever is picked. */
+  readonly drag: Drag | null;
 }
 
 export type MapAction =
@@ -54,6 +67,10 @@ export type MapAction =
   /** A newer version was read, which may already have some of the changes. */
   | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
   | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
+  | { readonly type: "dragStart"; readonly key: string; readonly from: Square }
+  | { readonly type: "dragTo"; readonly to: Square }
+  | { readonly type: "dragEnd" }
+  | { readonly type: "dragCancel" }
   | { readonly type: "nudge"; readonly dx: number; readonly dy: number }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
@@ -79,13 +96,25 @@ const CLOSED: MapState = {
   discards: 0,
   saved: null,
   place: undefined,
+  drag: null,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
   draft === state.draft ? state : { ...state, draft };
 
+const withDrag = (state: MapState, drag: Drag | null): MapState =>
+  drag === state.drag ? state : { ...state, drag };
 /** The place of whoever is picked, while they can be moved. */
 export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
+
+/** Writes the drag into the draft, once it is known which values that takes. */
+function finish(state: MapState): MapState {
+  const { drag, draft } = state;
+  if (!drag || sameSquare(drag.from, drag.to)) return withDrag(state, null);
+  if (state.place === undefined) return withDrag(state, { ...drag, dropped: true });
+  const place = freePlace(state);
+  return { ...state, drag: null, draft: place ? moveTo(draft, place, drag.to) : draft };
+}
 
 export function mapReducer(state: MapState, action: MapAction): MapState {
   switch (action.type) {
@@ -98,6 +127,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         discards: state.discards,
         saved: state.saved,
         place: undefined,
+        drag: null,
       };
     case "pick": {
       const { pick } = action;
@@ -106,14 +136,14 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
     }
     case "clearPick":
-      return { ...state, pick: null, place: undefined };
+      return { ...state, pick: null, place: undefined, drag: null };
     case "change":
       return withDraft(
         state,
         mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
       );
     case "discard":
-      return { ...state, draft: [], discards: state.discards + 1 };
+      return { ...state, draft: [], discards: state.discards + 1, drag: null };
     case "saved":
       return {
         ...withDraft(state, withoutSaved(state.draft, action.edits)),
@@ -124,12 +154,33 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "place": {
       // Whoever was picked before can still report.
       if (action.key !== state.pick?.key) return state;
-      return { ...state, place: action.place };
+      const next = { ...state, place: action.place };
+      const { drag } = next;
+      if (!drag || next.place === undefined) return next;
+      const place = freePlace(next);
+      if (!place) return withDrag(next, null);
+      const held = { ...drag, to: nearest(place, drag.to) };
+      return drag.dropped ? finish({ ...next, drag: held }) : withDrag(next, held);
     }
+    case "dragStart": {
+      const { key, from } = action;
+      const isReady = key === state.pick?.key && (state.place === undefined || freePlace(state));
+      return isReady ? withDrag(state, { key, from, to: from }) : state;
+    }
+    case "dragTo": {
+      const { drag, place } = state;
+      if (!drag || drag.dropped) return state;
+      const to = place ? nearest(place, action.to) : action.to;
+      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to });
+    }
+    case "dragEnd":
+      return finish(state);
+    case "dragCancel":
+      return withDrag(state, null);
     case "nudge": {
       const { draft } = state;
       const place = freePlace(state);
-      if (!place) return state;
+      if (!place || state.drag) return state;
       const at = standsAt(place, draft);
       const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
       return sameSquare(at, to) ? state : withDraft(state, moveTo(draft, place, to));
@@ -165,3 +216,7 @@ export function createMapStore(): MapStore {
     },
   };
 }
+
+/** One part of the state. Only a change to that part draws again. */
+export const useMapState = <T>(store: MapStore, part: (state: MapState) => T): T =>
+  useSyncExternalStore(store.subscribe, () => part(store.getSnapshot()));

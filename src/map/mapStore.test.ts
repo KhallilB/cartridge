@@ -14,6 +14,7 @@ const open: MapState = {
   discards: 0,
   saved: null,
   place: undefined,
+  drag: null,
 };
 const whole = {
   follow: "whole",
@@ -22,6 +23,7 @@ const whole = {
   draft: [],
   discards: 0,
   saved: null,
+  drag: null,
 };
 
 describe("mapReducer", () => {
@@ -86,7 +88,9 @@ describe("Moving someone", () => {
   };
   const run = (state: MapState, ...actions: MapAction[]) => actions.reduce(mapReducer, state);
   const ready = run(open, { type: "place", key: bram.key, place });
+  const start: MapAction = { type: "dragStart", key: bram.key, from: { x: 4, y: 3 } };
   const nudge = (dx: number, dy: number): MapAction => ({ type: "nudge", dx, dy });
+  const to = (x: number, y: number): MapAction => ({ type: "dragTo", to: { x, y } });
   const draft = (fields: object) => [{ schemaId: "people", entityId: "1", fields }];
 
   it("moves a square at a time, stays inside the limits and counts no change for the way back", () => {
@@ -98,10 +102,78 @@ describe("Moving someone", () => {
     expect(run(edge, nudge(-1, 0))).toBe(edge);
   });
 
+  it("changes nothing until the drag ends, and then only what moved", () => {
+    const during = run(ready, start, to(6, 3));
+    expect(during.drag).toEqual({ key: bram.key, from: { x: 4, y: 3 }, to: { x: 6, y: 3 } });
+    expect(during.draft).toBe(ready.draft);
+    const after = run(during, { type: "dragEnd" });
+    expect([after.drag, after.draft]).toEqual([null, draft({ col: u8(6) })]);
+    // The same square again is nothing to draw.
+    expect(run(during, to(6, 3))).toBe(during);
+  });
+
+  it("stays inside the limits, by hand and by key", () => {
+    expect(run(ready, start, to(-5, 90)).drag?.to).toEqual({ x: 1, y: 7 });
+    const nudged = run(ready, ...Array<MapAction>(9).fill({ type: "nudge", dx: -1, dy: 0 }));
+    expect(nudged.draft).toEqual(draft({ col: u8(1) }));
+    expect(run(nudged, { type: "nudge", dx: -1, dy: 0 })).toBe(nudged);
+  });
+
+  it("counts no change for someone who moved back", () => {
+    const away = run(ready, start, to(6, 5), { type: "dragEnd" });
+    expect(away.draft).toEqual(draft({ col: u8(6), line: u8(5) }));
+    const back = { type: "dragStart", key: bram.key, from: { x: 6, y: 5 } } as const;
+    expect(run(away, back, to(4, 5), { type: "dragEnd" }).draft).toEqual(draft({ line: u8(5) }));
+    expect(run(away, back, to(4, 3), { type: "dragEnd" }).draft).toEqual([]);
+  });
+
+  it("keeps a drop until it is known which values it takes", () => {
+    const early = run(open, start, to(0, 5), { type: "dragEnd" });
+    expect([early.drag?.dropped, early.draft]).toEqual([true, []]);
+    expect(run(early, to(8, 8))).toBe(early);
+    const known = run(early, { type: "place", key: bram.key, place });
+    expect([known.drag, known.draft]).toEqual([null, draft({ col: u8(1), line: u8(5) })]);
+    const never = run(early, { type: "place", key: bram.key, place: null });
+    expect([never.drag, never.draft]).toEqual([null, []]);
+  });
+
+  it.each<[string, MapAction]>([
+    ["it is cancelled", { type: "dragCancel" }],
+    [
+      "a save or a new version locks them",
+      { type: "place", key: bram.key, place: { ...place, locked: true } },
+    ],
+    ["they are gone", { type: "place", key: bram.key, place: null }],
+    ["the pick is cleared", { type: "clearPick" }],
+    ["another map opens", { type: "openMap", mapId: "hold" }],
+    ["someone else is picked", { type: "pick", pick: { mapId: "deck", key: "people#2" } }],
+  ])("leaves the changes as they were when %s", (_when, action) => {
+    const changed = run(ready, { type: "nudge", dx: 1, dy: 0 });
+    const from = { type: "dragStart", key: bram.key, from: { x: 5, y: 3 } } as const;
+    const after = run(changed, from, to(8, 6), action, to(9, 6), { type: "dragEnd" });
+    expect([after.drag, after.draft]).toEqual([null, changed.draft]);
+  });
+
+  it("ends a drag with Discard, and takes no key during one", () => {
+    const during = run(
+      ready,
+      nudge(0, 1),
+      { ...start, from: { x: 4, y: 4 } } as MapAction,
+      to(6, 4),
+    );
+    expect(run(during, nudge(1, 0))).toBe(during);
+    const after = run(during, { type: "discard" }, { type: "dragEnd" });
+    expect([after.drag, after.draft]).toEqual([null, []]);
+  });
+
   it("moves nobody who is locked, can't be read or isn't picked", () => {
     const locked = run(ready, { type: "place", key: bram.key, place: { ...place, locked: true } });
     const unread = run(ready, { type: "place", key: bram.key, place: null });
-    for (const state of [locked, unread, open]) expect(run(state, nudge(1, 0))).toBe(state);
+    for (const state of [locked, unread, open]) {
+      expect(run(state, { type: "nudge", dx: 1, dy: 0 })).toBe(state);
+      if (state !== open) expect(run(state, start)).toBe(state);
+    }
+    expect(run(ready, { ...start, key: "people#2" })).toBe(ready);
     // Whoever was picked before can still report.
     expect(run(ready, { type: "place", key: "people#2", place: null })).toBe(ready);
     // Shown once they are on screen, they are still the same pick.

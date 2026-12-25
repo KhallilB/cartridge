@@ -1598,7 +1598,18 @@ describe("Loading what was saved", () => {
 });
 
 describe("Moving whoever is picked", () => {
+  // Lower Stair rests at 2x in 400 by 300, so a square is 32 wide and the map starts at 8, 22.
+  const on = (x: number, y: number) => ({ clientX: 24 + x * 32, clientY: 38 + y * 32 });
   const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+  const pointer = { pointerId: 1 };
+  const press = (x: number, y: number) =>
+    fireEvent.pointerDown(canvas(), { ...pointer, ...on(x, y) });
+  const move = (x: number, y: number) =>
+    fireEvent.pointerMove(canvas(), { ...pointer, buttons: 1, ...on(x, y) });
+  const release = (x: number, y: number) => {
+    fireEvent.pointerUp(canvas(), { ...pointer, ...on(x, y) });
+    fireEvent.click(canvas(), on(x, y));
+  };
   const boxes = () =>
     ["Across", "Down"].map(
       (name) => sidebar().getByRole<HTMLInputElement>("textbox", { name }).value,
@@ -1608,8 +1619,78 @@ describe("Moving whoever is picked", () => {
   const said = () => document.querySelector(".crt-map-picked .crt-sr-only")?.textContent;
   const arrow = (target: Element, key: string) => fireEvent.keyDown(target, { key: `Arrow${key}` });
 
-  it("moves the picked person with the arrow keys, and says where they are", async () => {
+  it("moves one square at a time and saves nothing until Save", async () => {
+    const { calls, names } = await openMap();
+    await pick();
+    const previews = () => calls.filter(([name]) => name === "change_preview").length;
+    const before = previews();
+    press(2, 4);
+    for (const [x, y] of [
+      [3, 4],
+      [4, 4],
+      [4, 5],
+    ] as const) {
+      move(x, y);
+      expect([boxes(), at()]).toEqual([[`${x}`, `${y}`], `${x} across, ${y} down`]);
+    }
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    // Nobody is asked about the squares on the way.
+    expect(previews()).toBe(before);
+    release(4, 5);
+    await says("2 changes, not saved");
+    expect([boxes(), at(), stands()]).toEqual([
+      ["4", "5"],
+      "4 across, 5 down",
+      "MOSS WARDEN, 4 across, 5 down",
+    ]);
+    await waitFor(() => expect(previews()).toBe(before + 1));
+    expect(names()).toEqual([]);
+  });
+
+  it("saves the square they were dragged to, and keeps them there", async () => {
+    const { names, sent } = await openMap();
+    await pick();
+    press(2, 4);
+    move(4, 5);
+    release(4, 5);
+    await save();
+    await waitFor(() => expect(names()).toEqual(["entity_propose", "changes_commit"]));
+    expect(sent[0]?.[1]).toMatchObject({ ...PERSON, fields: { x: u8(4), y: u8(5) } });
+    expect([boxes(), stands()]).toEqual([["4", "5"], "MOSS WARDEN, 4 across, 5 down"]);
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("No changes");
+    expect([boxes(), stands()]).toEqual([["4", "5"], "MOSS WARDEN, 4 across, 5 down"]);
+  });
+
+  it("Escape cancels a drag and leaves your changes as they were", async () => {
     await openMap();
+    await pick();
+    await type("On the map", "Across", "3");
+    await says("1 change, not saved");
+    press(3, 4);
+    move(6, 6);
+    expect(boxes()).toEqual(["6", "6"]);
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape" });
+    fireEvent.keyDown(document.activeElement as Element, { key: "Escape", repeat: true });
+    move(7, 6);
+    release(7, 6);
+    expect([boxes(), at(), pickedName()]).toEqual([["3", "4"], "3 across, 4 down", "MOSS WARDEN"]);
+    expect([questions(), document.getElementById("ws-drawer")?.hidden]).toEqual([[], false]);
+    await says("1 change, not saved");
+  });
+
+  it("cancels a drag when the pointer is lost", async () => {
+    await openMap();
+    await pick();
+    press(2, 4);
+    move(5, 5);
+    fireEvent.pointerCancel(canvas(), pointer);
+    expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
+    await says("No changes");
+  });
+
+  it("moves the picked person with the arrow keys, and says where they are", async () => {
+    const { names } = await openMap();
     await pick();
     // It is read with the name, once.
     const shown = () => document.querySelector(".crt-map-picked p");
@@ -1636,6 +1717,7 @@ describe("Moving whoever is picked", () => {
     arrow(own, "Down");
     expect(boxes()).toEqual(["4", "7"]);
     await says("2 changes, not saved");
+    expect(names()).toEqual([]);
   });
 
   it("does nothing with arrows while a text box or list has focus", async () => {
@@ -1670,7 +1752,166 @@ describe("Moving whoever is picked", () => {
     expect(boxes()).toEqual(["2", "3"]);
   });
 
-  it("moves nobody while a save runs", async () => {
+  it("asks before dragging someone else when you have unsaved changes", async () => {
+    await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    press(8, 3);
+    move(9, 3);
+    move(10, 3);
+    expect(questions()).toHaveLength(1);
+    release(10, 3);
+    expect(pickedName()).toBe("MOSS WARDEN");
+    fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    // They are picked now, but nobody moved.
+    await waitFor(() => expect(pickedName()).toMatch(/^Keeper/));
+    await waitFor(() => expect(boxes()).toEqual(["8", "3"]));
+    await says("No changes");
+  });
+
+  it("picks someone and drags them in one go, before they are read", async () => {
+    const gate = hold();
+    await openMap(async (name, _params, usual) => {
+      if (name === "change_preview") await gate.held;
+      return usual();
+    });
+    press(2, 4);
+    move(4, 4);
+    expect([pickedName(), at()]).toEqual(["MOSS WARDEN", "4 across, 4 down"]);
+    release(5, 4);
+    expect(at()).toBe("5 across, 4 down");
+    await gate.release();
+    await says("1 change, not saved");
+    expect([boxes(), stands()]).toEqual([["5", "4"], "MOSS WARDEN, 5 across, 4 down"]);
+  });
+
+  it.each(["gone", "unreadable"])(
+    "forgets a drop once they are %s, also when they come back",
+    async (how) => {
+      const gate = hold();
+      const { emit, saveElsewhere } = await openMap(async (name, params, usual) => {
+        if (name === "change_preview" && params.rev === 0) await gate.held;
+        const reply = (await usual()) as { look: { marks: { name: string }[] } };
+        if (name !== "map_look" || params.rev !== 1) return reply;
+        if (how === "unreadable") throw { code: "CODEC", message: "damaged" };
+        const marks = reply.look.marks.filter((each) => each.name !== "MOSS WARDEN");
+        return { ...reply, look: { ...reply.look, marks } };
+      });
+      fireEvent.click(button("Follow agent"));
+      press(2, 4);
+      move(4, 4);
+      release(5, 4);
+      expect(at()).toBe("5 across, 4 down");
+      await saveElsewhere("rooms", "0", { light: u8(9) });
+      await waitFor(() => expect(mark("MOSS WARDEN")).toBeNull());
+      await saveElsewhere("rooms", "0", { light: u8(8) });
+      await waitFor(() => expect(boxes()).toEqual(["2", "4"]));
+      expect(stands()).toBe("MOSS WARDEN, 2 across, 4 down");
+      await says("No changes");
+      // Nor does it keep an agent away.
+      act(() => (document.activeElement as HTMLElement).blur());
+      act(() => emit("ui.navigate", { pane: "changes", entity_type: null, entity_id: null }));
+      expect(screen.getByLabelText("Changes panel")).toBeTruthy();
+    },
+  );
+
+  it.each(["waits to be read", "is still in the hand"])(
+    "lets a new version cancel a drag that %s, though they are still there",
+    async (when) => {
+      const gate = hold();
+      const { saveElsewhere } = await openMap(async (name, _params, usual) => {
+        if (name === "change_preview") await gate.held;
+        return usual();
+      });
+      press(2, 4);
+      move(4, 4);
+      if (when === "waits to be read") release(5, 4);
+      await saveElsewhere("rooms", "0", { light: u8(9) });
+      await waitFor(() => expect(versionShown()).toBe("v1"));
+      expect([pickedName(), at()]).toEqual(["MOSS WARDEN", "2 across, 4 down"]);
+      if (when === "is still in the hand") release(5, 4);
+      await gate.release();
+      await waitFor(() => expect(boxes()).toEqual(["2", "4"]));
+      await says("No changes");
+    },
+  );
+
+  it("forgets a drop on the old version while the new one is still being read", async () => {
+    const [looks, previews] = [hold(), hold()];
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      if (name === "map_look" && params.rev === 1) await looks.held;
+      if (name === "change_preview") await previews.held;
+      return usual();
+    });
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    press(2, 4);
+    move(4, 4);
+    release(5, 4);
+    await looks.release();
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await previews.release();
+    await waitFor(() => expect(boxes()).toEqual(["2", "4"]));
+    await says("No changes");
+  });
+
+  it("keeps a drop through a refresh that brings no new version", async () => {
+    const gate = hold();
+    const { emit, calls } = await openMap(async (name, _params, usual) => {
+      if (name === "change_preview") await gate.held;
+      return usual();
+    });
+    press(2, 4);
+    move(4, 4);
+    release(5, 4);
+    const reads = () => calls.filter(([name]) => name === "project_get").length;
+    const before = reads();
+    act(() => emit("revision.committed", { project_id: FAKE_PROJECT_ID, rev: 0, summary: "" }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await gate.release();
+    await waitFor(() => expect(boxes()).toEqual(["5", "4"]));
+    await says("1 change, not saved");
+  });
+
+  it("counts no change for someone who moved back, and leaves nothing to ask about", async () => {
+    await openMap();
+    await pick();
+    press(2, 4);
+    move(4, 5);
+    release(4, 5);
+    await says("2 changes, not saved");
+    press(4, 5);
+    move(2, 4);
+    release(2, 4);
+    await says("No changes");
+    fireEvent.click(mark("Person 3"));
+    expect([questions(), pickedName()]).toEqual([[], "Person 3"]);
+  });
+
+  it.each(["7", "300", "-", ""])(
+    "shows and saves the dragged place after a number was typed in the editor (%s)",
+    async (typed) => {
+      const { sent } = await openMap();
+      await pick();
+      const across = await box("On the map", "Across");
+      act(() => across.focus());
+      fireEvent.change(across, { target: { value: typed } });
+      const from = typed === "7" ? 7 : 2;
+      expect(stands()).toBe(`MOSS WARDEN, ${from} across, 4 down`);
+      press(from, 4);
+      move(from + 1, 5);
+      expect(boxes()).toEqual([`${from + 1}`, "5"]);
+      release(from + 1, 5);
+      await says("2 changes, not saved");
+      expect(boxes()).toEqual([`${from + 1}`, "5"]);
+      await save();
+      await waitFor(() => expect(sent).toHaveLength(2));
+      expect(sent[0]?.[1]).toMatchObject({ fields: { x: u8(from + 1), y: u8(5) } });
+    },
+  );
+
+  it("moves nobody while a save runs, and cancels a drag that it catches", async () => {
     const gate = hold();
     await openMap(async (name, _params, usual) => {
       if (name === "changes_commit") await gate.held;
@@ -1680,8 +1921,15 @@ describe("Moving whoever is picked", () => {
     canvas().focus();
     arrow(canvas(), "Right");
     await waitFor(() => expect([button("Save").disabled, isOff("Save")]).toEqual([false, false]));
+    press(3, 4);
+    move(5, 5);
     fireEvent.click(button("Save"));
     await waitFor(() => expect(boxes()).toEqual(["3", "4"]));
+    move(6, 6);
+    release(6, 6);
+    press(3, 4);
+    move(5, 5);
+    release(5, 5);
     arrow(canvas(), "Down");
     expect([boxes(), stands()]).toEqual([["3", "4"], "MOSS WARDEN, 3 across, 4 down"]);
     await gate.release();
@@ -1689,12 +1937,38 @@ describe("Moving whoever is picked", () => {
     expect([boxes(), stands()]).toEqual([["3", "4"], "MOSS WARDEN, 3 across, 4 down"]);
   });
 
+  it("cancels a drag when a newer version arrives, and shows where that has them", async () => {
+    const gate = hold();
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      if (name === "change_preview" && params.rev === 1) await gate.held;
+      return usual();
+    });
+    await pick();
+    press(2, 4);
+    move(5, 5);
+    await saveElsewhere("people", "lower:1", { x: u8(9) });
+    // Also while their record is still being read from it.
+    await waitFor(() => expect(stands()).toBe("MOSS WARDEN, 9 across, 4 down"));
+    release(6, 6);
+    await gate.release();
+    await waitFor(() => expect([boxes(), at()]).toEqual([["9", "4"], "9 across, 4 down"]));
+    await says("No changes");
+  });
+
   it("moves nobody in a game that can't be edited", async () => {
     await openMap(undefined, false);
     await pick();
+    press(2, 4);
+    move(5, 5);
+    release(5, 5);
     canvas().focus();
     expect(arrow(canvas(), "Right")).toBe(true);
     expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
+    // Nor do they get picked by a drag.
+    press(8, 3);
+    move(9, 3);
+    release(9, 3);
+    expect(pickedName()).toBe("MOSS WARDEN");
   });
 
   it("moves nobody whose place can't be read", async () => {
@@ -1713,9 +1987,23 @@ describe("Moving whoever is picked", () => {
       return { ...reply, records };
     });
     await pick();
+    press(2, 4);
+    move(5, 5);
+    release(5, 5);
     canvas().focus();
     arrow(canvas(), "Right");
     expect([boxes(), stands()]).toEqual([["2", "4"], "MOSS WARDEN, 2 across, 4 down"]);
     await says("No changes");
+  });
+
+  it("lets no agent take the map away from under a drag", async () => {
+    const { emit } = await openMap();
+    fireEvent.click(button("Follow agent"));
+    await pick();
+    press(2, 4);
+    move(4, 4);
+    act(() => emit("agent.focus", { entity_type: "enemies", entity_id: "2", summary: "" }));
+    release(4, 4);
+    expect(boxes()).toEqual(["4", "4"]);
   });
 });

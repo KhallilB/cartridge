@@ -86,6 +86,8 @@ export function App({
   /** Whether an agent may move the drawer now. */
   const canFollow = useCallback(() => {
     if (edits.isAsking() || latestAdjustments.current.deciding()) return false;
+    // It would take the map away from under the pointer.
+    if (mapStore.current?.getSnapshot().drag) return false;
     return !edits.hasPanelEdits() && !isKeyboardInDrawer();
   }, [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);

@@ -58,6 +58,8 @@
 }
 
 .crt-map-canvas {
+  /* A finger drags people and the map, not the page. */
+  touch-action: none;
   position: absolute;
   inset: 0;
   /* The canvas draws the pick with this. It can't read light-dark() from a variable. */

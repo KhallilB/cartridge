@@ -2,6 +2,7 @@ import { Button } from "@kb.ui/react";
 import { type KeyboardEvent, type Ref, useEffect, useRef, useState } from "react";
 import type { RecordRef } from "../outcome/model";
 import { type MapLook, type MapMark, type MarkKind, markKey } from "./look";
+import { type MapStore, useMapState } from "./mapStore";
 import { groundAt, inWords } from "./place";
 
 const GROUPS: readonly (readonly [MarkKind, string])[] = [
@@ -75,6 +76,7 @@ export function MapPeople({ look, mapNames, onPick }: MapPeopleProps) {
 export interface PickedMarkProps {
   readonly mark: MapMark;
   readonly look: MapLook;
+  readonly store: MapStore;
   /** The open map, which a door on it can also lead to. */
   readonly mapId: string;
   readonly mapNames: MapNames;
@@ -88,9 +90,10 @@ export interface PickedMarkProps {
 const STILL_MS = 500;
 
 /** Where they are at every moment, which is read out only once they stand still. */
-function Whereabouts({ mark, look }: Pick<PickedMarkProps, "mark" | "look">) {
-  const words = inWords(mark);
-  const full = [mark.name, words, ...groundAt(look, mark)].join(", ");
+function Whereabouts({ mark, look, store }: Pick<PickedMarkProps, "mark" | "look" | "store">) {
+  const at = useMapState(store, ({ drag }) => drag?.to) ?? mark;
+  const words = inWords(at);
+  const full = [mark.name, words, ...groundAt(look, at)].join(", ");
   const known = useRef(words);
   const [first] = useState(words);
   const [said, setSaid] = useState("");
@@ -116,7 +119,7 @@ function Whereabouts({ mark, look }: Pick<PickedMarkProps, "mark" | "look">) {
 }
 
 /** Whoever or whatever is picked, and the way back to the list. */
-export function PickedMark({ mark, look, mapId, mapNames, ...on }: PickedMarkProps) {
+export function PickedMark({ mark, look, store, mapId, mapNames, ...on }: PickedMarkProps) {
   const { name, record, leads_to: door } = mark;
   const doorName = door !== null && door !== mapId && mapNames.get(door);
   return (
@@ -132,7 +135,7 @@ export function PickedMark({ mark, look, mapId, mapNames, ...on }: PickedMarkPro
         )}
       </div>
       <h3 className="crt-map-heading crt-voice-names">{name}</h3>
-      <Whereabouts key={markKey(mark)} mark={mark} look={look} />
+      <Whereabouts key={markKey(mark)} mark={mark} look={look} store={store} />
       {mark.note !== null && <p>{mark.note}</p>}
       {door !== null && doorName && (
         <Button size="sm" variant="secondary" onClick={() => on.onGoTo(door)}>

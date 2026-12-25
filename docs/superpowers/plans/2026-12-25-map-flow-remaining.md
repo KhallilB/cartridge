@@ -8,7 +8,7 @@
 
 **Why a second plan:** the first was written before the map list, the outcomes card and Follow agent took their present shape. Read against the code of 2026-12-25 (`main` at `eb2e5c5`, plus the four finished pull requests in section 1), it has 24 mismatches. Ten would have shipped a bug. Section 2 lists them all with what this plan does about each.
 
-**Contents:** 1 Where things stand · 2 What didn't line up · 3 Decisions to approve · 4 Order · 5 Shared parts · 6 The work · 7 Every promise and where it is kept · 8 Checks · 9 Risks · 10 Other documents to change
+**Contents:** 1 Where things stand · 2 What didn't line up · 3 Decisions · 4 Order · 5 Shared parts · 6 The work · 7 Every promise and where it is kept · 8 Checks · 9 Risks · 10 Other documents to change
 
 ---
 
@@ -74,9 +74,9 @@ Checked by reading the code. "First plan" means its Tasks 7 to 18.
 
 ---
 
-## 3. Decisions to approve
+## 3. Decisions
 
-The design didn't settle these. Each has a default, so work can start, but they change what people see.
+The design didn't settle these. Khallil approved all eight on 2026-12-25.
 
 | | Decision | Why, and what else was possible |
 | --- | --- | --- |
@@ -1101,7 +1101,7 @@ This plan doesn't edit them, apart from a pointer in the first plan.
 | Document | Change | With |
 | --- | --- | --- |
 | Design, "What the agent can use" and "Facts this relies on" | `ui_navigate` is followed by the app now | 12a |
-| Design, "The chat", "The camera" and "Beside and full window" | Decisions A to H, once approved | The step each belongs to |
+| Design, "The chat", "The camera" and "Beside and full window" | Decisions A to H | The step each belongs to |
 | ADR-0017, Adoption | Replacing a suggestion doesn't wait for the by-hand steps | 11 |
 | ADR-0017, Adoption and Executed | What is built, after each step | Each step |
 | CRT-105 | Depends on CRT-099, not CRT-104. Size about 240 | 11 |

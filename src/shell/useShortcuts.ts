@@ -16,7 +16,11 @@ const DIALOG =
   "dialog[open]:not([inert] *), [role='dialog']:not([class*='toast']), [role='alertdialog']";
 // A select that had focus keeps its closed list in the page, hidden.
 const POPUP = `${DIALOG}, :is([role='menu'], [role='listbox']):not([hidden] *, [inert] *)`;
+const isPopupOpen = () => document.querySelector(POPUP) !== null;
 export const isDialogOpen = () => document.querySelector(DIALOG) !== null;
+
+/** Whether an input method uses this key. WebKit ends composing just before its last key. */
+export const isComposing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
 
 /** Workbench-wide keys. Cmd+R stays with the emulator, which owns loading a build. */
 export function useShortcuts(shortcuts: Shortcuts): void {
@@ -27,13 +31,14 @@ export function useShortcuts(shortcuts: Shortcuts): void {
     // A popup that closes on this same Escape is gone by the bubble phase.
     let popupWasOpen = false;
     const onCapture = (e: KeyboardEvent) => {
-      if (e.key === "Escape") popupWasOpen = document.querySelector(POPUP) !== null;
+      if (e.key === "Escape") popupWasOpen = isPopupOpen();
     };
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       const inGame = e.target instanceof Element && e.target.closest("[role='application']");
       if (e.defaultPrevented || popupWasOpen || inGame) return;
-      if (latest.current.onEscape()) e.preventDefault();
+      // Held down, it has done its one step, and must not go on to stop the agent.
+      if (e.repeat || latest.current.onEscape()) e.preventDefault();
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (!isMod(e) || e.shiftKey || e.altKey) return;

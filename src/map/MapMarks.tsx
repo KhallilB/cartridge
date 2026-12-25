@@ -1,0 +1,38 @@
+import { type KeyboardEvent, type Ref, useMemo } from "react";
+import { type MapMark, inReadingOrder, markKey } from "./look";
+import { METATILE_PX } from "./mapModel";
+
+export interface MapMarksProps {
+  /** What the stage moves along with the map. Its own pixels are the map's. */
+  readonly ref: Ref<HTMLDivElement>;
+  readonly marks: readonly MapMark[];
+  readonly pickedKey: string | null;
+  readonly onPick: (mark: MapMark) => void;
+  readonly onFocus: (mark: MapMark | null) => void;
+  readonly onKeyDown: (e: KeyboardEvent) => void;
+}
+
+/** A button over each mark, for the keyboard and screen readers. The canvas draws what is seen. */
+export function MapMarks({ ref, marks, pickedKey, onPick, onFocus, onKeyDown }: MapMarksProps) {
+  const ordered = useMemo(() => inReadingOrder(marks), [marks]);
+  return (
+    <div ref={ref} className="crt-map-marks" onKeyDown={onKeyDown}>
+      {ordered.map((mark) => (
+        <button
+          key={markKey(mark)}
+          type="button"
+          className="crt-map-mark"
+          style={{ left: mark.x * METATILE_PX, top: mark.y * METATILE_PX }}
+          aria-label={`${mark.name}, ${mark.x} across, ${mark.y} down`}
+          aria-pressed={markKey(mark) === pickedKey}
+          onClick={() => onPick(mark)}
+          onFocus={() => onFocus(mark)}
+          onBlur={({ target }) => {
+            // Leaving the window also blurs, but the focus is still here for when you come back.
+            if (document.activeElement !== target) onFocus(null);
+          }}
+        />
+      ))}
+    </div>
+  );
+}

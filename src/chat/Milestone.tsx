@@ -1,5 +1,6 @@
 import { Button, Input } from "@kb.ui/react";
 import { type FormEvent, type ReactNode, useState } from "react";
+import { LoadLatestButton } from "../ui/LoadLatestButton";
 
 export interface MilestoneProps {
   readonly label: ReactNode;
@@ -21,23 +22,12 @@ export function Milestone({
 }: MilestoneProps) {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
-  const [loading, setLoading] = useState(false);
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!(await onSaveCheckpoint?.(name.trim()))) return;
     setNaming(false);
     setName("");
-  };
-  const load = async () => {
-    setLoading(true);
-    try {
-      await onLoadLatest?.();
-    } catch {
-      // Already reported by the loader.
-    } finally {
-      setLoading(false);
-    }
   };
   const quiet = (text: string, run: () => void, ariaLabel?: string): ReactNode => (
     <Button variant="ghost" size="sm" aria-label={ariaLabel} disabled={busy} onClick={run}>
@@ -49,11 +39,7 @@ export function Milestone({
     <div className="crt-milestone">
       <div className="crt-milestone-line">
         <span className="crt-voice-counts">{label}</span>
-        {onLoadLatest && (
-          <Button variant="primary" size="sm" loading={loading} onClick={() => void load()}>
-            Load this version
-          </Button>
-        )}
+        {onLoadLatest && <LoadLatestButton onLoad={onLoadLatest} />}
         {restore && quiet("Restore", restore.run, restore.label)}
         {onSaveCheckpoint && !naming && quiet("Save checkpoint", () => setNaming(true))}
       </div>

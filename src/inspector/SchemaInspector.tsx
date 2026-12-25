@@ -1,20 +1,28 @@
 import { Badge, Button } from "@kb.ui/react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
-import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
+import { commitEdit, revisionOf, stageEdits } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
-import { type Outcome, type PreviewRecord, isStillThere } from "../outcome/model";
+import {
+  type Outcome,
+  type PreviewRecord,
+  type RecordRef,
+  type RecordView,
+  isStillThere,
+} from "../outcome/model";
 import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { SlimAlert } from "../ui/SlimAlert";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { SaveFooter } from "./SaveFooter";
 import type { EditGuard } from "./useUnsavedEdits";
 import "./inspector.css";
 import {
@@ -22,7 +30,6 @@ import {
   type FieldValue,
   type RecordDetail,
   buildChangedFields,
-  buildEntityProposePayload,
   createDraft,
   discardDraft,
   fieldValuesEqual,
@@ -56,11 +63,14 @@ export interface SchemaInspectorProps {
   readonly ownNames?: RecordDetail["names"];
   /** What the record looks like in the game, as it is saved. */
   readonly outcome?: Outcome | null;
+  /** Other records that change along with this one. */
+  readonly shared?: RecordView["shared"];
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
   readonly proposals?: readonly ProposalSummary[];
+  readonly adjustments?: AdjustmentStore;
   readonly agentFocus?: AgentFocus | null;
   readonly followAgent?: boolean;
   /** Asked before the agent moves this pane; it may when this is missing. */
@@ -69,9 +79,11 @@ export interface SchemaInspectorProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   /** Wraps every save here, since a new version resets other edits. */
   readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
-  readonly onReload?: () => void;
+  readonly onReload?: () => void | Promise<void>;
+  /** Missing where the game's maps can't be shown. */
+  readonly onShowOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
   readonly onNotify?: (notice: InspectorNotice) => void;
-  /** Reports whether leaving this record would lose its own edits, or those on a suggestion. */
+  /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
@@ -136,7 +148,13 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const shown: PreviewRecord = answer ?? {
     schema_id: p.schema.id,
     entity_id: p.record.id,
-    before: { record: p.record, names: p.ownNames ?? {}, limits, outcome: p.outcome ?? null },
+    before: {
+      record: p.record,
+      names: p.ownNames ?? {},
+      limits,
+      outcome: p.outcome ?? null,
+      shared: p.shared,
+    },
     after: null,
     notes: [],
     error: null,
@@ -158,21 +176,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const locked = saving || p.refreshing === true;
   const { onUnsavedChange, onBeforeCommit = (run: () => void) => run() } = p;
   const unsaved = changes > 0;
-  const canDecide = unsaved || saving;
 
   useEffect(() => {
     onUnsavedChange?.(DRAFT, unsaved);
     return () => onUnsavedChange?.(DRAFT, false);
   }, [onUnsavedChange, unsaved]);
-
-  // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
-  useEffect(() => {
-    if (!canDecide) return;
-    return () => {
-      if (document.activeElement === document.body)
-        statusRef.current?.focus({ preventScroll: true });
-    };
-  }, [canDecide]);
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
@@ -199,12 +207,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const save = async (client: StudioClient, fields: EntityRecord["fields"]) => {
     setSaveState({ kind: "saving" });
     const count = Object.keys(fields).length;
-    const reqId = newRequestId("edit");
     try {
-      const res = await client.invokeCommand(
-        "entity_propose",
-        buildEntityProposePayload(p.projectId, reqId, p.rev, p.schema.id, p.record.id, fields),
-      );
+      const res = await stageEdits(client, p.projectId, p.rev, [{ ...target, fields }]);
       const nextRev = revisionOf(await commitEdit(client, p.projectId, res), p.rev + 1);
       setSavedFields((prev) => ({ ...prev, ...fields }));
       setDraft((prev) => {
@@ -245,6 +249,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     else void save(p.client, preview.status === "ready" ? shown.edits : edited);
   });
 
+  const { onShowOnMap } = p;
+  const mapId = p.outcome?.place?.map.id;
+
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
       <SlimAlert
@@ -252,7 +259,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         title={saveState.title}
         actions={
           saveState.kind === "conflict" && p.onReload ? (
-            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void p.onReload?.()}>
               Reload
             </Button>
           ) : undefined
@@ -280,6 +287,16 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             {`${p.schema.label} ${p.record.id} · ${formatVersionLabel(p.rev)}`}
           </span>
         </div>
+        {onShowOnMap && mapId !== undefined && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onShowOnMap(mapId, p.record)}
+          >
+            Show on map
+          </Button>
+        )}
         {isAgentFocused && (
           <ActionTooltip label="The agent is working here" detail={p.agentFocus?.summary}>
             <Badge
@@ -310,6 +327,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           record={p.record}
           subject={p.title}
           proposals={p.proposals}
+          adjustments={p.adjustments}
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
@@ -338,49 +356,21 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         epoch={discardEpoch}
       />
       {(editCap.editable || p.refreshing || notice) && (
-        <div className="crt-inspector-foot">
-          {notice}
-          <div className="crt-inspector-bar">
-            <output ref={statusRef} tabIndex={-1} className="wb-palette-meta">
-              {p.refreshing
-                ? "Updating…"
-                : unsaved
-                  ? `${changes} ${changes === 1 ? "change" : "changes"}, not saved`
-                  : "No changes"}
-            </output>
-            {canDecide && (
-              <div className="crt-inspector-buttons">
-                <ActionTooltip label="Discard unsaved changes">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    disabled={locked}
-                    onClick={() => {
-                      setDraft((prev) => discardDraft(prev));
-                      setRawErrs({});
-                      setDiscardEpoch((n) => n + 1);
-                      setSaveState({ kind: "idle" });
-                    }}
-                  >
-                    Discard
-                  </Button>
-                </ActionTooltip>
-                <ActionTooltip label="Save changes">
-                  <Button
-                    type="submit"
-                    variant="primary"
-                    size="sm"
-                    loading={saving}
-                    disabled={!p.client || hasErrs || locked}
-                  >
-                    Save
-                  </Button>
-                </ActionTooltip>
-              </div>
-            )}
-          </div>
-        </div>
+        <SaveFooter
+          notice={notice}
+          changes={changes}
+          refreshing={p.refreshing === true}
+          saving={saving}
+          locked={locked}
+          canSave={p.client !== undefined && !hasErrs}
+          statusRef={statusRef}
+          onDiscard={() => {
+            setDraft((prev) => discardDraft(prev));
+            setRawErrs({});
+            setDiscardEpoch((n) => n + 1);
+            setSaveState({ kind: "idle" });
+          }}
+        />
       )}
     </form>
   );

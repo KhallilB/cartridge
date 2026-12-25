@@ -2,46 +2,137 @@
 .crt-map-viewer {
   display: flex;
   flex-direction: column;
+  /* All of the panel, so that the map stays while the editor scrolls. */
+  height: 100cqh;
   gap: var(--crt-space-3);
   color: inherit;
 }
 .crt-map-toolbar {
   display: flex;
-  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: end;
   justify-content: space-between;
   gap: var(--crt-space-2);
 }
+.crt-map-toolbar .kb-combobox {
+  flex: 1 1 200px;
+  max-width: 360px;
+}
+/* The box around it draws the ring. */
+.crt-map-toolbar .kb-combobox-input:focus-visible {
+  outline: 0;
+}
+/* A map is always open, so there is nothing to clear. */
+.crt-map-toolbar .kb-combobox-clear {
+  display: none;
+}
 .crt-map-zoom {
   display: flex;
+  margin-left: auto;
+  white-space: nowrap;
   align-items: center;
   gap: var(--crt-space-1);
 }
+/* To the panel's edges. mapLayout.ts says where the map and the editor go in it. */
 .crt-map-body {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-  gap: var(--crt-space-3);
-  align-items: start;
+  position: relative;
+  flex: 1 0 240px;
+  margin: 0 calc(-1 * var(--crt-pane-pad)) calc(-1 * var(--crt-pane-pad));
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-map-body:not(:last-child) {
+  margin-bottom: 0;
 }
 
+/* Its size never depends on the map or the zoom. The canvas fills it. */
 .crt-map-stage {
-  overflow: auto;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-control);
-  padding: var(--crt-space-2);
+  position: absolute;
+  top: var(--crt-stage-y);
+  left: var(--crt-stage-x);
+  width: var(--crt-stage-w);
+  height: var(--crt-stage-h);
+  /* Never scrolls, also not for a button out of view, or the map would leave its place. */
+  overflow: clip;
   background: var(--crt-stone-well);
 }
 
 .crt-map-canvas {
-  display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
+  /* A finger drags people and the map, not the page. */
+  touch-action: none;
+  position: absolute;
+  inset: 0;
+  /* The canvas draws the pick with this. It can't read light-dark() from a variable. */
+  color: var(--kb-color-ring);
   cursor: pointer;
+}
+/* Inside, as the stage would cut it off. */
+.crt-map-canvas:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Moved by the stage, in the map's own pixels. The pointer goes to the canvas behind it. */
+.crt-map-marks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+/* Only for the keyboard and screen readers. The canvas draws the mark and the ring of its focus. */
+.crt-map-mark {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+.crt-map-skip {
+  position: absolute;
+  top: var(--crt-space-2);
+  left: var(--crt-space-2);
+  z-index: 1;
+}
+/* Seen only while the keyboard is on it. */
+.crt-map-skip:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .crt-map-sidebar {
+  position: absolute;
+  top: var(--crt-editor-y);
+  left: var(--crt-editor-x);
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  width: var(--crt-editor-w);
+  height: var(--crt-editor-h);
+  /* Scrolls only when a value and the footer don't both fit. */
+  overflow-y: auto;
+  background: var(--crt-stone-graphite);
+}
+/* Ends above Discard and Save, however tall they are, so they never cover what has focus. */
+.crt-map-scroll {
+  display: flex;
+  flex: 1 0 0;
+  flex-direction: column;
   gap: var(--crt-space-2);
+  box-sizing: border-box;
+  min-height: 96px;
+  padding: var(--crt-pane-pad);
+  overflow-y: auto;
+}
+[data-editor="beside"] > .crt-map-sidebar {
+  border-left: 1px solid var(--crt-stone-border);
+}
+[data-editor="under"] > .crt-map-sidebar {
+  border-top: 1px solid var(--crt-stone-border);
+}
+.crt-map-foot > .crt-inspector-foot {
+  position: static;
+  margin: 0;
 }
 
 .crt-map-heading {
@@ -50,21 +141,23 @@
   font-weight: var(--crt-weight-semibold);
 }
 
-.crt-map-event-list {
+.crt-map-sidebar ul {
   list-style: none;
   margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--crt-space-1);
-  max-height: 280px;
-  overflow-y: auto;
-  border: 1px solid var(--crt-stone-border);
-  border-radius: var(--crt-radius-control);
-  padding: var(--crt-space-1);
+  padding: 0;
+}
+
+.crt-map-group {
+  margin: 0;
+  padding: var(--crt-space-1) var(--crt-space-2);
+  font-size: 12px;
+  font-weight: var(--crt-weight-semibold);
+  color: var(--kb-color-muted);
 }
 
 .crt-map-event-item {
   width: 100%;
+  overflow-wrap: anywhere;
   text-align: left;
   background: transparent;
   border: 0;
@@ -82,22 +175,41 @@
   background: var(--crt-stone-border);
 }
 
-.crt-map-event-item.is-selected {
-  outline: 2px solid var(--kb-color-ring);
-  outline-offset: -2px;
-}
-.crt-map-meta {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  gap: var(--crt-space-1) var(--crt-space-2);
-  margin: 0;
+.crt-map-picked {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: var(--crt-space-1);
   font-size: var(--crt-text-sm);
+  overflow-wrap: anywhere;
+}
+.crt-map-picked:empty {
+  display: none;
+}
+.crt-map-picked p {
+  margin: 0;
+}
+.crt-map-way {
+  display: flex;
+  align-self: stretch;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--crt-space-2);
 }
 
-.crt-map-meta dt {
-  opacity: 0.7;
+/* As tall as Now and After, which come and go. */
+.crt-map-block > .crt-map-way {
+  min-height: 33px;
 }
-.crt-map-meta dd {
+
+/* Two records in one form, each as it looks in Records. */
+.crt-map-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+  min-width: 0;
+}
+.crt-map-problem {
   margin: 0;
-  word-break: break-word;
+  font-size: var(--crt-text-sm);
 }

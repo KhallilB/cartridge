@@ -1,0 +1,136 @@
+import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import type { FieldValue } from "../inspector/model";
+import type { ProposalSummary } from "../ipc/types";
+import { evaluateProposal } from "./model";
+
+/** By record, then field. Null puts a value back to what the game has. */
+export type Adjustments = Readonly<Record<string, Readonly<Record<string, FieldValue | null>>>>;
+
+export const NO_ADJUSTMENTS: Adjustments = {};
+
+interface Adjusted {
+  readonly changes: Adjustments;
+  /** What the suggestion is for. */
+  readonly name: string;
+}
+
+/** What a pressed button is doing with a suggestion. */
+export interface Decision {
+  readonly kind: "approve" | "reject";
+  /** What it had at the press. Every card shows it, and takes no other, until `end`. */
+  readonly changes: Adjustments;
+  /** Forgets the changes, now that they are saved. */
+  saved(): void;
+  end(): void;
+}
+
+/** What a person changed in each suggestion, wherever it is shown. One per open project. */
+export interface AdjustmentStore {
+  get(proposalId: string): Adjustments;
+  decision(proposalId: string): Decision | undefined;
+  /** Whether any suggestion is being decided. */
+  deciding(): boolean;
+  /** Locks the suggestion on every card until `end`. Null when it is locked already. */
+  decide(proposalId: string, kind: Decision["kind"]): Decision | null;
+  /** Every suggestion that has changes, by its id. */
+  all(): ReadonlyMap<string, Adjusted>;
+  /** Does nothing while it is being decided. Without `name`, it keeps the name it had. */
+  set(proposalId: string, change: (old: Adjustments) => Adjustments, name?: string): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createAdjustmentStore(): AdjustmentStore {
+  let all: ReadonlyMap<string, Adjusted> = new Map();
+  const decisions = new Map<string, Decision>();
+  const listeners = new Set<() => void>();
+  const tell = () => {
+    for (const listener of listeners) listener();
+  };
+  const get = (id: string) => decisions.get(id)?.changes ?? all.get(id)?.changes ?? NO_ADJUSTMENTS;
+  return {
+    get,
+    decision: (id) => decisions.get(id),
+    deciding: () => decisions.size > 0,
+    decide(id, kind) {
+      if (decisions.has(id)) return null;
+      const decision: Decision = {
+        kind,
+        changes: get(id),
+        saved() {
+          all = new Map([...all].filter(([other]) => other !== id));
+          tell();
+        },
+        end() {
+          if (decisions.get(id) !== decision) return;
+          decisions.delete(id);
+          tell();
+        },
+      };
+      decisions.set(id, decision);
+      tell();
+      return decision;
+    },
+    all: () => all,
+    set(id, change, name = all.get(id)?.name ?? "a record") {
+      if (decisions.has(id)) return;
+      const old = get(id);
+      const changed = change(old);
+      if (changed === old) return;
+      const kept = Object.entries(changed).filter(([, own]) => Object.keys(own).length > 0);
+      const next = new Map(all);
+      if (kept.length === 0) next.delete(id);
+      else next.set(id, { changes: Object.fromEntries(kept), name });
+      all = next;
+      tell();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+  };
+}
+
+/** The project's store, or one of its own for a card shown without a project around it. */
+export function useAdjustmentStore(shared: AdjustmentStore | undefined): AdjustmentStore {
+  const [own] = useState(createAdjustmentStore);
+  return shared ?? own;
+}
+
+export interface UnsavedAdjustment {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** One suggestion's changes. Those made on another card show a little later, so typing stays quick. */
+export function useAdjustments(store: AdjustmentStore, id: string) {
+  const [shown, setShown] = useState(() => store.get(id));
+  const typing = useRef(false);
+  useEffect(() => {
+    const show = () => setShown(store.get(id));
+    const follow = () => (typing.current ? show() : startTransition(show));
+    // A change can come between drawing the card and listening here.
+    show();
+    return store.subscribe(follow);
+  }, [store, id]);
+  const change = useCallback<(...args: Parameters<AdjustmentStore["set"]>) => void>(
+    (...args) => {
+      typing.current = true;
+      store.set(...args);
+      typing.current = false;
+    },
+    [store],
+  );
+  return [shown, change] as const;
+}
+
+/** The adjusted suggestions that can still be approved, so their changes can still be lost. */
+export const unsavedAdjustments = (
+  store: AdjustmentStore,
+  proposals: readonly ProposalSummary[],
+  headRev: number,
+): readonly UnsavedAdjustment[] =>
+  proposals.flatMap((proposal) => {
+    const adjusted = store.all().get(proposal.id);
+    if (!adjusted || !evaluateProposal(proposal, headRev).eligible) return [];
+    return [{ id: proposal.id, name: adjusted.name }];
+  });

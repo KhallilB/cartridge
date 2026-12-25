@@ -98,6 +98,12 @@ directions = [
   { moves = [1, 23, 24, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 59, 60, 61, 62], look = ["up", "down", "left", "right"] },
 ]
 
+[tables.map_events.place_notes]
+solid = "This square is solid."
+door = "This square is a doorway."
+taken = "{name} already stands here."
+look_only = "Still looks the same in battle."
+
 # Shown for a field's numbers. A `table` is read from the game; `labels` are written for this profile.
 [name_lists.trainer_classes]
 table = { offset = 0x30FCD4, stride = 13, count = 66 }

@@ -4,6 +4,7 @@ use serde::Deserialize;
 
 use crate::adapters::gen3::map::*;
 use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::outcome::NAME_SLOT;
 use crate::adapters::gen3_engine::{gba_ptr_to_offset, ProfileLoadError, GBA_HEADER_LEN};
 use crate::sdk::*;
 
@@ -61,6 +62,19 @@ pub struct MapEventsConfig {
     pub sprite_names: Option<String>,
     #[serde(default)]
     pub directions: Vec<LookConfig>,
+    pub place_notes: Option<PlaceNotesConfig>,
+}
+
+/// What to say about where someone ends up, or how they look. A profile without it says nothing.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceNotesConfig {
+    pub solid: String,
+    pub door: String,
+    /// `{name}` is whoever stands there.
+    pub taken: String,
+    /// For a new look on someone whose trainer keeps theirs.
+    pub look_only: String,
 }
 
 /// Where people who move in one of these ways look.
@@ -124,8 +138,23 @@ pub fn validate_map_configs(
         if !e.sight_types.is_empty() && e.max_sight == 0 {
             return fail("map_events sight_types need max_sight");
         }
+        if let Some(notes) = &e.place_notes {
+            let texts = [&notes.solid, &notes.door, &notes.taken, &notes.look_only];
+            if texts.iter().any(|text| text.trim().is_empty()) {
+                return fail("map_events place_notes can't be blank");
+            }
+            if has_unfilled_slot(notes) {
+                return fail("map_events place_notes can only use {name}, and only in taken");
+            }
+        }
     }
     Ok(())
+}
+
+fn has_unfilled_slot(notes: &PlaceNotesConfig) -> bool {
+    let taken = notes.taken.replace(NAME_SLOT, "");
+    let texts = [&notes.solid, &notes.door, &notes.look_only, &taken];
+    texts.iter().any(|text| text.contains(['{', '}']))
 }
 
 pub fn verify_map_groups(
@@ -242,43 +271,6 @@ fn verify_tileset_provenance(rom: &[u8], base_rom: Option<&[u8]>, ptr: u32) -> R
     Ok(())
 }
 
-pub fn map_events_schema(cfg: &MapEventsConfig) -> EntitySchema {
-    use FieldType::{Pointer, Text, U16, U32, U8};
-    let defs = [
-        ("map_id", "Map ID", Text { max_len: 16 }),
-        ("bank", "Map Bank", U8),
-        ("map_index", "Map Index", U8),
-        ("local_id", "Local ID", U8),
-        ("graphics_id", "Sprite ID", U8),
-        ("x", "X", U16),
-        ("y", "Y", U16),
-        ("elevation", "Elevation", U8),
-        ("movement_type", "Movement Type", U8),
-        ("trainer_type", "Trainer Type", U16),
-        ("trainer_range", "Sight Range", U16),
-        ("flag_id", "Flag ID", U16),
-        ("script_ptr", "Script Pointer", Pointer),
-        ("script_offset", "Script Offset", U32),
-        (
-            "linked_trainer_id",
-            "Linked Trainer ID",
-            Text { max_len: 16 },
-        ),
-        (
-            "linked_trainer_schema",
-            "Linked Trainer Schema",
-            Text { max_len: 32 },
-        ),
-    ];
-    EntitySchema {
-        id: "map_events".into(),
-        label: cfg.label.clone(),
-        fields: defs.into_iter().map(|(n, l, t)| ro(n, l, t)).collect(),
-        operations: Vec::new(),
-        creation_template: None,
-    }
-}
-
 pub(crate) fn list_map_events(
     rom: &[u8],
     maps: &MapTableConfig,
@@ -318,15 +310,8 @@ pub fn read_map_event(
     let script_ptr = u32_at(rec, 0x10)?;
     let (script_offset, battle) =
         resolve_trainer_from_script(rom, script_ptr, events_cfg, trainer_count);
-    let lid = battle
-        .as_ref()
-        .map_or_else(String::new, |b| b.trainer.to_string());
-    let lsch = if battle.is_some() {
-        events_cfg.linked_trainer_schema.clone()
-    } else {
-        String::new()
-    };
-    use FieldValue::{Pointer, Text, U16, U32, U8};
+    use FieldValue::{EntityRef, Pointer, Text, U16, U32, U8};
+    let trainer_type = u16_at(rec, 0x0C)?;
     let fields = [
         ("map_id", Text(format!("{bank}:{map_idx}"))),
         ("bank", U8(bank as u8)),
@@ -337,17 +322,18 @@ pub fn read_map_event(
         ("y", U16(u16_at(rec, 6)?)),
         ("elevation", U8(rec[8])),
         ("movement_type", U8(rec[9])),
-        ("trainer_type", U16(u16_at(rec, 0x0C)?)),
-        ("trainer_range", U16(u16_at(rec, 0x0E)?)),
+        ("trainer_type", U16(trainer_type)),
         ("flag_id", U16(u16_at(rec, 0x14)?)),
         ("script_ptr", Pointer(script_ptr)),
         ("script_offset", U32(script_offset)),
-        ("linked_trainer_id", Text(lid)),
-        ("linked_trainer_schema", Text(lsch)),
-    ]
-    .into_iter()
-    .map(|(k, v)| (k.into(), v))
-    .collect();
+    ];
+    // Everyone else keeps another number here, or none.
+    let sees = events_cfg.sight_types.contains(&trainer_type);
+    let range = u16_at(rec, 0x0E)?;
+    let sees = sees.then_some(("trainer_range", U16(range)));
+    let link = battle.map(|b| ("linked_trainer", EntityRef(b.trainer.to_string())));
+    let fields = fields.into_iter().chain(sees).chain(link);
+    let fields = fields.map(|(k, v)| (k.into(), v)).collect();
     Ok(EntityRecord {
         schema_id: "map_events".into(),
         id: id.clone(),
@@ -443,7 +429,8 @@ fn unknown_event(id: &EntityId) -> AdapterError {
     }
 }
 
-fn parse_map_event_id(
+/// One spelling per person, so callers can compare ids as text.
+pub(super) fn parse_map_event_id(
     id: &EntityId,
     cfg: &MapTableConfig,
 ) -> Result<(usize, usize, usize), AdapterError> {
@@ -453,7 +440,12 @@ fn parse_map_event_id(
         .map(|s| s.parse().map_err(|_| unknown_event(id)))
         .collect::<Result<_, _>>()?;
     match parts.as_slice() {
-        &[b, m, e] if cfg.bank_sizes.get(b).copied().is_some_and(|n| m < n) => Ok((b, m, e)),
+        &[b, m, e]
+            if cfg.bank_sizes.get(b).is_some_and(|&n| m < n)
+                && id.as_str() == format!("{b}:{m}:{e}") =>
+        {
+            Ok((b, m, e))
+        }
         _ => Err(unknown_event(id)),
     }
 }

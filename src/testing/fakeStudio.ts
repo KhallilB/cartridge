@@ -9,6 +9,8 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
+import { refKey } from "../map/look";
+import { fakeMapItems, fakeMapLook, fakeMapRecord, fakePeople } from "./fakeMaps";
 import { pictureReply } from "./fakePictures";
 
 export const FAKE_PROJECT_ID = "fake-dungeon";
@@ -58,11 +60,28 @@ const SCHEMAS: readonly EntitySchema[] = [
     ],
   },
   {
+    id: "people",
+    label: "People",
+    fields: [
+      int("x", "Across", "u8", 0, 11),
+      int("y", "Down", "u8", 0, 7),
+      int("sight", "Sight", "u8", 0, 9),
+      {
+        name: "badge",
+        label: "Badge",
+        field_type: { kind: "bytes", len: 2 },
+        constraints: { min: null, max: null, readonly: false },
+      },
+    ],
+  },
+  {
     id: "rooms",
     label: "Rooms",
     fields: [int("light", "Light level", "u8", 0, 15)],
   },
 ];
+
+const schemaOf = (id: string) => SCHEMAS.find((schema) => schema.id === id);
 
 const ENEMIES = ["Moss Guard", "Lantern Bat", "Clay Knight", "Tide Priest", "Ash Hound"];
 const ROOMS = ["Entry Hall", "Flooded Stair", "Kiln"];
@@ -85,8 +104,38 @@ function firstWorld(): World {
     const fields: Record<string, FieldValue> = { light: { kind: "u8", value: 4 + i } };
     world.set(keyOf("rooms", `${i}`), { schema_id: "rooms", id: `${i}`, fields });
   });
+  for (const { x, y, reach, record } of fakePeople) {
+    const u8 = (value: number): FieldValue => ({ kind: "u8", value });
+    const badge: FieldValue = { kind: "bytes", value: [1, 2] };
+    const fields = { x: u8(x), y: u8(y), sight: u8(reach?.squares ?? 0), badge };
+    world.set(keyOf(record.schema_id, record.id), { ...record, fields });
+  }
   return world;
 }
+
+/** Someone who looks out for you has a fight, which only some of them say. */
+const personView = (record: EntityRecord) => {
+  const { x, y, sight } = record.fields;
+  const mark = fakePeople.find(({ record: { id } }) => id === record.id);
+  const isLost = !mark?.linked && Number(sight?.value) > 0;
+  const square = { x: Number(x?.value), y: Number(y?.value) };
+  const at = { x_field: "x", y_field: "y", reach_field: "sight" };
+  const squares = Number(sight?.value);
+  const reach = squares > 0 && mark?.reach ? { ...mark.reach, squares } : null;
+  const place = { map: mark?.map, map_name: mark?.map_name, ...square, ...at, reach };
+  return {
+    record,
+    names: {},
+    limits: {},
+    outcome: {
+      main: { picture: null, title: { text: mark?.name ?? "", field: null }, details: [] },
+      members: [],
+      place,
+      ...(mark?.linked && { linked: mark.linked }),
+      ...(isLost && { link_problem: "This person's fight can't be read" }),
+    },
+  };
+};
 
 /** Pictured by kind, so a change of level keeps the same picture. */
 const pictureOf = ({ fields }: EntityRecord) => {
@@ -121,7 +170,9 @@ const enemyView = (record: EntityRecord) => ({
 });
 
 const labelOf = ({ schema_id, id, fields }: EntityRecord) =>
-  schema_id === "rooms" ? (ROOMS[Number(id)] ?? id) : String(fields.name?.value ?? id);
+  schema_id === "rooms"
+    ? (ROOMS[Number(id)] ?? id)
+    : String(fields.name?.value ?? fakePeople.find(({ record }) => record.id === id)?.name ?? id);
 
 const levelOffset = (entityId: string) => ENEMY_BASE + Number(entityId) * ENEMY_STRIDE;
 
@@ -270,13 +321,17 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     proposal_list: () => [...proposals.values()],
     entity_search: (p) => {
       const query = String(p.query ?? "").toLowerCase();
-      const items = [...at(p.rev).values()]
-        .filter((r) => r.schema_id === p.schema_id)
-        .filter((r) => [labelOf(r), r.id].some((text) => text.toLowerCase().includes(query)))
-        .map((r) => ({ id: r.id, label: labelOf(r) }));
+      const records = () => [...at(p.rev).values()].filter((r) => r.schema_id === p.schema_id);
+      const listed =
+        p.schema_id === "maps"
+          ? fakeMapItems
+          : records().map((r) => ({ id: r.id, label: labelOf(r) }));
+      const items = listed.filter(({ id, label }) =>
+        [label, id].some((text) => text.toLowerCase().includes(query)),
+      );
       return {
         project_id: FAKE_PROJECT_ID,
-        rev: head(),
+        rev: p.rev ?? head(),
         schema_id: p.schema_id,
         items,
         total: items.length,
@@ -286,7 +341,23 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         next_offset: null,
       };
     },
+    map_look: (p) => {
+      const found = fakeMapLook(p.map_id) ?? fail("NOT_FOUND", "no such map");
+      // Some tests ask for a version that was never saved, where nobody has moved.
+      const world = worlds[Number(p.rev ?? head())];
+      const marks = found.marks.map((mark) => {
+        const { x, y } = (mark.record && world?.get(refKey(mark.record))?.fields) ?? {};
+        return x && y ? { ...mark, x: Number(x.value), y: Number(y.value) } : mark;
+      });
+      const look = { ...found, marks };
+      const window = { x: 0, y: 0, width: look.width, height: look.height };
+      return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), look, window };
+    },
     entity_get: (p) => {
+      if (p.schema_id === "maps") {
+        const record = fakeMapRecord(p.entity_id) ?? fail("NOT_FOUND", "no such map");
+        return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), record, names: {}, limits: {} };
+      }
       const key = keyOf(String(p.schema_id), String(p.entity_id));
       const record = at(p.rev).get(key) ?? fail("NOT_FOUND", "no such entity");
       const rev = p.rev ?? head();
@@ -297,7 +368,11 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       const find = (schemaId: string, id: string) =>
         world.get(keyOf(schemaId, id)) ?? fail("NOT_FOUND", "no such entity");
       const view = (record: unknown) => enemyView(record as EntityRecord);
-      const records = previewMadeUp(p.edits, find, () => ({ view }));
+      const records = previewMadeUp(p.edits, find, (id) =>
+        id === "people"
+          ? { view: (record) => personView(record as EntityRecord), schema: schemaOf(id) }
+          : { view, schema: schemaOf(id) },
+      );
       return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), records };
     },
     entity_get_batch: (p) => {
@@ -323,6 +398,13 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         Number(p.expected_revision),
         p.request_id,
       ),
+    entity_batch_propose: (p) =>
+      stage(
+        `prop-${proposals.size + 1}`,
+        { kind: "byte_patches", edits: p.edits, patches: [{ offset: 0, bytes: [0] }] },
+        Number(p.expected_revision),
+        p.request_id,
+      ),
     changes_revert_propose: (p) =>
       stage(
         String(p.id),
@@ -337,10 +419,13 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       const summary = `proposal:${found.id}`;
       const patch = JSON.parse(found.patch_json);
       if (patch.kind === "revert_to_revision") return commit(at(patch.target_revision), summary);
-      const key = keyOf(patch.schema_id, patch.entity_id);
-      const before = at(head()).get(key) ?? fail("NOT_FOUND", "no such entity");
-      const after = { ...before, fields: { ...before.fields, ...patch.fields } };
-      return commit(new Map(at(head())).set(key, after), summary);
+      const world = new Map(at(head()));
+      for (const { schema_id, entity_id, fields } of patch.edits ?? [patch]) {
+        const key = keyOf(schema_id, entity_id);
+        const before = world.get(key) ?? fail("NOT_FOUND", "no such entity");
+        world.set(key, { ...before, fields: { ...before.fields, ...fields } });
+      }
+      return commit(world, summary);
     },
     changes_reject: (p) => {
       const next = settle(p.proposal_id, "rejected", p.reason);

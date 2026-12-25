@@ -1,11 +1,12 @@
-import type { EntityRecord, FieldValue } from "../inspector/model";
+import { type EntityRecord, type FieldValue, parseEntityGetResponse } from "../inspector/model";
+import type { StudioClient } from "../ipc/client";
 import type { ParseResult } from "../ipc/types";
 
 const [METATILE_PX, TILE_PX] = [16, 8];
 export { METATILE_PX, TILE_PX };
 const [BYTES_PER_TILE, BYTES_PER_METATILE, BYTES_PER_PALETTE] = [32, 16, 64];
 export const MAX_MAP_TILES = 65_536;
-const [MAX_MAP_DIM, MAX_EVENT_PAGES] = [512, 20];
+const MAX_MAP_DIM = 512;
 
 export interface DecodedMap {
   readonly id: string;
@@ -26,30 +27,12 @@ export interface DecodedMapImage {
   readonly pixels: Uint8ClampedArray;
 }
 
-export interface MapEventMarker {
-  readonly id: string;
-  readonly mapId: string;
-  readonly localId: number;
-  readonly graphicsId: number;
-  readonly x: number;
-  readonly y: number;
-  readonly trainerType: number;
-  readonly trainerRange: number;
-  readonly scriptPtr: number;
-  readonly scriptOffset: number;
-  readonly linkedTrainerId: string | null;
-  readonly linkedTrainerSchema: string | null;
-}
-
 const ok = <T>(value: T): ParseResult<T> => ({ ok: true, value });
 const fail = (error: string): ParseResult<never> => ({ ok: false, error });
 const readNum = (f: Readonly<Record<string, FieldValue>>, k: string) =>
   typeof f[k]?.value === "number" ? f[k].value : null;
 const readBytes = (f: Readonly<Record<string, FieldValue>>, k: string) =>
   f[k]?.kind === "bytes" ? f[k].value : null;
-const readText = (f: Readonly<Record<string, FieldValue>>, k: string) =>
-  f[k]?.kind === "text" ? f[k].value : null;
-
 export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
   if (record.schema_id !== "maps") return fail("expected maps schema record");
   const f = record.fields;
@@ -81,35 +64,6 @@ export function parseMapRecord(record: EntityRecord): ParseResult<DecodedMap> {
     secondaryMetatiles,
     palettesRgba,
     objectEventCount: readNum(f, "object_event_count") ?? 0,
-  });
-}
-
-export function parseMapEventRecord(record: EntityRecord): ParseResult<MapEventMarker> {
-  if (record.schema_id !== "map_events") return fail("expected map_events schema record");
-  const f = record.fields;
-  const mapId = readText(f, "map_id");
-  const localId = readNum(f, "local_id");
-  const x = readNum(f, "x");
-  const y = readNum(f, "y");
-  if (!mapId || localId === null || x === null || y === null) {
-    return fail("missing required map event fields");
-  }
-  const raw = (k: string) => readText(f, k) ?? "";
-  const linkedTrainerId = raw("linked_trainer_id") || null;
-  const linkedTrainerSchema = linkedTrainerId ? raw("linked_trainer_schema") || null : null;
-  return ok({
-    id: record.id,
-    mapId,
-    localId,
-    graphicsId: readNum(f, "graphics_id") ?? 0,
-    x,
-    y,
-    trainerType: readNum(f, "trainer_type") ?? 0,
-    trainerRange: readNum(f, "trainer_range") ?? 0,
-    scriptPtr: readNum(f, "script_ptr") ?? 0,
-    scriptOffset: readNum(f, "script_offset") ?? 0,
-    linkedTrainerId,
-    linkedTrainerSchema,
   });
 }
 
@@ -194,105 +148,22 @@ export function decodeMapRgba(map: DecodedMap): ParseResult<DecodedMapImage> {
   return ok({ widthPx, heightPx, pixels });
 }
 
-export function hitTestMapEvent(
-  events: readonly MapEventMarker[],
-  canvasX: number,
-  canvasY: number,
-  scale: number,
-): MapEventMarker | null {
-  if (scale <= 0) return null;
-  const px = canvasX / scale;
-  const py = canvasY / scale;
-  for (let i = events.length - 1; i >= 0; i--) {
-    const ev = events[i];
-    if (!ev) continue;
-    const x0 = ev.x * METATILE_PX;
-    const y0 = ev.y * METATILE_PX;
-    if (px >= x0 && px < x0 + METATILE_PX && py >= y0 && py < y0 + METATILE_PX) {
-      return ev;
-    }
-  }
-  return null;
-}
-
-export function formatScriptRef(offset: number, ptr: number): string {
-  if (!offset && !ptr) return "None";
-  const hex = (n: number) => `0x${(n >>> 0).toString(16).toUpperCase().padStart(8, "0")}`;
-  return `${offset ? hex(offset) : "Not in this game"} (${hex(ptr)})`;
-}
-
-export interface MapView {
-  readonly mapId: string | null;
-  readonly scale: number;
-}
-
-export const FIRST_MAP_VIEW: MapView = { mapId: null, scale: 2 };
-
-type GetRes = ParseResult<{ project_id: string; rev: number; record: EntityRecord }>;
-type BatchRes = ParseResult<{
-  project_id: string;
-  rev: number;
-  records: readonly EntityRecord[];
-}>;
-type SearchRes = ParseResult<{
-  items: readonly { id: string }[];
-  truncated: boolean;
-  next_offset: number | null;
-}>;
-
-export async function loadMapSnapshot(
-  invoke: (name: string, params: Record<string, unknown>) => Promise<unknown>,
-  parseGet: (raw: unknown) => GetRes,
-  parseBatch: (raw: unknown) => BatchRes,
-  parseSearch: (raw: unknown) => SearchRes,
+/** One version of a map's art, ready to draw. */
+export async function readMapArt(
+  client: StudioClient,
   projectId: string,
   mapId: string,
   rev: number,
-  loadEvents = true,
-  signal?: AbortSignal,
-) {
-  const call = async (name: string, params: Record<string, unknown>) => {
-    signal?.throwIfAborted();
-    const raw = await invoke(name, { project_id: projectId, rev, ...params });
-    signal?.throwIfAborted();
-    return raw;
-  };
-  const parsedMap = parseGet(await call("entity_get", { schema_id: "maps", entity_id: mapId }));
-  if (!parsedMap.ok) throw new Error(parsedMap.error);
-  const p = parsedMap.value;
-  if (p.project_id !== projectId || p.rev !== rev || p.record.id !== mapId)
-    throw new Error("Map response mismatch");
-  const mapRes = parseMapRecord(p.record);
-  if (!mapRes.ok) throw new Error(mapRes.error);
-  if (!loadEvents) return { map: mapRes.value, events: [] as readonly MapEventMarker[] };
-  const prefix = `${mapId}:`;
-  const events: MapEventMarker[] = [];
-  for (let page = 0, offset = 0; ; page++) {
-    if (page === MAX_EVENT_PAGES) throw new Error(`Map ${mapId} has too many events to load`);
-    const list = parseSearch(
-      await call("entity_search", {
-        schema_id: "map_events",
-        query: prefix,
-        offset,
-        limit: 100,
-      }),
-    );
-    if (!list.ok) throw new Error(list.error);
-    const ids = list.value.items.map((i) => i.id).filter((id) => id.startsWith(prefix));
-    if (ids.length > 0) {
-      const batch = parseBatch(
-        await call("entity_get_batch", { schema_id: "map_events", entity_ids: ids }),
-      );
-      if (!batch.ok) throw new Error(batch.error);
-      if (batch.value.project_id !== projectId || batch.value.rev !== rev)
-        throw new Error("Map events response mismatch");
-      for (const record of batch.value.records) {
-        const ev = parseMapEventRecord(record);
-        if (ev.ok) events.push(ev.value);
-      }
-    }
-    if (!list.value.truncated || list.value.next_offset === null) break;
-    offset = list.value.next_offset;
-  }
-  return { map: mapRes.value, events: events as readonly MapEventMarker[] };
+): Promise<DecodedMapImage> {
+  const params = { project_id: projectId, schema_id: "maps", entity_id: mapId, rev };
+  const parsed = parseEntityGetResponse(await client.invokeCommand("entity_get", params));
+  if (!parsed.ok) throw new Error(parsed.error);
+  const { project_id, rev: readRev, record } = parsed.value;
+  if (project_id !== projectId || readRev !== rev || record.id !== mapId)
+    throw new Error("The answer was for a different map");
+  const map = parseMapRecord(record);
+  if (!map.ok) throw new Error(map.error);
+  const image = decodeMapRgba(map.value);
+  if (!image.ok) throw new Error(image.error);
+  return image.value;
 }

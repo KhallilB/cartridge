@@ -72,6 +72,8 @@ pub struct OutcomePlace {
 }
 
 /// Other records that change along with this one.
+/// The list may include the record it was opened from, which a screen leaves out. One that several
+/// places share is listed only under the first, so its id there may not be the one opened.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Shared {
     pub text: String,

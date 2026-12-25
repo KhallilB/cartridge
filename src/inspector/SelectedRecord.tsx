@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -7,7 +8,11 @@ import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
-import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
+import {
+  type InspectorNotice,
+  SchemaInspector,
+  type SchemaInspectorProps,
+} from "./SchemaInspector";
 import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
 import { useListedName } from "./useListedName";
@@ -33,9 +38,11 @@ export function SelectedRecord({
   onBeforeCommit,
   onNotify,
   onUnsavedChange,
+  adjustments,
   agentFocus,
   followAgent,
   canFollow,
+  onShowOnMap,
   title,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
@@ -46,9 +53,11 @@ export function SelectedRecord({
   readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
+  readonly adjustments?: AdjustmentStore;
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
   readonly canFollow?: () => boolean;
+  readonly onShowOnMap?: SchemaInspectorProps["onShowOnMap"];
   /** Shown until the list says what it calls this record. Null when an agent picked it. */
   readonly title: string | null;
 }) {
@@ -94,20 +103,21 @@ export function SelectedRecord({
       record={shown.record.record}
       limits={shown.record.limits}
       outcome={shown.record.outcome}
+      shared={shown.record.shared}
       names={shown.names}
       ownNames={shown.record.names}
       title={listedName ?? title ?? recordLabel(schema, shown.record.record)}
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}
+      adjustments={adjustments}
       agentFocus={agentFocus}
       followAgent={followAgent}
       canFollow={canFollow}
+      onShowOnMap={onShowOnMap}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
-      onReload={() => {
-        void onReload();
-      }}
+      onReload={onReload}
       onNotify={onNotify}
       onUnsavedChange={onUnsavedChange}
     />

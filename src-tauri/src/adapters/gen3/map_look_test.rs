@@ -12,34 +12,34 @@ use crate::adapters::gen3_engine::tests::retail_emerald;
 use crate::adapters::gen3_engine::{Gen3Adapter, Gen3Profile, ProfileLoadError};
 use Direction::{Down, Left, Right, Up};
 
-const WIDTH: u16 = 8;
-const HEIGHT: u16 = 4;
-const EVENTS: usize = 0x0660;
-const GRID: usize = 0x1300;
+pub(crate) const WIDTH: u16 = 8;
+pub(crate) const HEIGHT: u16 = 4;
+pub(crate) const EVENTS: usize = 0x0660;
+pub(crate) const GRID: usize = 0x1300;
 const DOORS_AT: usize = 0x1380;
 const SIGNS_AT: usize = 0x13A0;
 const STEP_TRIGGERS: usize = 0x13E0;
 const SPRITE_LIST: usize = 0x1500;
 const SPRITE_COLOURS: usize = 0x16C0;
 const COMMON_SPRITE: usize = 0x1700;
-const BYSTANDER_SPRITE: usize = 0x1800;
+pub(crate) const BYSTANDER_SPRITE: usize = 0x1800;
 
-const RUNTIME_SPRITES_FROM: u8 = 100;
+pub(crate) const RUNTIME_SPRITES_FROM: u8 = 100;
 /// More than `RUNTIME_SPRITES_FROM`, so the list's end never decides who has a picture.
-const SPRITE_COUNT: usize = 105;
+pub(crate) const SPRITE_COUNT: usize = 105;
 
-const FIGHTS: u16 = 5;
-const FIGHTS_ALL_WAYS: u16 = 6;
+pub(crate) const FIGHTS: u16 = 5;
+pub(crate) const FIGHTS_ALL_WAYS: u16 = 6;
 const PACES: u8 = 40;
-const MAX_SIGHT: u16 = 4;
+pub(crate) const MAX_SIGHT: u16 = 4;
 
-fn put16(rom: &mut [u8], at: usize, value: u16) {
+pub(crate) fn put16(rom: &mut [u8], at: usize, value: u16) {
     rom[at..at + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 /// The named ship, with 8 by 4 open squares, a door, a step trigger and four signs on 0:0.
 /// Every sprite can be drawn. The fighter's is number 7, "Cook", and the bystander's is 3, "Diver".
-fn ship() -> (Vec<u8>, Gen3Adapter) {
+pub(crate) fn ship() -> (Vec<u8>, Gen3Adapter) {
     let (mut rom, adapter) = named_ship();
     let mut profile = adapter.profile().clone();
 
@@ -132,7 +132,7 @@ fn names(marks: &[MapMark]) -> Vec<&str> {
     marks.iter().map(|m| m.name.as_str()).collect()
 }
 
-fn changed(change: impl Fn(&mut Gen3Profile)) -> Result<Gen3Adapter, ProfileLoadError> {
+pub(crate) fn changed(change: impl Fn(&mut Gen3Profile)) -> Result<Gen3Adapter, ProfileLoadError> {
     let mut profile = ship().1.profile().clone();
     change(&mut profile);
     Gen3Adapter::from_profile(profile)

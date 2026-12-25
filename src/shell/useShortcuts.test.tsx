@@ -64,13 +64,21 @@ describe("useShortcuts", () => {
     expect(keys.onEscape).toHaveBeenCalledTimes(times);
   });
 
+  it("closes one thing for one press of Escape, and lets nobody else use the rest", () => {
+    render(<Page />);
+    press("Escape");
+    for (let i = 0; i < 3; i++) expect(press("Escape", { repeat: true })).toBe(false);
+    expect(keys.onEscape).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves Escape to the game while it has the keys", () => {
     const { container } = render(
       <Page>
         <div role="application" />
       </Page>,
     );
-    press("Escape", {}, container.firstElementChild as Element);
+    for (const repeat of [false, true])
+      expect(press("Escape", { repeat }, container.firstElementChild as Element)).toBe(true);
     expect(keys.onEscape).not.toHaveBeenCalled();
   });
 });

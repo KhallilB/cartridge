@@ -138,7 +138,8 @@ export function factsOf(now: Outcome, after: Outcome | null, shown: ShownAsFacts
 }
 
 /** What is still shown side by side. */
-export const withoutFacts = ({ main, members }: Outcome, shown: ShownAsFacts): Outcome => ({
-  main: shown.main ? { ...main, details: [] } : main,
-  members: shown.members ? [] : members,
+export const withoutFacts = (outcome: Outcome, shown: ShownAsFacts): Outcome => ({
+  ...outcome,
+  main: shown.main ? { ...outcome.main, details: [] } : outcome.main,
+  members: shown.members ? [] : outcome.members,
 });

@@ -1,75 +1,114 @@
-import { Button, Select } from "@kb.ui/react";
-import {
-  type Dispatch,
-  type KeyboardEvent,
-  type SetStateAction,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { parseEntityGetBatchResponse, parseEntityGetResponse } from "../inspector/model";
+import { Button, ToggleButton } from "@kb.ui/react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { SaveFooter } from "../inspector/SaveFooter";
+import type { InspectorNotice } from "../inspector/SchemaInspector";
+import { resolveEditCapability } from "../inspector/model";
+import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
-import {
-  type EntitySchema,
-  type EntitySummary,
-  parseEntitySearchResponse,
-  parseErrorPayload,
-} from "../ipc/contracts";
+import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
+import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import { SearchableList } from "../outcome/ValueRow";
+import type { RecordRef } from "../outcome/model";
+import { useSlow } from "../outcome/useSlow";
+import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { MapCanvas } from "./MapCanvas";
-import {
-  type DecodedMap,
-  type MapEventMarker,
-  type MapView,
-  decodeMapRgba,
-  formatScriptRef,
-  loadMapSnapshot,
-} from "./mapModel";
+import { HeldNotice, MapEditor, countFields } from "./MapEditor";
+import { MapPeople, PickedMark } from "./MapPeople";
+import { MapStage, type MapStageHandle } from "./MapStage";
+import { ZOOM_MAX } from "./camera";
+import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
+import { mapLayout } from "./mapLayout";
+import { METATILE_PX } from "./mapModel";
+import { type MapStore, type Pick, useMapState } from "./mapStore";
+import { isDrawnAlike, sidesOf } from "./place";
+import { useMapView } from "./useMapLook";
 import "./map.css";
 
-const MIN_SCALE = 1;
-const MAX_SCALE = 4;
 const MAX_MAP_PAGES = 20;
-const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
+const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
+const EDITOR = ".crt-map-editor, .crt-map-foot > *";
+/** All the buttons on the map when `on` is one of those, or else the rows of the list. */
+const besides = (viewer: Element, on: HTMLElement) => [
+  ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
+];
+
+/** Keeps everything in its place as the panel changes size, without drawing it all again. */
+function layOut(body: HTMLElement | null) {
+  if (!body) return;
+  const place = () => {
+    const [w, h] = [body.clientWidth, body.clientHeight];
+    // A closed panel has no size, and opens again as it was.
+    if (!w || !h) return;
+    const { stage, editor } = mapLayout(w, h, false, true);
+    body.dataset.editor = editor.x > 0 ? "beside" : "under";
+    for (const [name, rect] of Object.entries({ stage, editor }))
+      for (const [side, px] of Object.entries(rect))
+        body.style.setProperty(`--crt-${name}-${side}`, `${px}px`);
+  };
+  place();
+  if (typeof ResizeObserver === "undefined") return;
+  const sizes = new ResizeObserver(place);
+  sizes.observe(body);
+  return () => sizes.disconnect();
+}
 
 export interface MapViewerProps {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
-  readonly schemas?: readonly EntitySchema[];
   /** Held by the owner, since this viewer unmounts whenever its tab is left. */
-  readonly view: MapView;
-  readonly onViewChange: Dispatch<SetStateAction<MapView>>;
+  readonly store: MapStore;
   readonly onSelectLinkedEntity: (selection: EntitySelection) => void;
+  readonly schemas: readonly EntitySchema[];
+  readonly capabilities: readonly CapabilityDescriptor[];
+  /** Asked before changes would be lost. */
+  readonly edits: MapGuard;
+  readonly onCommitted: (rev: number) => void | Promise<void>;
+  readonly onNotify: (notice: InspectorNotice) => void;
+  /** Only while a game runs an older version. */
+  readonly onLoadLatest?: (() => Promise<void> | void) | undefined;
 }
-
-type ViewerState =
-  | { readonly status: "loading" }
-  | { readonly status: "error"; readonly message: string }
-  | {
-      readonly status: "ready";
-      readonly rev: number;
-      readonly map: DecodedMap;
-      readonly events: readonly MapEventMarker[];
-    };
 
 export function MapViewer({
   client,
   projectId,
   headRev,
-  schemas = EMPTY_SCHEMAS,
-  view,
-  onViewChange,
+  store,
   onSelectLinkedEntity,
+  schemas,
+  capabilities,
+  edits,
+  onCommitted,
+  onNotify,
+  onLoadLatest,
 }: MapViewerProps) {
-  const [maps, setMaps] = useState<readonly EntitySummary[]>([]);
-  const { mapId: selectedMapId, scale } = view;
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [viewer, setViewer] = useState<ViewerState>({ status: "loading" });
+  // All but the drag, which would draw everything again on each square.
+  const mapId = useMapState(store, (state) => state.mapId);
+  const pick = useMapState(store, (state) => state.pick);
+  const follow = useMapState(store, (state) => state.follow);
+  const view = useMapState(store, (state) => state.camera);
+  const least = useMapState(store, (state) => state.least);
+  const draft = useMapState(store, (state) => state.draft);
+  const discards = useMapState(store, (state) => state.discards);
+  const saved = useMapState(store, (state) => state.saved);
+  const place = useMapState(store, (state) => state.place);
+  const showing = useMapState(store, (state) => state.showing);
+  const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
-  const itemRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const viewer = useRef<HTMLElement>(null);
+  /** What has focus in here, and which row of the list or button on the map it is, or -1. */
+  const focused = useRef<{ readonly on: HTMLElement; readonly at: number }>(null);
+  const stage = useRef<MapStageHandle>(null);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [foot, setFoot] = useState<HTMLElement | null>(null);
+  const back = useRef<HTMLButtonElement>(null);
+  /** Whose row takes the focus once the list is there again. */
+  const returnTo = useRef<string>(null);
+  const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
+  const waiting = art.status === "ready" && (look.status === "loading" || rev !== headRev);
+  const slow = useSlow(waiting, `${mapId} ${headRev}`);
+  const newer = rev !== headRev && `Loading ${formatVersionLabel(headRev)}…`;
 
   useEffect(() => {
     let active = true;
@@ -92,9 +131,8 @@ export function MapViewer({
         offset = parsed.value.next_offset;
       }
       setMaps(items);
-      onViewChange((prev) =>
-        items.some((m) => m.id === prev.mapId) ? prev : { ...prev, mapId: items[0]?.id ?? null },
-      );
+      if (!items.some((m) => m.id === store.getSnapshot().mapId))
+        store.dispatch({ type: "openMap", mapId: items[0]?.id ?? null });
     };
     void loadMaps().catch((err) => {
       if (active) setListError(parseErrorPayload(err).message);
@@ -102,113 +140,189 @@ export function MapViewer({
     return () => {
       active = false;
     };
-  }, [client, headRev, onViewChange, projectId]);
+  }, [client, headRev, projectId, store]);
 
-  const hasMapEvents = schemas.some((s) => s.id === "map_events");
-
+  const { onUnsavedChange } = edits;
+  const unsaved = draft.length > 0;
   useEffect(() => {
-    if (!selectedMapId) return;
-    const load = new AbortController();
-    setViewer((prev) =>
-      prev.status === "ready" && prev.map.id === selectedMapId ? prev : { status: "loading" },
+    onUnsavedChange("draft", unsaved);
+    return () => onUnsavedChange("draft", false);
+  }, [onUnsavedChange, unsaved]);
+
+  const pickedKey = pick?.key ?? null;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: whoever is picked starts at the top.
+  useLayoutEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [pickedKey]);
+
+  const rowOf = (key: string | null) =>
+    [...(viewer.current?.querySelectorAll<HTMLElement>(ROW) ?? [])].find(
+      (row) => row.dataset.key === key,
     );
-
-    void loadMapSnapshot(
-      client.invokeCommand,
-      parseEntityGetResponse,
-      parseEntityGetBatchResponse,
-      parseEntitySearchResponse,
-      projectId,
-      selectedMapId,
-      headRev,
-      hasMapEvents,
-      load.signal,
-    )
-      .then((snap) => {
-        if (!load.signal.aborted) setViewer({ status: "ready", rev: headRev, ...snap });
-      })
-      .catch((err) => {
-        if (!load.signal.aborted)
-          setViewer({ status: "error", message: parseErrorPayload(err).message });
-      });
-    return () => load.abort();
-  }, [client, hasMapEvents, headRev, projectId, selectedMapId]);
-
-  const decoded = useMemo(
-    () => (viewer.status === "ready" ? decodeMapRgba(viewer.map) : null),
-    [viewer],
-  );
-
-  const selectedEvent =
-    viewer.status === "ready"
-      ? (viewer.events.find((e) => e.id === selectedEventId) ?? null)
-      : null;
-
-  const linkedLabel = (schemaId: string | null, entityId: string | null) => {
-    if (!schemaId || !entityId) return "None";
-    const name = schemas.find((s) => s.id === schemaId)?.label ?? schemaId;
-    return `${name} ${entityId}`;
-  };
-
-  const mapOptions = useMemo(() => maps.map((m) => ({ value: m.id, label: m.label })), [maps]);
-
-  const activateEvent = (ev: MapEventMarker | null) => {
-    setSelectedEventId(ev?.id ?? null);
-    if (ev?.linkedTrainerId && ev.linkedTrainerSchema) {
-      onSelectLinkedEntity({
-        schemaId: ev.linkedTrainerSchema,
-        entityId: ev.linkedTrainerId,
-        label: linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId),
-      });
+  // Whatever had focus may be gone after any render, and focus must not fall to the page.
+  useLayoutEffect(() => {
+    if (!viewer.current) return;
+    if (returnTo.current !== null) {
+      (rowOf(returnTo.current) ?? viewer.current).focus();
+      returnTo.current = null;
     }
-  };
+    if (!focused.current) return;
+    const { on, at } = focused.current;
+    const rows = besides(viewer.current, on);
+    if (on.isConnected && !on.matches(":disabled")) focused.current = { on, at: rows.indexOf(on) };
+    else (rows[Math.min(at, rows.length - 1)] ?? back.current ?? viewer.current).focus();
+  });
 
-  const handleListKeyDown = (e: KeyboardEvent<HTMLUListElement>) => {
-    if (viewer.status !== "ready" || viewer.events.length === 0) return;
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    e.preventDefault();
-    const focused = viewer.events.findIndex(
-      (ev) => itemRefs.current.get(ev.id) === document.activeElement,
-    );
-    const idx = focused >= 0 ? focused : viewer.events.findIndex((ev) => ev.id === selectedEventId);
-    const nextIdx =
-      e.key === "ArrowDown"
-        ? Math.min(viewer.events.length - 1, idx + 1)
-        : Math.max(0, idx <= 0 ? 0 : idx - 1);
-    const next = viewer.events[nextIdx];
-    if (!next) return;
-    setSelectedEventId(next.id);
-    const el = itemRefs.current.get(next.id);
-    el?.focus();
-    el?.scrollIntoView?.({ block: "nearest" });
+  // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
+  const camera = art.status === "ready" ? view : null;
+  const read = look.status === "ready" ? look.value : null;
+  const sides = useMemo(() => {
+    const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
+    return mark ? sidesOf(mark, place, draft, rev) : null;
+  }, [read, pickedKey, place, draft, rev]);
+  /** With whoever is picked as the side that is shown has them. */
+  const shown = useMemo(() => {
+    const side = sides?.[showing];
+    const mark = side && read?.marks.find((mark) => markKey(mark) === markKey(side));
+    if (!read || !mark || isDrawnAlike(mark, side)) return read;
+    return { ...read, marks: read.marks.map((each) => (each === mark ? side : each)) };
+  }, [read, sides, showing]);
+  const canCompare = draft.length > 0 && sides !== null && !isDrawnAlike(sides.now, sides.after);
+  /** Asks first if that loses changes. `rowKey` is for a way back to the list. */
+  const leave = (go: () => void, rowKey: string | null = null) => {
+    const from = document.activeElement as HTMLElement | null;
+    const focusAfter = {
+      get current() {
+        const places = [rowOf(rowKey), from, back.current, viewer.current];
+        return places.find((el) => el?.isConnected && el !== document.body) || null;
+      },
+    };
+    edits.onLeave(() => {
+      store.dispatch({ type: "discard" });
+      go();
+    }, focusAfter);
   };
+  const openOther = (next: string, then?: () => void) =>
+    leave(() => {
+      store.dispatch({ type: "openMap", mapId: next });
+      then?.();
+    });
+  const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
+  const onPick = (mark: MapMark, bring = false) => {
+    const key = markKey(mark);
+    if (key === pickedKey) edits.onStay();
+    else if (mapId !== null) goTo({ mapId, key, bring });
+  };
+  const goBack = () =>
+    leave(() => {
+      store.dispatch({ type: "clearPick" });
+      returnTo.current = pickedKey;
+    }, pickedKey);
+  const heldStatus = useRef<HTMLOutputElement>(null);
+  const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
+  const hasSchema = ({ record }: MapMark) => schemas.some(({ id }) => id === record?.schema_id);
+  const canShow = picked && hasSchema(picked);
+  const isEditing = art.status === "ready" && Boolean(canShow);
+  // A drop can still wait to be read, and must not be written once they are back.
+  useLayoutEffect(() => {
+    if (!isEditing) store.dispatch({ type: "dragCancel" });
+  }, [isEditing, store]);
+  // The square was chosen on the version that was shown, even if nothing of theirs was read yet.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new version, known and then shown.
+  useLayoutEffect(() => store.dispatch({ type: "dragCancel" }), [headRev, rev, store]);
+  const { editable } = resolveEditCapability(capabilities);
 
-  const revLabel = formatVersionLabel(viewer.status === "ready" ? viewer.rev : headRev);
+  const arrived = pick?.bring ? picked : undefined;
+  useEffect(() => {
+    if (!arrived || !pick) return;
+    stage.current?.reveal(arrived);
+    const on = document.activeElement;
+    // The pressed row, link or button is gone. Leaves you alone if you went elsewhere meanwhile.
+    const isHere = viewer.current?.contains(on) || on?.contains(viewer.current);
+    if (on !== document.body && isHere) back.current?.focus();
+    store.dispatch({ type: "pick", pick: { mapId: pick.mapId, key: pick.key } });
+  }, [arrived, pick, store]);
+
+  /** Changes to someone the map no longer shows. */
+  const held = canShow || look.status === "loading" ? 0 : countFields(draft);
+
+  /** The map can have hundreds of marks to tab through. */
+  const skipMap = () => (back.current ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
+  const skipBack = () => viewer.current?.querySelector<HTMLElement>(".crt-map-canvas")?.focus();
+  const hasMarks = shown !== null && shown.marks.length > 0;
+  const skip = { size: "sm", variant: "secondary", className: "crt-map-skip" } as const;
+  const openRecord = ({ schema_id, id }: RecordRef, name: string | null) =>
+    onSelectLinkedEntity({ schemaId: schema_id, entityId: id, label: name });
+
+  const mapOptions = useMemo(
+    () => (maps ?? []).map((m) => ({ value: m.id, label: m.label })),
+    [maps],
+  );
+  const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
+
+  const isTooLarge =
+    art.status === "ready" &&
+    Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
 
   return (
-    <section className="crt-map-viewer" aria-label="Map viewer">
+    <section
+      ref={viewer}
+      className="crt-map-viewer"
+      aria-label="Map viewer"
+      tabIndex={-1}
+      onKeyDownCapture={(e) => {
+        // It ends what is being composed, and must not also clear the pick or close the panel.
+        if (e.key === "Escape" && isComposing(e.nativeEvent)) e.stopPropagation();
+      }}
+      onKeyDown={(e) => {
+        // One step at a time: a list that is open, then the pick, then the panel.
+        if (e.key !== "Escape" || !picked) return;
+        // A button that is off refuses every key, but has no use for this one.
+        const isOff = (e.target as Element).matches("[aria-disabled=true]");
+        if (e.defaultPrevented && !isOff) return;
+        // Held down, it is still the press that brought you here.
+        if (e.repeat) return;
+        e.preventDefault();
+        goBack();
+      }}
+      onFocus={({ currentTarget, target }) => {
+        // The editor keeps its own focus while it is there, and a list it opens isn't in here.
+        const on = target.closest<HTMLElement>(EDITOR) ?? target;
+        const at = besides(currentTarget, on).indexOf(on);
+        focused.current = currentTarget.contains(target) ? { on, at } : null;
+      }}
+      onBlur={({ target }) => {
+        // Leaving the window also blurs, but keeps the focus here for when you come back.
+        if (document.activeElement !== target) focused.current = null;
+      }}
+    >
       <div className="crt-map-toolbar">
-        <Select
+        <SearchableList
           label="Map"
           options={mapOptions}
-          value={selectedMapId ?? ""}
-          onValueChange={(value) => {
-            setSelectedEventId(null);
-            onViewChange((prev) => ({ ...prev, mapId: value || null }));
-          }}
+          value={mapId ?? ""}
+          onPick={(next) => openOther(next)}
         />
         <div className="crt-map-zoom">
           <span className="wb-palette-meta crt-voice-counts">
-            {revLabel} · {scale}x
+            {formatVersionLabel(rev)}
+            {camera && ` · ${Number(camera.zoom.toFixed(2))}x`}
           </span>
+          <ToggleButton
+            size="sm"
+            pressed={follow === "whole"}
+            disabled={!camera}
+            onPressedChange={(on) => stage.current?.follow(on)}
+          >
+            Whole map
+          </ToggleButton>
           <Button
             size="sm"
             variant="ghost"
             aria-label="Zoom out"
-            disabled={scale <= MIN_SCALE}
-            onClick={() =>
-              onViewChange((prev) => ({ ...prev, scale: Math.max(MIN_SCALE, prev.scale - 1) }))
-            }
+            disabled={!camera || camera.zoom <= least}
+            focusableWhenDisabled
+            onClick={() => stage.current?.zoom(-1)}
           >
             −
           </Button>
@@ -216,10 +330,9 @@ export function MapViewer({
             size="sm"
             variant="ghost"
             aria-label="Zoom in"
-            disabled={scale >= MAX_SCALE}
-            onClick={() =>
-              onViewChange((prev) => ({ ...prev, scale: Math.min(MAX_SCALE, prev.scale + 1) }))
-            }
+            disabled={!camera || camera.zoom >= ZOOM_MAX}
+            focusableWhenDisabled
+            onClick={() => stage.current?.zoom(1)}
           >
             +
           </Button>
@@ -232,73 +345,120 @@ export function MapViewer({
         </p>
       ) : null}
 
-      {listError && !selectedMapId ? null : viewer.status === "error" ? (
+      {listError && !mapId ? null : maps?.length === 0 ? (
+        <p className="wb-empty">This version has no maps.</p>
+      ) : art.status === "error" ? (
         <p className="wb-empty" role="alert">
-          This map can't be loaded: {viewer.message}
+          This map can't be loaded: {art.message}
         </p>
-      ) : viewer.status === "loading" || !decoded ? (
+      ) : art.status === "loading" ? (
         <p className="wb-empty">Loading map…</p>
-      ) : !decoded.ok ? (
-        <p className="wb-empty" role="alert">
-          This map can't be drawn: {decoded.error}
-        </p>
       ) : (
-        <div className="crt-map-body">
-          <div className="crt-map-stage">
-            <MapCanvas
-              mapId={viewer.map.id}
-              image={decoded.value}
-              events={viewer.events}
-              selectedEventId={selectedEventId}
-              scale={scale}
-              onSelectEvent={(ev) => setSelectedEventId(ev?.id ?? null)}
-            />
-          </div>
+        <div ref={layOut} className="crt-map-body">
+          {hasMarks && (
+            <Button {...skip} onClick={skipMap}>
+              {picked ? "Skip to the editor" : "Skip to the list"}
+            </Button>
+          )}
+          <MapStage
+            key={mapId}
+            ref={stage}
+            mapId={mapId ?? ""}
+            name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
+            image={art.value}
+            look={shown}
+            unread={look.status === "error"}
+            source={{ client, projectId, rev }}
+            pickedKey={pickedKey}
+            sides={sides}
+            showing={showing}
+            store={store}
+            canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
+            onPick={(mark) => (mark ? onPick(mark) : goBack())}
+            onSquare={(_x, _y, under) => {
+              // Empty ground keeps the pick, so a double click there can mean something else.
+              const mark = nextMark(under, pickedKey);
+              if (mark) onPick(mark);
+            }}
+          />
+          {hasMarks && (
+            <Button {...skip} onClick={skipBack}>
+              Skip to the map
+            </Button>
+          )}
           <aside className="crt-map-sidebar">
-            <h3 className="crt-map-heading crt-voice-names">Events ({viewer.events.length})</h3>
-            <ul
-              aria-label="Map events"
-              className="crt-map-event-list"
-              onKeyDown={handleListKeyDown}
-            >
-              {viewer.events.map((ev) => {
-                const selected = ev.id === selectedEventId;
-                return (
-                  <li key={ev.id}>
-                    <button
-                      type="button"
-                      ref={(el) => {
-                        if (el) itemRefs.current.set(ev.id, el);
-                        else itemRefs.current.delete(ev.id);
-                      }}
-                      aria-pressed={selected}
-                      className={selected ? "crt-map-event-item is-selected" : "crt-map-event-item"}
-                      onClick={() => activateEvent(ev)}
-                    >
-                      <span className="crt-voice-names">NPC #{ev.localId}</span>
-                      <span className="wb-palette-meta crt-voice-counts">
-                        ({ev.x}, {ev.y})
-                        {ev.linkedTrainerId
-                          ? ` · ${linkedLabel(ev.linkedTrainerSchema, ev.linkedTrainerId)}`
-                          : ""}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-            {selectedEvent && (
-              <dl className="crt-map-meta crt-voice-counts">
-                <dt>Script</dt>
-                <dd>{formatScriptRef(selectedEvent.scriptOffset, selectedEvent.scriptPtr)}</dd>
-                <dt>Linked record</dt>
-                <dd>
-                  {linkedLabel(selectedEvent.linkedTrainerSchema, selectedEvent.linkedTrainerId)}
-                </dd>
-              </dl>
-            )}
+            <div ref={scroller} className="crt-map-scroll">
+              {/* Always there, so that a pick made on the map is read out. */}
+              <div className="crt-map-picked" aria-live="polite">
+                {picked && shown && (
+                  <PickedMark
+                    mark={picked}
+                    look={shown}
+                    store={store}
+                    mapId={mapId ?? ""}
+                    mapNames={mapNames}
+                    backRef={back}
+                    onBack={goBack}
+                    // The pressed button goes away, so the viewer takes its focus.
+                    onGoTo={(next) => openOther(next, () => viewer.current?.focus())}
+                    onOpenRecord={openRecord}
+                  />
+                )}
+              </div>
+              {shown && !picked && (
+                <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
+              )}
+              {canShow && shown && picked.record && (
+                <MapEditor
+                  key={`${mapId} ${pickedKey}`}
+                  client={client}
+                  projectId={projectId}
+                  rev={rev}
+                  headRev={headRev}
+                  look={shown}
+                  name={picked.name}
+                  person={picked.record}
+                  linked={picked.linked}
+                  schemas={schemas}
+                  capabilities={capabilities}
+                  draft={draft}
+                  discards={discards}
+                  canCompare={canCompare}
+                  savedAs={saved?.key === pickedKey ? saved?.as : undefined}
+                  store={store}
+                  edits={edits}
+                  foot={foot}
+                  onOpenRecord={(record) => openRecord(record, null)}
+                  onPickOther={(mapId, person) => goTo({ mapId, key: refKey(person), bring: true })}
+                  onLoadLatest={onLoadLatest}
+                  onCommitted={onCommitted}
+                  onNotify={onNotify}
+                />
+              )}
+              {slow && <p className="wb-empty">{newer || "Finding who is on this map…"}</p>}
+              {look.status === "error" && (
+                <p className="wb-empty" role="alert">
+                  {isTooLarge
+                    ? "This map is too large to show what is on it."
+                    : `What is on this map can't be shown: ${look.message}`}
+                </p>
+              )}
+            </div>
+            <div ref={setFoot} className="crt-map-foot" />
           </aside>
         </div>
+      )}
+      {held > 0 && (
+        <SaveFooter
+          notice={<HeldNotice changes={held} />}
+          changes={held}
+          refreshing={false}
+          saving={false}
+          locked={false}
+          canSave={false}
+          statusRef={heldStatus}
+          onDiscard={() => store.dispatch({ type: "discard" })}
+        />
       )}
     </section>
   );

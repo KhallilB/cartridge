@@ -9,6 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
@@ -60,6 +61,7 @@ export interface AgentChatPaneProps {
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
+  readonly adjustments?: AdjustmentStore;
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -210,7 +212,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     if (streaming) void agent?.cancelTurn();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
-    if (e.key !== "Escape" || !streaming || props.escapeCloses || e.defaultPrevented) return;
+    if (e.key !== "Escape" || e.repeat || !streaming || props.escapeCloses || e.defaultPrevented)
+      return;
     e.preventDefault();
     stop();
   };
@@ -293,6 +296,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             schemas={schemas}
             checkpoints={saved.items}
             links={props.links}
+            adjustments={props.adjustments}
             onCommitted={onCommitted}
             onBeforeCommit={onBeforeCommit}
             onUnsavedChange={props.onUnsavedChange}

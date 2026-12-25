@@ -120,11 +120,13 @@ export function RecordChange(p: RecordChangeProps) {
   const split = changed && (after !== null || failed !== null);
   // What holds for the record is said once, as it will be when that can be shown.
   const live = split && failed === null && after ? after : before;
-  const said = [live.outcome?.link_problem, live.shared?.text].filter((text) => text !== undefined);
+  // Who else changes is known without an outcome. A problem is only mended by one that lacks it.
+  const problem = (live.outcome ?? before.outcome)?.link_problem;
+  const said = [problem, live.shared?.text].filter((text) => text !== undefined);
   const members = Math.max(now?.members.length ?? 0, next?.members.length ?? 0);
   const pieces = p.pictures ? [now, next] : [];
   const pictured = pieces.some((o) => o?.members.some((member) => member.picture));
-  // Only what is saved sets these, so that no change moves the values below.
+  // Only what is saved sets these, so that no change but a first place moves the values below.
   const details = now?.main.details.length ?? 0;
   const asFacts = { main: details > 1, members: !pictured };
   const facts = now ? factsOf(now, split ? next : null, asFacts) : [];
@@ -150,7 +152,7 @@ export function RecordChange(p: RecordChangeProps) {
       data-portrait={pieces.some((o) => o?.main.picture) || undefined}
       data-fresh={(!changed && editedAt !== p.savedAt) || undefined}
       data-details={details}
-      data-place={now?.place ? true : undefined}
+      data-place={now?.place || (split && next?.place) ? true : undefined}
       data-facts={lines.length > 0 || undefined}
       style={
         {

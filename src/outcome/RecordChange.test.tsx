@@ -1037,6 +1037,28 @@ describe("RecordChange for someone on a map", () => {
     expect(times(PROBLEM)).toBe(0);
   });
 
+  it("keeps saying that a fight can't be read when After has no result", () => {
+    const shared = (text: string) => ({ text, records: [] });
+    showWarden(12, {
+      before: { ...stands(11, 7, { link_problem: PROBLEM }), shared: shared(SHARED) },
+      after: { ...stands(12), outcome: null, shared: shared("3 other wardens change too") },
+    });
+    expect(times(PROBLEM)).toBe(1);
+    // Who else changes is known without a result, so it is still After's.
+    expect([times(SHARED), times("3 other wardens change too")]).toEqual([0, 1]);
+  });
+
+  it("makes room for a place that only After has", () => {
+    const makesRoom = () => document.querySelector(".crt-record-change[data-place]") !== null;
+    const before = stands(11, 7, { place: undefined });
+    const { update } = showWarden(12, { before });
+    expect(side("After").getByText("12 across")).toBeTruthy();
+    expect(makesRoom()).toBe(true);
+    const values = { across_at: num(11), down_at: num(7) };
+    update({ schema: WARDEN, before, after: before, values });
+    expect(makesRoom()).toBe(false);
+  });
+
   it("says once that a change reaches others", () => {
     const shared = (view: RecordView, text: string): RecordView => ({
       ...view,

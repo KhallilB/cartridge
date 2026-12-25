@@ -1,7 +1,7 @@
 /*
  * One rule for the result's height. It goes by what is saved, how many members either side has and
- * how wide the result is, so a change never moves the values below. Rows use it to stay clear of
- * the result when focus scrolls to them.
+ * its width, so a change never moves the values below, unless only After has a place. Rows use it
+ * to stay clear of the result when focus scrolls to them.
  */
 .crt-record-change {
   container: crt-record / inline-size;
@@ -34,7 +34,7 @@
 }
 /* Two lines for a map's name, and one for the square. */
 :where(.crt-record-change[data-place]) > * {
-  --crt-result-place: calc(38px + var(--crt-result-line));
+  --crt-result-place: calc(max(38px, var(--crt-result-line)) + var(--crt-result-line));
 }
 :where(.crt-record-change[data-portrait]) > * {
   --crt-result-portrait: 136px;
@@ -595,6 +595,17 @@ button.crt-result-part:not([aria-disabled]) {
       var(--crt-space-5)
     );
   }
+  /* Without a result only what is said under it can cover a row. */
+  .crt-inspector
+    > .crt-record-change:not([data-result]):where(:has(> .crt-result-block))
+    .crt-value-row
+    :is(button, input) {
+    scroll-margin-top: calc(
+      var(--crt-result-reason, 0px) +
+      var(--crt-result-said, 0px) +
+      var(--crt-space-5)
+    );
+  }
 }
 /* A tall one needs a taller window for that, and rows then have nothing to stay clear of. */
 @media (height < 860px) {
@@ -609,11 +620,16 @@ button.crt-result-part:not([aria-disabled]) {
 /* Everything is taller for a finger, so it takes more window to leave the values about 320px. */
 @media (pointer: coarse), (width <= 580px) {
   @media (height < 860px) {
-    .crt-inspector > .crt-record-change[data-pictured] > .crt-result-block {
+    .crt-inspector
+      > .crt-record-change:is([data-pictured], [data-place]:where([data-portrait]))
+      > .crt-result-block {
       position: relative;
       top: 0;
     }
-    .crt-inspector > .crt-record-change[data-pictured] .crt-value-row :is(button, input) {
+    .crt-inspector
+      > .crt-record-change:is([data-pictured], [data-place]:where([data-portrait]))
+      .crt-value-row
+      :is(button, input) {
       scroll-margin-top: 0;
     }
   }

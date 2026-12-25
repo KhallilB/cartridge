@@ -1011,17 +1011,18 @@ mod tests {
     async fn dropping_the_call_stops_its_script() {
         let h = Harness::new("drop").await;
         h.boot().await;
+        // Timing a tenth of a script keeps a slow computer clear of the script time limit.
         let started = Instant::now();
-        h.agent_script(MAX_SCRIPT_FRAMES)
+        h.agent_script(MAX_SCRIPT_FRAMES / 10)
             .await
-            .expect("full script");
-        let full = started.elapsed();
+            .expect("short script");
+        let tenth = started.elapsed();
 
-        let dropped = tokio::time::timeout(full / 10, h.agent_script(MAX_SCRIPT_FRAMES)).await;
+        let dropped = tokio::time::timeout(tenth, h.agent_script(MAX_SCRIPT_FRAMES)).await;
         assert!(dropped.is_err(), "script ended before the call was dropped");
         let waiting = Instant::now();
         h.call("emu_capture_frame", json!({})).await;
-        assert!(waiting.elapsed() < full / 2, "{:?}", waiting.elapsed());
+        assert!(waiting.elapsed() < tenth * 5, "{:?}", waiting.elapsed());
     }
 
     #[tokio::test]

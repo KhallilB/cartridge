@@ -8,6 +8,7 @@
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
+#include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
 #include <pthread.h>
@@ -153,10 +154,15 @@ bool cc_state_has_save_chip(const uint8_t *in, size_t len) {
 }
 
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max) {
+  if (!core->loaded) return 0;
+  const struct GBA *gba = core->mgba->board;
+  // savedataClone answers 0 both for no save and for no memory, so ask for the size first.
+  const size_t size = GBASavedataSize(&gba->memory.savedata);
+  if (!size || size > max) return size;
   void *save = NULL;
-  const size_t size = core->loaded ? core->mgba->savedataClone(core->mgba, &save) : 0;
-  if (!save) return 0;
-  if (size <= max) memcpy(out, save, size);
+  core->mgba->savedataClone(core->mgba, &save);
+  if (!save) return SIZE_MAX;
+  memcpy(out, save, size);
   free(save);
   return size;
 }

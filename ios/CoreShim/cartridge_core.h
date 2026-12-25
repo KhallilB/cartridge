@@ -42,6 +42,7 @@ bool cc_state_has_save_chip(const uint8_t *in, size_t len);
 
 // Returns the save's full size: the chip's or, until mGBA finds the chip, the loaded save's (0 if none).
 // Writes nothing when max is smaller than that, so a save is never cut short.
+// SIZE_MAX when memory ran out while copying, which is not the same as having no save.
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max);
 // Copies the bytes and does not reset. An empty save is refused.
 bool cc_load_save(cc_core *core, const uint8_t *bytes, size_t len);

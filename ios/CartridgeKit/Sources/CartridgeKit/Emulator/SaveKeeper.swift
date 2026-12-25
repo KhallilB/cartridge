@@ -48,7 +48,8 @@ final class SaveKeeper: Sendable {
       // Failing to write bytes that are on disk already loses nothing and changes nothing.
       saveFailed = save != onDisk
       do {
-        if !isSettled, standing == .settled {
+        // A doubtful save may be a whole one, and it may be the only one.
+        if !isSettled, standing != .unsettled {
           do { try files.keepSaveBefore() } catch where evenAlone {}
         }
         if save != onDisk { onDisk = nil }

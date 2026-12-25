@@ -156,6 +156,41 @@ import Testing
     #expect(again.session.isSaveWhole)
   }
 
+  /// The new save may be half-made too, so neither can be trusted alone.
+  @Test func leavingASecondUnfinishedSaveKeepsTheDoubtfulFirst() async throws {
+    let game = Data(pokeGame(atBoot: [], onA: [Poke(1, 0x22)]))
+    try folder.files.write(save: old, number: 1)
+    let doubtful = folder.bytes("save")
+    try await saveAndLeaveAtOnce(game, try open(game, startsAgain: true, wasSaveWhole: false))
+    let isKept = doubtful != nil && folder.bytes("save.before") == doubtful
+    #expect(isKept)
+
+    let next = try open(game)
+    #expect(!next.session.isSaveWhole)
+    try await next.play()
+    try await playOnForTwoLooks(next)
+    #expect(next.session.isSaveWhole && folder.names == ["moment", "save"], "it has settled")
+  }
+
+  @Test func theFirstGoodSaveStaysTheOneKeptWhenDoubtWasOnDisk() async throws {
+    let game = Data(pokeGame(atBoot: [], onA: [Poke(1, 0x22)]))
+    try folder.files.write(save: old, number: 1)
+    let good = folder.bytes("save")
+    try folder.files.keepSaveBefore()
+    try folder.files.write(save: Data(repeating: 0x33, count: old.count), number: 2)
+    try await saveAndLeaveAtOnce(game, try open(game, startsAgain: true))
+    let isKept = good != nil && folder.bytes("save.before") == good
+    #expect(isKept)
+  }
+
+  private func saveAndLeaveAtOnce(_ game: Data, _ screen: PretendScreen) async throws {
+    try await screen.play(10)
+    screen.session.input.touch(.a, at: screen.time)
+    try await screen.play(5)
+    #expect(screen.session.leaveForeground())
+    #expect(try kept(game).save?[1] == 0x22)
+  }
+
   @Test func anEmptyChipHasNothingToLoseAfterStartingAgain() async throws {
     let first = try open()
     try await first.play(10)

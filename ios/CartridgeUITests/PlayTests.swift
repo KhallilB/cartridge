@@ -185,7 +185,7 @@ final class PlayTests: XCTestCase {
   }
 
   /// The simulator can't be felt, so the app counts what it would have played.
-  @MainActor func testKeysAndTheCartridgeAreFeltAndAPauseIsNot() {
+  @MainActor func testKeysAndTheCartridgeAreFeltButNotBesideAController() {
     open("-pretend-controller")
     waitUntilPlaying()
     func felt() -> [Int] { ["presses", "releases", "knocks"].map(report) }

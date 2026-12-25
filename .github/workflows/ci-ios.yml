@@ -8,6 +8,13 @@ on:
       - "fixtures/shared/**"
       - "fixtures/play_test/**"
       - "src-tauri/src/emulator/**"
+      - "src-tauri/examples/moment_probe.rs"
+      - "src-tauri/build.rs"
+      - "src-tauri/wrapper.h"
+      - "src-tauri/Cargo.toml"
+      - "fixtures/homebrew/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/ci-ios.yml"
   push:
     branches: [main]
@@ -17,6 +24,13 @@ on:
       - "fixtures/shared/**"
       - "fixtures/play_test/**"
       - "src-tauri/src/emulator/**"
+      - "src-tauri/examples/moment_probe.rs"
+      - "src-tauri/build.rs"
+      - "src-tauri/wrapper.h"
+      - "src-tauri/Cargo.toml"
+      - "fixtures/homebrew/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/ci-ios.yml"
 
 concurrency:
@@ -31,6 +45,7 @@ jobs:
   test:
     name: Package Tests & Moments
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,10 +57,9 @@ jobs:
         run: |
           brew install cmake llvm
           echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
-          mkdir -p dist
       - name: Build the emulator
         run: ios/scripts/build-core.sh --self-test && ios/scripts/build-core.sh
       - name: Package tests
         run: swift test --package-path ios/CartridgeKit
       - name: A running game moves between desktop and iPhone
-        run: ios/scripts/check-moments.sh
+        run: CARTRIDGE_PROBE_ALL=1 ios/scripts/check-moments.sh

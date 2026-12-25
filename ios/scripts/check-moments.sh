@@ -2,13 +2,20 @@
 # Proves a running game moves between the desktop's emulator and the iPhone's.
 # Every build here writes a moment of each made-up game, and every build plays 60 frames on from it.
 # With CARTRIDGE_PROBE_BREAK=1 the Swift builds spoil one byte, and this must fail.
+# With CARTRIDGE_PROBE_ALL=1 it also fails when a build can't run here.
 set -euo pipefail
 
 ios=$(cd "$(dirname "$0")/.." && pwd)
 root=$(dirname "$ios")
 here=$(mktemp -d)
 simulator=
-trap '[ -z "$simulator" ] || xcrun simctl delete "$simulator"; rm -rf "$here"' EXIT
+passed=
+finish() {
+  [ -z "$simulator" ] || xcrun simctl delete "$simulator" || true
+  rm -rf "$here"
+  [ -n "$passed" ] || exit 1
+}
+trap finish EXIT
 export TZ=UTC SIMCTL_CHILD_TZ=UTC SIMCTL_CHILD_CARTRIDGE_PROBE_BREAK=${CARTRIDGE_PROBE_BREAK:-}
 
 games=(homebrew battery flash play-test)
@@ -19,19 +26,34 @@ stop() {
   exit 1
 }
 
+# An iPhone this Mac has a simulator for, on iOS 26 or later. CARTRIDGE_SIMULATOR names another.
+iphone() {
+  [ -z "${CARTRIDGE_SIMULATOR:-}" ] || { echo "$CARTRIDGE_SIMULATOR" && return; }
+  xcrun simctl list devices available | awk '
+    /^-- / { recent = ($2 == "iOS" && $3 >= 26); next }
+    recent && /iPhone/ { sub(/^ +/, ""); sub(/ \([0-9A-F-]+\) .*/, ""); print; exit }'
+}
+
+on_mac() { [ "$(uname)" = Darwin ]; }
+
 # Whether this machine can run the build at all. A build that then fails to compile stops the check.
 can_run() {
   local arch=${1#*-}
   if [ "$1" = swift-simulator ]; then
-    xcrun --sdk iphonesimulator --show-sdk-path >/dev/null 2>&1
+    on_mac && [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = 1 ] || return 1
+    [ -n "$(iphone 2>/dev/null)" ]
     return
   fi
   if [ "$arch" != "$(uname -m)" ]; then
-    arch "-$arch" /usr/bin/true 2>/dev/null || return 1
-    [[ $1 != rust-* ]] || rustup target list --installed | grep -q "^$arch-apple-darwin$" || return 1
+    on_mac && arch "-$arch" /usr/bin/true 2>/dev/null || return 1
   fi
-  [[ $1 != swift-* ]] || command -v swift >/dev/null
+  case $1 in
+  rust-*) ! on_mac || (cd "$root" && rustup target list --installed) | grep -q "^$(rust_target "$arch")$" ;;
+  swift-*) command -v swift >/dev/null ;;
+  esac
 }
+
+rust_target() { echo "${1/arm64/aarch64}-apple-darwin"; }
 
 swift_probe() { # options for swift build
   local options=(--package-path "$ios/CartridgeKit" -c release --product moment-probe "$@")
@@ -44,7 +66,8 @@ build_probe() {
   local arch=${1#*-} target=()
   case $1 in
   rust-*)
-    [ "$arch" = "$(uname -m)" ] || target=(--target "$arch-apple-darwin")
+    # Always named on a Mac, where cargo itself may be the Intel one.
+    ! on_mac || target=(--target "$(rust_target "$arch")")
     (cd "$root" && cargo build -p cartridge --example moment_probe --features made-up-games \
       --message-format json-render-diagnostics ${target[@]+"${target[@]}"}) |
       sed -n 's/.*"name":"moment_probe".*"executable":"\([^"]*\)".*/\1/p'
@@ -53,7 +76,7 @@ build_probe() {
     swift_probe --triple arm64-apple-ios26.0-simulator --sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)"
     ;;
   swift-*)
-    [ "$arch" = "$(uname -m)" ] || target=(--arch "$arch")
+    ! on_mac || target=(--arch "$arch")
     swift_probe ${target[@]+"${target[@]}"}
     ;;
   esac
@@ -69,18 +92,24 @@ probe() { # build, then what to ask it
   fi
 }
 
+# Swift links the core as it was last built, so bring it up to date.
+! on_mac || "$ios/scripts/build-core.sh" >&2 || stop "the emulator doesn't build"
+mkdir -p "$root/dist"
+
 ready=()
 for build in "${builds[@]}"; do
   can_run "$build" || continue
   build_probe "$build" >"$here/$build.path" || stop "$build doesn't build"
   [ -x "$(cat "$here/$build.path")" ] || stop "$build made no probe"
+  arch=${build#*-}
+  ! on_mac || [ "$(lipo -archs "$(cat "$here/$build.path")")" = "${arch/simulator/arm64}" ] ||
+    stop "$build was built for another processor"
   ready+=("$build")
 done
 [[ " ${ready[*]-} " == *" rust-"* && " ${ready[*]-} " == *" swift-"* ]] ||
   stop "needs a desktop build and an iPhone build, but this machine runs: ${ready[*]-none}"
 if [[ " ${ready[*]} " == *" swift-simulator "* ]]; then
-  kind=$(xcrun simctl list devicetypes | sed -n 's/^iPhone.*(\(com\.apple[^)]*\))$/\1/p' | tail -1)
-  simulator=$(xcrun simctl create cartridge-moments "$kind")
+  simulator=$(xcrun simctl create cartridge-moments "$(iphone)")
   xcrun simctl bootstatus "$simulator" -b >/dev/null
 fi
 
@@ -126,4 +155,6 @@ for writer in "${builds[@]}"; do
   done
 done
 [ $wrong = 0 ] || stop "a running game doesn't move between these builds"
+[ -z "${CARTRIDGE_PROBE_ALL:-}" ] || [ ${#ready[@]} = ${#builds[@]} ] || stop "not every build ran"
+passed=1
 echo "check-moments: a running game moves between: ${ready[*]}"

@@ -56,14 +56,14 @@ impl std::error::Error for EmulatorError {}
 pub struct CoreState(pub(super) Vec<u64>);
 
 impl CoreState {
-    /// As a [`Moment`](super::moment::Moment) keeps it. A core refuses one of the wrong length.
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        let word = |part: &[u8]| {
-            let mut whole = [0; 8];
-            whole[..part.len()].copy_from_slice(part);
-            u64::from_ne_bytes(whole)
+    /// As a [`Moment`](super::moment::Moment) keeps it. A part of a word is refused, not filled in.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EmulatorError> {
+        let (words, []) = bytes.as_chunks() else {
+            return Err(EmulatorError::StateRejected);
         };
-        Self(bytes.chunks(8).map(word).collect())
+        Ok(Self(
+            words.iter().map(|word| u64::from_ne_bytes(*word)).collect(),
+        ))
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {

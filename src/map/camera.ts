@@ -71,10 +71,14 @@ export const hasRoom = ({ zoom }: Camera, map: Rect, clear: Rect) => ({
   down: map.h * zoom > clear.h + 0.5,
 });
 
-/** Moves by some screen pixels, as far as the map's edges. Null when it is already there. */
+/** Moves by some screen pixels, up to the map's edges but never pulled back to them. Null when stuck. */
 export function pan(camera: Camera, map: Rect, clear: Rect, dx: number, dy: number) {
   const { cx, cy, zoom } = camera;
-  const next = keepOnMap({ cx: cx + dx / zoom, cy: cy + dy / zoom, zoom }, map, clear);
+  const asked = { cx: cx + dx / zoom, cy: cy + dy / zoom, zoom };
+  const kept = keepOnMap(asked, map, clear);
+  const along = (from: number, to: number, edge: number) =>
+    between(Math.min(from, edge), to, Math.max(from, edge));
+  const next = { cx: along(cx, asked.cx, kept.cx), cy: along(cy, asked.cy, kept.cy), zoom };
   return sameCamera(next, camera) ? null : next;
 }
 

@@ -242,6 +242,22 @@ describe("Moving the map", () => {
     expect(taken({ deltaX: 900 })).toBe(true);
   });
 
+  it("gives a downward scroll back to the panel after a step sideways", () => {
+    const { wheel, zoom } = open({ size: [40, 10] });
+    const taken = (init: WheelEventInit) => wheel(init).defaultPrevented;
+    zoom(0.5);
+    settle();
+    expect(taken({ deltaX: 1, deltaY: 30 })).toBe(false);
+    expect(taken({ deltaX: 12, deltaY: 4 })).toBe(true);
+    // At most one step too many. A finger never goes straight down, so each step also pans a bit.
+    const rest = Array.from({ length: 6 }, () => taken({ deltaX: 1, deltaY: 30 }));
+    expect(rest.slice(1)).toEqual([false, false, false, false, false]);
+    letGo();
+    // A long pan sideways outweighs a few steps that stray.
+    for (let i = 0; i < 6; i++) taken({ deltaX: 30, deltaY: 2 });
+    expect([1, 2, 3].map(() => taken({ deltaX: 1, deltaY: 30 }))).toEqual([true, true, true]);
+  });
+
   it("joins a pan to a zoom under way, and bends to a new zoom without stopping", () => {
     const { zoom, wheel } = open();
     zoom(1.5);
@@ -574,6 +590,64 @@ describe("Pinching", () => {
       expect(rest()?.zoom, why).toBe(2.5);
       cleanup();
     }
+  });
+
+  it("rests when the wheel shows that a pinch without an end is over", () => {
+    const lost = () => {
+      const map = open({ size: [40, 10] });
+      gesture(map.canvas, "gesturestart");
+      gesture(map.canvas, "gesturechange", 1.2);
+      pause();
+      expect(at().w / 640).toBeCloseTo(0.6, 9);
+      return map;
+    };
+    // WebKit sends no Ctrl and wheel during a pinch of its own, not even at the smallest zoom.
+    const pinched = lost();
+    pinched.wheel({ deltaY: 900, ctrlKey: true, ...spot });
+    letGo();
+    pinched.wheel({ deltaY: 900, ctrlKey: true, ...spot });
+    letGo();
+    expect(at().w / 640).toBe(0.5);
+    expect(pinched.wheel({ deltaY: 40 }).defaultPrevented).toBe(false);
+    cleanup();
+
+    const { wheel, canvas } = lost();
+    const steps = (count: number) =>
+      Array.from({ length: count }, () => {
+        const taken = wheel({ deltaY: 40 }).defaultPrevented;
+        act(() => vi.advanceTimersByTime(100));
+        return taken;
+      });
+    expect(steps(15)).not.toContain(false);
+    // The fingers were still there after all.
+    gesture(canvas, "gesturechange", 1.21);
+    expect(steps(15)).not.toContain(false);
+    expect(steps(10).at(-1)).toBe(false);
+    settle();
+    expect(at().w / 640).toBe(0.5);
+  });
+
+  it("pans from where a held pinch is, also beyond the map's edge", () => {
+    const { canvas, wheel, zoom } = open();
+    zoom(1.5);
+    for (let i = 0; i < 9; i++) wheel({ deltaX: 900, deltaY: 900 });
+    letGo();
+    gesture(canvas, "gesturestart");
+    gesture(canvas, "gesturechange", 0.7);
+    const { x, w } = at();
+    const gap = 320 - (x + w);
+    expect(gap).toBeGreaterThan(20);
+    const step = (deltaX: number) => {
+      wheel({ deltaX });
+      frame();
+      return at().x - x;
+    };
+    // Further out there is nothing, and back is only as far as the fingers go.
+    expect(step(10)).toBeCloseTo(0, 6);
+    expect(step(-6)).toBeCloseTo(6, 6);
+    gesture(canvas, "gestureend", 0.7);
+    settle();
+    expect(at().x + at().w).toBeGreaterThanOrEqual(320);
   });
 
   it("goes back to rest without a jump when a pan follows a pinch at the edge", () => {

@@ -340,7 +340,7 @@ public struct ControllerMap: Codable, Equatable, Sendable { public static let ni
 public struct InputMixer { public init()
   public mutating func touch(_: KeySet, at time: Double)        // a tap lasts at least 0.080 s
   public mutating func pad(_: PadState?, map: ControllerMap)
-  public mutating func holdUntilReleased()          // ignore everything until all buttons are up
+  public mutating func holdUntilReleased()          // the screen, controller and keyboard each wait until let go
   public mutating func keys(at time: Double) -> KeySet; public var actions: Set<AppAction> { get } }
 ```
 
@@ -359,10 +359,10 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
 
 ```swift
 @MainActor @Observable public final class GameSession {
-  public init(game: Data, files: SaveFiles)
+  public init(game: Data, files: SaveFiles) throws   // a file that can't be read stops it, so no blank save replaces it
   public var input: InputMixer                    // the screen and the watcher write here
   public private(set) var state: State            // .playing, .paused(PauseReason)
-  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside
+  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside, .notKept
   public func resume(); public func pause(_ reason: PauseReason)
   public var speed: Int                           // 1, 2, 4
   public func leaveForeground()                   // returns after the files are written
@@ -373,11 +373,13 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public nonisolated let sound: SoundRing }       // already stretched to the speaker's rate
 public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft, leftApp }
 public struct SaveFiles: Sendable { public init(folder: URL)
-  public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
-  public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
+  public func write(save: Data) throws; public func write(moment: Moment) throws   // one folder for each game
+  public func load(gameSHA256: Data) throws -> Loaded }        // sets damaged files aside, never deletes them
 ```
 
-`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.
+`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back. The moment is written first, since it holds the save too.
+
+The save is written when the app stops being in front, not every two seconds as on the desktop. A crash in the middle of play loses that sitting's progress.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

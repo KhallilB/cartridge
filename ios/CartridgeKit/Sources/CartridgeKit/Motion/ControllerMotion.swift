@@ -217,7 +217,7 @@ public struct ControllerMotion: Sendable {
 
   /// Less motion keeps the meaning and drops the journey. Only a finger still moves the cartridge.
   private mutating func finish() -> Bool {
-    (pitch.target, yaw.target) = (0, 0)
+    steer()
     (mustKnock, isStale) = (false, false)
     for axis in axes { self[keyPath: axis].step(1, reduced: true) }
     for index in sink.indices { sink[index].step(1, reduced: true) }

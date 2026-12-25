@@ -433,4 +433,17 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     _ = motion.advance(1.0 / 60, reduced: true)
     #expect(motion.pose.sink == pose.sink)
   }
+
+  @Test func withLessMotionTheBodyStillLeansAtOnce() {
+    var film = Film()
+    film.motion.hold([.r, .right], roundKey: false)
+    var motion = film.motion
+    film.play(1.5)
+    _ = motion.advance(1.0 / 60, reduced: true)
+    #expect(motion.pose.yaw > 0.01 && motion.pose.pitch < -0.004)
+    #expect(motion.pose.yaw == film.motion.pose.yaw && motion.pose.pitch == film.motion.pose.pitch)
+    motion.hold([], roundKey: false)
+    _ = motion.advance(1.0 / 60, reduced: true)
+    #expect(motion.pose.yaw == 0 && motion.pose.pitch == 0)
+  }
 }

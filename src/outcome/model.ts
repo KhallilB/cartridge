@@ -178,9 +178,9 @@ export function withTitles(
   };
 }
 
-const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
+export const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === "string";
 
-function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
+export function each<T>(raw: unknown, parse: (item: unknown) => T | null): readonly T[] | null {
   if (!Array.isArray(raw)) return null;
   const items: T[] = [];
   for (const item of raw) {
@@ -202,7 +202,7 @@ function readPart(raw: unknown): OutcomePart | null {
   return isTextOrNull(label) ? { text, field, label } : null;
 }
 
-function readPicture(raw: unknown): OutcomePicture | null {
+export function readPicture(raw: unknown): OutcomePicture | null {
   if (!isObj(raw) || typeof raw.set !== "string" || !isCount(raw.id)) return null;
   if (typeof raw.label !== "string" || !isTextOrNull(raw.field)) return null;
   return { set: raw.set, id: raw.id, label: raw.label, field: raw.field };
@@ -217,7 +217,7 @@ function readPiece(raw: unknown): OutcomePiece | null {
   return { picture, title, details };
 }
 
-const readRef = (raw: unknown): RecordRef | null =>
+export const readRef = (raw: unknown): RecordRef | null =>
   isObj(raw) && typeof raw.schema_id === "string" && typeof raw.id === "string"
     ? { schema_id: raw.schema_id, id: raw.id }
     : null;
@@ -225,7 +225,7 @@ const readRef = (raw: unknown): RecordRef | null =>
 const readDirection = (raw: unknown): Direction | null =>
   DIRECTIONS.find((direction) => direction === raw) ?? null;
 
-function readReach(raw: unknown): Reach | null {
+export function readReach(raw: unknown): Reach | null {
   if (!isObj(raw) || !isCount(raw.squares)) return null;
   const directions = each(raw.directions, readDirection);
   return directions ? { squares: raw.squares, directions } : null;
@@ -251,8 +251,10 @@ const readShared = (raw: unknown): Shared | null => {
 const readText = (raw: unknown): string | null => (typeof raw === "string" ? raw : null);
 
 /** Undefined when it is missing or null, and null when it can't be read. */
-const optional = <T>(raw: unknown, read: (value: unknown) => T | null): T | null | undefined =>
-  (raw ?? null) === null ? undefined : read(raw);
+export const optional = <T>(
+  raw: unknown,
+  read: (value: unknown) => T | null,
+): T | null | undefined => ((raw ?? null) === null ? undefined : read(raw));
 
 function readOutcome(raw: unknown): Outcome | null {
   if (!isObj(raw)) return null;

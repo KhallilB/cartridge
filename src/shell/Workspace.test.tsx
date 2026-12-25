@@ -162,18 +162,9 @@ describe("landing", () => {
     await waitFor(() => expect(document.activeElement).toBe(message()));
   });
 
-  it("starts another project on its own first map", async () => {
+  it("starts another project on its own first map, with nobody picked", async () => {
     const capabilities = [{ kind: "map_view", available: true, reason: null }] as const;
-    const client = twoProjects({ capabilities });
-    const invoke = client.invokeCommand;
-    client.invokeCommand = async (name, params) => {
-      const reply = await invoke(name, params);
-      if (name !== "entity_search" || params.schema_id !== "maps") return reply;
-      // The chooser is all this needs, so the maps have names and no art.
-      const items = ["Lower Stair", "Hold"].map((label) => ({ id: label, label }));
-      return { ...(reply as object), items, total: items.length };
-    };
-    render(<App client={client} initialProjectId="fake-dungeon" />);
+    render(<App client={twoProjects({ capabilities })} initialProjectId="fake-dungeon" />);
     await screen.findByRole("heading", { name: "Lantern Keep · Original" });
     fireEvent.click(tool("Map"));
     const map = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
@@ -181,12 +172,15 @@ describe("landing", () => {
     map().focus();
     fireEvent.input(map(), { target: { value: "hold" }, inputType: "insertText" });
     fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
-    expect(map().value).toBe("Hold");
+    fireEvent.click(await screen.findByRole("button", { name: /^Door/ }));
+    expect(screen.getByRole("button", { name: /^Door/, pressed: true })).toBeTruthy();
 
     fireEvent.click(tool("Library"));
     fireEvent.click(await screen.findByRole("button", { name: "Open Tide Keep" }));
     await screen.findByRole("heading", { name: "Tide Keep · Original" });
     await waitFor(() => expect(map().value).toBe("Lower Stair"));
+    await screen.findByRole("button", { name: /MOSS WARDEN/ });
+    expect(screen.queryByRole("button", { pressed: true, name: /\(\d+, \d+\)/ })).toBeNull();
   });
 });
 

@@ -1,28 +1,27 @@
 import { type KeyboardEvent, type MouseEvent, useEffect, useRef } from "react";
-import {
-  type DecodedMapImage,
-  METATILE_PX,
-  type MapEventMarker,
-  hitTestMapEvent,
-} from "./mapModel";
+import { type MapMark, markKey } from "./look";
+import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 
 export interface MapCanvasProps {
-  readonly mapId: string;
+  readonly name: string;
   readonly image: DecodedMapImage;
-  readonly events: readonly MapEventMarker[];
-  readonly selectedEventId: string | null;
+  readonly marks: readonly MapMark[];
+  readonly pickedKey: string | null;
   readonly scale: number;
-  readonly onSelectEvent: (event: MapEventMarker | null) => void;
+  readonly onPick: (mark: MapMark | null) => void;
+  readonly onSquare: (x: number, y: number) => void;
 }
 export function MapCanvas({
-  mapId,
+  name,
   image,
-  events,
-  selectedEventId,
+  marks,
+  pickedKey,
   scale,
-  onSelectEvent,
+  onPick,
+  onSquare,
 }: MapCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const picked = marks.find((mark) => markKey(mark) === pickedKey);
   const [width, height] = [image.widthPx * scale, image.heightPx * scale];
 
   useEffect(() => {
@@ -47,11 +46,14 @@ export function MapCanvas({
       );
       ctx.drawImage(offscreen, 0, 0, width, height);
     }
-    const [box, size] = [METATILE_PX * scale, Math.max(2, METATILE_PX * scale - 2)];
-    const lead = getComputedStyle(canvas).getPropertyValue("--kb-color-ring").trim() || "#3b66f5";
-    for (const ev of events) {
-      const selected = ev.id === selectedEventId;
-      const [x, y] = [ev.x * box + 1, ev.y * box + 1];
+    const box = METATILE_PX * scale;
+    const lead = getComputedStyle(canvas).color;
+    // Whoever is picked goes last, so nobody else on the square covers the ring.
+    for (const mark of marks.filter((each) => each !== picked).concat(picked ?? [])) {
+      const selected = mark === picked;
+      // Only people fill their square, so a door or a sign reads as something smaller.
+      const inset = mark.kind === "person" ? 1 : box / 4;
+      const [x, y, size] = [mark.x * box + inset, mark.y * box + inset, box - 2 * inset];
       ctx.lineWidth = selected ? 2 : 1;
       ctx.strokeStyle = selected ? lead : "rgba(255, 255, 255, 0.85)";
       ctx.strokeRect(x, y, size, size);
@@ -63,28 +65,31 @@ export function MapCanvas({
         ctx.restore();
       }
     }
-  }, [events, height, image, scale, selectedEventId, width]);
+  }, [height, image, marks, picked, scale, width]);
 
   const handleClick = (e: MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const x = rect.width > 0 ? (e.clientX - rect.left) * (width / rect.width) : 0;
-    const y = rect.height > 0 ? (e.clientY - rect.top) * (height / rect.height) : 0;
-    onSelectEvent(hitTestMapEvent(events, x, y, scale));
+    if (!rect.width || !rect.height) return;
+    const [across, down] = [image.widthPx / METATILE_PX, image.heightPx / METATILE_PX];
+    onSquare(
+      Math.floor(((e.clientX - rect.left) / rect.width) * across),
+      Math.floor(((e.clientY - rect.top) / rect.height) * down),
+    );
   };
   const handleKeyDown = (e: KeyboardEvent<HTMLCanvasElement>) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (!events.some((ev) => ev.id === selectedEventId)) return;
+      if (!picked) return;
       e.preventDefault();
-      return onSelectEvent(null);
+      return onPick(null);
     }
     const delta = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key] ?? 0;
-    if (!delta || events.length === 0) return;
+    if (!delta || marks.length === 0) return;
     e.preventDefault();
-    const idx = events.findIndex((ev) => ev.id === selectedEventId);
-    onSelectEvent(events[idx < 0 ? 0 : (idx + delta + events.length) % events.length] ?? null);
+    const idx = marks.findIndex((mark) => mark === picked);
+    onPick(marks[idx < 0 ? 0 : (idx + delta + marks.length) % marks.length] ?? null);
   };
 
   return (
@@ -94,7 +99,7 @@ export function MapCanvas({
       height={height}
       tabIndex={0}
       className="crt-map-canvas"
-      aria-label={`Map ${mapId} (${image.widthPx / METATILE_PX}x${image.heightPx / METATILE_PX}, ${events.length} events)`}
+      aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
       onClick={handleClick}
       onKeyDown={handleKeyDown}
     />

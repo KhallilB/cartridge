@@ -406,7 +406,6 @@ export function App({
                   client={client}
                   projectId={project.id}
                   headRev={headRev}
-                  schemas={ready.schemas}
                   store={heldMap.store}
                   onSelectLinkedEntity={openEntity}
                 />

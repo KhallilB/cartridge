@@ -2,86 +2,101 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MapCanvas } from "./MapCanvas";
-import type { MapEventMarker } from "./mapModel";
+import type { MapMark } from "./look";
 
 afterEach(cleanup);
 
 const IMAGE = { widthPx: 32, heightPx: 32, pixels: new Uint8ClampedArray(32 * 32 * 4) };
-const EVENTS: readonly MapEventMarker[] = [
-  {
-    id: "0:0:0",
-    mapId: "0:0",
-    localId: 1,
-    graphicsId: 1,
-    x: 0,
-    y: 0,
-    trainerType: 0,
-    trainerRange: 0,
-    scriptPtr: 0,
-    scriptOffset: 0,
-    linkedTrainerId: null,
-  },
-  {
-    id: "0:0:1",
-    mapId: "0:0",
-    localId: 2,
-    graphicsId: 2,
-    x: 1,
-    y: 1,
-    trainerType: 1,
-    trainerRange: 2,
-    scriptPtr: 0x08001000,
-    scriptOffset: 0x1000,
-    linkedTrainerId: "7",
-  },
-];
+const mark = (id: string, x: number): MapMark => ({
+  kind: "person",
+  name: `Person ${id}`,
+  x,
+  y: x,
+  record: { schema_id: "people", id },
+  leads_to: null,
+  note: null,
+});
+const MARKS = [mark("1", 0), mark("2", 1)];
 
 describe("MapCanvas keyboard navigation", () => {
-  it("cycles events with arrow keys and clears selection with Escape", () => {
-    const onSelectEvent = vi.fn();
+  it("cycles marks with arrow keys and clears the pick with Escape", () => {
+    const onPick = vi.fn();
     const { rerender } = render(
       <MapCanvas
-        mapId="0:0"
+        name="Deck"
         image={IMAGE}
-        events={EVENTS}
-        selectedEventId={null}
+        marks={MARKS}
+        pickedKey={null}
         scale={2}
-        onSelectEvent={onSelectEvent}
+        onPick={onPick}
+        onSquare={() => {}}
       />,
     );
 
-    const canvas = screen.getByLabelText(/Map 0:0/);
+    const canvas = screen.getByLabelText(/Map of Deck, 2 by 2 squares/);
     fireEvent.keyDown(canvas, { key: "ArrowDown" });
-    expect(onSelectEvent).toHaveBeenLastCalledWith(EVENTS[0]);
+    expect(onPick).toHaveBeenLastCalledWith(MARKS[0]);
 
     rerender(
       <MapCanvas
-        mapId="0:0"
+        name="Deck"
         image={IMAGE}
-        events={EVENTS}
-        selectedEventId="0:0:0"
+        marks={MARKS}
+        pickedKey="people#1"
         scale={2}
-        onSelectEvent={onSelectEvent}
+        onPick={onPick}
+        onSquare={() => {}}
       />,
     );
     fireEvent.keyDown(canvas, { key: "ArrowRight" });
-    expect(onSelectEvent).toHaveBeenLastCalledWith(EVENTS[1]);
+    expect(onPick).toHaveBeenLastCalledWith(MARKS[1]);
 
     rerender(
       <MapCanvas
-        mapId="0:0"
+        name="Deck"
         image={IMAGE}
-        events={EVENTS}
-        selectedEventId="0:0:1"
+        marks={MARKS}
+        pickedKey="people#2"
         scale={2}
-        onSelectEvent={onSelectEvent}
+        onPick={onPick}
+        onSquare={() => {}}
       />,
     );
     fireEvent.keyDown(canvas, { key: "ArrowUp" });
-    expect(onSelectEvent).toHaveBeenLastCalledWith(EVENTS[0]);
+    expect(onPick).toHaveBeenLastCalledWith(MARKS[0]);
 
     // Used here, so it must not also stop the agent.
     expect(fireEvent.keyDown(canvas, { key: "Escape" })).toBe(false);
-    expect(onSelectEvent).toHaveBeenLastCalledWith(null);
+    expect(onPick).toHaveBeenLastCalledWith(null);
   });
+});
+
+it("draws whoever is picked last, so nobody else on the square covers the ring", () => {
+  const widths: number[] = [];
+  const context = {
+    lineWidth: 0,
+    strokeRect: () => widths.push(context.lineWidth),
+    clearRect: () => {},
+    drawImage: () => {},
+    fillRect: () => {},
+    putImageData: () => {},
+    restore: () => {},
+    save: () => {},
+  };
+  const getContext = vi
+    .spyOn(HTMLCanvasElement.prototype, "getContext")
+    .mockReturnValue(context as unknown as null);
+  render(
+    <MapCanvas
+      name="Deck"
+      image={IMAGE}
+      marks={[mark("1", 0), mark("2", 0), mark("3", 0)]}
+      pickedKey="people#1"
+      scale={2}
+      onPick={() => {}}
+      onSquare={() => {}}
+    />,
+  );
+  getContext.mockRestore();
+  expect(widths).toEqual([1, 1, 2]);
 });

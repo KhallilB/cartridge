@@ -18,6 +18,7 @@ import Testing
     let control: CartridgeControl
     var drawn: ControllerFrames
     private(set) var outs = 0, questions = 0
+    var isAsking = false
 
     init(isAttached: Bool = false) {
       let screen = Screen.tall
@@ -29,6 +30,7 @@ import Testing
       control.onOut = { [unowned self] in outs += 1 }
       control.onAsk = { [unowned self] in questions += 1 }
       control.onMove = { [unowned self] in drawn.move($0) }
+      control.isAsking = { [unowned self] in isAsking }
       control.liftShown = { [unowned self] in drawn.cartridge.lift }
     }
 
@@ -87,6 +89,24 @@ import Testing
     hand.control.letGo()
     hand.play()
     #expect(!hand.control.isOut && hand.outs == 1 && hand.questions == 1)
+  }
+
+  /// It takes a moment before the question covers the screen.
+  @Test func aFingerUnderTheQuestionTakesHoldOfNothing() {
+    let hand = Hand()
+    hand.pullOut()
+    hand.control.pressIn()
+    hand.play()
+    hand.isAsking = true
+    hand.pull(40)
+    #expect(!hand.control.isUp && !hand.control.isOut)
+    hand.isAsking = false
+    hand.control.pull(to: -60)
+    hand.control.letGo()
+    hand.play()
+    #expect(!hand.control.isOut && hand.outs == 1 && hand.questions == 1, "nor once it is answered")
+    hand.pullOut()
+    #expect(hand.control.isOut && hand.outs == 2, "a new finger does")
   }
 
   @Test func theRightStickPressesItInOnlyWhenItIsOut() {

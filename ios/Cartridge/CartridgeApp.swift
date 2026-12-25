@@ -68,6 +68,7 @@ import SwiftUI
     }
     cartridge.onOut = { [weak self] in self?.pause(.out) }
     cartridge.onAsk = { [weak self] in self?.ask() }
+    cartridge.isAsking = { [weak self] in self?.isAsking ?? false }
   }
 
   func open() async {

@@ -14,6 +14,8 @@ import Observation
   @ObservationIgnored public var onMove: (CartridgeMove) -> Void = { _ in }
   /// How high it is drawn now, in lifts.
   @ObservationIgnored public var liftShown: () -> Double = { 0 }
+  /// The question is open.
+  @ObservationIgnored public var isAsking: () -> Bool = { false }
   /// Decides where it goes.
   @ObservationIgnored public private(set) var seat = CartridgeSeat()
   @ObservationIgnored private var pull: CartridgePull?
@@ -36,6 +38,7 @@ import Observation
 
   /// `points` is how far it rises in one lift.
   public func grab(at y: CGFloat, points: CGFloat) {
+    guard !isAsking() else { return }
     pull = CartridgePull(at: y, lift: liftShown(), points: points)
     follow()
   }

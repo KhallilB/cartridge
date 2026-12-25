@@ -12,6 +12,7 @@ public struct Resampler {
   public mutating func process(
     _ input: UnsafeBufferPointer<Int16>, ratio: Double, into output: UnsafeMutableBufferPointer<Int16>
   ) -> Int {
+    precondition(ratio > 0)
     let pairs = input.count / 2
     guard pairs > 0 else { return 0 }
     var written = 0

@@ -97,7 +97,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     let layout = screen.layout()
     for (index, size) in [(4, arrow), (5, arrow), (6, arrow), (7, arrow), (10, round)] {
       let key = layout.scene.keys[index]
-      let onTable = (CGFloat(key.half.x) * 300, CGFloat(key.half.y * cos(ControllerScene.tilt)) * 300)
+      let onTable = (CGFloat(key.half.x) * 262, CGFloat(key.half.y * cos(ControllerScene.tilt)) * 262)
       #expect(abs(onTable.0 - size.width) < 0.05 && abs(onTable.1 - size.height) < 0.05, "\(index): \(onTable)")
       func shown(_ x: Float, _ y: Float) -> CGPoint {
         layout.scene.onScreen(key.centre + SIMD2(x, y) * key.half, in: layout.sceneFrame)
@@ -219,18 +219,20 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
 
   @Test(arguments: Screen.all)
   func tracesDontCrossOnTheirWayIntoTheDock(screen: Screen) {
-    let scene = screen.layout().scene
-    let traces = [5, 9, 6, 7, 4, 2, 3, 1, 8, 0].map { scene.traces[$0] }
-    #expect(traces.count == 10)
-    for (left, right) in zip(traces, traces.dropFirst()) {
-      #expect(left.lane < right.lane)
-      #expect(left.pin < right.pin)
-    }
-    for (index, trace) in traces.enumerated() {
-      for (other, lane) in traces.enumerated() where other != index {
-        // Another trace stands in the way if it is still in its lane at this height.
-        let isBetween = lane.lane > min(trace.lane, trace.pin) && lane.lane < max(trace.lane, trace.pin)
-        #expect(!(isBetween && lane.run >= trace.run), "\(index) crosses \(other)")
+    for (scale, lift) in settings {
+      let scene = screen.layout(scale: scale, lift: lift).scene
+      let (traces, dock) = (scene.traces.sorted { $0.start.x < $1.start.x }, scene.dock.y)
+      #expect(traces.count == 10)
+      for (left, right) in zip(traces, traces.dropFirst()) { #expect(left.pin < right.pin) }
+      for (index, trace) in traces.enumerated() {
+        for (other, crossed) in traces.enumerated() where other != index {
+          // Another trace stands in the way where it goes up through this one.
+          for (x, from) in [(crossed.start.x, crossed.start.y), (crossed.pin, dock)] {
+            let isBetween = x > min(trace.start.x, trace.pin) && x < max(trace.start.x, trace.pin)
+            let isReached = min(from, crossed.run) <= trace.run && max(from, crossed.run) >= trace.run
+            #expect(!(isBetween && isReached), "\(index) crosses \(other) at \(scale), \(lift)")
+          }
+        }
       }
     }
   }

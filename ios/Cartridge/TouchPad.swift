@@ -119,7 +119,9 @@ final class TouchPadView: UIView {
     let scene = layout.scene
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    body.path = outline(scene.bodyCentre, scene.bodyHalf, corner: scene.bodyCorner, shoulder: scene.shoulder)
+    body.path = outline(
+      scene.bodyCentre, scene.bodyHalf, height: ControllerScene.bodyTop, corner: scene.bodyCorner,
+      shoulder: scene.shoulder)
     for (index, key) in scene.keys.enumerated() {
       keys[index].path = outline(key.centre, key.half, corner: key.corner, angle: key.angle)
       labels[index].attributedText = index < 10 ? Self.mark(Self.marks[index]) : nil
@@ -137,9 +139,10 @@ final class TouchPadView: UIView {
     CATransaction.commit()
   }
 
-  /// A rounded shape lying on the scene's table. Beyond `shoulder`, its top falls at 10°.
+  /// A rounded shape `height` above the scene's table. Beyond `shoulder`, its top falls at 10°.
   private func outline(
-    _ centre: SIMD2<Float>, _ half: SIMD2<Float>, corner: Float, angle: Float = 0, shoulder: Float = .infinity
+    _ centre: SIMD2<Float>, _ half: SIMD2<Float>, height: Float = ControllerScene.keyTop, corner: Float,
+    angle: Float = 0, shoulder: Float = .infinity
   ) -> CGPath {
     let points = (0..<36).map { step in
       let turn = Float(step / 9 * 90) + Float(step % 9) * 90 / 8
@@ -149,7 +152,7 @@ final class TouchPadView: UIView {
       if step < 18 { point.y -= max(0, abs(point.x) - shoulder) * tan(10 * .pi / 180) }
       let turned = SIMD2(
         point.x * cos(angle) - point.y * sin(angle), point.x * sin(angle) + point.y * cos(angle))
-      return layout!.scene.onScreen(centre + turned, in: layout!.sceneFrame)
+      return layout!.scene.onScreen(centre + turned, height: height, in: layout!.sceneFrame)
     }
     let path = CGMutablePath()
     path.addLines(between: points)

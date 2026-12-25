@@ -258,9 +258,9 @@ public struct ControllerLayout: Equatable, Sendable {
   public let dpad: Pad; public let keys: [KeyArea]; public let roundKey: CGRect
   public let scene: ControllerScene }             // what the renderer draws, in scene units
 public struct ControllerScene: Equatable, Sendable { public struct Key: Equatable, Sendable { public let key: KeySet; public let centre, half: SIMD2<Float>; public let angle, corner: Float }
-  public struct Trace: Equatable, Sendable { public let lane, run, pin: Float }   // the dock is above the keys here, so a trace turns three times
+  public struct Trace: Equatable, Sendable { public let start: SIMD2<Float>; public let run, pin: Float }   // straight from its key's edge to run, across to pin, into the dock
   public let keys: [Key]; public let traces: [Trace]; public let bodyCentre, bodyHalf, dock: SIMD2<Float>; public let bodyCorner, halfWidth, shoulder: Float
-  public func onScreen(_ point: SIMD2<Float>, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
+  public func onScreen(_ point: SIMD2<Float>, height: Float = keyTop, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
 public struct TouchTracker { public init(layout: ControllerLayout)
   public mutating func began(_ id: Int, at: CGPoint)
   public mutating func moved(_ id: Int, to: CGPoint)

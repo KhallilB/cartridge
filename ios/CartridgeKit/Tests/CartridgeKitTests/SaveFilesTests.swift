@@ -107,6 +107,24 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     #expect(kept.save == new && kept.saveSetAside)
   }
 
+  @Test func aFailedWriteTakesUpNoSpace() throws {
+    // A folder can't be replaced by a file, so the last step fails.
+    for name in ["save", "moment"] {
+      try FileManager.default.createDirectory(
+        at: folder.url.appending(path: name), withIntermediateDirectories: true)
+    }
+    #expect(throws: (any Error).self) { try folder.files.write(save: new, number: 1) }
+    #expect(throws: (any Error).self) { try folder.files.write(moment: moment(save: new), number: 1) }
+    #expect(folder.names == ["moment", "save"])
+  }
+
+  @Test func aWriteTheAppDiedInTakesUpNoSpaceLater() throws {
+    try folder.files.write(save: old, number: 1)
+    for name in ["save.new", "moment.new"] { try Data(count: 9).write(to: folder.url.appending(path: name)) }
+    #expect(try folder.files.load(gameSHA256: game).save == old)
+    #expect(folder.names == ["save"])
+  }
+
   @Test func aGameWithoutASaveStillGoesOn() throws {
     try folder.files.write(moment: moment(save: Data()), number: 1)
     let kept = try folder.files.load(gameSHA256: game)
@@ -126,6 +144,9 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: moment(save: large), number: 1) }
     #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: large, number: 1) }
     #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: Data(), number: 1) }
+    var withoutAState = moment(save: old)
+    withoutAState.state = Data()
+    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: withoutAState, number: 1) }
     #expect(folder.names.isEmpty)
   }
 

@@ -45,9 +45,9 @@ public struct SaveFiles: Sendable {
     try write(save, number: number, as: Self.save)
   }
 
-  /// Refuses a moment too large to be read back.
+  /// Refuses a moment that couldn't be read back.
   public func write(moment: Moment, number: UInt64) throws {
-    guard moment.save.count <= Moment.maxSaveBytes, moment.state.count <= Moment.maxStateBytes else {
+    guard moment.save.count <= Moment.maxSaveBytes, (1...Moment.maxStateBytes).contains(moment.state.count) else {
       throw Failure.tooLarge
     }
     try write(moment.bytes, number: number, as: Self.moment)
@@ -57,6 +57,7 @@ public struct SaveFiles: Sendable {
   public func load(gameSHA256: Data) throws -> Loaded {
     // Both are read before anything moves, so a failure here loses no news of damage.
     let (saveFile, momentFile) = (try read(Self.save), try read(Self.moment))
+    for kind in [Self.save, Self.moment] { unlink(newFile(kind).path) }
     var loaded = Loaded()
     var momentGoesTo: String?
     var saveIsOnlyInMoment = false
@@ -137,28 +138,32 @@ public struct SaveFiles: Sendable {
     let new = newFile(kind)
     let numbered = withUnsafeBytes(of: number.littleEndian) { Data($0) } + content
     let bytes = kind.magic + Data(SHA256.hash(data: numbered)) + numbered
-    #if canImport(Darwin)
+    do {
       try bytes.write(to: new, options: .completeFileProtectionUntilFirstUserAuthentication)
-    #else
-      try bytes.write(to: new)
-    #endif
-    let file = try FileHandle(forWritingTo: new)
-    try file.synchronize()
-    try file.close()
+      let file = try FileHandle(forWritingTo: new)
+      try file.synchronize()
+      try file.close()
+    } catch {
+      // Half a file could take the space the next one needs.
+      unlink(new.path)
+      throw error
+    }
   }
 
   private func putInPlace(_ kind: Kind) throws {
-    guard rename(newFile(kind).path, folder.appending(path: kind.name).path) == 0 else { throw Failure.system(errno) }
+    guard rename(newFile(kind).path, folder.appending(path: kind.name).path) == 0 else {
+      let failure = Failure.system(errno)
+      unlink(newFile(kind).path)
+      throw failure
+    }
   }
 
   private func newFile(_ kind: Kind) -> URL { folder.appending(path: "\(kind.name).new") }
 
   private func makeFolder() throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    #if canImport(Darwin)
-      var (folder, values) = (folder, URLResourceValues())
-      values.isExcludedFromBackup = true
-      try folder.setResourceValues(values)
-    #endif
+    var (folder, values) = (folder, URLResourceValues())
+    values.isExcludedFromBackup = true
+    try folder.setResourceValues(values)
   }
 }

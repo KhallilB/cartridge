@@ -78,6 +78,39 @@ private let good: [UInt8] = [0x11, 0x11], half: [UInt8] = [0x22, 0x11], whole: [
     return inTheWay
   }
 
+  // MARK: Whether the save is known to be whole
+
+  @Test func halfwayThroughASaveNothingSaysItIsWhole() async throws {
+    let screen = try await openMidSave()
+    #expect(!screen.session.isSaveWhole)
+    stop(screen, byLeaving: false)
+    #expect(try bytes(in: "save") == half)
+    #expect(!screen.session.isSaveWhole, "being on disk doesn't make it whole")
+  }
+
+  @Test func justAfterASaveItIsTooSoonToSayItIsWhole() async throws {
+    let screen = try await openMidSave()
+    try await step(.b, screen)
+    #expect(!screen.session.isSaveWhole)
+    try await look(screen, times: 1)
+    stop(screen, byLeaving: true)
+    #expect(try bytes(in: "save") == whole)
+    #expect(!screen.session.isSaveWhole, "one look proves nothing")
+  }
+
+  @Test func aSaveThatHasSettledIsWhole() async throws {
+    try folder.files.write(save: save(0x11, 0x11), number: 1)
+    let screen = try open()
+    #expect(screen.session.isSaveWhole, "the game was opened with it")
+    try await screen.play(5)
+    try await step(.a, screen)
+    try await step(.b, screen)
+    try await look(screen)
+    #expect(screen.session.isSaveWhole)
+    stop(screen, byLeaving: false)
+    #expect(screen.session.isSaveWhole)
+  }
+
   @Test func aPauseWithRoomForOnlyAHalfMadeSaveLeavesTheGoodOne() async throws {
     let screen = try await openMidSave()
     _ = try leaveNoRoomForTheMoment()

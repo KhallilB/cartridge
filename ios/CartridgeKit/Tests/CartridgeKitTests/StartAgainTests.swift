@@ -92,7 +92,7 @@ import Testing
     let first = try open(game)
     first.session.input.touch(.a, at: 0)
     try await first.play(20)
-    #expect(!first.session.hasSave)
+    #expect(!first.session.hasSave && first.session.isSaveWhole, "there is nothing to lose")
     #expect(first.session.leaveForeground())
     let again = try open(game, startsAgain: true)
     #expect(again.colour != first.colour)
@@ -130,6 +130,7 @@ import Testing
     #expect(again.session.leaveForeground())
     let isStillThere = good != nil && folder.bytes("save.before") == good
     #expect(isStillThere, "staying the same doesn't make it whole")
+    #expect(!again.session.isSaveWhole)
   }
 
   /// When only the moment has the newest save, that is on disk by itself before the game runs.

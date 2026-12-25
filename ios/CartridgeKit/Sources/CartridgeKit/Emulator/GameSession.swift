@@ -121,6 +121,12 @@ public enum PauseReason: Equatable, Sendable {
     return save.prefix(save.count / 512 * 512).contains { $0 != 0xFF }
   }
 
+  /// Whether the save as it is now is surely a finished one. If not, starting again from it could lose it.
+  public var isSaveWhole: Bool {
+    guard let save = loop.withCore({ $0.save }) else { return true }
+    return keeper.isWhole(save)
+  }
+
   /// Pauses, lets go of every key and returns once the save and the moment are on disk. False if one isn't.
   /// Call it before opening the same game again.
   @discardableResult public func leaveForeground() -> Bool {

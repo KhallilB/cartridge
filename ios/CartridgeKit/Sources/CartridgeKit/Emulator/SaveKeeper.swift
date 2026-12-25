@@ -34,12 +34,14 @@ final class SaveKeeper: Sendable {
       let isSame = save == onDisk
       // Writing it beside its moment would make it look like one the game goes on from.
       if isSame, standing == .doubtful { return }
-      // Matching one look isn't enough. It may have been a frame ago.
-      let isSettled = save == agreed || isSame && standing == .settled
+      let isSettled = isWhole(save)
       if isSettled || isLeaving || !momentFailed {
         write(save, isSettled: isSettled, evenAlone: isLeaving, to: files)
       }
     }
+
+    /// Matching one look isn't enough. It may have been a frame ago.
+    func isWhole(_ save: Data) -> Bool { save == agreed || save == onDisk && standing == .settled }
 
     /// `evenAlone` writes a half-made save even if the good one before it can't be kept.
     private mutating func write(_ save: Data, isSettled: Bool, evenAlone: Bool = false, to files: SaveFiles) {
@@ -74,6 +76,9 @@ final class SaveKeeper: Sendable {
 
   /// Whether the last write of the save or of the moment failed.
   var isFailing: Bool { failed.load(ordering: .acquiring) }
+
+  /// Whether this save is known to be a finished one. Waits for any write still going on.
+  func isWhole(_ save: Data) -> Bool { queue.sync { record.withLock { $0.isWhole(save) } } }
 
   /// For the game's thread, which never waits here. During a write, the save is left for the next look.
   /// `onChange` is called when writing the save starts to fail, and when nothing is failing any more.

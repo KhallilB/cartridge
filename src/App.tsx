@@ -1,6 +1,7 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
@@ -69,9 +70,21 @@ export function App({
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
-  const { guards: edits, question: discardQuestion } = useUnsavedEdits();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
+  const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
+    unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+  );
+  // Read through a ref, as a new `canFollow` would start the studio store again.
+  const latestAdjustments = useRef(adjustments);
+  useEffect(() => {
+    latestAdjustments.current = adjustments;
+  }, [adjustments]);
   /** Whether an agent may move the drawer now. */
-  const canFollow = useCallback(() => !edits.hasRecordEdits() && !isKeyboardInDrawer(), [edits]);
+  const canFollow = useCallback(() => {
+    if (edits.isAsking() || latestAdjustments.current.deciding()) return false;
+    return !edits.hasRecordEdits() && !isKeyboardInDrawer();
+  }, [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
@@ -299,6 +312,7 @@ export function App({
         client={client}
         onReload={() => store.refresh()}
         {...edits.record}
+        adjustments={adjustments}
         onNotify={notify}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
@@ -370,6 +384,7 @@ export function App({
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}
+                  adjustments={adjustments}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}

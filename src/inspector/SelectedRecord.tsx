@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -33,6 +34,7 @@ export function SelectedRecord({
   onBeforeCommit,
   onNotify,
   onUnsavedChange,
+  adjustments,
   agentFocus,
   followAgent,
   canFollow,
@@ -46,6 +48,7 @@ export function SelectedRecord({
   readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   readonly onNotify: (notice: InspectorNotice) => void;
   readonly onUnsavedChange: EditGuard["onUnsavedChange"];
+  readonly adjustments?: AdjustmentStore;
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
   readonly canFollow?: () => boolean;
@@ -100,14 +103,13 @@ export function SelectedRecord({
       capabilities={ready.project.capabilities}
       client={client}
       proposals={ready.proposals}
+      adjustments={adjustments}
       agentFocus={agentFocus}
       followAgent={followAgent}
       canFollow={canFollow}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
-      onReload={() => {
-        void onReload();
-      }}
+      onReload={onReload}
       onNotify={onNotify}
       onUnsavedChange={onUnsavedChange}
     />

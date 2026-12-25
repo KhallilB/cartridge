@@ -335,27 +335,28 @@ describe("edits to a suggestion in the Records panel", () => {
   const events = [
     ["ui.navigate", { pane: "map", entity_type: null, entity_id: null }],
     ["ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "1" }],
-    ["agent.focus", { entity_type: "enemies", entity_id: "1", summary: "" }],
+    ["agent.focus", { pane: null, entity_type: "enemies", entity_id: "1", summary: "" }],
   ] as const;
 
-  it.each(events)("stay on screen through %s %o", async (kind, payload) => {
+  it.each(events)("let the agent move on through %s %o, and are kept", async (kind, payload) => {
     const { emit } = await openWorkspace();
     const { level } = await editSuggestionInRecords();
     fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
     act(() => emit(kind, payload));
-    expect(drawer()?.getAttribute("aria-label")).toBe("Records panel");
-    expect(level.isConnected).toBe(true);
-    expect(level.value).toBe("20");
+    if (payload.pane === "map") expect(drawer()?.getAttribute("aria-label")).toBe("Map panel");
+    else await waitFor(() => expect(level.isConnected).toBe(false));
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    expect(chat.getByLabelText<HTMLInputElement>("Level").value).toBe("20");
   });
 
-  it("ask before the person leaves the record", async () => {
+  it("are kept when the person leaves the record, without asking", async () => {
     await openWorkspace();
     const { level } = await editSuggestionInRecords();
     fireEvent.click(screen.getByRole("button", { name: /All records/ }));
-    const question = within(await askingToDiscard());
-    expect(level.isConnected).toBe(true);
-    fireEvent.click(question.getByRole("button", { name: /Discard/ }));
     await waitFor(() => expect(level.isConnected).toBe(false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    expect(chat.getByLabelText<HTMLInputElement>("Level").value).toBe("20");
   });
 
   it("are saved without asking, and stop counting once they are", async () => {

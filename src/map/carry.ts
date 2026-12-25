@@ -9,6 +9,8 @@ export interface Carry {
 const CLICK_PX = 4;
 
 type Point = Readonly<Record<"clientX" | "clientY", number>>;
+const isClick = (from: Point, to: Point) =>
+  Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < CLICK_PX;
 interface Press extends Point {
   readonly pointerId: number;
   /** What was under it when it came down, should it move. */
@@ -21,6 +23,8 @@ interface Press extends Point {
 export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry | null) {
   let press: Press | null = null;
   let wasDrag = false;
+  /** Where the last press came down, also one that takes nothing along. */
+  let began: Point | null = null;
   /** The Escape that ended a drag is still down. */
   let isHeld = false;
 
@@ -42,6 +46,7 @@ export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry
     cancel();
     press = null;
     wasDrag = false;
+    began = { clientX, clientY };
     // With Ctrl, macOS opens a menu and never tells of the release.
     if (button !== 0 || ctrlKey) return;
     press = { pointerId, clientX, clientY, take: find({ clientX, clientY }) };
@@ -51,7 +56,7 @@ export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry
   const moveTo = ({ pointerId, clientX, clientY }: PointerEvent) => {
     if (press?.pointerId !== pointerId) return;
     if (press.carry === undefined) {
-      if (Math.hypot(clientX - press.clientX, clientY - press.clientY) < CLICK_PX) return;
+      if (isClick(press, { clientX, clientY })) return;
       wasDrag = true;
       press.carry = null;
       press.carry = press.take();
@@ -93,8 +98,8 @@ export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry
   window.addEventListener("blur", cancel);
   return {
     cancel,
-    /** Whether the click that just came ends a drag. */
-    wasDrag: () => wasDrag,
+    /** Whether the click that just came ends a drag, or began somewhere else. */
+    wasDrag: (at: Point) => wasDrag || (began !== null && !isClick(began, at)),
     stop() {
       cancel();
       canvas.removeEventListener("pointerdown", onDown);

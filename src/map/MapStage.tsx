@@ -531,7 +531,7 @@ export function MapStage(p: MapStageProps) {
     stage.current?.refresh();
   };
   const onClick = (e: MouseEvent) => {
-    if (stage.current?.wasDrag()) return;
+    if (stage.current?.wasDrag(e)) return;
     const at = stage.current?.squareAt(e.clientX, e.clientY);
     if (at) p.onSquare(at.x, at.y, stage.current?.marksAt(e.clientX, e.clientY) ?? []);
   };

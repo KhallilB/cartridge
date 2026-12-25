@@ -143,8 +143,22 @@ private let neverSettles = Data(
       at: folder.url.appending(path: "moment.new"), withIntermediateDirectories: true)
     screen.session.leaveForeground()
     #expect(screen.session.notice == .notKept)
-    screen.session.dismissNotice()
+    screen.session.dismiss(.notKept)
     #expect(screen.session.notice == .saveSetAside)
+  }
+
+  @Test func dismissingOldNewsNeverHidesAWarningThatJustCame() async throws {
+    try folder.files.write(save: old, number: 1)
+    try folder.damage("save")
+    let screen = try open()
+    let seen = try #require(screen.session.notice)
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "moment.new"), withIntermediateDirectories: true)
+    screen.session.leaveForeground()
+    screen.session.dismiss(seen)
+    #expect(screen.session.notice == .notKept)
+    screen.session.dismiss(.notKept)
+    #expect(screen.session.notice == nil)
   }
 
   @Test func aDismissedFailureIsNotRepeatedEveryTwoSeconds() async throws {
@@ -154,7 +168,7 @@ private let neverSettles = Data(
     screen.session.input.touch(.a, at: 0)
     try await playUntilKept(screen)
     try await waitUntil { screen.session.notice == .notKept }
-    screen.session.dismissNotice()
+    screen.session.dismiss(.notKept)
     try await playUntilKept(screen)
     await MainActor.run {}
     #expect(screen.session.notice == nil)

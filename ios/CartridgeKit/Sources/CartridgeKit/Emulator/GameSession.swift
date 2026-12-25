@@ -104,8 +104,8 @@ public enum PauseReason: Equatable, Sendable {
     return true
   }
 
-  /// Shows the next one, if there is one.
-  public func dismissNotice() { notices = Array(notices.dropFirst()) }
+  /// Takes the one the player saw, since a more serious one may have come first meanwhile.
+  public func dismiss(_ notice: Notice) { notices.removeAll { $0 == notice } }
 
   /// Pauses, lets go of every key and returns once the save and the moment are on disk.
   /// Call it before opening the same game again.

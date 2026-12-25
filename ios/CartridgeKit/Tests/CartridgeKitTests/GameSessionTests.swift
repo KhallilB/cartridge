@@ -138,7 +138,7 @@ private let counter = Data(
     second.session.resume()
     try await second.play(20)
     #expect(hasRead(0x5A, second))
-    second.session.dismissNotice()
+    second.session.dismiss(.momentSetAside)
     #expect(second.session.notice == nil)
   }
 
@@ -257,7 +257,7 @@ private let counter = Data(
     try FileManager.default.removeItem(at: inTheWay)
     let session = try open(Data(batteryGame)).session
     #expect(session.notice == .saveSetAside)
-    session.dismissNotice()
+    session.dismiss(.saveSetAside)
     #expect(session.notice == .momentSetAside)
     #expect(try folder.files.load(gameSHA256: Data(count: 32)).save?.first == 0x5A)
   }
@@ -279,9 +279,9 @@ private let counter = Data(
     if !isRefused { try folder.damage("moment") }
     let session = try open(Data(batteryGame)).session
     #expect(session.notice == .saveSetAside)
-    session.dismissNotice()
+    session.dismiss(.saveSetAside)
     #expect(session.notice == .momentSetAside)
-    session.dismissNotice()
+    session.dismiss(.momentSetAside)
     #expect(session.notice == nil)
   }
 

@@ -363,7 +363,7 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public var input: InputMixer                    // the screen and the watcher write here
   public private(set) var state: State            // .playing, .paused(PauseReason)
   public var notice: Notice? { get }              // .saveSetAside, .momentSetAside, .notKept: the first not dismissed
-  public func dismissNotice()                     // shows the next, if there is one
+  public func dismiss(_ notice: Notice)           // the one the player saw
   public func resume(); public func pause(_ reason: PauseReason)   // pausing writes both files, without waiting
   public var speed: Int                           // 1, 2, 4
   public func leaveForeground()                   // returns after the files are written. Call it before opening the game again

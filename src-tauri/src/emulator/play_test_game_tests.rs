@@ -10,7 +10,7 @@ use crate::homebrew_fixture::HEADER_SIZE;
 use crate::play_test_fixture::{
     build_play_test_game, square_centre, Rgb, BAR_COLOUR, BAR_FRAMES, BAR_ROW, BLOCK_SPACING,
     CLOCK_COLOUR, CLOCK_ROW, COUNTER_COLOUR, COUNTER_MAX, COUNTER_ROW, DOT_COLOUR, DOT_MAX,
-    DOT_MIN, DOT_SIZE, DOT_START, GAME_CODE, SQUARE_LIT, SQUARE_UNLIT,
+    DOT_MIN, DOT_SIZE, DOT_START, GAME_CODE, SQUARE_LIT, SQUARE_SIZE, SQUARE_UNLIT,
 };
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -102,12 +102,24 @@ impl Picture {
     fn lit_keys(&self) -> u16 {
         TEN_KEYS
             .into_iter()
-            .filter(|&key| match self.at(square_centre(key)) {
+            .filter(|&key| match self.square(square_centre(key)) {
                 SQUARE_LIT => true,
                 SQUARE_UNLIT => false,
                 other => panic!("key {key:#x} has a square coloured {other:?}"),
             })
             .fold(0, |lit, key| lit | key)
+    }
+
+    /// The colour of a whole square, from its corners and centre.
+    fn square(&self, (x, y): (usize, usize)) -> Rgb {
+        let half = SQUARE_SIZE / 2;
+        let colour = self.at((x, y));
+        for x in [x - half, x + half - 1] {
+            for y in [y - half, y + half - 1] {
+                assert_eq!(self.at((x, y)), colour, "a square's corner at {x}, {y}");
+            }
+        }
+        colour
     }
 
     fn dot(&self) -> (usize, usize) {
@@ -287,6 +299,18 @@ fn the_clock_row_shows_the_pinned_second_and_keeps_it_across_a_restart() {
         let save = player.core.battery_save().expect("save");
         player.install_save(&save);
         assert_eq!(player.picture().clock(), second, "after a restart");
+    }
+}
+
+#[test]
+fn the_clock_runs_on_by_a_block_for_each_second_played() {
+    let mut player = Player::new();
+    player.core.pin_clock(WHOLE_MINUTE);
+    for seconds in 0..4 {
+        // Halfway through a second, so its exact length in frames doesn't matter.
+        player.hold(0, 30);
+        assert_eq!(player.picture().clock(), seconds);
+        player.hold(0, 30);
     }
 }
 

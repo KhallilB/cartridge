@@ -34,9 +34,9 @@ extern "C" {
     fn free(ptr: *mut c_void);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(unix, target_arch = "x86_64"))]
 type CLogVaList = *mut sys::__va_list_tag;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(unix, target_arch = "x86_64")))]
 type CLogVaList = sys::va_list;
 
 unsafe extern "C" fn noop_log(

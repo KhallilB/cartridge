@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
   name: "CartridgeKit",
-  platforms: [.iOS(.v26), .macOS(.v14)],
+  platforms: [.iOS(.v26), .macOS(.v15)],
   products: [.library(name: "CartridgeKit", targets: ["CartridgeKit"])],
   targets: [
     // Made by ios/scripts/build-core.sh.

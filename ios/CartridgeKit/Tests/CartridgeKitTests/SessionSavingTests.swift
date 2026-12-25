@@ -290,6 +290,22 @@ let neverSettles = Data(
     try await waitUntil { screen.session.notice == .notKept }
   }
 
+  @Test(arguments: [true, false])
+  func failingToRewriteASaveThatIsOnThePhoneAlreadyIsNoNews(byLeaving: Bool) async throws {
+    try folder.files.write(save: old, number: 1)
+    let screen = try open()
+    screen.session.resume()
+    try await screen.play(5)
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "save.new"), withIntermediateDirectories: true)
+    if byLeaving { screen.session.leaveForeground() } else { screen.session.pause(.person) }
+    queue.sync {}
+    #expect(folder.names.contains("moment"))
+    // After the news of the pause, which was sent before this.
+    await Task { @MainActor in }.value
+    #expect(screen.session.notice == nil)
+  }
+
   @Test func writingTheSaveDoesNotTakeBackTheNewsThatTheMomentFailed() async throws {
     let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
     let screen = PretendScreen(try GameSession(game: game, files: folder.files, savesOn: queue))

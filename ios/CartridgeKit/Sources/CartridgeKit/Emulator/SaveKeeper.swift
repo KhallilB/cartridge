@@ -15,7 +15,7 @@ final class SaveKeeper: Sendable {
     var looks = 0
     /// The last save that two looks agreed on.
     var agreed: Data?
-    /// Whether the last write of each failed.
+    /// Whether the last write of each failed, and lost something.
     var saveFailed = false, momentFailed = false
 
     /// The game may be partway through saving, so wait until two looks agree. One that never settles is written anyway.
@@ -43,12 +43,12 @@ final class SaveKeeper: Sendable {
 
     /// `evenAlone` writes a half-made save even if the good one before it can't be kept.
     private mutating func write(_ save: Data, isSettled: Bool, evenAlone: Bool = false, to files: SaveFiles) {
-      saveFailed = true
+      // Failing to write bytes that are on disk already loses nothing and changes nothing.
+      saveFailed = save != onDisk
       do {
         if !isSettled, standing == .settled {
           do { try files.keepSaveBefore() } catch where evenAlone {}
         }
-        // A failed write of the same bytes changes nothing.
         if save != onDisk { onDisk = nil }
         try files.write(save: save, number: number)
       } catch { return }

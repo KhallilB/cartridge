@@ -1,3 +1,5 @@
+import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
+
 /** Someone or something on a map. `key` is its `markKey`. */
 export interface Pick {
   readonly mapId: string;
@@ -6,16 +8,27 @@ export interface Pick {
 
 export interface MapState {
   readonly mapId: string | null;
-  readonly scale: number;
   /** Always on the open map. Only you change it. */
   readonly pick: Pick | null;
+  /** "whole" keeps the whole map in view. Moving or zooming by hand makes it "free". */
+  readonly follow: "whole" | "free";
+  /** Where the camera rests, or is on its way to rest. Never a passing position. */
+  readonly camera: Camera | null;
+  /** The smallest zoom it can rest at here. */
+  readonly least: number;
 }
 
 export type MapAction =
   | { readonly type: "openMap"; readonly mapId: string | null }
   | { readonly type: "pick"; readonly pick: Pick }
   | { readonly type: "clearPick" }
-  | { readonly type: "zoom"; readonly by: 1 | -1 };
+  | { readonly type: "follow"; readonly follow: MapState["follow"] }
+  | {
+      readonly type: "rest";
+      readonly mapId: string;
+      readonly camera: Camera;
+      readonly least: number;
+    };
 
 export interface MapStore {
   getSnapshot(): MapState;
@@ -23,27 +36,44 @@ export interface MapStore {
   dispatch(action: MapAction): void;
 }
 
-export const MIN_SCALE = 1;
-export const MAX_SCALE = 4;
+const CLOSED: MapState = {
+  mapId: null,
+  pick: null,
+  follow: "whole",
+  camera: null,
+  least: ZOOM_MIN,
+};
 
 export function mapReducer(state: MapState, action: MapAction): MapState {
   switch (action.type) {
     case "openMap":
-      return { ...state, mapId: action.mapId, pick: null };
-    case "pick":
-      return { ...state, mapId: action.pick.mapId, pick: action.pick };
+      return {
+        ...(action.mapId === state.mapId ? state : CLOSED),
+        mapId: action.mapId,
+        pick: null,
+      };
+    case "pick": {
+      const { pick } = action;
+      return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
+    }
     case "clearPick":
       return { ...state, pick: null };
-    case "zoom":
-      return {
-        ...state,
-        scale: Math.min(MAX_SCALE, Math.max(MIN_SCALE, state.scale + action.by)),
-      };
+    case "follow":
+      return state.follow === action.follow ? state : { ...state, follow: action.follow };
+    case "rest": {
+      // A map that is closing can still report, after another was opened.
+      if (action.mapId !== state.mapId) return state;
+      const { camera, least } = action;
+      // Only the whole map rests that far out, however it got there.
+      const follow = camera.zoom < ZOOM_MIN ? "whole" : state.follow;
+      const same = follow === state.follow && least === state.least;
+      return same && sameCamera(camera, state.camera) ? state : { ...state, camera, least, follow };
+    }
   }
 }
 
 export function createMapStore(): MapStore {
-  let state: MapState = { mapId: null, scale: 2, pick: null };
+  let state = CLOSED;
   const listeners = new Set<() => void>();
   return {
     getSnapshot: () => state,

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { fakeMapLook } from "../testing/fakeMaps";
+import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { MapViewer } from "./MapViewer";
@@ -10,7 +11,12 @@ import type { MapLook } from "./look";
 import { METATILE_PX } from "./mapModel";
 import { createMapStore } from "./mapStore";
 
-afterEach(cleanup);
+// Lower Stair is 12 by 8 squares, so all of it fits here at 2x.
+beforeEach(() => stubStageSize(400, 300));
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 type Params = Record<string, unknown>;
 type Answer = (name: string, params: Params, usual: () => Promise<unknown>) => unknown;
@@ -58,18 +64,21 @@ const lower = (change: Partial<MapLook>): MapLook => {
 const canvas = (name = "Lower Stair") =>
   screen.findByLabelText<HTMLCanvasElement>(new RegExp(`^Map of ${name}`));
 const row = (name: RegExp) => screen.findByRole("button", { name });
+/** Off, but still able to hold focus. */
+const isOff = (name: string) =>
+  screen.getByRole("button", { name }).getAttribute("aria-disabled") === "true";
 const chooser = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
 const picked = () =>
   screen
     .queryAllByRole("button", { pressed: true })
+    .filter((button) => button.closest("li"))
     .map((button) => button.querySelector("span")?.textContent);
 
-/** Clicks a square at the first zoom, 2x. */
+/** Clicks a square of Lower Stair at its first zoom, 2x, where it sits in the middle. */
 function clickSquare(map: HTMLCanvasElement, x: number, y: number) {
-  const box = { left: 0, top: 0, width: map.width, height: map.height };
-  vi.spyOn(map, "getBoundingClientRect").mockReturnValue(box as DOMRect);
   const at = (square: number) => (square + 0.5) * METATILE_PX * 2;
-  fireEvent.click(map, { clientX: at(x), clientY: at(y) });
+  const [left, top] = [(400 - 12 * METATILE_PX * 2) / 2, (300 - 8 * METATILE_PX * 2) / 2];
+  fireEvent.click(map, { clientX: left + at(x), clientY: top + at(y) });
 }
 
 async function chooseMap(typed: string, name: string) {
@@ -115,8 +124,39 @@ describe("Picking on a map", () => {
     expect(click()).toEqual(["Keeper of the Lower Lantern Stair"]);
     fireEvent.click(await row(/Person 3/));
     expect(picked()).toEqual(["Person 3"]);
+  });
+
+  it("keeps the pick when you click empty ground", async () => {
+    openMap();
+    fireEvent.click(await row(/MOSS WARDEN/));
+    const map = await canvas();
     clickSquare(map, 1, 1);
+    clickSquare(map, -1, 1);
+    expect(picked()).toEqual(["MOSS WARDEN"]);
+    fireEvent.keyDown(map, { key: "Escape" });
     expect(picked()).toEqual([]);
+  });
+
+  it("brings someone picked in the list into view, and stays put when they already are", async () => {
+    const { store } = openMap();
+    const camera = () => store.getSnapshot().camera;
+    await row(/MOSS WARDEN/);
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
+    // On square 2, 4 from 32 to 48 across. 50 of the map's pixels fit on each side.
+    fireEvent.click(await row(/MOSS WARDEN/));
+    expect(camera()).toEqual({ cx: 82, cy: 64, zoom: 4 });
+    const moss = await row(/MOSS WARDEN/);
+    moss.focus();
+    fireEvent.keyDown(moss, { key: "ArrowDown" });
+    expect(picked()).toEqual(["Keeper of the Lower Lantern Stair"]);
+    expect(camera()).toEqual({ cx: 94, cy: 64, zoom: 4 });
+    fireEvent.click(await row(/^Sign/));
+    expect(camera()).toEqual({ cx: 94, cy: 64, zoom: 4 });
+    // Picking on the map never moves it.
+    const before = camera();
+    fireEvent.click(await canvas(), { clientX: 1, clientY: 160 });
+    expect(camera()).toBe(before);
   });
 
   it("lists everyone on this map when nothing is picked", async () => {
@@ -325,12 +365,87 @@ describe("What the map shows", () => {
     }
   });
 
-  it("draws whole pixels at each zoom", async () => {
-    openMap();
+  it("zooms in half steps between two ends, and goes back to the whole map", async () => {
+    const { store } = openMap();
     const map = await canvas();
-    expect([map.width, map.height]).toEqual([12 * METATILE_PX * 2, 8 * METATILE_PX * 2]);
+    const press = (name: string, times = 1) => {
+      for (let i = 0; i < times; i++) fireEvent.click(screen.getByRole("button", { name }));
+    };
+    const whole = () => screen.getByRole("button", { name: "Whole map" });
+    expect(screen.getByText(/ 2x$/)).toBeTruthy();
+    expect(whole().getAttribute("aria-pressed")).toBe("true");
+    press("Zoom in");
+    expect(screen.getByText(/ 2.5x$/)).toBeTruthy();
+    expect(whole().getAttribute("aria-pressed")).toBe("false");
+    press("Zoom in", 9);
+    expect(store.getSnapshot().camera?.zoom).toBe(6);
+    expect(isOff("Zoom in")).toBe(true);
+    press("Zoom out", 14);
+    expect(store.getSnapshot().camera?.zoom).toBe(0.5);
+    expect(isOff("Zoom out")).toBe(true);
+    press("Whole map");
+    expect(store.getSnapshot()).toMatchObject({ follow: "whole", camera: { zoom: 2 } });
+    press("Whole map");
+    expect(store.getSnapshot()).toMatchObject({ follow: "free", camera: { zoom: 2 } });
+    expect([map.width, map.height]).toEqual([400, 300]);
+  });
+
+  it("says when a large map is whole, and that it can't zoom out further", async () => {
+    // Lower Stair is 192 of its own pixels across.
+    stubStageSize(80, 60);
+    openMap();
+    await canvas();
+    const button = (name: string) => screen.getByRole("button", { name });
+    const isWhole = () => button("Whole map").getAttribute("aria-pressed") === "true";
+    expect(screen.getByText(/ 0.42x$/)).toBeTruthy();
+    expect([isWhole(), isOff("Zoom out")]).toEqual([true, true]);
+    fireEvent.click(button("Whole map"));
+    expect(isWhole()).toBe(true);
+    fireEvent.click(button("Zoom in"));
+    expect(screen.getByText(/ 0.5x$/)).toBeTruthy();
+    expect([isWhole(), isOff("Zoom out")]).toEqual([false, false]);
+    fireEvent.click(button("Zoom out"));
+    expect(screen.getByText(/ 0.42x$/)).toBeTruthy();
+    expect([isWhole(), isOff("Zoom out")]).toEqual([true, true]);
+  });
+
+  it("shows no zoom while there is no map to zoom, and keeps your view for when there is", async () => {
+    const { store, showVersion } = openMap((name, params, usual) => {
+      if (name === "entity_get" && params.rev === 1) throw { code: "CODEC", message: "damaged" };
+      return usual();
+    });
+    const whole = () => screen.getByRole<HTMLButtonElement>("button", { name: "Whole map" });
+    expect([whole().disabled, isOff("Zoom in"), isOff("Zoom out")]).toEqual([true, true, true]);
+    await canvas();
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
-    expect([map.width, map.height]).toEqual([12 * METATILE_PX * 3, 8 * METATILE_PX * 3]);
+    fireEvent.click(whole());
+    fireEvent.click(whole());
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const mine = store.getSnapshot().camera;
+    expect(mine?.zoom).toBe(2.5);
+    whole().focus();
+    showVersion(1);
+    await screen.findByText(/This map can't be loaded/);
+    expect([whole().disabled, isOff("Zoom in"), isOff("Zoom out")]).toEqual([true, true, true]);
+    expect(screen.queryByText(/\dx$/)).toBeNull();
+    // A disabled button would let focus fall to the page.
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Map viewer" }));
+    showVersion(2);
+    await canvas();
+    expect(store.getSnapshot().camera).toEqual(mine);
+    expect(screen.getByText(/ 2.5x$/)).toBeTruthy();
+  });
+
+  it("starts another map whole, and leaves the open one as it is when chosen again", async () => {
+    const { store } = openMap();
+    await canvas();
+    fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    const mine = store.getSnapshot();
+    await chooseMap("lower", "Lower Stair");
+    expect(store.getSnapshot()).toEqual(mine);
+    await chooseMap("hold", "Hold");
+    await canvas("Hold");
+    expect(store.getSnapshot()).toMatchObject({ follow: "whole", camera: { cx: 48, zoom: 4 } });
   });
 
   it("keeps the pick when a newer version loads", async () => {
@@ -369,10 +484,9 @@ describe("What the map shows", () => {
     await waitFor(() => expect(Object.keys(arrive)).toHaveLength(2));
     return arrive;
   }
-  const shownVersion = () => {
-    const label = screen.getByText(/2x/).textContent;
-    return [0, 1].find((rev) => label === `${formatVersionLabel(rev)} · 2x`);
-  };
+  /** Its zoom is only known once some map has been shown. */
+  const shownVersion = () =>
+    [0, 1].find((rev) => screen.queryByText(new RegExp(`^${formatVersionLabel(rev)}( · 2x)?$`)));
 
   it.each([
     ["the art arrives first", "entity_get", "map_look"],
@@ -431,7 +545,7 @@ describe("What the map shows", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(await canvas("Hold")).toBeTruthy();
-    expect((await canvas("Hold")).width).toBe(6 * METATILE_PX * 2);
+    expect((await canvas("Hold")).getAttribute("aria-label")).toContain("6 by 4 squares");
     expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull();
   });
 
@@ -514,7 +628,7 @@ describe("What the map shows", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "This map is too large to show what is on it.",
     );
-    expect((await canvas()).width).toBe(129 * METATILE_PX * 2);
+    expect((await canvas()).getAttribute("aria-label")).toContain("129 by 8 squares");
   });
 });
 

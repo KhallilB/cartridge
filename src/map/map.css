@@ -33,26 +33,34 @@
 }
 .crt-map-body {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: var(--crt-space-3);
   align-items: start;
 }
 
+/* Its size never depends on the map or the zoom. The canvas fills it. */
 .crt-map-stage {
-  overflow: auto;
+  position: relative;
+  box-sizing: border-box;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  max-height: 70vh;
+  overflow: hidden;
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-control);
-  padding: var(--crt-space-2);
   background: var(--crt-stone-well);
 }
 
 .crt-map-canvas {
-  display: block;
-  image-rendering: pixelated;
-  image-rendering: crisp-edges;
+  position: absolute;
+  inset: 0;
   /* The canvas draws the pick with this. It can't read light-dark() from a variable. */
   color: var(--kb-color-ring);
   cursor: pointer;
+}
+/* Inside, as the stage would cut it off. */
+.crt-map-canvas:focus-visible {
+  outline-offset: -2px;
 }
 
 .crt-map-sidebar {

@@ -5,10 +5,15 @@ import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
 import { MapViewer } from "../map/MapViewer";
 import { createMapStore } from "../map/mapStore";
+import { fakeMapRecord } from "../testing/fakeMaps";
+import { stubStageSize } from "../testing/fakeStage";
 import { ToolPanels, useToolViews } from "./ToolPanels";
 import type { ToolId } from "./layout";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const CAPABILITIES: readonly CapabilityDescriptor[] = [
   { kind: "hex_inspect", available: true, reason: null },
@@ -319,11 +324,15 @@ describe("Records", () => {
 
 describe("Map", () => {
   it("returns to the chosen map and zoom after another tool was open", async () => {
+    stubStageSize(400, 300);
     const { params, show } = setup({
       tool: "map",
       respond: (name, p) => {
         if (name === "rom_read_region") return region(p);
-        if (name === "entity_get") return new Promise(() => {});
+        if (name === "entity_get") {
+          const record = { ...fakeMapRecord("lower"), id: p.entity_id };
+          return { ...p, record, names: {}, limits: {} };
+        }
         return {
           ...p,
           items: ["0:0", "0:1"].map((id) => ({ id, label: `Map ${id}` })),
@@ -341,13 +350,14 @@ describe("Map", () => {
     fireEvent.pointerDown(option);
     fireEvent.click(option);
     await waitFor(() => expect(params().at(-1)).toMatchObject({ map_id: "0:1" }));
+    expect(await screen.findByText(/ 2x/)).toBeTruthy();
     fireEvent.click(button("Zoom in"));
-    expect(screen.getByText(/3x/)).toBeTruthy();
+    expect(screen.getByText(/2.5x/)).toBeTruthy();
 
     show("bytes");
     await screen.findByText("0x00000000");
     show("map");
-    expect(screen.getByText(/3x/)).toBeTruthy();
+    expect(await screen.findByText(/2.5x/)).toBeTruthy();
     await waitFor(() =>
       expect(screen.getByRole<HTMLInputElement>("combobox", { name: /Map/ }).value).toBe("Map 0:1"),
     );

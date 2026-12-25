@@ -2,27 +2,37 @@ import { describe, expect, it, vi } from "vitest";
 import { type MapState, createMapStore, mapReducer } from "./mapStore";
 
 const bram = { mapId: "deck", key: "people#1" };
-const open: MapState = { mapId: "deck", scale: 2, pick: bram };
+const camera = { cx: 40, cy: 32, zoom: 2.5 };
+const open: MapState = { mapId: "deck", pick: bram, follow: "free", camera, least: 0.5 };
+const whole = { follow: "whole", camera: null, least: 0.5 };
 
 describe("mapReducer", () => {
   it("drops the pick when a map opens", () => {
     expect(mapReducer(open, { type: "openMap", mapId: "hold" })).toEqual({
       mapId: "hold",
-      scale: 2,
       pick: null,
+      ...whole,
     });
+    expect(mapReducer(open, { type: "openMap", mapId: "deck" })).toEqual({ ...open, pick: null });
   });
 
   it("opens the map of whoever is picked", () => {
     const pick = { mapId: "hold", key: "people#2" };
-    expect(mapReducer(open, { type: "pick", pick })).toEqual({ mapId: "hold", scale: 2, pick });
+    expect(mapReducer(open, { type: "pick", pick })).toEqual({ mapId: "hold", pick, ...whole });
     expect(mapReducer(open, { type: "clearPick" })).toEqual({ ...open, pick: null });
   });
 
-  it("zooms one step at a time and stops at each end", () => {
-    const zoom = (scale: number, by: 1 | -1) =>
-      mapReducer({ ...open, scale }, { type: "zoom", by }).scale;
-    expect([zoom(2, 1), zoom(4, 1), zoom(2, -1), zoom(1, -1)]).toEqual([3, 4, 1, 1]);
+  it("remembers where the camera rests, but not from a map that is closing", () => {
+    const next = { ...camera, zoom: 3 };
+    expect(mapReducer(open, { type: "rest", mapId: "deck", camera: next, least: 0.5 }).camera).toBe(
+      next,
+    );
+    expect(mapReducer(open, { type: "rest", mapId: "hold", camera: next, least: 0.5 })).toBe(open);
+    expect(
+      mapReducer(open, { type: "rest", mapId: "deck", camera: { ...camera }, least: 0.5 }),
+    ).toBe(open);
+    const smaller = { type: "rest", mapId: "deck", camera, least: 0.2 } as const;
+    expect(mapReducer(open, smaller).least).toBe(0.2);
   });
 });
 

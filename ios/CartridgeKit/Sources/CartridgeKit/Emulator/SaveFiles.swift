@@ -24,7 +24,7 @@ public struct SaveFiles: Sendable {
   }
 
   /// How sure it is that the file `save` isn't half-made.
-  /// Unless it is settled, `save.before` holds the last one that was.
+  /// Unless it is settled, `save.before` holds an earlier save, if there was one and it could be kept.
   enum Standing {
     case settled
     /// Not yet. Once the game has played on without changing it, it is.

@@ -1,11 +1,13 @@
 // Writes the numbers the iPhone shares with the desktop. Run it after changing a spring, scheme or key.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
-process.chdir(new URL("..", import.meta.url).pathname);
+process.chdir(fileURLToPath(new URL("..", import.meta.url)));
 const defaults = "fixtures/shared/controller-defaults.json";
 const { actions } = JSON.parse(readFileSync(defaults, "utf8"));
+if (!actions) throw new Error(`${defaults} has no actions, and they are decided there`);
 
 const vite = await createServer({
   server: { middlewareMode: true },

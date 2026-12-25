@@ -1,0 +1,362 @@
+[
+  {
+    "spring": "press",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "press",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": -1,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "press",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.5,
+    "reduced": false,
+    "after": [1.0391906563793591, 0.40419227952580394],
+    "moving": true
+  },
+  {
+    "spring": "press",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": true,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "press",
+    "value": 1,
+    "velocity": 2,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": false,
+    "after": [1.0201675599738234, 0.5533252594628936],
+    "moving": true
+  },
+  {
+    "spring": "press",
+    "value": 1.00009,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "press",
+    "value": 1.00011,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00011, -1.7820687005083794e-10],
+    "moving": true
+  },
+  {
+    "spring": "press",
+    "value": 1,
+    "velocity": 0.00009,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "press",
+    "value": 1,
+    "velocity": 0.00011,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00000000000011, 0.00010999999389005007],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": -1,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.5,
+    "reduced": false,
+    "after": [0.9134033445591813, 3.28940509811422],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": true,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "arrive",
+    "value": 1,
+    "velocity": 2,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": false,
+    "after": [1.0219216289244495, 0.7481889503435393],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 1.00009,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "arrive",
+    "value": 1.00011,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00011, -9.411187270148174e-11],
+    "moving": true
+  },
+  {
+    "spring": "arrive",
+    "value": 1,
+    "velocity": 0.00009,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "arrive",
+    "value": 1,
+    "velocity": 0.00011,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00000000000011, 0.0001099999946267751],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": -1,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.5,
+    "reduced": false,
+    "after": [0.9021142003370146, 3.7141294335423654],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": true,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "land",
+    "value": 1,
+    "velocity": 2,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": false,
+    "after": [1.023101563553797, 0.8608506269856531],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 1.00009,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "land",
+    "value": 1.00011,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00011, -7.87118733261326e-11],
+    "moving": true
+  },
+  {
+    "spring": "land",
+    "value": 1,
+    "velocity": 0.00009,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "land",
+    "value": 1,
+    "velocity": 0.00011,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00000000000011, 0.00010999999532142507],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": -1,
+    "reduced": false,
+    "after": [0.2, 3],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.5,
+    "reduced": false,
+    "after": [0.6016268731165564, 3.6732090089323846],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 0.2,
+    "velocity": 3,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": true,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "settle",
+    "value": 1,
+    "velocity": 2,
+    "target": 1,
+    "dt": 0.016666666666666666,
+    "reduced": false,
+    "after": [1.0271149321409048, 1.289197688221833],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 1.00009,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "settle",
+    "value": 1.00011,
+    "velocity": 0,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00011, -1.9311874762038987e-11],
+    "moving": true
+  },
+  {
+    "spring": "settle",
+    "value": 1,
+    "velocity": 0.00009,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1, 0],
+    "moving": false
+  },
+  {
+    "spring": "settle",
+    "value": 1,
+    "velocity": 0.00011,
+    "target": 1,
+    "dt": 1e-9,
+    "reduced": false,
+    "after": [1.00000000000011, 0.00010999999728905002],
+    "moving": true
+  }
+]

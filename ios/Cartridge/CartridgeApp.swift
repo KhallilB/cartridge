@@ -122,6 +122,7 @@ import SwiftUI
       if leftWhileAway, controllers.active == nil { pause(.controllerLeft) }
     }
     leftWhileAway = false
+    follow()
   }
 
   func left() {
@@ -134,7 +135,7 @@ import SwiftUI
   func follow() {
     guard case .open(let session, let picture) = state else { return }
     let isPlaying = session.state == .playing
-    picture.isPlaying = isPlaying
+    picture.follow(isPlaying: isPlaying, isInFront: isInFront)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
   }

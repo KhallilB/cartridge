@@ -76,6 +76,25 @@ async function approve(card: Awaited<ReturnType<typeof askAgent>>) {
   fireEvent.click(button);
 }
 
+/** Two projects of the same game in one library: Lantern Keep and Tide Keep. */
+function twoProjects(options: FakeStudioOptions = {}) {
+  const { client } = createFakeStudio({ mode: "tauri", ...options });
+  const invoke = client.invokeCommand;
+  client.invokeCommand = async (name, params) => {
+    if (name === "rom_library_list") return { items: [], next_offset: null };
+    const { project, ...rest } = (await invoke("project_get", {})) as ProjectSnapshot;
+    const other = { ...project, id: "other", title: "Tide Keep" };
+    const profile = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+    if (name === "project_list") return [project, other].map((p) => ({ ...p, ...profile }));
+    const wantsOther = params.project_id === "other";
+    if (wantsOther && /^project_(get|open)$/.test(name)) return { ...rest, project: other };
+    const answer = await invoke(name, params);
+    const names = answer !== null && typeof answer === "object" && "project_id" in answer;
+    return wantsOther && names ? { ...answer, project_id: "other" } : answer;
+  };
+  return client;
+}
+
 describe("landing", () => {
   it("opens a ROM straight into the chat, with the message box ready", async () => {
     const { client } = createFakeStudio({ mode: "tauri" });
@@ -132,21 +151,7 @@ describe("landing", () => {
   });
 
   it("puts focus in the chat of another project opened from the library", async () => {
-    const { client } = createFakeStudio({ mode: "tauri" });
-    const invoke = client.invokeCommand;
-    client.invokeCommand = async (name, params) => {
-      if (name === "rom_library_list") return { items: [], next_offset: null };
-      const { project, ...rest } = (await invoke("project_get", {})) as ProjectSnapshot;
-      const other = { ...project, id: "other", title: "Tide Keep" };
-      const profile = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
-      if (name === "project_list") return [project, other].map((p) => ({ ...p, ...profile }));
-      const wantsOther = params.project_id === "other";
-      if (wantsOther && /^project_(get|open)$/.test(name)) return { ...rest, project: other };
-      const answer = await invoke(name, params);
-      return wantsOther && name === "entity_schemas"
-        ? { ...(answer as object), project_id: "other" }
-        : answer;
-    };
+    const client = twoProjects();
     render(<App client={client} initialProjectId="fake-dungeon" />);
     await screen.findByRole("heading", { name: "Lantern Keep · Original" });
     fireEvent.click(tool("Library"));
@@ -155,6 +160,33 @@ describe("landing", () => {
     fireEvent.click(open);
     await screen.findByRole("heading", { name: "Tide Keep · Original" });
     await waitFor(() => expect(document.activeElement).toBe(message()));
+  });
+
+  it("starts another project on its own first map", async () => {
+    const capabilities = [{ kind: "map_view", available: true, reason: null }] as const;
+    const client = twoProjects({ capabilities });
+    const invoke = client.invokeCommand;
+    client.invokeCommand = async (name, params) => {
+      const reply = await invoke(name, params);
+      if (name !== "entity_search" || params.schema_id !== "maps") return reply;
+      // The chooser is all this needs, so the maps have names and no art.
+      const items = ["Lower Stair", "Hold"].map((label) => ({ id: label, label }));
+      return { ...(reply as object), items, total: items.length };
+    };
+    render(<App client={client} initialProjectId="fake-dungeon" />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    fireEvent.click(tool("Map"));
+    const map = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
+    await waitFor(() => expect(map().value).toBe("Lower Stair"));
+    map().focus();
+    fireEvent.input(map(), { target: { value: "hold" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
+    expect(map().value).toBe("Hold");
+
+    fireEvent.click(tool("Library"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Tide Keep" }));
+    await screen.findByRole("heading", { name: "Tide Keep · Original" });
+    await waitFor(() => expect(map().value).toBe("Lower Stair"));
   });
 });
 

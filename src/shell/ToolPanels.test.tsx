@@ -333,9 +333,10 @@ describe("Map", () => {
         };
       },
     });
-    const picker = await screen.findByRole("combobox", { name: /Map/ });
-    await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
-    fireEvent.click(picker);
+    const picker = await screen.findByRole<HTMLInputElement>("combobox", { name: /Map/ });
+    await waitFor(() => expect(picker.value).toBe("Map 0:0"));
+    picker.focus();
+    fireEvent.input(picker, { target: { value: "0:1" }, inputType: "insertText" });
     const option = await screen.findByRole("option", { name: "Map 0:1" });
     fireEvent.pointerDown(option);
     fireEvent.click(option);
@@ -348,7 +349,7 @@ describe("Map", () => {
     show("map");
     expect(screen.getByText(/3x/)).toBeTruthy();
     await waitFor(() =>
-      expect(screen.getByRole("combobox", { name: /Map/ }).textContent).toContain("Map 0:1"),
+      expect(screen.getByRole<HTMLInputElement>("combobox", { name: /Map/ }).value).toBe("Map 0:1"),
     );
     expect(
       params()
@@ -366,8 +367,8 @@ describe("Map", () => {
         return { ...p, items, total: 1, truncated: false, next_offset: null };
       },
     });
-    const picker = await screen.findByRole("combobox", { name: /Map/ });
-    await waitFor(() => expect(picker.textContent).toContain("Map 0:0"));
+    const picker = await screen.findByRole<HTMLInputElement>("combobox", { name: /Map/ });
+    await waitFor(() => expect(picker.value).toBe("Map 0:0"));
     await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     expect(count("entity_search")).toBe(1);
   });

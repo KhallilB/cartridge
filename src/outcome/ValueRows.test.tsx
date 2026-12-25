@@ -195,6 +195,39 @@ describe("ValueRows", () => {
     expect(onChange).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ["an exact name that others contain", ["Den 1", "Den 10", "Den 11"], " den 1 ", [0]],
+    ["the only match", ["Den 1", "Attic"], "att", [1]],
+    ["nothing when two share the exact name", ["Den 1", "Den 1", "Den 10"], "den 1", []],
+    ["nothing when several match and none exactly", ["Den 10", "Den 11"], "den 1", []],
+  ])("picks %s on Enter", async (_what, first, typed, expected) => {
+    const names = [...first, ...SPELLS.map(({ name }) => name)];
+    const spells = names.map((name, value) => ({ value, name }));
+    const onChange = show([SPELL], { spell: num(20) }, { names: new Map([["spells", spells]]) });
+    const input = control("Spell") as HTMLInputElement;
+    input.focus();
+    fireEvent.input(input, { target: { value: typed }, inputType: "insertText" });
+    await waitFor(() => expect(screen.getAllByRole("option").length).toBeLessThan(5));
+    expect(input.getAttribute("aria-activedescendant")).toBeNull();
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onChange.mock.calls).toEqual(expected.map((value) => ["spell", num(value)]));
+  });
+
+  it("selects the new name after a choice, so typing replaces it", async () => {
+    show([SPELL], { spell: num(1) });
+    const input = control("Spell") as HTMLInputElement;
+    input.focus();
+    for (const [typed, name] of [
+      ["ll t", "Spell T"],
+      ["ll c", "Spell C"],
+    ] as const) {
+      fireEvent.input(input, { target: { value: typed }, inputType: "insertText" });
+      fireEvent.click(await screen.findByRole("option", { name }));
+      expect(input.value).toBe(name);
+      expect([input.selectionStart, input.selectionEnd]).toEqual([0, name.length]);
+    }
+  });
+
   it("stays marked while it has focus, wherever the pointer goes", () => {
     show([KIND], { kind: num(1) });
     const row = control("Kind").closest(".crt-value-row") as HTMLElement;

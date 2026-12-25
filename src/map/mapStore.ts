@@ -1,4 +1,4 @@
-/** Someone or something on a map. `key` is its `markKey`. */
+/** Someone on a map. `key` is their record's id. */
 export interface Pick {
   readonly mapId: string;
   readonly key: string;
@@ -12,7 +12,7 @@ export interface MapState {
 }
 
 export type MapAction =
-  | { readonly type: "openMap"; readonly mapId: string }
+  | { readonly type: "openMap"; readonly mapId: string | null }
   | { readonly type: "pick"; readonly pick: Pick }
   | { readonly type: "clearPick" }
   | { readonly type: "zoom"; readonly by: 1 | -1 };

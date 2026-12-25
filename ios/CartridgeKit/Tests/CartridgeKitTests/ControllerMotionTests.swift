@@ -92,6 +92,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(abs(seconds - furthest / 6.5 - 0.5) < 0.02, "\(seconds)")
   }
 
+  /// The first picture after a rest can come late.
+  @Test func aLongFirstPictureKeepsThePressesLight() {
+    var film = Film()
+    film.motion.hold(.a, roundKey: false)
+    let isMoving = film.motion.advance(5, reduced: false)
+    #expect(isMoving && film.motion.pose.pulses[0].map(\.age) == [0.1])
+    #expect(film.posesUntilStill().count > 90, "the light still runs its way")
+  }
+
   @Test func aSixthPressDropsTheOldestLight() {
     var film = Film()
     for count in 0..<6 {

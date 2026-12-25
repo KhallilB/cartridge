@@ -148,6 +148,7 @@ public struct ControllerMotion: Sendable {
 
   /// Moves everything on by `dt` seconds. False when nothing is left to draw.
   public mutating func advance(_ dt: Double, reduced: Bool) -> Bool {
+    let dt = min(max(dt, 0), SpringState.longestStep)
     time += dt
     if reduced { return finish() }
     steer()

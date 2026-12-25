@@ -1,6 +1,7 @@
 import { Button } from "@kb.ui/react";
 import { type RefObject, useRef } from "react";
 import { ProposalCard } from "../approvals/ProposalCard";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
 import { firstPatchOffset, parseProposalPayload, patchesToShow } from "../approvals/model";
 import { useSuggestionWords } from "../approvals/suggestionWords";
@@ -28,6 +29,7 @@ export interface ChatProposalCardProps {
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
+  readonly adjustments?: AdjustmentStore;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];

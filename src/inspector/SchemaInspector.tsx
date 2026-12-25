@@ -1,6 +1,7 @@
 import { Badge, Button } from "@kb.ui/react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { ProposalReviewBar } from "../approvals/ProposalReviewBar";
+import type { AdjustmentStore } from "../approvals/adjustments";
 import type { AgentFocus } from "../approvals/model";
 import { commitEdit, newRequestId, revisionOf } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
@@ -61,6 +62,7 @@ export interface SchemaInspectorProps {
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly client?: StudioClient;
   readonly proposals?: readonly ProposalSummary[];
+  readonly adjustments?: AdjustmentStore;
   readonly agentFocus?: AgentFocus | null;
   readonly followAgent?: boolean;
   /** Asked before the agent moves this pane; it may when this is missing. */
@@ -69,9 +71,9 @@ export interface SchemaInspectorProps {
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   /** Wraps every save here, since a new version resets other edits. */
   readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
-  readonly onReload?: () => void;
+  readonly onReload?: () => void | Promise<void>;
   readonly onNotify?: (notice: InspectorNotice) => void;
-  /** Reports whether leaving this record would lose its own edits, or those on a suggestion. */
+  /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
 }
 
@@ -252,7 +254,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         title={saveState.title}
         actions={
           saveState.kind === "conflict" && p.onReload ? (
-            <Button type="button" variant="secondary" size="sm" onClick={p.onReload}>
+            <Button type="button" variant="secondary" size="sm" onClick={() => void p.onReload?.()}>
               Reload
             </Button>
           ) : undefined
@@ -310,6 +312,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           record={p.record}
           subject={p.title}
           proposals={p.proposals}
+          adjustments={p.adjustments}
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}

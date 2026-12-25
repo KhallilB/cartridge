@@ -17,6 +17,7 @@ struct Look {
   float3 film, body, deep;
   float3x3 turn;                 // table to controller
   float dockY, calm, point;      // where traces end; 1 with Reduce Motion; pixels in one point
+  float lone;                    // how far the round key has come up by itself, with the body gone
 };
 struct Key {
   float4 box;                    // x, y, half width, half height
@@ -123,8 +124,15 @@ struct Controller {
     hit = nearest < d ? KEY : BODY;
     return min(d, nearest);
   }
+  // Beside a real controller, only the round key is left. This is how far it is under its place there.
+  float loneDepth() const { return .24 * (1 - u.lone); }
+  float alone(float3 p) {
+    hit = KEY;
+    hitKey = KEYS - 1;
+    return slab(keyOutline(hitKey, p.xy - u.place.xy), p.z - .105 + loneDepth() + keys[hitKey].look.x, .085, .026);
+  }
   float scene(float3 p) {
-    float c = u.place.z > -.31 ? controller(p) : 1e3;
+    float c = u.place.z > -.31 ? controller(p) : u.lone > 0 ? alone(p) : 1e3;
     if (c < p.z) return c;
     hit = STONE;
     return p.z;
@@ -228,6 +236,7 @@ struct Controller {
     bool isKey = hit == KEY;
     int key = hitKey;
     float3 q = local(p), ln = u.turn * n, lr = u.turn * rd;
+    if (u.lone > 0) q.z = p.z + .07 + loneDepth();
     float2 mid = isKey ? keys[key].box.xy : 0, half_ = isKey ? keys[key].box.zw : u.shell.xy * float2(.833, 1);
     float2 r01 = (q.xy - mid) / half_;
     if (isKey) ln = normalize(ln + float3(r01 * .10, 0) * ramp(.8, 1., ln.z));

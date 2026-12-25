@@ -30,6 +30,7 @@ import SwiftUI
 
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
+  let cartridge = CartridgeControl()
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
@@ -154,7 +155,7 @@ import SwiftUI
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " drawn=\(drawn)"
+        + " drawn=\(drawn) peeks=\(cartridge.timesShown)"
     }
   #endif
 }

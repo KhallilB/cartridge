@@ -46,8 +46,12 @@ final class TouchPadView: UIView {
   // MARK: Fingers
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if isAttached, !player.cartridge.touch() { return }
     let onRoundKey = touches.first { roundKey.contains($0.location(in: self)) }
-    if let onRoundKey { (roundKeyTouch, player.isRoundKeyHeld) = (onRoundKey, true) }
+    if let onRoundKey {
+      (roundKeyTouch, player.isRoundKeyHeld) = (onRoundKey, true)
+      player.cartridge.hold(true)
+    }
     if player.isPlaying, onRoundKey != nil {
       // Fingers that land with this one must not play on again.
       return player.pause(.person)
@@ -72,7 +76,10 @@ final class TouchPadView: UIView {
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     taps.subtract(touches)
-    if let touch = roundKeyTouch, touches.contains(touch) { (roundKeyTouch, player.isRoundKeyHeld) = (nil, false) }
+    if let touch = roundKeyTouch, touches.contains(touch) {
+      (roundKeyTouch, player.isRoundKeyHeld) = (nil, false)
+      player.cartridge.hold(false)
+    }
     for touch in touches { tracker?.ended(touch.hash) }
     send()
   }
@@ -88,8 +95,10 @@ final class TouchPadView: UIView {
 
   // MARK: Accessibility
 
-  private func buttons(_ layout: ControllerLayout, isPlaying: Bool) -> [UIAccessibilityElement] {
+  private func buttons(_ layout: ControllerLayout, isPlaying: Bool) -> [TouchPadButton] {
     let round = button(isPlaying ? "Pause" : "Play on", roundKey)
+    // VoiceOver can always reach it, also while nobody sees it.
+    round.activate = { [player] in player.isPlaying ? player.pause(.person) : player.playOn() }
     if isAttached { return [round] }
     let third = layout.dpad.radius * 2 / 3
     let arrows = zip(4..<8, [(1, 0), (-1, 0), (0, -1), (0, 1)] as [(CGFloat, CGFloat)]).map { index, out in
@@ -103,11 +112,21 @@ final class TouchPadView: UIView {
     return arrows + others + [round]
   }
 
-  private func button(_ name: String, _ frame: CGRect) -> UIAccessibilityElement {
-    let button = UIAccessibilityElement(accessibilityContainer: self)
+  private func button(_ name: String, _ frame: CGRect) -> TouchPadButton {
+    let button = TouchPadButton(accessibilityContainer: self)
     button.accessibilityLabel = name
     button.accessibilityTraits = .button
     button.accessibilityFrameInContainerSpace = frame
     return button
+  }
+}
+
+private final class TouchPadButton: UIAccessibilityElement {
+  /// Without this, VoiceOver taps it as a finger would.
+  var activate: (() -> Void)?
+
+  override func accessibilityActivate() -> Bool {
+    activate?()
+    return activate != nil
   }
 }

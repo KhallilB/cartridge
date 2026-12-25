@@ -40,6 +40,11 @@ public struct ControllerLayout: Equatable, Sendable {
   public let sceneFrame: CGRect
   public let scene: ControllerScene
 
+  /// `attachedRoundKey` in the scene, at the height of its top there.
+  var loneKey: SIMD2<Float> {
+    ControllerScene.onTable(attachedRoundKey.centre, height: 0.19, in: sceneFrame, halfWidth: scene.halfWidth)
+  }
+
   /// `scale` runs from 0.85 to 1.2 and stops growing when the keys no longer fit. `lift` is 0 for the
   /// lowest the thumbs' keys can go, 0.5 for the approved place and 1 for the highest.
   /// A short screen may have no room to lift them.

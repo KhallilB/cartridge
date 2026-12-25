@@ -13,9 +13,15 @@ public enum FlatController {
   ) {
     context.setFillColor(stone)
     context.fill(CGRect(origin: .zero, size: stage.size))
-    if stage.isAttached { return }
     let (layout, scene) = (stage.layout, stage.layout.scene)
-    let (film, body) = (colour(stage.scheme.film), colour(stage.scheme.body))
+    if stage.isAttached {
+      guard stage.isDockShown else { return }
+      drawDock(stage, layout.attachedDockFrame, seat: seat, context)
+      let key = scene.keys[10]
+      let lone = ControllerScene.Key(key: [], centre: layout.loneKey, half: key.half, angle: 0, corner: key.corner)
+      return draw(lone, 10, height: 0.19, isLit: roundKey, stage, context)
+    }
+    let film = colour(stage.scheme.film)
     let isLit = KeySet.names.map { held.contains($0.key) } + [roundKey]
 
     context.setLineWidth(2)
@@ -35,18 +41,26 @@ public enum FlatController {
       context.strokePath()
     }
 
-    context.setLineWidth(2)
-    context.setStrokeColor(film)
     for (index, key) in scene.keys.enumerated() {
-      context.setFillColor(isLit[index] ? film : body)
-      context.addPath(
-        outline(key.centre, key.half, corner: key.corner, angle: key.angle) {
-          scene.onScreen($0, in: layout.sceneFrame)
-        })
-      context.drawPath(using: .fillStroke)
-      drawMark(index, key, isLit[index] ? dark : light, in: layout, context)
+      draw(key, index, height: ControllerScene.keyTop, isLit: isLit[index], stage, context)
     }
     drawDock(stage, layout.dockFrame, seat: seat, context)
+  }
+
+  private static func draw(
+    _ key: ControllerScene.Key, _ index: Int, height: Float, isLit: Bool, _ stage: ControllerFrames.Stage,
+    _ context: CGContext
+  ) {
+    let film = colour(stage.scheme.film), layout = stage.layout
+    context.setLineWidth(2)
+    context.setStrokeColor(film)
+    context.setFillColor(isLit ? film : colour(stage.scheme.body))
+    context.addPath(
+      outline(key.centre, key.half, corner: key.corner, angle: key.angle) {
+        layout.scene.onScreen($0, height: height, in: layout.sceneFrame)
+      })
+    context.drawPath(using: .fillStroke)
+    drawMark(index, key, height: height, isLit ? dark : light, in: layout, context)
   }
 
   /// In the dock's own size, 260 to the stage's width, with 0, 0 in the middle of its floor.
@@ -113,13 +127,14 @@ public enum FlatController {
   }
 
   private static func drawMark(
-    _ index: Int, _ key: ControllerScene.Key, _ colour: CGColor, in layout: ControllerLayout, _ context: CGContext
+    _ index: Int, _ key: ControllerScene.Key, height: Float, _ colour: CGColor, in layout: ControllerLayout,
+    _ context: CGContext
   ) {
     let cell = CGRect(x: index % 4 * 256, y: index / 4 * 256, width: 256, height: 256)
     guard let mark = ControllerRenderer.marks?.cropping(to: cell) else { return }
     let unit = layout.sceneFrame.width / CGFloat(2 * layout.scene.halfWidth)
     let half = CGFloat(ControllerRenderer.markHalf(index, key.half)) * unit
-    let middle = layout.scene.onScreen(key.centre, in: layout.sceneFrame)
+    let middle = layout.scene.onScreen(key.centre, height: height, in: layout.sceneFrame)
     context.saveGState()
     context.translateBy(x: middle.x, y: middle.y)
     // Pictures are drawn with y pointing up.

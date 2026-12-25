@@ -122,6 +122,23 @@ final class PlayTests: XCTestCase {
     XCTAssert(app.buttons["Right"].exists)
   }
 
+  @MainActor func testBesideAControllerTheFirstTouchOnlyShowsTheDock() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    XCTAssertEqual(report("peeks"), 0)
+    app.buttons["Pause"].tap()
+    wait("the dock comes up") { self.report("peeks") == 1 }
+    waitUntilPlaying()
+    // It goes again after three seconds, so a slow machine may need more than two taps.
+    wait("the round key pauses") {
+      if !self.text("Paused").exists { self.app.buttons["Pause"].tap() }
+      return self.text("Paused").exists
+    }
+    expectStandingStill()
+  }
+
   @MainActor func testTheSpeakerIsGivenTheGamesSound() {
     open()
     waitUntilHeard()

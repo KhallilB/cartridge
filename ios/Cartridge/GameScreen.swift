@@ -30,6 +30,7 @@ private struct OpenGame: View {
   let session: GameSession
   let picture: GamePicture
   @State private var areKeysDown = false
+  private var isAttached: Bool { player.controllers.active != nil }
 
   var body: some View {
     GeometryReader { room in
@@ -39,13 +40,12 @@ private struct OpenGame: View {
       let layout = ControllerLayout(
         size: size,
         safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
-      let isAttached = player.controllers.active != nil
       // The game waits for the keys to go down before it takes their room.
       let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
         ControllerView(
           player: player, layout: layout, size: size, window: session.window, isAttached: isAttached,
-          areKeysDown: $areKeysDown)
+          isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
         GameView(picture: picture, frame: frame, report: report)
         Group {
@@ -57,6 +57,7 @@ private struct OpenGame: View {
       }
       .ignoresSafeArea()
     }
+    .onChange(of: isAttached) { player.cartridge.startAgain() }
     .onChange(of: session.state, initial: true) {
       player.follow()
       if case .paused(let reason) = session.state, reason != .leftApp {
@@ -79,7 +80,9 @@ private struct OpenGame: View {
   private func paused(_ reason: PauseReason) -> some View {
     VStack(spacing: 8) {
       Text(words(reason)).font(.title3.bold())
-      Text("Tap the screen or press A to play on.").font(.subheadline)
+      // Beside a controller the first tap only brings the dock up.
+      Text(isAttached && !player.cartridge.isPeeking ? "Press A to play on." : "Tap the screen or press A to play on.")
+        .font(.subheadline)
     }
     .multilineTextAlignment(.center)
     .padding()

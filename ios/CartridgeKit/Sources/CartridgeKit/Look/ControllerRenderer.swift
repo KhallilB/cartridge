@@ -21,10 +21,13 @@ public final class ControllerRenderer {
     /// Reduce Motion: light stays where it is instead of travelling.
     public var isCalm: Bool
     var dock: DockRenderer.Picture?
+    /// The round key's place when it stands by itself.
+    var loneKey: SIMD2<Float>
 
     public init(layout: ControllerLayout, size: CGSize, hole: CGRect, pose: ControllerPose, scheme: Scheme, isCalm: Bool) {
       (self.size, scene, sceneFrame) = (size, layout.scene, layout.sceneFrame)
       (self.hole, self.pose, self.scheme, self.isCalm) = (hole, pose, scheme, isCalm)
+      loneKey = layout.loneKey
     }
   }
 
@@ -163,9 +166,8 @@ public final class ControllerRenderer {
     var hole, shell, place: SIMD4<Float>
     var film, body, deep: SIMD3<Float>
     var turn: simd_float3x3
-    var dockY, calm, point: Float
-    /// Metal copies whole strides, so the struct must be as long as one.
-    var end: Float = 0
+    /// Metal copies whole strides, and with these the struct is as long as one.
+    var dockY, calm, point, lone: Float
   }
 
   private func bind(
@@ -185,11 +187,11 @@ public final class ControllerRenderer {
       place: SIMD4(scene.bodyCentre.x, scene.bodyCentre.y, pose.lift, pose.present),
       film: picture.scheme.film, body: picture.scheme.body, deep: picture.scheme.deep,
       turn: simd_float3x3([cosY, sinX * sinY, -cosX * sinY], [0, cosX, sinX], [sinY, -sinX * cosY, cosX * cosY]),
-      dockY: scene.dock.y, calm: picture.isCalm ? 1 : 0, point: Float(ratio))
+      dockY: scene.dock.y, calm: picture.isCalm ? 1 : 0, point: Float(ratio), lone: pose.roundKeyUp)
     encoder.setFragmentBytes(&look, length: MemoryLayout<Look>.stride, index: 0)
 
     let keys = scene.keys.enumerated().flatMap { index, key -> [SIMD4<Float>] in
-      let centre = key.centre - scene.bodyCentre
+      let centre = (index == 10 && pose.roundKeyUp > 0 ? picture.loneKey : key.centre) - scene.bodyCentre
       return [
         SIMD4(lowHalf: centre, highHalf: key.half),
         // A key goes down by .052 when it is held.

@@ -24,6 +24,8 @@ public struct ControllerPose: Equatable, Sendable {
   public var seat: Float
   /// How much of the dock shows, with the cartridge in it.
   public var dockShown: Float
+  /// How far the round key has come up by itself beside a real controller, 0 to 1. It passes 1 a little.
+  public var roundKeyUp: Float
 }
 
 /// Everything that moves on the controller, from `src/emulator/controller/motion.ts` without the agent's side.
@@ -68,6 +70,8 @@ public struct ControllerMotion: Sendable {
   private var presses = [[Press]](repeating: [], count: 10)
   private var pitch = Axis(0, .land), yaw = Axis(0, .land), dock = Axis(0, .land)
   private var keysUp = Axis(1, .land), present = Axis(1, .settle), dockShown = Axis(1, .settle)
+  private var roundKeyUp = Axis(0, .land)
+  private var isAttached = false, isDockWanted = false
   private var seat = Axis(2, .land)
   /// Where the cartridge goes when nobody holds it: 1 is out, 2 is in.
   private var restsAt = 2.0
@@ -97,9 +101,16 @@ public struct ControllerMotion: Sendable {
 
   /// A real controller has arrived or gone.
   public mutating func setAttached(_ isAttached: Bool) {
-    keysUp.move(to: isAttached ? 0 : 1, on: isAttached ? .settle : .land)
-    present.target = isAttached ? 0 : 1
-    dockShown.target = isAttached ? 0 : 1
+    self.isAttached = isAttached
+    _ = aim()
+    isStale = true
+  }
+
+  /// Beside a real controller, the dock and the round key are away until this.
+  public mutating func showDock(_ isShown: Bool) {
+    if isShown == isDockWanted { return }
+    isDockWanted = isShown
+    _ = aim()
     isStale = true
   }
 
@@ -160,9 +171,10 @@ public struct ControllerMotion: Sendable {
     // Asked before moving, so the picture at the very end is still drawn.
     let isMoving = isStale || axes.contains { self[keyPath: $0].isMoving } || sink.contains(where: \.isMoving)
     isStale = false
-    for axis in axes { self[keyPath: axis].step(dt, reduced: reduced) }
-    for index in sink.indices { sink[index].step(dt, reduced: reduced) }
-    moveDock(reduced: reduced)
+    repeat {
+      for axis in axes { self[keyPath: axis].step(dt, reduced: reduced) }
+      for index in sink.indices { sink[index].step(dt, reduced: reduced) }
+    } while aim() && reduced
     if mustKnock && seat.value >= 1.98 {
       mustKnock = false
       if !reduced { dock.kick(1.5) }
@@ -172,13 +184,23 @@ public struct ControllerMotion: Sendable {
     return isMoving || isFading || !reduced && time - lastPress < lightLasts
   }
 
-  /// The dock is gone before it jumps. Its last few percent can't be seen.
-  private mutating func moveDock(reduced: Bool) {
-    let areDown = keysUp.target == 0 && Self.lift(keysUp.value) <= Double(ControllerScene.hiddenLift)
-    guard areDown != areKeysDown else { return }
-    areKeysDown = areDown
-    dockShown.place(0)
-    dockShown.step(0, reduced: reduced)
+  /// The dock is gone before it jumps, and the keys wait for that. True when something has a new place to go to.
+  private mutating func aim() -> Bool {
+    // Its last few percent can't be seen.
+    let areUp = !isAttached && !(areKeysDown && dockShown.value > 0.08)
+    let areDown = !areUp && Self.lift(keysUp.value) <= Double(ControllerScene.hiddenLift)
+    if areDown != areKeysDown {
+      areKeysDown = areDown
+      dockShown.place(0)
+      roundKeyUp.place(0)
+    }
+    let isWanted = isAttached && areDown && isDockWanted
+    let before = [keysUp.target, dockShown.target, roundKeyUp.target]
+    keysUp.move(to: areUp ? 1 : 0, on: areUp ? .land : .settle)
+    present.target = keysUp.target
+    dockShown.target = areUp || isWanted ? 1 : 0
+    roundKeyUp.move(to: isWanted ? 1 : 0, on: isWanted ? .land : .settle)
+    return before != [keysUp.target, dockShown.target, roundKeyUp.target]
   }
 
   private static func lift(_ keysUp: Double) -> Double { sunk * (1 - keysUp) }
@@ -194,11 +216,11 @@ public struct ControllerMotion: Sendable {
       },
       lift: Float(Self.lift(keysUp.value)), pitch: Float(pitch.value * up), yaw: Float(yaw.value * up),
       dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value),
-      dockShown: Float(min(max(dockShown.value, 0), 1)))
+      dockShown: Float(min(max(dockShown.value, 0), 1)), roundKeyUp: Float(max(roundKeyUp.value, 0)))
   }
 
   private var axes: [WritableKeyPath<Self, Axis>] {
-    [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat, \.dockShown]
+    [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat, \.dockShown, \.roundKeyUp]
   }
 
   /// Seconds for the light to run the longest trace and fade to 3%, which nobody can see.

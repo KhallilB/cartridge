@@ -251,6 +251,25 @@ private func playTestGame() throws -> [UInt8] {
     #expect(try another.state()[0x0..<0x100] == playing[0x0..<0x100], "the game was not reset")
   }
 
+  @Test func aStateSaysWhetherItsGameHasASaveChip() throws {
+    let game = try playTestGame()
+    let knownFromTheStart = try Player()
+    cc_fit_save_chip_and_clock(knownFromTheStart.core, "CTPT")
+    try #require(cc_load_game(knownFromTheStart.core, game, game.count))
+    let state = try knownFromTheStart.state()
+    #expect(cc_state_has_save_chip(state, state.count), "before the first frame")
+
+    let foundByPlaying = try Player(game: batteryGame)
+    let before = try foundByPlaying.state()
+    #expect(!cc_state_has_save_chip(before, before.count))
+    foundByPlaying.hold(0, frames: 3)
+    let after = try foundByPlaying.state()
+    #expect(cc_state_has_save_chip(after, after.count))
+    for length in [0, after.count - 1, after.count + 1] {
+      #expect(!cc_state_has_save_chip(after + [0], length), "\(length) bytes")
+    }
+  }
+
   @Test func aMadeUpGameShowsTheClockItIsGiven() throws {
     let player = try Player()
     cc_fit_save_chip_and_clock(player.core, "CTPT")

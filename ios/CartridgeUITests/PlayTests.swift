@@ -218,6 +218,53 @@ final class PlayTests: XCTestCase {
     XCTAssertEqual(felt(), [1, 1, 2], "nothing beside a controller")
   }
 
+  // MARK: The controls as this player wants them
+
+  /// The settings an earlier day left.
+  private func leave(controls: String) throws {
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try Data(controls.utf8).write(to: folder.appending(path: "controls.json"))
+  }
+
+  @MainActor func testEachWayOfHoldingThePhoneHasItsOwnKeys() throws {
+    open()
+    waitUntilPlaying()
+    let a = app.buttons["A"], approved = a.frame
+    app.terminate()
+    try leave(controls: #"{"upright": {"size": 0.9, "height": 0.1}, "sideways": {"size": 1.05}}"#)
+    open()
+    waitUntilPlaying()
+    XCTAssertEqual(a.frame.width, approved.width * 0.9, accuracy: 0.5)
+    XCTAssertGreaterThan(a.frame.midY, approved.midY + 4, "lower too")
+    XCUIDevice.shared.orientation = .landscapeLeft
+    addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    let unit = min(app.frame.width, app.frame.height) / 393
+    wait("the keys turn with the phone") { abs(a.frame.width - 65.3 * unit * 1.05) < 0.5 }
+    XCUIDevice.shared.orientation = .portrait
+    wait("and back") { abs(a.frame.width - approved.width * 0.9) < 0.5 }
+  }
+
+  @MainActor func testHapticsStayOff() throws {
+    try leave(controls: #"{"haptics": false}"#)
+    open()
+    waitUntilPlaying()
+    let start = report("x")
+    app.buttons["Left"].press(forDuration: 0.3)
+    wait("the dot moves left") { self.report("x") < start }
+    XCTAssertEqual(["presses", "releases"].map(report), [0, 0])
+  }
+
+  @MainActor func testAControllersButtonsDoWhatWasChosen() throws {
+    try leave(controls: #"{"controllers": {"Touch Controller": {"keys": {"left": "right", "right": "left"}}}}"#)
+    open("-pretend-controller")
+    waitUntilPlaying()
+    let start = report("x")
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Hold Right"].tap()
+    wait("its right moves the dot left") { self.report("x") < start }
+  }
+
   // MARK: Stopping
 
   @MainActor func testTheRoundKeyPausesAndAnyKeyPlaysOn() {

@@ -40,9 +40,12 @@ private struct OpenGame: View {
       let safe = room.safeAreaInsets
       let size = CGSize(
         width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom)
+      let settings = player.controls.settings
+      let keys = size.width > size.height ? settings.sideways : settings.upright
       let layout = ControllerLayout(
         size: size,
-        safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
+        safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing),
+        scale: keys.size, lift: keys.height)
       // The game waits for the keys to go down before it takes their room.
       let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
@@ -67,6 +70,7 @@ private struct OpenGame: View {
     }
     .animation(.easeOut(duration: 0.2), value: player.cartridge.isUp)
     .onChange(of: isAttached) { player.cartridge.controllerChanged() }
+    .onChange(of: player.controls.settings.haptics) { player.haptics.isOn = $1 }
     .alert(
       player.hasSave ? "Start again from your last save?" : "Start again from the beginning?",
       isPresented: Binding { player.isAsking } set: { if !$0 { player.keepPlaying() } }

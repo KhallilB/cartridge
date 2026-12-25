@@ -252,7 +252,7 @@ public struct Insets: Equatable, Sendable { public var top, leading, bottom, tra
 public struct Pad: Equatable, Sendable { public let centre: CGPoint; public let radius: CGFloat }
 public struct KeyArea: Equatable, Sendable { public let key: KeySet; public let drawn, touch: CGRect }
 public struct ControllerLayout: Equatable, Sendable {
-  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1, 0.5 as approved
+  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1, 0.5 as approved; `sizes` and `heights` are what differs here
   public let attachedGameFrame, attachedDockFrame, attachedRoundKey, cartridge, sceneFrame: CGRect
   public let gameFrame, dockFrame: CGRect
   public let dpad: Pad; public let keys: [KeyArea]; public let roundKey: CGRect
@@ -461,10 +461,10 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 ### Task 18: Haptics and the controls screen
 
-**Found:** B6, B7, C8. **Files:** Create `ios/Cartridge/{HapticPlayer,ControlsScreen}.swift`, `…/Input/{Haptics,ControlSettings}.swift` and tests. Modify `GameScreen.swift`.
+**Found:** B6, B7, C8. **Files:** Create `ios/Cartridge/{HapticPlayer,ControlsScreen}.swift`, `…/Input/{Haptics,ControlSettings,ControlsKeeper}.swift` and tests. Modify `GameScreen.swift`, `CartridgeApp.swift` and `ControllerLayout.swift`.
 
 - [x] **Step 1:** Failing test with a recording player: ten key changes in one frame give one tap. Then: a light tap on press and a softer one on release, a firm knock when the cartridge seats, none while a controller is attached or when turned off. An iPhone or simulator without haptics is normal, not an error.
-- [ ] **Step 2:** The controls screen: size, height, haptics, Xbox order, and changing a button by pressing it. A button already in use says what it does now and swaps. Settings are kept for upright, sideways and each kind of controller. Every part works from a controller, with a visible focus mark.
+- [ ] **Step 2:** The controls screen: size, height, haptics, Xbox order, and changing a button by pressing it. A button already in use says what it does now and swaps. Settings are kept for upright, sideways and each kind of controller (done, before the screen). Every part works from a controller, with a visible focus mark.
 - [ ] **Step 3:** UI test: change A to west with the pretend controller, relaunch, and it is still west. Commit: `feat(ios): set the controls to suit your hands`
 
 ### Task 19: Everyone can use it

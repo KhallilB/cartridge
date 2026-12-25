@@ -31,8 +31,9 @@ import SwiftUI
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
   let cartridge: CartridgeControl
-  /// Fingers that iOS reports together are seen in one turn of the main queue.
-  let haptics = Haptics { work in DispatchQueue.main.async { work() } }
+  /// How this player wants the keys, haptics and a controller's buttons.
+  let controls = ControlsKeeper(folder: testFolder ?? .applicationSupportDirectory)
+  let haptics: Haptics
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
@@ -71,6 +72,8 @@ import SwiftUI
   }
 
   init() {
+    // Fingers that iOS reports together are seen in one turn of the main queue.
+    haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
     cartridge = CartridgeControl(now: CACurrentMediaTime) {
       try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime()))
     }
@@ -133,12 +136,15 @@ import SwiftUI
     follow()
   }
 
-  private static var folder: URL {
+  private static var folder: URL { testFolder ?? .applicationSupportDirectory.appending(path: "Games/play-test") }
+
+  /// Each test brings a folder of its own.
+  private static var testFolder: URL? {
     #if DEBUG
-      // Each test brings a folder of its own.
-      if let folder = ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"] { return URL(filePath: folder) }
+      ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"].map { URL(filePath: $0) }
+    #else
+      nil
     #endif
-    return .applicationSupportDirectory.appending(path: "Games/play-test")
   }
 
   private static func words(for error: any Error) -> String {
@@ -175,9 +181,10 @@ import SwiftUI
 
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
-      let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
-      self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
-      if let self { cartridge.obey(input.actions) }
+      guard let self else { return }
+      let map = controls.settings[controllers.active?.kind ?? ""]
+      press { $0.pad(pad, map: map) }
+      cartridge.obey(input.actions)
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
@@ -232,6 +239,7 @@ import SwiftUI
     cartridge.putHome()
     session?.leaveForeground()
     session?.putBack()
+    controls.finish()
     follow()
   }
 

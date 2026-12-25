@@ -43,6 +43,8 @@ bool cc_load_state(cc_core *core, const uint8_t *in, size_t len);
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max);
 // Copies the bytes and does not reset. An empty save is refused.
 bool cc_load_save(cc_core *core, const uint8_t *bytes, size_t len);
+// Leaves the game with a blank save chip. Does not reset.
+void cc_remove_save(cc_core *core);
 
 // For made-up games only, never a real one. Every reset starts the game's clock at this moment.
 void cc_pin_clock(cc_core *core, int64_t unix_seconds);

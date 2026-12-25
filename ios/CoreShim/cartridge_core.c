@@ -158,6 +158,11 @@ bool cc_load_save(cc_core *core, const uint8_t *bytes, size_t len) {
   return file && core->mgba->loadSave(core->mgba, file);
 }
 
+void cc_remove_save(cc_core *core) {
+  // mGBA always answers false when there is no file to load.
+  if (core->loaded) core->mgba->loadSave(core->mgba, NULL);
+}
+
 void cc_pin_clock(cc_core *core, int64_t unix_seconds) {
   core->mgba->rtc.override = RTC_FAKE_EPOCH;
   core->mgba->rtc.value = unix_seconds * 1000;

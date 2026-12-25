@@ -2,7 +2,7 @@ import CartridgeCore
 import Foundation
 import Testing
 
-private let repository = URL(filePath: #filePath).appending(path: "../../../../..").standardized
+let repository = URL(filePath: #filePath).appending(path: "../../../../..").standardized
 
 private let keyA: UInt16 = 1 << 0
 private let keyStart: UInt16 = 1 << 3
@@ -66,28 +66,6 @@ private final class Player {
     return save
   }
 }
-
-/// A made-up game with no logo: a header, then these words from 0xC0 on.
-private func madeUpGame(code: String = "CHB0", _ words: [UInt32]) -> [UInt8] {
-  func bytes(_ word: UInt32) -> [UInt8] { withUnsafeBytes(of: word.littleEndian, Array.init) }
-  var game = bytes(0xEA00_002E) + [UInt8](repeating: 0, count: 156)
-  game += Array("CARTRIDGE_HB".utf8) + Array(code.utf8) + Array("00".utf8) + [0x96]
-  game += [UInt8](repeating: 0, count: 10)
-  game.append(0 &- game[0xA0...0xBC].reduce(0x19, &+))
-  return game + [0, 0] + words.flatMap(bytes)
-}
-
-/// The words of fixtures/homebrew/mod.rs: a red screen, green while A is held.
-private let homebrew = madeUpGame([
-  0xE3A0_0301, 0xE3A0_1B01, 0xE381_1003, 0xE1C0_10B0, 0xE280_2E13, 0xE3A0_4406, 0xE1D2_30B0, 0xE313_0001,
-  0x03A0_6E3E, 0x13A0_601F, 0xE1A0_7004, 0xE3A0_5C96, 0xE0C7_60B2, 0xE255_5001, 0x1AFF_FFFC, 0xEAFF_FFF5,
-])
-
-/// The words of `build_tone_rom` in src-tauri/src/emulator/test_rom.rs: a steady 440 Hz note.
-private let tone = madeUpGame([
-  0xE3A0_0301, 0xE3A0_1080, 0xE1C0_18B4, 0xE3A0_1CFF, 0xE381_1077, 0xE1C0_18B0, 0xE3A0_1002, 0xE1C0_18B2,
-  0xE3A0_1A0F, 0xE381_1080, 0xE1C0_16B2, 0xE3A0_1C86, 0xE381_10D6, 0xE1C0_16B4, 0xEAFF_FFFE,
-])
 
 private let blueScreen: [UInt32] = [
   0xE3A0_0405, 0xE3A0_1B1F, 0xE1C0_10B0, 0xE3A0_0301, 0xE3A0_1000, 0xE1C0_10B0, 0xEAFF_FFFE,
@@ -175,6 +153,8 @@ private func playTestGame() throws -> [UInt8] {
     let newer = [UInt8](repeating: 0x11, count: 200)
     #expect(cc_load_save(player.core, newer, newer.count))
     #expect(player.save() == newer)
+    cc_remove_save(player.core)
+    #expect(player.save().isEmpty)
   }
 
   @Test func aStateThatIsDamagedOrTheWrongLengthIsRefusedAndTheGameIsUntouched() throws {
@@ -297,6 +277,7 @@ private func playTestGame() throws -> [UInt8] {
     #expect(!cc_load_state(core, bytes, 0) && !cc_load_state(core, bytes, bytes.count))
     #expect(cc_copy_save(core, &bytes, bytes.count) == 0)
     #expect(!cc_load_save(core, bytes, bytes.count))
+    cc_remove_save(core)
     cc_pin_clock(core, 0)
     cc_destroy(nil)
   }

@@ -372,8 +372,8 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public nonisolated let sound: SoundRing }       // already stretched to the speaker's rate
 public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft, leftApp }
 public struct SaveFiles: Sendable { public init(folder: URL)
-  public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
-  public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
+  public func write(save: Data) throws; public func write(moment: Moment) throws   // one folder for each game
+  public func load(gameSHA256: Data) throws -> Loaded }        // sets damaged files aside, never deletes them
 ```
 
 `resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.

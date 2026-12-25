@@ -224,6 +224,9 @@ export function MapViewer({
   useLayoutEffect(() => {
     if (!isEditing) store.dispatch({ type: "dragCancel" });
   }, [isEditing, store]);
+  // The square was chosen on the version that was shown, even if nothing of theirs was read yet.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: a new version, known and then shown.
+  useLayoutEffect(() => store.dispatch({ type: "dragCancel" }), [headRev, rev, store]);
   const { editable } = resolveEditCapability(capabilities);
 
   const arrived = pick?.bring ? picked : undefined;

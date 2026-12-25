@@ -1817,6 +1817,63 @@ describe("Moving whoever is picked", () => {
     },
   );
 
+  it.each(["waits to be read", "is still in the hand"])(
+    "lets a new version cancel a drag that %s, though they are still there",
+    async (when) => {
+      const gate = hold();
+      const { saveElsewhere } = await openMap(async (name, _params, usual) => {
+        if (name === "change_preview") await gate.held;
+        return usual();
+      });
+      press(2, 4);
+      move(4, 4);
+      if (when === "waits to be read") release(5, 4);
+      await saveElsewhere("rooms", "0", { light: u8(9) });
+      await waitFor(() => expect(versionShown()).toBe("v1"));
+      expect([pickedName(), at()]).toEqual(["MOSS WARDEN", "2 across, 4 down"]);
+      if (when === "is still in the hand") release(5, 4);
+      await gate.release();
+      await waitFor(() => expect(boxes()).toEqual(["2", "4"]));
+      await says("No changes");
+    },
+  );
+
+  it("forgets a drop on the old version while the new one is still being read", async () => {
+    const [looks, previews] = [hold(), hold()];
+    const { saveElsewhere } = await openMap(async (name, params, usual) => {
+      if (name === "map_look" && params.rev === 1) await looks.held;
+      if (name === "change_preview") await previews.held;
+      return usual();
+    });
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    press(2, 4);
+    move(4, 4);
+    release(5, 4);
+    await looks.release();
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await previews.release();
+    await waitFor(() => expect(boxes()).toEqual(["2", "4"]));
+    await says("No changes");
+  });
+
+  it("keeps a drop through a refresh that brings no new version", async () => {
+    const gate = hold();
+    const { emit, calls } = await openMap(async (name, _params, usual) => {
+      if (name === "change_preview") await gate.held;
+      return usual();
+    });
+    press(2, 4);
+    move(4, 4);
+    release(5, 4);
+    const reads = () => calls.filter(([name]) => name === "project_get").length;
+    const before = reads();
+    act(() => emit("revision.committed", { project_id: FAKE_PROJECT_ID, rev: 0, summary: "" }));
+    await waitFor(() => expect(reads()).toBeGreaterThan(before));
+    await gate.release();
+    await waitFor(() => expect(boxes()).toEqual(["5", "4"]));
+    await says("1 change, not saved");
+  });
+
   it("counts no change for someone who moved back, and leaves nothing to ask about", async () => {
     await openMap();
     await pick();

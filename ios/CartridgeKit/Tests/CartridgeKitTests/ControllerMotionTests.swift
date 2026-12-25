@@ -18,7 +18,7 @@ private func expectNoJump(
 
 /// Plays the motion at 120 pictures a second.
 private struct Film {
-  var motion = ControllerMotion()
+  var motion = ControllerMotion(scene: Screen.approved.layout().scene)
   var isMoving = true
 
   mutating func play(_ seconds: Double) {
@@ -88,19 +88,61 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(ages == [1, 2, 3, 4, 5])
   }
 
-  @Test func theBodyTipsTowardsTheKeys() {
-    func pose(_ keys: KeySet) -> ControllerPose {
-      var film = Film()
+  /// Its edge moves as far on every iPhone, so a wide body turns less.
+  @Test(arguments: [Screen.approved, .approvedSideways])
+  func theBodyLeansTowardsTheKeys(screen: Screen) {
+    let scene = screen.layout().scene
+    let half = SIMD2<Double>(scene.bodyHalf)
+    /// Right and up, in the desktop's units.
+    func lean(_ keys: KeySet) -> SIMD2<Double> {
+      var film = Film(motion: ControllerMotion(scene: scene))
       film.motion.hold(keys)
-      film.play(1)
-      return film.motion.pose
+      let poses = film.poses(1)
+      expectNoJump(poses, from: Film().motion.pose)
+      let end = poses[poses.count - 1]
+      return SIMD2(Double(end.yaw) * half.x / 0.021 / 1.2, -Double(end.pitch) * half.y / 0.03 / 0.62)
     }
-    #expect(pose(.right).yaw > 0.005)
-    #expect(pose(.left).yaw == -pose(.right).yaw)
-    #expect(pose([.left, .right]).yaw == 0)
-    #expect(pose(.up).pitch == -pose(.down).pitch && pose(.up).pitch < 0)
-    #expect(abs(pose([.a, .b, .r, .right]).yaw - 1.1 * 0.021) < 1e-6, "however many are held")
-    #expect(pose([]).yaw == 0)
+    func isClose(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Bool { max(abs(a.x - b.x), abs(a.y - b.y)) < 1e-4 }
+
+    #expect(isClose(lean(.right), [0.5, 0]) && isClose(lean(.left), [-0.5, 0]))
+    #expect(isClose(lean(.up), [0, 0.235]) && isClose(lean(.down), [0, -0.235]))
+    #expect(lean([.left, .right]) == [0, 0] && lean([]) == [0, 0])
+    for key in [KeySet.a, .b, .select, .start, .r, .l] {
+      let drawn = scene.keys.first { $0.key == key }?.centre ?? [9, 9]
+      let place = SIMD2<Double>(drawn - scene.bodyCentre) / half * SIMD2(1.2, 0.62)
+      #expect(isClose(lean(key), [place.x, min(max(place.y, -0.5), 0.5)]), "\(key) \(lean(key)) \(place)")
+    }
+    #expect(abs(lean([.a, .b, .r, .right]).x - 1.1) < 1e-4, "however many are held")
+  }
+
+  @Test func theBodyIsLevelWhileARealControllerIsAttached() {
+    var film = Film()
+    film.motion.hold([.r, .right])
+    film.play(1)
+    #expect(film.motion.pose.yaw > 0.01 && film.motion.pose.pitch < -0.004)
+    film.motion.setAttached(true)
+    let poses = film.poses(1.5)
+    #expect(zip(poses, poses.dropFirst()).allSatisfy { abs($1.yaw) <= abs($0.yaw) }, "it levels out as the keys sink")
+    #expect(poses.last?.yaw == 0 && poses.last?.pitch == 0)
+    film.motion.hold(.l)
+    #expect(film.poses(1.5).allSatisfy { $0.yaw == 0 && $0.pitch == 0 })
+    film.motion.setAttached(false)
+    #expect((film.poses(1.5).last?.yaw ?? 0) < -0.01, "L is still held")
+  }
+
+  @Test func turningThePhoneDrawsTheControllerAgain() {
+    var film = Film()
+    film.motion.hold(.r)
+    film.play(2)
+    #expect(!film.isMoving)
+    let before = film.motion.pose
+    film.motion.scene = Screen.approvedSideways.layout().scene
+    let poses = film.poses(1.5)
+    expectNoJump(poses, from: before)
+    #expect(poses.last?.yaw != before.yaw)
+    film.motion.scene = film.motion.scene
+    film.play(1.0 / 120)
+    #expect(!film.isMoving, "the same place again is nothing new")
   }
 
   @Test func everythingIsSoonStill() {
@@ -160,7 +202,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     film.motion.setAttached(true)
     let leaving = film.poses(1.5)
     #expect(leaving.last?.present == 0 && leaving.last?.lift == -0.33)
-    expectNoJump(leaving, from: ControllerMotion().pose)
+    expectNoJump(leaving, from: Film().motion.pose)
     film.motion.setAttached(false)
     let coming = film.poses(1.5)
     expectNoJump(coming, from: leaving[leaving.count - 1])
@@ -296,7 +338,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
   }
 
   @Test func withLessMotionOneStepReachesTheEnd() {
-    var motion = ControllerMotion()
+    var motion = ControllerMotion(scene: Screen.approved.layout().scene)
     motion.hold([.a, .right], roundKey: true)
     motion.setAttached(true)
     motion.dragCartridge(to: 0.3)

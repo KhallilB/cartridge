@@ -35,11 +35,12 @@ public struct ControllerMotion: Sendable {
   /// How deep the keys go into the table.
   private static let sunk = -0.33
 
-  /// How each key tips the body: where it sits, right and up from the middle of its part of the controller.
-  private static let leans: [(KeySet, x: Double, y: Double)] = [
-    (.a, 0.845, -0.02), (.b, 0.495, -0.15), (.select, -0.13, -0.085), (.start, 0.13, -0.085),
-    (.right, 0.5, 0), (.left, -0.5, 0), (.up, 0, 0.235), (.down, 0, -0.235), (.r, 0.735, 0.392), (.l, -0.735, 0.392),
+  /// How far each arrow leans the body its own way. Placed like the other keys, left of the middle, Right would lean it left.
+  private static let arrowLeans: [KeySet: SIMD2<Double>] = [
+    .right: [0.5, 0], .left: [-0.5, 0], .up: [0, 0.235], .down: [0, -0.235],
   ]
+  /// Half the desktop's body, which its lean was made for.
+  private static let desktopHalf = SIMD2(1.2, 0.62)
 
   private struct Press: Sendable {
     let at: Double
@@ -70,8 +71,13 @@ public struct ControllerMotion: Sendable {
   private var restsAt = 2.0
   private var mustKnock = false
 
+  /// The controller as it is drawn now. Turning the phone gives a new one.
+  public var scene: ControllerScene { didSet { if scene != oldValue { isStale = true } } }
+
   /// Starts at rest, with the cartridge seated.
-  public init() {}
+  public init(scene: ControllerScene) {
+    self.scene = scene
+  }
 
   public mutating func hold(_ keys: KeySet, roundKey: Bool = false) {
     for (index, (_, key)) in KeySet.names.enumerated() where keys.contains(key) != held.contains(key) {
@@ -160,23 +166,29 @@ public struct ControllerMotion: Sendable {
   }
 
   public var pose: ControllerPose {
-    ControllerPose(
+    // Flat on the table, the body can't lean.
+    let up = min(max(keysUp.value, 0), 1)
+    return ControllerPose(
       sink: sink.map { Float(min(1.25, $0.value)) },
       glow: glow.map(Float.init),
       pulses: presses.map { row in
         row.map { .init(age: Float(time - $0.at), from: Float($0.from), pressed: $0.isDown) }
       },
-      lift: Float(Self.sunk * (1 - keysUp.value)), pitch: Float(pitch.value), yaw: Float(yaw.value),
+      lift: Float(Self.sunk * (1 - keysUp.value)), pitch: Float(pitch.value * up), yaw: Float(yaw.value * up),
       dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(seat.value))
   }
 
   private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
 
+  /// Towards the keys that are held, so that the body's edge moves as far as the desktop's.
   private mutating func steer() {
-    var (x, y) = (0.0, 0.0)
-    for (key, keyX, keyY) in Self.leans where held.contains(key) { (x, y) = (x + keyX, y + keyY) }
-    pitch.target = -min(max(y, -0.5), 0.5) * 0.03
-    yaw.target = min(max(x, -1.1), 1.1) * 0.021
+    let size = Self.desktopHalf / SIMD2(scene.bodyHalf)
+    var lean = SIMD2(0.0, 0.0)
+    for key in scene.keys.prefix(10) where held.contains(key.key) {
+      lean += Self.arrowLeans[key.key] ?? SIMD2(key.centre - scene.bodyCentre) * size
+    }
+    pitch.target = -min(max(lean.y, -0.5), 0.5) * 0.03 * size.y
+    yaw.target = min(max(lean.x, -1.1), 1.1) * 0.021 * size.x
   }
 
   private mutating func fadeGlow(_ dt: Double) -> Bool {

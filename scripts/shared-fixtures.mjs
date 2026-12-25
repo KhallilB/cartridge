@@ -7,7 +7,11 @@ process.chdir(new URL("..", import.meta.url).pathname);
 const defaults = "fixtures/shared/controller-defaults.json";
 const { actions } = JSON.parse(readFileSync(defaults, "utf8"));
 
-const vite = await createServer({ server: { middlewareMode: true }, appType: "custom" });
+const vite = await createServer({
+  server: { middlewareMode: true },
+  appType: "custom",
+  optimizeDeps: { noDiscovery: true },
+});
 const { sharedFixtures } = await vite.ssrLoadModule("/src/testing/sharedFixtures.ts");
 const files = Object.entries(sharedFixtures(actions)).map(([name, value]) => [
   `fixtures/shared/${name}.json`,

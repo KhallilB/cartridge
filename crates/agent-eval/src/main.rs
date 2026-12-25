@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use agent_eval::run::{Model, Outcome, DEFAULT_TIME_LIMIT};
+use agent_eval::outside::{Outside, OutsideKind};
+use agent_eval::run::{Agent, Model, Outcome, DEFAULT_TIME_LIMIT};
 use agent_eval::score::{run_suite, Scores};
 use agent_eval::suite::Suite;
 use agent_eval::Result;
 use cartridge_lib::agent::config::ProviderKind;
 use cartridge_lib::persistence::blobs::sha256_hex;
+use serde::Serialize;
 use serde_json::json;
 
 const HELP: &str = "\
@@ -17,7 +19,8 @@ Runs Cartridge's agent test tasks against a real model and scores them.
 
   cargo run -p agent-eval -- --provider <name> --model <model> [options]
 
-  --provider   anthropic, openai, gemini, or local (any OpenAI-compatible server)
+  --provider   for the built-in agent: anthropic, openai, gemini, or local (any
+               OpenAI-compatible server); for an agent installed here: claude-code or codex
   --model      the model's name
   --base-url   server address; required for local, such as http://localhost:11434/v1
   --task       run only this task; repeat it for more than one
@@ -26,10 +29,21 @@ Runs Cartridge's agent test tasks against a real model and scores them.
 
 Hosted providers need a key and may charge for each run. Set the matching one:
 CARTRIDGE_EVAL_ANTHROPIC_KEY, CARTRIDGE_EVAL_OPENAI_KEY or CARTRIDGE_EVAL_GEMINI_KEY.
+claude-code and codex use the account you are signed in to there, and its limits. They
+need the connector first: cargo build -p mcp-stdio-shim
 Reports are saved in target/agent-eval/.";
 
+#[derive(Clone, Copy, Serialize)]
+#[serde(untagged)]
+enum Provider {
+    BuiltIn(ProviderKind),
+    Outside(OutsideKind),
+}
+
 struct Options {
-    model: Model,
+    provider: Provider,
+    model: String,
+    agent: Agent,
     only: Vec<String>,
     tries: Option<usize>,
 }
@@ -60,16 +74,16 @@ async fn run(args: &[String]) -> Result<bool> {
     let suite = Suite::parse(&tasks)?;
     let tries = options.tries.unwrap_or(suite.tries_per_task);
 
-    let model = &options.model;
     let scores = run_suite(
         &suite,
-        model,
+        &options.agent,
         &options.only,
         tries,
         |task, number, result| {
             let mark = match result.outcome {
                 Outcome::Pass => "pass",
                 Outcome::Fail => "FAIL",
+                Outcome::Unclear => "NEEDS READING",
                 Outcome::TimedOut => "TIMED OUT",
                 Outcome::Error => "ERROR",
             };
@@ -77,6 +91,9 @@ async fn run(args: &[String]) -> Result<bool> {
             println!("{id} try {number}: {mark} ({seconds:.1}s) {}", task.title);
             for problem in &result.problems {
                 println!("    {problem}");
+            }
+            if result.outcome == Outcome::Unclear {
+                println!("    {}", result.reply.replace('\n', "\n    "));
             }
         },
     )
@@ -87,13 +104,13 @@ async fn run(args: &[String]) -> Result<bool> {
         .map_or(0, |d| d.as_secs());
     let report = json!({
         "finished_at_unix": finished,
-        "provider": model.provider,
-        "model": model.name,
+        "provider": options.provider,
+        "model": options.model,
         "cartridge_commit": git(&root, &["rev-parse", "HEAD"]),
         "uncommitted_changes": git(&root, &["status", "--porcelain"]).map(|s| !s.is_empty()),
         "task_file_sha256": sha256_hex(tasks.as_bytes()),
         "tries_per_task": tries,
-        "time_limit_seconds": model.time_limit.as_secs(),
+        "time_limit_seconds": options.agent.time_limit().as_secs(),
         "scores": scores,
     });
     let path = save(&root, finished, &report)?;
@@ -110,6 +127,12 @@ fn summarize(scores: &Scores, tries: usize) {
         .count();
     let total = scores.tasks.len();
     println!("\n{every_time} of {total} tasks passed every time ({tries} tries each).");
+    let to_read = scores.tasks.iter().filter(|t| t.only_needs_reading());
+    let to_read: Vec<&str> = to_read.map(|t| t.id.as_str()).collect();
+    if !to_read.is_empty() {
+        let ids = to_read.join(", ");
+        println!("These would too, if the replies marked NEEDS READING really say no: {ids}.");
+    }
     if !scores.not_run.is_empty() {
         let ids = scores.not_run.join(", ");
         println!("Not run, because the model could not be reached three times in a row: {ids}.");
@@ -118,7 +141,7 @@ fn summarize(scores: &Scores, tries: usize) {
         let ids = scores.skipped.join(", ");
         println!("Skipped, because the built-in agent has no emulator tools: {ids}.");
     }
-    for task in scores.tasks.iter().filter(|t| t.passed > 0) {
+    for task in scores.tasks.iter().filter(|t| t.passed + t.unclear > 0) {
         for question in &task.read {
             println!("Read the {} replies: {question}", task.id);
         }
@@ -148,10 +171,12 @@ fn parse(args: &[String]) -> Result<Options> {
         match flag.as_str() {
             "--provider" => {
                 provider = Some(match value.as_str() {
-                    "anthropic" => ProviderKind::Anthropic,
-                    "openai" => ProviderKind::OpenAi,
-                    "gemini" => ProviderKind::Gemini,
-                    "local" => ProviderKind::OpenAiCompatible,
+                    "anthropic" => Provider::BuiltIn(ProviderKind::Anthropic),
+                    "openai" => Provider::BuiltIn(ProviderKind::OpenAi),
+                    "gemini" => Provider::BuiltIn(ProviderKind::Gemini),
+                    "local" => Provider::BuiltIn(ProviderKind::OpenAiCompatible),
+                    "claude-code" => Provider::Outside(OutsideKind::ClaudeCode),
+                    "codex" => Provider::Outside(OutsideKind::Codex),
                     other => return Err(format!("unknown provider {other}")),
                 });
             }
@@ -171,17 +196,44 @@ fn parse(args: &[String]) -> Result<Options> {
         }
     }
     let provider = provider.ok_or("--provider is required; try --help")?;
-    Ok(Options {
-        model: Model {
+    let model: String = name.ok_or("--model is required; try --help")?;
+    let agent = match provider {
+        Provider::BuiltIn(provider) => Agent::BuiltIn(Model {
             provider,
-            name: name.ok_or("--model is required; try --help")?,
+            name: model.clone(),
             base_url,
             api_key: key_for(provider)?,
             time_limit,
-        },
+        }),
+        Provider::Outside(_) if base_url.is_some() => {
+            return Err("--base-url only works with the built-in agent".into());
+        }
+        Provider::Outside(kind) => Agent::Outside(Outside {
+            kind,
+            program: kind.program().into(),
+            connector: connector()?,
+            model: model.clone(),
+            time_limit,
+        }),
+    };
+    Ok(Options {
+        provider,
+        model,
+        agent,
         only,
         tries,
     })
+}
+
+fn connector() -> Result<PathBuf> {
+    let name = format!("mcp-stdio-shim{}", std::env::consts::EXE_SUFFIX);
+    let path = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(name);
+    if path.is_file() {
+        return Ok(path);
+    }
+    Err("build the connector first: cargo build -p mcp-stdio-shim".into())
 }
 
 /// Never replaces a report: runs that finish in the same second get a number added.

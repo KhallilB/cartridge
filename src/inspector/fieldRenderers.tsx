@@ -1,5 +1,5 @@
 import { Input, NumberField, Select, type SurfaceState, Switch } from "@kb.ui/react";
-import { type ReactElement, useRef, useState } from "react";
+import { type ReactElement, useEffect, useRef, useState } from "react";
 import type { FieldDescriptor, FieldType, ParseResult } from "../ipc/types";
 import {
   type FieldValue,
@@ -38,12 +38,18 @@ function ParsedInput(args: {
   const lastEmittedRef = useRef<string | null>(null);
   if (prev !== formatted) {
     setPrev(formatted);
-    if (lastEmittedRef.current === formatted) lastEmittedRef.current = null;
-    else {
+    if (lastEmittedRef.current !== formatted) {
       setText(formatted);
       setErr(null);
     }
+    lastEmittedRef.current = null;
   }
+  const { onRawError } = p;
+  const { name } = p.field;
+  // A value from elsewhere replaces half-typed text, so its error goes too.
+  useEffect(() => {
+    if (err === null) onRawError?.(name, null);
+  }, [err, name, onRawError]);
   return (
     <Input
       label={p.field.label}

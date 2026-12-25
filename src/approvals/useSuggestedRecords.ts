@@ -13,6 +13,12 @@ import { type PreviewRecord, isStillThere, namesFor, shownValue } from "../outco
 import { type Names, useNames } from "../outcome/useNames";
 import type { PictureSource } from "../outcome/usePictures";
 import { latestRecords, usePreview } from "../outcome/usePreview";
+import {
+  type AdjustmentStore,
+  type Adjustments,
+  NO_ADJUSTMENTS,
+  useAdjustments,
+} from "./adjustments";
 import { type RecordEdit, isEditTo } from "./model";
 import { useEditedRecords } from "./useEditedRecords";
 
@@ -49,17 +55,22 @@ export interface SuggestedRecords {
   readonly refused: string | null;
   /** True once the person changed what the agent suggested. */
   readonly edited: boolean;
-  /** Also true while a value they typed can't be read yet. */
-  readonly touched: boolean;
+  /** True while text typed on this card can't be read as a value yet. */
+  readonly halfTyped: boolean;
   /** What to save once it is edited: what After shows, or every edit if previewing failed. */
   readonly editsToSave: readonly RecordEdit[];
   readonly onChange: (record: SuggestedRecord, field: string, value: FieldValue) => void;
   readonly onRawError: (record: SuggestedRecord, field: string, error: string | null) => void;
+  /** What the person changed, as this card shows it. */
+  readonly changes: Adjustments;
+  /** Goes on showing what this card saved, once it is forgotten everywhere else. */
+  readonly onSaved: () => void;
 }
 
 const NO_EDITS: readonly RecordEdit[] = [];
 const NO_NAMES: Names = new Map();
-const keyOf = ({ schemaId, entityId }: RecordEdit) => `${schemaId}:${entityId}`;
+/** How adjustments name a record. */
+export const recordKey = ({ schemaId, entityId }: RecordEdit) => `${schemaId}:${entityId}`;
 
 /** What to call each record these edits change. One not read yet goes by its kind and number. */
 export function editedRecordLabels(
@@ -99,6 +110,11 @@ function setField<T>(all: ByRecord<T>, key: string, field: string, value?: T): B
 interface Suggestion {
   readonly client: StudioClient | undefined;
   readonly projectId: string;
+  readonly proposalId: string;
+  /** What the person changed, shared with every other card for it. */
+  readonly adjustments: AdjustmentStore;
+  /** What it is for, when that is known before its record is read. */
+  readonly subject: string | undefined;
   /** The version it was made for. */
   readonly rev: number;
   readonly suggested: readonly RecordEdit[];
@@ -112,10 +128,11 @@ interface Suggestion {
 /** A suggestion's records before and after, with what the person changed in it. */
 export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const { client, projectId, rev, suggested, schemas, open, asSuggested } = suggestion;
-  /** Null puts a value back to what the game has. */
-  const [ownChanges, setChanges] = useState<ByRecord<FieldValue | null>>({});
+  const { adjustments, proposalId } = suggestion;
+  const [shared, change] = useAdjustments(adjustments, proposalId);
+  const [savedChanges, setSavedChanges] = useState<Adjustments | null>(null);
   const [ownErrors, setRawErrors] = useState<ByRecord<string>>({});
-  const changes = asSuggested ? {} : ownChanges;
+  const changes = asSuggested ? NO_ADJUSTMENTS : (savedChanges ?? shared);
   const rawErrors = asSuggested ? {} : ownErrors;
   const schemaOf = (edit: RecordEdit) => schemas?.find((s) => s.id === edit.schemaId);
   const isReadOnly = (edit: RecordEdit, name: string) =>
@@ -124,7 +141,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   // An older suggestion can hold a value that is read only by now, which would be refused.
   const asked = suggested.map((edit) => {
     const fields: Record<string, FieldValue> = {};
-    for (const [name, value] of Object.entries({ ...edit.fields, ...changes[keyOf(edit)] }))
+    for (const [name, value] of Object.entries({ ...edit.fields, ...changes[recordKey(edit)] }))
       if (value !== null && !isReadOnly(edit, name)) fields[name] = value;
     return { ...edit, fields };
   });
@@ -155,7 +172,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const edited = hasAny(changes);
 
   const records = suggested.map((edit, i): SuggestedRecord => {
-    const key = keyOf(edit);
+    const key = recordKey(edit);
     const schema = schemaOf(edit);
     const now = shown[i] ?? withoutPreview(edit);
     const { record, limits } = now.before;
@@ -221,18 +238,21 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     failed: isFailed ? preview.message : null,
     refused: isFailed && preview.refused ? preview.message : refusal || null,
     edited,
-    touched: edited || hasAny(rawErrors),
+    halfTyped: hasAny(rawErrors),
     editsToSave: (isFailed
       ? asked
       : suggested.map((edit, i) => ({ ...edit, fields: shown[i]?.edits ?? {} }))
     ).filter(({ fields }) => Object.keys(fields).length > 0),
-    onChange: ({ key, edit, preview: { before } }, field, value) => {
+    onChange: ({ key, edit, label, preview: { before } }, field, value) => {
       const old = before.record.fields[field];
       const same = fieldValuesEqual(edit.fields[field] ?? old, value);
       const next = same ? undefined : fieldValuesEqual(old, value) ? null : value;
-      setChanges((all) => setField(all, key, field, next));
+      const name = suggestion.subject ?? label;
+      change(proposalId, (all) => setField(all, key, field, next), name);
     },
     onRawError: ({ key }, field, error) =>
       setRawErrors((all) => setField(all, key, field, error ?? undefined)),
+    changes,
+    onSaved: () => setSavedChanges(changes),
   };
 }

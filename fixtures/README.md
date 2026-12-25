@@ -53,7 +53,7 @@ It fails and prints the new `PROGRAM` to paste into `mod.rs`. If it says the hea
 
 ## Shared Moment (`shared/moment.bin`)
 
-A made-up moment, with short text where a real save and state would be. The desktop and the iPhone must both read it to the same fields and write it back unchanged. The layout is in [moment.rs](../src-tauri/src/emulator/moment.rs).
+A made-up moment, with short text where a real save and state would be. The desktop and the iPhone must both read it to the same fields and write it back unchanged. The layout and the order of refusals are in [the plan](../docs/superpowers/plans/2026-12-24-iphone-play.md), Task 6.
 
 ## Zero-Binary & Copyright Policy
 

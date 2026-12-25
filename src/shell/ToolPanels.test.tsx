@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import type { CapabilityDescriptor } from "../ipc/contracts";
 import { MapViewer } from "../map/MapViewer";
+import { createMapStore } from "../map/mapStore";
 import { ToolPanels, useToolViews } from "./ToolPanels";
 import type { ToolId } from "./layout";
 
@@ -39,6 +40,7 @@ function setup(options: {
     subscribeStudioEvents: () => () => {},
   };
   const onOpenTool = vi.fn();
+  const mapStore = createMapStore();
   function Panels({ tool, headRev }: { tool: ToolId; headRev: number }) {
     const [views, setViews] = useToolViews("p-1");
     return (
@@ -56,16 +58,15 @@ function setup(options: {
         onViews={setViews}
         onOpenTool={onOpenTool}
         inspector={<input aria-label="Unsaved field" />}
-        map={(mapView, onViewChange) => (
+        map={
           <MapViewer
             client={client}
             projectId="p-1"
             headRev={headRev}
-            view={mapView}
-            onViewChange={onViewChange}
+            store={mapStore}
             onSelectLinkedEntity={() => {}}
           />
-        )}
+        }
         onSelectEntity={() => {}}
         onCommitted={() => {}}
         onBeforeCommit={(run) => run()}

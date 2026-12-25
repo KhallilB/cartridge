@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { type Dispatch, type ReactNode, type SetStateAction, useCallback, useState } from "react";
+import { type ReactNode, useCallback, useState } from "react";
 import { CheckpointsPanel } from "../approvals/CheckpointsPanel";
 import { RevisionTimeline } from "../approvals/RevisionTimeline";
 import { useVersionNames } from "../approvals/useVersionNames";
@@ -16,7 +16,6 @@ import type {
   ProposalSummary,
   StudioEvent,
 } from "../ipc/types";
-import { FIRST_MAP_VIEW, type MapView } from "../map/mapModel";
 import type { EntitySelection } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
 import type { SchemeId } from "../ui/schemes";
@@ -29,7 +28,6 @@ export interface ToolViews {
   /** The version Bytes reads; null follows the latest. */
   readonly bytesRev: number | null;
   readonly comparison: Comparison;
-  readonly map: MapView;
   readonly explorer: ExplorerView;
 }
 
@@ -37,7 +35,6 @@ const FIRST_VIEWS: ToolViews = {
   offset: 0,
   bytesRev: null,
   comparison: FIRST_COMPARISON,
-  map: FIRST_MAP_VIEW,
   explorer: { schemaId: null, query: "" },
 };
 
@@ -69,7 +66,7 @@ export interface ToolPanelsProps {
   readonly onOpenTool: (tool: ToolId) => void;
   /** The open record's editor, or null while the list is showing. */
   readonly inspector: ReactNode;
-  readonly map: (view: MapView, onViewChange: Dispatch<SetStateAction<MapView>>) => ReactNode;
+  readonly map: ReactNode;
   readonly onSelectEntity: (selection: EntitySelection | null) => void;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   /** Wraps every commit made here, since a new version resets the open record's draft. */
@@ -84,12 +81,6 @@ export function ToolPanels(props: ToolPanelsProps) {
   const listsVersions = tool === "changes" || tool === "checkpoints";
   const names = useVersionNames(client, projectId, headRev, listsVersions);
 
-  // The map reads its list again whenever this changes.
-  const onMapView = useCallback<Dispatch<SetStateAction<MapView>>>(
-    (next) => onViews((prev) => ({ map: typeof next === "function" ? next(prev.map) : next })),
-    [onViews],
-  );
-
   const gated = (kind: CapabilityKind, panel: () => ReactNode) => {
     const cap = capabilities.find((c) => c.kind === kind);
     if (cap?.available) return panel();
@@ -101,7 +92,7 @@ export function ToolPanels(props: ToolPanelsProps) {
   };
 
   const panels: Readonly<Record<Exclude<ToolId, "entities">, () => ReactNode>> = {
-    map: () => gated("map_view", () => props.map(views.map, onMapView)),
+    map: () => gated("map_view", () => props.map),
     bytes: () =>
       gated("hex_inspect", () => (
         <BytesPanel

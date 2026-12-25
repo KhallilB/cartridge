@@ -226,13 +226,6 @@ export function formatScriptRef(offset: number, ptr: number): string {
   return `${offset ? hex(offset) : "Not in this game"} (${hex(ptr)})`;
 }
 
-export interface MapView {
-  readonly mapId: string | null;
-  readonly scale: number;
-}
-
-export const FIRST_MAP_VIEW: MapView = { mapId: null, scale: 2 };
-
 type GetRes = ParseResult<{ project_id: string; rev: number; record: EntityRecord }>;
 type BatchRes = ParseResult<{
   project_id: string;

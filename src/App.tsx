@@ -24,6 +24,7 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
+import { createMapStore } from "./map/mapStore";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -98,6 +99,9 @@ export function App({
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
   const [views, setViews] = useToolViews(projectId);
+  const [heldMap, setHeldMap] = useState(() => ({ projectId, store: createMapStore() }));
+  // Another project starts on its own first map.
+  if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -397,17 +401,16 @@ export function App({
               onViews={setViews}
               onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
-              map={(view, onViewChange) => (
+              map={
                 <MapViewer
                   client={client}
                   projectId={project.id}
                   headRev={headRev}
                   schemas={ready.schemas}
-                  view={view}
-                  onViewChange={onViewChange}
+                  store={heldMap.store}
                   onSelectLinkedEntity={openEntity}
                 />
-              )}
+              }
               onSelectEntity={(next) => {
                 if (next) return openEntity(next);
                 edits.leaveRecord(() => {

@@ -4,13 +4,14 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { MapViewer as ControlledMapViewer, type MapViewerProps } from "./MapViewer";
-import { FIRST_MAP_VIEW, METATILE_PX, type MapView } from "./mapModel";
+import { METATILE_PX } from "./mapModel";
+import { createMapStore } from "./mapStore";
 
 afterEach(cleanup);
 
-function MapViewer(props: Omit<MapViewerProps, "view" | "onViewChange">) {
-  const [view, setView] = useState(FIRST_MAP_VIEW);
-  return <ControlledMapViewer {...props} view={view} onViewChange={setView} />;
+function MapViewer(props: Omit<MapViewerProps, "store">) {
+  const [store] = useState(createMapStore);
+  return <ControlledMapViewer {...props} store={store} />;
 }
 
 function makeMapPayload(rev: number) {
@@ -399,21 +400,18 @@ describe("MapViewer", () => {
       invokeCommand,
       subscribeStudioEvents: () => () => {},
     };
-    function RememberedMap() {
-      const [view, setView] = useState<MapView>({ ...FIRST_MAP_VIEW, mapId: "0:0" });
-      return (
-        <ControlledMapViewer
-          client={client}
-          projectId="p-1"
-          headRev={0}
-          schemas={[{ id: "maps", label: "Maps", fields: [] }]}
-          onSelectLinkedEntity={vi.fn()}
-          view={view}
-          onViewChange={setView}
-        />
-      );
-    }
-    render(<RememberedMap />);
+    const store = createMapStore();
+    store.dispatch({ type: "openMap", mapId: "0:0" });
+    render(
+      <ControlledMapViewer
+        client={client}
+        projectId="p-1"
+        headRev={0}
+        schemas={[{ id: "maps", label: "Maps", fields: [] }]}
+        onSelectLinkedEntity={vi.fn()}
+        store={store}
+      />,
+    );
 
     expect((await screen.findByRole("alert")).textContent).toContain("list unavailable");
     finishMap();

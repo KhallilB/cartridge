@@ -1,12 +1,11 @@
 import { Button, Select } from "@kb.ui/react";
 import {
-  type Dispatch,
   type KeyboardEvent,
-  type SetStateAction,
   useEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { parseEntityGetBatchResponse, parseEntityGetResponse } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
@@ -22,16 +21,14 @@ import { MapCanvas } from "./MapCanvas";
 import {
   type DecodedMap,
   type MapEventMarker,
-  type MapView,
   decodeMapRgba,
   formatScriptRef,
   linkTarget,
   loadMapSnapshot,
 } from "./mapModel";
+import { MAX_SCALE, MIN_SCALE, type MapStore } from "./mapStore";
 import "./map.css";
 
-const MIN_SCALE = 1;
-const MAX_SCALE = 4;
 const MAX_MAP_PAGES = 20;
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
 
@@ -41,8 +38,7 @@ export interface MapViewerProps {
   readonly headRev: number;
   readonly schemas?: readonly EntitySchema[];
   /** Held by the owner, since this viewer unmounts whenever its tab is left. */
-  readonly view: MapView;
-  readonly onViewChange: Dispatch<SetStateAction<MapView>>;
+  readonly store: MapStore;
   readonly onSelectLinkedEntity: (selection: EntitySelection) => void;
 }
 
@@ -61,12 +57,11 @@ export function MapViewer({
   projectId,
   headRev,
   schemas = EMPTY_SCHEMAS,
-  view,
-  onViewChange,
+  store,
   onSelectLinkedEntity,
 }: MapViewerProps) {
   const [maps, setMaps] = useState<readonly EntitySummary[]>([]);
-  const { mapId: selectedMapId, scale } = view;
+  const { mapId: selectedMapId, scale } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [viewer, setViewer] = useState<ViewerState>({ status: "loading" });
   const [listError, setListError] = useState<string | null>(null);
@@ -93,9 +88,9 @@ export function MapViewer({
         offset = parsed.value.next_offset;
       }
       setMaps(items);
-      onViewChange((prev) =>
-        items.some((m) => m.id === prev.mapId) ? prev : { ...prev, mapId: items[0]?.id ?? null },
-      );
+      const [first] = items;
+      if (first && !items.some((m) => m.id === store.getSnapshot().mapId))
+        store.dispatch({ type: "openMap", mapId: first.id });
     };
     void loadMaps().catch((err) => {
       if (active) setListError(parseErrorPayload(err).message);
@@ -103,7 +98,7 @@ export function MapViewer({
     return () => {
       active = false;
     };
-  }, [client, headRev, onViewChange, projectId]);
+  }, [client, headRev, projectId, store]);
 
   const hasMapEvents = schemas.some((s) => s.id === "map_events");
 
@@ -196,7 +191,7 @@ export function MapViewer({
           value={selectedMapId ?? ""}
           onValueChange={(value) => {
             setSelectedEventId(null);
-            onViewChange((prev) => ({ ...prev, mapId: value || null }));
+            if (value) store.dispatch({ type: "openMap", mapId: value });
           }}
         />
         <div className="crt-map-zoom">
@@ -208,9 +203,7 @@ export function MapViewer({
             variant="ghost"
             aria-label="Zoom out"
             disabled={scale <= MIN_SCALE}
-            onClick={() =>
-              onViewChange((prev) => ({ ...prev, scale: Math.max(MIN_SCALE, prev.scale - 1) }))
-            }
+            onClick={() => store.dispatch({ type: "zoom", by: -1 })}
           >
             −
           </Button>
@@ -219,9 +212,7 @@ export function MapViewer({
             variant="ghost"
             aria-label="Zoom in"
             disabled={scale >= MAX_SCALE}
-            onClick={() =>
-              onViewChange((prev) => ({ ...prev, scale: Math.min(MAX_SCALE, prev.scale + 1) }))
-            }
+            onClick={() => store.dispatch({ type: "zoom", by: 1 })}
           >
             +
           </Button>

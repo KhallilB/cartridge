@@ -2,7 +2,7 @@
 public struct Axis: Equatable, Sendable {
   public private(set) var value, velocity: Double
   public var target: Double
-  private let spring: Spring
+  private var spring: Spring
 
   public init(_ value: Double, _ spring: Spring) {
     self.value = value
@@ -12,6 +12,12 @@ public struct Axis: Equatable, Sendable {
   }
 
   public var isMoving: Bool { value != target || velocity != 0 }
+
+  /// Keeps its place and speed, so it can turn round halfway.
+  public mutating func move(to target: Double, on spring: Spring) {
+    self.target = target
+    self.spring = spring
+  }
 
   public mutating func place(_ value: Double, velocity: Double = 0) {
     self.value = value

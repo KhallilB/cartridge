@@ -15,8 +15,10 @@ public struct ControllerPose: Equatable, Sendable {
   public var sink, glow: [Float]
   /// Up to five for each of the ten keys, newest first.
   public var pulses: [[Pulse]]
-  public var lift, pitch, yaw, dockDip: Float
-  /// 0 once a real controller has taken over, 1 when the keys are all the way up.
+  /// 0 when the keys are up and -0.33 when they are down in the table. Coming up, they pass 0 a little.
+  public var lift: Float
+  public var pitch, yaw, dockDip: Float
+  /// How much of the controller shows: 0 beside a real one, 1 without.
   public var present: Float
   /// 1 when the cartridge stands out of its dock, 2 when it is seated.
   public var seat: Float
@@ -30,8 +32,8 @@ public struct ControllerMotion: Sendable {
   private static let lightLasts = 4.2 / 6.5 + 0.5
   /// Past this share of the way in, the cartridge goes in by itself.
   private static let catches = 0.6
-  private static let raised = 0.34
-  private static let tipped = -0.2
+  /// How deep the keys go into the table.
+  private static let sunk = -0.33
 
   /// How each key tips the body: where it sits, right and up from the middle of its part of the controller.
   private static let leans: [(KeySet, x: Double, y: Double)] = [
@@ -54,7 +56,6 @@ public struct ControllerMotion: Sendable {
 
   private var time = 0.0
   private var held: KeySet = []
-  private var isAttached = false
   private var isInHand = false
   /// Something changed since the last picture.
   private var isStale = true
@@ -62,10 +63,10 @@ public struct ControllerMotion: Sendable {
   private var sink = [Axis](repeating: Axis(0, .press), count: 11)
   private var glow = [Double](repeating: 0, count: 11)
   private var presses = [[Press]](repeating: [], count: 10)
-  private var lift = Axis(0, .land), pitch = Axis(0, .land), yaw = Axis(0, .land), dock = Axis(0, .land)
-  private var present = Axis(1, .settle)
+  private var pitch = Axis(0, .land), yaw = Axis(0, .land), dock = Axis(0, .land)
+  private var keysUp = Axis(1, .land), present = Axis(1, .settle)
   private var seat = Axis(2, .land)
-  private var controllerMustLand = false, cartridgeMustLand = false
+  private var cartridgeMustLand = false
 
   /// Starts at rest, with the cartridge seated.
   public init() {}
@@ -86,7 +87,7 @@ public struct ControllerMotion: Sendable {
 
   /// A real controller has arrived or gone.
   public mutating func setAttached(_ isAttached: Bool) {
-    self.isAttached = isAttached
+    keysUp.move(to: isAttached ? 0 : 1, on: isAttached ? .settle : .land)
     present.target = isAttached ? 0 : 1
     isStale = true
   }
@@ -140,31 +141,21 @@ public struct ControllerMotion: Sendable {
       pulses: presses.map { row in
         row.map { .init(age: Float(time - $0.at), from: Float($0.from), pressed: $0.isDown) }
       },
-      lift: Float(max(-0.012, lift.value)), pitch: Float(pitch.value), yaw: Float(yaw.value),
+      lift: Float(Self.sunk * (1 - keysUp.value)), pitch: Float(pitch.value), yaw: Float(yaw.value),
       dockDip: Float(dock.value), present: Float(min(max(present.value, 0), 1)), seat: Float(max(1, seat.value)))
   }
 
-  private var axes: [WritableKeyPath<Self, Axis>] { [\.lift, \.pitch, \.yaw, \.dock, \.present, \.seat] }
+  private var axes: [WritableKeyPath<Self, Axis>] { [\.pitch, \.yaw, \.dock, \.keysUp, \.present, \.seat] }
 
   private mutating func steer() {
-    // Coming back, the controller rises into place and then lands.
-    let isRising = !isAttached && present.value < 0.84
     var (x, y) = (0.0, 0.0)
     for (key, keyX, keyY) in Self.leans where held.contains(key) { (x, y) = (x + keyX, y + keyY) }
-    lift.target = isRising ? Self.raised : 0
-    pitch.target = (isRising ? Self.tipped : 0) - min(max(y, -0.5), 0.5) * 0.03
+    pitch.target = -min(max(y, -0.5), 0.5) * 0.03
     yaw.target = min(max(x, -1.1), 1.1) * 0.021
   }
 
   /// What comes down hard enough bounces a little and pushes the dock, once.
   private mutating func land() {
-    if lift.value > 0.12 { controllerMustLand = true }
-    if controllerMustLand && lift.target == 0 && lift.value < 0.012 {
-      controllerMustLand = false
-      let impact = min(3.2, abs(lift.velocity))
-      lift.place(0.012, velocity: impact * 0.2)
-      dock.kick(impact * 0.62)
-    }
     if cartridgeMustLand && !isInHand && seat.target == 2 && seat.value > 1.988 {
       cartridgeMustLand = false
       let impact = min(3.2, abs(seat.velocity))
@@ -194,8 +185,8 @@ public struct ControllerMotion: Sendable {
 
   /// Less motion keeps the meaning and drops the journey. Only a finger still moves the cartridge.
   private mutating func finish() -> Bool {
-    (lift.target, pitch.target, yaw.target, dock.target) = (0, 0, 0, 0)
-    (controllerMustLand, cartridgeMustLand, isStale) = (false, false, false)
+    (pitch.target, yaw.target) = (0, 0)
+    (cartridgeMustLand, isStale) = (false, false)
     for axis in axes { self[keyPath: axis].step(1, reduced: true) }
     for index in sink.indices { sink[index].step(1, reduced: true) }
     for index in glow.indices { glow[index] = goalGlow(index) }

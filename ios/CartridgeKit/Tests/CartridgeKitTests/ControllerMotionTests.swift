@@ -1,6 +1,21 @@
 import CartridgeKit
 import Testing
 
+/// No spring here crosses more than a tenth of its way in one picture of 120 a second.
+private func expectNoJump(
+  _ poses: [ControllerPose], from first: ControllerPose, sourceLocation: SourceLocation = #_sourceLocation
+) {
+  let fields: [(KeyPath<ControllerPose, Float>, String, limit: Float)] = [
+    (\.present, "present", 0.1), (\.lift, "lift", 0.033), (\.seat, "seat", 0.1), (\.dockDip, "dockDip", 0.013),
+    (\.pitch, "pitch", 0.002), (\.yaw, "yaw", 0.005),
+  ]
+  for (field, name, limit) in fields {
+    let values = ([first] + poses).map { $0[keyPath: field] }
+    let step = zip(values, values.dropFirst()).map { abs($1 - $0) }.max() ?? 0
+    #expect(step < limit, "\(name) jumps by \(step)", sourceLocation: sourceLocation)
+  }
+}
+
 /// Plays the motion at 120 pictures a second.
 private struct Film {
   var motion = ControllerMotion()
@@ -140,16 +155,48 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(after.last == 1)
   }
 
-  @Test func theControllerLandsOnceWhenItComesBack() {
+  @Test func theKeysSinkAndRiseStraightUp() {
     var film = Film()
     film.motion.setAttached(true)
-    film.play(1.5)
-    #expect(film.motion.pose.present == 0)
+    let leaving = film.poses(1.5)
+    #expect(leaving.last?.present == 0 && leaving.last?.lift == -0.33)
+    expectNoJump(leaving, from: ControllerMotion().pose)
     film.motion.setAttached(false)
-    let poses = film.poses(1.5)
-    #expect((poses.map(\.lift).max() ?? 0) > 0.12)
-    #expect(knocks(poses) == 1)
-    #expect(poses.last?.dockDip == 0)
+    let coming = film.poses(1.5)
+    expectNoJump(coming, from: leaving[leaving.count - 1])
+    #expect(coming.last?.present == 1 && coming.last?.lift == 0)
+    #expect(coming.allSatisfy { $0.pitch == 0 && $0.yaw == 0 && $0.dockDip == 0 }, "no tip, and no knock on the dock")
+    #expect(coming.allSatisfy { (0...1).contains($0.present) })
+    // Land passes the end by 1.6% and Settle by less than .1%.
+    let highest = coming.map(\.lift).max() ?? 0
+    #expect(highest > 0.004 && highest < 0.007, "\(highest)")
+    #expect((leaving.map(\.lift).min() ?? 0) > -0.3304)
+  }
+
+  @Test func theKeysTurnRoundHalfwayWithoutAJump() {
+    var film = Film()
+    var last = film.motion.pose
+    for isAttached in [true, false, true, false] {
+      film.motion.setAttached(isAttached)
+      let poses = film.poses(0.08)
+      expectNoJump(poses, from: last)
+      last = poses[poses.count - 1]
+    }
+    film.motion.setAttached(true)
+    #expect(film.poses(1.0 / 120)[0].lift > last.lift, "still on its way up")
+  }
+
+  @Test func anAxisKeepsItsPlaceAndSpeedOnAnotherSpring() {
+    var axis = Axis(0, .settle)
+    axis.target = 1
+    axis.step(0.05, reduced: false)
+    let (value, velocity) = (axis.value, axis.velocity)
+    axis.move(to: 0, on: .land)
+    #expect(axis.value == value && axis.velocity == velocity && axis.target == 0)
+    var land = SpringState(value: value, velocity: velocity)
+    _ = land.step(to: 0, .land, dt: 0.05, reduced: false)
+    axis.step(0.05, reduced: false)
+    #expect(axis.value == land.value && axis.velocity == land.velocity)
   }
 
   @Test func theCartridgeKnocksTheDockOnceAsItSeats() {
@@ -192,7 +239,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(pose.sink == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1])
     #expect(pose.glow == [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0.8])
     #expect(pose.present == 0 && pose.seat == 1)
-    #expect(pose.lift == 0 && pose.pitch == 0 && pose.yaw == 0 && pose.dockDip == 0)
+    #expect(pose.lift == -0.33 && pose.pitch == 0 && pose.yaw == 0 && pose.dockDip == 0)
     _ = motion.advance(1.0 / 60, reduced: true)
     #expect(motion.pose.sink == pose.sink)
   }

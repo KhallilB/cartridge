@@ -35,6 +35,8 @@ import SwiftUI
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
   private(set) var hasSave = false
+  /// False while the game may be in the middle of saving.
+  private(set) var isSaveWhole = true
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
@@ -135,7 +137,7 @@ import SwiftUI
     session.pause(.person)
     session.putBack()
     session.input.holdUntilReleased()
-    (isAsking, hasSave) = (true, session.hasSave)
+    (isAsking, hasSave, isSaveWhole) = (true, session.hasSave, session.isSaveWhole)
   }
 
   /// The question is closed, and the game goes on where it was.

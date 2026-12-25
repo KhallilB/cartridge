@@ -327,6 +327,8 @@ final class PlayTests: XCTestCase {
     app.buttons["Start"].press(forDuration: 0.2)
     app.buttons["Start"].press(forDuration: 0.2)
     wait("the game saves") { saved() == 2 }
+    // While the game plays, only a save that is surely whole is written.
+    wait("the save is whole") { self.numberOnDisk == 2 }
     app.buttons["Right"].press(forDuration: 0.3)
     wait("the dot moves right") { self.report("x") > middle }
 
@@ -339,6 +341,34 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
     XCTAssertEqual(report("x"), middle, "it has started again")
     wait("the save is there") { saved() == 2 }
+  }
+
+  /// The number the made-up game has saved, in the file. It is the first byte after the file's own 48.
+  private var numberOnDisk: UInt8? {
+    (try? Data(contentsOf: folder.appending(path: "save"))).flatMap { $0.count > 48 ? $0[48] : nil }
+  }
+
+  @MainActor func testASaveThatMayBeHalfMadeIsNotPromised() throws {
+    open()
+    waitUntilPlaying()
+    app.buttons["Start"].press(forDuration: 0.2)
+    wait("the save is written") { self.numberOnDisk == 1 }
+    app.terminate()
+    // Left like this, nothing can tell whether the newer one was finished.
+    let save = folder.appending(path: "save"), moment = folder.appending(path: "moment")
+    try FileManager.default.copyItem(at: save, to: folder.appending(path: "save.before"))
+    if FileManager.default.fileExists(atPath: moment.path) { try FileManager.default.removeItem(at: moment) }
+    app.launch()
+    waitUntilPlaying()
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    let question = app.alerts["Start again from your last save?"]
+    XCTAssert(question.waitForExistence(timeout: 60))
+    XCTAssert(
+      question.staticTexts[
+        "The game may still be saving, and that save could be lost. Keep playing for a few seconds first."
+      ].exists)
+    XCTAssertEqual(question.buttons.allElementsBoundByIndex.map(\.label), ["Keep playing", "Start again"])
   }
 
   @MainActor func testWithoutASaveItStartsAgainFromTheBeginning() {

@@ -74,7 +74,11 @@ private struct OpenGame: View {
       Button("Keep playing", role: .cancel) { player.keepPlaying() }.keyboardShortcut(.defaultAction)
       Button("Start again", role: .destructive) { player.startAgain() }
     } message: {
-      Text(player.hasSave ? "Anything since that save is lost." : "Everything so far is lost.")
+      if player.isSaveWhole {
+        Text(player.hasSave ? "Anything since that save is lost." : "Everything so far is lost.")
+      } else {
+        Text("The game may still be saving, and that save could be lost. Keep playing for a few seconds first.")
+      }
     }
     .onChange(of: session.state, initial: true) {
       player.follow()

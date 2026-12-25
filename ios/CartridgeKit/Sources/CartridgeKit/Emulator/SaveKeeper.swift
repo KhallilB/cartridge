@@ -7,13 +7,14 @@ final class SaveKeeper: Sendable {
   private struct Record {
     /// The last number given to a file. One is never used twice, even if the write failed.
     var number: UInt64
-    /// The newest save known to be on disk.
+    /// The newest save known to be on disk. Nil after a failed write, which may have changed the file.
     var kept: Data?
     /// The save at the last look, and how many looks in a row have found one not on disk.
     var seen: Data?
     var looks = 0
 
     mutating func write(_ save: Data, to files: SaveFiles) throws {
+      kept = nil
       try files.write(save: save, number: number)
       (kept, looks) = (save, 0)
     }

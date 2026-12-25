@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef } from "react";
 import { prefersReducedMotion } from "../ui/motionPreference";
 import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
 import type { Fill, Filled } from "./fill";
-import { type Box, floatingChat, mixBoxes } from "./layout";
+import { type Box, floatingChat, hasFillRoom, mixBoxes } from "./layout";
 import { DOCK_ID, DRAWER_ID, handleId } from "./useWorkspaceLayout";
 
 export interface FillRequest {
@@ -55,8 +55,10 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
   const place = () => {
     if (!asked) return;
     const { full, rest, edges } = asked;
-    const float = floatingChat(space.clientWidth, space.clientHeight);
-    const wide = space.clientWidth - edges;
+    const [w, h] = [space.clientWidth, space.clientHeight];
+    asked.fill?.setRoom(hasFillRoom(w, h, asked.fill.hasRoom()));
+    const float = floatingChat(w, h);
+    const wide = w - edges;
     filled = full || spring.value !== 0 ? { full, rest: rest - edges, wide, float, space } : null;
     draw();
   };
@@ -78,7 +80,7 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
       else if (spring.value !== end && raf === 0) raf = requestAnimationFrame(tick);
       place();
     },
-    resize: () => filled && place(),
+    resize: place,
     stop: () => cancelAnimationFrame(raf),
   };
 }
@@ -104,9 +106,15 @@ export function useFill(request: FillRequest): void {
     [fill, full, rest, edges, open, left, right],
   );
   // What is covered can't be used, so it must not keep the focus either.
+  const wasFull = useRef(false);
   useLayoutEffect(() => {
-    if (!full) return;
-    const covered = [DOCK_ID, handleId(DRAWER_ID), handleId(DOCK_ID)].map(byId);
-    if (covered.some((el) => el?.contains(document.activeElement))) byId(DRAWER_ID)?.focus();
-  }, [full]);
+    const drawer = byId(DRAWER_ID);
+    // Back in a narrow window, the panel lies over the chat.
+    const chat = wasFull.current && open && edges > 0 && drawer?.parentElement;
+    wasFull.current = full;
+    const covered = full
+      ? [DOCK_ID, handleId(DRAWER_ID), handleId(DOCK_ID)].map(byId)
+      : [chat ? chat.querySelector(":scope > .ws-centre") : null];
+    if (covered.some((el) => el?.contains(document.activeElement))) drawer?.focus();
+  }, [full, open, edges]);
 }

@@ -231,7 +231,7 @@ const letGo = () => {
 const ALL = { x: 0, y: 0, w: 320, h: 240 };
 const filled = (clear: Rect, covered: readonly Rect[] = []): MapSpace => ({
   full: true,
-  clear,
+  clear: [clear],
   covered,
 });
 
@@ -259,8 +259,35 @@ describe("Moving the map", () => {
     expect(onSquare).toHaveBeenCalledWith(1, 0, expect.anything());
   });
 
+  it("shows the whole map in the part that suits its shape", () => {
+    // One wide and low, one narrow and high, which is the larger.
+    const clear = [
+      { x: 0, y: 0, w: 320, h: 60 },
+      { x: 200, y: 0, w: 120, h: 240 },
+    ];
+    const space = { current: { full: true, clear, covered: [] } };
+    const middles = (
+      [
+        [40, 6],
+        [6, 40],
+        [2, 2],
+      ] as const
+    ).map((size) => {
+      open({ size: [...size], space });
+      settle();
+      const { x, y, w, h } = at();
+      cleanup();
+      return [x + w / 2, y + h / 2];
+    });
+    expect(middles).toEqual([
+      [160, 30],
+      [260, 120],
+      [260, 120],
+    ]);
+  });
+
   it("goes on from what is seen as the window fills, and back to the same view", () => {
-    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const space: { current: MapSpace } = { current: { full: false, clear: [ALL], covered: [] } };
     const { wheel, zoom, rest, stage } = open({ space });
     zoom(1.5);
     settle();
@@ -285,7 +312,7 @@ describe("Moving the map", () => {
     expect(steps[0]).toBeLessThan(Math.max(...steps) / 2);
     expect(Math.max(...steps)).toBeGreaterThan(10);
     // Halfway back, it slows down before it turns.
-    turn({ full: false, clear: ALL, covered: [] });
+    turn({ full: false, clear: [ALL], covered: [] });
     const [first = 0, ...others] = [0, 1, 2, 3, 4, 5].map(step);
     expect(first).toBeLessThan((steps.at(-1) ?? 0) * 1.5);
     expect(others[1]).toBeLessThan(first);
@@ -294,7 +321,7 @@ describe("Moving the map", () => {
     turn(filled({ x: 200, y: 0, w: 440, h: 480 }));
     settle();
     expect(rest()).toMatchObject({ cx: before?.cx, zoom: before?.zoom });
-    turn({ full: false, clear: ALL, covered: [] });
+    turn({ full: false, clear: [ALL], covered: [] });
     // The canvas is the last to change, and nothing on it does.
     settle();
     stubStageSize(320, 240);
@@ -304,7 +331,7 @@ describe("Moving the map", () => {
   });
 
   it("goes back to where it was when the filled window had room to spare", () => {
-    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const space: { current: MapSpace } = { current: { full: false, clear: [ALL], covered: [] } };
     const { wheel, zoom, rest, stage } = open({ space });
     zoom(1.5);
     settle();
@@ -317,14 +344,14 @@ describe("Moving the map", () => {
     act(() => stage().measure());
     settle();
     expect(rest()).not.toEqual(before);
-    space.current = { full: false, clear: ALL, covered: [] };
+    space.current = { full: false, clear: [ALL], covered: [] };
     act(() => stage().measure());
     settle();
     expect(rest()).toEqual(before);
   });
 
   it("stays where you moved it in a filled window", () => {
-    const space: { current: MapSpace } = { current: { full: false, clear: ALL, covered: [] } };
+    const space: { current: MapSpace } = { current: { full: false, clear: [ALL], covered: [] } };
     const { wheel, zoom, rest, stage } = open({ space });
     zoom(1.5);
     settle();
@@ -335,7 +362,7 @@ describe("Moving the map", () => {
     wheel({ deltaX: 64, deltaY: 32 });
     letGo();
     const moved = rest();
-    space.current = { full: false, clear: ALL, covered: [] };
+    space.current = { full: false, clear: [ALL], covered: [] };
     act(() => stage().measure());
     settle();
     expect(rest()).toEqual(moved);
@@ -1747,6 +1774,17 @@ describe("Moving someone on the stage", () => {
     Object.assign(canvas, { setPointerCapture: capture });
     press(canvas, 20, 15);
     expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("drags as far as the canvas goes, also under what floats on it", () => {
+    const clear = { x: 0, y: 0, w: 160, h: 120 };
+    const { canvas, store } = ready({ space: { current: filled(clear) } });
+    const { x = 0 } = dragOf(store) ?? {};
+    press(canvas, 20, 15);
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 150, clientY: 60 });
+    const near = dragOf(store)?.x ?? x;
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 300, clientY: 60 });
+    expect(dragOf(store)?.x).toBeGreaterThan(near + 3);
   });
 
   it("goes on with a drag when a second finger comes and goes", () => {

@@ -40,6 +40,7 @@
 }
 
 .crt-chat-pane {
+  container-type: size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -48,7 +49,8 @@
 }
 
 .crt-chat-scroll {
-  flex: 1;
+  /* A notice under it leaves it about three lines, also in a short chat. */
+  flex: 1 1 3lh;
   min-height: 0;
   overflow: auto;
 }
@@ -126,6 +128,7 @@
 .crt-chat-foot > [role="alert"] {
   align-items: safe center;
   min-height: 0;
+  max-height: 50cqh;
   overflow-y: auto;
 }
 

@@ -80,7 +80,8 @@ const KEYS = Object.keys(ARROWS);
 
 /** Where the camera shows things, as other things can float over the stage. */
 export interface MapSpace {
-  readonly clear: Rect;
+  /** The parts that nothing covers. The one that shows the map largest is used. */
+  readonly clear: readonly Rect[];
   /** Whether that is in a filled window. */
   readonly full: boolean;
   /** What floats over the stage, and hides whoever is under it. */
@@ -424,26 +425,33 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     aim(isWhole() || !held ? whole() : keep(held));
     if (wanted) bring(wanted);
   };
+  /** Where the whole map is shown largest. */
+  const clearest = () => {
+    const all = { x: 0, y: 0, w: box.clientWidth, h: box.clientHeight };
+    const zoomIn = (part: Rect) => fitWhole(map, part, FIT_PAD).zoom;
+    const larger = (a: Rect, b: Rect) => zoomIn(b) - zoomIn(a) || b.w * b.h - a.w * a.h;
+    return [...(space?.current?.clear ?? [all])].sort(larger)[0] ?? all;
+  };
   const measure = () => {
     const [w, h] = [box.clientWidth, box.clientHeight];
     if (!w || !h) return press.cancel();
-    const next = space?.current ?? { full: false, clear: { x: 0, y: 0, w, h } };
-    const isSame = sameRect(next.clear, clear) && next.full === full;
+    const [best, turns] = [clearest(), (space?.current?.full ?? false) !== full];
+    const isSame = sameRect(best, clear) && !turns;
     size = { w, h };
     // Only the canvas has another size, so nothing on it moves.
     if (isSame && density === (window.devicePixelRatio || 1)) return draw();
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
     const wasSeen =
       picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
-    const [from, turns] = [target, next.full !== full];
+    const from = target;
     if (turns) {
-      full = next.full;
+      full = !full;
       // Seen where it was, now around another middle, so it goes on from there.
-      const [was, is] = [middle(clear), middle(next.clear)];
+      const [was, is] = [middle(clear), middle(best)];
       motion = motion && shift(motion, is.x - was.x, is.y - was.y);
       if (came && sameCamera(target, came.to)) target = came.from;
     }
-    clear = next.clear;
+    clear = best;
     density = window.devicePixelRatio || 1;
     place();
     // Whoever is being edited stays in view, unless you had moved the map off them.
@@ -508,6 +516,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       given = next;
       if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
       map = { x: 0, y: 0, w, h };
+      if (resized && box.clientWidth) clear = clearest();
       refresh(resized);
     },
     /** Keeps the whole map in view, or stops doing so. Nothing else rests below half a step. */

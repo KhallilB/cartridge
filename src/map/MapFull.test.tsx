@@ -7,14 +7,25 @@ import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
 /** The space of the panels, and of the map in its own panel. */
 const [WIDE, HIGH, BODY_W, BODY_H] = [1392, 828, 400, 700];
+/** What the window leaves for the panels now. */
+let panes = { w: WIDE, h: HIGH };
+const told = new Set<() => void>();
+function resizeTo(width: number, w: number, h = HIGH) {
+  panes = { w, h };
+  window.innerWidth = width;
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+    for (const tell of told) tell();
+  });
+}
 const isSpread = () => shell().hasAttribute("data-filled");
 const px = (value: string) => Number.parseFloat(value);
 function stubLayout() {
   const read = (el: Element, side: "w" | "h") => {
     const isWide = side === "w";
-    if (el.classList.contains("ws-panes")) return isWide ? WIDE : HIGH;
+    if (el.classList.contains("ws-panes")) return isWide ? panes.w : panes.h;
     if (el.classList.contains("crt-map-body"))
-      return isWide ? (isSpread() ? WIDE : BODY_W) : BODY_H;
+      return isWide ? (isSpread() ? panes.w : BODY_W) : BODY_H;
     if (!el.classList.contains("crt-map-stage")) return 0;
     const body = el.parentElement as HTMLElement;
     return px(body.style.getPropertyValue(`--crt-stage-${side}`)) || 0;
@@ -32,6 +43,20 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
   localStorage.setItem("cartridge.ui.motion", "reduced");
+  panes = { w: WIDE, h: HIGH };
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(readonly tell: () => void) {}
+      observe(el: Element) {
+        if (el.matches(".ws-panes")) told.add(this.tell);
+      }
+      unobserve() {}
+      disconnect() {
+        told.delete(this.tell);
+      }
+    },
+  );
   stubLayout();
 });
 afterEach(() => {
@@ -314,27 +339,34 @@ describe("Full window", () => {
     expect(chat().closest("[inert]")).toBeNull();
   });
 
-  it("leaves full window when another tool opens or a version is loaded", async () => {
-    const { runningRev } = await openMap(true);
-    await playGame(runningRev);
-    key("f", document.body);
-    expect(isFull()).toBe(true);
-    fireEvent.click(rail("Records"));
-    expect(isSpread()).toBe(false);
-    fireEvent.click(rail("Map"));
-    await row(/MOSS WARDEN/);
-    expect(isFull()).toBe(false);
-    await pick();
-    await type("Sight", "6");
-    key("f", canvas());
-    const save = () => screen.getByRole("button", { name: "Save" });
-    await waitFor(() => expect(save().getAttribute("aria-disabled")).not.toBe("true"));
-    fireEvent.click(save());
-    const load = await screen.findByRole("button", { name: "Load this version" });
-    expect(isFull()).toBe(true);
-    fireEvent.click(load);
-    expect(isFull()).toBe(false);
-    await waitFor(() => expect(runningRev()).toBe(1));
+  describe("leaves full window when another tool opens or a version is loaded", () => {
+    it("ends it for another tool, and for the map after that", async () => {
+      await openMap();
+      key("f", document.body);
+      expect(isFull()).toBe(true);
+      fireEvent.click(rail("Records"));
+      expect(isSpread()).toBe(false);
+      fireEvent.click(rail("Map"));
+      await row(/MOSS WARDEN/);
+      expect(isFull()).toBe(false);
+    });
+
+    it("stays for a save, and ends to load what was saved", async () => {
+      const { runningRev } = await openMap(true);
+      await playGame(runningRev);
+      await pick();
+      await type("Sight", "6");
+      key("f", canvas());
+      const map = within(byId("ws-drawer").querySelector(".crt-map-foot") as HTMLElement);
+      const save = () => map.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(save().getAttribute("aria-disabled")).not.toBe("true"));
+      fireEvent.click(save());
+      const load = await map.findByRole("button", { name: "Load this version" });
+      expect(isFull()).toBe(true);
+      fireEvent.click(load);
+      expect(isFull()).toBe(false);
+      await waitFor(() => expect(runningRev()).toBe(1));
+    });
   });
 
   it("shows the game with ⌘E from a full window, and says it is hidden until then", async () => {
@@ -371,6 +403,68 @@ describe("Full window", () => {
     act(() => void fireEvent.click(fillButton()));
     expect(centre.getAttribute("style") || "").not.toMatch(/left|width/);
     expect(body.dataset.editor).toBe("under");
+  });
+
+  it("isn't there without room for it, and ends when the window gets too small", async () => {
+    await openMap();
+    const button = () => screen.queryByRole("button", { name: "Fill the window" });
+    key("f", document.body);
+    expect(isFull()).toBe(true);
+    // The least that will do, and then less.
+    resizeTo(1100, 832, 552);
+    expect(isFull()).toBe(true);
+    resizeTo(1100, 831, 552);
+    expect([isSpread(), button()]).toEqual([false, null]);
+    expect(key("f", document.body)).toBe(true);
+    twice(5, 6);
+    expect(isSpread()).toBe(false);
+    // It takes a little more than that to be offered again, and it doesn't come back by itself.
+    resizeTo(1100, 840, 600);
+    expect(button()).toBeNull();
+    resizeTo(1100, 848, 568);
+    expect(isFull()).toBe(false);
+    key("f", document.body);
+    expect(isFull()).toBe(true);
+    resizeTo(1100, 1392, 551);
+    expect(isSpread()).toBe(false);
+  });
+
+  it("follows the size of the window while it fills it", async () => {
+    await openMap();
+    key("f", document.body);
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const at = () => [byId("ws-drawer"), centre].map((el) => px(el.style.width));
+    expect([at(), px(centre.style.top)]).toEqual([[1392, 400], 416]);
+    resizeTo(1300, 1252, 700);
+    expect([at(), px(centre.style.top)]).toEqual([[1252, 320], 700 - 364 - 12]);
+  });
+
+  it("keeps the toolbar as it was, and the panel's borders out of the map in a narrow window", async () => {
+    await openMap();
+    const viewer = document.querySelector(".crt-map-viewer") as HTMLElement;
+    const body = viewer.querySelector(".crt-map-body") as HTMLElement;
+    const seen = () => [viewer.style.getPropertyValue("--crt-map-toolbar"), body.style.width];
+    key("f", document.body);
+    expect(seen()).toEqual(["calc(492px - 2 * var(--crt-pane-pad))", "1392px"]);
+    resizeTo(1100, 1050, 728);
+    expect(seen()).toEqual(["calc(478px - 2 * var(--crt-pane-pad))", "1048px"]);
+    key("f", document.body);
+    expect(seen()).toEqual(["", ""]);
+  });
+
+  it("takes the focus out of a message box that the panel comes to lie over", async () => {
+    window.innerWidth = 1100;
+    panes = { w: 1050, h: 728 };
+    await openMap();
+    for (const leave of [() => key("Escape"), () => resizeTo(850, 800, 728)]) {
+      key("f", document.body);
+      message().focus();
+      fireEvent.change(message(), { target: { value: "Make them turn" } });
+      leave();
+      expect(isSpread()).toBe(false);
+      expect(document.activeElement).toBe(byId("ws-drawer"));
+      expect(message().value).toBe("Make them turn");
+    }
   });
 
   /** Where everything is after each frame, which come only when asked for. */
@@ -476,6 +570,15 @@ describe("Full window", () => {
     }
     expect(read.length).toBeGreaterThan(20);
     expect(read).not.toContain(false);
+  });
+
+  it("stops moving when the project closes", async () => {
+    const { frame, waits } = await openByFrame("auto");
+    fireEvent.click(fillButton());
+    frame();
+    expect(waits()).toBeGreaterThan(0);
+    cleanup();
+    expect(waits()).toBe(0);
   });
 
   it("switches at once with reduced motion", async () => {

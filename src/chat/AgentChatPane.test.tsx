@@ -9,6 +9,7 @@ import { AgentChatPane } from "./AgentChatPane";
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeAgent(overrides: Partial<AgentAccess> = {}): AgentAccess {
@@ -171,7 +172,8 @@ describe("AgentChatPane", () => {
     expect(onReload).toHaveBeenCalledWith(1);
   });
 
-  it("keeps what you were reading at the top as the chat gets narrower, and back", () => {
+  /** A chat of six rows that scrolls, 300 px high and as wide as you say. */
+  function openScroller() {
     const told = new Set<() => void>();
     vi.stubGlobal(
       "ResizeObserver",
@@ -186,23 +188,28 @@ describe("AgentChatPane", () => {
         }
       },
     );
-    let width = 800;
-    let top = 0;
+    const at = { width: 800, height: 300, top: 0, grown: 0, inside: false };
     /** Each row holds 160,000 px of words, so half as wide it is twice as high. */
-    const high = () => 160000 / width;
-    vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
-    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(() => 300);
-    vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => 6 * high());
-    vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(() => top);
+    const high = () => 160000 / at.width;
+    const all = () => 6 * high() + at.grown;
+    const stub = (name: "clientWidth" | "clientHeight" | "scrollHeight", get: () => number) =>
+      vi.spyOn(Element.prototype, name, "get").mockImplementation(get);
+    stub("clientWidth", () => at.width);
+    stub("clientHeight", () => at.height);
+    stub("scrollHeight", all);
+    vi.spyOn(Element.prototype, "scrollTop", "get").mockImplementation(() => at.top);
     vi.spyOn(Element.prototype, "scrollTop", "set").mockImplementation((to) => {
-      top = Math.max(0, Math.min(6 * high() - 300, to));
+      at.top = Math.max(0, Math.min(all() - at.height, to));
     });
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
       this: Element,
     ) {
-      const isRow = this.parentElement?.classList.contains("crt-chat-feed");
-      const at = isRow ? [...(this.parentElement?.children ?? [])].indexOf(this) : 0;
-      return isRow ? new DOMRect(0, at * high() - top, width, high()) : new DOMRect(0, 0, 0, 300);
+      const rows = [...document.querySelectorAll(".crt-chat-feed > *")];
+      const row = rows.findIndex((each) => each.contains(this));
+      if (row < 0) return new DOMRect(0, 0, 0, at.height);
+      // What is in a row is as high as the row was before it grew, unless that grew too.
+      const grown = row === 5 && (at.inside || rows[row] === this) ? at.grown : 0;
+      return new DOMRect(0, row * high() - at.top, at.width, high() + grown);
     });
     const activity = [1, 2, 3, 4, 5, 6].map((seq) =>
       ev(seq, "revision.committed", { rev: seq, summary: `Change ${seq}` }),
@@ -217,8 +224,8 @@ describe("AgentChatPane", () => {
       />,
     );
     const scroller = document.querySelector(".crt-chat-scroll") as HTMLElement;
-    const resize = (to: number) => {
-      width = to;
+    const resize = (to: Partial<typeof at>) => {
+      Object.assign(at, to);
       // The browser scrolls when the end comes closer than the position was.
       fireEvent.scroll(scroller);
       act(() => {
@@ -226,23 +233,63 @@ describe("AgentChatPane", () => {
       });
       fireEvent.scroll(scroller);
     };
-    resize(800);
-    expect(top).toBe(900);
+    const scroll = (to: number) => {
+      scroller.scrollTop = to;
+      fireEvent.scroll(scroller);
+    };
+    resize({});
+    return { at, resize, scroll };
+  }
+
+  it("keeps what you were reading at the top as the chat gets narrower, and back", () => {
+    const { at, resize, scroll } = openScroller();
+    expect(at.top).toBe(900);
     // A quarter into the third one.
-    scroller.scrollTop = 450;
-    fireEvent.scroll(scroller);
-    resize(400);
-    expect(top).toBe(900);
-    resize(560);
-    resize(800);
-    expect(top).toBeCloseTo(450);
+    scroll(450);
+    resize({ width: 400 });
+    expect(at.top).toBe(900);
+    resize({ width: 560 });
+    resize({ width: 800 });
+    expect(at.top).toBeCloseTo(450);
     // At the end it stays at the end.
-    scroller.scrollTop = 900;
-    fireEvent.scroll(scroller);
-    resize(400);
-    expect(top).toBe(2100);
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
+    scroll(900);
+    resize({ width: 400 });
+    expect(at.top).toBe(2100);
+  });
+
+  it("keeps your place in an answer that grows, also as the message box does", () => {
+    const { at, resize, scroll } = openScroller();
+    resize({ grown: 1000 });
+    scroll(1100);
+    resize({ grown: 3000 });
+    expect(at.top).toBe(1100);
+    resize({ height: 270 });
+    expect(at.top).toBe(1100);
+    // Both at once, as when an answer comes in while the map fills the window.
+    resize({ grown: 5000, height: 240 });
+    expect(at.top).toBe(1100);
+  });
+
+  it("keeps your place in a card that grows once it has loaded", () => {
+    const { at, resize, scroll } = openScroller();
+    resize({ grown: 500, inside: true });
+    scroll(1100);
+    resize({ grown: 2000 });
+    resize({ height: 270 });
+    expect(at.top).toBeCloseTo(1100);
+  });
+
+  it("shows what you send from further up, though the message box gets smaller", async () => {
+    const { at, resize, scroll } = openScroller();
+    resize({ height: 200 });
+    scroll(450);
+    fireEvent.change(screen.getByLabelText("Message"), { target: { value: "One\nTwo\nThree" } });
+    expect(screen.getByRole("button", { name: "Go to latest" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    resize({ height: 300, grown: 400 });
+    expect(at.top).toBe(1300);
+    expect(screen.queryByRole("button", { name: "Go to latest" })).toBeNull();
+    await act(async () => {});
   });
 
   it("offers to load the version while the emulator is behind, and loads through its owner", async () => {

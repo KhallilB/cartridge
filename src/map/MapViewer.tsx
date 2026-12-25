@@ -19,7 +19,7 @@ import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
-import type { Fill, Filled } from "../shell/fill";
+import { type Fill, type Filled, useFillRoom } from "../shell/fill";
 import { Icon } from "../shell/icons";
 import { mixBoxes } from "../shell/layout";
 import { isComposing } from "../shell/useShortcuts";
@@ -287,6 +287,7 @@ export function MapViewer({
       returnTo.current = row;
     }, row);
   };
+  const hasRoom = useFillRoom(fill);
   const onFill = () => store.dispatch({ type: "fill", full: !full });
   const nextStep = () => {
     const step = escapeStep(store.getSnapshot());
@@ -416,20 +417,22 @@ export function MapViewer({
           >
             +
           </Button>
-          <ActionTooltip label={full ? "Leave full window" : "Fill the window"} shortcut="F">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="crt-map-fill"
-              aria-label="Fill the window"
-              aria-pressed={full}
-              aria-keyshortcuts="F"
-              disabled={mapId === null}
-              onClick={onFill}
-            >
-              <Icon name="fill" size={14} />
-            </Button>
-          </ActionTooltip>
+          {hasRoom && (
+            <ActionTooltip label={full ? "Leave full window" : "Fill the window"} shortcut="F">
+              <Button
+                size="sm"
+                variant="ghost"
+                className="crt-map-fill"
+                aria-label="Fill the window"
+                aria-pressed={full}
+                aria-keyshortcuts="F"
+                disabled={mapId === null}
+                onClick={onFill}
+              >
+                <Icon name="fill" size={14} />
+              </Button>
+            </ActionTooltip>
+          )}
         </div>
       </div>
 
@@ -468,7 +471,7 @@ export function MapViewer({
             showing={showing}
             store={store}
             space={space}
-            onEmptyTwice={onFill}
+            onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
             onSquare={(_x, _y, under) => {

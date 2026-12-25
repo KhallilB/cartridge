@@ -203,7 +203,7 @@ extension GameCore {
     for bad in [Data(), state.dropLast(), state + filled(0, 1), filled(0xA5, state.count)] {
       #expect(throws: GameCoreError.stateRefused) { try core.loadState(bad) }
       #expect(throws: GameCoreError.stateRefused) { try core.resume(state: bad, save: other) }
-      #expect(throws: GameCoreError.stateRefused) { try core.resume(state: bad, save: nil) }
+      #expect(throws: GameCoreError.self) { try core.resume(state: bad, save: nil) }
     }
     // Before another frame, or the game would write its save again.
     #expect(same(try core.saveState(), state))
@@ -215,6 +215,30 @@ extension GameCore {
     #expect(same(try core.saveState(), later))
     #expect(same(core.save, laterSave))
     #expect(same(laterSave, save))
+  }
+
+  @Test func aMomentThatLostItsSaveNeverBlanksTheChip() throws {
+    let played = try GameCore(game: Data(batteryGame))
+    played.run(3)
+    let moment = try played.saveState()
+
+    let core = try GameCore(game: Data(batteryGame))
+    core.run(5, holding: .a)
+    let (state, save) = (try core.saveState(), try #require(core.save))
+    #expect(save[0] == savedByte)
+    #expect(throws: GameCoreError.saveMissing) { try core.resume(state: moment, save: nil) }
+    #expect(same(try core.saveState(), state))
+    #expect(same(core.save, save))
+  }
+
+  @Test func aMomentOfAGameWithoutASaveNeedsNone() throws {
+    let core = try GameCore(game: Data(homebrew))
+    core.run(3)
+    let moment = try core.saveState()
+    core.run(3, holding: .a)
+    try core.resume(state: moment, save: nil)
+    #expect(same(try core.saveState(), moment))
+    #expect(core.save == nil)
   }
 
   @Test func aSaveCutFromTheMiddleOfAFileIsRead() throws {

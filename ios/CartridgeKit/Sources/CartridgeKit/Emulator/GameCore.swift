@@ -2,7 +2,7 @@ import CartridgeCore
 import Foundation
 
 public enum GameCoreError: Error, Equatable, Sendable {
-  case notAGame, stateRefused, saveRefused, noMemory
+  case notAGame, stateRefused, saveRefused, saveMissing, noMemory
 }
 
 /// One game running, with the save rules of `src-tauri/src/emulator/mgba_ffi.rs`.
@@ -60,9 +60,11 @@ public final class GameCore {
     installedSave = newest
   }
 
-  /// Goes on from a moment, with the save it had then. A refused moment changes nothing.
+  /// Goes on from a moment, with the save it had then: nil only if the game had none. A refused moment changes nothing.
   public func resume(state: Data, save: Data?) throws(GameCoreError) {
     if let save, save.isEmpty { throw .saveRefused }
+    // Going on without the save would blank the chip, and the player's progress with it.
+    if save == nil, hasSaveChip(state) { throw .saveMissing }
     try restore(state)
     if let save {
       try attach(save)
@@ -103,6 +105,10 @@ public final class GameCore {
   private func restore(_ state: Data) throws(GameCoreError) {
     let restored = state.withUnsafeBytes { cc_load_state(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
     guard restored else { throw .stateRefused }
+  }
+
+  private func hasSaveChip(_ state: Data) -> Bool {
+    state.withUnsafeBytes { cc_state_has_save_chip($0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
   }
 
   /// The save chip as far as mGBA has found it, or else the save put in.

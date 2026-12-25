@@ -37,6 +37,8 @@ const char *cc_commit(void);
 // Both refuse any len but cc_state_size.
 bool cc_save_state(cc_core *core, uint8_t *out, size_t len);
 bool cc_load_state(cc_core *core, const uint8_t *in, size_t len);
+// Whether the game in a state had a save chip that mGBA knew of. False for any other len.
+bool cc_state_has_save_chip(const uint8_t *in, size_t len);
 
 // Returns the save's full size: the chip's or, until mGBA finds the chip, the loaded save's (0 if none).
 // Writes nothing when max is smaller than that, so a save is never cut short.

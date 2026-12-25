@@ -8,6 +8,7 @@
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
+#include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -142,6 +143,13 @@ bool cc_load_state(cc_core *core, const uint8_t *in, size_t len) {
   if (!core->loaded || len != sizeof(core->state)) return false;
   memcpy(core->state, in, len);
   return core->mgba->loadState(core->mgba, core->state);
+}
+
+bool cc_state_has_save_chip(const uint8_t *in, size_t len) {
+  if (len != sizeof(struct GBASerializedState)) return false;
+  // One byte in the state, where autodetect is -1.
+  const uint8_t type = in[offsetof(struct GBASerializedState, savedata.type)];
+  return type != (uint8_t)SAVEDATA_AUTODETECT && type != SAVEDATA_FORCE_NONE;
 }
 
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max) {

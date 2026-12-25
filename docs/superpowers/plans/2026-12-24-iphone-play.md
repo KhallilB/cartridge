@@ -131,6 +131,7 @@ uint32_t cc_state_version(void);
 const char *cc_commit(void);                                         // from mgba-build.txt
 bool     cc_save_state(cc_core *, uint8_t *out, size_t len);         // len must match exactly
 bool     cc_load_state(cc_core *, const uint8_t *in, size_t len);
+bool     cc_state_has_save_chip(const uint8_t *in, size_t len);      // false for any other length. Added in Task 5
 size_t   cc_copy_save(cc_core *, uint8_t *out, size_t max);          // the chip's bytes; returns full size
 bool     cc_load_save(cc_core *, const uint8_t *bytes, size_t len);  // copies; does not reset
 void     cc_remove_save(cc_core *);                                  // a blank chip; does not reset. Added in Task 5
@@ -161,7 +162,7 @@ public final class GameCore {            // not Sendable: owned by one thread
   public func install(save: Data) throws(GameCoreError)                   // resets
   public static var stateVersion: UInt32 { get }; public static var emulatorCommit: Data { get }
 }
-public enum GameCoreError: Error, Equatable, Sendable { case notAGame, stateRefused, saveRefused, noMemory }
+public enum GameCoreError: Error, Equatable, Sendable { case notAGame, stateRefused, saveRefused, saveMissing, noMemory }
 public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt16 }  // .a … .l
 ```
 
@@ -371,7 +372,7 @@ public struct SaveFiles: Sendable { public init(folder: URL)
   public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
 ```
 
-`resume(state:save: nil)` blanks the save chip. When a moment had a save and its file is missing or damaged, never pass `nil`: start the game with the newest good save instead.
+`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

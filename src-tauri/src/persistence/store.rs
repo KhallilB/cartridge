@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,6 +15,8 @@ use PersistenceError as E;
 
 const SEL_PROP_ID: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND id=?2";
 const SEL_PROP_REQ: &str = "SELECT id,project_id,request_id,expected_revision,patch_json,status,reject_reason,expires_at,created_at FROM proposals WHERE project_id=?1 AND request_id=?2";
+const SEL_REPLACED: &str =
+    "SELECT id FROM proposals WHERE project_id=?1 AND status='rejected' AND reject_reason=?2";
 const INS_PROJ: &str =
     "INSERT INTO projects (id,title,base_blob_sha256,head_rev,created_at) VALUES (?1,?2,?3,0,?4)";
 const INS_REV: &str = "INSERT INTO revisions (project_id,rev,blob_sha256,parent_rev,summary,created_at) VALUES (?1,?2,?3,?4,?5,?6)";
@@ -50,6 +53,48 @@ pub const MAX_EVENTS_POLL_BYTES: usize = 64 * 1024;
 pub(crate) const BY_PROPOSAL: &str = "proposal:";
 pub(crate) const BY_UNDO: &str = "undo:";
 pub(crate) const BY_REWIND: &str = "Rewind to checkpoint: ";
+/// Why a replaced suggestion was rejected, before the newer one's id. The app reads it too.
+const REPLACED_BY: &str = "replaced_by:";
+/// What the app gives as the reason when the person approved an edited copy instead.
+const WITH_EDITS: &str = "Approved with edits";
+
+/// Why a suggestion can't be replaced. `how` is what became of one, such as "approved".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotReplaceable {
+    /// This project has no such suggestion.
+    Unknown,
+    Decided {
+        how: String,
+    },
+    /// `newest` ends the chain of replacements. It has no `how` while it can still be replaced.
+    Replaced {
+        newest: String,
+        how: Option<String>,
+    },
+}
+
+impl fmt::Display for NotReplaceable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const ALONE: &str = "Leave out replaces to suggest this on its own.";
+        match self {
+            Self::Unknown => f.write_str(
+                "This project has no suggestion with the id in replaces, so nothing was suggested. proposal_list has their ids.",
+            ),
+            Self::Decided { how } => write!(
+                f,
+                "The suggestion in replaces was already {how}, so nothing was suggested. {ALONE}"
+            ),
+            Self::Replaced { newest, how: None } => write!(
+                f,
+                "The suggestion in replaces was already replaced by {newest}, so nothing was suggested. That one is undecided, so put its id in replaces instead."
+            ),
+            Self::Replaced { newest, how: Some(how) } => write!(
+                f,
+                "The suggestion in replaces was already replaced by {newest}, which was {how}, so nothing was suggested. {ALONE}"
+            ),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistenceError {
@@ -61,6 +106,7 @@ pub enum PersistenceError {
     ProposalAlreadyConsumed {
         status: String,
     },
+    CannotReplace(NotReplaceable),
     NotFound,
     RomAlreadyImported {
         title: String,
@@ -91,6 +137,7 @@ impl fmt::Display for PersistenceError {
                 let status = if status == "committed" { "approved" } else { status };
                 write!(f, "This suggestion was already {status}")
             }
+            Self::CannotReplace(why) => why.fmt(f),
             Self::NotFound => f.write_str("Cartridge can't find that. It may have been deleted."),
             Self::RomAlreadyImported { title } => {
                 write!(f, "This game is already in the project '{title}'")
@@ -165,6 +212,8 @@ pub struct NewProposal {
     pub expected_revision: i64,
     pub patch_json: String,
     pub expires_at: i64,
+    /// The waiting suggestion this one takes the place of.
+    pub replaces: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -204,6 +253,16 @@ pub struct CheckpointListResponse {
     pub limit: usize,
     pub truncated: bool,
     pub next_offset: Option<usize>,
+}
+
+/// What asking for a suggestion did.
+#[derive(Debug)]
+pub struct Proposed {
+    pub proposal: Proposal,
+    /// False when the request had already made it.
+    pub created: bool,
+    /// The one it took the place of just now.
+    pub replaced: Option<Proposal>,
 }
 
 /// What every new version of a project must pass. The store can't read games, so the runtime decides.
@@ -363,11 +422,11 @@ impl ProjectStore {
     }
 
     pub fn propose(&mut self, p: NewProposal) -> StoreResult<Proposal> {
-        self.propose_or_get(p).map(|(prop, _)| prop)
+        self.propose_or_get(p).map(|done| done.proposal)
     }
 
-    /// Inserts a proposal idempotently, returning `(proposal, created)`.
-    pub fn propose_or_get(&mut self, p: NewProposal) -> StoreResult<(Proposal, bool)> {
+    /// Inserts a proposal once per `request_id`, and rejects the one it replaces with it.
+    pub fn propose_or_get(&mut self, p: NewProposal) -> StoreResult<Proposed> {
         let fields = [&p.id, &p.project_id, &p.request_id, &p.patch_json];
         if fields.iter().any(|s| s.trim().is_empty()) {
             return Err(E::InvalidInput(
@@ -385,14 +444,23 @@ impl ProjectStore {
         let tx = self.tx()?;
         let prev = tx.query_row(SEL_PROP_REQ, (&p.project_id, &p.request_id), row_prop);
         if let Some(existing) = prev.optional()? {
+            let reason = replaced_by(&existing.id);
+            let replaced: Option<String> = tx
+                .query_row(SEL_REPLACED, (&p.project_id, reason), |r| r.get(0))
+                .optional()?;
             if existing.expected_revision != p.expected_revision
                 || existing.patch_json != p.patch_json
+                || replaced != p.replaces
             {
                 return Err(E::InvalidInput(
                     "request_id was already used for another suggestion. Use a new one.".into(),
                 ));
             }
-            return Ok((existing, false));
+            return Ok(Proposed {
+                proposal: existing,
+                created: false,
+                replaced: None,
+            });
         }
         let id_used: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM proposals WHERE id=?1)",
@@ -405,6 +473,11 @@ impl ProjectStore {
             ));
         }
         let _ = head_rev(&tx, &p.project_id)?;
+        let replaced = p
+            .replaces
+            .as_deref()
+            .map(|old| replace_prop(&tx, &p.project_id, old, &p.id))
+            .transpose()?;
         let now = unix_now();
         let row = (
             &p.id,
@@ -418,7 +491,11 @@ impl ProjectStore {
         tx.execute(INS_PROP, row)?;
         let out = fetch_prop(&tx, &p.project_id, &p.id)?;
         tx.commit()?;
-        Ok((out, true))
+        Ok(Proposed {
+            proposal: out,
+            created: true,
+            replaced,
+        })
     }
 
     pub fn commit_proposal(
@@ -448,20 +525,8 @@ impl ProjectStore {
         reason: &str,
     ) -> StoreResult<Proposal> {
         let tx = self.tx()?;
-        let mut prop = fetch_prop(&tx, pid, prop_id)?;
-        if prop.status != "pending" {
-            return Err(E::ProposalAlreadyConsumed {
-                status: prop.status,
-            });
-        }
-        let sql =
-            "UPDATE proposals SET status='rejected',reject_reason=?1 WHERE project_id=?2 AND id=?3";
-        tx.execute(sql, (reason, pid, prop_id))?;
-        let ev = json!({"proposal_id": prop_id, "reason": reason}).to_string();
-        tx.execute(INS_EVT, (pid, "proposal.rejected", ev, unix_now()))?;
+        let prop = reject_prop(&tx, fetch_prop(&tx, pid, prop_id)?, reason)?;
         tx.commit()?;
-        prop.status = "rejected".into();
-        prop.reject_reason = Some(reason.into());
         Ok(prop)
     }
 
@@ -883,6 +948,73 @@ fn fetch_prop(c: &Connection, pid: &str, id: &str) -> StoreResult<Proposal> {
     c.query_row(SEL_PROP_ID, (pid, id), row_prop)
         .optional()?
         .ok_or(E::NotFound)
+}
+
+fn reject_prop(c: &Connection, mut prop: Proposal, reason: &str) -> StoreResult<Proposal> {
+    if prop.status != "pending" {
+        return Err(E::ProposalAlreadyConsumed {
+            status: prop.status,
+        });
+    }
+    let sql =
+        "UPDATE proposals SET status='rejected',reject_reason=?1 WHERE project_id=?2 AND id=?3";
+    c.execute(sql, (reason, &prop.project_id, &prop.id))?;
+    let ev = json!({"proposal_id": prop.id, "reason": reason}).to_string();
+    let row = (&prop.project_id, "proposal.rejected", ev, unix_now());
+    c.execute(INS_EVT, row)?;
+    prop.status = "rejected".into();
+    prop.reject_reason = Some(reason.into());
+    Ok(prop)
+}
+
+fn replaced_by(new_id: &str) -> String {
+    format!("{REPLACED_BY}{new_id}")
+}
+
+/// An expired one can be replaced too. Its stored status is still "pending".
+fn replace_prop(c: &Connection, pid: &str, old_id: &str, new_id: &str) -> StoreResult<Proposal> {
+    let old = match fetch_prop(c, pid, old_id) {
+        Err(E::NotFound) => return Err(E::CannotReplace(NotReplaceable::Unknown)),
+        old => old?,
+    };
+    if old.status != "pending" {
+        return Err(E::CannotReplace(why_closed(c, old)?));
+    }
+    reject_prop(c, old, &replaced_by(new_id))
+}
+
+/// Follows a closed suggestion's replacements to the newest one.
+fn why_closed(c: &Connection, old: Proposal) -> StoreResult<NotReplaceable> {
+    let old_id = old.id.clone();
+    let (mut newest, mut seen) = (old, BTreeSet::new());
+    loop {
+        let reason = newest.reject_reason.as_deref().unwrap_or_default();
+        let Some(next) = reason.strip_prefix(REPLACED_BY) else {
+            break;
+        };
+        // A reason can be a person's own words, so it may lead nowhere or in a circle.
+        seen.insert(newest.id.clone());
+        if seen.contains(next) {
+            break;
+        }
+        match fetch_prop(c, &newest.project_id, next) {
+            Err(E::NotFound) => break,
+            found => newest = found?,
+        }
+    }
+    let how = match (&*newest.status, newest.reject_reason.as_deref()) {
+        ("pending", _) => None,
+        ("committed", _) => Some("approved".to_owned()),
+        (_, Some(WITH_EDITS)) => Some("approved with edits".to_owned()),
+        (status, _) => Some(status.to_owned()),
+    };
+    Ok(match how {
+        Some(how) if newest.id == old_id => NotReplaceable::Decided { how },
+        how => NotReplaceable::Replaced {
+            newest: newest.id,
+            how,
+        },
+    })
 }
 
 fn unix_now() -> i64 {

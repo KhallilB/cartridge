@@ -71,6 +71,7 @@ impl Studio {
                 request_id: id.into(),
                 expected_revision: rev,
                 patch_json: payload.to_string(),
+                replaces: None,
             })
             .await
     }

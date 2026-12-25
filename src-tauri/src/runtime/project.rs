@@ -639,7 +639,7 @@ pub fn register_project_commands_with_adapters(
     add(
         reg,
         "proposal_list",
-        "List the suggestions, oldest first, and what the person decided about each.",
+        "List the suggestions, oldest first, and what became of each. One that a newer suggestion replaced is rejected with the reason \"replaced_by:\" and the newer one's id. The person didn't turn it down.",
         RiskLevel::ReadOnly,
         project_id_schema(),
         |p, c| async move {

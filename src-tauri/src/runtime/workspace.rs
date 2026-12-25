@@ -218,7 +218,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "proposal_get",
-        "Check whether the person has approved or rejected a suggestion, and what it changes. An approved one has the status \"committed\". If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list.",
+        "Check whether the person has approved or rejected a suggestion, and what it changes. An approved one has the status \"committed\". If they edited it first, this one is rejected with the reason \"Approved with edits\" and the edited one is a separate, approved suggestion in proposal_list. A reason that starts with \"replaced_by:\" means a newer suggestion took its place, and ends with that one's id.",
         RiskLevel::ReadOnly,
         obj(
             &["project_id", "proposal_id"],
@@ -387,6 +387,7 @@ fn make_draft(
         request_id: req_id,
         expected_revision,
         patch_json,
+        replaces: None,
     })
 }
 

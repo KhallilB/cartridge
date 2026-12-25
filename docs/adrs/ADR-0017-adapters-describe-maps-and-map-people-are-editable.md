@@ -44,6 +44,7 @@ Where the editor sits is a screen choice, not part of this commitment. The desig
 - Editing in place rules out adding or removing people.
 - `map_look` covers at most 128 by 128 squares a call, so a larger map is read in windows.
 - A replaced suggestion is stored as rejected, with the newer one's id in its reason. That text must stay readable.
+- Until [CRT-108](../../.waveboard/tasks/CRT-108.md), a replacement closes the old card even if the person had adjusted it. Those adjustments aren't offered back.
 
 ## Soundness boundary
 - A square is only open or solid. Grass, water and other ground are not described.
@@ -65,7 +66,7 @@ Defends against the agent guessing who or where was meant after a pointed messag
 A supported game's maps are not a grid of squares, its people are not fixed-size entries that can be overwritten in place, or dragging, switching to full window or following on its largest map misses 95 in 100 frames under 16.7 ms.
 
 ## Adoption
-Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. The steps through CRT-114 are built, and the rest is not. It lands in this order, each step waiting on the one before:
+Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. The steps through CRT-114 and CRT-105 are built, and the rest is not. It lands in this order, each step waiting on the one before, except that replacing a suggestion (5) waits only on CRT-099:
 
 1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then its squares and marks ([CRT-113](../../.waveboard/tasks/CRT-113.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
 2. Editable map people ([CRT-099](../../.waveboard/tasks/CRT-099.md)), then what a change to one reaches ([CRT-114](../../.waveboard/tasks/CRT-114.md)).
@@ -79,7 +80,7 @@ Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters
 
 ## Validation
 - **Planned:** Moving someone changes only their place bytes and the game still matches its profile. A move with a refused trainer change saves nothing. A made-up game that isn't Pokémon gets marks, moving, Point and suggestions with no change to screens or runtime, and one without maps shows neither the map nor Point. Frame times are measured in a release build.
-- **Executed:** `cargo test -p cartridge --lib` covers CRT-097 with its `runtime::map_look` tests, CRT-112 with `gen3::map_names` and `gen3::names`, CRT-113 with `gen3::map_look`, CRT-098 with `gen3::pictures` and `gen3::map_look`, and CRT-099 and CRT-114 with `gen3::map_people`, all on made-up games. `cargo test -p cartridge --test adding_a_game` moves a person in a made-up game that isn't Pokémon, with no runtime change made for it. The design records a read-only check of a real game file on 2026-12-22, which found that map names, sprites, sight directions, doors and signs can be read with a check for each. It was not rerun for this record.
+- **Executed:** `cargo test -p cartridge --lib` covers CRT-097 with its `runtime::map_look` tests, CRT-112 with `gen3::map_names` and `gen3::names`, CRT-113 with `gen3::map_look`, CRT-098 with `gen3::pictures` and `gen3::map_look`, and CRT-099 and CRT-114 with `gen3::map_people`, all on made-up games. `cargo test -p cartridge --test adding_a_game` moves a person in a made-up game that isn't Pokémon, with no runtime change made for it. `cargo test -p cartridge --lib replace_tests` covers CRT-105. The design records a read-only check of a real game file on 2026-12-22, which found that map names, sprites, sight directions, doors and signs can be read with a check for each. It was not rerun for this record.
 
 ## Links
 - Extends the adapter contract and profile format in [ADR-0003](ADR-0003-three-layer-game-agnostic-adapters.md).

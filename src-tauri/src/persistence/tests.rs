@@ -132,6 +132,7 @@ fn sqlite_wal_foreign_keys_four_tables_and_reopen() {
             expected_revision: 0,
             patch_json: "{}".into(),
             expires_at: 2_000,
+            replaces: None,
         })
         .expect_err("missing project must fail");
     assert_eq!(err, PersistenceError::NotFound);
@@ -211,6 +212,7 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
             expected_revision: 0,
             patch_json: r#"{"op":"replace"}"#.into(),
             expires_at: 100,
+            replaces: None,
         })
         .expect("propose 1");
     let retry = store
@@ -221,6 +223,7 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
             expected_revision: 0,
             patch_json: r#"{"op":"replace"}"#.into(),
             expires_at: 999,
+            replaces: None,
         })
         .expect("propose retry");
     assert_eq!(first, retry);
@@ -234,6 +237,7 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
             expected_revision: rev,
             patch_json: patch.into(),
             expires_at: 999,
+            replaces: None,
         });
         assert!(
             matches!(&reused, Err(PersistenceError::InvalidInput(m)) if m.contains("request_id")),
@@ -273,6 +277,7 @@ fn proposal_idempotency_expiry_and_consumed_rejection() {
             expected_revision: 1,
             patch_json: "{}".into(),
             expires_at: 500,
+            replaces: None,
         })
         .expect("propose 2");
     let rejected = store
@@ -309,6 +314,7 @@ fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
             expected_revision: 0,
             patch_json: r#"{"edit":"a"}"#.into(),
             expires_at: 1_000,
+            replaces: None,
         })
         .expect("propose a");
     let prop_b = store
@@ -319,6 +325,7 @@ fn cas_revision_conflict_rejects_stale_proposal_without_partial_writes() {
             expected_revision: 0,
             patch_json: r#"{"edit":"b"}"#.into(),
             expires_at: 1_000,
+            replaces: None,
         })
         .expect("propose b");
 
@@ -373,6 +380,7 @@ fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
             expected_revision: 0,
             patch_json: "{}".into(),
             expires_at: 1_000,
+            replaces: None,
         })
         .expect("propose 1");
     let rev1 = store
@@ -387,6 +395,7 @@ fn forward_only_undo_preserves_history_and_reuses_immutable_blob() {
             expected_revision: 1,
             patch_json: "{}".into(),
             expires_at: 1_000,
+            replaces: None,
         })
         .expect("propose 2");
     let rev2 = store
@@ -490,6 +499,7 @@ fn checkpoint_migration_foreign_keys_and_store_roundtrip() {
             expected_revision: 0,
             patch_json: "{}".into(),
             expires_at: 1_000,
+            replaces: None,
         })
         .expect("propose");
     let rev1 = store
@@ -757,4 +767,42 @@ fn multi_project_base_blob_sharing_lifecycle_and_distinct_library() {
     );
     assert_eq!(store.get_project("p1").expect("p1 intact").id, "p1");
     assert_eq!(store.delete_project("p2"), Err(PersistenceError::NotFound));
+}
+
+#[test]
+fn a_replacement_that_cannot_be_stored_leaves_the_old_one_waiting() {
+    let dir = TempDir::new("replace-atomic");
+    let mut store = ProjectStore::open_unchecked(&dir.path).expect("open");
+    store.create_project("p", "Game", b"rom").expect("project");
+    let suggestion = |id: &str, replaces: Option<&str>| NewProposal {
+        id: id.into(),
+        project_id: "p".into(),
+        request_id: id.into(),
+        expected_revision: 0,
+        patch_json: "{}".into(),
+        expires_at: 1_000,
+        replaces: replaces.map(Into::into),
+    };
+    let old = store.propose(suggestion("old", None)).expect("old");
+    let events = store.list_events_after("p", 0).expect("events");
+    // The new one can't be stored once the old one has been rejected.
+    let raw = Connection::open(dir.path.join("cartridge.db")).expect("open raw db");
+    raw.execute_batch(
+        "CREATE TRIGGER full BEFORE INSERT ON proposals
+         WHEN (SELECT status FROM proposals WHERE id='old')='rejected'
+         BEGIN SELECT RAISE(ABORT, 'no room'); END;",
+    )
+    .expect("trigger");
+
+    let failed = store.propose(suggestion("new", Some("old")));
+    assert!(
+        matches!(&failed, Err(PersistenceError::Db(why)) if why.contains("no room")),
+        "{failed:?}"
+    );
+    assert_eq!(store.list_proposals("p").expect("list"), [old]);
+    assert_eq!(store.list_events_after("p", 0).expect("events"), events);
+
+    raw.execute_batch("DROP TRIGGER full").expect("drop");
+    let new = store.propose(suggestion("new", Some("old")));
+    assert_eq!(new.expect("the same request works later").status, "pending");
 }

@@ -590,6 +590,27 @@ describe("AgentChatPane", () => {
     expect(screen.getByRole("article", { name: /stats e1/ }).textContent).toContain("Approved");
   });
 
+  it("folds a replaced suggestion to one line and keeps the newer one's card", async () => {
+    const old = makeProp("prop-1", "e1", 9);
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={1}
+        activity={[
+          ev(1, "proposal.created", { proposal_id: "prop-1" }),
+          ev(2, "proposal.created", { proposal_id: "prop-2" }),
+        ]}
+        proposals={[
+          { ...old, status: "rejected", reject_reason: "replaced_by:prop-2" },
+          makeProp("prop-2", "e1", 12),
+        ]}
+      />,
+    );
+    expect(await screen.findByText("Replaced by a newer suggestion")).toBeTruthy();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
+  });
+
   const RECORD = makeProp("prop-1", "e1", 42);
   const BYTES: ProposalSummary = {
     ...RECORD,

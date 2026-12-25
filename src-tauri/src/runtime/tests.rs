@@ -289,6 +289,7 @@ async fn commit_materializes_staged_patches_and_rejects_untrusted_inputs() {
             expected_revision: 1,
             patch_json: r#"{"kind":"byte_patches","patches":[{"offset":9999,"bytes":[255]}]}"#
                 .into(),
+            replaces: None,
         })
         .await
         .expect("propose oob");

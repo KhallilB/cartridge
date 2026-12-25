@@ -1721,6 +1721,15 @@ async fn tools_list_covers_every_record_control() {
             "{name}: {text}"
         );
     }
+    let replacing = tools.iter().filter(|t| {
+        let old = &t["inputSchema"]["properties"]["replaces"];
+        old["type"] == "string"
+    });
+    let replacing: BTreeSet<_> = replacing.filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!(
+        replacing,
+        BTreeSet::from(["entity_propose", "entity_batch_propose"])
+    );
     let bytes = tool("changes_propose")["description"].as_str();
     let bytes = bytes.expect("description");
     assert!(bytes.contains("no record covers"), "{bytes}");
@@ -1764,6 +1773,40 @@ async fn tools_list_covers_every_record_control() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn an_outside_agent_can_replace_its_waiting_suggestion() {
+    let studio = LampStudio::open("replaces").await;
+    let edit = |glow: u8| json!({"schema_id": "lamps", "entity_id": "0", "fields": {"glow": {"kind": "u8", "value": glow}}});
+    let mut first = edit(3);
+    first["project_id"] = json!("p1");
+    first["request_id"] = json!("r1");
+    first["expected_revision"] = json!(0);
+    let first = studio.read("entity_propose", first).await;
+    let second = json!({
+        "project_id": "p1", "request_id": "r2", "expected_revision": 0,
+        "edits": [edit(2)], "replaces": first["id"]
+    });
+    let second = studio.read("entity_batch_propose", second).await;
+
+    let mut third = edit(3);
+    third["project_id"] = json!("p1");
+    third["request_id"] = json!("r3");
+    third["expected_revision"] = json!(0);
+    third["replaces"] = first["id"].clone();
+    let (failed, answer) = studio.call("entity_propose", third).await;
+    assert!(failed, "{answer}");
+    assert_eq!(answer["code"], "PROPOSAL_CONSUMED");
+    assert_eq!(
+        answer["message"],
+        "The suggestion in replaces was already replaced by prop-2-p1-r2, so nothing was suggested. That one is undecided, so put its id in replaces instead."
+    );
+
+    let target = json!({"project_id": "p1", "proposal_id": first["id"]});
+    let old = studio.read("proposal_get", target).await;
+    let new = second["id"].as_str().expect("id");
+    assert_eq!(old["reject_reason"], format!("replaced_by:{new}"));
 }
 
 /// The lamp game, with records to read but not to change.

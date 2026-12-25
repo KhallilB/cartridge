@@ -2,7 +2,12 @@ import { Button } from "@kb.ui/react";
 import { type RefObject, useRef } from "react";
 import { ProposalCard } from "../approvals/ProposalCard";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
-import { firstPatchOffset, parseProposalPayload, patchesToShow } from "../approvals/model";
+import {
+  firstPatchOffset,
+  parseProposalPayload,
+  patchesToShow,
+  wasReplaced,
+} from "../approvals/model";
 import { useSuggestionWords } from "../approvals/suggestionWords";
 import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
@@ -25,6 +30,8 @@ export interface ChatProposalCardProps {
   /** Undefined when the game's size isn't known. */
   readonly romSize: number | undefined;
   readonly proposal: ProposalSummary;
+  /** Every suggestion, to know the one that replaced this. */
+  readonly proposals?: readonly ProposalSummary[];
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
@@ -40,6 +47,12 @@ function ClosedSuggestion(
   const { client, projectId, proposal, schemas, line } = p;
   const { status, reject_reason } = proposal;
   const { subject, words } = useSuggestionWords(client, projectId, proposal, schemas);
+  if (wasReplaced(proposal, p.proposals))
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Replaced by a newer suggestion
+      </p>
+    );
   if (stagedByPlayer(proposal))
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside">

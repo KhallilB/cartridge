@@ -236,6 +236,8 @@ pub struct ProposalDraft {
     pub request_id: String,
     pub expected_revision: i64,
     pub patch_json: String,
+    /// The waiting suggestion this one takes the place of.
+    pub replaces: Option<String>,
 }
 
 /// A project's versions, oldest first, and what naming some of them needs.
@@ -669,20 +671,22 @@ impl ProjectWriter {
             expected_revision: draft.expected_revision,
             patch_json: draft.patch_json,
             expires_at,
+            replaces: draft.replaces,
         };
         self.exec(move |s, events| {
             check_version(s, &p.project_id, &p.request_id, p.expected_revision)?;
             check(s, &p.project_id)?;
-            let (prop, created) = s.propose_or_get(p)?;
-            if created {
-                publish_after_commit(
-                    events,
-                    &prop.project_id,
-                    StudioEventKind::ProposalCreated,
-                    &prop,
-                );
+            let done = s.propose_or_get(p)?;
+            let created = done.created.then_some(&done.proposal);
+            for (kind, prop) in [
+                (StudioEventKind::ProposalCreated, created),
+                (StudioEventKind::ProposalRejected, done.replaced.as_ref()),
+            ] {
+                if let Some(prop) = prop {
+                    publish_after_commit(events, &prop.project_id, kind, prop);
+                }
             }
-            Ok(prop)
+            Ok(done.proposal)
         })
         .await
     }
@@ -784,6 +788,7 @@ impl ProjectWriter {
                         expected_revision: draft.expected_revision,
                         patch_json,
                         expires_at,
+                        replaces: None,
                     })?;
                     publish_after_commit(
                         events,

@@ -156,6 +156,7 @@ function show(
       headRev={headRev}
       romSize={256}
       schemas={[SCHEMA]}
+      proposals={[p]}
       proposal={p}
       {...props}
     />
@@ -449,6 +450,50 @@ describe("ChatProposalCard", () => {
     update({ ...proposal, status: "rejected" });
     const line = await screen.findByText(/^Suggestion for .* rejected$/);
     expect(document.activeElement).toBe(line);
+  });
+
+  it("says Replaced by a newer suggestion, with no buttons", async () => {
+    const proposal = suggest({ 0: LEVEL });
+    const newer = suggest({ 0: { level_0: u8(30) } }, { id: "prop-2", request_id: "req-2" });
+    const studio = makeStudio();
+    const { update } = show(proposal, studio, { proposals: [proposal, newer] });
+    await side("After");
+    button("Reject").focus();
+    update({ ...proposal, status: "rejected", reject_reason: "replaced_by:prop-2" });
+    const line = await screen.findByText("Replaced by a newer suggestion");
+    expect(document.querySelector(".crt-chat-suggestion")?.textContent).toBe(line.textContent);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(document.activeElement).toBe(line);
+  });
+
+  it("says a person's own save was replaced, as the activity list does", async () => {
+    const newer = suggest({ 0: LEVEL }, { id: "prop-2", request_id: "req-2" });
+    const own = suggest(
+      { 0: LEVEL },
+      {
+        request_id: "edit-1766480000000-1",
+        status: "rejected",
+        reject_reason: "replaced_by:prop-2",
+      },
+    );
+    show(own, makeStudio(), { proposals: [own, newer] });
+    expect(await screen.findByText("Replaced by a newer suggestion")).toBeTruthy();
+  });
+
+  it("does not take a person's own reason for a replacement", async () => {
+    const newer = suggest({ 0: LEVEL }, { id: "prop-2", request_id: "req-2" });
+    for (const reject_reason of [
+      "replaced_by:prop-3",
+      "replaced_by:",
+      "replaced_by:prop-1",
+      "It was replaced_by:prop-2",
+    ]) {
+      const proposal = suggest({ 0: LEVEL }, { status: "rejected", reject_reason });
+      show(proposal, makeStudio(), { proposals: [proposal, newer] });
+      expect(await screen.findByText("Suggestion for MARA rejected")).toBeTruthy();
+      expect(screen.queryByText(/Replaced/)).toBeNull();
+      cleanup();
+    }
   });
 
   it("leaves focus alone when it is decided somewhere else", async () => {

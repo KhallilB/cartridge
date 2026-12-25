@@ -11,8 +11,8 @@ use serde_json::{json, Value};
 
 use crate::emulator::service::ServiceError;
 use crate::persistence::store::{
-    PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT, MAX_CHECKPOINT_LABEL_LEN,
-    MAX_CHECKPOINT_LIST_LIMIT,
+    NotReplaceable, PersistenceError as Pe, DEFAULT_CHECKPOINT_LIST_LIMIT,
+    MAX_CHECKPOINT_LABEL_LEN, MAX_CHECKPOINT_LIST_LIMIT,
 };
 use crate::runtime::byte_suggestions::{register_byte_suggestions, Games};
 use crate::runtime::entities::AdapterCatalog;
@@ -116,8 +116,12 @@ impl RuntimeError {
             | Self::Persistence(Pe::InvalidInput(_)) => "INVALID_PARAMS",
             Self::Persistence(Pe::RevisionConflict { .. }) => "REVISION_CONFLICT",
             Self::Persistence(Pe::ProposalExpired) => "PROPOSAL_EXPIRED",
-            Self::Persistence(Pe::ProposalAlreadyConsumed { .. }) => "PROPOSAL_CONSUMED",
-            Self::Persistence(Pe::NotFound) => "NOT_FOUND",
+            Self::Persistence(Pe::NotFound | Pe::CannotReplace(NotReplaceable::Unknown)) => {
+                "NOT_FOUND"
+            }
+            Self::Persistence(Pe::ProposalAlreadyConsumed { .. } | Pe::CannotReplace(_)) => {
+                "PROPOSAL_CONSUMED"
+            }
             Self::Persistence(Pe::ArtifactMismatch(_)) => "ARTIFACT_MISMATCH",
             Self::Persistence(Pe::RomAlreadyImported { .. }) => "ROM_ALREADY_IMPORTED",
             Self::Emulator(e) => e.code(),
@@ -434,6 +438,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
                         patch_json,
+                        replaces: None,
                     },
                     r.target_revision,
                 )

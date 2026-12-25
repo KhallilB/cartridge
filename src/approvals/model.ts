@@ -294,6 +294,25 @@ export function evaluateProposal(
   return { eligible: true, reason: null, label: "Waiting for you" };
 }
 
+/** As the runtime's `store.rs` writes it, before the newer suggestion's id. */
+const REPLACED_BY = "replaced_by:";
+
+/** The newer suggestion that took this one's place. */
+export function replacedBy({ id, status, reject_reason }: ProposalSummary): string | null {
+  if (status !== "rejected" || !reject_reason?.startsWith(REPLACED_BY)) return null;
+  const newer = reject_reason.slice(REPLACED_BY.length);
+  return newer && newer !== id ? newer : null;
+}
+
+/** A reason can be a person's own words, so the newer suggestion must be a known one. */
+export function wasReplaced(
+  proposal: ProposalSummary,
+  known: readonly ProposalSummary[] = [],
+): boolean {
+  const newer = replacedBy(proposal);
+  return known.some(({ id }) => id === newer);
+}
+
 /** How many suggestions a person can still approve. */
 export const countWaiting = (proposals: readonly ProposalSummary[], headRev: number): number =>
   proposals.filter((p) => evaluateProposal(p, headRev).eligible).length;

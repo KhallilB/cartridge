@@ -24,6 +24,7 @@ impl Undo<'_> {
             request_id: id.clone(),
             expected_revision: expected,
             patch_json: edit.to_string(),
+            replaces: None,
         };
         self.1.writer.propose(draft).await.expect("propose");
         self.commit(&id).await;

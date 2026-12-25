@@ -26,12 +26,13 @@ stop() {
   exit 1
 }
 
-# An iPhone this Mac has a simulator for, on iOS 26 or later. CARTRIDGE_SIMULATOR names another.
+# The type of an iPhone this Mac has a simulator for, on iOS 26 or later. CARTRIDGE_SIMULATOR names another type.
 iphone() {
   [ -z "${CARTRIDGE_SIMULATOR:-}" ] || { echo "$CARTRIDGE_SIMULATOR" && return; }
-  xcrun simctl list devices available | awk '
-    /^-- / { recent = ($2 == "iOS" && $3 >= 26); next }
-    recent && /iPhone/ { sub(/^ +/, ""); sub(/ \([0-9A-F-]+\) .*/, ""); print; exit }'
+  # A simulator's own name can be anything. The two-screen iPhone has a system of its own, listed first, so skip it.
+  xcrun simctl list devices available -j | awk -F '"' '
+    $2 ~ /\.SimRuntime\./ { split($2, os, "-"); recent = (os[1] ~ /\.iOS$/ && os[2] >= 26 && $2 !~ /-iPhone/) }
+    recent && !found && $2 == "deviceTypeIdentifier" && $4 ~ /\.iPhone-/ { print $4; found = 1 }'
 }
 
 on_mac() { [ "$(uname)" = Darwin ]; }

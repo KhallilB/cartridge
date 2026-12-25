@@ -61,6 +61,7 @@ public final class GameCore {
   }
 
   /// Goes on from a moment, with the save it had then: nil only if the game had none. A refused moment changes nothing.
+  /// `noMemory` is not a refusal: the game may be in the moment without its save, so don't go on with it.
   public func resume(state: Data, save: Data?) throws(GameCoreError) {
     if let save, save.isEmpty { throw .saveRefused }
     // Going on without the save would blank the chip, and the player's progress with it.
@@ -97,8 +98,9 @@ public final class GameCore {
   }
 
   private func attach(_ save: Data) throws(GameCoreError) {
+    guard !save.isEmpty else { throw .saveRefused }
     let attached = save.withUnsafeBytes { cc_load_save(core, $0.bindMemory(to: UInt8.self).baseAddress, $0.count) }
-    guard attached else { throw .saveRefused }
+    guard attached else { throw .noMemory }
     installedSave = save
   }
 

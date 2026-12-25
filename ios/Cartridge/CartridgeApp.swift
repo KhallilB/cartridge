@@ -30,7 +30,7 @@ import SwiftUI
 
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
-  let cartridge = CartridgeControl()
+  let cartridge: CartridgeControl
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
@@ -61,8 +61,11 @@ import SwiftUI
   }
 
   init() {
+    cartridge = CartridgeControl(now: CACurrentMediaTime) {
+      try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime()))
+    }
     cartridge.onOut = { [weak self] in self?.pause(.out) }
-    cartridge.onSeat = { [weak self] in self?.ask() }
+    cartridge.onAsk = { [weak self] in self?.ask() }
   }
 
   func open() async {
@@ -151,7 +154,7 @@ import SwiftUI
     controllers.onState = { [weak self] pad in
       let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
       self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
-      if self?.input.actions.contains(.loadVersion) == true { self?.cartridge.pressIn() }
+      if let self { cartridge.obey(input.actions) }
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }

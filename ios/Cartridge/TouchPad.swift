@@ -113,7 +113,7 @@ final class TouchPadView: UIView {
     round.activate = { [player] in player.isPlaying ? player.pause(.person) : player.playOn() }
     let cartridge = button("Cartridge", cartridge)
     cartridge.accessibilityValue = isCartridgeOut ? "Out" : "In its dock"
-    cartridge.activate = { [player] in isCartridgeOut ? player.cartridge.pressIn() : player.ask() }
+    cartridge.activate = { [player] in player.cartridge.activate() }
     if isAttached { return [cartridge, round] }
     let third = layout.dpad.radius * 2 / 3
     let arrows = zip(4..<8, [(1, 0), (-1, 0), (0, -1), (0, 1)] as [(CGFloat, CGFloat)]).map { index, out in

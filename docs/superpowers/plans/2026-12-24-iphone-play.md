@@ -451,7 +451,7 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 ### Task 17: The dock and cartridge
 
-**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/{DockRenderer,WindowPicture}.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `…/Input/{DockPeek,CartridgePull}.swift`, `…/Motion/CartridgeSeat.swift`, `ios/Cartridge/{CartridgeControl,ThreadCount}.swift`, more approved pictures. Modify `GameSession.swift`, `SaveFiles.swift`, the controller's files and the app's.
+**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/{DockRenderer,WindowPicture}.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `…/Input/{DockPeek,CartridgePull,CartridgeControl}.swift`, `…/Motion/CartridgeSeat.swift`, `ios/Cartridge/ThreadCount.swift`, more approved pictures. Modify `GameSession.swift`, `SaveFiles.swift`, the controller's files and the app's.
 
 - [x] **Step 1:** Port the approved mock-up's dock and cartridge, which win over `dock.frag` and `cast.frag`. Draw back, cartridge, front over the controller, moved by `dockDip` and `seat`. Each is kept and drawn again only when what it shows changes. The window shows the game as it was when it was opened. One ridge, and nothing that claims a version or a connection.
 - [x] **Step 2:** With a real controller attached, the first touch only brings the dock and the round key up, for three seconds. They stay while a finger is on them or the cartridge is out.

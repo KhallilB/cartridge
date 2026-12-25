@@ -11,6 +11,8 @@ public struct TouchTracker {
   private var fingers: [Int: (hold: Hold, keys: KeySet)] = [:]
   /// Points from the D-pad's middle where it does nothing.
   private static let deadSpot: CGFloat = 9
+  /// Points either side of the middle between A and B that press both.
+  private static let shared: CGFloat = 9
   /// How far outside its key a finger still holds it.
   private static let room: CGFloat = 12
 
@@ -74,11 +76,11 @@ public struct TouchTracker {
     return eighths[(eighth + 8) % 8]
   }
 
-  /// A and B meet halfway, and a thumb close to that line presses both.
+  /// A and B meet halfway along the line between them, and a thumb close to there presses both.
   private func faceKeys(_ a: CGRect, _ b: CGRect, at place: CGPoint) -> KeySet {
-    let (a, b) = (a.midX, b.midX)
-    let fromSplit = place.x - (a + b) / 2
-    if abs(fromSplit) <= (a - b) / 8 { return [.a, .b] }
-    return fromSplit > 0 ? .a : .b
+    let (x, y) = (a.midX - b.midX, a.midY - b.midY)
+    let along = ((place.x - (a.midX + b.midX) / 2) * x + (place.y - (a.midY + b.midY) / 2) * y) / hypot(x, y)
+    if abs(along) < Self.shared { return [.a, .b] }
+    return along > 0 ? .a : .b
   }
 }

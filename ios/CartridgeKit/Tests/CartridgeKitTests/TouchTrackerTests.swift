@@ -54,11 +54,16 @@ import Testing
     }
     #expect(seen == [.a, [.a, .b], .b])
 
-    let split = (a.x + b.x) / 2
-    touches.moved(1, to: CGPoint(x: split + 9, y: a.y))
-    #expect(touches.keys == [.a, .b])
-    touches.moved(1, to: CGPoint(x: split + 9.6, y: a.y))
-    #expect(touches.keys == .a)
+    // A thumb's width to the side of the line changes nothing.
+    let (far, middle) = (hypot(a.x - b.x, a.y - b.y), CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
+    let line = CGPoint(x: (a.x - b.x) / far, y: (a.y - b.y) / far)
+    for (along, held) in [(8.9, [.a, .b]), (9.1, .a), (-8.9, [.a, .b]), (-9.1, .b)] as [(CGFloat, KeySet)] {
+      for side in [-25, 0, 25] as [CGFloat] {
+        touches.moved(
+          1, to: CGPoint(x: middle.x + along * line.x - side * line.y, y: middle.y + along * line.y + side * line.x))
+        #expect(touches.keys == held, "\(along) along, \(side) to the side")
+      }
+    }
   }
 
   @Test func aFingerThatLeavesItsKeyLetsGoUntilItComesBack() throws {

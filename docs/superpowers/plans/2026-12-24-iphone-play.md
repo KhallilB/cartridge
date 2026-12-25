@@ -269,7 +269,7 @@ public struct TouchTracker { public init(layout: ControllerLayout)
   public var keys: KeySet { get } }
 ```
 
-Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within 9 points of its middle (the approved look), and keeps its finger until lifted. A and B share a strip a quarter of the distance between them wide that presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger more than 12 points outside its key's area presses nothing, and presses again when it comes back; for A and B, outside both areas. Only the D-pad keeps following a finger that strays. A finger that starts on nothing presses nothing. Touch areas come from the drawn shapes through `onScreen`, then grow to 44 points.
+Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within 9 points of its middle (the approved look), and keeps its finger until lifted. Within 9 points of the middle between A and B, measured along the line from one to the other, a finger presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger more than 12 points outside its key's area presses nothing, and presses again when it comes back; for A and B, outside both areas. Only the D-pad keeps following a finger that strays. A finger that starts on nothing presses nothing. Touch areas come from the drawn shapes through `onScreen`, then grow to 44 points.
 
 - [ ] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 402 × 874, 440 × 956 and their sideways sizes where layout matters:
 

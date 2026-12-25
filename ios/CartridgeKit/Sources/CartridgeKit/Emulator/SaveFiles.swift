@@ -140,9 +140,7 @@ public struct SaveFiles: Sendable {
     let bytes = kind.magic + Data(SHA256.hash(data: numbered)) + numbered
     do {
       try bytes.write(to: new, options: .completeFileProtectionUntilFirstUserAuthentication)
-      let file = try FileHandle(forWritingTo: new)
-      try file.synchronize()
-      try file.close()
+      try sync(new)
     } catch {
       // Half a file could take the space the next one needs.
       unlink(new.path)
@@ -156,6 +154,16 @@ public struct SaveFiles: Sendable {
       unlink(newFile(kind).path)
       throw failure
     }
+    try sync(folder)
+  }
+
+  private func sync(_ place: URL) throws {
+    let file = open(place.path, O_RDONLY)
+    guard file >= 0 else { throw Failure.system(errno) }
+    defer { close(file) }
+    // After fsync alone, a dead battery can still empty the drive's own memory.
+    if fcntl(file, F_FULLFSYNC) == 0 { return }
+    guard [ENOTSUP, ENOTTY, EINVAL].contains(errno), fsync(file) == 0 else { throw Failure.system(errno) }
   }
 
   private func newFile(_ kind: Kind) -> URL { folder.appending(path: "\(kind.name).new") }

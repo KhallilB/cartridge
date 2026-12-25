@@ -1,4 +1,4 @@
-// The desktop's dock.frag in the approved mock-up's dark stone.
+// The desktop's dock.frag in the approved mock-up's dark stone. Cartridge.metal.txt goes on from here, as one source.
 // Its own unit is 1/260 of the stage's width, y points down, and 0, 0 is the middle of the dock's floor.
 #include <metal_stdlib>
 using namespace metal;
@@ -6,10 +6,12 @@ using namespace metal;
 constant float FALL = .1763;     // tan(10 degrees)
 
 struct Stage {
-  float3 film, body, metal;
+  float3 film, body, deep, metal, ridge;
+  float2 size;                   // of the whole stage, in points
+  float2 middle;                 // of the cartridge, in points
   float point, unit;             // points in one pixel, and in one of the dock's own units
   float seat;                    // 1 when the cartridge stands out, 2 when it is home
-  float end;
+  float hasPicture;
 };
 
 vertex float4 cover(uint corner [[vertex_id]]) {

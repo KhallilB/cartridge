@@ -3,7 +3,24 @@ import Foundation
 import Metal
 import simd
 
-/// Draws the cartridge's dock over a finished picture, in the approved mock-up's light. One thread owns it.
+/// The picture in the cartridge's window. Two are equal only when they are the same one.
+public final class WindowPicture: Equatable, Sendable {
+  let width, height: Int
+  let pixels: Data
+
+  /// `pixels` holds red, green, blue and one unused byte for each, from the top left. Nil if they don't fill the size.
+  public init?(width: Int, height: Int, pixels: Data) {
+    guard width > 0, height > 0, pixels.count == width * height * 4 else { return nil }
+    (self.width, self.height, self.pixels) = (width, height, pixels)
+  }
+
+  /// Metal wants a picture even when none is shown.
+  fileprivate static let blank = WindowPicture(width: 1, height: 1, pixels: Data(count: 4))!
+
+  public static func == (one: WindowPicture, other: WindowPicture) -> Bool { one === other }
+}
+
+/// Draws the dock and the cartridge in it over a finished picture, in the approved mock-up's light. One thread owns it.
 final class DockRenderer {
   struct Picture {
     /// The dock's stage, in points.
@@ -15,6 +32,7 @@ final class DockRenderer {
     /// 0 is gone, 1 is there.
     var fade: Float
     var scheme: Scheme
+    var window: WindowPicture?
   }
 
   /// From the back to the front, and what each one's look depends on.
@@ -22,6 +40,7 @@ final class DockRenderer {
     let pipeline: any MTLRenderPipelineState
     /// In the dock's own size: how far under the stage's top it starts, and how high it is.
     let top, height: CGFloat
+    let showsWindow: Bool
     var texture: (any MTLTexture)?
     var shown: Look?
   }
@@ -30,19 +49,23 @@ final class DockRenderer {
     var width: Int
     var seat: Float
     var scheme: String
+    var window: WindowPicture?
   }
 
   private let device: any MTLDevice
   private let pasted: any MTLRenderPipelineState
   private var layers: [Layer]
+  private var window: (picture: WindowPicture, texture: any MTLTexture)?
   /// For the tests.
   private(set) var layersDrawn = 0
 
   static func source() throws -> String {
-    guard let file = Bundle.module.url(forResource: "Dock.metal", withExtension: "txt") else {
-      throw ControllerRenderer.Failure.noGraphics
-    }
-    return try String(contentsOf: file, encoding: .utf8)
+    try ["Dock.metal", "Cartridge.metal"].map { name in
+      guard let file = Bundle.module.url(forResource: name, withExtension: "txt") else {
+        throw ControllerRenderer.Failure.noGraphics
+      }
+      return try String(contentsOf: file, encoding: .utf8)
+    }.joined()
   }
 
   /// Compiles its shaders, so make it off the main thread.
@@ -62,8 +85,10 @@ final class DockRenderer {
     self.device = device
     pasted = try pipeline("paste", isBlended: true)
     layers = [
-      Layer(pipeline: try pipeline("dockBack"), top: 108, height: 90),
-      Layer(pipeline: try pipeline("dockFront"), top: 108, height: 90),
+      Layer(pipeline: try pipeline("dockBack"), top: 108, height: 90, showsWindow: false),
+      // It stops at the dock's floor.
+      Layer(pipeline: try pipeline("cartridge"), top: 0, height: 148, showsWindow: true),
+      Layer(pipeline: try pipeline("dockFront"), top: 108, height: 90, showsWindow: false),
     ]
   }
 
@@ -76,7 +101,8 @@ final class DockRenderer {
     let seat = (picture.seat * 2000).rounded() / 2000
     for index in layers.indices {
       let layer = layers[index]
-      let look = Look(width: width, seat: seat, scheme: picture.scheme.id)
+      let look = Look(
+        width: width, seat: seat, scheme: picture.scheme.id, window: layer.showsWindow ? picture.window : nil)
       if look == layer.shown { continue }
       if layer.texture?.width != width {
         layers[index].shown = nil
@@ -88,8 +114,9 @@ final class DockRenderer {
       pass.colorAttachments[0].loadAction = .dontCare
       guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
       encoder.setRenderPipelineState(layer.pipeline)
-      var stage = Stage(picture.scheme, seat: seat, unit: Float(unit), width: width)
+      var stage = Stage(picture.scheme, seat: seat, unit: Float(unit), width: width, hasPicture: look.window != nil)
       encoder.setFragmentBytes(&stage, length: MemoryLayout<Stage>.stride, index: 0)
+      if layer.showsWindow { encoder.setFragmentTexture(loaded(look.window ?? .blank), index: 0) }
       encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
       encoder.endEncoding()
       layers[index].shown = look
@@ -117,22 +144,41 @@ final class DockRenderer {
     }
   }
 
-  /// Matches the one in Dock.metal.txt. Metal copies whole strides, so it must be as long as one.
+  /// Matches the one in Dock.metal.txt. Metal copies whole strides, and this is as long as one.
   private struct Stage {
-    var film, body, metal: SIMD3<Float>
-    var point, unit, seat: Float
-    var end: Float = 0
+    var film, body, deep, metal, ridge: SIMD3<Float>
+    var size, middle: SIMD2<Float>
+    var point, unit, seat, hasPicture: Float
 
-    init(_ scheme: Scheme, seat: Float, unit: Float, width: Int) {
-      (film, body, metal) = (scheme.film, scheme.body, scheme.metal)
-      (point, self.unit, self.seat) = (260 * unit / Float(width), unit, seat)
+    init(_ scheme: Scheme, seat: Float, unit: Float, width: Int, hasPicture: Bool) {
+      (film, body, deep, metal) = (scheme.film, scheme.body, scheme.deep, scheme.metal)
+      // The first version's.
+      ridge = scheme.ridges[1]
+      (size, middle) = (SIMD2(260, 196) * unit, SIMD2(130, 105 - 17 * (2 - seat)) * unit)
+      (point, self.unit, self.seat, self.hasPicture) = (260 * unit / Float(width), unit, seat, hasPicture ? 1 : 0)
     }
   }
+
+  // MARK: Textures
 
   private func texture(_ width: Int, _ height: Int) -> (any MTLTexture)? {
     let plan = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: ControllerRenderer.pixelFormat, width: width, height: height, mipmapped: false)
     (plan.usage, plan.storageMode) = ([.renderTarget, .shaderRead], .private)
     return device.makeTexture(descriptor: plan)
+  }
+
+  private func loaded(_ picture: WindowPicture) -> (any MTLTexture)? {
+    if let window, window.picture == picture { return window.texture }
+    let plan = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: .rgba8Unorm, width: picture.width, height: picture.height, mipmapped: false)
+    guard let texture = device.makeTexture(descriptor: plan) else { return nil }
+    picture.pixels.withUnsafeBytes {
+      texture.replace(
+        region: MTLRegionMake2D(0, 0, picture.width, picture.height), mipmapLevel: 0, withBytes: $0.baseAddress!,
+        bytesPerRow: picture.width * 4)
+    }
+    window = (picture, texture)
+    return texture
   }
 }

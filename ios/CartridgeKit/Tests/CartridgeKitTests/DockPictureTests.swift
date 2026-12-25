@@ -5,13 +5,38 @@ import Testing
 
 private let device = MTLCreateSystemDefaultDevice()
 
-extension DockRenderer.Picture {
+/// One of the approved pictures of the dock, on the colour of its table.
+private struct DockLook: CustomTestStringConvertible {
+  var colour: String
+  var name: String
+  var seat: Float
+  var isSideways = false
+  var testDescription: String { "dock-\(name)-\(colour)" }
+
+  static let all =
+    ["cobalt", "amber"].flatMap { colour in
+      [("seated", 2), ("half", 1.5), ("out", 1)].map { DockLook(colour: colour, name: $0.0, seat: $0.1) }
+    } + [DockLook(colour: "cobalt", name: "sideways", seat: 2, isSideways: true)]
+
   /// The dock's stage by itself, with its corner on a whole point.
-  fileprivate static func dock(on screen: Screen = .tall, seat: Float = 2) -> Self {
-    .init(
-      frame: CGRect(origin: .zero, size: screen.layout().dockFrame.size), seat: seat, dip: 0, fade: 1,
-      scheme: Scheme.all.first { $0.id == "cobalt" }!)
+  func picture(window: WindowPicture? = .madeUp) -> DockRenderer.Picture {
+    let frame = (isSideways ? Screen.tallSideways : .tall).layout().dockFrame
+    return .init(
+      frame: CGRect(origin: .zero, size: frame.size), seat: seat, dip: 0, fade: 1,
+      scheme: Scheme.all.first { $0.id == colour }!, window: window)
   }
+}
+
+extension WindowPicture {
+  /// Hills under a sky, with a different colour in every corner.
+  static let madeUp = WindowPicture(
+    width: 240, height: 160,
+    pixels: Data(
+      (0..<240 * 160).flatMap { pixel -> [UInt8] in
+        let (x, y) = (pixel % 240, pixel / 240)
+        let isHill = y > 100 - (x * (240 - x)) / 300
+        return isHill ? [UInt8(40 + x / 2), 150, 60, 255] : [90, UInt8(120 + y / 2), UInt8(255 - x / 2), 255]
+      }))!
 }
 
 /// Draws the dock onto a table of one colour instead of the screen.
@@ -56,9 +81,39 @@ private final class DockEasel {
 }
 
 @Suite(.enabled(if: canDraw, "this machine has no graphics")) struct LookDockPictureTests {
+  private static let approved = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "Approved")
+
+  /// CARTRIDGE_PICTURES and CARTRIDGE_RATIO work as they do for the controller. Those in Approved are at 2.
+  @Test(arguments: DockLook.all) fileprivate func theCartridgeLooksAsApproved(look: DockLook) throws {
+    let settings = ProcessInfo.processInfo.environment
+    if let folder = settings["CARTRIDGE_PICTURES"] {
+      var drawing = try draw(look.picture(), ratio: CGFloat(Double(settings["CARTRIDGE_RATIO"] ?? "") ?? 2))
+      return try drawing.write(png: URL(filePath: folder).appending(path: "\(look.testDescription).png"))
+    }
+    let (drawing, approved) = try (draw(look.picture()), approved(look))
+    #expect(drawing.looksLike(approved), "\(drawing.share(differingFrom: approved))")
+  }
+
+  @Test func aSmallChangeIsNotAsApproved() throws {
+    let approved = try approved(DockLook.all[0])
+    let changes: [(String, (inout DockRenderer.Picture) -> Void)] = [
+      ("lifted by a point", { $0.seat -= 1 / 14 }), ("no picture", { $0.window = nil }),
+      ("another colour", { picture in picture.scheme = Scheme.all.first { $0.id == "aurora" }! }),
+      ("dipped by a point", { $0.dip = 1 }), ("a tenth gone", { $0.fade = 0.9 }),
+    ]
+    for (name, change) in changes {
+      var picture = DockLook.all[0].picture()
+      change(&picture)
+      let drawing = try draw(picture)
+      #expect(!drawing.looksLike(approved), "\(name): \(drawing.share(differingFrom: approved))")
+    }
+  }
+
+  /// These are too small for the whole picture to tell.
   @Test(arguments: [(2, 26), (1.55, 14), (1, 0)] as [(Float, Int)])
   func theLampsAndLatchesFollowTheCartridge(seat: Float, lamps: Int) throws {
-    let picture = DockRenderer.Picture.dock(seat: seat)
+    var picture = DockLook.all[0].picture()
+    picture.seat = seat
     let (drawing, unit) = (try draw(picture, ratio: 4), picture.frame.width / 260)
     /// Red, which gold and a lit lamp have and the dock doesn't, at a place in the dock's own size.
     func red(_ x: Double, _ y: Double) -> UInt8 {
@@ -78,21 +133,27 @@ private final class DockEasel {
     try DockEasel(size: picture.frame.size, ratio: ratio).drawing(picture)
   }
 
+  private func approved(_ look: DockLook) throws -> Drawing {
+    try Drawing(png: Self.approved.appending(path: "\(look.testDescription).png"))
+  }
+
   // MARK: Only what changed is drawn again
 
   @Test func movingTheDockDrawsNothingAgain() throws {
-    var picture = DockRenderer.Picture.dock()
+    var picture = DockLook.all[0].picture()
     let easel = try DockEasel(size: picture.frame.size, ratio: 1)
-    #expect(try easel.draw(picture) == 2)
+    #expect(try easel.draw(picture) == 3)
     #expect(try easel.draw(picture) == 0)
     (picture.dip, picture.fade) = (3, 0.5)
     #expect(try easel.draw(picture) == 0)
     picture.seat = 1.5
-    #expect(try easel.draw(picture) == 2)
+    #expect(try easel.draw(picture) == 3)
+    picture.window = nil
+    #expect(try easel.draw(picture) == 1)
   }
 
   @Test func afterAChangeOfSizeNothingOfTheOldDockIsLeft() throws {
-    let (sideways, upright) = (DockRenderer.Picture.dock(on: .tallSideways), DockRenderer.Picture.dock())
+    let (sideways, upright) = (DockLook.all[6].picture(), DockLook.all[0].picture())
     let used = try DockEasel(size: upright.frame.size, ratio: 1)
     for picture in [upright, sideways] { try used.draw(picture) }
     let clean = try DockEasel(size: upright.frame.size, ratio: 1).drawing(upright)
@@ -100,14 +161,19 @@ private final class DockEasel {
   }
 
   @Test func aFadedDockIsNotThere() throws {
-    var picture = DockRenderer.Picture.dock()
+    var picture = DockLook.all[0].picture()
     picture.fade = 0
     let drawing = try draw(picture)
     #expect(Set(drawing.bytes.enumerated().filter { $0.offset % 4 == 0 }.map(\.element)).count == 1)
   }
 
+  @Test func aPictureOfTheWrongSizeIsRefused() {
+    #expect(WindowPicture(width: 240, height: 160, pixels: Data(count: 10)) == nil)
+    #expect(WindowPicture(width: 0, height: 0, pixels: Data()) == nil)
+  }
+
   @Test func theDocksShaderCompiles() throws {
     let library = try #require(device).makeLibrary(source: DockRenderer.source(), options: nil)
-    #expect(Set(library.functionNames) == ["cover", "dockBack", "dockFront", "paste"])
+    #expect(Set(library.functionNames) == ["cover", "dockBack", "dockFront", "cartridge", "paste"])
   }
 }

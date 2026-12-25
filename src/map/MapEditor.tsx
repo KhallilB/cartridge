@@ -105,10 +105,7 @@ export function MapEditor(p: MapEditorProps) {
   /** Why typed text can't be read, by record and then by field. */
   const [rawErrors, setRawErrors] = useState<Readonly<Record<string, Errors>>>({});
   const [epoch, setEpoch] = useState(p.discards);
-  if (epoch !== p.discards) {
-    setEpoch(p.discards);
-    if (saveState.kind === "error") setSaveState({ kind: "idle" });
-  }
+  if (epoch !== p.discards) setEpoch(p.discards);
   const statusRef = useRef<HTMLOutputElement>(null);
   const popupWasOpen = useRef(false);
   const id = useId();
@@ -187,6 +184,8 @@ export function MapEditor(p: MapEditorProps) {
     elsewhere + blocks.flatMap((block) => block.kept).length ||
     blocks.flatMap((block) => block.changed).length;
   const canSave = isRead && reason === null && own.some(isAny);
+  // A save can fail after its changes were discarded, and then there is nothing left to tell.
+  if (saveState.kind === "error" && now && changes === 0) setSaveState({ kind: "idle" });
 
   const { onUnsavedChange, onSaving } = p.edits;
   const halfTyped = blocks.some(({ key }) => Object.keys(rawErrors[key] ?? {}).length > 0);

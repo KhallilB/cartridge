@@ -465,6 +465,79 @@ describe("Saving", () => {
     expect(sent[2]?.[1]).toMatchObject({ entity_id: "lower:3", fields: { sight: u8(6) } });
   });
 
+  /** Saved, with the answer held back, and then with the new version still being read. */
+  async function saveSlowly() {
+    const [answer, reread] = [hold(), hold()];
+    let landed = false;
+    await openMap(async (name, _params, usual) => {
+      if (name === "changes_commit") {
+        await answer.held;
+        landed = true;
+      }
+      if (name === "project_get" && landed) await reread.held;
+      return usual();
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    await waitFor(() => expect(button("Save").disabled).toBe(true));
+    return { answer: answer.release, reread: reread.release };
+  }
+
+  it.each(["another person", "nobody, with the panel closed"])(
+    "lets the last choice win after a slow save: %s",
+    async (last) => {
+      const { answer, reread } = await saveSlowly();
+      if (last === "another person") fireEvent.click(await row(/Person 3/));
+      else await openRecord(/Clay Knight/);
+      await answer();
+      // The first choice still waits while the new version is read.
+      expect(pickedName()).toBe("MOSS WARDEN");
+      if (last === "another person") fireEvent.click(await row(/Keeper/));
+      else fireEvent.click(button("Close side panel"));
+      await reread();
+      await waitFor(() => expect(versionShown()).toBe("v1"));
+      await act(() => new Promise((done) => setTimeout(done, 50)));
+      if (last === "another person") expect(pickedName()).toMatch(/^Keeper/);
+      else expect(document.getElementById("ws-drawer")?.hidden).toBe(true);
+      expect(questions()).toEqual([]);
+    },
+  );
+
+  it("stays with whoever is picked when they are chosen again during a slow save", async () => {
+    const { answer, reread } = await saveSlowly();
+    fireEvent.click(await row(/Person 3/));
+    fireEvent.click(await row(/MOSS WARDEN/));
+    await answer();
+    await reread();
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("No changes");
+    expect(pickedName()).toBe("MOSS WARDEN");
+  });
+
+  it("says nothing of a failed save once its changes were discarded", async () => {
+    const gate = hold();
+    await openMap(async (name, _params, usual) => {
+      if (name !== "changes_commit") return usual();
+      await gate.held;
+      throw { code: "INTERNAL", message: "disk full" };
+    });
+    await pick();
+    await type("On the map", "Sight", "6");
+    await save();
+    fireEvent.click(button("Close side panel"));
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await noQuestion();
+    await gate.release();
+    fireEvent.click(rail("Map"));
+    await says("No changes");
+    expect(screen.queryByText("Not saved.")).toBeNull();
+    // Nor is it said about the next change.
+    await type("On the map", "Sight", "7");
+    await says("1 change, not saved");
+    expect(screen.queryByText("Not saved.")).toBeNull();
+  });
+
   it("asks about a record's changes, which a new version loses, but not about its own", async () => {
     const { names } = await openMap();
     await openRecord(/Lantern Bat/);
@@ -562,6 +635,26 @@ describe("Escape with unsaved changes", () => {
       expect(questions()).toHaveLength(1);
     },
   );
+
+  it.each(Object.keys(places))("is left to an input method that is composing in %s", async (at) => {
+    await openMap();
+    await pick();
+    await type("On the map", "Sight", "6");
+    await says("1 change, not saved");
+    const from = places[at]?.() as HTMLElement;
+    from.focus();
+    // WebKit says it only with the key code, as composing has just ended there.
+    for (const how of [{ isComposing: true }, { keyCode: 229 }]) {
+      fireEvent.keyDown(from, { key: "Escape", ...how });
+      expect(questions()).toEqual([]);
+    }
+    fireEvent.click(button("Discard"));
+    await says("No changes");
+    from.focus();
+    fireEvent.keyDown(from, { key: "Escape", isComposing: true });
+    expect(pickedName()).toBe("MOSS WARDEN");
+    expect(document.getElementById("ws-drawer")?.hidden).toBe(false);
+  });
 });
 
 describe("Leaving unsaved changes", () => {

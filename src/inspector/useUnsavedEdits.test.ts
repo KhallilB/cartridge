@@ -49,3 +49,25 @@ it("still knows the changes after a no, and after a save that was let through", 
   act(() => edits.leaveRecord(vi.fn()));
   expect(lost()).toMatchObject({ record: true, leaving: true });
 });
+
+it("keeps a choice that waits for a save when something else is only saved", () => {
+  const { edits, lost } = guard();
+  edits.map.onUnsavedChange("draft", true);
+  edits.map.onSaving(true);
+  const [first, second] = [vi.fn(), vi.fn()];
+  act(() => edits.map.onLeave(first));
+  act(() => edits.chat.onBeforeCommit(vi.fn()));
+  edits.map.onUnsavedChange("draft", false);
+  act(() => edits.map.onSaving(false));
+  expect(first).toHaveBeenCalledOnce();
+  // A question about a later choice takes its place as well.
+  edits.map.onUnsavedChange("draft", true);
+  edits.map.onSaving(true);
+  act(() => edits.map.onLeave(first));
+  edits.map.onUnsavedChange("draft", false);
+  edits.record.onUnsavedChange("draft", true);
+  act(() => edits.leaveRecord(second));
+  expect(lost()).toMatchObject({ record: true });
+  act(() => edits.map.onSaving(false));
+  expect(first).toHaveBeenCalledOnce();
+});

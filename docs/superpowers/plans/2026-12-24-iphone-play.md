@@ -225,7 +225,7 @@ public struct Scheme: Sendable, Identifiable { public static let all: [Scheme]; 
 ```
 
 - [ ] **Step 1:** `shared-fixtures.mjs` writes the JSON from the TypeScript sources: spring constants with 30 steps from 0 to 1 at 1/60 s and one reversal at step 10; each scheme's film, body, deep, the fixed metal from C4 and 12 ridge colours as linear sRGB to 6 places; the ten key bits; the Nintendo and Xbox orders, dead zone .35, and fast, tray and load-version buttons. The last three are decided in the JSON itself, since the desktop has none.
-- [ ] **Step 2:** Failing tests: TypeScript compares its sources with the files; Swift compares springs to 1e-9 and colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
+- [ ] **Step 2:** Failing tests: TypeScript compares its sources with the files; both compare springs to 1e-12, and Swift compares colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
 - [ ] **Step 3:** Port `stepSpring` and `Axis`. Run `npx vitest run src/ui/sharedFixtures.test.ts`, `cargo test -p cartridge --test shared_fixtures` and `swift test --package-path ios/CartridgeKit --filter Shared`. Expected: pass. Commit: `test: share design numbers between desktop and iPhone`
 
 ### Task 9: The moving mock-up

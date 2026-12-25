@@ -7,6 +7,14 @@ import springs from "../../fixtures/shared/springs.json";
 import carried from "../../ios/CartridgeKit/Sources/CartridgeKit/Look/schemes.json";
 import { sharedFixtures } from "../testing/sharedFixtures";
 
+// Another processor may round the last digits differently.
+expect.addEqualityTesters([
+  (one: unknown, other: unknown) =>
+    typeof one === "number" && typeof other === "number"
+      ? Math.abs(one - other) <= 1e-12
+      : undefined,
+]);
+
 it("the files the iPhone reads match the desktop: run node scripts/shared-fixtures.mjs", () => {
   const files = {
     springs,

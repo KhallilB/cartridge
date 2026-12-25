@@ -7,6 +7,9 @@ private func shared<T: Decodable>(_ name: String, as type: T.Type = T.self) thro
   return try JSONDecoder().decode(type, from: Data(contentsOf: file))
 }
 
+/// Another processor may round the last digits differently.
+private let roundingError = 1e-12
+
 private struct SpringNumbers: Decodable {
   let frequency, damping: Double
   let rising, turning: [SIMD2<Double>]
@@ -25,8 +28,8 @@ private struct OddStep: Decodable {
     #expect(Set(numbers.keys) == Set(Spring.allCases.map(\.rawValue)))
     for spring in Spring.allCases {
       let desktop = try #require(numbers[spring.rawValue])
-      #expect(spring.frequency == desktop.frequency)
-      #expect(spring.damping == desktop.damping)
+      #expect(abs(spring.frequency - desktop.frequency) <= roundingError)
+      #expect(abs(spring.damping - desktop.damping) <= roundingError)
       #expect(desktop.rising.count == 30)
       #expect(desktop.turning.count == 30)
       var rising = Axis(0, spring)
@@ -37,8 +40,8 @@ private struct OddStep: Decodable {
         _ = rising.step(1.0 / 60, reduced: false)
         _ = turning.step(1.0 / 60, reduced: false)
         for (axis, expected) in [(rising, desktop.rising[step]), (turning, desktop.turning[step])] {
-          #expect(abs(axis.value - expected[0]) < 1e-9, "\(spring) step \(step)")
-          #expect(abs(axis.velocity - expected[1]) < 1e-9, "\(spring) step \(step)")
+          #expect(abs(axis.value - expected[0]) <= roundingError, "\(spring) step \(step)")
+          #expect(abs(axis.velocity - expected[1]) <= roundingError, "\(spring) step \(step)")
         }
       }
     }
@@ -53,8 +56,8 @@ private struct OddStep: Decodable {
       axis.target = step.target
       let isMoving = axis.step(step.dt, reduced: step.reduced)
       #expect(isMoving == step.moving, "\(step)")
-      #expect(abs(axis.value - step.after[0]) < 1e-9, "\(step)")
-      #expect(abs(axis.velocity - step.after[1]) < 1e-9, "\(step)")
+      #expect(abs(axis.value - step.after[0]) <= roundingError, "\(step)")
+      #expect(abs(axis.velocity - step.after[1]) <= roundingError, "\(step)")
     }
   }
 

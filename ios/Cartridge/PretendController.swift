@@ -36,16 +36,6 @@
           Button("Detach when away") { leavesWhenAway = true }
           Button("Come back too") { comesBack = true }
           Button("Start again") { player.startAgain() }
-          Button("Grab") {
-            // No test is quick enough to take hold of it on its way in.
-            player.cartridge.pressIn()
-            player.cartridge.grab(at: 0, points: 10)
-            Task {
-              while !player.isAsking { try? await Task.sleep(for: .milliseconds(5)) }
-              player.cartridge.pull(to: -100)
-              player.cartridge.letGo()
-            }
-          }
         }
         .onChange(of: phase) {
           guard leavesWhenAway, phase == .background else { return }
@@ -54,7 +44,19 @@
         }
         .buttonStyle(.bordered)
         .frame(maxHeight: .infinity, alignment: .top)
+      } else if CommandLine.arguments.contains("-grab-as-it-lands") {
+        Color.clear.allowsHitTesting(false).task { await grabAsItLands() }
       }
+    }
+
+    /// No test is quick enough to take hold of the cartridge on its way in.
+    private func grabAsItLands() async {
+      while !player.cartridge.isOut { try? await Task.sleep(for: .milliseconds(5)) }
+      player.cartridge.pressIn()
+      player.cartridge.grab(at: 0, points: 10)
+      while !player.isAsking { try? await Task.sleep(for: .milliseconds(5)) }
+      player.cartridge.pull(to: -100)
+      player.cartridge.letGo()
     }
   }
 #endif

@@ -372,10 +372,9 @@ final class PlayTests: XCTestCase {
   }
 
   @MainActor func testACartridgeTakenHoldOfAsItLandsStaysIn() {
-    open("-pretend-controller")
+    open("-grab-as-it-lands")
     waitUntilPlaying()
-    pullOut()
-    app.buttons["Grab"].tap()
+    pull(60)
     let question = app.alerts.firstMatch
     XCTAssert(question.waitForExistence(timeout: 60))
     question.buttons["Start again"].tap()

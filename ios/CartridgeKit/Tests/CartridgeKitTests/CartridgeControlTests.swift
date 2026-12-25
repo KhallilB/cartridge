@@ -8,7 +8,12 @@ import Testing
   @MainActor fileprivate final class Time {
     var now = 100.0
 
+    /// When each wait that still goes on would end.
+    private(set) var ends: [Double] = []
+
     func sleep(until end: Double) async {
+      ends.append(end)
+      defer { ends.remove(at: ends.firstIndex(of: end)!) }
       while now < end, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(1)) }
     }
   }
@@ -218,12 +223,12 @@ import Testing
   @Test func theFirstTouchOnlyBringsTheDockUpForThreeSeconds() async throws {
     let hand = Hand(isAttached: true)
     #expect(!hand.control.touch() && hand.control.isPeeking)
-    hand.time.now += 2.9
+    try await waitUntil { hand.time.ends == [103] }
+    hand.time.now = 102
     #expect(hand.control.touch() && hand.control.isPeeking)
-    hand.time.now += 2.9
-    try await Task.sleep(for: .milliseconds(20))
-    #expect(hand.control.isPeeking, "each touch starts the three seconds again")
-    hand.time.now += 0.2
+    // Each touch starts the three seconds again, and the earlier wait is over.
+    try await waitUntil { hand.time.ends == [105] }
+    hand.time.now = 105
     try await waitUntil { !hand.control.isPeeking }
     #expect(hand.control.timesShown == 1)
   }

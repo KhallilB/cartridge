@@ -17,7 +17,9 @@ import { type Names, useNames } from "../outcome/useNames";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { SharedPeople } from "./SharedPeople";
 import { fieldsFor } from "./draftEdits";
+import { refKey } from "./look";
 import type { MapStore } from "./mapStore";
 
 type Edits = readonly RecordEdit[];
@@ -36,11 +38,16 @@ export interface MapEditorProps {
   readonly capabilities: readonly CapabilityDescriptor[];
   readonly draft: Edits;
   readonly discards: number;
+  /** The version they were last saved as, if nobody else was saved here since. */
+  readonly savedAs: number | undefined;
   readonly store: MapStore;
   readonly edits: MapGuard;
   /** Where Discard and Save go, below what scrolls. */
   readonly foot: HTMLElement | null;
   readonly onOpenRecord: (record: RecordRef) => void;
+  readonly onPickOther: (mapId: string, person: RecordRef) => void;
+  /** Only while a game runs an older version. */
+  readonly onLoadLatest: (() => Promise<void> | void) | undefined;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
 }
@@ -215,7 +222,7 @@ export function MapEditor(p: MapEditorProps) {
       const staged = await stageEdits(client, projectId, rev, edits);
       const next = revisionOf(await commitEdit(client, projectId, staged), rev + 1);
       setSaved({ rev, as: next, edits: asked });
-      store.dispatch({ type: "saved", edits: asked });
+      store.dispatch({ type: "saved", edits: asked, saved: { key: refKey(p.person), as: next } });
       // Stays locked until the new version is known, so that nothing is typed into the old one.
       await onCommitted(next);
       setSaveState({ kind: "idle" });
@@ -318,6 +325,18 @@ export function MapEditor(p: MapEditorProps) {
               store.dispatch({ type: "change", ref, field, value, base });
             }}
             onRawError={(field, error) => onRawError(key, field, error)}
+            others={(shared) =>
+              now?.answers[0] && (
+                <SharedPeople
+                  client={client}
+                  projectId={projectId}
+                  rev={now.rev}
+                  shared={shared}
+                  person={now.answers[0]}
+                  onPick={p.onPickOther}
+                />
+              )
+            }
             epoch={epoch}
           />
         </section>
@@ -336,6 +355,11 @@ export function MapEditor(p: MapEditorProps) {
             canSave={canSave}
             statusRef={statusRef}
             onDiscard={() => store.dispatch({ type: "discard" })}
+            saved={
+              p.onLoadLatest && p.savedAs === headRev
+                ? { as: formatVersionLabel(headRev), onLoad: p.onLoadLatest }
+                : undefined
+            }
           />,
           p.foot,
         )}

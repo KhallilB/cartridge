@@ -9,7 +9,13 @@ import { parseErrorPayload } from "../ipc/contracts";
 import type { CapabilityDescriptor, EntitySchema, ProposalSummary } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import type { ValueRowsProps } from "../outcome/ValueRows";
-import { type Outcome, type PreviewRecord, type RecordView, isStillThere } from "../outcome/model";
+import {
+  type Outcome,
+  type PreviewRecord,
+  type RecordRef,
+  type RecordView,
+  isStillThere,
+} from "../outcome/model";
 import { scrollPaneTo } from "../outcome/showRow";
 import { latestRecords, usePreview } from "../outcome/usePreview";
 import { ActionTooltip } from "../ui/ActionTooltip";
@@ -74,6 +80,8 @@ export interface SchemaInspectorProps {
   /** Wraps every save here, since a new version resets other edits. */
   readonly onBeforeCommit?: EditGuard["onBeforeCommit"];
   readonly onReload?: () => void | Promise<void>;
+  /** Missing where the game's maps can't be shown. */
+  readonly onShowOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
   readonly onNotify?: (notice: InspectorNotice) => void;
   /** Reports whether leaving this record would lose its own edits, or half-typed text on a suggestion. */
   readonly onUnsavedChange?: EditGuard["onUnsavedChange"];
@@ -241,6 +249,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     else void save(p.client, preview.status === "ready" ? shown.edits : edited);
   });
 
+  const { onShowOnMap } = p;
+  const mapId = p.outcome?.place?.map.id;
+
   const notice =
     saveState.kind === "conflict" || saveState.kind === "error" ? (
       <SlimAlert
@@ -276,6 +287,16 @@ export function SchemaInspector(p: SchemaInspectorProps) {
             {`${p.schema.label} ${p.record.id} · ${formatVersionLabel(p.rev)}`}
           </span>
         </div>
+        {onShowOnMap && mapId !== undefined && (
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => onShowOnMap(mapId, p.record)}
+          >
+            Show on map
+          </Button>
+        )}
         {isAgentFocused && (
           <ActionTooltip label="The agent is working here" detail={p.agentFocus?.summary}>
             <Badge

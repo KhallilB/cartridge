@@ -19,12 +19,12 @@ const ART = {
   ),
 };
 
-const person = (n: number, name: string, x: number, y: number, more: Partial<MapMark> = {}) => ({
+const person = (id: string, name: string, x: number, y: number, more: Partial<MapMark> = {}) => ({
   kind: "person" as const,
   name,
   x,
   y,
-  record: { schema_id: "people", id: `lower:${n}` },
+  record: { schema_id: "people", id },
   leads_to: null,
   note: null,
   ...more,
@@ -69,14 +69,14 @@ const MAPS: readonly MapLook[] = [
       "#####.######",
     ],
     [
-      person(1, "MOSS WARDEN", 2, 4, {
+      person("lower:1", "MOSS WARDEN", 2, 4, {
         linked: { schema_id: "enemies", id: "0" },
         reach: { squares: 4, directions: ["right"] },
       }),
-      person(2, "Keeper of the Lower Lantern Stair", 8, 3, {
+      person("lower:2", "Keeper of the Lower Lantern Stair", 8, 3, {
         reach: { squares: 2, directions: ["down"] },
       }),
-      person(3, "Person 3", 8, 3),
+      person("lower:3", "Person 3", 8, 3),
       door(5, 7, "hold", "Hold"),
       fixed("sign", "Sign", 5, 2, "Signs can't be changed yet."),
     ],
@@ -85,12 +85,19 @@ const MAPS: readonly MapLook[] = [
     "hold",
     "Hold",
     ["######", "#....#", "#....#", "##.###"],
-    [door(2, 3, "lower", "Lower Stair")],
+    [
+      // The same fight as on the other map, which gives them both their name.
+      person("hold:1", "MOSS WARDEN", 3, 1, {
+        linked: { schema_id: "enemies", id: "0" },
+        reach: { squares: 1, directions: ["down"] },
+      }),
+      door(2, 3, "lower", "Lower Stair"),
+    ],
   ),
 ];
 
-export const fakePeople = MAPS.flatMap(({ marks }) => marks).flatMap(({ record, ...mark }) =>
-  record ? [{ ...mark, record }] : [],
+export const fakePeople = MAPS.flatMap(({ map, name: map_name, marks }) =>
+  marks.flatMap(({ record, ...mark }) => (record ? [{ ...mark, record, map, map_name }] : [])),
 );
 
 export const fakeMapItems = MAPS.map(({ map, name }) => ({ id: map.id, label: name }));

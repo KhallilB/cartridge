@@ -2,6 +2,7 @@ import { Button } from "@kb.ui/react";
 import { type ReactNode, type RefObject, useEffect } from "react";
 import { count } from "../approvals/model";
 import { ActionTooltip } from "../ui/ActionTooltip";
+import { LoadLatestButton, type LoadLatestButtonProps } from "../ui/LoadLatestButton";
 
 export interface SaveFooterProps {
   /** Why it wasn't saved, or can't be. */
@@ -17,6 +18,8 @@ export interface SaveFooterProps {
   /** Takes the focus once Discard and Save are gone. */
   readonly statusRef: RefObject<HTMLOutputElement | null>;
   readonly onDiscard: () => void;
+  /** What was just saved, while the running game still has an older version. */
+  readonly saved?: (LoadLatestButtonProps & { readonly as: string }) | undefined;
 }
 
 /** The end of a form with changes to a record: how many there are, and what to do with them. */
@@ -24,14 +27,17 @@ export function SaveFooter(p: SaveFooterProps) {
   const { changes, saving, locked, statusRef } = p;
   const canDecide = changes > 0 || saving;
 
-  // Discard and Save go away once pressed, which would drop keyboard focus out of the panel.
+  const offer = p.refreshing || canDecide ? undefined : p.saved;
+  const canLoad = offer !== undefined;
+
+  // The buttons go away once pressed, which would drop keyboard focus out of the panel.
   useEffect(() => {
-    if (!canDecide) return;
+    if (!canDecide && !canLoad) return;
     return () => {
       if (document.activeElement === document.body)
         statusRef.current?.focus({ preventScroll: true });
     };
-  }, [canDecide, statusRef]);
+  }, [canDecide, canLoad, statusRef]);
 
   return (
     <div className="crt-inspector-foot">
@@ -42,8 +48,11 @@ export function SaveFooter(p: SaveFooterProps) {
             ? "Updating…"
             : changes > 0
               ? `${count(changes, "change")}, not saved`
-              : "No changes"}
+              : offer
+                ? `Saved as ${offer.as}`
+                : "No changes"}
         </output>
+        {offer && <LoadLatestButton onLoad={offer.onLoad} />}
         {canDecide && (
           <div className="crt-inspector-buttons">
             <ActionTooltip label="Discard unsaved changes">
@@ -75,6 +84,7 @@ export function SaveFooter(p: SaveFooterProps) {
           </div>
         )}
       </div>
+      {offer && <p className="wb-palette-meta">This restarts from the last in-game save.</p>}
     </div>
   );
 }

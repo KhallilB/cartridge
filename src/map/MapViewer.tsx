@@ -16,10 +16,10 @@ import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapStage, type MapStageHandle } from "./MapStage";
 import { ZOOM_MAX } from "./camera";
-import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark } from "./look";
+import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
-import type { MapStore } from "./mapStore";
+import type { MapStore, Pick } from "./mapStore";
 import { useMapView } from "./useMapLook";
 import "./map.css";
 
@@ -64,6 +64,8 @@ export interface MapViewerProps {
   readonly edits: MapGuard;
   readonly onCommitted: (rev: number) => void | Promise<void>;
   readonly onNotify: (notice: InspectorNotice) => void;
+  /** Only while a game runs an older version. */
+  readonly onLoadLatest?: (() => Promise<void> | void) | undefined;
 }
 
 export function MapViewer({
@@ -77,6 +79,7 @@ export function MapViewer({
   edits,
   onCommitted,
   onNotify,
+  onLoadLatest,
 }: MapViewerProps) {
   const {
     mapId,
@@ -86,6 +89,7 @@ export function MapViewer({
     least,
     draft,
     discards,
+    saved,
   } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -188,17 +192,11 @@ export function MapViewer({
       store.dispatch({ type: "openMap", mapId: next });
       then?.();
     });
-  /** `then` runs once they are picked, which can be after a question or never. */
-  const onPick = (mark: MapMark, then?: () => void) => {
+  const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
+  const onPick = (mark: MapMark, bring = false) => {
     const key = markKey(mark);
-    if (key === pickedKey) {
-      edits.onStay();
-      return then?.();
-    }
-    leave(() => {
-      if (mapId !== null) store.dispatch({ type: "pick", pick: { mapId, key } });
-      then?.();
-    });
+    if (key === pickedKey) edits.onStay();
+    else if (mapId !== null) goTo({ mapId, key, bring });
   };
   const goBack = () =>
     leave(() => {
@@ -208,6 +206,17 @@ export function MapViewer({
   const heldStatus = useRef<HTMLOutputElement>(null);
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   const canShow = picked?.record && schemas.some(({ id }) => id === picked.record?.schema_id);
+
+  const arrived = pick?.bring ? picked : undefined;
+  useEffect(() => {
+    if (!arrived || !pick) return;
+    stage.current?.reveal(arrived);
+    const on = document.activeElement;
+    // The pressed row, link or button is gone. Leaves you alone if you went elsewhere meanwhile.
+    const isHere = viewer.current?.contains(on) || on?.contains(viewer.current);
+    if (on !== document.body && isHere) back.current?.focus();
+    store.dispatch({ type: "pick", pick: { mapId: pick.mapId, key: pick.key } });
+  }, [arrived, pick, store]);
 
   /** Changes to someone the map no longer shows. */
   const held = canShow || look.status === "loading" ? 0 : countFields(draft);
@@ -364,11 +373,7 @@ export function MapViewer({
                 )}
               </div>
               {shown && !picked && (
-                <MapPeople
-                  look={shown}
-                  mapNames={mapNames}
-                  onPick={(mark) => onPick(mark, () => stage.current?.reveal(mark))}
-                />
+                <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
               )}
               {canShow && picked?.record && (
                 <MapEditor
@@ -384,10 +389,13 @@ export function MapViewer({
                   capabilities={capabilities}
                   draft={draft}
                   discards={discards}
+                  savedAs={saved?.key === pickedKey ? saved?.as : undefined}
                   store={store}
                   edits={edits}
                   foot={foot}
                   onOpenRecord={(record) => openRecord(record, null)}
+                  onPickOther={(mapId, person) => goTo({ mapId, key: refKey(person), bring: true })}
+                  onLoadLatest={onLoadLatest}
                   onCommitted={onCommitted}
                   onNotify={onNotify}
                 />

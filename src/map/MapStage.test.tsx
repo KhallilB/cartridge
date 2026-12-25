@@ -869,6 +869,59 @@ describe("What the camera keeps", () => {
     expect(isInView()).toBe(false);
   });
 
+  describe("when someone is to be shown before the stage has a size", () => {
+    const far = mark("1", 36, 26);
+    const camera = { cx: 60, cy: 60, zoom: 4 };
+    /** Comes back to a zoomed-in view, away from `far`, and is asked for them at once. */
+    function comeBack(follow: "free" | "whole" = "free") {
+      stubStageSize(0, 0);
+      const store = createMapStore();
+      store.dispatch({ type: "openMap", mapId: "deck" });
+      store.dispatch({ type: "rest", mapId: "deck", camera, least: 0.5 });
+      store.dispatch({ type: "follow", follow });
+      const opened = open({ store, marks: [far, mark("2", 1)], pickedKey: "people#1" });
+      act(() => opened.stage().reveal(far));
+      const measure = () => {
+        stubStageSize(320, 240);
+        act(() => {
+          for (const tell of resize) tell();
+        });
+        settle();
+      };
+      return { ...opened, measure };
+    }
+
+    it("shows them as soon as it has one, once", () => {
+      const { rest, measure, wheel } = comeBack();
+      expect(rest()).toEqual(camera);
+      measure();
+      const { cx = 0, cy = 0, zoom = 1 } = rest() ?? {};
+      expect(zoom).toBe(4);
+      expect(Math.abs(cx - 36.5 * 16)).toBeLessThanOrEqual(40 - 8);
+      expect(Math.abs(cy - 26.5 * 16)).toBeLessThanOrEqual(30 - 8);
+      for (let i = 0; i < 9; i++) wheel({ deltaX: -900 });
+      letGo();
+      const moved = rest();
+      measure();
+      expect(rest()).toEqual(moved);
+    });
+
+    it("forgets them when the pick changes first, also when it changes back", () => {
+      const { rest, measure, show } = comeBack();
+      show({ pickedKey: "people#2" });
+      show({ pickedKey: "people#1" });
+      measure();
+      expect(rest()).toEqual(camera);
+    });
+
+    it("keeps the whole map whole", () => {
+      const { rest, measure, store } = comeBack("whole");
+      measure();
+      expect(rest()).toEqual({ cx: 320, cy: 240, zoom: 0.5 });
+      expect(store.getSnapshot().follow).toBe("whole");
+    });
+  });
+
   it("keeps your view when a newer version arrives, and stays on a map that shrank", () => {
     const { show, rest, wheel, zoom } = open();
     zoom(1.5);

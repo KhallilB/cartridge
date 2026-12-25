@@ -46,9 +46,11 @@ export interface MapLook {
   readonly marks: readonly MapMark[];
 }
 
+export const refKey = ({ schema_id, id }: RecordRef): string => `${schema_id}#${id}`;
+
 /** Its record, or else all that tells it apart: two doors on one square can lead apart. */
 export const markKey = ({ record, kind, x, y, name, leads_to }: MapMark): string =>
-  record ? `${record.schema_id}#${record.id}` : `${kind}@${x},${y}/${name}/${leads_to ?? ""}`;
+  record ? refKey(record) : `${kind}@${x},${y}/${name}/${leads_to ?? ""}`;
 
 /** Top to bottom, then left to right. Those on one square keep their order. */
 export const inReadingOrder = (marks: readonly MapMark[]): readonly MapMark[] =>

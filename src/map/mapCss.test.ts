@@ -11,3 +11,7 @@ it("keeps room for a value above a tall footer, and lets the whole of it scroll"
   expect(rule(".crt-map-scroll")).toMatch(/flex: 1 0 0;/);
   expect(rule(".crt-map-sidebar")).toMatch(/overflow-y: auto;/);
 });
+
+it("leaves a finger on the map to the map", () => {
+  expect(rule(".crt-map-canvas")).toMatch(/touch-action: none;/);
+});

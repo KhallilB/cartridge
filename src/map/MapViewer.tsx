@@ -1,5 +1,5 @@
 import { Button, ToggleButton } from "@kb.ui/react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability } from "../inspector/model";
@@ -20,7 +20,7 @@ import { ZOOM_MAX } from "./camera";
 import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
-import type { MapStore, Pick } from "./mapStore";
+import { type MapStore, type Pick, useMapState } from "./mapStore";
 import { sameSquare, standsAt } from "./place";
 import { useMapView } from "./useMapLook";
 import "./map.css";
@@ -83,8 +83,16 @@ export function MapViewer({
   onNotify,
   onLoadLatest,
 }: MapViewerProps) {
-  const state = useSyncExternalStore(store.subscribe, store.getSnapshot);
-  const { mapId, pick, follow, camera: view, least, draft, discards, saved, place } = state;
+  // All but the drag, which would draw everything again on each square.
+  const mapId = useMapState(store, (state) => state.mapId);
+  const pick = useMapState(store, (state) => state.pick);
+  const follow = useMapState(store, (state) => state.follow);
+  const view = useMapState(store, (state) => state.camera);
+  const least = useMapState(store, (state) => state.least);
+  const draft = useMapState(store, (state) => state.draft);
+  const discards = useMapState(store, (state) => state.discards);
+  const saved = useMapState(store, (state) => state.saved);
+  const place = useMapState(store, (state) => state.place);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
@@ -211,6 +219,11 @@ export function MapViewer({
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   const hasSchema = ({ record }: MapMark) => schemas.some(({ id }) => id === record?.schema_id);
   const canShow = picked && hasSchema(picked);
+  const isEditing = art.status === "ready" && Boolean(canShow);
+  // A drop can still wait to be read, and must not be written once they are back.
+  useLayoutEffect(() => {
+    if (!isEditing) store.dispatch({ type: "dragCancel" });
+  }, [isEditing, store]);
   const { editable } = resolveEditCapability(capabilities);
 
   const arrived = pick?.bring ? picked : undefined;
@@ -373,6 +386,7 @@ export function MapViewer({
                   <PickedMark
                     mark={picked}
                     look={shown}
+                    store={store}
                     mapId={mapId ?? ""}
                     mapNames={mapNames}
                     backRef={back}

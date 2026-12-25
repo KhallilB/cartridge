@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type Ref,
+  type RefObject,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -40,11 +41,12 @@ import {
   toSquare,
   zoomAt,
 } from "./camera";
+import { type Carry, watchPress } from "./carry";
 import { watchHand } from "./hand";
 import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
-import { type MapLook, type MapMark, markKey } from "./look";
+import { type MapLook, type MapMark, type Square, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import { type MapStore, freePlace } from "./mapStore";
+import { type Drag, type MapStore, freePlace } from "./mapStore";
 import {
   RINGS_PX,
   type Scene,
@@ -82,13 +84,15 @@ interface StageParts {
   /** The buttons over the marks. They move with the map. */
   readonly layer: HTMLElement;
   readonly sprites: Sprites;
+  /** What the stage asks of its owner, always the latest. */
+  readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick">>;
 }
 /** Where whoever is picked is painted, in squares, on the way to where they stand. */
 type Walk = Readonly<{ key: string; x: SpringState; y: SpringState }>;
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
 function createStage(parts: StageParts, store: MapStore, mapId: string) {
-  const { canvas, box, layer, sprites } = parts;
+  const { canvas, box, layer, sprites, owner } = parts;
   let given: Shown | null = null;
   let scene: Scene | null = null;
   let area: Rect | null = null;
@@ -114,6 +118,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** How much more a pan has gone a way the map can move than a way it can't. */
   let lead = 0;
   let anchor = { x: 0, y: 0 };
+  /** As the store last had it. */
+  let moving: Drag | null = null;
+  /** The pointer that leads it, and how far that is from their square, as a head can be. */
+  let grip: { x: number; y: number; readonly by: Square } | null = null;
   let walk: Walk | null = null;
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
@@ -132,7 +140,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const compose = () => {
     if (!given) return;
     const { art, look, unread, pickedKey } = given;
-    const marks = look?.marks ?? NO_MARKS;
+    const marks = (look?.marks ?? NO_MARKS).map((mark) =>
+      moving && markKey(mark) === moving.key ? { ...mark, ...moving.to } : mark,
+    );
     const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
     const focused = find(focusedKey);
     if (!focused) focusedKey = null;
@@ -140,12 +150,14 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
     area = marksArea(marks, known, isWaiting);
     waits = look ? marks.some(isWaiting) : !unread;
-    const picked = find(pickedKey);
-    scene = composeScene(art, look, known, picked, focused);
+    // Someone who is dragged is picked, though that may not have been drawn yet.
+    const picked = find(moving?.key ?? pickedKey);
+    scene = composeScene(art, look && { ...look, marks }, known, picked, focused);
     const key = picked && markKey(picked);
     if (!picked || !key) walk = null;
     else if (walk?.key !== key) {
-      walk = { key, x: still(picked.x), y: still(picked.y) };
+      const { x, y } = moving?.from ?? picked;
+      walk = { key, x: still(x), y: still(y) };
     }
   };
   const draw = () => {
@@ -159,8 +171,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const stepWalk = (dt: number) => {
     const picked = scene?.picked;
     if (!walk || !picked) return false;
+    const spring = moving && !moving.dropped ? SPRINGS.press : SPRINGS.land;
     const reduced = prefersReducedMotion();
-    const step = (from: SpringState, to: number) => stepSpring(from, to, SPRINGS.land, dt, reduced);
+    const step = (from: SpringState, to: number) => stepSpring(from, to, spring, dt, reduced);
     walk = { ...walk, x: step(walk.x, picked.x), y: step(walk.y, picked.y) };
     return !walk.x.settled || !walk.y.settled;
   };
@@ -174,6 +187,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const goesOn = walks || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
     if (goesOn) wake();
+    // The map can move under a pointer that doesn't.
+    steer();
   };
   const wake = () => {
     if (raf === 0) raf = requestAnimationFrame(tick);
@@ -222,7 +237,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
 
   /** Follows the hand at once, and takes along any movement under way. */
-  const drag = (dx: number, dy: number) => {
+  const panBy = (dx: number, dy: number) => {
     // The end of a pinch can go missing, which would otherwise keep the wheel for good.
     if (pinching) lost ??= setTimeout(letGo, LOST_MS);
     // A pan can start before a pinch has come to rest.
@@ -263,6 +278,77 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     return goes || strays;
   };
 
+  const squareAt = (clientX: number, clientY: number) => {
+    const at = canvas.getBoundingClientRect();
+    return shown && toSquare(shown, clear, clientX - at.left, clientY - at.top);
+  };
+  const marksAt = (clientX: number, clientY: number) => {
+    if (!shown || !scene) return [];
+    const at = canvas.getBoundingClientRect();
+    const point = toMap(shown, clear, clientX - at.left, clientY - at.top);
+    return marksUnder(scene.marks, scene.sprites, point);
+  };
+  /** Asks for the square under the pointer, or under the nearest point of the stage. */
+  const steer = () => {
+    if (!grip) return;
+    const { left, top } = canvas.getBoundingClientRect();
+    const x = Math.min(left + clear.w - 1, Math.max(left, grip.x));
+    const y = Math.min(top + clear.h - 1, Math.max(top, grip.y));
+    const at = squareAt(x, y);
+    if (!at) return;
+    const within = (to: number, size: number) => Math.min(size / METATILE_PX - 1, Math.max(0, to));
+    const to = { x: within(at.x - grip.by.x, map.w), y: within(at.y - grip.by.y, map.h) };
+    store.dispatch({ type: "dragTo", to });
+  };
+  /** Takes whoever was pressed along, picked first if they aren't. Null when they can't come. */
+  const carryMark = (key: string, x: number, y: number, by: Square): Carry | null => {
+    // Text half typed in a box gives way, and Escape and the arrows are for the map from here on.
+    canvas.focus({ preventScroll: true });
+    const mark = given?.look?.marks.find((mark) => markKey(mark) === key);
+    if (!mark) return null;
+    if (store.getSnapshot().pick?.key !== key) owner.current?.onPick(mark);
+    // Picking them can have put someone else's changes away, or asks first and picks nobody yet.
+    store.dispatch({ type: "dragStart", key, from: { x: mark.x, y: mark.y } });
+    if (store.getSnapshot().drag?.key !== key) return null;
+    grip = { x, y, by };
+    const drop = (type: "dragEnd" | "dragCancel") => () => {
+      grip = null;
+      store.dispatch({ type });
+    };
+    return {
+      move(x, y) {
+        if (grip) Object.assign(grip, { x, y });
+        steer();
+      },
+      end: drop("dragEnd"),
+      cancel: drop("dragCancel"),
+    };
+  };
+  const carryMap = (startX: number, startY: number): Carry => {
+    let at = { x: startX, y: startY };
+    return {
+      move(x, y) {
+        panBy(at.x - x, at.y - y);
+        at = { x, y };
+      },
+      end: letGo,
+      cancel: letGo,
+    };
+  };
+  /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
+  const press = watchPress(canvas, ({ clientX: x, clientY: y }) => {
+    const { pick, place } = store.getSnapshot();
+    const under = marksAt(x, y);
+    const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
+    const at = squareAt(x, y);
+    const isFree = place === undefined || freePlace(store.getSnapshot());
+    const isPicked = mark && markKey(mark) === pick?.key;
+    if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
+      return () => carryMap(x, y);
+    const by = { x: at.x - mark.x, y: at.y - mark.y };
+    return () => carryMark(markKey(mark), x, y, by);
+  });
+
   /** After a new size or version: keeps your view, or fits the whole map again. */
   const place = () => {
     if (!scene || !clear.w || !clear.h) return;
@@ -272,7 +358,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (wanted) bring(wanted);
   };
   const measure = () => {
-    if (!box.clientWidth || !box.clientHeight) return;
+    if (!box.clientWidth || !box.clientHeight) return press.cancel();
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
     const wasSeen =
       picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
@@ -287,7 +373,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const watches = [
     watchDensity(measure),
     watchColour(canvas, draw),
-    watchHand(box, { takes, pan: drag, pinch, letGo }),
+    watchHand(box, { takes, pan: panBy, pinch, letGo }),
   ];
   measure();
 
@@ -307,6 +393,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // The square comes last, as it counts most when not all of it fits.
     aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
   };
+  const unsubscribe = store.subscribe(() => {
+    const { drag } = store.getSnapshot();
+    if (drag === moving) return;
+    moving = drag;
+    refresh();
+  });
 
   return {
     show(next: Shown) {
@@ -346,6 +438,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     /** Moves whoever is picked by a square. Says whether they can be moved at all. */
     step([dx, dy]: readonly [number, number]) {
       if (!freePlace(store.getSnapshot())) return false;
+      // The pointer says where they go.
+      if (moving) return true;
       store.dispatch({ type: "nudge", dx, dy });
       const { place, draft, pick } = store.getSnapshot();
       const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
@@ -355,6 +449,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       return true;
     },
     reveal: (mark: MapMark) => bring(mark),
+    wasDrag: press.wasDrag,
     refresh: () => refresh(),
     /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
     focus(mark: MapMark | null) {
@@ -364,17 +459,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       refresh();
       if (mark) bring(mark);
     },
-    squareAt(clientX: number, clientY: number) {
-      const at = canvas.getBoundingClientRect();
-      return shown && toSquare(shown, clear, clientX - at.left, clientY - at.top);
-    },
-    marksAt(clientX: number, clientY: number) {
-      if (!shown || !scene) return [];
-      const at = canvas.getBoundingClientRect();
-      const point = toMap(shown, clear, clientX - at.left, clientY - at.top);
-      return marksUnder(scene.marks, scene.sprites, point);
-    },
+    squareAt,
+    marksAt,
     stop() {
+      press.stop();
+      unsubscribe();
       letGo();
       cancelAnimationFrame(raf);
       sizes?.disconnect();
@@ -416,12 +505,17 @@ export function MapStage(p: MapStageProps) {
   const [sprites] = useState(createSprites);
   const art = useMemo(() => paintArt(image), [image]);
   const marks = look?.marks ?? NO_MARKS;
+  const owner = useRef(p);
   const picked = marks.find((mark) => markKey(mark) === pickedKey);
   const moves = picked !== undefined && p.canMove(picked);
 
   useLayoutEffect(() => {
+    owner.current = p;
+  });
+  useLayoutEffect(() => {
     if (!canvas.current || !box.current || !layer.current) return;
-    const parts = { canvas: canvas.current, box: box.current, layer: layer.current, sprites };
+    const on = { canvas: canvas.current, box: box.current, layer: layer.current };
+    const parts = { ...on, sprites, owner };
     const mine = createStage(parts, store, mapId);
     stage.current = mine;
     return () => mine.stop();
@@ -437,6 +531,7 @@ export function MapStage(p: MapStageProps) {
     stage.current?.refresh();
   };
   const onClick = (e: MouseEvent) => {
+    if (stage.current?.wasDrag()) return;
     const at = stage.current?.squareAt(e.clientX, e.clientY);
     if (at) p.onSquare(at.x, at.y, stage.current?.marksAt(e.clientX, e.clientY) ?? []);
   };

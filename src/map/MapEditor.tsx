@@ -20,8 +20,8 @@ import { formatVersionLabel } from "../ui/versionLabel";
 import { SharedPeople } from "./SharedPeople";
 import { fieldsFor } from "./draftEdits";
 import { type MapLook, refKey } from "./look";
-import type { MapStore } from "./mapStore";
-import { type Place, readPlace } from "./place";
+import { type MapStore, useMapState } from "./mapStore";
+import { type Place, placeFields, readPlace } from "./place";
 
 type Edits = readonly RecordEdit[];
 
@@ -179,12 +179,19 @@ export function MapEditor(p: MapEditorProps) {
     () => store.dispatch({ type: "place", key: personKey, place }),
     [store, personKey, place],
   );
+  const dragged = useMapState(store, ({ drag }) => drag?.to);
+  const moved = place && dragged ? placeFields(place, dragged) : undefined;
+
   const blocks = (now?.answers ?? []).flatMap((answer, i) => {
     const schema = schemaOf(refOf(answer));
     if (!now || !schema) return [];
     const key = recordKey(editTo(refOf(answer), {}));
     const { record, limits } = answer.before;
-    const values = { ...record.fields, ...now.asked[i]?.fields };
+    const values = {
+      ...record.fields,
+      ...now.asked[i]?.fields,
+      ...(answer === self ? moved : undefined),
+    };
     const isKept = (name: string) => isFailed || isStillThere(answer, name);
     const fields = schema.fields.filter(({ name }) => Object.hasOwn(values, name));
     const typed = rawErrors[key] ?? {};

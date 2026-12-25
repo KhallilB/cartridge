@@ -1430,7 +1430,381 @@ describe("Moving someone on the stage", () => {
     stage.onPick.mockClear();
     return stage;
   }
+  /** The middle of a square, on the canvas. */
+  const on = (x: number, y: number) => {
+    const size = at().w / 40;
+    return { clientX: at().x + (x + 0.5) * size, clientY: at().y + (y + 0.5) * size };
+  };
+  const press = (canvas: Element, x: number, y: number) =>
+    fireEvent.pointerDown(canvas, { pointerId: 1, ...on(x, y) });
+  const move = (canvas: Element, x: number, y: number) =>
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, ...on(x, y) });
+  /** What a browser sends when the button goes up. */
+  const release = (canvas: Element, x: number, y: number) => {
+    fireEvent.pointerUp(canvas, { pointerId: 1, ...on(x, y) });
+    fireEvent.lostPointerCapture(canvas, { pointerId: 1 });
+    fireEvent.click(canvas, on(x, y));
+  };
+  const dragOf = (store: MapStore) => store.getSnapshot().drag?.to;
   const draftOf = (store: MapStore) => store.getSnapshot().draft[0]?.fields;
+
+  it("picks, and does not move, on a press of less than 4 px", () => {
+    const { canvas, store, onSquare } = ready();
+    const { clientX, clientY } = on(20, 15);
+    fireEvent.pointerDown(canvas, { pointerId: 1, clientX: clientX + 15, clientY });
+    // Onto the next square, but not far enough to mean it.
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: clientX + 18, clientY });
+    expect(dragOf(store)).toBeUndefined();
+    const end = { pointerId: 1, clientX: clientX + 18, clientY };
+    fireEvent.pointerUp(canvas, end);
+    fireEvent.click(canvas, end);
+    expect(onSquare).toHaveBeenCalledTimes(1);
+    expect(draftOf(store)).toBeUndefined();
+    fireEvent.pointerDown(canvas, { pointerId: 1, clientX: clientX + 15, clientY });
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: clientX + 19, clientY });
+    expect(dragOf(store)).toEqual({ x: 21, y: 15 });
+  });
+
+  it("moves whoever is pressed square by square, and is no click at the end", () => {
+    const { canvas, store, onSquare, rest } = ready();
+    const before = rest();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    expect(dragOf(store)).toEqual({ x: 22, y: 15 });
+    move(canvas, 23, 17);
+    const held = store.getSnapshot();
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, ...on(23.2, 17.2) });
+    expect(store.getSnapshot()).toBe(held);
+    release(canvas, 23, 17);
+    expect([draftOf(store), dragOf(store)]).toEqual([{ x: u8(23), y: u8(17) }, undefined]);
+    expect(onSquare).not.toHaveBeenCalled();
+    settle();
+    expect(rest()).toBe(before);
+    // The next click is one again.
+    press(canvas, 1, 1);
+    release(canvas, 1, 1);
+    expect(onSquare).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the person under the pointer when the map zooms or pans during a drag", () => {
+    const { canvas, store, wheel } = ready();
+    press(canvas, 20, 15);
+    move(canvas, 21, 15);
+    const pointer = on(21, 15);
+    const under = () => {
+      const size = at().w / 40;
+      return {
+        x: Math.floor((pointer.clientX - at().x) / size),
+        y: Math.floor((pointer.clientY - at().y) / size),
+      };
+    };
+    wheel({ deltaX: 70, deltaY: 40 });
+    frame();
+    expect(under()).toEqual({ x: 23, y: 16 });
+    expect(dragOf(store)).toEqual(under());
+    for (let i = 0; i < 4; i++) {
+      wheel({ deltaY: 20, ctrlKey: true, clientX: 300, clientY: 200 });
+      frame();
+      expect(dragOf(store)).toEqual(under());
+    }
+    const pinched = dragOf(store);
+    expect(pinched).not.toEqual({ x: 23, y: 16 });
+    letGo();
+    expect(dragOf(store)).toEqual(under());
+    fireEvent.pointerUp(canvas, { pointerId: 1, ...pointer });
+    expect(store.getSnapshot().drag).toBeNull();
+    expect(draftOf(store)).toEqual({ y: u8(under().y) });
+    expect(under().x).toBe(20);
+  });
+
+  it("can't be dragged off the map", () => {
+    const { canvas, store, wheel } = ready();
+    press(canvas, 20, 15);
+    for (let i = 0; i < 9; i++) wheel({ deltaX: -900, deltaY: -900 });
+    frame();
+    // Beyond the stage they stay at its edge, where you can still see them.
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: -4000, clientY: -4000 });
+    expect(dragOf(store)).toEqual({ x: 0, y: 0 });
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 4000, clientY: 4000 });
+    const { x = 0, y = 0 } = dragOf(store) ?? {};
+    expect([x, y]).toEqual([9, 7]);
+  });
+
+  it.each<[string, (canvas: Element) => void]>([
+    ["the pointer is lost", (canvas) => fireEvent.lostPointerCapture(canvas, { pointerId: 1 })],
+    [
+      "the browser takes the pointer",
+      (canvas) => fireEvent.pointerCancel(canvas, { pointerId: 1 }),
+    ],
+    ["the window loses the focus", () => fireEvent.blur(window)],
+  ])("cancels a drag when %s", (_when, lose) => {
+    const { canvas, store, onSquare } = ready();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    lose(canvas);
+    expect(dragOf(store)).toBeUndefined();
+    // The same press doesn't start another, and is no click.
+    move(canvas, 25, 15);
+    release(canvas, 25, 15);
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
+    expect(onSquare).not.toHaveBeenCalled();
+  });
+
+  it("does nothing with an arrow key during a drag, and pans with Shift under the pointer", () => {
+    const { canvas, store, rest, wheel } = ready();
+    press(canvas, 20, 15);
+    move(canvas, 21, 15);
+    const pointer = on(21, 15);
+    const under = () => Math.floor((pointer.clientX - at().x) / (at().w / 40));
+    // Away from where they stood, which is where a key would bring the map back to.
+    wheel({ deltaX: 320 });
+    letGo();
+    settle();
+    const [held, mine] = [store.getSnapshot(), rest()];
+    expect(dragOf(store)?.x).toBe(31);
+    expect(fireEvent.keyDown(canvas, { key: "ArrowRight" })).toBe(false);
+    settle();
+    expect([rest(), store.getSnapshot()]).toEqual([mine, held]);
+    fireEvent.keyDown(canvas, { key: "ArrowLeft", shiftKey: true });
+    settle();
+    expect(rest()).not.toBe(mine);
+    expect(dragOf(store)?.x).toBe(under());
+    expect(under()).toBeLessThan(31);
+  });
+
+  it("ends a press with Escape before it has moved, and still clears the pick", () => {
+    const { canvas, store, onPick, onSquare } = ready();
+    press(canvas, 20, 15);
+    fireEvent.keyDown(canvas, { key: "Escape" });
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(null);
+    move(canvas, 23, 15);
+    release(canvas, 23, 15);
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
+    expect(onPick).toHaveBeenCalledTimes(1);
+    expect(onSquare).not.toHaveBeenCalled();
+  });
+
+  it("drags nobody once the button is up, though nobody said so", () => {
+    const { canvas, store } = ready();
+    const hover = (x: number) =>
+      fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 0, ...on(x, 15) });
+    press(canvas, 20, 15);
+    hover(23);
+    expect(dragOf(store)).toBeUndefined();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    hover(23);
+    move(canvas, 24, 15);
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    ["the right button", { button: 2, buttons: 2 }],
+    ["Ctrl, which opens a menu", { ctrlKey: true, buttons: 1 }],
+  ])("drags nobody with %s", (_with, how) => {
+    const { canvas, store, onSquare } = ready();
+    fireEvent.pointerDown(canvas, { pointerId: 1, ...on(20, 15), ...how });
+    fireEvent.pointerMove(canvas, { pointerId: 1, ...on(23, 15), ...how });
+    expect(dragOf(store)).toBeUndefined();
+    fireEvent.click(canvas, on(20, 15));
+    expect(onSquare).toHaveBeenCalledTimes(1);
+  });
+
+  it("is no click when the pointer was lost before it moved", () => {
+    const { canvas, onSquare } = ready();
+    press(canvas, 20, 15);
+    fireEvent.pointerCancel(canvas, { pointerId: 1 });
+    fireEvent.click(canvas, on(20, 15));
+    expect(onSquare).not.toHaveBeenCalled();
+  });
+
+  it("keeps hold of the pointer outside the map", () => {
+    const { canvas } = ready();
+    const capture = vi.fn();
+    Object.assign(canvas, { setPointerCapture: capture });
+    press(canvas, 20, 15);
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("goes on with a drag when a second finger comes and goes", () => {
+    const { canvas, store } = ready();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    fireEvent.pointerDown(canvas, { pointerId: 2, ...on(24, 18) });
+    fireEvent.pointerMove(canvas, { pointerId: 2, buttons: 1, ...on(26, 18) });
+    fireEvent.pointerUp(canvas, { pointerId: 2, ...on(26, 18) });
+    expect(dragOf(store)).toEqual({ x: 22, y: 15 });
+    release(canvas, 23, 15);
+    expect(draftOf(store)).toEqual({ x: u8(23) });
+  });
+
+  it("ends the drag when the map closes or has no size any more", () => {
+    const { canvas, store, unmount } = ready();
+    const start = () => {
+      press(canvas, 20, 15);
+      move(canvas, 22, 15);
+      expect(dragOf(store)).toEqual({ x: 22, y: 15 });
+    };
+    start();
+    stubStageSize(0, 0);
+    act(() => {
+      for (const tell of resize) tell();
+    });
+    expect(dragOf(store)).toBeUndefined();
+    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    stubStageSize(320, 240);
+    start();
+    unmount();
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
+  });
+
+  it("Escape cancels a drag, and does nothing else while it is held", () => {
+    const { canvas, store, onPick } = ready();
+    const heard = vi.fn();
+    document.addEventListener("keydown", heard);
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    expect(document.activeElement).toBe(canvas);
+    expect(fireEvent.keyDown(canvas, { key: "Escape" })).toBe(false);
+    expect(heard).not.toHaveBeenCalled();
+    fireEvent.keyDown(canvas, { key: "Escape", repeat: true });
+    move(canvas, 25, 15);
+    release(canvas, 25, 15);
+    fireEvent.keyDown(canvas, { key: "Escape", repeat: true });
+    expect(heard).not.toHaveBeenCalled();
+    document.removeEventListener("keydown", heard);
+    expect(onPick).not.toHaveBeenCalled();
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
+    // With nothing dragged it is for the pick again.
+    fireEvent.keyDown(canvas, { key: "Escape" });
+    expect(onPick).toHaveBeenLastCalledWith(null);
+  });
+
+  it("drags whoever is painted on top, which is the picked one of two on a square", () => {
+    const [one, two] = [mark("1", 20, 15), mark("2", 20, 15)];
+    const top = ready({ marks: [one, two], pickedKey: null }, undefined);
+    press(top.canvas, 20, 15);
+    move(top.canvas, 21, 15);
+    expect(top.store.getSnapshot().drag?.key).toBe("people#1");
+    top.unmount();
+    const store = createMapStore();
+    store.dispatch({ type: "pick", pick: { mapId: "deck", key: "people#2" } });
+    const below = ready({ marks: [one, two], pickedKey: "people#2", store });
+    press(below.canvas, 20, 15);
+    move(below.canvas, 21, 15);
+    expect(store.getSnapshot().drag?.key).toBe("people#2");
+    expect(below.onPick).not.toHaveBeenCalled();
+  });
+
+  it("picks someone else before they are moved, and starts no drag if that has to be asked", () => {
+    const marks = [mark("1", 20, 15), mark("2", 18, 13)];
+    const { canvas, store, onPick } = ready({ marks });
+    press(canvas, 18, 13);
+    expect(onPick).not.toHaveBeenCalled();
+    move(canvas, 20, 13);
+    expect(onPick).toHaveBeenCalledExactlyOnceWith(marks[1]);
+    expect(store.getSnapshot().drag).toMatchObject({ key: "people#2", to: { x: 20, y: 13 } });
+    cleanup();
+    const asked = ready({ picks: false, marks });
+    press(asked.canvas, 18, 13);
+    move(asked.canvas, 20, 13);
+    move(asked.canvas, 22, 13);
+    release(asked.canvas, 22, 13);
+    expect(asked.onPick).toHaveBeenCalledTimes(1);
+    expect([dragOf(asked.store), asked.onSquare.mock.calls]).toEqual([undefined, []]);
+  });
+
+  it("can't drag a door or a sign", () => {
+    const signs = (["door", "sign"] as const).map((kind, i) => ({
+      ...mark("9", 20 + i, 15),
+      kind,
+      record: undefined,
+    }));
+    const { canvas, store, onPick } = ready({ marks: signs, pickedKey: null });
+    for (const { x } of signs) {
+      press(canvas, x, 15);
+      move(canvas, x + 1, 15);
+      release(canvas, x + 1, 15);
+    }
+    expect([onPick.mock.calls, store.getSnapshot().drag, draftOf(store)]).toEqual([
+      [],
+      null,
+      undefined,
+    ]);
+  });
+
+  it("pans where there is nobody to move, and with someone who can't be", () => {
+    const { canvas, store, rest } = ready({}, place({ locked: true }));
+    const pull = (x: number, y: number) => {
+      const from = { ...at() };
+      const start = on(x, y);
+      fireEvent.pointerDown(canvas, { pointerId: 1, ...start });
+      const end = { pointerId: 1, clientX: start.clientX + 50, clientY: start.clientY + 20 };
+      fireEvent.pointerMove(canvas, { ...end, buttons: 1 });
+      frame();
+      expect(at()).toMatchObject({ x: from.x + 50, y: from.y + 20 });
+      fireEvent.pointerUp(canvas, end);
+      fireEvent.click(canvas, end);
+      letGo();
+    };
+    const zoomed = rest()?.zoom;
+    pull(18, 13);
+    pull(20, 15);
+    expect(rest()?.zoom).toBe(zoomed);
+    expect(store.getSnapshot().drag).toBeNull();
+  });
+
+  it("keeps someone who is held by the head where they are held", async () => {
+    // 16 by 32, so that the head is on the square above.
+    const dots = new Uint8Array(4 + 16 * 32 * 4).fill(255);
+    dots.set([16, 0, 32, 0]);
+    const client = { ...pictureClient(() => 1).client, pictures: async () => dots.buffer };
+    const picture = { set: "crew", id: 1, label: "Porter", field: null };
+    const { canvas, store } = ready({ marks: [{ ...mark("1", 20, 15), picture }], client });
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    settle();
+    press(canvas, 20, 14);
+    move(canvas, 21, 14);
+    expect(dragOf(store)).toEqual({ x: 21, y: 15 });
+    release(canvas, 22, 16);
+    expect(draftOf(store)).toEqual({ x: u8(22), y: u8(17) });
+  });
+
+  it("walks to each square, and is there at once with reduced motion", async () => {
+    const { client } = pictureClient((id) => id);
+    const picture = { set: "crew", id: 1, label: "Porter", field: null };
+    const marks = [{ ...mark("1", 20, 15), picture }];
+    const { canvas } = ready({ marks, client });
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    settle();
+    const across = () => ((copies[0]?.x ?? 0) - at().x) / (at().w / 40);
+    const home = across();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    frame();
+    frame();
+    expect(across()).toBeGreaterThan(home);
+    expect(across()).toBeLessThan(home + 2);
+    const followed = across() - home;
+    settle();
+    expect(across()).toBeCloseTo(home + 2, 6);
+    expect(waiting.size).toBe(0);
+    // Nobody goes back on their own as fast as they follow a hand.
+    fireEvent.keyDown(canvas, { key: "Escape" });
+    frame();
+    frame();
+    expect(across()).toBeLessThan(home + 2);
+    expect(home + 2 - across()).toBeLessThan(followed);
+    release(canvas, 22, 15);
+    settle();
+    press(canvas, 20, 15);
+    move(canvas, 22, 15);
+    settle();
+    document.documentElement.dataset.motion = "reduced";
+    move(canvas, 24, 15);
+    frame();
+    expect(across()).toBeCloseTo(home + 4, 6);
+  });
 
   it("moves the picked person with the arrow keys, from the map and from their own button", () => {
     const { canvas, store } = ready();

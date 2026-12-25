@@ -55,6 +55,16 @@ It fails and prints the new `PROGRAM` to paste into `mod.rs`. If it says the hea
 
 A made-up moment, with short text where a real save and state would be. The desktop and the iPhone must both read it to the same fields and write it back unchanged. The layout and the order of refusals are in [the plan](../docs/superpowers/plans/2026-12-24-iphone-play.md), Task 6.
 
+## Shared Numbers (`shared/*.json`)
+
+The springs, colour schemes, key bits and controller defaults, so the iPhone moves and looks like the desktop. TypeScript and Rust tests read them. After changing one on the desktop, write the files again:
+
+```bash
+node scripts/shared-fixtures.mjs
+```
+
+The iPhone's own actions (`fast`, `tray`, `loadVersion`) are decided in `controller-defaults.json`, and the script keeps them.
+
 ## Zero-Binary & Copyright Policy
 
 Do not commit `.gba`, `.sav`, `.bps`, BIOS images, or any copyrighted game assets to git (`.gitignore` blocks binary ROM/save/patch extensions). Always generate test ROMs in memory or a temporary path via `build_homebrew_rom()`, `build_play_test_game()` or `write_homebrew_rom_to(&path)`.

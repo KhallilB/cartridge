@@ -127,6 +127,19 @@ private let neverSettles = Data(
     try await waitUntil { screen.session.notice == nil }
   }
 
+  @Test func aFailedWriteIsToldBeforeOlderNews() async throws {
+    try folder.files.write(save: old, number: 1)
+    try folder.damage("save")
+    let screen = try open()
+    #expect(screen.session.notice == .saveSetAside)
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "moment.new"), withIntermediateDirectories: true)
+    screen.session.leaveForeground()
+    #expect(screen.session.notice == .notKept)
+    screen.session.dismissNotice()
+    #expect(screen.session.notice == .saveSetAside)
+  }
+
   @Test func aDismissedFailureIsNotRepeatedEveryTwoSeconds() async throws {
     let screen = try open()
     try Data().write(to: folder.url)  // a file where the folder should go

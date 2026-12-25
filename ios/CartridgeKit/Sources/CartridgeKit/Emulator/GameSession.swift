@@ -125,7 +125,7 @@ public enum PauseReason: Equatable, Sendable {
 
   private func tellIfNotKept() {
     notices.removeAll { $0 == .notKept }
-    if keeper.isFailing { notices.append(.notKept) }
+    if keeper.isFailing { notices.insert(.notKept, at: 0) }
   }
 
   private func send() {

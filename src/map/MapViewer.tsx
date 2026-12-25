@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
 import { SearchableList } from "../outcome/ValueRow";
@@ -36,6 +36,7 @@ export function MapViewer({
   const { mapId, scale, pick } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const viewer = useRef<HTMLElement>(null);
   const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
   const waiting = art.status === "ready" && (look.status === "loading" || rev !== headRev);
   const slow = useSlow(waiting, `${mapId} ${headRev}`);
@@ -84,13 +85,14 @@ export function MapViewer({
     () => (maps ?? []).map((m) => ({ value: m.id, label: m.label })),
     [maps],
   );
+  const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
 
   const isTooLarge =
     art.status === "ready" &&
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
 
   return (
-    <section className="crt-map-viewer" aria-label="Map viewer">
+    <section ref={viewer} className="crt-map-viewer" aria-label="Map viewer" tabIndex={-1}>
       <div className="crt-map-toolbar">
         <SearchableList
           label="Map"
@@ -141,7 +143,7 @@ export function MapViewer({
         <div className="crt-map-body">
           <div className="crt-map-stage">
             <MapCanvas
-              name={maps?.find((m) => m.id === mapId)?.label ?? shown?.name ?? "this place"}
+              name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
               image={art.value}
               marks={shown?.marks ?? NO_MARKS}
               pickedKey={pickedKey}
@@ -156,6 +158,12 @@ export function MapViewer({
                 look={shown}
                 pickedKey={pickedKey}
                 onPick={onPick}
+                mapNames={mapNames}
+                onGoTo={(next) => {
+                  store.dispatch({ type: "openMap", mapId: next });
+                  // The pressed button goes away, so the viewer takes its focus.
+                  viewer.current?.focus();
+                }}
                 onOpenRecord={({ schema_id, id }) =>
                   onSelectLinkedEntity({ schemaId: schema_id, entityId: id, label: null })
                 }

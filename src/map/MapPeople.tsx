@@ -13,19 +13,23 @@ const GROUPS: readonly (readonly [MarkKind, string])[] = [
 export interface MapPeopleProps {
   readonly look: MapLook;
   readonly pickedKey: string | null;
+  /** Every listed map by its id. A door may lead to one that isn't. */
+  readonly mapNames: ReadonlyMap<string, string>;
   readonly onPick: (mark: MapMark | null) => void;
+  readonly onGoTo: (mapId: string) => void;
   readonly onOpenRecord: (record: RecordRef) => void;
 }
 
 /** Everyone and everything on the open map, and more about whoever is picked. */
 export function MapPeople(p: MapPeopleProps) {
-  const { look, pickedKey, onPick } = p;
+  const { look, pickedKey, mapNames, onPick } = p;
   const groups = GROUPS.map(([kind, label]) => ({
     label,
     marks: look.marks.filter((mark) => mark.kind === kind),
   })).filter(({ marks }) => marks.length > 0);
   const picked = look.marks.find((mark) => markKey(mark) === pickedKey);
-  const linked = picked?.linked;
+  const { leads_to: door = null, linked } = picked ?? {};
+  const doorName = door !== null && door !== look.map.id && mapNames.get(door);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key === "Escape" && picked) {
@@ -65,6 +69,9 @@ export function MapPeople(p: MapPeopleProps) {
                       <span className="crt-voice-names">{mark.name}</span>
                       <span className="wb-palette-meta crt-voice-counts">
                         ({mark.x}, {mark.y})
+                        {mark.leads_to !== null && mapNames.has(mark.leads_to)
+                          ? ` · ${mapNames.get(mark.leads_to)}`
+                          : ""}
                       </span>
                     </button>
                   </li>
@@ -82,6 +89,11 @@ export function MapPeople(p: MapPeopleProps) {
               {picked.x} across, {picked.y} down
             </p>
             {picked.note !== null && <p>{picked.note}</p>}
+            {door !== null && doorName && (
+              <Button size="sm" variant="secondary" onClick={() => p.onGoTo(door)}>
+                Go to {doorName}
+              </Button>
+            )}
             {linked && (
               <Button size="sm" variant="secondary" onClick={() => p.onOpenRecord(linked)}>
                 Open linked record

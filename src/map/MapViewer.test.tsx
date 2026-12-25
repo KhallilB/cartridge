@@ -184,6 +184,58 @@ describe("Finding a map", () => {
     expect(chooser().value).toBe("Hold");
   });
 
+  it("says what a door is, and goes to its map", async () => {
+    openMap();
+    fireEvent.click(await row(/^Door.*Hold$/));
+    expect(screen.getByText("Goes to Hold. Doors can't be changed yet.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Go to Hold" }));
+    expect(await canvas("Hold")).toBeTruthy();
+    expect(picked()).toEqual([]);
+    // The pressed button is gone, so focus must not fall back to the page.
+    expect(document.activeElement).toBe(screen.getByRole("region", { name: "Map viewer" }));
+  });
+
+  it("keeps a door to a map that isn't listed, without a way to go there", async () => {
+    const marks = lower({}).marks.map((m) => (m.kind === "door" ? { ...m, leads_to: "attic" } : m));
+    openMap((name, params, usual) =>
+      name === "map_look" ? lookReply(params.rev, lower({ marks })) : usual(),
+    );
+    fireEvent.click(await row(/^Door/));
+    expect(picked()).toEqual(["Door"]);
+    expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
+  });
+
+  it("offers no way to go to the map already open, but still says where the door leads", async () => {
+    const note = "Goes to Lower Stair. Doors can't be changed yet.";
+    const marks = lower({}).marks.map((m) =>
+      m.kind === "door" ? { ...m, leads_to: "lower", note } : m,
+    );
+    openMap((name, params, usual) =>
+      name === "map_look" ? lookReply(params.rev, lower({ marks })) : usual(),
+    );
+    fireEvent.click(await row(/^Door.*Lower Stair$/));
+    expect(screen.getByText(note)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Go to/ })).toBeNull();
+  });
+
+  it("goes through either of two doors on one square", async () => {
+    const doors = lower({}).marks.filter((mark) => mark.kind === "door");
+    const marks = doors.flatMap((door) => [door, { ...door, leads_to: "attic" }]);
+    openMap(async (name, params, usual) => {
+      if (name === "map_look" && params.map_id === "lower")
+        return lookReply(params.rev, lower({ marks }));
+      if (name !== "entity_search") return usual();
+      const listed = (await usual()) as { items: unknown[] };
+      return { ...listed, items: [...listed.items, { id: "attic", label: "Attic" }] };
+    });
+    await row(/^Door.*Hold$/);
+    const map = await canvas();
+    clickSquare(map, 5, 7);
+    expect(screen.getByRole("button", { name: "Go to Hold" })).toBeTruthy();
+    clickSquare(map, 5, 7);
+    expect(screen.getByRole("button", { name: "Go to Attic" })).toBeTruthy();
+  });
+
   it("reads every page of the map list", async () => {
     const { asked } = openMap(async (name, params, usual) => {
       if (name !== "entity_search") return usual();

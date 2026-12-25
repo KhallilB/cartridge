@@ -405,13 +405,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     return zip(dips, dips.dropFirst()).filter { $0 == 0 && $1 != 0 }.count
   }
 
+  /// `held` is where it is in the hand: at most at home, and at least as high as a finger can stretch it.
   @Test(arguments: [
-    (0.61, true, Float(2)), (0.59, false, 1), (0, false, 1), (1, true, 2), (-3, false, 1), (9, true, 2),
+    (0.61, held: 1.61, true, Float(2)), (0.59, 1.59, false, 1), (0, 1, false, 1), (1, 2, true, 2),
+    (-3, -0.25, false, 1), (9, 2, true, 2),
   ])
-  func aCartridgeLetGoPast60PercentSeats(depth: Double, isSeated: Bool, end: Float) {
+  func aCartridgeLetGoPast60PercentSeats(depth: Double, held: Float, isSeated: Bool, end: Float) {
     var film = Film()
     film.motion.dragCartridge(to: depth)
-    #expect((-0.25...2).contains(film.motion.pose.seat), "from the most a finger can stretch it to home")
+    #expect(film.motion.pose.seat == held)
     #expect(film.motion.dropCartridge() == isSeated)
     film.play(1.5)
     #expect(film.motion.pose.seat == end)

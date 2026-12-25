@@ -3,6 +3,21 @@ import CoreGraphics
 import Foundation
 import Testing
 
+/// Random numbers that are the same each time, so a failure can be seen again. The method is SplitMix64.
+private struct Dice: RandomNumberGenerator {
+  private var state: UInt64
+
+  init(seed: UInt64) { state = seed }
+
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var number = state
+    number = (number ^ number >> 30) &* 0xBF58_476D_1CE4_E5B9
+    number = (number ^ number >> 27) &* 0x94D0_49BB_1331_11EB
+    return number ^ number >> 31
+  }
+}
+
 @MainActor @Suite struct CartridgePullTests {
   /// Points the cartridge rises in one lift on the approved screen.
   private let points: CGFloat = 13.6
@@ -141,7 +156,7 @@ import Testing
 
   /// The app decides with a cartridge of its own, which nobody plays. The drawn one must always agree.
   @Test func theDrawnOneAlwaysAgreesWithTheOneThatDecides() {
-    var random = SystemRandomNumberGenerator()
+    var random = Dice(seed: 17)
     var (frames, seat) = (frames(), CartridgeSeat())
     var moves: [CartridgeMove] = []
     for step in 0..<400 {

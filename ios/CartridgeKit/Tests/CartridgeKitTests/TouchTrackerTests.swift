@@ -61,17 +61,32 @@ import Testing
     #expect(touches.keys == .a)
   }
 
-  @Test func aThumbOnANeverSlidesOntoAnotherKey() throws {
-    var touches = TouchTracker(layout: layout)
-    touches.began(1, at: try centre(.a))
-    // Straying, it keeps the nearer of the two.
-    for (key, held) in [(KeySet.start, KeySet.b), (.select, .b), (.l, .b), (.r, .a)] {
-      touches.moved(1, to: try centre(key))
-      #expect(touches.keys == held)
+  @Test func aFingerThatLeavesItsKeyLetsGoUntilItComesBack() throws {
+    for area in layout.keys {
+      let (middle, touch) = (try centre(area.key), area.touch)
+      var touches = TouchTracker(layout: layout)
+      touches.began(1, at: middle)
+      touches.moved(1, to: CGPoint(x: touch.midX, y: touch.minY - 11.9))
+      #expect(touches.keys == area.key, "12 points of room")
+      touches.moved(1, to: CGPoint(x: touch.midX, y: touch.minY - 12.1))
+      #expect(touches.keys == [])
+      touches.moved(1, to: middle)
+      #expect(touches.keys == area.key)
     }
-    touches.began(2, at: try centre(.start))
-    touches.moved(2, to: try centre(.a))
-    #expect(touches.keys.contains(.start))
+  }
+
+  @Test func aThumbNeverSlidesOntoAnotherKey() throws {
+    let pairs: [(KeySet, [KeySet])] = [
+      (.a, [.start, .select, .l, .r]), (.b, [.start, .select, .l, .r]), (.start, [.a, .b, .select]), (.r, [.a, .l]),
+    ]
+    for (key, others) in pairs {
+      var touches = TouchTracker(layout: layout)
+      touches.began(1, at: try centre(key))
+      for other in others {
+        touches.moved(1, to: try centre(other))
+        #expect(touches.keys == [], "\(key) to \(other)")
+      }
+    }
   }
 
   @Test func keyHeldByTwoFingersStaysDownUntilBothLift() throws {

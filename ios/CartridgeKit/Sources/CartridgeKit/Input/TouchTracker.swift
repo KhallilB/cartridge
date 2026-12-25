@@ -4,13 +4,15 @@ import Foundation
 public struct TouchTracker {
   /// What a finger landed on, which it keeps until it lifts.
   private enum Hold {
-    case dpad, face, key(KeySet)
+    case dpad, key(KeyArea), face(a: CGRect, b: CGRect)
   }
 
   private let layout: ControllerLayout
   private var fingers: [Int: (hold: Hold, keys: KeySet)] = [:]
   /// Points from the D-pad's middle where it does nothing.
   private static let deadSpot: CGFloat = 9
+  /// How far outside its key a finger still holds it.
+  private static let room: CGFloat = 12
 
   public init(layout: ControllerLayout) {
     self.layout = layout
@@ -25,6 +27,7 @@ public struct TouchTracker {
     fingers[id] = (hold, keys(for: hold, at: place))
   }
 
+  /// A finger off its key presses nothing until it comes back. Only the D-pad follows one that strays.
   /// A finger that landed on nothing, or was forgotten, stays nothing.
   public mutating func moved(_ id: Int, to place: CGPoint) {
     guard let hold = fingers[id]?.hold else { return }
@@ -42,16 +45,22 @@ public struct TouchTracker {
   private func hold(at place: CGPoint) -> Hold? {
     let dpad = layout.dpad
     if max(abs(place.x - dpad.centre.x), abs(place.y - dpad.centre.y)) < dpad.radius { return .dpad }
-    guard let key = layout.keys.first(where: { $0.touch.contains(place) })?.key else { return nil }
-    return key == .a || key == .b ? .face : .key(key)
+    guard let area = layout.keys.first(where: { $0.touch.contains(place) }) else { return nil }
+    guard area.key == .a || area.key == .b else { return .key(area) }
+    func touch(_ key: KeySet) -> CGRect { layout.keys.first { $0.key == key }?.touch ?? .null }
+    return .face(a: touch(.a), b: touch(.b))
   }
 
   private func keys(for hold: Hold, at place: CGPoint) -> KeySet {
     switch hold {
     case .dpad: directions(at: place)
-    case .face: faceKeys(at: place)
-    case .key(let key): key
+    case .key(let area): isNear(area.touch, place) ? area.key : []
+    case .face(let a, let b): isNear(a, place) || isNear(b, place) ? faceKeys(a, b, at: place) : []
     }
+  }
+
+  private func isNear(_ area: CGRect, _ place: CGPoint) -> Bool {
+    area.insetBy(dx: -Self.room, dy: -Self.room).contains(place)
   }
 
   /// Eight equal directions around the middle.
@@ -66,9 +75,8 @@ public struct TouchTracker {
   }
 
   /// A and B meet halfway, and a thumb close to that line presses both.
-  private func faceKeys(at place: CGPoint) -> KeySet {
-    func middle(_ key: KeySet) -> CGFloat { layout.keys.first { $0.key == key }?.touch.midX ?? 0 }
-    let (a, b) = (middle(.a), middle(.b))
+  private func faceKeys(_ a: CGRect, _ b: CGRect, at place: CGPoint) -> KeySet {
+    let (a, b) = (a.midX, b.midX)
     let fromSplit = place.x - (a + b) / 2
     if abs(fromSplit) <= (a - b) / 8 { return [.a, .b] }
     return fromSplit > 0 ? .a : .b

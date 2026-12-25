@@ -384,14 +384,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
   const press = watchPress(canvas, ({ clientX: x, clientY: y }) => {
     const { pick, place } = store.getSnapshot();
-    const under = marksAt(x, y);
+    // Nobody is where the ghost is, so only someone else there can be taken along.
+    const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
     const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
     const at = squareAt(x, y);
     const isFree = place === undefined || freePlace(store.getSnapshot());
     const isPicked = mark && markKey(mark) === pick?.key;
-    // Nobody is where the ghost is, so there is nobody to take along.
-    const isNobody = !mark || mark === scene?.move?.ghost;
-    if (isNobody || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
+    if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
       return () => carryMap(x, y);
     // On the way somewhere, they are taken from where they are, or where they will be.
     const from = sameSquare(at, mark) ? mark : paintedAt(mark);

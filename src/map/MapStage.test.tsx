@@ -2,9 +2,11 @@
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { type RefObject, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { StudioClient } from "../ipc/client";
+import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { MapStage, type MapStageHandle } from "./MapStage";
-import type { MapMark } from "./look";
+import type { MapLook, MapMark } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
 
 const mark = (id: string, x: number, y = x): MapMark => ({
@@ -17,16 +19,33 @@ const mark = (id: string, x: number, y = x): MapMark => ({
   note: null,
 });
 const MARKS = [mark("1", 0), mark("2", 1)];
+const lookOf = (across: number, down: number, marks: readonly MapMark[]): MapLook => ({
+  map: { schema_id: "maps", id: "deck" },
+  name: "Deck",
+  width: across,
+  height: down,
+  rows: Array(down).fill(".".repeat(across)),
+  marks,
+});
 const art = (across: number, down: number) => ({
   widthPx: across * 16,
   heightPx: down * 16,
   pixels: new Uint8ClampedArray(across * down * 16 * 16 * 4),
 });
 
-/** Every copy of the art onto the stage: where, and how large. */
-let drawn: { x: number; y: number; w: number; h: number }[] = [];
+interface Copy {
+  readonly from: HTMLCanvasElement;
+  readonly x: number;
+  readonly y: number;
+  readonly w: number;
+  readonly h: number;
+}
+/** Every copy of the art onto the stage: where, and how large. `copies` has the sprites. */
+let drawn: Omit<Copy, "from">[] = [];
 let painted = 0;
-const rings: number[] = [];
+let copies: Copy[] = [];
+let frames = 0;
+let rings = 0;
 let waiting = new Map<number, FrameRequestCallback>();
 let resize: (() => void)[] = [];
 let now = 0;
@@ -50,7 +69,7 @@ function settle() {
 
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
-  rings.length = 0;
+  [copies, frames, rings] = [[], 0, 0];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
   let id = 0;
@@ -59,7 +78,16 @@ beforeEach(() => {
     return id;
   });
   vi.stubGlobal("cancelAnimationFrame", (asked: number) => waiting.delete(asked));
-  vi.stubGlobal("ImageData", class {});
+  vi.stubGlobal(
+    "ImageData",
+    class {
+      constructor(
+        readonly data: Uint8ClampedArray,
+        readonly width: number,
+        readonly height: number,
+      ) {}
+    },
+  );
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -72,16 +100,21 @@ beforeEach(() => {
       }
     },
   );
-  const context = {
-    lineWidth: 0,
-    setTransform: () => {},
-    clearRect: () => {},
-    fillRect: () => {},
+  const drawing = {
     putImageData: () => painted++,
-    strokeRect: () => rings.push(context.lineWidth),
-    drawImage: (_art: unknown, x: number, y: number, w: number, h: number) =>
-      drawn.push({ x, y, w, h }),
+    strokeRect: () => rings++,
+    drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
+      // No sprite in here is as wide as a map.
+      if (from.width <= 16) return copies.push({ from, x, y, w, h });
+      frames++;
+      copies = [];
+      return drawn.push({ x, y, w, h });
+    },
   };
+  // Any other drawing call does nothing.
+  const context = new Proxy(drawing as object, {
+    get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+  });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as null);
 });
 afterEach(() => {
@@ -97,21 +130,37 @@ interface Options {
   readonly size?: readonly [number, number];
   readonly marks?: readonly MapMark[];
   readonly pickedKey?: string | null;
+  readonly client?: StudioClient;
 }
+const NO_PICTURES = {} as StudioClient;
 /** A 40 by 30 map at first: 640 by 480 of its own pixels, which just fits at 0.5x. */
-function open({ store, size = [40, 30], marks = MARKS, pickedKey = null }: Options = {}) {
+function open({
+  store,
+  size = [40, 30],
+  marks = MARKS,
+  pickedKey = null,
+  client = NO_PICTURES,
+}: Options = {}) {
   const held = store ?? createMapStore();
   if (!store) held.dispatch({ type: "openMap", mapId: "deck" });
   const [onPick, onSquare] = [vi.fn(), vi.fn()];
   const ref: RefObject<MapStageHandle | null> = createRef();
   const image = art(...size);
-  const view = (props: { pickedKey?: string | null; image?: typeof image } = {}) => (
+  interface Shown {
+    readonly pickedKey?: string | null;
+    readonly image?: typeof image;
+    readonly look?: MapLook | null;
+    readonly rev?: number;
+  }
+  const first = lookOf(...size, marks);
+  const view = ({ rev = 1, ...props }: Shown = {}) => (
     <MapStage
       ref={ref}
       mapId="deck"
       name="Deck"
       image={image}
-      marks={marks}
+      look={first}
+      source={{ client, projectId: "p1", rev }}
       pickedKey={pickedKey}
       store={held}
       onPick={onPick}
@@ -796,35 +845,233 @@ describe("Picking on the stage", () => {
     expect(click(x + size * 1.9, y + size * 1.9)).toEqual([1, 1]);
   });
 
-  it("brings who an arrow key picks into view", () => {
-    const far = [mark("1", 0), mark("2", 39, 29)];
-    const { canvas, onPick, rest, store, zoom } = open({ marks: far, pickedKey: "people#1" });
+  it("clears the pick with Escape, and leaves the plain arrow keys alone", () => {
+    const { canvas, onPick, show } = open();
+    expect(fireEvent.keyDown(canvas, { key: "Escape" })).toBe(true);
+    show({ pickedKey: "people#1" });
+    for (const place of [canvas, theButtons()[1] as HTMLElement]) {
+      expect(fireEvent.keyDown(place, { key: "ArrowDown" })).toBe(true);
+      expect(onPick).not.toHaveBeenCalled();
+      // Used here, so it must not also stop the agent.
+      expect(fireEvent.keyDown(place, { key: "Escape" })).toBe(false);
+      expect(onPick).toHaveBeenLastCalledWith(null);
+      onPick.mockClear();
+    }
+  });
+});
+
+/** The buttons over the map, in the order Tab reaches them. */
+const theButtons = () => [...document.querySelectorAll<HTMLElement>(".crt-map-mark")];
+const names = () => theButtons().map((button) => button.getAttribute("aria-label"));
+
+describe("Reaching the marks with Tab", () => {
+  const door: MapMark = { ...mark("d", 5, 2), kind: "door", name: "Door", record: undefined };
+
+  it("reaches every person and mark with Tab, in reading order", () => {
+    const { canvas, onPick } = open({ marks: [mark("1", 7, 9), mark("2", 30, 2), door] });
+    expect(names()).toEqual([
+      "Door, 5 across, 2 down",
+      "Person 2, 30 across, 2 down",
+      "Person 1, 7 across, 9 down",
+    ]);
+    for (const button of theButtons()) {
+      expect([button.tagName, button.tabIndex]).toEqual(["BUTTON", 0]);
+      // After the map itself, so its name is heard first.
+      expect(canvas.compareDocumentPosition(button)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    }
+    // A real button, so the browser turns Enter and Space into a click.
+    fireEvent.click(theButtons()[0] as HTMLElement);
+    expect(onPick).toHaveBeenLastCalledWith(door);
+  });
+
+  it("reaches both people on one square with Tab", () => {
+    const [one, two] = [mark("1", 4), mark("2", 4)];
+    const { onPick, show } = open({ marks: [one, two] });
+    expect(names()).toEqual(["Person 1, 4 across, 4 down", "Person 2, 4 across, 4 down"]);
+    fireEvent.click(theButtons()[1] as HTMLElement);
+    expect(onPick).toHaveBeenLastCalledWith(two);
+    show({ pickedKey: "people#2" });
+    expect(theButtons().map((button) => button.getAttribute("aria-pressed"))).toEqual([
+      "false",
+      "true",
+    ]);
+  });
+
+  it("brings what gets focus into view with a ring around it, without picking it", () => {
+    const { onPick, rest, store, zoom } = open({ marks: [mark("1", 20, 15), mark("2", 39, 29)] });
     zoom(1.5);
     act(() => store.dispatch({ type: "follow", follow: "whole" }));
     settle();
-    fireEvent.keyDown(canvas, { key: "ArrowDown" });
-    expect(onPick).toHaveBeenLastCalledWith(far[1]);
+    const [near, far] = theButtons() as [HTMLElement, HTMLElement];
+    const before = rest();
+    rings = 0;
+    act(() => near.focus());
+    expect(settle()).toBeLessThanOrEqual(1);
+    expect(rest()).toBe(before);
+    expect(rings).toBeGreaterThan(0);
+    act(() => far.focus());
     expect(rest()).toEqual({ cx: 560, cy: 420, zoom: 2 });
+    expect(settle()).toBeGreaterThan(10);
+    expect(waiting.size).toBe(0);
     expect(store.getSnapshot().follow).toBe("whole");
+    expect(onPick).not.toHaveBeenCalled();
+    act(() => far.blur());
+    rings = 0;
+    settle();
+    expect(rings).toBe(0);
   });
 
-  it("cycles marks with arrow keys and clears the pick with Escape", () => {
-    const { canvas, onPick, show } = open();
-    fireEvent.keyDown(canvas, { key: "ArrowDown" });
-    expect(onPick).toHaveBeenLastCalledWith(MARKS[0]);
-    show({ pickedKey: "people#1" });
-    fireEvent.keyDown(canvas, { key: "ArrowRight" });
-    expect(onPick).toHaveBeenLastCalledWith(MARKS[1]);
-    show({ pickedKey: "people#2" });
-    fireEvent.keyDown(canvas, { key: "ArrowUp" });
-    expect(onPick).toHaveBeenLastCalledWith(MARKS[0]);
-    // Used here, so it must not also stop the agent.
-    expect(fireEvent.keyDown(canvas, { key: "Escape" })).toBe(false);
-    expect(onPick).toHaveBeenLastCalledWith(null);
+  it("rings nobody once what had focus is gone, also when it is back later", () => {
+    const { show } = open();
+    act(() => theButtons()[0]?.focus());
+    settle();
+    expect(rings).toBeGreaterThan(0);
+    for (const look of [null, lookOf(40, 30, MARKS)]) {
+      show({ look });
+      rings = 0;
+      settle();
+      expect(rings).toBe(0);
+    }
   });
 
-  it("draws whoever is picked last, so nobody else on the square covers the ring", () => {
-    open({ marks: [mark("1", 0), mark("2", 0), mark("3", 0)], pickedKey: "people#1" });
-    expect(rings).toEqual([1, 1, 2]);
+  it("stays where you moved it when the window comes back to the front", () => {
+    const { rest, zoom, canvas } = open({ marks: [mark("1", 0), mark("2", 39, 29)] });
+    zoom(1.5);
+    const [first] = theButtons() as [HTMLElement];
+    act(() => first.focus());
+    for (let i = 0; i < 4; i++) fireEvent.keyDown(first, { key: "ArrowRight", shiftKey: true });
+    const mine = rest();
+    expect(mine?.cx).toBe(240);
+    // The window leaves and returns, and the button keeps its focus through both.
+    fireEvent.blur(first);
+    fireEvent.focus(first);
+    expect(rest()).toBe(mine);
+    expect(canvas.isConnected).toBe(true);
+  });
+
+  it("keeps the buttons over their squares as the camera moves, without telling React", () => {
+    const { wheel, zoom, store } = open();
+    zoom(1.5);
+    settle();
+    const layer = theButtons()[0]?.parentElement as HTMLElement;
+    const place = () => {
+      const [x, y, scale] = layer.style.transform.match(/-?[\d.]+/g)?.map(Number) ?? [];
+      return { x, y, w: (scale ?? 0) * 640 };
+    };
+    const { x, y, w } = at();
+    expect(place()).toEqual({ x, y, w });
+    const heard = vi.fn();
+    let before = store.getSnapshot();
+    store.subscribe(() => {
+      if (store.getSnapshot() !== before) heard();
+      before = store.getSnapshot();
+    });
+    wheel({ deltaX: 40 });
+    frame();
+    expect(place().x).toBe(at().x);
+    expect(at().x).toBe(x - 40);
+    expect(heard).not.toHaveBeenCalled();
+    letGo();
+    zoom(1);
+    settle();
+    expect(place()).toEqual({ x: at().x, y: at().y, w: at().w });
+    expect([layer.children[1]].map((b) => (b as HTMLElement).style.left)).toEqual(["16px"]);
+  });
+
+  it("keeps focus on someone who moves to another place in the order", () => {
+    const { show } = open({ marks: [mark("1", 0), mark("2", 1), mark("3", 2)] });
+    const first = theButtons()[0] as HTMLElement;
+    act(() => first.focus());
+    show({ look: lookOf(40, 30, [mark("1", 9), mark("2", 1), mark("3", 2)]) });
+    expect(names()[2]).toBe("Person 1, 9 across, 9 down");
+    expect(document.activeElement).toBe(theButtons()[2]);
+    expect(theButtons()[2]).toBe(first);
+  });
+});
+
+describe("Sprites on the stage", () => {
+  const looks = (id: string, x: number, picture: number, set = "walkers"): MapMark => ({
+    ...mark(id, x),
+    picture: { set, id: picture, label: "Porter", field: "look" },
+  });
+  const widths = () => copies.map(({ from }) => from.width);
+  /** Lets replies in, then draws what they changed. */
+  const arrive = async () => {
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+    const before = frames;
+    settle();
+    return frames - before;
+  };
+
+  it("reads each set together and each picture once, and then redraws the map once", async () => {
+    const { client, pictures } = pictureClient((id) => id);
+    const marks = [looks("1", 0, 5), looks("2", 1, 3), looks("3", 2, 5), looks("4", 3, 7, "crew")];
+    const { zoom } = open({ client, marks });
+    settle();
+    expect(widths()).toEqual([]);
+    expect(await arrive()).toBe(1);
+    expect(widths()).toEqual([5, 3, 5, 7]);
+    expect(pictures.mock.calls.map(([{ set, ids, rev }]) => [set, ids, rev])).toEqual([
+      ["walkers", [3, 5], 1],
+      ["crew", [7], 1],
+    ]);
+    const decoded = painted;
+    zoom(1);
+    expect(settle()).toBeGreaterThan(10);
+    expect(painted).toBe(decoded);
+    expect(await arrive()).toBe(0);
+  });
+
+  it("draws everyone else when one picture or one set can't be read", async () => {
+    const { client, pictures } = pictureClient((id) => (id === 3 ? 0 : id));
+    const reply = pictures.getMockImplementation();
+    pictures.mockImplementation(async (params) => {
+      if (params.set === "crew") throw { code: "CODEC", message: "damaged" };
+      return reply?.(params) ?? pictureReply([]);
+    });
+    const marks = [looks("1", 0, 5), looks("2", 1, 3), looks("3", 2, 6), looks("4", 3, 7, "crew")];
+    open({ client, marks });
+    await arrive();
+    expect(widths()).toEqual([5, 6]);
+    expect(theButtons()).toHaveLength(4);
+  });
+
+  it("keeps the old sprites until a new version's are in, also for someone who looks different", async () => {
+    const { client, pictures } = pictureClient((id, rev) => id + rev);
+    const { show } = open({ client, marks: [looks("1", 0, 3), looks("2", 1, 5)] });
+    await arrive();
+    expect(widths()).toEqual([4, 6]);
+    let reply = (_: ArrayBuffer) => {};
+    pictures.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    const look = lookOf(40, 30, [looks("1", 4, 9), looks("2", 1, 5), looks("3", 6, 8)]);
+    show({ rev: 2, look });
+    await arrive();
+    // Back to front. Someone new has no old sprite, so a plain marker stands in.
+    expect(widths()).toEqual([6, 4]);
+    reply(pictureReply([5, 8, 9].map((id) => id + 2)));
+    expect(await arrive()).toBe(1);
+    expect(widths()).toEqual([7, 11, 10]);
+    // One that can't be read in a newer version doesn't keep its old sprite.
+    pictures.mockRejectedValueOnce({ code: "CODEC", message: "damaged" });
+    show({ rev: 3, look });
+    await arrive();
+    expect(widths()).toEqual([]);
+  });
+
+  it("shows sprites at once when you come back to a map", async () => {
+    const { client } = pictureClient((id) => id);
+    const marks = [looks("1", 0, 5)];
+    const first = open({ client, marks });
+    await arrive();
+    first.unmount();
+    copies = [];
+    open({ client, marks, store: first.store });
+    expect(widths()).toEqual([5]);
   });
 });

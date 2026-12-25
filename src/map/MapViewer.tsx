@@ -16,9 +16,10 @@ import { useMapView } from "./useMapLook";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
-const NO_MARKS: readonly MapMark[] = [];
-const rowsIn = (viewer: Element) => [
-  ...viewer.querySelectorAll<HTMLElement>(".crt-map-event-item"),
+const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
+/** All the buttons on the map when `on` is one of those, or else the rows of the list. */
+const besides = (viewer: Element, on: HTMLElement) => [
+  ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
 ];
 
 export interface MapViewerProps {
@@ -47,7 +48,7 @@ export function MapViewer({
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
-  /** What has focus in here, and which row of the list it is, or -1. */
+  /** What has focus in here, and which row of the list or button on the map it is, or -1. */
   const focused = useRef<{ readonly on: HTMLElement; readonly at: number }>(null);
   const stage = useRef<MapStageHandle>(null);
   const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
@@ -91,7 +92,7 @@ export function MapViewer({
   useLayoutEffect(() => {
     if (!viewer.current || !focused.current) return;
     const { on, at } = focused.current;
-    const rows = rowsIn(viewer.current);
+    const rows = besides(viewer.current, on);
     if (on.isConnected && !on.matches(":disabled")) focused.current = { on, at: rows.indexOf(on) };
     else (rows[Math.min(at, rows.length - 1)] ?? viewer.current).focus();
   });
@@ -103,6 +104,12 @@ export function MapViewer({
   const onPick = (mark: MapMark | null) => {
     if (mapId === null || !mark) return store.dispatch({ type: "clearPick" });
     store.dispatch({ type: "pick", pick: { mapId, key: markKey(mark) } });
+  };
+
+  /** The map can have hundreds of marks to tab through. */
+  const skipMap = () => {
+    const picked = viewer.current?.querySelector<HTMLElement>(`${ROW}[aria-pressed="true"]`);
+    (picked ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
   };
 
   const mapOptions = useMemo(
@@ -122,7 +129,7 @@ export function MapViewer({
       aria-label="Map viewer"
       tabIndex={-1}
       onFocus={({ currentTarget, target }) => {
-        focused.current = { on: target, at: rowsIn(currentTarget).indexOf(target) };
+        focused.current = { on: target, at: besides(currentTarget, target).indexOf(target) };
       }}
       onBlur={({ target }) => {
         // Leaving the window also blurs, but keeps the focus here for when you come back.
@@ -188,13 +195,19 @@ export function MapViewer({
         <p className="wb-empty">Loading map…</p>
       ) : (
         <div className="crt-map-body">
+          {shown && shown.marks.length > 0 && (
+            <Button size="sm" variant="secondary" className="crt-map-skip" onClick={skipMap}>
+              Skip to the list
+            </Button>
+          )}
           <MapStage
             key={mapId}
             ref={stage}
             mapId={mapId ?? ""}
             name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
             image={art.value}
-            marks={shown?.marks ?? NO_MARKS}
+            look={shown}
+            source={{ client, projectId, rev }}
             pickedKey={pickedKey}
             store={store}
             onPick={onPick}

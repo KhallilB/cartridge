@@ -6,8 +6,11 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
+import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
+import { MapMarks } from "./MapMarks";
 import {
   type Camera,
   type Motion,
@@ -16,6 +19,7 @@ import {
   fitWhole,
   hasRoom,
   keepOnMap,
+  mapCorner,
   nearestOnMap,
   pan,
   restAt,
@@ -31,16 +35,18 @@ import {
   zoomAt,
 } from "./camera";
 import { watchHand } from "./hand";
-import { type MapMark, markKey } from "./look";
+import { type MapLook, type MapMark, markKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import type { MapStore } from "./mapStore";
-import { type Scene, paintArt, paintMap, watchColour, watchDensity } from "./paint";
+import { type Scene, composeScene, paintArt, paintMap, watchColour, watchDensity } from "./paint";
+import { SpriteSets, type Sprites, createSprites } from "./sprites";
 
 const FIT_PAD = 8;
 /** How long after the last wheel event the hand counts as gone. */
 const LET_GO_MS = 150;
 /** How long the wheel may turn during a pinch before it counts as over, if the fingers don't move. */
 const LOST_MS = 2000;
+const NO_MARKS: readonly MapMark[] = [];
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
@@ -48,9 +54,21 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowDown: [0, 1],
 };
 
+type Shown = Pick<MapStageProps, "look" | "pickedKey"> & { readonly art: HTMLCanvasElement };
+interface StageParts {
+  readonly canvas: HTMLCanvasElement;
+  readonly box: HTMLElement;
+  /** The buttons over the marks. They move with the map. */
+  readonly layer: HTMLElement;
+  readonly sprites: Sprites;
+}
+
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
-function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStore, mapId: string) {
+function createStage(parts: StageParts, store: MapStore, mapId: string) {
+  const { canvas, box, layer, sprites } = parts;
+  let given: Shown | null = null;
   let scene: Scene | null = null;
+  let focusedKey: string | null = null;
   let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
   let clear: Rect = map;
   let density = 1;
@@ -72,6 +90,16 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
 
+  /** Works out what to draw, when that changes and not on every frame. */
+  const compose = () => {
+    if (!given) return;
+    const { art, look, pickedKey } = given;
+    const marks = look?.marks ?? NO_MARKS;
+    const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
+    const focused = find(focusedKey);
+    if (!focused) focusedKey = null;
+    scene = composeScene(art, look, sprites.of(marks), find(pickedKey), focused);
+  };
   const draw = () => {
     if (!scene || !motion) return;
     shown = snap(seen(motion), clear, density);
@@ -90,9 +118,15 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
   const wake = () => {
     if (raf === 0) raf = requestAnimationFrame(tick);
   };
+  /** Puts the buttons where the camera will rest, so a browser scrolls nothing to show one. */
+  const turn = (next: Camera) => {
+    target = next;
+    const { x, y } = mapCorner(next, clear);
+    layer.style.transform = `translate(${x}px, ${y}px) scale(${next.zoom})`;
+  };
   /** Bends the movement towards `next`, which is where the camera will rest. */
   const aim = (next: Camera) => {
-    target = next;
+    turn(next);
     store.dispatch({ type: "rest", mapId, camera: next, least: least() });
     if (motion) return wake();
     motion = restAt(next);
@@ -137,7 +171,7 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
     if (!next || !target || !motion) return;
     const { cx, cy, zoom } = target;
     motion = shift(motion, (next.cx - cx) * zoom, (next.cy - cy) * zoom);
-    target = next;
+    turn(next);
     hold();
   };
   const pinch = (by: number, clientX: number, clientY: number, held: boolean) => {
@@ -152,7 +186,7 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
     anchor = nearestOnMap(now, map, clear, clientX - at.left, clientY - at.top);
     const next = zoomAt(now, clear, anchor.x, anchor.y, now.zoom * (by - 1), least());
     if (next.zoom === now.zoom) return;
-    target = next;
+    turn(next);
     motion = restAt(next);
     hold();
   };
@@ -191,11 +225,21 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
   ];
   measure();
 
+  const refresh = () => {
+    compose();
+    wake();
+  };
+  const bring = (mark: MapMark) => {
+    letGo();
+    if (target) aim(reveal(target, squareRect(mark), clear));
+  };
+
   return {
-    show(next: Scene) {
+    show(next: Shown) {
       const { width: w, height: h } = next.art;
       const resized = map.w !== w || map.h !== h;
-      scene = next;
+      given = next;
+      compose();
       map = { x: 0, y: 0, w, h };
       if (resized) place();
       else wake();
@@ -222,9 +266,15 @@ function createStage(canvas: HTMLCanvasElement, box: HTMLElement, store: MapStor
       free();
       aim(next);
     },
-    reveal(mark: MapMark) {
-      letGo();
-      if (target) aim(reveal(target, squareRect(mark), clear));
+    reveal: bring,
+    refresh,
+    /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
+    focus(mark: MapMark | null) {
+      const key = mark && markKey(mark);
+      if (key === focusedKey) return;
+      focusedKey = key;
+      refresh();
+      if (mark) bring(mark);
     },
     squareAt(clientX: number, clientY: number) {
       const at = canvas.getBoundingClientRect();
@@ -246,7 +296,10 @@ export interface MapStageProps {
   readonly mapId: string;
   readonly name: string;
   readonly image: DecodedMapImage;
-  readonly marks: readonly MapMark[];
+  /** Null while who and what is on the map isn't known. */
+  readonly look: MapLook | null;
+  /** The version the map is shown at, where its sprites are read. */
+  readonly source: PictureSource;
   readonly pickedKey: string | null;
   readonly store: MapStore;
   /** Picked with the keyboard, or cleared. */
@@ -256,22 +309,29 @@ export interface MapStageProps {
 
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
-  const { ref, mapId, name, image, marks, pickedKey, store, onPick } = p;
+  const { ref, mapId, name, image, look, source, pickedKey, store, onPick } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
   const stage = useRef<Stage | null>(null);
+  const [sprites] = useState(createSprites);
   const art = useMemo(() => paintArt(image), [image]);
-  const picked = marks.find((mark) => markKey(mark) === pickedKey);
+  const marks = look?.marks ?? NO_MARKS;
 
   useLayoutEffect(() => {
-    if (!canvas.current || !box.current) return;
-    const mine = createStage(canvas.current, box.current, store, mapId);
+    if (!canvas.current || !box.current || !layer.current) return;
+    const parts = { canvas: canvas.current, box: box.current, layer: layer.current, sprites };
+    const mine = createStage(parts, store, mapId);
     stage.current = mine;
     return () => mine.stop();
-  }, [mapId, store]);
-  useLayoutEffect(() => stage.current?.show({ art, marks, picked }), [art, marks, picked]);
+  }, [mapId, store, sprites]);
+  useLayoutEffect(() => stage.current?.show({ art, look, pickedKey }), [art, look, pickedKey]);
   useImperativeHandle(ref, () => stage.current as MapStageHandle);
 
+  const onRead = (set: string, pictures: Pictures) => {
+    sprites.read(set, pictures);
+    stage.current?.refresh();
+  };
   const onClick = (e: MouseEvent) => {
     const at = stage.current?.squareAt(e.clientX, e.clientY);
     if (at) p.onSquare(at.x, at.y);
@@ -279,19 +339,14 @@ export function MapStage(p: MapStageProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (!picked) return;
+      if (!marks.some((mark) => markKey(mark) === pickedKey)) return;
       e.preventDefault();
       return onPick(null);
     }
-    const arrow = ARROWS[e.key];
+    const arrow = e.shiftKey && ARROWS[e.key];
     if (!arrow) return;
     e.preventDefault();
-    if (e.shiftKey) return stage.current?.nudge(arrow);
-    const at = marks.findIndex((mark) => mark === picked);
-    const next = marks[at < 0 ? 0 : (at + arrow[0] + arrow[1] + marks.length) % marks.length];
-    if (!next) return;
-    onPick(next);
-    stage.current?.reveal(next);
+    stage.current?.nudge(arrow);
   };
 
   return (
@@ -305,6 +360,15 @@ export function MapStage(p: MapStageProps) {
         onClick={onClick}
         onKeyDown={onKeyDown}
       />
+      <MapMarks
+        ref={layer}
+        marks={marks}
+        pickedKey={pickedKey}
+        onPick={onPick}
+        onFocus={(mark) => stage.current?.focus(mark)}
+        onKeyDown={onKeyDown}
+      />
+      <SpriteSets source={source} marks={marks} onRead={onRead} />
     </div>
   );
 }

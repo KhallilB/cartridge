@@ -38,8 +38,9 @@ public struct ControllerLayout: Equatable, Sendable {
   public let sceneFrame: CGRect
   public let scene: ControllerScene
 
-  /// `scale` runs from 0.85 to 1.2 and stops growing when the keys no longer fit.
-  /// `lift` is 0 for the lowest the thumbs' keys can go, 0.5 for the approved place and 1 for the highest.
+  /// `scale` runs from 0.85 to 1.2 and stops growing when the keys no longer fit. `lift` is 0 for the
+  /// lowest the thumbs' keys can go, 0.5 for the approved place and 1 for the highest.
+  /// A short screen may have no room to lift them.
   public init(size: CGSize, safeArea: Insets, scale: Double = 1, lift: Double = 0.5) {
     let scale = min(max(scale, 0.85), 1.2)
     let lift = min(max(lift, 0), 1)
@@ -62,7 +63,9 @@ public struct ControllerLayout: Equatable, Sendable {
     scene = places.scene()
 
     if isSideways {
-      let width = min(size.height * 1.5, size.width - safeArea.leading - safeArea.trailing)
+      let corner = max(cartridge.maxX, size.width - roundKey.minX)
+      let width = min(
+        size.height * 1.5, size.width - safeArea.leading - safeArea.trailing, size.width - 2 * corner)
       attachedGameFrame = CGRect(
         x: (size.width - width) / 2, y: (size.height - width / 1.5) / 2, width: width, height: width / 1.5)
       attachedDockFrame = dockFrame

@@ -67,7 +67,8 @@ public struct TouchTracker {
 
   /// A and B meet halfway, and a thumb close to that line presses both.
   private func faceKeys(at place: CGPoint) -> KeySet {
-    let (a, b) = (layout.keys[0].touch.midX, layout.keys[1].touch.midX)
+    func middle(_ key: KeySet) -> CGFloat { layout.keys.first { $0.key == key }?.touch.midX ?? 0 }
+    let (a, b) = (middle(.a), middle(.b))
     let fromSplit = place.x - (a + b) / 2
     if abs(fromSplit) <= (a - b) / 8 { return [.a, .b] }
     return fromSplit > 0 ? .a : .b

@@ -64,9 +64,10 @@ import Testing
   @Test func aThumbOnANeverSlidesOntoAnotherKey() throws {
     var touches = TouchTracker(layout: layout)
     touches.began(1, at: try centre(.a))
-    for key in [KeySet.start, .select, .l, .r] {
+    // Straying, it keeps the nearer of the two.
+    for (key, held) in [(KeySet.start, KeySet.b), (.select, .b), (.l, .b), (.r, .a)] {
       touches.moved(1, to: try centre(key))
-      #expect(touches.keys.isSubset(of: [.a, .b]))
+      #expect(touches.keys == held)
     }
     touches.began(2, at: try centre(.start))
     touches.moved(2, to: try centre(.a))

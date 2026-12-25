@@ -10,7 +10,8 @@ public struct ControllerScene: Equatable, Sendable {
     public let angle, corner: Float
   }
 
-  /// From its key a trace goes across to `lane`, up to `run`, across to `pin`, and up into the dock.
+  /// From its key a trace goes across to `lane`, along it to `run`, across to `pin`, and up into the dock.
+  /// Traces may cross under the body. Between the body and the dock they never do.
   public struct Trace: Equatable, Sendable {
     public let lane, run, pin: Float
   }
@@ -29,6 +30,7 @@ public struct ControllerScene: Equatable, Sendable {
   /// The desktop's tilt, from further away, so a key and its touch area line up.
   public static let tilt: Float = 0.4
   public static let eye: Float = 20
+  /// The height of a key's top in the shader.
   public static let keyTop: Float = 0.26
 
   /// Where a point on the tops of the keys shows.

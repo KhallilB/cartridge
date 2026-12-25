@@ -134,20 +134,69 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
           let shown = layout.scene.onScreen(key.centre + turned, in: layout.sceneFrame)
           #expect(area.insetBy(dx: -0.5, dy: -0.5).contains(shown), "\(key.key) \(shown) \(area)")
         }
+        let middle = layout.scene.onScreen(key.centre, in: layout.sceneFrame)
+        let edge = layout.scene.onScreen(key.centre + SIMD2(key.half.x, 0), in: layout.sceneFrame)
+        let top = layout.scene.onScreen(key.centre + SIMD2(0, key.half.y), in: layout.sceneFrame)
+        if let drawn = layout.keys.first(where: { $0.key == key.key })?.drawn {
+          #expect(abs(middle.x - drawn.midX) < 0.5 && abs(middle.y - drawn.midY) < 0.5)
+          #expect(abs(edge.x - drawn.maxX) < 2 && abs(top.y - drawn.minY) < 2, "\(key.key) \(edge) \(drawn)")
+        } else if !key.key.isEmpty {
+          let away = CGSize(width: middle.x - dpad.midX, height: middle.y - dpad.midY)
+          let side: [KeySet: (CGFloat, CGFloat)] = [.right: (1, 0), .left: (-1, 0), .up: (0, -1), .down: (0, 1)]
+          let (x, y) = side[key.key] ?? (0, 0)
+          let out = layout.dpad.radius * 0.643
+          #expect(abs(away.width - x * out) < 1 && abs(away.height - y * out * 0.921) < 1, "\(key.key) \(away)")
+        }
       }
     }
   }
 
   @Test(arguments: Screen.all)
-  func liftRaisesTheThumbsKeysAndScaleGrowsThem(screen: Screen) {
-    let heights = [0, 0.5, 1].map { screen.layout(lift: $0).dpad.centre.y }
-    #expect(heights[0] >= heights[1] && heights[1] >= heights[2])
+  func scaleGrowsTheKeys(screen: Screen) {
     let sizes = [0.85, 1, 1.2].map { screen.layout(scale: $0).dpad.radius }
-    #expect(sizes[0] <= sizes[1] && sizes[1] <= sizes[2])
+    #expect(sizes[0] < sizes[1] && sizes[1] <= sizes[2])
+  }
+
+  @Test func scaleStopsWhereTheKeysNoLongerFit() {
+    let layout = Screen.approved.layout(scale: 1.2)
+    #expect(layout.dpad.radius > 82 * 1.05 && layout.dpad.radius < 82 * 1.2)
+    #expect(Screen.approvedSideways.layout(scale: 1.2).dpad.radius == 66.5 * 1.2)
+  }
+
+  @Test func liftRaisesTheThumbsKeysWhereThereIsRoom() {
+    let heights = { (screen: Screen) in [0, 0.5, 1].map { screen.layout(lift: $0).dpad.centre.y } }
+    let tall = heights(Screen.upright[5])
+    #expect(tall[0] > tall[1] && tall[1] > tall[2])
+    let approved = heights(.approved)
+    #expect(approved[0] > approved[1])
+    let sideways = heights(.approvedSideways)
+    #expect(sideways[1] > sideways[2] + 30)
   }
 
   @Test(arguments: Screen.all)
-  func tracesReachTheDockWithoutCrossing(screen: Screen) {
+  func aRealControllersGameLeavesTheRestInSight(screen: Screen) {
+    let layout = screen.layout()
+    #expect(isApart(layout.attachedRoundKey, layout.attachedGameFrame))
+    #expect(isApart(layout.attachedRoundKey, layout.attachedDockFrame))
+    if layout.isSideways { #expect(isApart(layout.cartridge, layout.attachedGameFrame)) }
+    #expect(layout.attachedGameFrame.width >= layout.gameFrame.width - 0.01)
+  }
+
+  /// Worked out apart from this code, with the vectors of the desktop's `toScene`, with its eye 20 away and level with the middle.
+  @Test func theCameraIsTheDesktops() {
+    let scene = Screen.approved.layout().scene
+    let frame = CGRect(x: 0, y: 0, width: 2000 * CGFloat(scene.halfWidth), height: 2000)
+    for (point, x, y) in [
+      (SIMD2<Float>(0, 0), 0.0, 102.4758), (SIMD2(1, 0), 1012.1190, 102.4758),
+      (SIMD2(0, 1), 0, 1014.7024), (SIMD2(-1, -1), -1032.4656, -846.4279),
+    ] {
+      let shown = scene.onScreen(point, in: frame)
+      #expect(abs(shown.x - frame.midX - x) < 0.05 && abs(frame.midY - shown.y - y) < 0.05, "\(point) \(shown)")
+    }
+  }
+
+  @Test(arguments: Screen.all)
+  func tracesDontCrossOnTheirWayIntoTheDock(screen: Screen) {
     let scene = screen.layout().scene
     let traces = [5, 9, 6, 7, 4, 2, 3, 1, 8, 0].map { scene.traces[$0] }
     #expect(traces.count == 10)

@@ -2,7 +2,7 @@ import CartridgeKit
 import Foundation
 import Testing
 
-private func shared<T: Decodable>(_ name: String, as type: T.Type = T.self) throws -> T {
+func shared<T: Decodable>(_ name: String, as type: T.Type = T.self) throws -> T {
   let file = repository.appending(path: "fixtures/shared/\(name).json")
   return try JSONDecoder().decode(type, from: Data(contentsOf: file))
 }

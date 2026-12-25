@@ -1449,33 +1449,44 @@ describe("Loading what was saved", () => {
   }
 
   it("offers Load this version until it is loaded, and says it restarts from the last in-game save", async () => {
-    const { runningRev, saveElsewhere } = await start();
+    const { runningRev } = await start();
     expect(offer()).toBeNull();
     await saveSight("6");
     await waitFor(() => expect(offer()).toBeTruthy());
     expect(sidebar().getByText("Saved as v1")).toBeTruthy();
     expect(sidebar().getByText(RESTARTS)).toBeTruthy();
-    // It is about what was saved, so not while there is something newer to save.
+    offer()?.focus();
+    fireEvent.click(offer() as HTMLElement);
+    await waitFor(() => expect(offer()).toBeNull());
+    expect(runningRev()).toBe(1);
+    expect(sidebar().queryByText(RESTARTS)).toBeNull();
+    expect(sidebar().getByText("No changes")).toBeTruthy();
+    // The game takes it, to be played.
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("offers nothing to load while there is something newer to save, and then loads that", async () => {
+    const { runningRev } = await start();
+    await saveSight("6");
+    await waitFor(() => expect(offer()).toBeTruthy());
     await type("On the map", "Sight", "7");
     await says("1 change, not saved");
     expect(offer()).toBeNull();
     await save();
     await waitFor(() => expect(offer()).toBeTruthy());
     expect(sidebar().getByText("Saved as v2")).toBeTruthy();
-    offer()?.focus();
     fireEvent.click(offer() as HTMLElement);
     await waitFor(() => expect(offer()).toBeNull());
     expect(runningRev()).toBe(2);
-    expect(sidebar().queryByText(RESTARTS)).toBeNull();
-    expect(sidebar().getByText("No changes")).toBeTruthy();
-    // The game takes it, to be played.
-    expect(document.activeElement).not.toBe(document.body);
-    // Loading would bring a later version, and not the one saved here.
+  });
+
+  it("offers nothing to load once someone saves a later version, which it would load", async () => {
+    const { saveElsewhere } = await start();
     await saveSight("5");
     await waitFor(() => expect(offer()).toBeTruthy());
     offer()?.focus();
     await saveElsewhere("rooms", "0", { light: u8(9) });
-    await waitFor(() => expect(versionShown()).toBe("v4"));
+    await waitFor(() => expect(versionShown()).toBe("v2"));
     await says("No changes");
     expect(offer()).toBeNull();
     expect(document.activeElement).toBe(sidebar().getByText("No changes"));
@@ -1490,8 +1501,15 @@ describe("Loading what was saved", () => {
     expect(sidebar().queryByText(RESTARTS)).toBeNull();
   });
 
+  /** Picks MOSS WARDEN again, on the map. */
+  const comeBack = async () => {
+    fireEvent.click(await waitFor(() => mark("MOSS WARDEN") ?? Promise.reject()));
+    await waitFor(() => expect(pickedName()).toBe("MOSS WARDEN"));
+    await part("On the map");
+  };
+
   it("offers it again when you come back to them, while it is still true", async () => {
-    const { runningRev, saveElsewhere } = await start();
+    const { runningRev } = await start();
     await saveSight("6");
     await waitFor(() => expect(offer()).toBeTruthy());
     fireEvent.click(mark("Person 3"));
@@ -1500,23 +1518,21 @@ describe("Loading what was saved", () => {
     expect(offer()).toBeNull();
     fireEvent.click(rail("Records"));
     fireEvent.click(rail("Map"));
-    const comeBack = async () => {
-      fireEvent.click(await waitFor(() => mark("MOSS WARDEN") ?? Promise.reject()));
-      await waitFor(() => expect(pickedName()).toBe("MOSS WARDEN"));
-      await part("On the map");
-    };
     await comeBack();
     await waitFor(() => expect(offer()).toBeTruthy());
     expect(sidebar().getByText("Saved as v1")).toBeTruthy();
     fireEvent.click(offer() as HTMLElement);
     await waitFor(() => expect(offer()).toBeNull());
     expect(runningRev()).toBe(1);
-    // A later version isn't the one saved here.
+  });
+
+  it("doesn't offer it when you come back after someone saved a later version", async () => {
+    const { saveElsewhere } = await start();
     await saveSight("5");
     await waitFor(() => expect(offer()).toBeTruthy());
     fireEvent.click(mark("Person 3"));
     await saveElsewhere("rooms", "0", { light: u8(9) });
-    await waitFor(() => expect(versionShown()).toBe("v3"));
+    await waitFor(() => expect(versionShown()).toBe("v2"));
     await comeBack();
     await says("No changes");
     expect(offer()).toBeNull();

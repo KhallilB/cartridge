@@ -67,7 +67,11 @@ import Observation
   }
 
   /// What VoiceOver does with it.
-  public func activate() { isOut ? pressIn() : onAsk() }
+  public func activate() {
+    guard !isOut else { return pressIn() }
+    cancelPull()
+    onAsk()
+  }
 
   /// A controller's buttons.
   public func obey(_ actions: Set<AppAction>) {

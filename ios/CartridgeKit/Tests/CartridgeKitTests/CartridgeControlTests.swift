@@ -140,6 +140,18 @@ import Testing
     #expect(!hand.control.isOut && hand.questions == 2)
   }
 
+  /// Voice Control and Switch Control can choose the cartridge while a finger has it.
+  @Test func askingEndsAPullThatBeganBefore() {
+    let hand = Hand()
+    hand.pull(40)
+    hand.control.activate()
+    #expect(hand.questions == 1 && !hand.control.isUp)
+    hand.control.pull(to: -60)
+    hand.control.letGo()
+    hand.play()
+    #expect(!hand.control.isOut && hand.outs == 0 && hand.questions == 1)
+  }
+
   enum Place: CaseIterable { case inTheHand, out, onItsWayIn, underTheQuestion }
 
   @Test(arguments: Place.allCases) func leavingPutsItHomeWithoutAnotherQuestion(from place: Place) {

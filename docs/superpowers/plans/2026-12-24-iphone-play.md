@@ -133,6 +133,7 @@ bool     cc_save_state(cc_core *, uint8_t *out, size_t len);         // len must
 bool     cc_load_state(cc_core *, const uint8_t *in, size_t len);
 size_t   cc_copy_save(cc_core *, uint8_t *out, size_t max);          // the chip's bytes; returns full size
 bool     cc_load_save(cc_core *, const uint8_t *bytes, size_t len);  // copies; does not reset
+void     cc_remove_save(cc_core *);                                  // a blank chip; does not reset. Added in Task 5
 void     cc_pin_clock(cc_core *, int64_t unix_seconds);              // for tests
 void     cc_fit_save_chip_and_clock(cc_core *, const char code[4]);  // for made-up games; before cc_load_game
 ```

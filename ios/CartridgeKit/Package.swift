@@ -4,10 +4,11 @@ import PackageDescription
 let package = Package(
   name: "CartridgeKit",
   platforms: [.iOS(.v26), .macOS(.v14)],
-  products: [.library(name: "CartridgeKit", targets: ["CartridgeCore"])],
+  products: [.library(name: "CartridgeKit", targets: ["CartridgeKit"])],
   targets: [
     // Made by ios/scripts/build-core.sh.
     .binaryTarget(name: "CartridgeCore", path: "../build/CartridgeCore.xcframework"),
-    .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore"]),
+    .target(name: "CartridgeKit", dependencies: ["CartridgeCore"]),
+    .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
   ]
 )

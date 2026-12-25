@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type MapLook, markKey, marksAt, nextMarkAt, parseMapLook } from "./look";
+import type { Direction } from "../outcome/model";
+import { type MapLook, markKey, marksAt, nextMarkAt, parseMapLook, reachSquares } from "./look";
 
 const person = (id: string, x: number, y: number) => ({
   kind: "person",
@@ -109,5 +110,39 @@ describe("marks", () => {
     expect(next("people#2")).toBe("people#1");
     expect(next("sign@1,0/Sign/", 1, 0)).toBe("sign@1,0/Sign/");
     expect(next("people#1", 3, 0)).toBeNull();
+  });
+});
+
+describe("Sight", () => {
+  const ground = (rows: string[]) =>
+    lookOf(reply({ width: rows[0]?.length, height: rows.length, rows, marks: [] }));
+  const sees = (look: MapLook, x: number, y: number, squares: number, ...ways: Direction[]) =>
+    reachSquares(look, { x, y }, { squares, directions: ways }).map((at) => [at.x, at.y]);
+
+  it("stops a sight line before a solid square", () => {
+    const hall = ground(["...#...."]);
+    expect(sees(hall, 0, 0, 6, "right")).toEqual([
+      [1, 0],
+      [2, 0],
+    ]);
+    // Next to a wall there is nothing to see, and nothing is seen past it.
+    expect(sees(hall, 2, 0, 6, "right")).toEqual([]);
+    expect(sees(hall, 5, 0, 6, "left")).toEqual([[4, 0]]);
+  });
+
+  it("stops at the map's edge, or sooner when that is as far as they see", () => {
+    const room = ground(["....", "....", "...."]);
+    expect(sees(room, 1, 1, 200, "up", "down", "left", "right")).toEqual([
+      [1, 0],
+      [1, 2],
+      [0, 1],
+      [2, 1],
+      [3, 1],
+    ]);
+    expect(sees(room, 0, 0, 2, "right")).toEqual([
+      [1, 0],
+      [2, 0],
+    ]);
+    expect(sees(room, 0, 0, 0, "right")).toEqual([]);
   });
 });

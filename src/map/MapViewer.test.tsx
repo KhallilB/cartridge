@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { fakeMapLook } from "../testing/fakeMaps";
+import { pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -27,7 +28,10 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
   const invokeCommand = vi.fn(async (name: string, params: Params) =>
     answer(name, params, () => fake.invokeCommand(name, params)),
   );
-  const client: StudioClient = { ...fake, invokeCommand };
+  const pictures = vi.fn<NonNullable<StudioClient["pictures"]>>(async ({ ids }) =>
+    pictureReply(ids.map(() => 1)),
+  );
+  const client: StudioClient = { ...fake, invokeCommand, pictures };
   const store = createMapStore();
   const onSelectLinkedEntity = vi.fn();
   const viewer = (headRev: number) => (
@@ -46,6 +50,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
     store,
     onSelectLinkedEntity,
     asked,
+    pictures,
     showVersion: (rev: number) => rerender(viewer(rev)),
   };
 }
@@ -63,7 +68,21 @@ const lower = (change: Partial<MapLook>): MapLook => {
 
 const canvas = (name = "Lower Stair") =>
   screen.findByLabelText<HTMLCanvasElement>(new RegExp(`^Map of ${name}`));
-const row = (name: RegExp) => screen.findByRole("button", { name });
+/** In the list. Everyone on the map has a button there as well. */
+const rows = (name: RegExp) =>
+  screen.queryAllByRole("button", { name }).filter((button) => !button.matches(".crt-map-mark"));
+const row = (name: RegExp) =>
+  waitFor(() => {
+    const [found, ...more] = rows(name);
+    if (!found || more.length > 0) throw new Error(`${more.length + 1} rows for ${name}`);
+    return found;
+  });
+/** On the map, in the order Tab reaches them. */
+const onMap = () =>
+  [...document.querySelectorAll<HTMLElement>(".crt-map-mark")].map((button) => ({
+    button,
+    says: button.getAttribute("aria-label"),
+  }));
 /** Off, but still able to hold focus. */
 const isOff = (name: string) =>
   screen.getByRole("button", { name }).getAttribute("aria-disabled") === "true";
@@ -261,7 +280,7 @@ describe("Picking on a map", () => {
     fireEvent.click(await row(/MOSS WARDEN/));
     const pressEscape = (place: HTMLElement) => fireEvent.keyDown(place, { key: "Escape" });
     showVersion(1);
-    await waitFor(() => expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull());
+    await waitFor(() => expect(rows(/MOSS WARDEN/)).toEqual([]));
     expect(pressEscape(await row(/Person 3/))).toBe(true);
     expect(pressEscape(await canvas())).toBe(true);
     showVersion(2);
@@ -270,6 +289,93 @@ describe("Picking on a map", () => {
     showVersion(3);
     await row(/MOSS WARDEN/);
     expect(picked()).toEqual(["MOSS WARDEN"]);
+  });
+});
+
+describe("Reaching the map with the keyboard", () => {
+  const viewerItself = () => screen.getByRole("region", { name: "Map viewer" });
+  const focusOn = (name: RegExp) => {
+    const found = onMap().find(({ says }) => name.test(says ?? ""))?.button as HTMLElement;
+    act(() => found.focus());
+    return found;
+  };
+
+  it("picks with a button on the map, and stays there", async () => {
+    const { store } = openMap();
+    await row(/MOSS WARDEN/);
+    expect(onMap().map(({ says }) => says)).toEqual([
+      "Sign, 5 across, 2 down",
+      "Keeper of the Lower Lantern Stair, 8 across, 3 down",
+      "Person 3, 8 across, 3 down",
+      "MOSS WARDEN, 2 across, 4 down",
+      "Door, 5 across, 7 down",
+    ]);
+    const second = focusOn(/^Person 3/);
+    const before = store.getSnapshot().camera;
+    fireEvent.click(second);
+    expect(picked()).toEqual(["Person 3"]);
+    expect(second.getAttribute("aria-pressed")).toBe("true");
+    expect([document.activeElement, store.getSnapshot().camera]).toEqual([second, before]);
+    expect(fireEvent.keyDown(second, { key: "Escape" })).toBe(false);
+    expect(picked()).toEqual([]);
+    expect(document.activeElement).toBe(second);
+    expect(fireEvent.keyDown(second, { key: "Escape" })).toBe(true);
+  });
+
+  it("skips the marks to the picked row of the list, or else its first", async () => {
+    openMap();
+    const first = await row(/MOSS WARDEN/);
+    const skip = screen.getByRole("button", { name: "Skip to the list" });
+    // Before the map itself, so nothing on it has to be passed first.
+    expect(skip.compareDocumentPosition(await canvas())).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    fireEvent.click(skip);
+    expect(document.activeElement).toBe(first);
+    const door = await row(/^Door/);
+    fireEvent.click(door);
+    fireEvent.click(skip);
+    expect(document.activeElement).toBe(door);
+  });
+
+  const without = (...gone: string[]) =>
+    lower({ marks: lower({}).marks.filter((mark) => !gone.includes(mark.name)) });
+  it.each([
+    ["the one now in its place", /^MOSS/, without("MOSS WARDEN"), /^Door/],
+    ["the last one when it was last", /^Door/, without("Door"), /^MOSS/],
+    ["the viewer when nobody is left", /^MOSS/, lower({ marks: [] }), null],
+    ["the viewer when the marks can't be read", /^MOSS/, null, null],
+  ])("moves focus from a mark that is gone to %s", async (_where, from, look, to) => {
+    const { showVersion } = openMap((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, look) : usual(),
+    );
+    await row(/MOSS WARDEN/);
+    const gone = focusOn(from);
+    showVersion(1);
+    await waitFor(() => expect(gone.isConnected).toBe(false));
+    const next = onMap().find(({ says }) => to?.test(says ?? ""))?.button;
+    expect(document.activeElement).toBe(to ? next : viewerItself());
+  });
+});
+
+describe("Sprites", () => {
+  it("reads them from the version that is shown, not one still on its way", async () => {
+    const looks = { set: "walkers", id: 4, label: "Porter", field: "look" };
+    const marks = lower({}).marks.map((m, i) => (i === 0 ? { ...m, picture: looks } : m));
+    let arrive = () => {};
+    const { showVersion, pictures } = openMap((name, params, usual) => {
+      if (name !== "map_look") return usual();
+      if (params.rev === 0) return lookReply(0, lower({ marks }));
+      return new Promise((resolve) => {
+        arrive = () => resolve(lookReply(1, lower({ marks })));
+      });
+    });
+    const asked = () => pictures.mock.calls.map(([{ rev, set, ids }]) => [rev, set, ids]);
+    await waitFor(() => expect(asked()).toEqual([[0, "walkers", [4]]]));
+    showVersion(1);
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(asked()).toHaveLength(1);
+    await act(async () => arrive());
+    await waitFor(() => expect(asked().at(-1)).toEqual([1, "walkers", [4]]));
+    expect(asked()).toHaveLength(2);
   });
 });
 
@@ -546,7 +652,7 @@ describe("What the map shows", () => {
     });
     expect(await canvas("Hold")).toBeTruthy();
     expect((await canvas("Hold")).getAttribute("aria-label")).toContain("6 by 4 squares");
-    expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull();
+    expect(rows(/MOSS WARDEN/)).toEqual([]);
   });
 
   it("shows no other map while the one just chosen loads", async () => {
@@ -557,10 +663,10 @@ describe("What the map shows", () => {
     await chooseMap("hold", "Hold");
     expect(screen.getByText("Loading map…")).toBeTruthy();
     expect(screen.queryByLabelText(/^Map of/)).toBeNull();
-    expect(screen.queryByRole("button", { name: /MOSS WARDEN/ })).toBeNull();
+    expect(rows(/MOSS WARDEN/)).toEqual([]);
   });
 
-  it("shows the map without marks when map_look fails", async () => {
+  it("shows art without marks when they can't be read", async () => {
     openMap((name, _params, usual) => {
       if (name === "map_look") throw { code: "CODEC", message: "the list is damaged" };
       return usual();
@@ -571,6 +677,8 @@ describe("What the map shows", () => {
       "What is on this map can't be shown: the list is damaged",
     ]);
     expect(screen.queryByRole("list", { name: "People" })).toBeNull();
+    expect(onMap()).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Skip to the list" })).toBeNull();
   });
 
   it("shows a newer version's art at once when the old art couldn't be read", async () => {

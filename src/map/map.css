@@ -32,6 +32,7 @@
   gap: var(--crt-space-1);
 }
 .crt-map-body {
+  position: relative;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: var(--crt-space-3);
@@ -45,7 +46,8 @@
   width: 100%;
   aspect-ratio: 4 / 3;
   max-height: 70vh;
-  overflow: hidden;
+  /* Never scrolls, also not for a button out of view, or the map would leave its place. */
+  overflow: clip;
   border: 1px solid var(--crt-stone-border);
   border-radius: var(--crt-radius-control);
   background: var(--crt-stone-well);
@@ -61,6 +63,35 @@
 /* Inside, as the stage would cut it off. */
 .crt-map-canvas:focus-visible {
   outline-offset: -2px;
+}
+
+/* Moved by the stage, in the map's own pixels. The pointer goes to the canvas behind it. */
+.crt-map-marks {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  pointer-events: none;
+}
+/* Only for the keyboard and screen readers. The canvas draws the mark and the ring of its focus. */
+.crt-map-mark {
+  position: absolute;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+.crt-map-skip {
+  position: absolute;
+  top: var(--crt-space-2);
+  left: var(--crt-space-2);
+  z-index: 1;
+}
+/* Seen only while the keyboard is on it. */
+.crt-map-skip:not(:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .crt-map-sidebar {

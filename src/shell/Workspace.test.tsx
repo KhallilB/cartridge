@@ -172,14 +172,14 @@ describe("landing", () => {
     map().focus();
     fireEvent.input(map(), { target: { value: "hold" }, inputType: "insertText" });
     fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
-    fireEvent.click(await screen.findByRole("button", { name: /^Door/ }));
-    expect(screen.getByRole("button", { name: /^Door/, pressed: true })).toBeTruthy();
+    fireEvent.click(await screen.findByRole("button", { name: /^Door.*\(/ }));
+    expect(screen.getByRole("button", { name: /^Door.*\(/, pressed: true })).toBeTruthy();
 
     fireEvent.click(tool("Library"));
     fireEvent.click(await screen.findByRole("button", { name: "Open Tide Keep" }));
     await screen.findByRole("heading", { name: "Tide Keep · Original" });
     await waitFor(() => expect(map().value).toBe("Lower Stair"));
-    await screen.findByRole("button", { name: /MOSS WARDEN/ });
+    await screen.findByRole("button", { name: /MOSS WARDEN.*\(/ });
     expect(screen.queryByRole("button", { pressed: true, name: /\(\d+, \d+\)/ })).toBeNull();
   });
 });

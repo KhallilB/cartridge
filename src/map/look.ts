@@ -1,6 +1,7 @@
 import { isCount, isObj } from "../inspector/model";
 import type { ParseResult } from "../ipc/types";
 import {
+  type Direction,
   type OutcomePicture,
   type Reach,
   type RecordRef,
@@ -51,6 +52,32 @@ export const markKey = ({ record, kind, x, y, name, leads_to }: MapMark): string
 
 export const marksAt = (look: MapLook, x: number, y: number): readonly MapMark[] =>
   look.marks.filter((mark) => mark.x === x && mark.y === y);
+
+/** Top to bottom, then left to right. Those on one square keep their order. */
+export const inReadingOrder = (marks: readonly MapMark[]): readonly MapMark[] =>
+  [...marks].sort((a, b) => a.y - b.y || a.x - b.x);
+
+export type Square = Readonly<Record<"x" | "y", number>>;
+const STEPS: Readonly<Record<Direction, readonly [dx: number, dy: number]>> = {
+  up: [0, -1],
+  down: [0, 1],
+  left: [-1, 0],
+  right: [1, 0],
+};
+
+/** What someone sees each way, up to the first solid square or the map's edge. */
+export const reachSquares = (look: MapLook, at: Square, reach: Reach): readonly Square[] =>
+  reach.directions.flatMap((direction) => {
+    const [dx, dy] = STEPS[direction];
+    const seen: Square[] = [];
+    while (seen.length < reach.squares) {
+      const far = seen.length + 1;
+      const next = { x: at.x + dx * far, y: at.y + dy * far };
+      if (look.rows[next.y]?.[next.x] !== ".") break;
+      seen.push(next);
+    }
+    return seen;
+  });
 
 /** Who a click on a square picks: the first one there, or the one after whoever is picked. */
 export function nextMarkAt(

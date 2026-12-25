@@ -300,6 +300,7 @@ private let counter = Data(
     session.resume()
     try await screen.play(3)  // the game is still setting up its first picture
     let isDone = Flag()
+    defer { isDone.set() }  // or the task below would never end if a frame fails
     let drawing = Task.detached {
       var torn = 0
       while !isDone.isSet {

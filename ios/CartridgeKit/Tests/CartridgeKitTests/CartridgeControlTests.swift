@@ -250,6 +250,15 @@ import Testing
     try await waitUntil { !hand.control.isPeeking }
   }
 
+  @Test func nothingWaitsForAControlThatIsGone() async throws {
+    var hand: Hand? = Hand(isAttached: true)
+    let time = try #require(hand).time
+    _ = hand?.control.touch()
+    try await waitUntil { time.ends.count == 1 }
+    hand = nil
+    try await waitUntil { time.ends.isEmpty }
+  }
+
   @Test func aControllerThatComesOrGoesHidesTheDockAgain() {
     let hand = Hand(isAttached: true)
     _ = hand.control.touch()

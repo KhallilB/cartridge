@@ -34,6 +34,8 @@ import Observation
     (self.now, self.sleep) = (now, sleep)
   }
 
+  isolated deinit { hiding?.cancel() }
+
   // MARK: The cartridge
 
   /// `points` is how far it rises in one lift.

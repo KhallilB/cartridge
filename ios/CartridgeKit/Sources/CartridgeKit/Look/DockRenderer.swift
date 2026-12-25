@@ -1,0 +1,138 @@
+import CoreGraphics
+import Foundation
+import Metal
+import simd
+
+/// Draws the cartridge's dock over a finished picture, in the approved mock-up's light. One thread owns it.
+final class DockRenderer {
+  struct Picture {
+    /// The dock's stage, in points.
+    var frame: CGRect
+    /// 1 when the cartridge stands out, 2 when it is home.
+    var seat: Float
+    /// How many points the dock is pushed down.
+    var dip: CGFloat
+    /// 0 is gone, 1 is there.
+    var fade: Float
+    var scheme: Scheme
+  }
+
+  /// From the back to the front, and what each one's look depends on.
+  private struct Layer {
+    let pipeline: any MTLRenderPipelineState
+    /// In the dock's own size: how far under the stage's top it starts, and how high it is.
+    let top, height: CGFloat
+    var texture: (any MTLTexture)?
+    var shown: Look?
+  }
+
+  private struct Look: Equatable {
+    var width: Int
+    var seat: Float
+    var scheme: String
+  }
+
+  private let device: any MTLDevice
+  private let pasted: any MTLRenderPipelineState
+  private var layers: [Layer]
+  /// For the tests.
+  private(set) var layersDrawn = 0
+
+  static func source() throws -> String {
+    guard let file = Bundle.module.url(forResource: "Dock.metal", withExtension: "txt") else {
+      throw ControllerRenderer.Failure.noGraphics
+    }
+    return try String(contentsOf: file, encoding: .utf8)
+  }
+
+  /// Compiles its shaders, so make it off the main thread.
+  init(device: any MTLDevice) throws {
+    let library = try device.makeLibrary(source: Self.source(), options: nil)
+    func pipeline(_ name: String, isBlended: Bool = false) throws -> any MTLRenderPipelineState {
+      let plan = MTLRenderPipelineDescriptor()
+      plan.vertexFunction = library.makeFunction(name: "cover")
+      plan.fragmentFunction = library.makeFunction(name: name)
+      let colour = plan.colorAttachments[0]!
+      colour.pixelFormat = ControllerRenderer.pixelFormat
+      colour.isBlendingEnabled = isBlended
+      colour.destinationRGBBlendFactor = .oneMinusSourceAlpha
+      colour.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+      return try device.makeRenderPipelineState(descriptor: plan)
+    }
+    self.device = device
+    pasted = try pipeline("paste", isBlended: true)
+    layers = [
+      Layer(pipeline: try pipeline("dockBack"), top: 108, height: 90),
+      Layer(pipeline: try pipeline("dockFront"), top: 108, height: 90),
+    ]
+  }
+
+  /// Draws the layers whose look has changed. `ratio` is pixels a point. False when the graphics chip has no room.
+  func prepare(_ picture: Picture, ratio: CGFloat, in commands: any MTLCommandBuffer) -> Bool {
+    guard picture.fade > 0 else { return true }
+    let unit = picture.frame.width / 260
+    let width = Int((picture.frame.width * ratio).rounded())
+    // Finer than anyone can see, so a spring's last steps draw nothing.
+    let seat = (picture.seat * 2000).rounded() / 2000
+    for index in layers.indices {
+      let layer = layers[index]
+      let look = Look(width: width, seat: seat, scheme: picture.scheme.id)
+      if look == layer.shown { continue }
+      if layer.texture?.width != width {
+        layers[index].shown = nil
+        layers[index].texture = texture(width, Int((layer.height * unit * ratio).rounded()))
+      }
+      guard let texture = layers[index].texture else { return false }
+      let pass = MTLRenderPassDescriptor()
+      pass.colorAttachments[0].texture = texture
+      pass.colorAttachments[0].loadAction = .dontCare
+      guard let encoder = commands.makeRenderCommandEncoder(descriptor: pass) else { return false }
+      encoder.setRenderPipelineState(layer.pipeline)
+      var stage = Stage(picture.scheme, seat: seat, unit: Float(unit), width: width)
+      encoder.setFragmentBytes(&stage, length: MemoryLayout<Stage>.stride, index: 0)
+      encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+      encoder.endEncoding()
+      layers[index].shown = look
+      layersDrawn += 1
+    }
+    return true
+  }
+
+  /// Puts the prepared layers on what `encoder` draws.
+  func place(_ picture: Picture, ratio: CGFloat, with encoder: any MTLRenderCommandEncoder) {
+    guard picture.fade > 0 else { return }
+    let unit = picture.frame.width / 260
+    encoder.setRenderPipelineState(pasted)
+    for layer in layers {
+      guard let texture = layer.texture else { continue }
+      let x = (picture.frame.minX * ratio).rounded()
+      let y = ((picture.frame.minY + layer.top * unit + picture.dip) * ratio).rounded()
+      var from = SIMD4<Float>(Float(x), Float(y), picture.fade, 0)
+      encoder.setViewport(
+        MTLViewport(
+          originX: x, originY: y, width: Double(texture.width), height: Double(texture.height), znear: 0, zfar: 1))
+      encoder.setFragmentBytes(&from, length: MemoryLayout.stride(ofValue: from), index: 0)
+      encoder.setFragmentTexture(texture, index: 0)
+      encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+    }
+  }
+
+  /// Matches the one in Dock.metal.txt. Metal copies whole strides, so it must be as long as one.
+  private struct Stage {
+    var film, body, metal: SIMD3<Float>
+    var point, unit, seat: Float
+    var end: Float = 0
+
+    init(_ scheme: Scheme, seat: Float, unit: Float, width: Int) {
+      (film, body, metal) = (scheme.film, scheme.body, scheme.metal)
+      (point, self.unit, self.seat) = (260 * unit / Float(width), unit, seat)
+    }
+  }
+
+  private func texture(_ width: Int, _ height: Int) -> (any MTLTexture)? {
+    let plan = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: ControllerRenderer.pixelFormat, width: width, height: height, mipmapped: false)
+    (plan.usage, plan.storageMode) = ([.renderTarget, .shaderRead], .private)
+    return device.makeTexture(descriptor: plan)
+  }
+}

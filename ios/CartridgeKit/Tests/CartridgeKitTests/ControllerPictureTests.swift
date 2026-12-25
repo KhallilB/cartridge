@@ -25,6 +25,14 @@ struct Drawing {
     try #require(page()).draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
   }
 
+  /// What was drawn on `target`, which holds blue first.
+  init(_ target: any MTLTexture) {
+    self.init(width: target.width, height: target.height)
+    target.getBytes(
+      &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+    for pixel in stride(from: 0, to: bytes.count, by: 4) { bytes.swapAt(pixel, pixel + 2) }
+  }
+
   mutating func page() -> CGContext? {
     CGContext(
       data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -130,14 +138,7 @@ final class Easel {
     return drawing()
   }
 
-  func drawing() -> Drawing {
-    var drawing = Drawing(width: target.width, height: target.height)
-    target.getBytes(
-      &drawing.bytes, bytesPerRow: target.width * 4, from: MTLRegionMake2D(0, 0, target.width, target.height),
-      mipmapLevel: 0)
-    for pixel in stride(from: 0, to: drawing.bytes.count, by: 4) { drawing.bytes.swapAt(pixel, pixel + 2) }
-    return drawing
-  }
+  func drawing() -> Drawing { Drawing(target) }
 }
 
 @Suite(.enabled(if: canDraw, "this machine has no graphics")) struct LookControllerPictureTests {

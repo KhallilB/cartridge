@@ -8,6 +8,8 @@ import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
 export interface Pick {
   readonly mapId: string;
   readonly key: string;
+  /** Until they are on screen, when picked somewhere else than on the map. */
+  readonly bring?: boolean;
 }
 
 export interface MapState {
@@ -24,6 +26,8 @@ export interface MapState {
   readonly draft: readonly RecordEdit[];
   /** How often they were discarded, which half-typed text goes by. */
   readonly discards: number;
+  /** Whoever was saved last, and as which version. */
+  readonly saved: { readonly key: string; readonly as: number } | null;
 }
 
 export type MapAction =
@@ -39,7 +43,11 @@ export type MapAction =
       readonly base: FieldValue | undefined;
     }
   | { readonly type: "discard" }
-  | { readonly type: "saved"; readonly edits: readonly RecordEdit[] }
+  | {
+      readonly type: "saved";
+      readonly edits: readonly RecordEdit[];
+      readonly saved: NonNullable<MapState["saved"]>;
+    }
   /** A newer version was read, which may already have some of the changes. */
   | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
@@ -64,6 +72,7 @@ const CLOSED: MapState = {
   least: ZOOM_MIN,
   draft: [],
   discards: 0,
+  saved: null,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -78,6 +87,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         pick: null,
         draft: state.draft,
         discards: state.discards,
+        saved: state.saved,
       };
     case "pick": {
       const { pick } = action;
@@ -93,7 +103,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "discard":
       return { ...state, draft: [], discards: state.discards + 1 };
     case "saved":
-      return withDraft(state, withoutSaved(state.draft, action.edits));
+      return {
+        ...withDraft(state, withoutSaved(state.draft, action.edits)),
+        saved: action.saved,
+      };
     case "rebase":
       return withDraft(state, rebaseEdits(state.draft, action.now));
     case "follow":

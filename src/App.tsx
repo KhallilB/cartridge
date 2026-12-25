@@ -25,7 +25,9 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
+import { refKey } from "./map/look";
 import { type MapStore, createMapStore } from "./map/mapStore";
+import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -278,7 +280,14 @@ export function App({
     onNewProject: () => setOverlay("new"),
   };
 
-  const canPlay = ready?.project.capabilities.some((c) => c.kind === "playtest" && c.available);
+  const can = (kind: string) =>
+    ready?.project.capabilities.some((c) => c.kind === kind && c.available) === true;
+  const canPlay = can("playtest");
+  // Leaving the map has asked about its changes already, and those in Records stay there.
+  const showOnMap = (mapId: string, record: RecordRef) => {
+    heldMap.store.dispatch({ type: "pick", pick: { mapId, key: refKey(record), bring: true } });
+    openTool("map", { focus: true });
+  };
   const loadLatest = async () => {
     layout.openDock();
     await reloadRef.current?.();
@@ -329,6 +338,7 @@ export function App({
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}
+        onShowOnMap={can("map_view") ? showOnMap : undefined}
       />
     ) : (
       <SlimAlert tone="info" title={`${selection.label ?? selection.entityId}:`}>
@@ -436,6 +446,9 @@ export function App({
                   onCommitted={commits.onCommitted}
                   onNotify={notify}
                   onSelectLinkedEntity={openEntity}
+                  onLoadLatest={
+                    canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
+                  }
                 />
               }
               onSelectEntity={(next) => {

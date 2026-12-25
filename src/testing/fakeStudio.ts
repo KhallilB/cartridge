@@ -118,11 +118,10 @@ const personView = (record: EntityRecord) => {
   const mark = fakePeople.find(({ record: { id } }) => id === record.id);
   const isLost = !mark?.linked && Number(sight?.value) > 0;
   const square = { x: Number(x?.value), y: Number(y?.value) };
-  const map = { schema_id: "maps", id: "lower" };
   const at = { x_field: "x", y_field: "y", reach_field: "sight" };
   const squares = Number(sight?.value);
   const reach = squares > 0 && mark?.reach ? { ...mark.reach, squares } : null;
-  const place = { map, map_name: "Lower Stair", ...square, ...at, reach };
+  const place = { map: mark?.map, map_name: mark?.map_name, ...square, ...at, reach };
   return {
     record,
     names: {},
@@ -170,7 +169,9 @@ const enemyView = (record: EntityRecord) => ({
 });
 
 const labelOf = ({ schema_id, id, fields }: EntityRecord) =>
-  schema_id === "rooms" ? (ROOMS[Number(id)] ?? id) : String(fields.name?.value ?? id);
+  schema_id === "rooms"
+    ? (ROOMS[Number(id)] ?? id)
+    : String(fields.name?.value ?? fakePeople.find(({ record }) => record.id === id)?.name ?? id);
 
 const levelOffset = (entityId: string) => ENEMY_BASE + Number(entityId) * ENEMY_STRIDE;
 

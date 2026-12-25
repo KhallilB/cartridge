@@ -8,7 +8,11 @@ import type { RecordView } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
 import type { ConnectionState } from "../state/studioStore";
 import { SlimAlert } from "../ui/SlimAlert";
-import { type InspectorNotice, SchemaInspector } from "./SchemaInspector";
+import {
+  type InspectorNotice,
+  SchemaInspector,
+  type SchemaInspectorProps,
+} from "./SchemaInspector";
 import { recordLabel } from "./model";
 import { readRecord } from "./readRecords";
 import { useListedName } from "./useListedName";
@@ -38,6 +42,7 @@ export function SelectedRecord({
   agentFocus,
   followAgent,
   canFollow,
+  onShowOnMap,
   title,
 }: {
   readonly ready: Extract<ConnectionState, { status: "ready" }>;
@@ -52,6 +57,7 @@ export function SelectedRecord({
   readonly agentFocus: AgentFocus | null;
   readonly followAgent: boolean;
   readonly canFollow?: () => boolean;
+  readonly onShowOnMap?: SchemaInspectorProps["onShowOnMap"];
   /** Shown until the list says what it calls this record. Null when an agent picked it. */
   readonly title: string | null;
 }) {
@@ -108,6 +114,7 @@ export function SelectedRecord({
       agentFocus={agentFocus}
       followAgent={followAgent}
       canFollow={canFollow}
+      onShowOnMap={onShowOnMap}
       onCommitted={onReload}
       onBeforeCommit={onBeforeCommit}
       onReload={onReload}

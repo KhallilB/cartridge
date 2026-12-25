@@ -24,7 +24,7 @@ type Params = Record<string, unknown>;
 type Answer = (name: string, params: Params, usual: () => Promise<unknown>) => unknown;
 
 /** The made-up game's maps. `answer` can replace any reply. */
-function openMap(answer: Answer = (_name, _params, usual) => usual()) {
+function openMap(answer: Answer = (_name, _params, usual) => usual(), store = createMapStore()) {
   const { client: fake } = createFakeStudio();
   const invokeCommand = vi.fn(async (name: string, params: Params) =>
     answer(name, params, () => fake.invokeCommand(name, params)),
@@ -33,7 +33,6 @@ function openMap(answer: Answer = (_name, _params, usual) => usual()) {
     pictureReply(ids.map(() => 1)),
   );
   const client: StudioClient = { ...fake, invokeCommand, pictures };
-  const store = createMapStore();
   const onSelectLinkedEntity = vi.fn();
   const onLeave = vi.fn((run: () => void) => run());
   const viewer = (headRev: number) => (
@@ -124,6 +123,53 @@ async function chooseMap(typed: string, name: string) {
 }
 
 describe("Picking on a map", () => {
+  it.each(["art", "marks"])(
+    "shows someone picked elsewhere in the view you left, when the map's %s come last",
+    async (last) => {
+      const tell: (() => void)[] = [];
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(readonly run: () => void) {}
+          observe(el: Element) {
+            if (el.matches(".crt-map-stage")) tell.push(this.run);
+          }
+          unobserve() {}
+          disconnect() {}
+        },
+      );
+      stubStageSize(0, 0);
+      const store = createMapStore();
+      const camera = { cx: 170, cy: 100, zoom: 8 };
+      const pick = { mapId: "lower", key: "people#lower:1", bring: true };
+      store.dispatch({ type: "pick", pick });
+      store.dispatch({ type: "rest", mapId: "lower", camera, least: 0.5 });
+      store.dispatch({ type: "follow", follow: "free" });
+      let release = () => {};
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      openMap(async (name, params, usual) => {
+        const isArt = name === "entity_get" && params.schema_id === "maps";
+        if (last === "art" ? isArt : name === "map_look") await held;
+        return usual();
+      }, store);
+      await act(() => new Promise((done) => setTimeout(done, 20)));
+      expect(picked()).toEqual([]);
+      release();
+      await waitFor(() => expect(picked()).toEqual(["MOSS WARDEN"]));
+      expect(store.getSnapshot().camera).toEqual(camera);
+      stubStageSize(400, 300);
+      act(() => {
+        for (const run of tell) run();
+      });
+      const { cx = 0, cy = 0, zoom } = store.getSnapshot().camera ?? {};
+      expect(zoom).toBe(8);
+      expect(Math.abs(cx - 2.5 * METATILE_PX)).toBeLessThanOrEqual(25 - 8);
+      expect(Math.abs(cy - 4.5 * METATILE_PX)).toBeLessThanOrEqual(18.75 - 8);
+    },
+  );
+
   it("keeps the map open when someone is picked from the list", async () => {
     const { onSelectLinkedEntity } = openMap();
     const map = await canvas();
@@ -201,6 +247,37 @@ describe("Picking on a map", () => {
     const before = camera();
     fireEvent.click(await canvas(), { clientX: 1, clientY: 160 });
     expect(camera()).toBe(before);
+  });
+
+  it("brings someone picked elsewhere into view once they are on screen, and only then", async () => {
+    let arrive = () => {};
+    const { store, showVersion } = openMap((name, params, usual) => {
+      if (name !== "map_look" || params.rev !== 1) return usual();
+      return new Promise((resolve) => {
+        arrive = () => resolve(usual());
+      });
+    });
+    const camera = () => store.getSnapshot().camera;
+    const pick = (key: string, bring: boolean) =>
+      act(() => store.dispatch({ type: "pick", pick: { mapId: "lower", key, bring } }));
+    await row(/MOSS WARDEN/);
+    for (let i = 0; i < 4; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(camera()).toEqual({ cx: 96, cy: 64, zoom: 4 });
+    pick("people#gone", true);
+    expect([camera()?.cx, picked()]).toEqual([96, []]);
+    pick("people#lower:1", false);
+    expect(camera()?.cx).toBe(96);
+    pick("people#lower:1", true);
+    expect(camera()).toEqual({ cx: 80, cy: 64, zoom: 4 });
+    // Once is enough: the map is yours to move again, also through a new version.
+    for (let i = 0; i < 9; i++)
+      fireEvent.keyDown(screen.getByLabelText(/^Map of/), { key: "ArrowRight", shiftKey: true });
+    const mine = camera();
+    expect(mine?.cx).toBeGreaterThan(100);
+    showVersion(1);
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    await act(async () => arrive());
+    expect(camera()).toEqual(mine);
   });
 
   it("lists everyone on this map when nothing is picked", async () => {
@@ -768,7 +845,8 @@ describe("What the map shows", () => {
     });
     expect(await canvas("Hold")).toBeTruthy();
     expect((await canvas("Hold")).getAttribute("aria-label")).toContain("6 by 4 squares");
-    expect(rows(/MOSS WARDEN/)).toEqual([]);
+    // On Lower Stair only.
+    expect(rows(/Person 3/)).toEqual([]);
   });
 
   it("shows no other map while the one just chosen loads", async () => {

@@ -1,4 +1,4 @@
-import { type CSSProperties, useRef, useState } from "react";
+import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
@@ -9,6 +9,7 @@ import { factsOf, withoutFacts } from "./facts";
 import {
   type Outcome,
   type PreviewRecord,
+  type Shared,
   isOnlyChoice,
   isStillThere,
   memberName,
@@ -44,6 +45,8 @@ export interface RecordChangeProps
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
   readonly onChange: (field: string, value: FieldValue) => void;
+  /** What to show under the number of others who change too. */
+  readonly others?: (shared: Shared) => ReactNode;
 }
 
 /** More than this get a smaller picture above them. */
@@ -187,6 +190,7 @@ export function RecordChange(p: RecordChangeProps) {
                 // biome-ignore lint/suspicious/noArrayIndexKey: the problem, then the shared list.
                 <p key={i}>{text}</p>
               ))}
+              {live.shared && p.others?.(live.shared)}
             </div>
           )}
           {unplaced && (

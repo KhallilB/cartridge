@@ -93,6 +93,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let clear: Rect = map;
   let density = 1;
   let target: Camera | null = null;
+  /** To be shown once the stage has a size, if they are still picked by then. */
+  let wanted: MapMark | null = null;
   let motion: Motion | null = null;
   let shown: Camera | null = null;
   let raf = 0;
@@ -242,6 +244,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     letGo();
     const held = target ?? store.getSnapshot().camera;
     aim(isWhole() || !held ? whole() : keep(held));
+    if (wanted) bring(wanted);
   };
   const measure = () => {
     if (!box.clientWidth || !box.clientHeight) return;
@@ -272,6 +275,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const bring = (mark: MapMark) => {
     letGo();
+    wanted = target ? null : mark;
     // Everyone is already in view on the whole map, which must stay whole.
     if (!target || !scene || isWhole()) return;
     const painted = grow(markRect(mark, scene.sprites), RINGS_PX / target.zoom);
@@ -284,6 +288,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const { width: w, height: h } = next.art;
       const resized = map.w !== w || map.h !== h;
       given = next;
+      if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
       map = { x: 0, y: 0, w, h };
       refresh(resized);
     },

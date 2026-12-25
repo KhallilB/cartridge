@@ -11,8 +11,16 @@ const open: MapState = {
   least: 0.5,
   draft: [],
   discards: 0,
+  saved: null,
 };
-const whole = { follow: "whole", camera: null, least: 0.5, draft: [], discards: 0 };
+const whole = {
+  follow: "whole",
+  camera: null,
+  least: 0.5,
+  draft: [],
+  discards: 0,
+  saved: null,
+};
 
 describe("mapReducer", () => {
   it("drops the pick when a map opens", () => {
@@ -39,7 +47,11 @@ describe("mapReducer", () => {
     expect(changed.draft).toEqual(draft);
     expect(mapReducer(changed, { type: "openMap", mapId: "hold" }).draft).toBe(changed.draft);
     expect(mapReducer(changed, { type: "clearPick" }).draft).toBe(changed.draft);
-    expect(mapReducer(changed, { type: "saved", edits: draft }).draft).toEqual([]);
+    const saved = { key: "people#1", as: 4 };
+    const after = mapReducer(changed, { type: "saved", edits: draft, saved });
+    expect(after.draft).toEqual([]);
+    // Who was saved, and as which version, is still true once another map is open.
+    expect(mapReducer(after, { type: "openMap", mapId: "hold" }).saved).toBe(saved);
     expect(mapReducer(changed, { type: "discard" }).draft).toEqual([]);
     // Half-typed text is in no draft, but goes too.
     expect(mapReducer(open, { type: "discard" }).discards).toBe(open.discards + 1);

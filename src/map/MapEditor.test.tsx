@@ -27,8 +27,10 @@ async function openMap(
   answer: Answer = (_n, _p, usual) => usual(),
   edit = true,
   isQuiet = () => false,
+  play = false,
 ) {
-  const capabilities = ["map_view", "entity_read", "entity_edit", "byte_diff"].map((kind) => ({
+  const kinds = ["map_view", "entity_read", "entity_edit", "byte_diff"];
+  const capabilities = [...kinds, ...(play ? ["playtest"] : [])].map((kind) => ({
     kind,
     available: kind !== "entity_edit" || edit,
     reason: kind === "entity_edit" && !edit ? "This build of the game is unknown" : null,
@@ -113,6 +115,35 @@ const hold = () => {
   });
   return { held, release: () => act(async () => release()) };
 };
+/** Says that whoever is on Hold shares the fight of MOSS WARDEN. */
+const TWO_FIGHTERS = ["lower:1", "hold:1"].map((id) => ({ schema_id: "people", id }));
+const withShared =
+  (records = TWO_FIGHTERS): Answer =>
+  async (name, _params, usual) => {
+    const reply = (await usual()) as { records: Record<string, unknown>[] };
+    if (name !== "change_preview") return reply;
+    const shared = { text: "Also changes 1 other person", records };
+    const say = (view: unknown) => view && { ...(view as object), shared };
+    return {
+      ...reply,
+      records: reply.records.map((record) =>
+        record.schema_id === "enemies"
+          ? { ...record, before: say(record.before), after: say(record.after) }
+          : record,
+      ),
+    };
+  };
+/** From version 1 on, this game can't do that any more. */
+const losing =
+  (lost: string): Answer =>
+  async (name, _params, usual) => {
+    type Can = { readonly kind: string };
+    const reply = (await usual()) as { project: { head_rev: number }; capabilities: Can[] };
+    if (name !== "project_get" || reply.project.head_rev === 0) return reply;
+    const off = { available: false, reason: "This version can't" };
+    const capabilities = reply.capabilities.map((c) => (c.kind === lost ? { ...c, ...off } : c));
+    return { ...reply, capabilities };
+  };
 const PERSON = { schema_id: "people", entity_id: "lower:1" };
 const FIGHT = { schema_id: "enemies", entity_id: "0" };
 
@@ -1182,5 +1213,347 @@ describe("A new version", () => {
     expect(await box("In battle", "Level")).toBe(input);
     expect(input.value).toBe("20");
     expect(document.activeElement).toBe(input);
+  });
+});
+
+describe("Between the map and Records", () => {
+  const heading = (name: string) => screen.findByRole("heading", { name });
+  const openButton = async (block: "On the map" | "In battle") =>
+    block === "In battle"
+      ? within(await part(block)).getByRole("button", { name: "Open record" })
+      : (screen.getAllByRole("button", { name: "Open record" })[0] as HTMLElement);
+  /** Level 12 on another record, left unsaved in Records. */
+  async function editInRecords() {
+    await openRecord(/Lantern Bat/);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Level" }), {
+      target: { value: "12" },
+    });
+    await says("1 change, not saved");
+  }
+
+  it("opens the person's record, and asks first if Records has unsaved changes", async () => {
+    await openMap();
+    await editInRecords();
+    fireEvent.click(rail("Map"));
+    await pick();
+    await type("On the map", "Sight", "6");
+    const open = await openButton("On the map");
+    open.focus();
+    fireEvent.click(open);
+    // Both are lost, and it asks about them together.
+    const question = within(await screen.findByRole("dialog", { name: "Discard unsaved edits?" }));
+    expect(question.getByText(/this record and your changes on the map/)).toBeTruthy();
+    fireEvent.click(question.getByRole("button", { name: "Keep editing" }));
+    await noQuestion();
+    expect((await box("On the map", "Sight")).value).toBe("6");
+    await waitFor(() => expect(document.activeElement).toBe(open));
+    fireEvent.click(open);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    expect(await screen.findByRole("form", { name: "People record" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "MOSS WARDEN" })).toBeTruthy();
+    await noQuestion();
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("opens the record behind the person too", async () => {
+    await openMap();
+    await pick();
+    fireEvent.click(await openButton("In battle"));
+    await heading("Moss Guard");
+    expect(questions()).toEqual([]);
+  });
+
+  /** Opens a person in Records, by the way there is from the map. */
+  async function openPerson(name = "MOSS WARDEN") {
+    if (!pickedName()) fireEvent.click(await row(new RegExp(name)));
+    fireEvent.click(await openButton("On the map"));
+    return screen.findByRole("button", { name: "Show on map" });
+  }
+
+  it("opens the person on the map from Records", async () => {
+    await openMap();
+    await openPerson("Person 3");
+    fireEvent.click(rail("Map"));
+    fireEvent.click(await waitFor(() => mark("MOSS WARDEN") ?? Promise.reject()));
+    fireEvent.click(rail("Records"));
+    // Records has changes too, which stay there, so there is nothing to ask.
+    fireEvent.change(await screen.findByRole("textbox", { name: "Sight" }), {
+      target: { value: "3" },
+    });
+    await says("1 change, not saved");
+    const show = await screen.findByRole("button", { name: "Show on map" });
+    show.focus();
+    fireEvent.click(show);
+    await waitFor(() => expect(pickedName()).toBe("Person 3"));
+    expect(questions()).toEqual([]);
+    await waitFor(() => expect(document.activeElement).toBe(button("‹ On this map")));
+    fireEvent.click(rail("Records"));
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Sight" }).value).toBe("3");
+  });
+
+  it("opens another map to show whoever is on it", async () => {
+    await openMap();
+    await openRecord(/#hold:1/);
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    await waitFor(() => expect(pickedName()).toBe("MOSS WARDEN"));
+    expect(screen.getByLabelText(/^Map of Hold/)).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(button("‹ On this map")));
+  });
+
+  it.each(["the person", "the map"])(
+    "picks nobody else when %s is gone, or the marks still load",
+    async (gone) => {
+      const gate = hold();
+      let isGone = false;
+      await openMap(async (name, params, usual) => {
+        const reply = (await usual()) as { items: { id: string }[]; look: { marks: object[] } };
+        if (!isGone || params.map_id === "lower") return reply;
+        if (name === "map_look") {
+          await gate.held;
+          return { ...reply, look: { ...reply.look, marks: reply.look.marks.slice(1) } };
+        }
+        if (gone === "the map" && name === "entity_search" && params.schema_id === "maps")
+          return { ...reply, items: reply.items.filter(({ id }) => id !== "hold"), total: 1 };
+        return reply;
+      });
+      await openRecord(/#hold:1/);
+      const show = await screen.findByRole("button", { name: "Show on map" });
+      isGone = true;
+      fireEvent.click(show);
+      await screen.findByLabelText(gone === "the map" ? /^Map of Lower/ : /^Map of Hold/);
+      expect(pickedName()).toBeUndefined();
+      await gate.release();
+      await row(gone === "the map" ? /MOSS WARDEN/ : /^Door/);
+      expect(pickedName()).toBeUndefined();
+      expect(document.activeElement).not.toBe(document.body);
+    },
+  );
+
+  it("offers no Show on map once maps can't be shown", async () => {
+    const { saveElsewhere } = await openMap(losing("map_view"));
+    await openPerson();
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Show on map" })).toBeNull());
+    expect(screen.getByRole("heading", { name: "MOSS WARDEN" })).toBeTruthy();
+  });
+
+  it("offers no Show on map for a record that isn't on one", async () => {
+    await openMap();
+    await openRecord(/Lantern Bat/);
+    await heading("Lantern Bat");
+    expect(screen.queryByRole("button", { name: "Show on map" })).toBeNull();
+  });
+});
+
+describe("Others who change too", () => {
+  const linked = async () =>
+    [...(await part("In battle")).querySelectorAll(".crt-result-said button")].map(
+      (link) => link.textContent,
+    );
+
+  it("says when a change reaches others, and links to them but not to the person themselves", async () => {
+    const { calls } = await openMap(withShared());
+    await pick();
+    expect(within(await part("In battle")).getByText("Also changes 1 other person")).toBeTruthy();
+    // Both go by the name of the one fight they share.
+    const other = "MOSS WARDEN, Hold, 3 across, 1 down";
+    await waitFor(async () => expect(await linked()).toEqual([other]));
+    await type("In battle", "Level", "20");
+    await says("1 change, not saved");
+    expect(await linked()).toEqual([other]);
+    const go = () => fireEvent.click(button(other));
+    go();
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+    await noQuestion();
+    expect(pickedName()).toBe("MOSS WARDEN");
+    go();
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    expect(await screen.findByLabelText(/^Map of Hold/)).toBeTruthy();
+    await waitFor(() => expect(pickedName()).toBe("MOSS WARDEN"));
+    await noQuestion();
+    await waitFor(() => expect(document.activeElement).toBe(button("‹ On this map")));
+    // And the same way back.
+    await waitFor(async () =>
+      expect(await linked()).toEqual(["MOSS WARDEN, Lower Stair, 2 across, 4 down"]),
+    );
+    // A map is never read to find a name.
+    const asked = calls.filter(([name]) => name === "change_preview");
+    expect(JSON.stringify(asked)).not.toContain("maps");
+  });
+
+  it("knows whoever is picked when they are listed under another map", async () => {
+    // Hold shows the people of Lower Stair, so MOSS WARDEN is there under another id.
+    const listed = [
+      { schema_id: "people", id: "lower:1" },
+      { schema_id: "people", id: "lower:3" },
+    ];
+    const say = withShared(listed);
+    type View = { outcome: { main: { title: { text: string } }; place: object } };
+    await openMap(async (name, params, usual) => {
+      const reply = (await say(name, params, usual)) as {
+        records: { entity_id: string; before: View; after: View | null }[];
+      };
+      if (name !== "change_preview") return reply;
+      const asMoss = (view: View) => ({
+        ...view,
+        shared: { text: "Also changes 1 other map", records: [{ schema_id: "maps", id: "lower" }] },
+        outcome: {
+          ...view.outcome,
+          main: { ...view.outcome.main, title: { text: "MOSS WARDEN", field: null } },
+          place: { ...view.outcome.place, x: 2, y: 4 },
+        },
+      });
+      const records = reply.records.map((r) =>
+        r.entity_id === "hold:1" ? { ...r, before: asMoss(r.before) } : r,
+      );
+      return { ...reply, records };
+    });
+    await openRecord(/#hold:1/);
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    await waitFor(async () =>
+      expect(await linked()).toEqual(["Person 3, Lower Stair, 8 across, 3 down"]),
+    );
+  });
+
+  it("links to nobody when they can't be read, and still says so", async () => {
+    const say = withShared();
+    await openMap((name, params, usual) => {
+      const { edits } = params as { edits?: { entity_id: string }[] };
+      if (name === "change_preview" && edits?.some(({ entity_id }) => entity_id === "hold:1"))
+        throw { code: "CODEC", message: "damaged" };
+      return say(name, params, usual);
+    });
+    await pick();
+    expect(within(await part("In battle")).getByText("Also changes 1 other person")).toBeTruthy();
+    await act(() => new Promise((done) => setTimeout(done, 100)));
+    expect(await linked()).toEqual([]);
+  });
+});
+
+describe("Loading what was saved", () => {
+  const RESTARTS = "This restarts from the last in-game save.";
+  const offer = () => sidebar().queryByRole("button", { name: "Load this version" });
+  async function saveSight(value: string) {
+    await type("On the map", "Sight", value);
+    await save();
+  }
+  async function start(play = true, answer?: Answer) {
+    const studio = await openMap(answer, true, undefined, play);
+    if (play) {
+      const game = within(document.getElementById("ws-dock") as HTMLElement);
+      fireEvent.click(await game.findByRole("button", { name: "Play" }));
+      await waitFor(() => expect(studio.runningRev()).toBe(0));
+    }
+    await pick();
+    return studio;
+  }
+
+  it("offers Load this version until it is loaded, and says it restarts from the last in-game save", async () => {
+    const { runningRev } = await start();
+    expect(offer()).toBeNull();
+    await saveSight("6");
+    await waitFor(() => expect(offer()).toBeTruthy());
+    expect(sidebar().getByText("Saved as v1")).toBeTruthy();
+    expect(sidebar().getByText(RESTARTS)).toBeTruthy();
+    offer()?.focus();
+    fireEvent.click(offer() as HTMLElement);
+    await waitFor(() => expect(offer()).toBeNull());
+    expect(runningRev()).toBe(1);
+    expect(sidebar().queryByText(RESTARTS)).toBeNull();
+    expect(sidebar().getByText("No changes")).toBeTruthy();
+    // The game takes it, to be played.
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("offers nothing to load while there is something newer to save, and then loads that", async () => {
+    const { runningRev } = await start();
+    await saveSight("6");
+    await waitFor(() => expect(offer()).toBeTruthy());
+    await type("On the map", "Sight", "7");
+    await says("1 change, not saved");
+    expect(offer()).toBeNull();
+    await save();
+    await waitFor(() => expect(offer()).toBeTruthy());
+    expect(sidebar().getByText("Saved as v2")).toBeTruthy();
+    fireEvent.click(offer() as HTMLElement);
+    await waitFor(() => expect(offer()).toBeNull());
+    expect(runningRev()).toBe(2);
+  });
+
+  it("offers nothing to load once someone saves a later version, which it would load", async () => {
+    const { saveElsewhere } = await start();
+    await saveSight("5");
+    await waitFor(() => expect(offer()).toBeTruthy());
+    offer()?.focus();
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(versionShown()).toBe("v2"));
+    await says("No changes");
+    expect(offer()).toBeNull();
+    expect(document.activeElement).toBe(sidebar().getByText("No changes"));
+  });
+
+  it("offers nothing to load where the game can't be played", async () => {
+    await start(false);
+    await saveSight("6");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("No changes");
+    expect(offer()).toBeNull();
+    expect(sidebar().queryByText(RESTARTS)).toBeNull();
+  });
+
+  /** Picks MOSS WARDEN again, on the map. */
+  const comeBack = async () => {
+    fireEvent.click(await waitFor(() => mark("MOSS WARDEN") ?? Promise.reject()));
+    await waitFor(() => expect(pickedName()).toBe("MOSS WARDEN"));
+    await part("On the map");
+  };
+
+  it("offers it again when you come back to them, while it is still true", async () => {
+    const { runningRev } = await start();
+    await saveSight("6");
+    await waitFor(() => expect(offer()).toBeTruthy());
+    fireEvent.click(mark("Person 3"));
+    await waitFor(() => expect(pickedName()).toBe("Person 3"));
+    await says("No changes");
+    expect(offer()).toBeNull();
+    fireEvent.click(rail("Records"));
+    fireEvent.click(rail("Map"));
+    await comeBack();
+    await waitFor(() => expect(offer()).toBeTruthy());
+    expect(sidebar().getByText("Saved as v1")).toBeTruthy();
+    fireEvent.click(offer() as HTMLElement);
+    await waitFor(() => expect(offer()).toBeNull());
+    expect(runningRev()).toBe(1);
+  });
+
+  it("doesn't offer it when you come back after someone saved a later version", async () => {
+    const { saveElsewhere } = await start();
+    await saveSight("5");
+    await waitFor(() => expect(offer()).toBeTruthy());
+    fireEvent.click(mark("Person 3"));
+    await saveElsewhere("rooms", "0", { light: u8(9) });
+    await waitFor(() => expect(versionShown()).toBe("v2"));
+    await comeBack();
+    await says("No changes");
+    expect(offer()).toBeNull();
+  });
+
+  it("offers nothing to load once the new version can't be played", async () => {
+    const { runningRev } = await start(true, losing("playtest"));
+    await saveSight("6");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("No changes");
+    // The old one still runs.
+    expect(runningRev()).toBe(0);
+    expect(offer()).toBeNull();
+  });
+
+  it("offers nothing to load while no game runs", async () => {
+    await openMap(undefined, true, undefined, true);
+    await pick();
+    await saveSight("6");
+    await waitFor(() => expect(versionShown()).toBe("v1"));
+    await says("No changes");
+    expect(offer()).toBeNull();
   });
 });

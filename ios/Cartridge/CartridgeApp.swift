@@ -1,0 +1,100 @@
+import CartridgeKit
+import SwiftUI
+
+@main struct CartridgeApp: App {
+  @State private var player = Player()
+  @Environment(\.scenePhase) private var phase
+
+  var body: some Scene {
+    WindowGroup {
+      GameScreen(player: player).task { await player.open() }
+    }
+    .onChange(of: phase, initial: true) { old, new in
+      if new == .active {
+        player.cameToFront()
+      } else if old == .active {
+        // The app is also inactive for a moment as it starts, with nothing to leave.
+        player.left()
+      }
+    }
+  }
+}
+
+/// The game on this phone, and what must start and stop with it.
+@Observable final class Player {
+  enum State {
+    case opening, noGames
+    case failed(String)
+    case open(GameSession, GamePicture)
+  }
+
+  private(set) var state = State.opening
+  @ObservationIgnored private var isInFront = false
+
+  private var session: GameSession? {
+    if case .open(let session, _) = state { session } else { nil }
+  }
+
+  func open() async {
+    guard session == nil else { return }
+    guard let place = Bundle.main.url(forResource: "play-test", withExtension: nil) else { return state = .noGames }
+    state = .opening
+    do {
+      let picture = try await GamePicture.make()
+      let session = try GameSession(game: Data(contentsOf: place), files: SaveFiles(folder: Self.folder))
+      picture.start(session)
+      state = .open(session, picture)
+      if isInFront { playOn() }
+    } catch {
+      state = .failed(Self.words(for: error))
+    }
+  }
+
+  private static var folder: URL {
+    #if DEBUG
+      // Each test brings a folder of its own.
+      if let folder = ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"] { return URL(filePath: folder) }
+    #endif
+    return .applicationSupportDirectory.appending(path: "Games/play-test")
+  }
+
+  private static func words(for error: any Error) -> String {
+    let isFull =
+      (error as? SaveFiles.Failure) == .system(ENOSPC) || (error as? CocoaError)?.code == .fileWriteOutOfSpace
+    if isFull { return "This iPhone is full, so your save can't be kept safe. Free some space, then try again." }
+    if error is GameCoreError { return "The game couldn't start." }
+    return "Your save can't be read right now. The game won't start without it."
+  }
+
+  private func playOn() {
+    guard isInFront else { return }
+    session?.resume()
+  }
+
+  func cameToFront() {
+    isInFront = true
+    if session?.state == .paused(.leftApp) { playOn() }
+  }
+
+  func left() {
+    isInFront = false
+    session?.leaveForeground()
+    follow()
+  }
+
+  /// Drawing and the screen's own sleep go with the game, whatever stopped or started it.
+  func follow() {
+    guard case .open(let session, let picture) = state else { return }
+    let isPlaying = session.state == .playing
+    picture.isPlaying = isPlaying
+    UIApplication.shared.isIdleTimerDisabled = isPlaying
+  }
+
+  #if DEBUG
+    /// What the tests read.
+    var report: String {
+      guard case .open(let session, let picture) = state else { return "" }
+      return "\(picture.dot) frames=\(session.framesPlayed)"
+    }
+  #endif
+}

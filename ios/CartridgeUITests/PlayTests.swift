@@ -138,13 +138,23 @@ final class PlayTests: XCTestCase {
       self.app.typeKey(.rightArrow, modifierFlags: [])
       return self.report("x") > start
     }
+
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    wait("a typed key plays on") {
+      self.app.typeKey(.rightArrow, modifierFlags: [])
+      return !self.text("Paused").exists
+    }
+    waitUntilPlaying()
   }
 
   @MainActor func testAControllerMovesTheDotAndPausesWhenItLeaves() {
     open("-pretend-controller")
     waitUntilPlaying()
+    let above = app.images["Game"].frame
     app.buttons["Attach"].tap()
     wait("the keys make room") { !self.app.buttons["Right"].exists }
+    wait("the picture moves into their room") { self.app.images["Game"].frame.minY > above.minY }
     XCTAssert(app.buttons["Pause"].exists)
     let start = report("x")
     app.buttons["Hold Right"].tap()

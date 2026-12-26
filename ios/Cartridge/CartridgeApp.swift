@@ -117,6 +117,9 @@ import SwiftUI
   func open() async {
     // Two sessions on one game's files would cost the player a save.
     guard session == nil, !isOpening else { return }
+    #if DEBUG || METER
+      if let answer = await momentAnswer() { return state = .failed(answer) }
+    #endif
     guard Self.game != nil else { return state = .noGames }
     (state, isOpening) = (.opening, true)
     defer { isOpening = false }

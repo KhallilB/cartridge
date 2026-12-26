@@ -85,7 +85,7 @@ import Testing
     let free: PadButton = job == a ? .east : .south
     #expect(desk.menu.button(for: job) == free)
     let name = ControlsMenu.title(job), button = free.rawValue.capitalized
-    #expect(desk.menu.sayings == ["This controller has no button for \(name), so \(name) is now on \(button)."])
+    #expect(desk.menu.sayings == ["\(name) had no button on this controller, so \(name) is now on \(button)."])
     #expect(desk.menu.isNewsInView)
     desk.menu.close()
     desk.menu.open()
@@ -130,6 +130,70 @@ import Testing
     #expect(desk.map == expected && desk.menu.button(for: a) == .north, "A's own change is saved too")
   }
 
+  /// A and B were put on L3 and R3, which this controller may lack.
+  private func borrowing(_ jobs: [(ControllerMap.Job, PadButton)]) -> Desk {
+    desk(without: Set(jobs.map(\.1))) {
+      for (job, button) in jobs { $0.controls.settings["DualSense"].give(button, to: job) }
+    }
+  }
+
+  @Test(arguments: [(ControllerMap.Job.key(.a), PadButton.east), (.key(.b), .south)])
+  func theKeyWhoseButtonIsTakenGetsTheBorrowedOneAndKeepsIt(job: ControllerMap.Job, lent: PadButton) {
+    let desk = borrowing([(job, .l3)])
+    #expect(desk.menu.button(for: job) == lent)
+    desk.menu.choose(job)
+    desk.tap(.r1)
+    let button = lent.rawValue.capitalized
+    #expect(desk.menu.button(for: job) == .r1 && desk.menu.button(for: r) == lent)
+    #expect(desk.menu.sayings.last == "R1 was R. R is now on \(button).")
+    attach(2, to: desk, without: [])
+    #expect(desk.menu.button(for: job) == .r1 && desk.menu.button(for: r) == lent, "on the other controller too")
+  }
+
+  @Test func withBothBorrowingTheOtherOneStaysWhereItIsOrTradesPlaces() {
+    let desk = borrowing([(a, .l3), (b, .r3)])
+    #expect(desk.menu.button(for: a) == .south && desk.menu.button(for: b) == .east)
+    desk.menu.choose(a)
+    desk.tap(.r1)
+    #expect(desk.menu.button(for: r) == .south && desk.menu.button(for: b) == .east && desk.map.button(for: b) == .r3)
+    let other = borrowing([(a, .l3), (b, .r3)])
+    other.menu.choose(a)
+    other.tap(.east)
+    #expect(other.menu.button(for: a) == .east && other.menu.button(for: b) == .south)
+    #expect(other.map.button(for: b) == .r3 && other.menu.sayings.last == "East was B. B is now on South.")
+  }
+
+  @Test func pressingTheButtonAKeyBorrowsMakesItItsOwnAndMovesNothing() {
+    let desk = borrowing([(a, .l3)])
+    var expected = desk.map
+    desk.menu.choose(a)
+    desk.tap(.east)
+    expected.give(.east, to: a)
+    #expect(desk.map == expected && desk.menu.sayings == ["A is now on East."])
+  }
+
+  @Test func xboxOrderLeavesNoKeyWithoutAButtonWhileBBorrows() {
+    let desk = desk(without: [.l3]) {
+      for (job, button) in [(b, PadButton.l3), (a, .west), (r, .east)] {
+        $0.controls.settings["DualSense"].give(button, to: job)
+      }
+    }
+    #expect(desk.menu.button(for: b) == .south)
+    desk.menu.isXboxOrder = true
+    #expect(desk.menu.isXboxOrder && desk.menu.button(for: r) == .west)
+  }
+
+  /// A gave its button to a key that had none, and the app was opened again.
+  @Test func whatIsSaidOfABorrowedButtonIsTrueOnAControllerWithEveryButton() {
+    let desk = desk(without: [.options])
+    desk.menu.choose(.key(.select))
+    desk.tap(.east)
+    desk.menu.close()
+    attach(2, to: desk, without: [])
+    desk.menu.open()
+    #expect(desk.menu.sayings == ["A had no button on this controller, so A is now on West."])
+  }
+
   @Test func aBorrowedButtonStaysPutWhenAnotherOneIsFreed() {
     let desk = desk(without: [.l3]) {
       $0.controls.settings["DualSense"].give(.l3, to: a)
@@ -150,7 +214,7 @@ import Testing
     desk.tap(.north)
     desk.menu.reset()
     #expect(desk.map == .nintendo && desk.menu.button(for: a) == .west)
-    #expect(desk.menu.sayings == ["This controller has no button for A, so A is now on West."])
+    #expect(desk.menu.sayings == ["A had no button on this controller, so A is now on West."])
   }
 
   @Test func neverTheButtonThatTheOtherOneHas() {

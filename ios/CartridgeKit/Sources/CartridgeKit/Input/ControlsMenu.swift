@@ -233,14 +233,16 @@ import Observation
   }
 
   /// Saves what the player gives, and tells which of `jobs` moved.
-  /// A button in use swaps: what it did moves to the button the job had, if this controller has one.
+  /// A button in use swaps: what it did moves to the button the job had, borrowed or not.
   private func change(_ gifts: [(PadButton, ControllerMap.Job)], tellsOf jobs: [ControllerMap.Job]) {
     let old = map
     var next = saved
     borrowed = borrowing.reduce(into: [:]) { $0[$1] = old.button(for: $1) }
     for (button, job) in gifts {
-      let spare = present(next.button(for: job))
-      if let had = next.give(button, to: job), let spare { next.give(spare, to: had) }
+      // A borrowed button isn't saved, and with two gifts it may be the other job's now.
+      let had = [next.button(for: job)] + gifts.map { old.button(for: $0.1) }
+      guard let loser = next.give(button, to: job) else { continue }
+      if let spare = had.compactMap(present).first(where: { next.job(of: $0) == nil }) { next.give(spare, to: loser) }
     }
     saved = next
     swaps = jobs.compactMap { job in
@@ -272,7 +274,7 @@ import Observation
   public func words(for swap: Swap) -> String {
     let had = Self.title(swap.had)
     let now = swap.nowOn.map { "is now on \(name($0))" } ?? "has no button now"
-    guard let button = swap.button else { return "This controller has no button for \(had), so \(had) \(now)." }
+    guard let button = swap.button else { return "\(had) had no button on this controller, so \(had) \(now)." }
     return "\(name(button)) was \(had). \(had) \(now)."
   }
 

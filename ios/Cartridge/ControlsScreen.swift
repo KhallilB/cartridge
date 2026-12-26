@@ -179,7 +179,7 @@ struct ControlsScreen: View {
   private func news(_ swap: ControlsMenu.Swap) -> some View {
     let had = ControlsMenu.title(swap.had)
     let now = swap.nowOn.map { Text("is now on \(mark($0))") } ?? Text("has no button now")
-    let missing = Text("This controller has no button for \(had), so \(had) \(now).")
+    let missing = Text("\(had) had no button on this controller, so \(had) \(now).")
     return (swap.button.map { Text("\(mark($0)) was \(had). \(had) \(now).") } ?? missing)
       .font(.subheadline)
       .frame(maxWidth: .infinity, alignment: .leading)

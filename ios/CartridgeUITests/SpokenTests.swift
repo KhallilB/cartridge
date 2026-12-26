@@ -101,7 +101,7 @@ extension PlayTests {
     open("-pretend-controller")
     waitUntilPlaying()
     openControlsBesideAController()
-    let news = "This controller has no button for A, so A is now on "
+    let news = "A had no button on this controller, so A is now on "
     XCTAssert(text(news).waitForExistence(timeout: 60))
     wait("it says so") { self.spoken.contains { $0.hasPrefix(news) } }
     XCTAssertNotEqual(app.buttons["A"].value as? String, "None")

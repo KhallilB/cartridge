@@ -1,6 +1,6 @@
 # Clean-Room Test Fixtures
 
-Automated tests in Cartridge never rely on retail ROMs, BIOS dumps, or external cross-compilers. Instead, `fixtures/homebrew/mod.rs` builds a deterministic 256-byte GBA ROM directly in Rust memory or a temporary directory.
+Automated tests in Cartridge never rely on retail ROMs or BIOS dumps, and none of them needs a cross-compiler. One optional check uses `clang` when it is there. Instead, `fixtures/homebrew/mod.rs` builds a deterministic 256-byte GBA ROM directly in Rust memory or a temporary directory.
 
 ## Homebrew ROM (`cartridge_lib::homebrew_fixture`)
 
@@ -24,6 +24,33 @@ The 192-byte GBA header (`0x00..0xC0`) starts with `0xEA00002E` (`b 0x080000C0`)
 
 For `CARTRIDGE_HB` / `CHB0` / `00` / `0x96`, this yields `0x76`.
 
+## Play-Test Game (`cartridge_lib::play_test_fixture`)
+
+A made-up game for checking the emulator, the controls, the sound and the clock, on the desktop and the iPhone.
+
+- **Source:** [play_test.s](play_test/play_test.s)
+- **Generator:** [mod.rs](play_test/mod.rs) (`build_play_test_game`). It holds the assembled words, and says where to look in the picture: `square_centre` for a key, and named places and colours for the rest.
+
+| On screen | What it does |
+| --- | --- |
+| Ten squares, laid out like a controller | Each is lit while its key is held |
+| White dot | The D-pad moves it one pixel a frame, up to the edges of its field |
+| Cyan bar | Moves one pixel a frame and crosses in 240 frames |
+| Green blocks | One for each press of Start, up to 60, shown while Select is held. Kept in the save chip |
+| Magenta blocks | One for each second past the minute on the cartridge clock |
+
+A plays 440 Hz and B plays 880 Hz while held.
+
+Its header code, `CTPT`, is our own, so an emulator must be told that the game has a 1 Mbit flash chip and a clock. Rust tests do that with `MgbaCore::fit_save_chip_and_clock`.
+
+After editing the source, run the check that compares it with the words:
+
+```bash
+cargo test -p cartridge the_committed_words_match_the_source
+```
+
+It fails and prints the new `PROGRAM` to paste into `mod.rs`. If it says the headers differ, the header in one of the two files changed. It needs a `clang` that can build for `armv4t`. Without one it prints `SKIPPED`, except in CI on Linux, where it fails.
+
 ## Zero-Binary & Copyright Policy
 
-Do not commit `.gba`, `.sav`, `.bps`, BIOS images, or any copyrighted game assets to git (`.gitignore` blocks binary ROM/save/patch extensions). Always generate test ROMs in memory or a temporary path via `build_homebrew_rom()` or `write_homebrew_rom_to(&path)`.
+Do not commit `.gba`, `.sav`, `.bps`, BIOS images, or any copyrighted game assets to git (`.gitignore` blocks binary ROM/save/patch extensions). Always generate test ROMs in memory or a temporary path via `build_homebrew_rom()`, `build_play_test_game()` or `write_homebrew_rom_to(&path)`.

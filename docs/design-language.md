@@ -117,6 +117,22 @@ Select and Start are a small minus and plus, side by side, level with the middle
 - **Pressing takes over at once.** There is no lift. The colour spreads from the key you pressed, and that press already counts.
 - **Words sit under it, never on it.** They name who is playing and which buttons are held, beside a button that says what it does. On the stone under the dock, they say how many records the agent has read or how many suggestions wait.
 
+### On the iPhone
+
+The iPhone draws the same cartridge, dock and controller, at the size of your hands. Exact places are in the [iPhone design](superpowers/specs/2026-12-24-iphone-companion-design.md#the-approved-look). Everything above still holds, except:
+
+| Part | On the iPhone |
+| --- | --- |
+| Dock | Between the game and the keys, so the traces run up to it. Sideways it is small and rests on the controller's body instead of the stone |
+| Round key | Shows the tray's mark and opens the tray. Upright it is centred under the dock, midway between the minus and plus traces. Sideways it is centred under R |
+| Minus and plus | Upright they sit side by side at the bottom. Sideways they split, one each side of the game |
+| Words | Beside the dock when upright. Sideways has no room, so there are none |
+| A real controller attached | The keys sink into the stone, and only then does the game move. When it is unplugged, the game moves clear before the keys rise |
+| The cartridge | A thumb can pull it out or press a waiting version in. It resists: a finger travels 2.2 times as far as it does. Past 60% of the way it seats, and before that it springs back |
+
+- **Approving is a hold.** Hold for 0.4 seconds and the 10° line crosses the whole suggestion, with colour behind it. Let go early and it runs back and nothing changes. Rejecting is an ordinary press.
+- **The shelf shows every game** as its own cartridge, in its own colour, lying on stone. The one you pick travels to the dock and lands.
+
 ## Shape
 
 Every shape is flat, symmetric and round-cornered. The only slant is 10°: the light, the reflection, the filling line and the cartridge's shoulders.
@@ -417,7 +433,7 @@ The shape should feel familiar without being any real cartridge. Wide, ridged an
 
 ## Where to hold back
 
-1. One cartridge on screen. It moves from its dock to the middle and back. There is never a second one.
+1. One cartridge on screen. It moves from its dock to the middle and back. The iPhone's shelf is the only place a second one shows.
 2. Cast a value only where it can change, and in Records only once it has. Labels, lists and tables stay on stone.
 3. No sentences on resin. A name or a number, then stop.
 4. Clear means the agent: what it reads or suggests, or its turn on the controller. Never disabled, never decoration.

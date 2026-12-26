@@ -119,6 +119,28 @@ describe("mapReducer", () => {
     expect(mapReducer(open, { type: "discard" }).discards).toBe(open.discards + 1);
   });
 
+  it("follows a change only while someone is picked, and never into another map", () => {
+    const pick = { mapId: "deck", key: "people#1" };
+    const picked = mapReducer(open, { type: "pick", pick });
+    const follow = { type: "follow", follow: "change" } as const;
+    expect(mapReducer(mapReducer(open, { type: "clearPick" }), follow).follow).toBe("free");
+    const on = mapReducer(picked, follow);
+    expect(on.follow).toBe("change");
+    expect(mapReducer(on, { type: "pick", pick: { ...pick, key: "people#2" } }).follow).toBe(
+      "change",
+    );
+    expect(mapReducer(on, { type: "pick", pick: { mapId: "hold", key: "people#3" } }).follow).toBe(
+      "whole",
+    );
+    expect(mapReducer(on, { type: "openMap", mapId: "hold" }).follow).toBe("whole");
+    expect(mapReducer(on, { type: "clearPick" }).follow).toBe("free");
+    // A change that needs the whole of a large map is still followed.
+    const far = { type: "rest", mapId: "deck", camera: { ...camera, zoom: 0.2 }, least: 0.2 };
+    const whole = mapReducer(on, far as Parameters<typeof mapReducer>[1]);
+    expect(whole.follow).toBe("change");
+    expect(mapReducer(whole, { type: "clearPick" }).follow).toBe("whole");
+  });
+
   it("remembers where the camera rests, but not from a map that is closing", () => {
     const next = { ...camera, zoom: 3 };
     expect(mapReducer(open, { type: "rest", mapId: "deck", camera: next, least: 0.5 }).camera).toBe(

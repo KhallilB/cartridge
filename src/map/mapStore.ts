@@ -30,8 +30,9 @@ export interface MapState {
   readonly mapId: string | null;
   /** Always on the open map. Only you change it. */
   readonly pick: Pick | null;
-  /** "whole" keeps the whole map in view. Moving or zooming by hand makes it "free". */
-  readonly follow: "whole" | "free";
+  /** What is kept in view: the whole map, or what changes about whoever is picked. Moving or
+   * zooming by hand makes it "free". */
+  readonly follow: "whole" | "change" | "free";
   /** Where the camera rests, or is on its way to rest. Never a passing position. */
   readonly camera: Camera | null;
   /** The smallest zoom it can rest at here. */
@@ -140,6 +141,12 @@ function finish(state: MapState): MapState {
   return place ? withChange(left, moveTo(draft, place, drag.to)) : left;
 }
 
+/** With nobody picked there is nothing to follow. Only the whole map rests below half a step. */
+const unfollowed = ({ follow, camera }: MapState): MapState["follow"] => {
+  if (follow !== "change") return follow;
+  return camera && camera.zoom < ZOOM_MIN ? "whole" : "free";
+};
+
 export function mapReducer(state: MapState, action: MapAction): MapState {
   switch (action.type) {
     case "openMap":
@@ -147,6 +154,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         ...(action.mapId === state.mapId ? state : CLOSED),
         mapId: action.mapId,
         pick: null,
+        follow: action.mapId === state.mapId ? unfollowed(state) : "whole",
         draft: state.draft,
         discards: state.discards,
         saved: state.saved,
@@ -159,10 +167,18 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       const { pick } = action;
       const isSame = pick.key === state.pick?.key && pick.mapId === state.mapId;
       if (isSame) return { ...state, pick };
-      return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
+      const next = mapReducer(state, { type: "openMap", mapId: pick.mapId });
+      return { ...next, pick, follow: pick.mapId === state.mapId ? state.follow : next.follow };
     }
     case "clearPick":
-      return { ...state, pick: null, place: undefined, drag: null, showing: "after" };
+      return {
+        ...state,
+        pick: null,
+        follow: unfollowed(state),
+        place: undefined,
+        drag: null,
+        showing: "after",
+      };
     case "change":
       return withChange(
         state,
@@ -224,13 +240,15 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return full === state.full ? state : { ...state, full };
     }
     case "follow":
+      if (action.follow === "change" && !state.pick) return state;
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {
       // A map that is closing can still report, after another was opened.
       if (action.mapId !== state.mapId) return state;
       const { camera, least } = action;
       // Only the whole map rests that far out, however it got there.
-      const follow = camera.zoom < ZOOM_MIN ? "whole" : state.follow;
+      const isWhole = camera.zoom < ZOOM_MIN && state.follow === "free";
+      const follow = isWhole ? "whole" : state.follow;
       const same = follow === state.follow && least === state.least;
       return same && sameCamera(camera, state.camera) ? state : { ...state, camera, least, follow };
     }

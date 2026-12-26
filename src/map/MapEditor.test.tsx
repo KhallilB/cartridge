@@ -1720,6 +1720,21 @@ describe("Moving whoever is picked", () => {
     expect(names()).toEqual([]);
   });
 
+  it("keeps both places in view as the values change, on Now as on After", async () => {
+    await openMap();
+    await pick();
+    const zoom = () => document.querySelector(".crt-map-zoom span")?.textContent?.split(" · ")[1];
+    fireEvent.click(button("Follow change"));
+    const near = zoom();
+    await type("On the map", "Across", "11");
+    const far = zoom();
+    expect([near, far]).toEqual(["3x", "2x"]);
+    fireEvent.click(await screen.findByRole("button", { name: "Now" }));
+    expect([zoom(), button("Follow change").ariaPressed]).toEqual([far, "true"]);
+    fireEvent.click(button("Discard"));
+    expect(zoom()).toBe(near);
+  });
+
   it("does nothing with arrows while a text box or list has focus", async () => {
     await openMap();
     await pick();

@@ -11,7 +11,7 @@ import {
 } from "react";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
-import { SPRINGS } from "../ui/springs";
+import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
 import { MapMarks } from "./MapMarks";
 import {
   type Camera,
@@ -19,6 +19,8 @@ import {
   type Rect,
   ZOOM_MIN,
   around,
+  changeRect,
+  fit,
   fitWhole,
   grow,
   hasRoom,
@@ -39,14 +41,15 @@ import {
   squareRect,
   stepCamera,
   stepZoom,
+  still,
   toMap,
   toSquare,
   zoomAt,
 } from "./camera";
 import { type Carry, watchPress } from "./carry";
 import { watchHand } from "./hand";
-import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
-import { type MapLook, type MapMark, type Square, markKey } from "./look";
+import { SPRITE_ROOM, markRect, marksArea, marksUnder, spriteRect } from "./hit";
+import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
 import {
@@ -63,6 +66,8 @@ import { SpriteSets, type Sprites, createSprites } from "./sprites";
 import { type Walk, isOnPath, standStill, stepWalk, takePath } from "./walk";
 
 const FIT_PAD = 8;
+/** Closer than this, a small change shows too little of what is around it. */
+const NEAR_ZOOM = 3;
 /** How long after the last wheel event the hand counts as gone. */
 const LET_GO_MS = 150;
 /** How long the wheel may turn during a pinch before it counts as over, if the fingers don't move. */
@@ -115,6 +120,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let focusedKey: string | null = null;
   let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
   let clear: Rect = map;
+  /** What `clear` was chosen for, when that isn't the whole map. */
+  let frame: Rect | null = null;
+  /** How far the rest is dimmed, and the sides of what isn't. */
+  let veil: readonly SpringState[] = [0, 0, 0, 0, 0].map(still);
   /** Of the canvas, which goes on under what floats over it. */
   let size: Pick<Rect, "w" | "h"> = map;
   let density = 1;
@@ -147,14 +156,25 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let side: MapStageProps["showing"] = "after";
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit } = store.getSnapshot();
+  let { lit, follow } = store.getSnapshot();
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
   const isWhole = () => store.getSnapshot().follow === "whole";
+  const isFollowing = () => store.getSnapshot().follow === "change";
+  /** Where `frame` is shown in a part of the stage. The whole map when that comes as close. */
+  const viewIn = (part: Rect): Camera => {
+    const all = fitWhole(map, part, FIT_PAD);
+    if (!frame) return all;
+    const near = fit(frame, part, 2 * RINGS_PX);
+    const zoom = Math.min(near.zoom, Math.max(NEAR_ZOOM, all.zoom));
+    const { w, h } = grow(frame, RINGS_PX / zoom);
+    const isShown = w * zoom <= part.w && h * zoom <= part.h;
+    return zoom > all.zoom && isShown ? { ...near, zoom } : all;
+  };
   /** Where the camera may go: the map, and any heads and rings past it, but not from the whole map. */
   const room = (zoom: number): Rect => {
-    if (isWhole()) return map;
+    if (isWhole() || zoom < ZOOM_MIN) return map;
     // While the marks aren't known, someone may stand at any edge.
     if (!given?.look && !given?.unread) return grow(map, SPRITE_ROOM);
     return area ? around(map, grow(area, RINGS_PX / zoom)) : map;
@@ -202,7 +222,24 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     shown = snap(seen(motion), clear, density);
     const { picked } = scene;
     const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
-    paintMap(canvas, scene, shown, clear, density, lag ?? undefined, lit, size);
+    const [by = 0, x = 0, y = 0, w = 0, h = 0] = veil.map(({ value }) => value);
+    const dim = { by, rect: grow({ x, y, w, h }, RINGS_PX / shown.zoom) };
+    paintMap(canvas, scene, shown, clear, density, { lag: lag ?? undefined, lit, size, dim });
+  };
+  /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
+  const dimBy = (dt: number) => {
+    const goal = isFollowing() && !moving && scene?.picked ? frame : null;
+    const sides = goal && [goal.x, goal.y, goal.w, goal.h];
+    // It gets dark around the right part, and then goes along with it.
+    if (sides && veil[0]?.value === 0) veil = [0, ...sides].map(still);
+    const step = (from: SpringState, i: number) =>
+      stepSpring(from, sides?.[i] ?? from.value, SPRINGS.settle, dt, prefersReducedMotion());
+    const [by = still(0), ...edges] = veil;
+    veil = [
+      stepSpring(by, goal ? 1 : 0, SPRINGS.settle, dt, prefersReducedMotion()),
+      ...edges.map(step),
+    ];
+    return veil.some((one) => !one.settled);
   };
   /** One step of whoever is picked towards their square. Says whether they are still on the way. */
   const goOn = (dt: number) => {
@@ -217,9 +254,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, target, dt, prefersReducedMotion());
-    const walks = goOn(dt);
+    const [walks, dims] = [goOn(dt), dimBy(dt)];
     draw();
-    const goesOn = walks || motion.some((one) => !one.settled);
+    const goesOn = walks || dims || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
     if (goesOn) wake();
     // The map can move under a pointer that doesn't.
@@ -246,8 +283,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const free = () => store.dispatch({ type: "follow", follow: "free" });
   const zoomTo = (zoom: number, { x, y }: typeof anchor) => {
     if (!target) return;
-    const next = zoomAt(target, clear, x, y, zoom - target.zoom);
-    aim(zoom < ZOOM_MIN ? whole() : keep(next));
+    if (zoom >= ZOOM_MIN) return aim(keep(zoomAt(target, clear, x, y, zoom - target.zoom)));
+    frame = null;
+    seat();
+    aim(whole());
   };
   /** The fingers of a pinch are there, or known to be gone. */
   const found = () => {
@@ -420,18 +459,48 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     return () => carryMark(markKey(mark), x, y, by);
   });
 
-  /** After a new size or version: keeps your view, or fits the whole map again. */
+  /** All of what changes about whoever is picked, on either side. Null while that isn't known. */
+  const changed = () => {
+    const { picked, sprites } = scene ?? {};
+    const look = given?.look;
+    if (!picked || !look || moving) return null;
+    const { sides } = given ?? {};
+    // Both sides, so that the map stays where it is between Now and After.
+    const isOurs = sides && markKey(sides.now) === markKey(picked);
+    const { now, after } = isOurs ? sides : { now: picked, after: picked };
+    const reach = [now, after].flatMap((at) => (at.reach ? reachSquares(look, at, at.reach) : []));
+    const squares = changeRect(now, after, reach);
+    const sprite = sprites?.get(picked);
+    if (!sprite) return squares;
+    return [now, after].map((at) => spriteRect(at, sprite)).reduce(around, squares);
+  };
+  /** After a new size, version or change: keeps your view, or fits what is followed again. */
   const place = () => {
     if (!scene || !clear.w || !clear.h) return;
     letGo();
+    const next = isFollowing() ? changed() : null;
+    if (next || isWhole()) frame = next;
+    seat();
     const held = target ?? store.getSnapshot().camera;
-    aim(isWhole() || !held ? whole() : keep(held));
+    if (next || isWhole() || !held) {
+      const view = viewIn(clear);
+      aim(next && view.zoom >= ZOOM_MIN ? keep(view) : view);
+    } else aim(keep(held));
+    if (next) wake();
     if (wanted) bring(wanted);
   };
-  /** Where the whole map is shown largest. */
+  /** Moves to the free part of the stage that suits what is shown, which goes on from where it is. */
+  const seat = () => {
+    if (!box.clientWidth || !box.clientHeight) return;
+    const [was, best] = [middle(clear), clearest()];
+    const is = middle(best);
+    if (motion) motion = shift(motion, is.x - was.x, is.y - was.y);
+    clear = best;
+  };
+  /** Where the whole map is shown largest, or whatever is followed. */
   const clearest = () => {
     const all = { x: 0, y: 0, w: box.clientWidth, h: box.clientHeight };
-    const zoomIn = (part: Rect) => fitWhole(map, part, FIT_PAD).zoom;
+    const zoomIn = (part: Rect) => viewIn(part).zoom;
     const larger = (a: Rect, b: Rect) => zoomIn(b) - zoomIn(a) || b.w * b.h - a.w * a.h;
     return [...(space?.current?.clear ?? [all])].sort(larger)[0] ?? all;
   };
@@ -484,17 +553,20 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     compose();
     point();
     // The extra room is gone. A hand still on the map gets there when it lets go.
-    if (resized || (waited && !waits && !loose)) place();
+    if (resized || (waited && !waits && !loose) || (isFollowing() && !moving)) place();
     else wake();
   };
-  const bring = (mark: MapMark, sprites = scene?.sprites) => {
+  const bring = (mark: MapMark, sprites = scene?.sprites, isAsked = false) => {
     letGo();
     wanted = target ? null : mark;
     // Everyone is already in view on the whole map, which must stay whole.
-    if (!target || !sprites || isWhole()) return;
+    if (!target || !sprites || isWhole() || (isFollowing() && !isAsked)) return;
     const painted = grow(markRect(mark, sprites), RINGS_PX / target.zoom);
     // The square comes last, as it counts most when not all of it fits.
-    aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
+    const next = reveal(reveal(target, painted, clear), squareRect(mark), clear);
+    // Someone else can be out of the picture that is followed.
+    if (!sameCamera(next, target)) free();
+    aim(next);
   };
   /** Whoever is picked, where your changes put them. The map itself hears of those later. */
   const movedMark = (): MapMark | null => {
@@ -510,9 +582,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     return space?.current?.covered.some((over) => overlaps(at, over)) ?? false;
   };
   const unsubscribe = store.subscribe(() => {
-    const { drag, lit: next } = store.getSnapshot();
-    if (next !== lit) wake();
-    lit = next;
+    const { drag, ...next } = store.getSnapshot();
+    if (next.lit !== lit || next.follow !== follow) wake();
+    ({ lit, follow } = next);
     if (drag === moving) return;
     moving = drag;
     refresh();
@@ -528,17 +600,18 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       given = next;
       if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
       map = { x: 0, y: 0, w, h };
+      if (resized) frame = null;
       if (resized && box.clientWidth) clear = clearest();
       refresh(resized);
     },
-    /** Keeps the whole map in view, or stops doing so. Nothing else rests below half a step. */
-    follow(asked: boolean) {
+    /** Keeps this in view, or stops doing so. Nothing else rests below half a step. */
+    follow(asked: boolean, what: "whole" | "change" = "whole") {
       letGo();
       // Off its place, it goes back there first.
       const on = asked || (isWhole() && !sameCamera(target, whole()));
-      if (on) store.dispatch({ type: "follow", follow: "whole" });
+      if (on) store.dispatch({ type: "follow", follow: what });
       else if (target && target.zoom >= ZOOM_MIN) free();
-      if (on && target) aim(whole());
+      if (on && target) place();
     },
     zoom(by: 1 | -1) {
       letGo();
@@ -577,7 +650,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       if (key === focusedKey) return;
       focusedKey = key;
       refresh();
-      if (mark) bring(mark);
+      if (mark) bring(mark, scene?.sprites, true);
     },
     squareAt,
     marksAt,

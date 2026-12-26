@@ -80,6 +80,9 @@ const lower = (change: Partial<MapLook>): MapLook => {
   return { ...look, ...change };
 };
 
+const without = (...gone: string[]) =>
+  lower({ marks: lower({}).marks.filter((mark) => !gone.includes(mark.name)) });
+
 const canvas = (name = "Lower Stair") =>
   screen.findByLabelText<HTMLCanvasElement>(new RegExp(`^Map of ${name}`));
 /** In the list. Everyone on the map has a button there as well. */
@@ -410,8 +413,6 @@ describe("Picking on a map", () => {
   });
 
   const viewerItself = () => screen.getByRole("region", { name: "Map viewer" });
-  const without = (...gone: string[]) =>
-    lower({ marks: lower({}).marks.filter((mark) => !gone.includes(mark.name)) });
   it.each([
     ["the row now in its place", /MOSS WARDEN/, without("MOSS WARDEN"), /^Keeper/],
     ["the last row when it was last", /^Sign/, without("Sign"), /^Door/],
@@ -698,6 +699,47 @@ describe("What the map shows", () => {
     press("Whole map");
     expect(store.getSnapshot()).toMatchObject({ follow: "free", camera: { zoom: 2 } });
     expect([map.width, map.height]).toEqual([400, 300]);
+  });
+
+  it("says which of Whole map and Follow change is on", async () => {
+    const { store, showVersion } = openMap((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, without("MOSS WARDEN")) : usual(),
+    );
+    const buttons = ["Whole map", "Follow change"].map((name) =>
+      screen.getByRole("button", { name }),
+    );
+    const follow = buttons[1] as HTMLElement;
+    const on = () => buttons.map((button) => button.getAttribute("aria-pressed") === "true");
+    const why = () => [isOff("Follow change"), follow.getAttribute("aria-description")];
+    await canvas();
+    // With nobody picked it is off, says why, and does nothing.
+    fireEvent.click(follow);
+    expect([on(), why()]).toEqual([
+      [true, false],
+      [true, "Pick someone first"],
+    ]);
+    fireEvent.click(await row(/MOSS WARDEN/));
+    expect(why()).toEqual([false, null]);
+    fireEvent.click(follow);
+    expect(on()).toEqual([false, true]);
+    fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
+    expect(on()).toEqual([false, false]);
+    fireEvent.click(follow);
+    fireEvent.click(buttons[0] as HTMLElement);
+    expect(on()).toEqual([true, false]);
+    fireEvent.click(follow);
+    fireEvent.click(follow);
+    expect(on()).toEqual([false, false]);
+    fireEvent.click(follow);
+    fireEvent.click(wayBack());
+    expect([on(), why()[0]]).toEqual([[false, false], true]);
+    // Picked, but gone from a new version.
+    fireEvent.click(await row(/MOSS WARDEN/));
+    fireEvent.click(follow);
+    expect(on()).toEqual([false, true]);
+    showVersion(1);
+    await waitFor(() => expect(why()[0]).toBe(true));
+    expect([store.getSnapshot().pick === null, on()]).toEqual([false, [false, false]]);
   });
 
   it("says when a large map is whole, and that it can't zoom out further", async () => {

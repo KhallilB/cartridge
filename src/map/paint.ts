@@ -7,6 +7,7 @@ import {
   mapCorner,
   overlaps,
   squareRect,
+  within,
 } from "./camera";
 import { markRect, placeRect, spriteRect } from "./hit";
 import { type MapLook, type MapMark, type Square, reachSquares } from "./look";
@@ -107,6 +108,20 @@ function edged(ctx: CanvasRenderingContext2D, colour: string, width: number, str
   }
 }
 
+/** How dark the map gets around what is followed. It stays clear enough to pick someone there. */
+const DIM = 0.5;
+
+interface Painted {
+  /** How far from their square whoever is picked still is, in squares. */
+  readonly lag?: Square | undefined;
+  /** Which parts of whoever is picked are pointed at in the editor. */
+  readonly lit?: readonly Lit[] | undefined;
+  /** Of all of the canvas, which can go on past what is clear. */
+  readonly size?: Pick<Rect, "w" | "h"> | undefined;
+  /** The part of the map that keeps its light, and how far the rest has lost it, from 0 to 1. */
+  readonly dim?: Readonly<{ rect: Rect; by: number }> | undefined;
+}
+
 /** Draws what the camera sees, on a canvas as large as its space. `density` is screen pixels for each CSS pixel. */
 export function paintMap(
   canvas: HTMLCanvasElement,
@@ -114,12 +129,7 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
-  /** How far from their square whoever is picked still is, in squares. */
-  lag: Square = { x: 0, y: 0 },
-  /** Which parts of whoever is picked are pointed at in the editor. */
-  lit: readonly Lit[] = [],
-  /** Of all of the canvas, which can go on past what is clear. */
-  size: Pick<Rect, "w" | "h"> = clear,
+  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -314,6 +324,16 @@ export function paintMap(
     ctx.fillStyle = "white";
     ctx.fillText(`${crowd.count}`, atX + BADGE_PX / 2, atY + BADGE_PX / 2);
   };
+  /** Only on the map, as whatever is beside it must keep its colour. */
+  const paintDim = () => {
+    if (!dim?.by) return;
+    const map = { x: 0, y: 0, w: art.width, h: art.height };
+    ctx.beginPath();
+    ctx.rect(...onCanvas(map));
+    ctx.rect(...onCanvas(within(dim.rect, map)));
+    ctx.fillStyle = `rgba(12, 14, 18, ${(DIM * dim.by).toFixed(3)})`;
+    ctx.fill("evenodd");
+  };
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
@@ -321,6 +341,7 @@ export function paintMap(
   if (ghost) paintGhost(ghost);
   for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
   for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
+  paintDim();
   if (focused !== picked) paintFocus();
   // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
   const follow = () => ctx.translate(lag.x * box, lag.y * box);

@@ -28,6 +28,17 @@ it("asks before the project closes, but not before a new version, about changes 
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("asks about half-typed text in a review before a new version, unless that saves it", () => {
+  const { edits, lost } = guard();
+  edits.map.onUnsavedChange("p1", true, "EMBER");
+  const [own, other] = [vi.fn(), vi.fn()];
+  act(() => edits.map.onBeforeCommit(own, "p1"));
+  expect([own.mock.calls.length, lost()]).toEqual([1, null]);
+  act(() => edits.chat.onBeforeCommit(other, "p2"));
+  expect(other).not.toHaveBeenCalled();
+  expect(lost()).toMatchObject({ map: false, suggestions: ["EMBER"], leaving: false });
+});
+
 it("asks once, also when leaving leads on to something that would ask again", () => {
   const { edits, lost, discard } = guard();
   edits.map.onUnsavedChange("draft", true);

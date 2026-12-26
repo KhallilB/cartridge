@@ -47,6 +47,8 @@ interface Part {
 }
 
 const isOnMap = ({ place }: Part) => place === "map";
+/** Whoever is picked, and not half-typed text on a suggestion beside the map. */
+const isOwnOnMap = (part: Part) => isOnMap(part) && part.name === undefined;
 
 /** How long leaving waits for a save, before it asks anyway. */
 const SAVE_WAIT_MS = 2000;
@@ -105,7 +107,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       // The last choice of where to go is the one that counts.
       if (leaving) dropPending();
       if (lost.length === 0) return run();
-      const map = lost.some(isOnMap);
+      const map = lost.some(isOwnOnMap);
       const saving = map && isSaving.current;
       if (saving && !late) {
         const askAgain = (late = false) => {
@@ -142,8 +144,8 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
         // Its changes are saved from any card, but half-typed text on another card is lost.
         const isSaved = (part: Part) =>
           part.id === saves && (part.place === null || part.place === place);
-        // Changes on the map outlast a new version.
-        const counts = (part: Part) => !isSaved(part) && !isOnMap(part);
+        // Your own changes on the map outlast a new version. A review doesn't.
+        const counts = (part: Part) => !isSaved(part) && !isOwnOnMap(part);
         ask(run, { leaving: false, counts, focusAfter, fromMap: place === "map" });
       },
     });

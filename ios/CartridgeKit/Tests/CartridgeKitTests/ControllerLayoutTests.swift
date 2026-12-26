@@ -115,7 +115,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
       let areas = layout.keys.map(\.touch) + [square(layout.dpad), layout.roundKey, layout.cartridge]
       let whole = CGRect(origin: .zero, size: screen.size)
       for (index, area) in areas.enumerated() {
-        #expect(area.width >= 43.999 && area.height >= 43.999 || index == areas.count - 1, "\(index) \(area)")
+        #expect(area.width >= 43.999 && area.height >= 43.999, "\(index) \(area)")
         #expect(whole.insetBy(dx: -0.01, dy: -0.01).contains(area), "\(index) \(area)")
         for other in areas[(index + 1)...] {
           let shared = area.intersection(other)

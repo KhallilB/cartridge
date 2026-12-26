@@ -459,8 +459,8 @@ export function MapViewer({
     return { key: readKey, square };
   }, [readKey, readX, readY]);
 
-  /** Changes to someone the map no longer shows. */
-  const held = canShow || look.status === "loading" ? 0 : countFields(draft);
+  /** Changes to someone the map no longer shows. In a review on another map they only wait. */
+  const held = canShow || review?.away || look.status === "loading" ? 0 : countFields(draft);
 
   /** The map can have hundreds of marks to tab through. */
   const skipMap = () =>

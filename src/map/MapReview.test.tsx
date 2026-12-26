@@ -773,7 +773,9 @@ describe("A review of several people", () => {
       await choose(HOLD);
       // Nothing of yours is lost by looking, so nothing is asked.
       await isOn("Hold");
+      await waitFor(() => expect(mark("MOSS WARDEN, 3 across")).toBeTruthy());
       expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.queryByText("Can't be saved here.")).toBeNull();
       expect(document.querySelector('.crt-map-mark[aria-pressed="true"]')).toBeNull();
       if (isSettled) await studio.settle("reject", id);
       else pressEscape();

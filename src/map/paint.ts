@@ -497,9 +497,9 @@ export function paintMap(
   if (ghost) paintGhost(ghost);
   for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
   for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
-  for (const each of suggested) if (!each.isBright) paintSuggested(each);
+  const isOver = (each: Suggested) => each.isBright || (!each.to && isOn(each.mark, picked));
+  for (const each of suggested) if (!isOver(each)) paintSuggested(each);
   paintDim();
-  for (const each of suggested) if (each.isBright) paintSuggested(each);
   if (focused !== picked) paintFocus();
   // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
   const follow = () => ctx.translate(lag.x * box, lag.y * box);
@@ -518,6 +518,7 @@ export function paintMap(
   if (picked) paintMark(picked);
   if (focused === picked) paintFocus();
   stay();
+  for (const each of suggested) if (isOver(each)) paintSuggested(each);
   // The square itself, over whoever stands there.
   const square = move?.to ?? picked;
   if (square && lit.includes("place"))

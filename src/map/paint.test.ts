@@ -674,6 +674,20 @@ it("draws no third box around a square, unless it is of the one pointed at", () 
   expect(boxes(false, null)).toEqual([0, false]);
 });
 
+it("draws what a suggestion does to whoever is picked over them", () => {
+  const who = person(2, 4);
+  const [own, other] = [size(16, 16), size(16, 16)];
+  const calls = (each: Suggested) =>
+    draw(2, { marks: [who], picked: who, sprites: new Map([[who, own]]), suggested: [each] });
+  const looks = calls(suggest(who, 2, 4, { sprite: other }))("drawImage").map(([, [art]]) => art);
+  expect([looks.at(-2) === own, looks.at(-1) === other]).toEqual([true, true]);
+  // Struck out over them too, also while nothing is pointed at.
+  for (const isBright of [true, false]) {
+    const all = calls(suggest(who, 2, 4, { to: null, isBright }))("drawImage", "lineTo");
+    expect(all.at(-1)?.[0]).toBe("lineTo");
+  }
+});
+
 it("draws a faint path and ghost once, however many suggest the same", () => {
   const [who, other] = [person(2, 4), person(1, 1)];
   const marks = [who, other];

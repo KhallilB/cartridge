@@ -1,8 +1,8 @@
 import { Button, ToggleButton, ToggleGroup } from "@kb.ui/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { recordKey } from "../approvals/adjustments";
 import { type RecordEdit, count } from "../approvals/model";
-import { recordKey } from "../approvals/useSuggestedRecords";
 import { commitEdit, revisionOf, stageEdits, whyNotSaved } from "../approvals/versionActions";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";

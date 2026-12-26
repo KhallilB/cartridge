@@ -45,7 +45,7 @@ const findRecord = <T extends RecordIds>(records: readonly T[], edit: RecordEdit
   records.find((r) => r.schema_id === edit.schemaId && r.entity_id === edit.entityId);
 
 /** A refused record goes on showing what the last accepted edits did. */
-const keepLastGood = (records: readonly PreviewRecord[], last: readonly PreviewRecord[]) =>
+export const keepLastGood = (records: readonly PreviewRecord[], last: readonly PreviewRecord[]) =>
   records.map((record) => {
     const { schema_id: schemaId, entity_id: entityId, after } = record;
     const good = findRecord(last, { schemaId, entityId, fields: {} });
@@ -89,7 +89,7 @@ async function askPreview(
 /** By kind of record, the fields that belong to one member and can be removed with it. */
 type MemberFields = Readonly<Record<string, readonly string[]>>;
 
-const memberFields = (schemas: readonly EntitySchema[]): MemberFields =>
+export const memberFields = (schemas: readonly EntitySchema[]): MemberFields =>
   Object.fromEntries(
     schemas.map(({ id, fields }) => [
       id,

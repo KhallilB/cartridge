@@ -5,7 +5,6 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -32,6 +31,7 @@ import {
   recordEditsIn,
 } from "./model";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
+import { useExpiry } from "./useExpiry";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
 import {
   APPROVED_WITH_EDITS,
@@ -111,28 +111,6 @@ function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
   if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
 }
 
-/** The longest a timer can wait, in milliseconds. */
-const MAX_WAIT = 2 ** 31 - 1;
-
-/** Draws the card again when its suggestion expires, or when the returned function is called. */
-function useExpiry({ status, expires_at }: ProposalSummary): () => void {
-  const [, draw] = useReducer((times: number) => times + 1, 0);
-  useEffect(() => {
-    if (status !== "pending") return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const wait = () => {
-      const left = expires_at * 1000 - Date.now();
-      if (left > 0) timer = setTimeout(check, Math.min(left, MAX_WAIT));
-      return left > 0;
-    };
-    // A timer can go off a little before the clock gets there.
-    const check = () => wait() || draw();
-    wait();
-    return () => clearTimeout(timer);
-  }, [status, expires_at]);
-  return draw;
-}
-
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, romSize, schemas, openRecord, client, nowMs } = p;
@@ -145,7 +123,7 @@ export function ProposalCard(p: ProposalCardProps) {
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
   const payload = parsed.ok ? parsed.value : null;
-  const checkAgain = useExpiry(proposal);
+  const [, checkAgain] = useExpiry(proposal.status === "pending" ? proposal.expires_at : null);
   const eligibility = evaluateProposal(proposal, headRev, nowMs);
   const [wasEligible] = useState(eligibility.eligible);
   const adjustments = useAdjustmentStore(p.adjustments);

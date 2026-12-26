@@ -1,12 +1,32 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
 import type { FieldValue } from "../inspector/model";
-import type { ProposalSummary } from "../ipc/types";
-import { evaluateProposal } from "./model";
+import type { EntitySchema, ProposalSummary } from "../ipc/types";
+import { type RecordEdit, evaluateProposal } from "./model";
 
 /** By record, then field. Null puts a value back to what the game has. */
 export type Adjustments = Readonly<Record<string, Readonly<Record<string, FieldValue | null>>>>;
 
 export const NO_ADJUSTMENTS: Adjustments = {};
+
+/** How adjustments name a record. */
+export const recordKey = ({ schemaId, entityId }: RecordEdit) => `${schemaId}:${entityId}`;
+
+/** A suggestion's edits with what the person changed in them. */
+export const adjustedEdits = (
+  suggested: readonly RecordEdit[],
+  changes: Adjustments,
+  schemas: readonly EntitySchema[] = [],
+): readonly RecordEdit[] =>
+  suggested.map((edit) => {
+    const known = schemas.find(({ id }) => id === edit.schemaId)?.fields ?? [];
+    const fields: Record<string, FieldValue> = {};
+    for (const [name, value] of Object.entries({ ...edit.fields, ...changes[recordKey(edit)] })) {
+      // An older suggestion can hold a value that is read only by now, which would be refused.
+      const isReadOnly = known.find((f) => f.name === name)?.constraints.readonly === true;
+      if (value !== null && !isReadOnly) fields[name] = value;
+    }
+    return { ...edit, fields };
+  });
 
 interface Adjusted {
   readonly changes: Adjustments;

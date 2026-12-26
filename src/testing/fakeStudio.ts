@@ -174,7 +174,8 @@ const labelOf = ({ schema_id, id, fields }: EntityRecord) =>
     ? (ROOMS[Number(id)] ?? id)
     : String(fields.name?.value ?? fakePeople.find(({ record }) => record.id === id)?.name ?? id);
 
-const levelOffset = (entityId: string) => ENEMY_BASE + Number(entityId) * ENEMY_STRIDE;
+/** Where a level is. Only enemies have their numbers in the made-up game itself. */
+const levelOffset = (entityId: string) => ENEMY_BASE + (Number(entityId) || 0) * ENEMY_STRIDE;
 
 function romOf(world: World): Uint8Array {
   const rom = Uint8Array.from({ length: ROM_SIZE }, (_, i) => (i * 31) & 0xff);
@@ -410,7 +411,13 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
     entity_batch_propose: (p) =>
       stage(
         `prop-${proposals.size + 1}`,
-        { kind: "byte_patches", edits: p.edits, patches: [{ offset: 0, bytes: [0] }] },
+        {
+          kind: "byte_patches",
+          edits: (p.edits as { schema_id: string; entity_id: string; fields: unknown }[]).map(
+            ({ schema_id, entity_id, fields }) => ({ schema_id, id: entity_id, changes: fields }),
+          ),
+          patches: [{ offset: 0, bytes: [0] }],
+        },
         Number(p.expected_revision),
         p.request_id,
       ),
@@ -429,8 +436,9 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       const patch = JSON.parse(found.patch_json);
       if (patch.kind === "revert_to_revision") return commit(at(patch.target_revision), summary);
       const world = new Map(at(head()));
-      for (const { schema_id, entity_id, fields } of patch.edits ?? [patch]) {
-        const key = keyOf(schema_id, entity_id);
+      const one = { schema_id: patch.schema_id, id: patch.entity_id, changes: patch.fields };
+      for (const { schema_id, id, changes: fields } of patch.edits ?? [one]) {
+        const key = keyOf(schema_id, id);
         const before = world.get(key) ?? fail("NOT_FOUND", "no such entity");
         world.set(key, { ...before, fields: { ...before.fields, ...fields } });
       }

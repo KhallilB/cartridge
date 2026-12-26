@@ -98,7 +98,11 @@ export function standsAt(place: Place, draft: Edits, home?: Square): Square {
 const differs = (a: unknown, b: unknown) => JSON.stringify(a ?? null) !== JSON.stringify(b ?? null);
 
 /** Someone on another square, with the sight and the look their changes give them, if they do. */
-function changedMark(mark: MapMark, to: Square, { changed, undone }: Place): MapMark {
+export function changedMark(
+  mark: MapMark,
+  to: Square,
+  { changed, undone }: Pick<Place, "changed" | "undone">,
+): MapMark {
   const [was, is] = [changed?.before.outcome, changed?.after?.outcome];
   if (!was || !is) return { ...mark, ...to };
   const [old, now] = [was.main.picture, is.main.picture];

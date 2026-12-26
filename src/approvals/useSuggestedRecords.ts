@@ -17,6 +17,8 @@ import {
   type AdjustmentStore,
   type Adjustments,
   NO_ADJUSTMENTS,
+  adjustedEdits,
+  recordKey,
   useAdjustments,
 } from "./adjustments";
 import { type RecordEdit, isEditTo } from "./model";
@@ -69,9 +71,6 @@ export interface SuggestedRecords {
 
 const NO_EDITS: readonly RecordEdit[] = [];
 const NO_NAMES: Names = new Map();
-/** How adjustments name a record. */
-export const recordKey = ({ schemaId, entityId }: RecordEdit) => `${schemaId}:${entityId}`;
-
 /** What to call each record these edits change. One not read yet goes by its kind and number. */
 export function editedRecordLabels(
   edits: readonly RecordEdit[],
@@ -138,13 +137,7 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const isReadOnly = (edit: RecordEdit, name: string) =>
     schemaOf(edit)?.fields.find((f) => f.name === name)?.constraints.readonly === true;
 
-  // An older suggestion can hold a value that is read only by now, which would be refused.
-  const asked = suggested.map((edit) => {
-    const fields: Record<string, FieldValue> = {};
-    for (const [name, value] of Object.entries({ ...edit.fields, ...changes[recordKey(edit)] }))
-      if (value !== null && !isReadOnly(edit, name)) fields[name] = value;
-    return { ...edit, fields };
-  });
+  const asked = adjustedEdits(suggested, changes, schemas);
   const preview = usePreview(client, projectId, rev, asked, undefined, schemas);
   const lists = suggested.flatMap(
     (edit) => schemaOf(edit)?.fields.flatMap((f) => f.display?.names ?? []) ?? [],

@@ -1,5 +1,13 @@
 import { Button } from "@kb.ui/react";
-import { type KeyboardEvent, type Ref, useEffect, useRef, useState } from "react";
+import {
+  type KeyboardEvent,
+  type Ref,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import type { RecordRef } from "../outcome/model";
 import { type MapLook, type MapMark, type MarkKind, markKey } from "./look";
 import { type MapStore, useMapState } from "./mapStore";
@@ -22,7 +30,17 @@ export interface MapPeopleProps {
 }
 
 /** Everyone and everything on the open map. The arrow keys only move along it. */
-export function MapPeople({ look, mapNames, onPick }: MapPeopleProps) {
+export function MapPeople({ onPick, ...listed }: MapPeopleProps) {
+  const latest = useRef(onPick);
+  useLayoutEffect(() => {
+    latest.current = onPick;
+  });
+  const [pick] = useState(() => (mark: MapMark) => latest.current(mark));
+  return <PeopleList {...listed} onPick={pick} />;
+}
+
+/** There can be hundreds, so they are drawn again only when they change. */
+const PeopleList = memo(function PeopleList({ look, mapNames, onPick }: MapPeopleProps) {
   const groups = GROUPS.map(([kind, label]) => ({
     label,
     marks: look.marks.filter((mark) => mark.kind === kind),
@@ -71,7 +89,7 @@ export function MapPeople({ look, mapNames, onPick }: MapPeopleProps) {
       </div>
     </>
   );
-}
+});
 
 export interface PickedMarkProps {
   readonly mark: MapMark;

@@ -865,11 +865,13 @@ describe("What the agent looks at", () => {
       await rest();
     };
     const touch = { pointerType: "touch", pointerId: 5 };
-    const lift = (at: Element) => {
+    const lift = (at: Element, stay: readonly object[] = []) => {
       fireEvent.pointerUp(at, touch);
       fireEvent.pointerOut(at, { ...touch, relatedTarget: null });
+      fireEvent.pointerLeave(at, { ...touch, relatedTarget: null });
       // jsdom leaves the fingers out of its own touch events.
-      fireEvent(at, Object.assign(new Event("touchend", { bubbles: true }), { touches: [] }));
+      const fingers = { touches: stay, targetTouches: stay };
+      fireEvent(at, Object.assign(new Event("touchend", { bubbles: true }), fingers));
     };
     /** From here on time only passes when told, so a slow machine changes nothing. */
     const holdTime = () => {
@@ -1038,6 +1040,21 @@ describe("What the agent looks at", () => {
       follow();
       fireEvent.pointerDown(canvas(), touch);
       const was = view();
+      await pointTo(emit, ...KEEPER);
+      expect(view()).toBe(was);
+      lift(canvas());
+      await waitFor(() => expect(view()).not.toBe(was));
+    });
+
+    it("leaves this map under a finger that stays when another lifts", async () => {
+      const { emit } = await startOnMap();
+      await lookLeft();
+      follow();
+      const other = { pointerId: 6, clientX: 200, clientY: 150 };
+      fireEvent.pointerDown(canvas(), touch);
+      fireEvent.pointerDown(canvas(), { ...touch, ...other });
+      const was = view();
+      lift(canvas(), [other]);
       await pointTo(emit, ...KEEPER);
       expect(view()).toBe(was);
       lift(canvas());

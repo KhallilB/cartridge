@@ -1,4 +1,5 @@
 import { Button } from "@kb.ui/react";
+import { useEffect, useState } from "react";
 import type { AgentFocus } from "../approvals/model";
 import type { EntitySchema } from "../ipc/types";
 import { TOOL_LABELS } from "../shell/ActivityRail";
@@ -7,6 +8,8 @@ import { ActionTooltip } from "../ui/ActionTooltip";
 import type { MapLook } from "./look";
 import { isOn, markKey } from "./look";
 import { type AgentLook, type MapStore, useMapState } from "./mapStore";
+import { inWords } from "./place";
+import { type MapSuggestion, inSentences } from "./useMapSuggestions";
 
 /** Names what the agent points to. Null while that isn't known, or when it is this whole map. */
 function whereAgentIs(
@@ -110,4 +113,27 @@ export function AgentStatus(props: AgentStatusProps) {
       <span>{isPaused && "Following the agent is paused."}</span>
     </output>
   );
+}
+
+/** Several can come at once, and one can change as you type, so it waits until they rest. */
+const REST_MS = 500;
+
+/** Says that something is suggested here. What it is, is said on whoever it is about. */
+export function SuggestedStatus({ suggested }: { readonly suggested: readonly MapSuggestion[] }) {
+  const here = suggested.filter(({ from }) => from !== null);
+  const names = new Map(here.map(({ key, mark }) => [key, mark.name]));
+  const [first] = names.values();
+  const about = names.size === 1 ? `a change to ${first}` : `changes to ${names.size} people`;
+  // Nobody here has a button yet who would come from another map.
+  const coming = suggested.flatMap(({ from, to, mark }) =>
+    from === null && to ? `The agent suggests bringing ${mark.name} here, to ${inWords(to)}` : [],
+  );
+  const all = names.size > 0 ? [`The agent suggests ${about} on this map`, ...coming] : coming;
+  const words = all.length > 0 ? `${inSentences(all)}.` : "";
+  const [said, setSaid] = useState("");
+  useEffect(() => {
+    const timer = setTimeout(setSaid, REST_MS, words);
+    return () => clearTimeout(timer);
+  }, [words]);
+  return <output className="crt-sr-only">{said}</output>;
 }

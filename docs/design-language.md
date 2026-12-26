@@ -317,6 +317,7 @@ Each matches kbui's published curve to within 0.3%.
 | Someone picked on a map | None | None | A copy of their sprite shrinks into their name in the editor, Arrive, and is gone. It is only a drawing, and is taken away at once when the pick or the window changes, when their name moves, and when motion is reduced |
 | A change on a map that ends | None | None | Saved, the project's colour fills whoever it was with the 10° edge, then the ghost and path fade. Discarded, they walk back along the path while it fades. All Settle, and nothing waits for it |
 | What the agent reads on a map | None | None | A thin ring comes round them and goes when the turn ends, Arrive. Someone else gets a new ring, and nothing pulses |
+| A suggestion on a map | The one pointed at gets bright, Arrive | None | Its outline and path come, and go once it is out of date or expired, Arrive. New values on its card put it on another square at once. The map stays where it is, and nothing waits for it |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |
@@ -353,7 +354,7 @@ A thin, round ring marks what it last read. A pick is a box, a path is dotted an
 
 **Ghost and path.** A moved person leaves a ghost on the old square, joined to the new one by a dotted path. They say what changed, so they stay with motion off. On a save or approval, colour fills first, then the ghost and path leave. On a discard, the person goes back along the path.
 
-**A suggestion on a map** is a clear, dashed outline where it would put someone, with the ghost and path. It arrives with Arrive, as its card arrives in the chat. Several are all drawn, bright for the one you point at or review and faint for the rest. An out-of-date one leaves the map, and its card says why.
+**A suggestion on a map** is a clear, dashed outline where it would put someone, with the ghost and path. The ghost is how they would look there, as they still stand on the old square. The point of the path is empty, where that of your own change is filled. Someone who changes without moving is outlined where they stand, and someone it takes away is struck out. It goes around every other box on that square, and two on one square lie around each other. However many there are, no more than two boxes are drawn there, and the button of whoever it is about says how many ask for the same. It arrives with Arrive, as its card arrives in the chat. Several are all drawn, bright for the one you point at or review and faint for the rest. Pointing at the person counts as much as at the outline, and everyone in one suggestion lights together. The outline takes no click from whoever is under it. An out-of-date one leaves the map, and its card says why. What you save yourself is never drawn as one.
 
 **One place to approve.** While a review is open on the map, the suggestion's card in the chat and in Records folds to one line: "Reviewing on the map". Neither line has an Approve button. Closing the review brings them back, with any values you changed.
 

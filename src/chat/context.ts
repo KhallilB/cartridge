@@ -1,6 +1,13 @@
 import { formatOffset } from "../hex/hexModel";
+import type { Square } from "../map/look";
+import { inWords } from "../map/place";
 
-/** Something the user pointed at with @, sent along with their message. */
+interface OnMap {
+  readonly mapId: string;
+  readonly mapName: string;
+}
+
+/** Something the user pointed at with @ or picked on a map, sent along with their message. */
 export type Attachment =
   | {
       readonly kind: "entity";
@@ -8,33 +15,77 @@ export type Attachment =
       readonly schemaLabel: string;
       readonly entityId: string;
       readonly label: string;
+      /** Where they stand, when picked on a map. */
+      readonly at?: Square & Pick<OnMap, "mapName">;
     }
+  | ({ readonly kind: "map" } & OnMap)
+  | ({ readonly kind: "place" } & OnMap & Square)
   | { readonly kind: "bytes"; readonly start: number; readonly end: number };
 
 const HEADER = "\n\nAttached records and bytes:\n";
 const MAX_QUERY = 40;
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const MAX_NAME = 80;
+/** Brackets hold the ids. The rest can't be seen, turns text around, or hides words in a name. */
+const NOT_IN_NAMES = /[[\]\ufff9-\ufffb]|(?![\u200c\u200d])\p{Default_Ignorable_Code_Point}/gu;
+/** Some scripts and emoji need these two, but only between what can be seen. */
+const EDGE_JOINERS = /(^|[\s\p{Cc}])[\u200c\u200d]|[\u200c\u200d](?=[\s\p{Cc}]|$)/gu;
 
-export const attachmentLabel = (attachment: Attachment): string =>
-  attachment.kind === "entity"
-    ? oneLine(`${attachment.schemaLabel}: ${attachment.label}`)
-    : attachment.start === attachment.end
-      ? `Bytes ${formatOffset(attachment.start)}`
-      : `Bytes ${formatOffset(attachment.start)}-${formatOffset(attachment.end)}`;
+/** A name from the game, kept from looking like an id or another line of the message. */
+export function plainName(name: string): string {
+  const letters = [
+    ...name
+      .replace(NOT_IN_NAMES, "")
+      .replace(/([\u200c\u200d])[\u200c\u200d]+/g, "$1")
+      .replace(EDGE_JOINERS, "$1")
+      .replace(/[\s\p{Cc}]+/gu, " ")
+      .trim(),
+  ];
+  if (letters.length > MAX_NAME) return `${letters.slice(0, MAX_NAME).join("")}…`;
+  return letters.join("") || "No name";
+}
+
+export function attachmentLabel(attachment: Attachment): string {
+  switch (attachment.kind) {
+    case "entity": {
+      const { schemaLabel, label, at } = attachment;
+      const where = at ? `, ${inWords(at)} on ${plainName(at.mapName)}` : "";
+      return `${plainName(schemaLabel)}: ${plainName(label)}${where}`;
+    }
+    case "map":
+      return plainName(attachment.mapName);
+    case "place":
+      return `${inWords(attachment)} on ${plainName(attachment.mapName)}`;
+    case "bytes": {
+      const [start, end] = [formatOffset(attachment.start), formatOffset(attachment.end)];
+      return start === end ? `Bytes ${start}` : `Bytes ${start}-${end}`;
+    }
+  }
+}
+
+/** The exact ids for the agent, which its tools take. Bytes are named by their label. */
+function idsOf(attachment: Attachment): string {
+  switch (attachment.kind) {
+    case "entity":
+      return `schema_id=${attachment.schemaId} entity_id=${attachment.entityId}`;
+    case "map":
+      return `map_id=${attachment.mapId}`;
+    case "place":
+      return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}`;
+    case "bytes":
+      return "";
+  }
+}
 
 export const attachmentKey = (attachment: Attachment): string =>
-  attachment.kind === "entity"
-    ? `${attachment.schemaId}#${attachment.entityId}`
-    : `${attachment.start}-${attachment.end}`;
+  idsOf(attachment) || attachmentLabel(attachment);
 
 /** The agent command takes only a prompt, so attachments travel as a plain block at its end. */
 export function withContext(prompt: string, attachments: readonly Attachment[]): string {
   if (attachments.length === 0) return prompt;
-  const lines = attachments.map((attachment) =>
-    attachment.kind === "entity"
-      ? `- ${attachmentLabel(attachment)} [schema_id=${attachment.schemaId} entity_id=${attachment.entityId}]`
-      : `- ${attachmentLabel(attachment)}`,
-  );
+  const lines = attachments.map((attachment) => {
+    const ids = idsOf(attachment);
+    return `- ${attachmentLabel(attachment)}${ids && ` [${ids}]`}`;
+  });
   return `${prompt}${HEADER}${lines.join("\n")}`;
 }
 
@@ -50,7 +101,7 @@ export function splitPrompt(sent: string): {
   }
   return {
     text: sent.slice(0, at),
-    attachments: lines.map((line) => line.slice(2).replace(/ \[schema_id=.*\]$/, "")),
+    attachments: lines.map((line) => line.slice(2).replace(/ \[(?:schema_id|map_id)=.*\]$/, "")),
   };
 }
 

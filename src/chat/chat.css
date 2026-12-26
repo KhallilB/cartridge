@@ -221,6 +221,41 @@
   box-shadow: none;
 }
 
+/* As high as the chip, so the box keeps its size as that comes and goes. */
+.crt-chat-picked {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 var(--crt-space-2);
+}
+
+/* Where buttons grow for a finger, so does the chip with its ×. */
+@media (pointer: coarse), (width <= 580px) {
+  .crt-chat-picked {
+    height: 48px;
+  }
+}
+
+.crt-chat-picked > .crt-attachment {
+  min-width: 0;
+}
+
+.crt-chat-picked > .crt-attachment > :not(.crt-chat-picked-words) {
+  flex: none;
+}
+
+/* The end goes first, so who it is stays longest. */
+.crt-chat-picked-words {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.crt-chat-picked > [data-problem="true"] {
+  border-color: var(--kb-color-warning, #d9a13b);
+}
+
 .crt-composer-bar {
   display: flex;
   align-items: center;

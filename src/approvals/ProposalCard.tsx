@@ -17,6 +17,7 @@ import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { ignoreHeld } from "../ui/ignoreHeld";
 import { ByteChange } from "./ByteChange";
+import { SuggestedMaps } from "./SuggestedMaps";
 import { type PeopleSteps, SuggestedPeople } from "./SuggestedPeople";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
@@ -361,6 +362,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const steps = people.length > 1 ? p.steps : undefined;
   const only = steps && personAt(people, steps);
   const { onShowOnMap } = p;
+  const canShow = open && eligibility.eligible;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
     client,
@@ -420,6 +422,19 @@ export function ProposalCard(p: ProposalCardProps) {
             saved={saved}
             outdated={outOfDate && eligibility.reason === "stale"}
             onOpenRecord={p.onOpenRecord}
+            above={
+              onShowOnMap &&
+              client &&
+              ((shown) => (
+                <SuggestedMaps
+                  suggestion={suggestion}
+                  client={client}
+                  people={people}
+                  shown={shown}
+                  onShow={canShow ? onShowOnMap : undefined}
+                />
+              ))
+            }
           />
         </>
       )}
@@ -474,7 +489,7 @@ export function ProposalCard(p: ProposalCardProps) {
               Open record
             </Button>
           )}
-          {onShowOnMap && onMap !== undefined && open && eligibility.eligible && (
+          {onShowOnMap && onMap !== undefined && canShow && (
             <Button
               type="button"
               variant="ghost"

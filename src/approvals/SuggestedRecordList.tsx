@@ -1,5 +1,5 @@
 import { Button } from "@kb.ui/react";
-import { useId, useState } from "react";
+import { type ReactNode, useId, useState } from "react";
 import { RecordChange } from "../outcome/RecordChange";
 import { type SuggestedPerson, inWords } from "./people";
 import type { SuggestedRecord, SuggestedRecords } from "./useSuggestedRecords";
@@ -20,6 +20,8 @@ export interface SuggestedRecordListProps {
   /** As in `RecordChangeProps`. */
   readonly outdated: boolean;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
+  /** What goes above them, for those that aren't folded away. */
+  readonly above?: ((shown: readonly SuggestedPerson[]) => ReactNode) | undefined;
 }
 
 /** Each record of a suggestion before and after. Several get their names above them. */
@@ -44,6 +46,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
   });
   return (
     <>
+      {p.above?.(people.filter(isShown))}
       {listed.map(({ record, hidden }) => {
         const { key, label, schema, preview, listed } = record;
         if (!schema) return null;

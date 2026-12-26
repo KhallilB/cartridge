@@ -686,6 +686,68 @@ describe("A review of several people", () => {
     expect(onPage()).toBe(false);
   });
 
+  const pictures = () => chat().queryAllByRole("button", { name: /^Show on map: / });
+  it("draws one still picture per map, and opens the review from it", async () => {
+    await suggestAll(await start());
+    await waitFor(() => expect(pictures()).toHaveLength(2));
+    expect(pictures().map((picture) => picture.getAttribute("aria-label"))).toEqual([
+      `Show on map: Lower Stair. ${MOSS} goes to 4 across, 4 down. ${KEEPER} goes to 10 across, 3 down.`,
+      `Show on map: Hold. ${HOLD} goes to 4 across, 1 down.`,
+    ]);
+    fireEvent.click(pictures()[1] as HTMLElement);
+    await inReview();
+    await isOn("Hold");
+    await waitFor(() => expect(chosen()).toBe(HOLD));
+    // The map itself is there, so the review has no pictures.
+    expect(document.querySelectorAll(".crt-map-still")).toHaveLength(2);
+    expect(pictures()).toHaveLength(0);
+  });
+
+  it("gives a trainer-only suggestion no picture and no Show on map", async () => {
+    await suggestAll(await start(), [["0", { level: 30 }, "enemies"]]);
+    await chat().findByRole("button", { name: "Approve" });
+    await rest();
+    expect(chat().queryByRole("button", { name: /Show on map/ })).toBeNull();
+    expect(document.querySelector(".crt-map-still")).toBeNull();
+  });
+
+  it("shows the map of someone folded away once they are there", async () => {
+    await suggestAll(await start(), [
+      ["lower:1", { x: 4 }],
+      ["lower:2", { x: 10 }],
+      ["lower:3", { x: 9 }],
+      ["hold:1", { x: 4 }],
+    ]);
+    const more = await chat().findByRole("button", { name: "Show 1 more person" });
+    expect(pictures()).toHaveLength(1);
+    fireEvent.click(more);
+    expect(pictures()).toHaveLength(2);
+  });
+
+  it("keeps the card working when a map can't be drawn", async () => {
+    await suggestAll(
+      await start((name, params, usual) => {
+        if (name === "entity_get" && params.entity_id === "hold")
+          return Promise.reject({ code: "INTERNAL", message: "no art" });
+        return usual();
+      }),
+    );
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    const approve = chat().getByRole<HTMLButtonElement>("button", { name: "Approve 3 people" });
+    expect(approve.disabled).toBe(false);
+    expect(chat().getByRole("button", { name: "Show on map" })).toBeTruthy();
+  });
+
+  it("only shows the picture once the suggestion is approved", async () => {
+    await suggestAll(await start());
+    await waitFor(() => expect(pictures()).toHaveLength(2));
+    const approve = await chat().findByRole("button", { name: "Approve 3 people" });
+    fireEvent.click(approve);
+    const label = `Lower Stair. ${MOSS} goes to 4 across, 4 down. ${KEEPER} goes to 10 across, 3 down.`;
+    expect(await chat().findByRole("img", { name: label })).toBeTruthy();
+    expect(pictures()).toHaveLength(0);
+  });
+
   it("keeps the fields of whoever you looked at, and what is typed there", async () => {
     await suggestAll(await start());
     await open();

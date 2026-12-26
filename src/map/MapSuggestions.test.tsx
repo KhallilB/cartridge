@@ -39,15 +39,24 @@ beforeEach(() => {
     strokeRect: (x: number, y: number, w: number, h: number) => {
       // Each is stroked twice, dark and then light.
       if (dash.length === 0 || !light) return;
-      boxes.push({ x: x + w / 2, y: y + h / 2, by: Number(known.globalAlpha) });
+      boxes.push({
+        x: x + w / 2,
+        y: y + h / 2,
+        by: Number(known.globalAlpha),
+      });
       everBoxed++;
     },
   };
   const drawing = new Proxy(known, {
     get: (kept, name) => kept[name] ?? (() => ({ addColorStop: () => {} })),
   });
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
-    kind === "2d" ? drawing : null) as never);
+  // The small pictures in the chat are drawn too, and are no part of the map.
+  const other = new Proxy({}, { get: () => () => ({ addColorStop: () => {} }) });
+  const contextOf = function (this: HTMLCanvasElement, kind: string) {
+    if (kind !== "2d") return null;
+    return this.matches(".crt-map-canvas") ? drawing : other;
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(contextOf as never);
 });
 afterEach(() => {
   cleanup();
@@ -120,10 +129,11 @@ const middleOf = (x: number, y: number) => {
   return { clientX: at.x + (x + 0.5) * at.box, clientY: at.y + (y + 0.5) * at.box };
 };
 /** The squares with an outline, and those that are bright. */
-const outlined = () => {
+const square = (at: Dashed) => {
   const { x, y, box } = seen();
-  const square = (at: Dashed) =>
-    `${Math.round((at.x - x) / box - 0.5)},${Math.round((at.y - y) / box - 0.5)}`;
+  return `${Math.round((at.x - x) / box - 0.5)},${Math.round((at.y - y) / box - 0.5)}`;
+};
+const outlined = () => {
   return {
     all: boxes.map(square).sort(),
     bright: boxes.filter(({ by }) => by === 1).map(square),

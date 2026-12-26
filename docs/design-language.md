@@ -360,6 +360,8 @@ A thin, round ring marks what it last read. A pick is a box, a path is dotted an
 
 **Several people in one suggestion.** A person and the record behind them are one, and a record two people share is listed with the first. A card shows three people before it folds. A review lists everyone at the top, map by map, and shows the values of one of them below. **Previous** and **Next** go through them, and so does a click or a drag on an outline. The arrow keys on the map move the one that is shown. Choosing someone on another map opens that map, and the review goes on there with everything you changed. Closing it goes back to whoever you had picked before. Someone whose map can't be drawn is still listed. Once more than one person changes, the button says how many: "Approve 3 people", with "and 1 record" for what belongs to nobody and "with edits" once you changed something. It always saves everything listed as one version.
 
+**A small picture of the map** is at the top of a card in the chat, one for each map with someone it shows. It has the same outlines, ghosts and paths as the map, stands still, and changes only with the suggestion's values. Choosing it opens the review on that map, and once the suggestion is over it is only a picture. Its name says which map it is and who goes where. A map that can't be drawn has no picture, and the card works without it. A suggestion for nobody on a map has none.
+
 With reduced motion, the camera and people jump to where they end up.
 
 ## Components

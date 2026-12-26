@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App } from "../App";
 import type { StudioClient } from "../ipc/client";
 import { stubStageSize } from "../testing/fakeStage";
@@ -865,6 +865,18 @@ describe("What the agent looks at", () => {
       await rest();
     };
     const touch = { pointerType: "touch", pointerId: 5 };
+    const lift = (at: Element) => {
+      fireEvent.pointerUp(at, touch);
+      fireEvent.pointerOut(at, { ...touch, relatedTarget: null });
+      // jsdom leaves the fingers out of its own touch events.
+      fireEvent(at, Object.assign(new Event("touchend", { bubbles: true }), { touches: [] }));
+    };
+    /** From here on time only passes when told, so a slow machine changes nothing. */
+    const holdTime = () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+    };
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
     const RECORD = (emit: Emit) => pointTo(emit, "enemies", "2");
     const PANE = async (emit: Emit) => open(emit, "changes");
 
@@ -986,24 +998,24 @@ describe("What the agent looks at", () => {
         fireEvent.pointerDown(at, touch);
         await RECORD(emit);
         expect(panel()).toBe("Map panel");
-        fireEvent.pointerUp(at, touch);
-        fireEvent.pointerOut(at, { ...touch, relatedTarget: null });
-        await rest();
+        holdTime();
+        lift(at);
+        await pass(300);
         // The click of a tap comes after the finger is gone.
         expect(panel()).toBe("Map panel");
-        await waitFor(() => expect(panel()).toBe("Records panel"));
+        await pass(100);
+        expect(panel()).toBe("Records panel");
       },
     );
-
-    const wellAfterTap = () => act(() => new Promise((done) => setTimeout(done, 450)));
 
     it("goes on waiting for a mouse that has clicked, as it is still there", async () => {
       const emit = await pointed();
       await RECORD(emit);
       const mouse = { pointerType: "mouse", pointerId: 1 };
+      holdTime();
       fireEvent.pointerDown(button("Zoom in"), mouse);
       fireEvent.pointerUp(button("Zoom in"), mouse);
-      await wellAfterTap();
+      await pass(450);
       expect(panel()).toBe("Map panel");
     });
 
@@ -1013,9 +1025,10 @@ describe("What the agent looks at", () => {
       const at = await waitFor(row);
       fireEvent.pointerDown(at, touch);
       await RECORD(emit);
-      fireEvent.pointerUp(at, touch);
+      holdTime();
+      lift(at);
       fireEvent.pointerDown(at, touch);
-      await wellAfterTap();
+      await pass(450);
       expect(panel()).toBe("Map panel");
     });
 
@@ -1027,7 +1040,7 @@ describe("What the agent looks at", () => {
       const was = view();
       await pointTo(emit, ...KEEPER);
       expect(view()).toBe(was);
-      fireEvent.pointerUp(canvas(), touch);
+      lift(canvas());
       await waitFor(() => expect(view()).not.toBe(was));
     });
 
@@ -1037,13 +1050,13 @@ describe("What the agent looks at", () => {
       const at = await waitFor(row);
       fireEvent.pointerDown(at, touch);
       await PANE(emit);
+      holdTime();
       fireEvent.pointerCancel(at, touch);
-      for (let i = 0; i < 12; i++) {
-        fireEvent.touchMove(at);
-        await rest();
-      }
+      await pass(1000);
       expect(panel()).toBe("Map panel");
-      await waitFor(() => expect(panel()).toBe("Changes panel"));
+      lift(at);
+      await pass(400);
+      expect(panel()).toBe("Changes panel");
     });
 
     it("leaves you where you went meanwhile", async () => {

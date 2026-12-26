@@ -21,28 +21,33 @@ export function usePointerNear(store: MapStore, isMapShown: boolean): void {
     let lifted = 0;
     const tell = (on: boolean) => {
       clearTimeout(lifted);
-      lifted = 0;
       store.dispatch({ type: "near", on });
     };
-    const onArrive = ({ target }: Event) => tell(isNear(target, store.getSnapshot().full));
-    // A mouse that leaves the window goes to nothing. So does a finger that is lifted.
+    const onArrive = ({ target, pointerType }: PointerEvent) => {
+      const near = isNear(target, store.getSnapshot().full);
+      // Another finger can still be on the panel. The last one to lift lets go.
+      if (near || pointerType !== "touch") tell(near);
+    };
+    // A mouse that leaves the window goes to nothing. So does a finger whose pointer ends.
     const onOut = ({ relatedTarget, pointerType }: PointerEvent) => {
       if (relatedTarget === null && pointerType !== "touch") tell(false);
     };
-    const wait = () => {
+    const onLift = ({ touches }: TouchEvent) => {
+      if (touches.length > 0) return;
       clearTimeout(lifted);
       lifted = window.setTimeout(tell, TAP_MS, false);
     };
-    const onLift = ({ pointerType }: PointerEvent) => pointerType === "touch" && wait();
-    // Scrolling cancels the pointer, but the finger is still there.
-    const onScroll = () => lifted > 0 && wait();
     const stop = new AbortController();
     const on = { capture: true, passive: true, signal: stop.signal };
+    const hearLift = (from: GlobalEventHandlers) => {
+      from.addEventListener("touchend", onLift, on);
+      from.addEventListener("touchcancel", onLift, on);
+    };
     for (const name of ARRIVES) document.addEventListener(name, onArrive, on);
     document.addEventListener("pointerout", onOut, on);
-    document.addEventListener("pointerup", onLift, on);
-    document.addEventListener("pointercancel", onLift, on);
-    document.addEventListener("touchmove", onScroll, on);
+    hearLift(document);
+    // Taken out of the page, what a finger is on is all that still hears it lift.
+    document.addEventListener("touchstart", (e) => hearLift(e.target as HTMLElement), on);
     return () => {
       stop.abort();
       // Closed under the pointer, the map may never hear that it left.

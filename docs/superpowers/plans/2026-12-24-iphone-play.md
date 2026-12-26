@@ -225,7 +225,7 @@ public struct Scheme: Sendable, Identifiable { public static let all: [Scheme]; 
 ```
 
 - [ ] **Step 1:** `shared-fixtures.mjs` writes the JSON from the TypeScript sources: spring constants with 30 steps from 0 to 1 at 1/60 s and one reversal at step 10; each scheme's film, body, deep, the fixed metal from C4 and 12 ridge colours as linear sRGB to 6 places; the ten key bits; the Nintendo and Xbox orders, dead zone .35, and fast, tray and load-version buttons. The last three are decided in the JSON itself, since the desktop has none.
-- [ ] **Step 2:** Failing tests: TypeScript compares its sources with the files; Swift compares springs to 1e-9 and colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
+- [ ] **Step 2:** Failing tests: TypeScript compares its sources with the files; both compare springs to 1e-12, and Swift compares colours to 1e-5; Rust compares the key bits with `emulator::core`. Colours reach Swift as resources of the package.
 - [ ] **Step 3:** Port `stepSpring` and `Axis`. Run `npx vitest run src/ui/sharedFixtures.test.ts`, `cargo test -p cartridge --test shared_fixtures` and `swift test --package-path ios/CartridgeKit --filter Shared`. Expected: pass. Commit: `test: share design numbers between desktop and iPhone`
 
 ### Task 9: The moving mock-up
@@ -339,7 +339,7 @@ public struct ControllerMap: Codable, Equatable, Sendable { public static let ni
 public struct InputMixer { public init()
   public mutating func touch(_: KeySet, at time: Double)        // a tap lasts at least 0.080 s
   public mutating func pad(_: PadState?, map: ControllerMap)
-  public mutating func holdUntilReleased()          // ignore everything until all buttons are up
+  public mutating func holdUntilReleased()          // the screen, controller and keyboard each wait until let go
   public mutating func keys(at time: Double) -> KeySet; public var actions: Set<AppAction> { get } }
 ```
 
@@ -358,10 +358,10 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
 
 ```swift
 @MainActor @Observable public final class GameSession {
-  public init(game: Data, files: SaveFiles)
+  public init(game: Data, files: SaveFiles) throws   // a file that can't be read stops it, so no blank save replaces it
   public var input: InputMixer                    // the screen and the watcher write here
   public private(set) var state: State            // .playing, .paused(PauseReason)
-  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside
+  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside, .notKept
   public func resume(); public func pause(_ reason: PauseReason)
   public var speed: Int                           // 1, 2, 4
   public func leaveForeground()                   // returns after the files are written
@@ -372,11 +372,16 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public nonisolated let sound: SoundRing }       // already stretched to the speaker's rate
 public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft, leftApp }
 public struct SaveFiles: Sendable { public init(folder: URL)
-  public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
-  public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
+  public func write(save: Data, number: UInt64) throws         // one folder for each game
+  public func write(moment: Moment, number: UInt64) throws
+  public func load(gameSHA256: Data) throws -> Loaded }        // the newest good save, and a moment to go on from
 ```
 
-`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.
+`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back. The moment is written first, since it holds the save too.
+
+The save is written when the app stops being in front, not every two seconds as on the desktop. A crash in the middle of play loses that sitting's progress.
+
+Both files carry a number inside what the checksum covers, and the next one written is higher than any read. A save and a moment written together share theirs. `load` gives the newest good save, even one found only inside a moment for another version of the game or another emulator. It offers the moment only when no save is newer. A damaged file is set aside as `….damaged-1`, and a moment that can't run here as `moment.other-1`, once a save found only inside it is on disk as `save`. Nothing is deleted.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

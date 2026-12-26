@@ -118,6 +118,15 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     #expect(folder.names == ["moment", "save"])
   }
 
+  @Test func aFileThatCantBeFinishedIsRemoved() throws {
+    let unfinished = folder.url.appending(path: "save.new")
+    try folder.files.write(save: old, number: 1)
+    try Data().write(to: unfinished)
+    try FileManager.default.setAttributes([.posixPermissions: 0o200], ofItemAtPath: unfinished.path)
+    #expect(throws: (any Error).self) { try folder.files.write(save: new, number: 2) }
+    #expect(folder.names == ["save"])
+  }
+
   @Test func aWriteTheAppDiedInTakesUpNoSpaceLater() throws {
     try folder.files.write(save: old, number: 1)
     for name in ["save.new", "moment.new"] { try Data(count: 9).write(to: folder.url.appending(path: name)) }

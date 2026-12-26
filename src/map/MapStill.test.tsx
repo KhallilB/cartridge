@@ -79,9 +79,13 @@ describe("A still picture of a map", () => {
     const frame = vi.spyOn(window, "requestAnimationFrame");
     const { still, moved } = await start();
     // Its button moves by itself, which is no part of the picture.
-    const { rerender } = render(still(await moved(4), { onOpen: undefined }));
+    const records = await moved(4);
+    const { rerender } = render(still(records, { onOpen: undefined }));
     await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
-    const first = frames.at(-1);
+    const [first, before] = [frames.at(-1), frames.length];
+    // The card is drawn again for many reasons that change nothing here.
+    rerender(still([...(records as PreviewRecord[])], { onOpen: undefined }));
+    expect(frames.length).toBe(before);
     rerender(still(await moved(9), { onOpen: undefined }));
     expect(frames.at(-1)).not.toEqual(first);
     await rest();

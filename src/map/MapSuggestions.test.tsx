@@ -725,6 +725,28 @@ describe("Adjusting a suggestion on the map", () => {
     expect([saved(), calls.filter(([name]) => name === "entity_propose").length]).toEqual([1, 1]);
   });
 
+  it("shows which of several is open, and drags that one where two are on one square", async () => {
+    const { client } = await start();
+    const edits = ["lower:1", "lower:2"].map((entity_id) => ({
+      ...{ schema_id: "people", entity_id },
+      fields: { x: { kind: "u8", value: 6 }, y: { kind: "u8", value: 6 } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await isAt("6,6", "6,6");
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    const second = await (await inReview()).findByRole("button", { name: /lower:2/ });
+    fireEvent.click(second);
+    await rest();
+    expect(wide()).toEqual(["6,6"]);
+    await drag([6, 6], [9, 6]);
+    expect(second.getAttribute("aria-pressed")).toBe("true");
+    await isAt("6,6", "9,6");
+    expect(wide()).toEqual(["9,6"]);
+  });
+
   it("moves whoever was dragged last with the arrow keys", async () => {
     const { client } = await start();
     const edits = ["lower:1", "lower:2"].map((entity_id, i) => ({

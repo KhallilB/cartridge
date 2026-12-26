@@ -205,8 +205,13 @@ import Observation
   private func give(_ button: PadButton, to job: ControllerMap.Job, in map: inout ControllerMap) -> Swap? {
     let old = present(map.button(for: job))
     guard let had = map.give(button, to: job) else { return nil }
-    if let old { map.give(old, to: had) }
-    return Swap(button: button, had: had, nowOn: old)
+    var spare = old
+    // Without A or B a controller can't work this screen, so that one gets a free button.
+    if spare == nil, had == .key(.a) || had == .key(.b) {
+      spare = PadButton.allCases.first { present($0) != nil && map.job(of: $0) == nil }
+    }
+    if let spare { map.give(spare, to: had) }
+    return Swap(button: button, had: had, nowOn: spare)
   }
 
   public static func title(_ job: ControllerMap.Job) -> String {

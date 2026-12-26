@@ -27,6 +27,15 @@
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
+      // So a test can have Controls close under a finger.
+      if CommandLine.arguments.contains("-close-on-a-key") {
+        Color.clear.allowsHitTesting(false).task {
+          while !player.menu.isOpen || player.heldKeys.isEmpty {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+          }
+          player.menu.close()
+        }
+      }
       if CommandLine.arguments.contains("-pretend-controller") {
         HStack {
           Button("Attach") {

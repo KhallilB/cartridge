@@ -376,4 +376,50 @@ extension PlayTests {
       return !more.exists
     }
   }
+
+  @MainActor func testWithoutAControllerTurningThePhoneDoesNotScrollControls() {
+    // Controls fills the screen at this size, so turning the phone leaves it far less height.
+    open("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+    waitUntilPlaying()
+    openControls()
+    let done = app.buttons["Done"]
+    app.buttons["Reset"].tap()
+    for _ in 0..<4 { app.scrollViews.firstMatch.swipeDown() }
+    Thread.sleep(forTimeInterval: 1)
+    XCTAssertGreaterThanOrEqual(size.frame.minY, done.frame.maxY - 1, "at the top before it turns")
+    let upright = done.frame
+    XCUIDevice.shared.orientation = .landscapeLeft
+    addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    wait("it turns") { done.frame != upright }
+    Thread.sleep(forTimeInterval: 2)
+    XCTAssertGreaterThanOrEqual(size.frame.minY, done.frame.maxY - 1, "it scrolled by itself")
+  }
+
+  @MainActor func testAtTheLargestTextTheMessagesScrollWithTheRows() {
+    open("-pretend-controller", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+    waitUntilPlaying()
+    openControlsByController()
+    // By controller, as a row this large can be out of a finger's reach.
+    app.buttons["Push down"].tap()
+    app.buttons["Push down"].tap()
+    app.buttons["East"].tap()
+    XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
+    app.buttons["R1"].tap()
+    let news = NSPredicate(format: "label CONTAINS %@", "was R")
+    XCTAssert(text("was R").waitForExistence(timeout: 60))
+    XCTAssert(app.scrollViews.firstMatch.staticTexts.containing(news).firstMatch.exists)
+  }
+
+  @MainActor func testAFingerStillDownAsControlsClosesNeverPlaysOn() {
+    open("-close-on-a-key")
+    waitUntilPlaying()
+    app.buttons["Pause"].tap()
+    app.buttons["Controls"].tap()
+    let done = app.buttons["Done"]
+    XCTAssert(done.waitForExistence(timeout: 60))
+    app.buttons["Right"].press(forDuration: 2)
+    XCTAssertFalse(done.exists, "it closed under the finger")
+    XCTAssert(text("Paused").exists)
+    expectStandingStill()
+  }
 }

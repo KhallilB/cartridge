@@ -15,43 +15,40 @@ struct ControlsScreen: View {
   let isAttached: Bool
   /// The screen's unsafe edges, when this covers all of it.
   let margins: EdgeInsets
+  @Environment(\.dynamicTypeSize) private var textSize
   @State private var hasMore = false
 
   var body: some View {
     VStack(spacing: 0) {
       HStack {
-        Text("Controls").font(.headline).accessibilityAddTraits(.isHeader)
+        Text("Controls").font(.headline).lineLimit(1).minimumScaleFactor(0.5).accessibilityAddTraits(.isHeader)
         Spacer()
-        marked(.done, Button("Done") { menu.close() }.buttonStyle(.bordered).controlSize(.large))
+        let done = Button("Done") { menu.close() }.lineLimit(1).fixedSize()
+        marked(.done, done.buttonStyle(.bordered).controlSize(.large)).layoutPriority(1)
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 4)
-      Group {
-        if controls.isNotKept { Text("Your changes couldn't be saved.") }
-        if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
-        ForEach(menu.swaps, id: \.button) { news($0) }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 18)
+      // Large text would squeeze the list, so there the messages scroll with it.
+      if !textSize.isAccessibilitySize { messages.padding(.horizontal, 18) }
       ScrollViewReader { scroll in
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
+            if textSize.isAccessibilitySize { messages.padding(.horizontal, 6) }
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
             if menu.controller == nil { Text("Connect a controller to change its buttons.").font(.footnote) }
           }
           .padding(12)
         }
-        // The focused row stays in view as news takes room or a row grows.
-        .onChange(of: menu.focus) { scroll.scrollTo(menu.focus) }
-        .onChange(of: menu.waiting) { scroll.scrollTo(menu.focus) }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in scroll.scrollTo(menu.focus) }
+        .onChange(of: menu.focus) { follow(scroll) }
+        .onChange(of: menu.waiting) { follow(scroll) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in follow(scroll) }
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 1 } action: {
           hasMore = $1
         }
         .overlay(alignment: .bottom) {
           if hasMore, menu.controller == nil {
             Image(systemName: "chevron.compact.down").font(.largeTitle).accessibilityLabel("More below")
-              .allowsHitTesting(false)
+              .frame(maxWidth: .infinity).background(.black).allowsHitTesting(false)
           }
         }
       }
@@ -63,6 +60,20 @@ struct ControlsScreen: View {
     #endif
     .background(.black.opacity(0.94))
     .tint(.lead)
+  }
+
+  /// A controller's focused row stays in view as news takes room or a row grows. Fingers scroll for themselves.
+  private func follow(_ scroll: ScrollViewProxy) {
+    if isAttached { scroll.scrollTo(menu.focus) }
+  }
+
+  private var messages: some View {
+    Group {
+      if controls.isNotKept { Text("Your changes couldn't be saved.") }
+      if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
+      ForEach(menu.swaps, id: \.button) { news($0) }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 
   @ViewBuilder private func row(_ row: ControlsMenu.Row) -> some View {

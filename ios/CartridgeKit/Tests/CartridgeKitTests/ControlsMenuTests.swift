@@ -542,6 +542,22 @@ private let small = Screen(375, 667, Insets(top: 20))
     #expect(desk.map == .xbox)
   }
 
+  @Test(arguments: [(ControllerMap.Job.key(.a), PadButton.east), (.key(.b), .south)])
+  func aOrBTakenForAJobWithNoButtonGetsAFreeOne(job: ControllerMap.Job, its: PadButton) throws {
+    let desk = desk(buttons: Set(PadButton.allCases).subtracting([.options]))
+    desk.menu.choose(.key(.select))
+    desk.tap(its)
+    #expect(desk.menu.button(for: job) == .west)
+    let (swap, name) = (try #require(desk.menu.swaps.first), ControlsMenu.title(job))
+    #expect(desk.menu.words(for: swap) == "\(its.rawValue.capitalized) was \(name). \(name) is now on West.")
+    for _ in 0..<30 where desk.menu.focus != .reset {
+      desk.hold(stick: [0, -1])
+      desk.hold()
+    }
+    desk.tap(try #require(desk.menu.button(for: a)))
+    #expect(desk.map == .nintendo, "Reset, by the controller alone")
+  }
+
   @Test func turningXboxOrderOnSaysEveryJobThatMoved() {
     let desk = desk()
     for (job, button) in [(a, PadButton.west), (b, .north), (r, .south), (.key(.l), .east)] {

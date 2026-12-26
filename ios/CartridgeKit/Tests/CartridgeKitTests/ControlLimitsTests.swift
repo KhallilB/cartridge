@@ -10,8 +10,8 @@ import Testing
 
   @Test(arguments: Screen.all) func everyPartOfTheSizeControlChangesTheKeys(screen: Screen) {
     guard let sizes = screen.layout().sizes else {
-      // A small iPhone that shows everything larger.
-      #expect(min(screen.size.width, screen.size.height) == 320)
+      // A small iPhone that shows everything larger, held each way.
+      #expect([CGSize(width: 320, height: 568), CGSize(width: 693, height: 320)].contains(screen.size))
       return #expect(screen.layout(scale: 0).dpad == screen.layout(scale: 9).dpad)
     }
     let radii = steps(sizes).map { screen.layout(scale: $0).dpad.radius }

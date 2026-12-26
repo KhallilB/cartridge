@@ -30,6 +30,7 @@ const open: MapState = {
   agentPaused: true,
   agentDue: true,
   agentAway: true,
+  shows: null,
   over: true,
 };
 const whole = {
@@ -49,6 +50,7 @@ const whole = {
   agentPaused: true,
   agentDue: false,
   agentAway: false,
+  shows: null,
   over: false,
 };
 

@@ -55,6 +55,8 @@ let dims: { by: number; rect: number[] }[] = [];
 let parts: number[][] = [];
 /** The arrow to what the agent means, in the last frame. */
 let arrow: { x: number; y: number; angle: number } | null = null;
+/** The ring around what the agent read, in the last frame: its middle, its half width and height. */
+let ringed: { x: number; y: number; w: number; h: number; by: number } | null = null;
 /** How far each Fill was across whoever was saved, from 0 to 1, how strong, and its colour. */
 let fills: { reach: number; by: number; colour: string }[] = [];
 let waiting = new Map<number, FrameRequestCallback>();
@@ -81,7 +83,7 @@ function settle() {
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
   [copies, frames, rings] = [[], 0, 0];
-  [dims, parts, fills, arrow] = [[], [], [], null];
+  [dims, parts, fills, arrow, ringed] = [[], [], [], null, null];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
   let id = 0;
@@ -154,11 +156,14 @@ beforeEach(() => {
     rotate: (angle: number) => {
       arrow = { x: moved[0], y: moved[1], angle: Math.round((angle * 180) / Math.PI) };
     },
+    ellipse: (x: number, y: number, w: number, h: number) => {
+      ringed = { x, y, w, h, by: drawing.globalAlpha };
+    },
     drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
       // No sprite in here is as wide as a map.
       if (from.width <= 16) return copies.push({ from, x: x + moved[0], y: y + moved[1], w, h });
       frames++;
-      arrow = null;
+      [arrow, ringed] = [null, null];
       copies = [];
       return drawn.push({ x, y, w, h });
     },
@@ -219,6 +224,7 @@ function open({
     readonly rev?: number;
     readonly sides?: Sides;
     readonly showing?: "now" | "after";
+    readonly read?: { readonly key: string; readonly square: Square | null } | null;
   }
   const first = lookOf(...size, marks);
   const view = ({ rev = 1, ...props }: Shown = {}) => (
@@ -3426,5 +3432,66 @@ describe("Where the agent looks", () => {
     act(() => stage().follow(true));
     for (const tell of resize) act(() => tell());
     expect(store.getSnapshot().agentPaused).toBe(false);
+  });
+});
+
+describe("What the agent read", () => {
+  const read = (key: string, square: Square | null = null) => ({ key, square });
+  // The whole map is at 0.5x, so a square is 8 across, and the first one is in the corner.
+  const [first, second] = [
+    { x: 4, y: 4 },
+    { x: 12, y: 12 },
+  ];
+
+  it("gets a ring that comes and goes softly, and asks for no frames at rest", () => {
+    const { show } = open();
+    settle();
+    expect([ringed, waiting.size]).toEqual([null, 0]);
+    const one = read("people#1");
+    show({ read: one });
+    frame();
+    frame();
+    expect(ringed?.by ?? 0).toBeLessThan(0.6);
+    settle();
+    expect([ringed, waiting.size]).toEqual([expect.objectContaining({ ...first, by: 1 }), 0]);
+    // Wider and higher than the square, so that it goes around a box there.
+    expect([(ringed?.w ?? 0) > 4, (ringed?.h ?? 0) > 4]).toEqual([true, true]);
+    show({ read: null });
+    frame();
+    frame();
+    expect(ringed).toMatchObject(first);
+    expect(ringed?.by).toBeLessThan(1);
+    settle();
+    expect([ringed, waiting.size]).toEqual([null, 0]);
+  });
+
+  it("starts again around someone else, and around a square", () => {
+    const { show } = open();
+    show({ read: read("people#1") });
+    settle();
+    show({ read: read("people#2") });
+    frame();
+    frame();
+    expect(ringed).toMatchObject(second);
+    expect(ringed?.by).toBeLessThan(0.6);
+    settle();
+    show({ read: read("maps#deck", { x: 0, y: 0 }) });
+    settle();
+    expect(ringed).toMatchObject({ ...first, by: 1 });
+    show({ read: read("people#7") });
+    settle();
+    expect(ringed).toBeNull();
+  });
+
+  it("is there and gone at once with reduced motion", () => {
+    document.documentElement.dataset.motion = "reduced";
+    const { show } = open();
+    settle();
+    show({ read: read("people#1") });
+    expect(settle()).toBeLessThan(3);
+    expect(ringed).toMatchObject({ ...first, by: 1 });
+    show({ read: null });
+    expect(settle()).toBeLessThan(3);
+    expect(ringed).toBeNull();
   });
 });

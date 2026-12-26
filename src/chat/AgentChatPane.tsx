@@ -16,6 +16,7 @@ import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
+import { LookedAt } from "../map/LookedAt";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
@@ -315,7 +316,20 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           )
         );
       case "tools":
-        return <ToolStrip tools={row.tools} schemas={schemas} />;
+        return (
+          <>
+            <ToolStrip tools={row.tools} schemas={schemas} />
+            {props.links?.openOnMap && (
+              <LookedAt
+                client={client}
+                projectId={projectId}
+                headRev={headRev}
+                tools={row.tools}
+                onOpen={props.links.openOnMap}
+              />
+            )}
+          </>
+        );
       case "stopped":
         return <p className="crt-chat-aside">Stopped</p>;
       case "error":

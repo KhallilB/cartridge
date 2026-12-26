@@ -276,9 +276,26 @@ export function App({
     },
     [openTool, setViews],
   );
+  const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
+  const openOnMap = useCallback(
+    (mapId: string, record: RecordRef) => {
+      const map = heldMap.store;
+      const show = () => {
+        map.dispatch({ type: "lookAt", mapId, key: refKey(record) });
+        openTool("map", { focus: true });
+      };
+      if (map.getSnapshot().mapId === mapId) return show();
+      // Only another map loses the changes on this one.
+      edits.map.onLeave(() => {
+        map.dispatch({ type: "discard" });
+        show();
+      });
+    },
+    [edits, heldMap, openTool],
+  );
   const links = useMemo<ChatLinks>(
-    () => ({ openEntity, openBytes, openChanges }),
-    [openBytes, openChanges, openEntity],
+    () => ({ openEntity, openBytes, openChanges, openOnMap: hasMaps ? openOnMap : undefined }),
+    [openBytes, openChanges, openEntity, openOnMap, hasMaps],
   );
 
   const openAgents = () => {
@@ -306,7 +323,7 @@ export function App({
     client,
     projectId,
     headRev,
-    hasMaps: can("map_view"),
+    hasMaps: hasMaps === true,
     state,
     store: heldMap.store,
     layout,
@@ -508,6 +525,7 @@ export function App({
                   onSelectLinkedEntity={openEntity}
                   openLook={openLook}
                   isFollowed={state.followAgent}
+                  activity={state.activity}
                   onBackToRecord={() => {
                     const { agentFocus: focus } = state;
                     if (!focus) return;

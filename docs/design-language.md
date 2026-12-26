@@ -316,6 +316,7 @@ Each matches kbui's published curve to within 0.3%.
 | The map filling the window | None | None | The panel grows over the game while the chat and the editor glide to float on it, all with one Settle, and back the same way. In a narrow window, where the panel lies over the chat, the chat fades out under it and then in where it floats. What you look at stays in the middle. The chat keeps what you were reading at the top, or stays at its end. A window too small to show more this way doesn't offer it |
 | Someone picked on a map | None | None | A copy of their sprite shrinks into their name in the editor, Arrive, and is gone. It is only a drawing, and is taken away at once when the pick or the window changes, when their name moves, and when motion is reduced |
 | A change on a map that ends | None | None | Saved, the project's colour fills whoever it was with the 10° edge, then the ghost and path fade. Discarded, they walk back along the path while it fades. All Settle, and nothing waits for it |
+| What the agent reads on a map | None | None | A thin ring comes round them and goes when the turn ends, Arrive. Someone else gets a new ring, and nothing pulses |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |
@@ -343,8 +344,12 @@ The map is the game's art that you also work on. Here, and only here, marks are 
 
 - There is one camera and one spring. A new target bends the movement under way and never restarts it.
 - It rests only at half-step zooms, so pixels stay sharp.
-- It moves only when you ask or when it is following. The agent moves it only while Follow agent is on. Otherwise a small arrow at the map's edge points to what it means.
+- It moves only when you ask or when it is following. The agent moves it only while Follow agent is on. Otherwise a small arrow at the map's edge points to what it means, and a line over the map names it. Another map is only named.
 - **Whole map** fits the map. **Follow change** fits the old place, the new place and the sight line in the space no panel covers, and dims the rest. Now and After are one picture, so switching between them moves only the person. It waits while someone is dragged, comes no closer than 3x, and is off with nobody picked. A map still on its way when someone is grabbed stops there until they are let go. Turned off where only the whole map fits the change, it gives way to Whole map. Moving or zooming by hand turns following off until you ask again.
+
+**The agent on the map.** It never changes who is picked. While you follow it, the map makes the smallest move that brings what it means into view, at the zoom you have. Whole map stays whole, and Follow change holds. It moves nothing while you have changes that aren't saved, drag, or rest the pointer on the map, and opens no other map while someone is picked. Moving the map yourself pauses following until **Back to agent** or your next message.
+
+A thin, round ring marks what it last read. A pick is a box, a path is dotted and a suggestion is dashed, so each has its own shape as well as its colour.
 
 **Ghost and path.** A moved person leaves a ghost on the old square, joined to the new one by a dotted path. They say what changed, so they stay with motion off. On a save or approval, colour fills first, then the ghost and path leave. On a discard, the person goes back along the path.
 

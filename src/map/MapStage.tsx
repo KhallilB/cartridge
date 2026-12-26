@@ -54,7 +54,7 @@ import { watchHand } from "./hand";
 import { SPRITE_ROOM, markRect, marksArea, marksUnder, spriteRect } from "./hit";
 import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
+import { type AgentLook, type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
 import {
   ARROW_PX,
   type Move,
@@ -106,7 +106,7 @@ export interface MapSpace {
   /** What floats over the stage, and hides whoever is under it. */
   readonly covered: readonly Rect[];
 }
-type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
+type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing" | "read"> & {
   readonly art: HTMLCanvasElement;
 };
 /** What is drawn of a change after its end. */
@@ -192,6 +192,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
   let { lit, follow, saved, discards, agentLook, agentDue } = store.getSnapshot();
+  /** What the agent read last. It stays while its ring fades. */
+  let read: MapStageProps["read"] = null;
+  let ring = still(0);
   /** How much of the free part of the stage `note` takes. */
   let noted = 0;
 
@@ -277,12 +280,15 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const [corner, box] = [mapCorner(camera, clear), METATILE_PX * camera.zoom];
     return { x: corner.x + (at.x + 0.5) * box, y: corner.y + (at.y + 0.5) * box };
   };
-  /** Where the agent means, if that is on this map. */
-  const agentAt = (): MapMark | Square | null => {
-    const look = store.getSnapshot().agentLook;
-    if (look?.mapId !== mapId) return null;
-    const at = look.square ?? scene?.marks.find((mark) => markKey(mark) === look.key);
+  /** A square or someone on this map, if they are there. */
+  const spotOf = ({ key, square }: Pick<AgentLook, "key" | "square">): MapMark | Square | null => {
+    const at = square ?? scene?.marks.find((mark) => markKey(mark) === key);
     return at && at.x * METATILE_PX < map.w && at.y * METATILE_PX < map.h ? at : null;
+  };
+  /** Where the agent means, if that is on this map. */
+  const agentAt = () => {
+    const look = store.getSnapshot().agentLook;
+    return look?.mapId === mapId ? spotOf(look) : null;
   };
   /** Whether the chat or the editor lies over any of a square. */
   const isUnder = (camera: Camera, { x, y }: Square) => {
@@ -315,7 +321,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const dim = { by, rect: grow({ x, y, w, h }, RINGS_PX / shown.zoom) };
     const over = past && { ...past, fill: past.fill.value, left: past.left.value };
     const more = { lit, size, dim, lag: lag ?? undefined, past: over ?? undefined };
-    paintMap(canvas, scene, shown, clear, density, { ...more, arrow: arrowTo(shown) });
+    const at = read && ring.value > UNSEEN ? spotOf(read) : null;
+    const agent = {
+      read: at ? { at, by: Math.min(1, ring.value) } : undefined,
+      arrow: arrowTo(shown),
+    };
+    paintMap(canvas, scene, shown, clear, density, { ...more, ...agent });
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
@@ -331,6 +342,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       ...edges.map(step),
     ];
     return veil.some((one) => !one.settled);
+  };
+  /** One step of the ring around what the agent reads. Someone else's starts again. */
+  const ringBy = (dt: number) => {
+    const next = given?.read ?? null;
+    if (next && next !== read) [read, ring] = [next, still(0)];
+    ring = stepSpring(ring, next ? 1 : 0, SPRINGS.arrive, dt, prefersReducedMotion());
+    return !ring.settled;
   };
   /** One step of a change that is over. A save fills them first, and then the rest fades. */
   const letPast = (dt: number) => {
@@ -359,9 +377,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, sharp(target), dt, prefersReducedMotion());
-    const [walks, dims, fades] = [goOn(dt), dimBy(dt), letPast(dt)];
+    const steps = [goOn(dt), dimBy(dt), letPast(dt), ringBy(dt)];
     draw();
-    const goesOn = walks || dims || fades || motion.some((one) => !one.settled);
+    const goesOn = steps.includes(true) || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
     if (goesOn) wake();
     // The map can move under a pointer that doesn't.
@@ -918,6 +936,8 @@ export interface MapStageProps {
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
   /** Clicked twice in a row on ground where nobody and nothing is. */
   readonly onEmptyTwice?: () => void;
+  /** What the agent read last in its turn. A new one each time that changes. */
+  readonly read?: Pick<AgentLook, "key" | "square"> | null;
   /** What is said about the agent, over the map. */
   readonly note?: ReactNode;
 }
@@ -925,7 +945,7 @@ export interface MapStageProps {
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
   const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
-  const { sides, showing, space } = p;
+  const { sides, showing, space, read } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -952,8 +972,8 @@ export function MapStage(p: MapStageProps) {
     return () => mine.stop();
   }, [mapId, store, sprites, space]);
   useLayoutEffect(
-    () => stage.current?.show({ art, look, unread, pickedKey, sides, showing }),
-    [art, look, unread, pickedKey, sides, showing],
+    () => stage.current?.show({ art, look, unread, pickedKey, sides, showing, read }),
+    [art, look, unread, pickedKey, sides, showing, read],
   );
   useImperativeHandle(ref, () => stage.current as MapStageHandle);
 

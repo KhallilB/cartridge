@@ -16,7 +16,7 @@ import { resolveEditCapability } from "../inspector/model";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import type { CapabilityDescriptor, EntitySchema, StudioEvent } from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
@@ -31,6 +31,7 @@ import { AgentNote, AgentStatus } from "./AgentNote";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
+import { lastReadOn } from "./agentReads";
 import { type Rect, ZOOM_MAX } from "./camera";
 import { MAX_LOOK_SIDE, type MapLook, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
@@ -41,6 +42,7 @@ import { useMapView } from "./useMapLook";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
+const NO_ACTIVITY: readonly StudioEvent[] = [];
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
 const EDITOR = ".crt-map-editor, .crt-map-foot > *";
 const OFF = {
@@ -131,6 +133,8 @@ export interface MapViewerProps {
   readonly openLook?: RefObject<MapLook | null>;
   /** Whether Follow agent is on. */
   readonly isFollowed?: boolean;
+  /** Tells what the agent reads. */
+  readonly activity?: readonly StudioEvent[];
   /** Opens what the agent points to when that isn't on a map. */
   readonly onBackToRecord?: () => void;
 }
@@ -151,6 +155,7 @@ export function MapViewer({
   stepBackRef,
   openLook,
   isFollowed = false,
+  activity = NO_ACTIVITY,
   onBackToRecord,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
@@ -351,6 +356,33 @@ export function MapViewer({
     store.dispatch({ type: "pick", pick: { mapId: pick.mapId, key: pick.key } });
   }, [arrived, pick, store]);
 
+  const shows = useMapState(store, (state) => state.shows);
+  const isRead = look.status !== "loading";
+  useEffect(() => {
+    if (shows === null || !isRead) return;
+    // The panel that opens takes the focus first.
+    const later = setTimeout(() => {
+      const mark = shown?.marks.find((mark) => markKey(mark) === shows);
+      const on = document.activeElement;
+      const isHere = !on || on.contains(viewer.current) || viewer.current?.contains(on);
+      store.dispatch({ type: "lookedAt" });
+      if (!mark) return;
+      stage.current?.reveal(mark);
+      const buttons = viewer.current?.querySelectorAll<HTMLElement>(MARK) ?? [];
+      if (isHere) [...buttons].find((button) => button.dataset.key === shows)?.focus();
+    });
+    return () => clearTimeout(later);
+  }, [shows, isRead, shown, store]);
+
+  const lastRead = useMemo(() => read && lastReadOn(read, activity), [read, activity]);
+  const [readKey, readX, readY] = [lastRead?.key, lastRead?.square?.x, lastRead?.square?.y];
+  /** The same one for as long as nothing else is read, as each new one gets its own ring. */
+  const reading = useMemo(() => {
+    if (readKey === undefined) return null;
+    const square = readX === undefined || readY === undefined ? null : { x: readX, y: readY };
+    return { key: readKey, square };
+  }, [readKey, readX, readY]);
+
   /** Changes to someone the map no longer shows. */
   const held = canShow || look.status === "loading" ? 0 : countFields(draft);
 
@@ -524,6 +556,7 @@ export function MapViewer({
             showing={showing}
             store={store}
             space={space}
+            read={reading}
             note={<AgentNote {...agent} onBack={backToAgent} />}
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}

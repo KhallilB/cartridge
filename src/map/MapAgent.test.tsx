@@ -8,9 +8,11 @@ import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
 /** Which way each edge arrow was drawn, in degrees from the right. */
 let arrows: number[] = [];
+/** Where the agent's ring was in the last frame. */
+let ring: number[] | null = null;
 
 beforeEach(() => {
-  arrows = [];
+  [arrows, ring] = [[], null];
   window.innerWidth = 1440;
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
@@ -18,6 +20,12 @@ beforeEach(() => {
   stubStageSize(400, 300);
   const known: Record<string | symbol, unknown> = {
     rotate: (angle: number) => arrows.push(Math.round((angle * 180) / Math.PI)),
+    clearRect: () => {
+      ring = null;
+    },
+    ellipse: (...at: number[]) => {
+      ring = at.slice(0, 2).map(Math.round);
+    },
   };
   const drawing = new Proxy(known, {
     get: (kept, name) => kept[name] ?? (() => ({ addColorStop: () => {} })),
@@ -401,5 +409,103 @@ describe("What the agent looks at", () => {
     await gate.release();
     await waitFor(() => expect(status()).toBe("The agent points to MOSS WARDEN."));
     expect(mapName()).toBe("Map of Hold");
+  });
+});
+
+/** A finished call of the agent in the chat, with the answer the runtime gives. */
+async function use(studio: Awaited<ReturnType<typeof start>>, tool: string, params: Params) {
+  const call = { turn_id: "t", call_id: `${tool}-${JSON.stringify(params)}`, tool };
+  act(() => studio.emit("agent.tool_call", { ...call, status: "started" }));
+  const { entity_type, entity_id, x, y } = params;
+  const result =
+    tool === "agent_focus"
+      ? { kind: "agent.focus", payload: { entity_type, entity_id, summary: "", x, y } }
+      : await studio.client.invokeCommand(tool, { project_id: FAKE_PROJECT_ID, ...params });
+  act(() => studio.emit("agent.tool_call", { ...call, status: "completed", result }));
+  await rest();
+}
+const prompt = (emit: Emit) =>
+  act(() => emit("agent.prompt", { turn_id: "t", text: "Who is here?" }));
+
+describe("What the agent read", () => {
+  // The map is at 2x in the middle of 400 by 300, so its corner is at 8 across and 22 down.
+  const middle = (x: number, y: number) => [8 + (x + 0.5) * 32, 22 + (y + 0.5) * 32];
+  const person = (id: string) => ({ schema_id: "people", entity_id: id });
+
+  it("rings what the agent last read, and removes it when the turn ends", async () => {
+    const studio = await startOnMap();
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    const { emit } = studio;
+    const ends = [
+      ["agent.message", { turn_id: "t", content: "Done", done: true }],
+      ["agent.error", { turn_id: "t", code: "PROVIDER", message: "It is gone" }],
+      ["agent.error", { turn_id: "t", code: "TURN_CANCELLED", message: "Stopped" }],
+      ["agent.chat_cleared", {}],
+    ] as const;
+    for (const [kind, payload] of ends) {
+      prompt(emit);
+      const asked = { turn_id: "t", call_id: "c", tool: "entity_get", status: "started" };
+      act(() => emit("agent.tool_call", asked));
+      await rest();
+      expect(ring).toBeNull();
+      await use(studio, "entity_get", person("lower:1"));
+      expect(ring).toEqual(middle(2, 4));
+      // Neither a fight nor someone on another map is on this one.
+      await use(studio, "entity_get", { schema_id: "enemies", entity_id: "0" });
+      await use(studio, "entity_get", person("hold:1"));
+      expect(ring).toEqual(middle(2, 4));
+      await use(studio, "agent_focus", { entity_type: "maps", entity_id: "lower", x: 5, y: 6 });
+      expect(ring).toEqual(middle(5, 6));
+      const [schema_id, entity_ids] = ["people", ["lower:1", "lower:2"]];
+      await use(studio, "entity_get_batch", { schema_id, entity_ids });
+      expect(ring?.[0]).toBe(middle(8, 3)[0]);
+      act(() => emit(kind, payload));
+      await rest();
+      expect(ring).toBeNull();
+    }
+    expect(pickedName()).toBeUndefined();
+  });
+
+  it("says who the agent looked at, as a link to the map", async () => {
+    const studio = await start();
+    prompt(studio.emit);
+    await use(studio, "entity_get", { schema_id: "enemies", entity_id: "0" });
+    await use(studio, "entity_get", person("hold:1"));
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    const link = await chat.findByRole("button", { name: "Looked at MOSS WARDEN" });
+    expect(chat.getAllByRole("button", { name: /^Looked at/ })).toEqual([link]);
+    fireEvent.click(link);
+    await onMap("Hold");
+    await waitFor(() => expect(document.activeElement).toBe(mark("MOSS WARDEN")));
+    expect(pickedName()).toBeUndefined();
+  });
+
+  it("asks nothing about changes that the link leaves alone", async () => {
+    const studio = await startOnMap();
+    await pick("MOSS WARDEN");
+    await changeSight();
+    prompt(studio.emit);
+    await use(studio, "entity_get", person("lower:2"));
+    fireEvent.click(await screen.findByRole("button", { name: /^Looked at Keeper/ }));
+    await waitFor(() => expect(document.activeElement).toBe(mark("Keeper")));
+    expect([pickedName(), screen.queryByRole("dialog")]).toEqual(["MOSS WARDEN", null]);
+    await screen.findByText("1 change, not saved", { selector: "output" });
+    // On another map they would be lost.
+    await use(studio, "entity_get", person("hold:1"));
+    fireEvent.click(await screen.findByRole("button", { name: "Looked at MOSS WARDEN" }));
+    const question = within(await screen.findByRole("dialog"));
+    expect(mapName()).toBe("Map of Lower Stair");
+    fireEvent.click(question.getByRole("button", { name: "Discard edits" }));
+    await onMap("Hold");
+  });
+
+  it("lists only the last few, and says how many more there are", async () => {
+    const studio = await start();
+    prompt(studio.emit);
+    const entity_ids = ["lower:1", "hold:1", "lower:2", "lower:3"];
+    await use(studio, "entity_get_batch", { schema_id: "people", entity_ids });
+    await screen.findByRole("button", { name: "Looked at Person 3" });
+    expect(screen.getAllByRole("button", { name: /^Looked at/ })).toHaveLength(3);
+    expect(screen.getByText("and 1 more")).toBeTruthy();
   });
 });

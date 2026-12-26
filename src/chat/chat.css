@@ -356,6 +356,13 @@
   font-weight: var(--crt-weight-regular);
 }
 
+.crt-looked-at {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-1);
+}
+
 .crt-tool-call p {
   margin: 0 0 var(--crt-space-1);
 }

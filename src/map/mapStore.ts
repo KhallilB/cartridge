@@ -73,6 +73,8 @@ export interface MapState {
   readonly agentDue: boolean;
   /** What the agent points to is on this map, but out of view where the camera rests. */
   readonly agentAway: boolean;
+  /** Who on this map gets the keyboard, once they are there. It isn't a pick. */
+  readonly shows: string | null;
   /** Whether a pointer rests on the map. */
   readonly over: boolean;
 }
@@ -121,6 +123,9 @@ export type MapAction =
   | { readonly type: "goToAgent"; readonly isAsked?: boolean }
   | { readonly type: "agentReached" }
   | { readonly type: "agentAway"; readonly on: boolean }
+  /** Shows someone without picking them. Another map loses the pick, which asks before this. */
+  | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
+  | { readonly type: "lookedAt" }
   | { readonly type: "over"; readonly on: boolean };
 
 export interface MapStore {
@@ -148,6 +153,7 @@ const CLOSED: MapState = {
   agentPaused: false,
   agentDue: false,
   agentAway: false,
+  shows: null,
   over: false,
 };
 
@@ -311,6 +317,13 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return state.agentDue ? { ...state, agentDue: false } : state;
     case "agentAway":
       return action.on === state.agentAway ? state : { ...state, agentAway: action.on };
+    case "lookAt": {
+      const { mapId, key } = action;
+      const next = mapId === state.mapId ? state : mapReducer(state, { type: "openMap", mapId });
+      return { ...next, shows: key };
+    }
+    case "lookedAt":
+      return state.shows === null ? state : { ...state, shows: null };
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
   }

@@ -89,6 +89,54 @@ it.each([
   expect(dialog.getByRole("button", { name: button })).toBeTruthy();
 });
 
+it.each([false, true])(
+  "gives the focus a place on Keep, with its button gone: %s",
+  async (gone) => {
+    const place = { current: null as HTMLButtonElement | null };
+    let openedBy: Event | undefined;
+    const show = (open: boolean, hasButton: boolean) => (
+      <>
+        <button
+          type="button"
+          ref={(button) => {
+            place.current = button;
+          }}
+        >
+          Place
+        </button>
+        {hasButton && (
+          <button
+            type="button"
+            onClick={(e) => {
+              openedBy = e.nativeEvent;
+            }}
+          >
+            Asks
+          </button>
+        )}
+        <DiscardEditsDialog
+          open={open}
+          lost={{ record: false, suggestions: ["MARA"], leaving: false }}
+          onKeep={() => rerender(show(false, !gone))}
+          onDiscard={() => {}}
+          discardFocusRef={{ current: null }}
+          saveFocusRef={place}
+          openedBy={openedBy}
+        />
+      </>
+    );
+    const { rerender } = render(show(false, true));
+    const asks = screen.getByRole("button", { name: "Asks" });
+    asks.focus();
+    fireEvent.click(asks);
+    rerender(show(true, true));
+    const keep = await screen.findByRole("button", { name: "Keep editing" });
+    rerender(show(true, !gone));
+    fireEvent.click(keep);
+    await waitFor(() => expect(document.activeElement).toBe(gone ? place.current : asks));
+  },
+);
+
 describe("leaving unsaved inspector edits", () => {
   it("asks before another entity replaces them, and keeps them unless told otherwise", async () => {
     render(<App client={createPreviewStudioClient()} />);

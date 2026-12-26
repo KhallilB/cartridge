@@ -131,8 +131,10 @@ uint32_t cc_state_version(void);
 const char *cc_commit(void);                                         // from mgba-build.txt
 bool     cc_save_state(cc_core *, uint8_t *out, size_t len);         // len must match exactly
 bool     cc_load_state(cc_core *, const uint8_t *in, size_t len);
+bool     cc_state_has_save_chip(const uint8_t *in, size_t len);      // false for any other length. Added in Task 5
 size_t   cc_copy_save(cc_core *, uint8_t *out, size_t max);          // the chip's bytes; returns full size
 bool     cc_load_save(cc_core *, const uint8_t *bytes, size_t len);  // copies; does not reset
+void     cc_remove_save(cc_core *);                                  // a blank chip; does not reset. Added in Task 5
 void     cc_pin_clock(cc_core *, int64_t unix_seconds);              // for tests
 void     cc_fit_save_chip_and_clock(cc_core *, const char code[4]);  // for made-up games; before cc_load_game
 ```
@@ -155,12 +157,12 @@ public final class GameCore {            // not Sendable: owned by one thread
   public func readSound(into: UnsafeMutableBufferPointer<Int16>) -> Int   // stereo frames
   public func saveState() throws(GameCoreError) -> Data
   public func loadState(_ state: Data) throws(GameCoreError)              // keeps the newest save
-  public func resume(state: Data, save: Data?) throws(GameCoreError)      // a moment: save first, no reset
+  public func resume(state: Data, save: Data?) throws(GameCoreError)      // a moment and its save; no reset. Refused: nothing changes
   public var save: Data? { get }
   public func install(save: Data) throws(GameCoreError)                   // resets
   public static var stateVersion: UInt32 { get }; public static var emulatorCommit: Data { get }
 }
-public enum GameCoreError: Error, Equatable, Sendable { case notAGame, stateRefused, saveRefused, noMemory }
+public enum GameCoreError: Error, Equatable, Sendable { case notAGame, stateRefused, saveRefused, saveMissing, noMemory }
 public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt16 }  // .a … .l
 ```
 
@@ -171,7 +173,9 @@ public struct KeySet: OptionSet, Hashable, Sendable { public let rawValue: UInt1
 
 **Files:** Create `src-tauri/src/emulator/moment.rs`, `…/Emulator/Moment.swift`, `fixtures/shared/moment.bin` (made up), and tests. Modify `src-tauri/src/emulator/mod.rs`.
 
-The same layout in Rust and Swift, all little-endian: `"CRTMOMT1"` · game SHA-256 (32) · mGBA commit (20) · state version (u32) · save length (u32) · save bytes · state bytes.
+The same layout in Rust and Swift, all little-endian: `"CRTMOMT1"` · game SHA-256 (32) · mGBA commit (20) · state version (u32) · save length (u32) · state length (u32) · save bytes · state bytes. Both lengths come first, so a copy cut short inside the state is caught.
+
+Both readers refuse in the same order: a wrong first 8 bytes is `NotAMoment`; a header cut short is `Truncated`; either length over its limit is `TooLarge`, even when bytes are missing too; missing bytes are `Truncated`; an empty state or extra bytes at the end are `NotAMoment`. `OtherGame` is checked before `OtherEmulator`.
 
 ```rust
 pub struct Moment { pub game_sha256: [u8; 32], pub mgba_commit: [u8; 20], pub state_version: u32, pub save: Vec<u8>, pub state: Vec<u8> }
@@ -183,7 +187,9 @@ pub enum MomentError { NotAMoment, Truncated, TooLarge, OtherGame, OtherEmulator
 ```swift
 public struct Moment: Equatable, Sendable { public var gameSHA256, mgbaCommit: Data; public var stateVersion: UInt32; public var save, state: Data
   public init(bytes: Data) throws(MomentError); public var bytes: Data { get }
+  public init(gameSHA256: Data, mgbaCommit: Data, stateVersion: UInt32, save: Data, state: Data)
   public func check(game sha256: Data) throws(MomentError) }
+extension GameCore { public func resume(_ moment: Moment) throws(GameCoreError) }   // an empty save means none
 ```
 
 - [ ] **Step 1:** Failing tests on both sides: a round trip is equal; both read `moment.bin` to the same fields and write it back unchanged; every shorter copy is `Truncated` or `NotAMoment`; a declared save of 300 KiB is `TooLarge` before anything is allocated; an empty save is none; another game, commit or version is refused by name.
@@ -369,6 +375,8 @@ public struct SaveFiles: Sendable { public init(folder: URL)
   public func write(save: Data, game: Data) throws; public func write(moment: Moment) throws
   public func load(game: Data) -> Loaded }        // sets damaged files aside, never deletes them
 ```
+
+`resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back.
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 

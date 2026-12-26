@@ -300,6 +300,21 @@ describe("A review on the map", () => {
     ]);
   });
 
+  it("asks before approving another suggestion would lose half-typed text in the review", async () => {
+    const { suggest, headRev } = await start();
+    await suggest("lower:1", { x: 4, badge: [1, 9] });
+    await open();
+    type(await (await inReview()).findByRole("textbox", { name: "Badge" }), "1z");
+    await suggest("lower:2", { x: 6 });
+    // The reviewed one is folded, so this is the other's.
+    await press(chat(), "Approve");
+    const question = within(await screen.findByRole("dialog", { name: "Save a new version?" }));
+    fireEvent.click(question.getByRole("button", { name: "Keep editing" }));
+    await rest();
+    const badge = (await inReview()).getByRole<HTMLInputElement>("textbox", { name: "Badge" });
+    expect([headRev(), badge.value]).toEqual([0, "1z"]);
+  });
+
   it("gives the card back when the map can't be drawn", async () => {
     const { suggest } = await start((name, params, usual) => {
       if (name === "entity_get" && params.entity_id === "hold")

@@ -57,7 +57,7 @@ A made-up moment, with short text where a real save and state would be. The desk
 
 ## Shared Numbers (`shared/*.json`)
 
-The springs, colour schemes, key bits and controller defaults, so the iPhone moves and looks like the desktop. TypeScript and Rust tests read them. After changing one on the desktop, write the files again:
+The springs, colour schemes, key bits and controller defaults, so the iPhone moves and looks like the desktop. TypeScript, Rust and Swift tests read them. After changing one on the desktop, write the files again:
 
 ```bash
 node scripts/shared-fixtures.mjs

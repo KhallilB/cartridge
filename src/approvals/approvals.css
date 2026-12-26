@@ -26,6 +26,12 @@
   margin: 0;
   font-size: var(--crt-text-sm);
 }
+.crt-proposal-away {
+  margin: 0;
+  font-size: var(--crt-text-sm);
+  color: var(--kb-color-muted);
+}
+.crt-proposal-card[hidden],
 .crt-suggested-record[hidden] {
   display: none;
 }

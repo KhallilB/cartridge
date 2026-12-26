@@ -33,10 +33,12 @@ import { mixBoxes } from "../shell/layout";
 import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
+import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
+import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
 import { lastReadOn } from "./agentReads";
 import { type Rect, ZOOM_MAX } from "./camera";
@@ -53,12 +55,19 @@ const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
-const EDITOR = ".crt-map-editor, .crt-map-foot > *";
+const EDITOR = ".crt-map-editor, .crt-map-review, .crt-map-foot > *";
 const OFF = {
   "aria-disabled": true,
   "aria-description": "Pick someone first",
   "data-disabled": "",
 } as const;
+/** Whether something can take the focus back, and isn't under the map in a narrow window. */
+function canReturn(to: HTMLElement | null, viewer: Element | null): to is HTMLElement {
+  if (!to?.isConnected || !viewer || to.closest("[hidden], [inert]")) return false;
+  const [a, b] = [to.getBoundingClientRect(), viewer.getBoundingClientRect()];
+  const isOver = a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+  return !to.matches(":disabled") && (viewer.contains(to) || !isOver);
+}
 /** All the buttons on the map when `on` is one of those, or else the rows of the list. */
 const besides = (viewer: Element, on: HTMLElement) => [
   ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
@@ -187,6 +196,10 @@ export function MapViewer({
   const place = useMapState(store, (state) => state.place);
   const showing = useMapState(store, (state) => state.showing);
   const full = useMapState(store, (state) => state.full);
+  const review = useMapState(store, (state) => state.review);
+  const reviewedId = review?.proposalId ?? null;
+  /** Why the last review ended by itself, for as long as who was picked then still is. */
+  const [ended, setEnded] = useState<{ readonly why: string; readonly at: string } | null>(null);
   const [maps, setMaps] = useState<readonly EntitySummary[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const viewer = useRef<HTMLElement>(null);
@@ -207,6 +220,9 @@ export function MapViewer({
   const scroller = useRef<HTMLDivElement>(null);
   const [foot, setFoot] = useState<HTMLElement | null>(null);
   const back = useRef<HTMLButtonElement>(null);
+  const closeReview = useRef<HTMLButtonElement>(null);
+  /** What had the focus when a review opened. */
+  const opener = useRef<HTMLElement | null>(null);
   /** Whose row takes the focus once the list is there again. */
   const returnTo = useRef<string>(null);
   const { rev, art, look } = useMapView(client, projectId, mapId, headRev);
@@ -265,6 +281,23 @@ export function MapViewer({
     [...(viewer.current?.querySelectorAll<HTMLElement>(ROW) ?? [])].find(
       (row) => row.dataset.key === key,
     );
+  useLayoutEffect(() => {
+    if (reviewedId !== null) {
+      opener.current = document.activeElement as HTMLElement | null;
+      // That was about another one.
+      setEnded(null);
+      return;
+    }
+    const wasInIt = focused.current?.on.isConnected === false;
+    if (!wasInIt || !canReturn(opener.current, viewer.current)) return;
+    focused.current = null;
+    opener.current.focus({ preventScroll: true });
+  }, [reviewedId]);
+  // Without a map there is no review beside it, and its other cards are needed.
+  const isUndrawn = art.status === "error" || maps?.length === 0;
+  useLayoutEffect(() => {
+    if (isUndrawn && reviewedId !== null) store.dispatch({ type: "closeReview" });
+  }, [isUndrawn, reviewedId, store]);
   // Whatever had focus may be gone after any render, and focus must not fall to the page.
   useLayoutEffect(() => {
     if (!viewer.current) return;
@@ -297,13 +330,15 @@ export function MapViewer({
     const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
     return mark ? sidesOf(mark, place, draft, rev) : null;
   }, [read, pickedKey, place, draft, rev]);
+  const isReviewing = reviewedId !== null;
   /** With whoever is picked as the side that is shown has them. */
   const shown = useMemo(() => {
     const side = sides?.[showing];
     const mark = side && read?.marks.find((mark) => markKey(mark) === markKey(side));
-    if (!read || !mark || isDrawnAlike(mark, side)) return read;
+    // Your changes are set aside during a review.
+    if (!read || !mark || isReviewing || isDrawnAlike(mark, side)) return read;
     return { ...read, marks: read.marks.map((each) => (each === mark ? side : each)) };
-  }, [read, sides, showing]);
+  }, [read, sides, showing, isReviewing]);
   const canCompare = draft.length > 0 && sides !== null && !isDrawnAlike(sides.now, sides.after);
   const picked = shown?.marks.find((mark) => markKey(mark) === pickedKey);
   /** Asks first if that loses changes. `rowKey` is for a way back to the list. */
@@ -328,8 +363,10 @@ export function MapViewer({
   const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
   const onPick = (mark: MapMark, bring = false) => {
     const key = markKey(mark);
-    if (key === pickedKey) edits.onStay();
-    else if (mapId !== null) goTo({ mapId, key, bring });
+    if (key === pickedKey) {
+      edits.onStay();
+      if (isReviewing) store.dispatch({ type: "closeReview" });
+    } else if (mapId !== null) goTo({ mapId, key, bring });
   };
   const goBack = () => {
     // From the chat, the focus stays there.
@@ -365,6 +402,16 @@ export function MapViewer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new version, known and then shown.
   useLayoutEffect(() => store.dispatch({ type: "dragCancel" }), [headRev, rev, store]);
   const { editable } = resolveEditCapability(capabilities);
+
+  const waitingFor = suggested.filter(({ key }) => key === pickedKey);
+  const reviewed = suggested.find(({ proposalId }) => proposalId === reviewedId);
+  const openReview = (proposalId: string) =>
+    store.dispatch({ type: "openReview", proposalId, bring: true });
+  useEffect(() => {
+    if (!review?.bring || !reviewed) return;
+    stage.current?.reveal(reviewed.mark);
+    store.dispatch({ type: "reviewShown" });
+  }, [review, reviewed, store]);
 
   const arrived = pick?.bring ? picked : undefined;
   useEffect(() => {
@@ -408,7 +455,12 @@ export function MapViewer({
   const held = canShow || look.status === "loading" ? 0 : countFields(draft);
 
   /** The map can have hundreds of marks to tab through. */
-  const skipMap = () => (back.current ?? viewer.current?.querySelector<HTMLElement>(ROW))?.focus();
+  const skipMap = () =>
+    (
+      closeReview.current ??
+      back.current ??
+      viewer.current?.querySelector<HTMLElement>(ROW)
+    )?.focus();
   const skipBack = () => viewer.current?.querySelector<HTMLElement>(".crt-map-canvas")?.focus();
   const hasMarks = shown !== null && shown.marks.length > 0;
   const skip = { size: "sm", variant: "secondary", className: "crt-map-skip" } as const;
@@ -442,6 +494,16 @@ export function MapViewer({
     if (agentLook && agentLook.mapId !== mapId) leave(go);
     else go();
   };
+
+  /** The review can be gone by the time a question about it is answered. */
+  const afterQuestion = {
+    get current() {
+      return [closeReview.current, back.current, viewer.current].find((el) => el) ?? null;
+    },
+  };
+  const reviewHere = `${mapId} ${pickedKey}`;
+  const isPickShown = picked !== undefined && !isReviewing;
+  const canFollowChange = isReviewing ? reviewed !== undefined : picked !== undefined;
 
   const isTooLarge =
     art.status === "ready" &&
@@ -504,15 +566,21 @@ export function MapViewer({
             Whole map
           </ToggleButton>
           <ActionTooltip
-            label={picked ? "Show all that you change about them" : "Pick someone first"}
+            label={
+              isReviewing
+                ? "Show all that this suggestion changes"
+                : picked
+                  ? "Show all that you change about them"
+                  : "Pick someone first"
+            }
           >
             <ToggleButton
               size="sm"
-              pressed={follow === "change" && picked !== undefined}
+              pressed={follow === "change" && canFollowChange}
               disabled={!camera}
               // Still reached with Tab, so that it can say why it is off.
-              {...(picked ? {} : OFF)}
-              onPressedChange={(on) => picked && stage.current?.follow(on, "change")}
+              {...(canFollowChange ? {} : OFF)}
+              onPressedChange={(on) => canFollowChange && stage.current?.follow(on, "change")}
             >
               Follow change
             </ToggleButton>
@@ -576,7 +644,11 @@ export function MapViewer({
         <div ref={bodyRef} className="crt-map-body">
           {hasMarks && (
             <Button {...skip} onClick={skipMap}>
-              {picked ? "Skip to the editor" : "Skip to the list"}
+              {isReviewing
+                ? "Skip to the review"
+                : picked
+                  ? "Skip to the editor"
+                  : "Skip to the list"}
             </Button>
           )}
           <MapStage
@@ -588,8 +660,8 @@ export function MapViewer({
             look={shown}
             unread={look.status === "error"}
             source={{ client, projectId, rev }}
-            pickedKey={pickedKey}
-            sides={sides}
+            pickedKey={isReviewing ? null : pickedKey}
+            sides={isReviewing ? null : sides}
             showing={showing}
             store={store}
             space={space}
@@ -611,7 +683,42 @@ export function MapViewer({
             </Button>
           )}
           <aside className="crt-map-sidebar">
-            <div ref={scroller} className="crt-map-scroll">
+            {review && (
+              <div className="crt-map-scroll">
+                <MapReview
+                  {...project}
+                  key={review.proposalId}
+                  proposal={proposals.find(({ id }) => id === review.proposalId)}
+                  adjustments={adjustments}
+                  closeRef={closeReview}
+                  takesFocus={review.bring === true}
+                  onClose={(why) => {
+                    store.dispatch({ type: "closeReview" });
+                    setEnded(why === null ? null : { why, at: reviewHere });
+                  }}
+                  onOpenRecord={({ edit, name }) =>
+                    openRecord({ schema_id: edit.schemaId, id: edit.entityId }, name)
+                  }
+                  onBeforeApprove={(run) => {
+                    edits.onBeforeCommit(run, review.proposalId, afterQuestion);
+                  }}
+                  onUnsavedChange={onUnsavedChange}
+                  onCommitted={async (rev) => {
+                    await onCommitted(rev);
+                    const title = `Saved as ${formatVersionLabel(rev)}`;
+                    onNotify({ title, description: "Suggestion approved.", type: "success" });
+                  }}
+                  onRejected={() => onCommitted(headRev)}
+                />
+              </div>
+            )}
+            {/* Kept as it is during a review, with half-typed text and all. */}
+            <div ref={scroller} className="crt-map-scroll" hidden={isReviewing}>
+              {ended?.at === reviewHere && !isReviewing && (
+                <SlimAlert tone="info" title="The review closed.">
+                  {ended.why}
+                </SlimAlert>
+              )}
               {/* Always there, so that a pick made on the map is read out. */}
               <div className="crt-map-picked" aria-live="polite">
                 {picked && shown && (
@@ -629,6 +736,7 @@ export function MapViewer({
                   />
                 )}
               </div>
+              {isPickShown && <WaitingFor suggested={waitingFor} onReview={openReview} />}
               {shown && !picked && (
                 <MapPeople look={shown} mapNames={mapNames} onPick={(mark) => onPick(mark, true)} />
               )}
@@ -668,7 +776,7 @@ export function MapViewer({
                 </p>
               )}
             </div>
-            <div ref={setFoot} className="crt-map-foot" />
+            <div ref={setFoot} className="crt-map-foot" hidden={isReviewing} />
           </aside>
         </div>
       )}

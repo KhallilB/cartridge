@@ -2,6 +2,7 @@ import { Badge, Button, Switch } from "@kb.ui/react";
 import {
   type ReactNode,
   type RefObject,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -14,6 +15,7 @@ import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
+import { ignoreHeld } from "../ui/ignoreHeld";
 import { ByteChange } from "./ByteChange";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
@@ -30,6 +32,7 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { useExpiry } from "./useExpiry";
 import { type SuggestedRecord, useSuggestedRecords } from "./useSuggestedRecords";
@@ -65,6 +68,8 @@ export interface ProposalCardProps {
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
   readonly onOpenBytes?: (offset: number) => void;
+  /** Reviews it on the map where one of its records has a place. */
+  readonly onShowOnMap?: ((mapId: string) => void) | undefined;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
@@ -119,6 +124,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const [error, setError] = useState<string | null>(null);
   /** The last press on a button here came to nothing, and the card says why. */
   const [notDone, setNotDone] = useState(false);
+  const isFolded = useContext(ReviewedOnMap) === proposal.id;
   const [wasWaiting] = useState(proposal.status === "pending");
 
   const parsed = useMemo(() => parseProposalPayload(proposal.patch_json), [proposal.patch_json]);
@@ -174,6 +180,7 @@ export function ProposalCard(p: ProposalCardProps) {
 
   const canSave =
     !!client &&
+    !isFolded &&
     eligibility.eligible &&
     outside === null &&
     open &&
@@ -215,6 +222,11 @@ export function ProposalCard(p: ProposalCardProps) {
   /** Set from the press until something is sent. */
   const pressed = useRef<Decision | null>(null);
   const closed = useRef(false);
+  /** Read by a press that asked first, as the answer can come later. */
+  const folded = useRef(isFolded);
+  useLayoutEffect(() => {
+    folded.current = isFolded;
+  }, [isFolded]);
   useEffect(() => {
     closed.current = false;
     return () => {
@@ -258,7 +270,7 @@ export function ProposalCard(p: ProposalCardProps) {
   /** `asked` is true when it was pressed a while ago, and a question was answered since. */
   const startApproving = (asked: boolean) => {
     // Nothing would unlock it, as this card has already let go.
-    if (closed.current) return;
+    if (closed.current || folded.current) return;
     setError(null);
     // It can have expired since the card was drawn, as after the computer slept.
     if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
@@ -340,6 +352,9 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "nothing saved yet"
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
+  const places = records.map(({ preview: { before, after } }) => before.outcome ?? after?.outcome);
+  const onMap = places.find((outcome) => outcome?.place)?.place?.map.id;
+  const { onShowOnMap } = p;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
     client,
@@ -351,9 +366,11 @@ export function ProposalCard(p: ProposalCardProps) {
   };
   const bytes = patches && <ByteChange {...made} patches={patches} onOpenBytes={p.onOpenBytes} />;
 
-  return (
+  const article = (
     <article
       ref={card}
+      // Half-typed text stays in it.
+      hidden={isFolded}
       tabIndex={-1}
       className="crt-proposal-card"
       aria-label={
@@ -446,6 +463,17 @@ export function ProposalCard(p: ProposalCardProps) {
               Open record
             </Button>
           )}
+          {onShowOnMap && onMap !== undefined && open && eligibility.eligible && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onKeyDown={ignoreHeld}
+              onClick={() => onShowOnMap(onMap)}
+            >
+              Show on map
+            </Button>
+          )}
           {p.links}
         </div>
         {open && (
@@ -455,7 +483,7 @@ export function ProposalCard(p: ProposalCardProps) {
               variant="secondary"
               size="sm"
               className="crt-reject-btn"
-              disabled={!client || busy}
+              disabled={!client || busy || isFolded}
               loading={phase === "rejecting" || elsewhere === "reject"}
               onClick={() => client && startRejecting(client)}
             >
@@ -487,5 +515,11 @@ export function ProposalCard(p: ProposalCardProps) {
         )}
       </div>
     </article>
+  );
+  return (
+    <>
+      {isFolded && <p className="crt-proposal-away">Reviewing on the map</p>}
+      {article}
+    </>
   );
 }

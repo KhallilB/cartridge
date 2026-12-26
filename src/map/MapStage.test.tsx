@@ -2173,7 +2173,9 @@ describe("Sprites on the stage", () => {
     const tall = { ...looks("1", 20, 32), y: 0 };
     const from = { x: 20, y: 10 };
     const to = { x: 20, y: 0 };
-    show({ suggested: [{ proposalId: "a", key: markKey(who), from, to, mark: tall }] });
+    show({
+      suggested: [{ proposalId: "a", key: markKey(who), from, to, mark: tall, isTheirs: true }],
+    });
     await arrive();
     expect(copies.map(({ from }) => from.height).sort()).toEqual([16, 32]);
     expect(up()).toBeLessThan(before - 10);
@@ -3632,6 +3634,7 @@ describe("What the agent suggests", () => {
     from: { x: who.x, y: who.y },
     to: { x, y },
     mark: { ...who, x, y },
+    isTheirs: true,
   });
   const [one, two] = [mark("1", 0), mark("2", 1)];
   const [first, second] = [moving("a", one, 10, 10), moving("b", two, 20, 10)];
@@ -3723,6 +3726,35 @@ describe("What the agent suggests", () => {
     fireEvent.pointerMove(canvas, over(10, 10));
     settle();
     expect(strengths()).toEqual([0.45, 1, 1]);
+  });
+
+  it("is bright while it is reviewed, and Follow change shows all it changes", () => {
+    const { rest, show, stage, store } = open({ size: [100, 80] });
+    const far = moving("b", two, 60, 40);
+    show({ suggested: [first, far, moving("b", one, 50, 50)] });
+    settle();
+    act(() => stage().follow(true, "change"));
+    expect(store.getSnapshot().follow).toBe("whole");
+    act(() => store.dispatch({ type: "openReview", proposalId: "b" }));
+    settle();
+    expect(strengths()).toEqual([0.45, 1, 1]);
+    act(() => stage().follow(true, "change"));
+    settle();
+    const inView = (x: number, y: number) => {
+      const { cx, cy, zoom } = rest() ?? { cx: 0, cy: 0, zoom: 0 };
+      const [dx, dy] = [Math.abs(x * 16 + 8 - cx), Math.abs(y * 16 + 8 - cy)];
+      return dx * zoom < 160 && dy * zoom < 120;
+    };
+    expect([inView(0, 0), inView(60, 40), inView(50, 50)]).toEqual([true, true, true]);
+    // As it is moved, so is what the map shows.
+    show({ suggested: [first, moving("b", two, 90, 70)] });
+    settle();
+    expect([inView(1, 1), inView(90, 70)]).toEqual([true, true]);
+    act(() => store.dispatch({ type: "closeReview" }));
+    settle();
+    expect(strengths()).toEqual([0.45, 0.45]);
+    expect(store.getSnapshot().follow).not.toBe("change");
+    expect(waiting.size).toBe(0);
   });
 
   it("draws at most two around each other on one square, and says how many there are", () => {

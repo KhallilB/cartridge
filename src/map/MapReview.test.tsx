@@ -1,0 +1,502 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import type { StudioClient } from "../ipc/client";
+import { stubStageSize } from "../testing/fakeStage";
+import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  vi.stubGlobal("localStorage", window.sessionStorage);
+  localStorage.clear();
+  localStorage.setItem("cartridge.ui.motion", "reduced");
+  stubStageSize(400, 300);
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+type Params = Record<string, unknown>;
+type Answer = (name: string, params: Params, usual: () => Promise<unknown>) => unknown;
+type Fields = Record<string, number | number[]>;
+const SAVES = /propose$|^changes_/;
+
+/** The made-up game with a map open, unless it isn't `atMap`. */
+async function start(
+  answer: Answer = (_n, _p, usual) => usual(),
+  atMap = true,
+  mode: StudioClient["mode"] = "preview",
+) {
+  const capabilities = ["map_view", "entity_read", "entity_edit", "byte_diff"].map((kind) => ({
+    kind,
+    available: true,
+    reason: null,
+  }));
+  const studio = createFakeStudio({ capabilities: capabilities as never });
+  const sent: [string, Params][] = [];
+  const client: StudioClient = {
+    ...studio.client,
+    mode,
+    invokeCommand: async (name, params) => {
+      if (SAVES.test(name)) sent.push([name, params]);
+      return answer(name, params, () => studio.client.invokeCommand(name, params));
+    },
+  };
+  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+  await screen.findByRole("main", { name: "Agent chat" });
+  if (atMap) {
+    fireEvent.click(rail("Map"));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+  }
+  const project_id = FAKE_PROJECT_ID;
+  /** Sent past `client`, as the agent does it. */
+  const outside = async (name: string, params: Params) => {
+    let made = { id: "" };
+    await act(async () => {
+      const all = { project_id, expected_revision: studio.headRev(), ...params };
+      made = (await studio.client.invokeCommand(name, all)) as typeof made;
+    });
+    await rest();
+    return made.id;
+  };
+  const wire = (fields: Fields) =>
+    Object.fromEntries(
+      Object.entries(fields).map(([name, value]) => [
+        name,
+        { kind: Array.isArray(value) ? "bytes" : "u8", value },
+      ]),
+    );
+  const suggest = (entity_id: string, fields: Fields, schema_id = "people") =>
+    outside("entity_propose", { schema_id, entity_id, fields: wire(fields) });
+  const settle = (how: "commit" | "reject", proposal_id: string) =>
+    outside(`changes_${how}`, { proposal_id, reason: "No" });
+  return { ...studio, sent, outside, suggest, settle, names: () => sent.map(([name]) => name) };
+}
+
+const rest = (ms = 40) => act(() => new Promise((done) => setTimeout(done, ms)));
+const rail = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
+const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+const mark = (name: string) =>
+  document.querySelector(`.crt-map-mark[aria-label^="${name}"]`) as HTMLElement;
+const chat = () => within(screen.getByRole("main", { name: "Agent chat" }));
+const review = () => screen.queryByRole("region", { name: "Review" });
+const inReview = async () => within(await screen.findByRole("region", { name: "Review" }));
+const press = async (within: { findByRole: typeof screen.findByRole }, name: string | RegExp) => {
+  const button = await within.findByRole<HTMLButtonElement>("button", { name });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  act(() => button.focus());
+  fireEvent.click(button);
+};
+const open = async () => {
+  await press(chat(), "Show on map");
+  const found = await inReview();
+  await found.findByRole("textbox", { name: "Across" });
+  await rest();
+  return found;
+};
+const type = (input: HTMLElement, value: string) => {
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value } });
+};
+const pressEscape = () => fireEvent.keyDown(document.activeElement ?? window, { key: "Escape" });
+const onPage = () => document.activeElement === document.body;
+
+describe("A review on the map", () => {
+  it("opens beside the map from Show on map, on the map they are on, and picks nobody", async () => {
+    const { suggest } = await start(undefined, false);
+    await suggest("hold:1", { x: 4 });
+    await open();
+    expect(canvas().getAttribute("aria-label")).toContain("Map of Hold,");
+    expect(document.querySelector('.crt-map-mark[aria-pressed="true"]')).toBeNull();
+    // The keyboard is where the review is.
+    expect(review()?.contains(document.activeElement)).toBe(true);
+    pressEscape();
+    expect(review()).toBeNull();
+    await waitFor(() => expect(screen.getByRole("heading", { name: "On this map" })).toBeTruthy());
+  });
+
+  it("opens the person as they are when they are picked, and says a suggestion is waiting", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = await screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    expect(within(own).getByRole<HTMLInputElement>("textbox", { name: "Across" }).value).toBe("2");
+    expect(review()).toBeNull();
+    await screen.findByText(/A suggestion is waiting/);
+    await press(screen, "Review it");
+    expect(await (await inReview()).findByRole("button", { name: "Approve" })).toBeTruthy();
+    // Picked again, they are as they are once more.
+    fireEvent.click(mark("MOSS WARDEN"));
+    await waitFor(() => expect(review()).toBeNull());
+    expect(screen.getByRole("form", { name: "Changes to MOSS WARDEN" })).toBeTruthy();
+  });
+
+  it("says that one for only who is behind them waits, but has no map to show it on", async () => {
+    const { suggest } = await start();
+    await suggest("0", { level: 30 }, "enemies");
+    await chat().findByRole("button", { name: "Approve" });
+    expect(chat().queryByRole("button", { name: "Show on map" })).toBeNull();
+    fireEvent.click(mark("MOSS WARDEN"));
+    await screen.findByText(/A suggestion is waiting/);
+    expect(screen.queryByRole("button", { name: "Review it" })).toBeNull();
+  });
+
+  it("has one Approve button while reviewing", async () => {
+    const { suggest, names } = await start();
+    await suggest("lower:1", { x: 4 });
+    // Records holds the same suggestion, with a form around it.
+    fireEvent.click(mark("MOSS WARDEN"));
+    await press(within(document.querySelector(".crt-map-scroll") as HTMLElement), "Open record");
+    const records = await screen.findByLabelText("Records panel");
+    await within(records).findByRole("button", { name: "Approve" });
+    const everywhere = () => screen.queryAllByRole("button", { name: /^Approve/, hidden: true });
+    const usable = () => everywhere().filter((el) => !el.closest("[hidden]"));
+    expect(usable()).toHaveLength(2);
+    await open();
+    expect(usable()).toHaveLength(1);
+    expect(review()?.contains(usable()[0] as HTMLElement)).toBe(true);
+    expect(chat().getByText("Reviewing on the map")).toBeTruthy();
+    // Pressed all the same, by a script or a key, the others do nothing.
+    for (const button of everywhere()) if (button !== usable()[0]) fireEvent.click(button);
+    for (const input of document.querySelectorAll("[hidden] input"))
+      fireEvent.keyDown(input, { key: "Enter" });
+    await rest(150);
+    expect(names()).toEqual([]);
+    pressEscape();
+    // The map has taken the place of Records, so the chat has the only one again.
+    await waitFor(() => expect(usable()).toHaveLength(1));
+    expect(chat().getByRole("button", { name: "Approve" })).toBe(usable()[0]);
+    expect(screen.queryByText("Reviewing on the map")).toBeNull();
+  });
+
+  it("brings the card back with your changes when the review closes", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4, badge: [1, 9] });
+    const badge = await chat().findByRole<HTMLInputElement>("textbox", { name: "Badge" });
+    type(badge, "0");
+    type(await chat().findByRole("textbox", { name: "Across" }), "5");
+    const found = await open();
+    const across = found.getByRole<HTMLInputElement>("textbox", { name: "Across" });
+    expect(across.value).toBe("5");
+    // Half typed, it is no value yet, so only the card has it.
+    expect(found.getByRole<HTMLInputElement>("textbox", { name: "Badge" }).value).not.toBe("0");
+    type(across, "7");
+    await found.findByRole("button", { name: "Approve with edits" });
+    await press(found, /Close review/);
+    expect(review()).toBeNull();
+    const card = () => chat().getByRole<HTMLInputElement>("textbox", { name: "Across" });
+    await waitFor(() => expect(card().value).toBe("7"));
+    expect(badge.isConnected && badge.value).toBe("0");
+    // Back where it was opened from.
+    expect(document.activeElement).toBe(chat().getByRole("button", { name: "Show on map" }));
+  });
+
+  it("closes the review when the map is closed or another tool opens", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    const ends = [
+      () => fireEvent.click(rail("Map")),
+      () => fireEvent.click(rail("Records")),
+      () => fireEvent.click(screen.getByRole("button", { name: "Close side panel" })),
+    ];
+    for (const end of ends) {
+      await open();
+      end();
+      await chat().findByRole("button", { name: "Approve" });
+      expect(screen.queryByText("Reviewing on the map")).toBeNull();
+      fireEvent.click(rail("Map"));
+      await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+      expect(review()).toBeNull();
+      fireEvent.click(rail("Map"));
+    }
+  });
+
+  it("closes when the suggestion is settled or out of date elsewhere, and says why", async () => {
+    const { suggest, settle } = await start();
+    const own = await suggest("lower:1", { x: 4 });
+    await open();
+    await settle("reject", own);
+    await waitFor(() => expect(review()).toBeNull());
+    expect(screen.getByText("The review closed.").parentElement?.textContent).toBe(
+      "The review closed. The suggestion was rejected.",
+    );
+    expect(onPage()).toBe(false);
+
+    const next = await suggest("lower:1", { x: 5 });
+    await open();
+    expect(screen.queryByText("The review closed.")).toBeNull();
+    await settle("commit", next);
+    await screen.findByText("The suggestion was approved.");
+    expect(review()).toBeNull();
+
+    const other = await suggest("lower:2", { x: 9 });
+    await suggest("lower:1", { x: 6 });
+    fireEvent.click(chat().getAllByRole("button", { name: "Show on map" }).at(-1) as HTMLElement);
+    await inReview();
+    await settle("commit", other);
+    const why = await screen.findByText("The review closed.");
+    expect(why.parentElement?.textContent).toMatch(/It was made for v1, but the game is now v2\./);
+    expect(review()).toBeNull();
+    expect(onPage()).toBe(false);
+  });
+
+  it("closes when it expires, with nothing else going on", async () => {
+    let expires_at = 0;
+    const { suggest } = await start(async (name, _params, usual) => {
+      const found = await usual();
+      if (name !== "proposal_list" || expires_at === 0) return found;
+      return (found as object[]).map((p) => ({ ...p, expires_at }));
+    });
+    const second = Math.ceil(Date.now() / 1000);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(second * 1000 - 200);
+    expires_at = second + 1;
+    await suggest("lower:1", { x: 4 });
+    await open();
+    clock.mockReturnValue(second * 1000 + 1000);
+    await waitFor(() => expect(review()).toBeNull(), { timeout: 3000 });
+    expect(screen.getAllByText(/It has expired/).length).toBeGreaterThan(0);
+  });
+
+  it("keeps your own unsaved changes apart from the suggestion's", async () => {
+    const { suggest, settle } = await start();
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = () => screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    type(await within(await own()).findByRole("textbox", { name: "Across" }), "7");
+    type(within(await own()).getByRole("textbox", { name: "Badge" }), "0");
+    await waitFor(() => expect(mark("MOSS WARDEN, 7 across")).toBeTruthy());
+    const id = await suggest("lower:1", { x: 4 });
+    const found = await open();
+    // Set aside: the map has them as the game does, and nothing of yours can be saved here.
+    expect(mark("MOSS WARDEN, 2 across")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    type(found.getByRole("textbox", { name: "Across" }), "5");
+    await found.findByRole("button", { name: "Approve with edits" });
+    await settle("reject", id);
+    await waitFor(() => expect(review()).toBeNull());
+    const back = within(await own());
+    expect(back.getByRole<HTMLInputElement>("textbox", { name: "Across" }).value).toBe("7");
+    expect(back.getByRole<HTMLInputElement>("textbox", { name: "Badge" }).value).toBe("0");
+    expect(mark("MOSS WARDEN, 7 across")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  });
+
+  it("asks before another map would lose your changes, and opens nothing if you keep them", async () => {
+    const { suggest } = await start();
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = await screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    type(await within(own).findByRole("textbox", { name: "Across" }), "7");
+    await suggest("hold:1", { x: 4 });
+    await press(chat(), "Show on map");
+    const question = await screen.findByRole("dialog", { name: /^Discard/ });
+    fireEvent.click(within(question).getByRole("button", { name: /Keep/ }));
+    await rest();
+    expect([review(), canvas().getAttribute("aria-label")]).toEqual([
+      null,
+      expect.stringContaining("Lower Stair"),
+    ]);
+  });
+
+  it("gives the card back when the map can't be drawn", async () => {
+    const { suggest } = await start((name, params, usual) => {
+      if (name === "entity_get" && params.entity_id === "hold")
+        return Promise.reject({ code: "INTERNAL", message: "no art" });
+      return usual();
+    });
+    await suggest("hold:1", { x: 4 });
+    await press(chat(), "Show on map");
+    await screen.findByText(/This map can't be loaded/);
+    // However often it is asked for.
+    for (let i = 0; i < 3; i++) {
+      await chat().findByRole("button", { name: "Approve" });
+      expect(screen.queryByText("Reviewing on the map")).toBeNull();
+      await press(chat(), "Show on map");
+      await rest();
+    }
+  });
+
+  it("takes the focus once a slow map is there", async () => {
+    let draw = () => {};
+    const slow = new Promise<void>((done) => {
+      draw = done;
+    });
+    const { suggest } = await start(async (name, params, usual) => {
+      if (name === "entity_get" && params.entity_id === "hold") await slow;
+      return usual();
+    });
+    await suggest("hold:1", { x: 4 });
+    await press(chat(), "Show on map");
+    await rest();
+    expect(review()).toBeNull();
+    await act(async () => draw());
+    await inReview();
+    await waitFor(() => expect(review()?.contains(document.activeElement)).toBe(true));
+  });
+
+  it("explains nothing when the new version is read before your own approval is confirmed", async () => {
+    const { suggest } = await start(async (name, _params, usual) => {
+      const answer = await usual();
+      if (name === "changes_commit") await new Promise((done) => setTimeout(done, 80));
+      return answer;
+    });
+    for (const edited of [false, true]) {
+      await suggest("lower:1", { x: edited ? 6 : 4 });
+      const found = await open();
+      if (edited) type(found.getByRole("textbox", { name: "Across" }), "5");
+      await press(found, edited ? "Approve with edits" : "Approve");
+      await waitFor(() => expect(review()).toBeNull());
+      await rest(120);
+      expect(screen.queryByText("The review closed.")).toBeNull();
+      expect(onPage()).toBe(false);
+    }
+    expect(mark("MOSS WARDEN, 5 across")).toBeTruthy();
+  });
+
+  it("approves by keyboard alone", async () => {
+    const { suggest, names, headRev } = await start();
+    await suggest("lower:1", { x: 4 });
+    const found = await open();
+    const approve = found.getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    // Nothing between where the focus is and the button takes Tab out of the review.
+    const stops = [...(review()?.querySelectorAll("button, input") ?? [])];
+    expect(stops.indexOf(document.activeElement as HTMLElement)).toBe(0);
+    act(() => approve.focus());
+    fireEvent.click(approve);
+    fireEvent.click(approve);
+    await waitFor(() => expect(review()).toBeNull());
+    expect([names(), headRev()]).toEqual([["changes_commit"], 1]);
+    // It was your own doing, so there is nothing to explain.
+    expect(screen.queryByText("The review closed.")).toBeNull();
+    expect(onPage()).toBe(false);
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across")).toBeTruthy());
+  });
+
+  it("stays open with the reason when it can't be saved, and takes no other press meanwhile", async () => {
+    let fail = (_: object) => {};
+    const { suggest, names } = await start((name, _params, usual) => {
+      if (name !== "changes_commit") return usual();
+      return new Promise((_, no) => {
+        fail = no;
+      });
+    });
+    await suggest("lower:1", { x: 4 });
+    const found = await open();
+    await press(found, "Approve");
+    await waitFor(() => expect(names()).toEqual(["changes_commit"]));
+    expect(found.getByRole<HTMLButtonElement>("button", { name: "Reject" }).disabled).toBe(true);
+    await act(async () => fail({ code: "INTERNAL", message: "disk is full" }));
+    await found.findByText("disk is full");
+    expect(review()?.contains(document.activeElement)).toBe(true);
+    expect(found.getByRole<HTMLButtonElement>("button", { name: "Approve" }).disabled).toBe(false);
+  });
+
+  it("closes quietly once you reject it there", async () => {
+    const { suggest, names } = await start();
+    await suggest("lower:1", { x: 4 });
+    await press(await open(), "Reject");
+    await waitFor(() => expect(review()).toBeNull());
+    expect(names()).toEqual(["changes_reject"]);
+    expect(screen.queryByText("The review closed.")).toBeNull();
+    expect(onPage()).toBe(false);
+  });
+
+  it("gives a reason only for the review it is about", async () => {
+    const { suggest, settle } = await start();
+    const id = await suggest("lower:1", { x: 4 });
+    await suggest("lower:1", { x: 5 });
+    const show = async (at: number) => {
+      fireEvent.click(chat().getAllByRole("button", { name: "Show on map" })[at] as HTMLElement);
+      await inReview();
+      await rest();
+    };
+    await show(0);
+    await settle("reject", id);
+    await screen.findByText("The review closed.");
+    await show(0);
+    pressEscape();
+    expect(review()).toBeNull();
+    expect(screen.queryByText("The review closed.")).toBeNull();
+  });
+
+  describe("asks before an approval puts what you changed in another out of date", () => {
+    const ask = async (how: "Save anyway" | "Keep editing", isSettled: boolean) => {
+      const { suggest, settle, headRev } = await start();
+      await suggest("lower:2", { x: 9 });
+      type(await chat().findByRole("textbox", { name: "Across" }), "8");
+      const id = await suggest("lower:1", { x: 4 });
+      const shows = chat().getAllByRole("button", { name: "Show on map" });
+      act(() => shows.at(-1)?.focus());
+      fireEvent.click(shows.at(-1) as HTMLElement);
+      await press(await inReview(), "Approve");
+      const question = await screen.findByRole("dialog", { name: "Save a new version?" });
+      if (isSettled) await settle("reject", id);
+      const answer = within(question).getByRole("button", { name: how });
+      act(() => answer.focus());
+      fireEvent.click(answer);
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      if (how === "Save anyway" || isSettled) await waitFor(() => expect(review()).toBeNull());
+      await rest(100);
+      return { headRev };
+    };
+
+    it.each([
+      ["Save anyway", false],
+      ["Save anyway", true],
+      ["Keep editing", true],
+    ] as const)("and keeps the focus after %s, also when it was settled: %s", async (how, is) => {
+      const { headRev } = await ask(how, is);
+      expect(headRev()).toBe(is ? 0 : 1);
+      expect(onPage()).toBe(false);
+    });
+  });
+
+  it("does nothing more while Enter is held on what opens or closes it", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    const show = await chat().findByRole("button", { name: "Show on map" });
+    /** Whether the browser would press it. */
+    const hold = (on: HTMLElement, repeat = true) =>
+      fireEvent.keyDown(on, { key: "Enter", repeat });
+    expect([hold(show, false), hold(show)]).toEqual([true, false]);
+    const close = (await open()).getByRole("button", { name: /Close review/ });
+    expect([hold(close, false), hold(close)]).toEqual([true, false]);
+    pressEscape();
+    fireEvent.click(mark("MOSS WARDEN"));
+    const again = await screen.findByRole("button", { name: "Review it" });
+    expect([hold(again, false), hold(again)]).toEqual([true, false]);
+  });
+
+  it("ends with its project, also when the next has a suggestion of the same name", async () => {
+    const { suggest } = await start(
+      async (name, params, usual) => {
+        if (name === "rom_library_list") return { items: [], next_offset: null };
+        const answer = (await usual()) as { project: object };
+        if (name === "project_list") {
+          const more = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+          const [project] = answer as unknown as object[];
+          return [{ ...project, ...more, id: "other", title: "Other" }];
+        }
+        if (params.project_id !== "other") return answer;
+        if (/^project_(get|open)$/.test(name))
+          return { ...answer, project: { ...answer.project, id: "other" } };
+        return "project_id" in answer ? { ...answer, project_id: "other" } : answer;
+      },
+      true,
+      "tauri",
+    );
+    await suggest("lower:1", { x: 4 });
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
+    await waitFor(() => expect(review()).toBeNull());
+    await screen.findByRole("main", { name: "Agent chat" });
+    await chat().findByRole("button", { name: "Approve" });
+    await waitFor(() => expect(review()).toBeNull());
+    expect(screen.queryByText("Reviewing on the map")).toBeNull();
+  });
+});

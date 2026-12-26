@@ -40,6 +40,8 @@ struct Screen: CustomTestStringConvertible {
     Screen(466, 678, Insets(top: 50, bottom: 34)),
     Screen(669, 951, Insets(top: 82, bottom: 34)), Screen(669, 951, Insets()),
     Screen(669, 951, Insets(top: 50, bottom: 34)),
+    // Folded, with the column on the other side.
+    Screen(466, 678, Insets(leading: 84, bottom: 34)),
   ]
   static let every = all + tight
 }
@@ -168,7 +170,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
   }
 
   /// How wide everything is laid out: all there is between the edges, or as much as leaves the keys their size.
-  @Test(arguments: zip(Screen.tight, [332, 351.5, 298, 382, 466, 392.5, 601, 669, 628] as [CGFloat]))
+  @Test(arguments: zip(Screen.tight, [332, 351.5, 298, 382, 466, 392.5, 601, 669, 628, 382] as [CGFloat]))
   func onAShortScreenEverythingIsNarrowerAndInTheMiddle(screen: Screen, width: CGFloat) {
     let middle = (screen.safeArea.leading + screen.size.width - screen.safeArea.trailing) / 2
     for (scale, lift) in settings {
@@ -195,7 +197,12 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     for (scale, lift) in settings {
       let layout = screen.layout(scale: scale, lift: lift)
       let areas = layout.keys.map(\.touch) + [square(layout.dpad), layout.roundKey, layout.cartridge]
-      let whole = CGRect(origin: .zero, size: screen.size)
+      // Upright nothing lies beside a camera's column. Sideways the approved keys reach into it.
+      let sides = layout.isSideways ? Insets() : screen.safeArea
+      let whole = CGRect(
+        x: sides.leading, y: 0, width: screen.size.width - sides.leading - sides.trailing, height: screen.size.height)
+      let attached = [layout.attachedRoundKey, layout.attachedCartridge]
+      #expect(attached.allSatisfy(whole.insetBy(dx: -0.01, dy: -0.01).contains), "\(attached)")
       for (index, area) in areas.enumerated() {
         #expect(area.width >= 43.999 && area.height >= 43.999, "\(index) \(area)")
         #expect(whole.insetBy(dx: -0.01, dy: -0.01).contains(area), "\(index) \(area)")

@@ -252,12 +252,14 @@ public struct Insets: Equatable, Sendable { public var top, leading, bottom, tra
 public struct Pad: Equatable, Sendable { public let centre: CGPoint; public let radius: CGFloat }
 public struct KeyArea: Equatable, Sendable { public let key: KeySet; public let drawn, touch: CGRect }
 public struct ControllerLayout: Equatable, Sendable {
-  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1
+  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1, 0.5 as approved
+  public let attachedGameFrame, attachedDockFrame, attachedRoundKey, cartridge, sceneFrame: CGRect
   public let gameFrame, dockFrame: CGRect
   public let dpad: Pad; public let keys: [KeyArea]; public let roundKey: CGRect
   public let scene: ControllerScene }             // what the renderer draws, in scene units
 public struct ControllerScene: Equatable, Sendable { public struct Key: Equatable, Sendable { public let key: KeySet; public let centre, half: SIMD2<Float>; public let angle, corner: Float }
-  public let keys: [Key]; public let traceCorners: [Float]; public let bodyHalf, dock: SIMD2<Float>; public let halfWidth, shoulder: Float
+  public struct Trace: Equatable, Sendable { public let lane, run, pin: Float }   // the dock is above the keys here, so a trace turns three times
+  public let keys: [Key]; public let traces: [Trace]; public let bodyCentre, bodyHalf, dock: SIMD2<Float>; public let bodyCorner, halfWidth, shoulder: Float
   public func onScreen(_ point: SIMD2<Float>, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
 public struct TouchTracker { public init(layout: ControllerLayout)
   public mutating func began(_ id: Int, at: CGPoint)
@@ -269,7 +271,7 @@ public struct TouchTracker { public init(layout: ControllerLayout)
 
 Rules the tests fix: the D-pad gives eight equal 45° directions, nothing inside 18% of its radius, and keeps its finger until lifted. A and B share a strip a quarter of the distance between them wide that presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger that starts on nothing presses nothing. Touch areas come from the drawn shapes through `onScreen`, then grow to 44 points.
 
-- [ ] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 440 × 956 and their sideways sizes where layout matters:
+- [ ] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 402 × 874, 440 × 956 and their sideways sizes where layout matters:
 
 ```swift
 @Test func everyAreaIsAtLeast44PointsAndNoneOverlap()

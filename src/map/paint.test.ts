@@ -5,6 +5,7 @@ import type { Rect } from "./camera";
 import type { MapLook, MapMark, Square } from "./look";
 import {
   type Move,
+  type Past,
   composeScene,
   paintMap,
   paintPicture,
@@ -47,6 +48,7 @@ interface Options {
   readonly move?: Move;
   readonly lag?: Square;
   readonly lit?: readonly Lit[];
+  readonly past?: Past;
   readonly dim?: Readonly<{ rect: Rect; by: number }>;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
@@ -61,7 +63,10 @@ function draw(zoom: number, options: Options = {}) {
     get: (known, name: string) =>
       name in known
         ? known[name]
-        : (...args: unknown[]) => void calls.push([name, args, { ...known }]),
+        : (...args: unknown[]) => {
+            calls.push([name, args, { ...known }]);
+            return { addColorStop: () => {} };
+          },
   });
   const canvas = document.createElement("canvas");
   canvas.style.color = "rgb(1, 2, 3)";
@@ -72,6 +77,7 @@ function draw(zoom: number, options: Options = {}) {
     lag,
     lit: options.lit,
     dim: options.dim,
+    past: options.past,
   });
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
@@ -101,6 +107,28 @@ it("dims the map around what is followed, under everything of whoever is picked"
   const dims = (dim: Options["dim"]) =>
     draw(2, { ...options, dim })("fill").filter(([, [rule]]) => rule === "evenodd").length;
   expect([dims(undefined), dims({ rect, by: 0 }), dims({ rect, by: 1 })]).toEqual([0, 0, 1]);
+});
+
+it("fades what is left of a change that is over, and fills only whoever was saved", () => {
+  const [ghost, picked] = [person(2, 4), person(6, 4)];
+  const move = { ghost, to: { x: 6, y: 4 } };
+  const sprites = new Map([
+    [ghost, size(16, 16)],
+    [picked, size(16, 16)],
+  ]);
+  const paint = (past: Options["past"]) => draw(2, { marks: [picked], picked, sprites, past });
+  const alphas = (calls: Call[]) => calls.map(([, , style]) => Number(style.globalAlpha ?? 1));
+  const walks = paint({ move, fill: 0, left: 0.5 });
+  // The art, the ghost and whoever is picked.
+  expect(alphas(walks("drawImage"))).toEqual([1, 0.25, 1]);
+  const lines = alphas(walks("stroke"));
+  expect(lines.length).toBeGreaterThan(3);
+  expect(lines.every((alpha) => alpha === 0.5)).toBe(true);
+  expect(alphas(walks("strokeRect")).every((alpha) => alpha === 1)).toBe(true);
+  expect(walks("createLinearGradient")).toEqual([]);
+  // A person who was saved where they are has neither ghost nor path.
+  const saved = paint({ fill: 0.4, left: 1 });
+  expect([saved("stroke"), saved("createLinearGradient").length]).toEqual([[], 1]);
 });
 
 it("smooths the art and the sprites only below half a step", () => {

@@ -94,6 +94,12 @@
   border: 0;
   opacity: 0;
 }
+/* A copy of whoever was picked, on its way to the editor and over it. */
+.crt-map-flying.crt-leaving {
+  z-index: 2;
+  image-rendering: pixelated;
+  transform-origin: 0 0;
+}
 .crt-map-skip {
   position: absolute;
   top: var(--crt-space-2);

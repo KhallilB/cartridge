@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
+import { fly } from "../ui/slide";
 import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
 import { MapMarks } from "./MapMarks";
 import {
@@ -53,6 +54,7 @@ import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
 import {
+  type Move,
   RINGS_PX,
   type Scene,
   composeScene,
@@ -63,7 +65,7 @@ import {
 } from "./paint";
 import { type Sides, sameSquare, standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
-import { type Walk, isOnPath, standStill, stepWalk, takePath } from "./walk";
+import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
 
 const FIT_PAD = 8;
 /** Closer than this, a small change shows too little of what is around it. */
@@ -74,7 +76,12 @@ const LET_GO_MS = 150;
 const LOST_MS = 2000;
 /** How many pixels of a pan sideways can count against a scroll down that follows it. */
 const MAX_LEAD = 100;
+/** How far a Fill is when what it settles starts to fade, as nobody sees the rest of it. */
+const FULL = 0.95;
+/** Less than this of what fades can't be seen. */
+const UNSEEN = 0.004;
 const NO_MARKS: readonly MapMark[] = [];
+const wayOf = ({ ghost, to }: Move): Path => ({ from: ghost, to });
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
   ArrowRight: [1, 0],
@@ -97,6 +104,13 @@ export interface MapSpace {
 type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
   readonly art: HTMLCanvasElement;
 };
+/** What is drawn of a change after its end. */
+interface Over {
+  readonly move: Move | undefined;
+  readonly isSaved: boolean;
+  readonly fill: SpringState;
+  readonly left: SpringState;
+}
 interface StageParts {
   readonly canvas: HTMLCanvasElement;
   readonly box: HTMLElement;
@@ -154,9 +168,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let walk: Walk | null = null;
   /** The side that was painted last, to tell when it changes. */
   let side: MapStageProps["showing"] = "after";
+  /** A change that was just saved or discarded, which is drawn a little longer. */
+  let past: Over | null = null;
+  /** Takes away the copy that is on its way to the editor, if there is one. */
+  let land = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit, follow } = store.getSnapshot();
+  let { lit, follow, saved, discards } = store.getSnapshot();
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
@@ -197,23 +215,31 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const to = moving?.to ?? after;
     // A copy, as on Now whoever is picked is that very mark.
     const move = now && to && !sameSquare(now, to) ? { ghost: { ...now }, to } : undefined;
+    // The store hears of the end first, so the change can still be there once.
+    const isSame = past?.move && move && samePath(wayOf(past.move), wayOf(move));
+    if (!shown || (move && !isSame)) past = null;
+    const drawn = move ?? past?.move;
     const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
     const focused = find(focusedKey);
     if (!focused) focusedKey = null;
     // The ghost comes first, as the sprite that is kept until the next is read is the last one.
-    const all = move ? [move.ghost, ...marks] : marks;
+    const all = drawn ? [drawn.ghost, ...marks] : marks;
     const known = sprites.of(all);
     const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
     area = marksArea(all, known, isWaiting);
     waits = look ? all.some(isWaiting) : !unread;
     const picked = find(key);
     scene = composeScene(art, look && { ...look, marks }, known, picked, focused, move);
-    if (!picked || !key) walk = null;
-    else {
-      if (walk?.key !== key) walk = standStill(key, picked);
-      const path = move && !moving ? { from: move.ghost, to: move.to } : null;
-      if (!isOnPath(walk, path))
-        walk = takePath(walk, showing === side ? null : path, showing === "now");
+    if (!picked || !key) {
+      walk = null;
+      land();
+    } else {
+      if (walk?.key !== key) [walk, past] = [standStill(key, picked), null];
+      const path = drawn && !moving ? wayOf(drawn) : null;
+      if (!isOnPath(walk, path)) {
+        const turns = past !== null || showing !== side;
+        walk = takePath(walk, turns ? path : null, !path || sameSquare(picked, path.from));
+      }
     }
     side = showing;
   };
@@ -224,7 +250,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
     const [by = 0, x = 0, y = 0, w = 0, h = 0] = veil.map(({ value }) => value);
     const dim = { by, rect: grow({ x, y, w, h }, RINGS_PX / shown.zoom) };
-    paintMap(canvas, scene, shown, clear, density, { lag: lag ?? undefined, lit, size, dim });
+    const over = past && { ...past, fill: past.fill.value, left: past.left.value };
+    const more = { lit, size, dim, lag: lag ?? undefined, past: over ?? undefined };
+    paintMap(canvas, scene, shown, clear, density, more);
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
@@ -241,6 +269,20 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     ];
     return veil.some((one) => !one.settled);
   };
+  /** One step of a change that is over. A save fills them first, and then the rest fades. */
+  const letPast = (dt: number) => {
+    if (!past) return false;
+    const step = (from: SpringState, to: number) =>
+      stepSpring(from, to, SPRINGS.settle, dt, prefersReducedMotion());
+    const fill = past.isSaved ? step(past.fill, 1) : past.fill;
+    const isFull = !past.isSaved || fill.value > FULL;
+    const left = isFull ? step(past.left, 0) : past.left;
+    // The spring goes a little past its end, which would show it all again.
+    past = left.value < UNSEEN ? null : { ...past, fill, left };
+    // The old place was kept in view until now.
+    if (!past && isFollowing()) place();
+    return past !== null;
+  };
   /** One step of whoever is picked towards their square. Says whether they are still on the way. */
   const goOn = (dt: number) => {
     const picked = scene?.picked;
@@ -254,9 +296,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, target, dt, prefersReducedMotion());
-    const [walks, dims] = [goOn(dt), dimBy(dt)];
+    const [walks, dims, fades] = [goOn(dt), dimBy(dt), letPast(dt)];
     draw();
-    const goesOn = walks || dims || motion.some((one) => !one.settled);
+    const goesOn = walks || dims || fades || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
     if (goesOn) wake();
     // The map can move under a pointer that doesn't.
@@ -467,7 +509,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const { sides } = given ?? {};
     // Both sides, so that the map stays where it is between Now and After.
     const isOurs = sides && markKey(sides.now) === markKey(picked);
-    const { now, after } = isOurs ? sides : { now: picked, after: picked };
+    const { now: old, after } = isOurs ? sides : { now: picked, after: picked };
+    const now = (past?.isSaved && past.move?.ghost) || old;
     const reach = [now, after].flatMap((at) => (at.reach ? reachSquares(look, at, at.reach) : []));
     const squares = changeRect(now, after, reach);
     const sprite = sprites?.get(picked);
@@ -506,7 +549,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const measure = () => {
     const [w, h] = [box.clientWidth, box.clientHeight];
-    if (!w || !h) return press.cancel();
+    if (!w || !h) {
+      land();
+      return press.cancel();
+    }
     const [best, turns] = [clearest(), (space?.current?.full ?? false) !== full];
     const isSame = sameRect(best, clear) && !turns;
     // In its panel the map keeps up with the panel's edges.
@@ -525,6 +571,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const [was, is] = [middle(clear), middle(best)];
     if (motion && !isDocked) motion = shift(motion, is.x - was.x, is.y - was.y);
     if (turns) {
+      // Where it was going is somewhere else now.
+      land();
       full = !full;
       if (came && sameCamera(target, came.to)) target = came.from;
     }
@@ -553,7 +601,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     compose();
     point();
     // The extra room is gone. A hand still on the map gets there when it lets go.
-    if (resized || (waited && !waits && !loose) || (isFollowing() && !moving)) place();
+    if (resized || (waited && !waits && !loose) || isFollowing()) place();
     else wake();
   };
   const bring = (mark: MapMark, sprites = scene?.sprites, isAsked = false) => {
@@ -583,8 +631,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const unsubscribe = store.subscribe(() => {
     const { drag, ...next } = store.getSnapshot();
-    if (next.lit !== lit || next.follow !== follow) wake();
-    ({ lit, follow } = next);
+    const { picked, move } = scene ?? {};
+    const isSaved = next.saved !== saved && picked && next.saved?.key === markKey(picked);
+    if (isSaved || (next.discards !== discards && move))
+      past = { move, isSaved: Boolean(isSaved), fill: still(0), left: still(1) };
+    if (past || next.lit !== lit || next.follow !== follow) wake();
+    ({ lit, follow, saved, discards } = next);
     if (drag === moving) return;
     moving = drag;
     refresh();
@@ -641,6 +693,31 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       return true;
     },
     measure,
+    /** Sends a copy of whoever was just picked to their name in the editor. */
+    fly(to: Element) {
+      land();
+      const { picked, sprites } = scene ?? {};
+      const sprite = picked && sprites?.get(picked);
+      const host = box.parentElement;
+      // Under a finger they are on their way somewhere else.
+      if (!sprite || !shown || !host || moving || isCovered(picked)) return;
+      const { zoom } = shown;
+      const at = mapCorner(shown, clear);
+      const { x, y, w, h } = spriteRect(paintedAt(picked), sprite);
+      const [left, top] = [at.x + x * zoom, at.y + y * zoom];
+      const [width, height] = [w * zoom, h * zoom];
+      if (left + width <= 0 || top + height <= 0 || left >= size.w || top >= size.h) return;
+      const [stage, body, name] = [box, host, to].map((el) => el.getBoundingClientRect());
+      if (!stage || !body || !name) return;
+      const copy = document.createElement("canvas");
+      Object.assign(copy, { width: sprite.width, height: sprite.height });
+      copy.className = "crt-map-flying";
+      copy.getContext("2d")?.drawImage(sprite, 0, 0);
+      const [fromX, fromY] = [body.left + host.clientLeft, body.top + host.clientTop];
+      const from = { x: stage.left - fromX + left, y: stage.top - fromY + top, width, height };
+      const into = { x: name.left - fromX, y: name.top - fromY, width: 0, height: name.height };
+      land = fly(copy, host, from, into);
+    },
     reveal: (mark: MapMark) => bring(mark),
     wasDrag: press.wasDrag,
     refresh: () => refresh(),
@@ -655,6 +732,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     squareAt,
     marksAt,
     stop() {
+      land();
       press.stop();
       unsubscribe();
       canvas.removeEventListener("pointermove", onPoint);
@@ -668,7 +746,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
 }
 type Stage = ReturnType<typeof createStage>;
-export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal" | "measure">;
+export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal" | "measure" | "fly">;
 
 export interface MapStageProps {
   readonly ref?: Ref<MapStageHandle>;

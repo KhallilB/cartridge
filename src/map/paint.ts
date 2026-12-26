@@ -93,6 +93,7 @@ export function composeScene(
 
 const [LIGHT, SHADE] = ["rgba(255, 255, 255, 0.85)", "rgba(12, 14, 18, 0.7)"];
 const BADGE_PX = 12;
+const FILL_ANGLE = Math.PI / 18;
 /** How far out the middle of the pick's ring and of the focus ring are, and the room both need. */
 const [PICK_PX, FOCUS_PX] = [2, 6];
 export const RINGS_PX = FOCUS_PX + 2;
@@ -111,6 +112,14 @@ function edged(ctx: CanvasRenderingContext2D, colour: string, width: number, str
 /** How dark the map gets around what is followed. It stays clear enough to pick someone there. */
 const DIM = 0.5;
 
+/** A change that is over, and is only a drawing by now. */
+export interface Past {
+  readonly move?: Move | undefined;
+  /** How far the project's colour is across whoever was saved, and how much of it all is left. */
+  readonly fill: number;
+  readonly left: number;
+}
+
 interface Painted {
   /** How far from their square whoever is picked still is, in squares. */
   readonly lag?: Square | undefined;
@@ -118,6 +127,8 @@ interface Painted {
   readonly lit?: readonly Lit[] | undefined;
   /** Of all of the canvas, which can go on past what is clear. */
   readonly size?: Pick<Rect, "w" | "h"> | undefined;
+  /** What is left of a change that was just saved or discarded. */
+  readonly past?: Past | undefined;
   /** The part of the map that keeps its light, and how far the rest has lost it, from 0 to 1. */
   readonly dim?: Readonly<{ rect: Rect; by: number }> | undefined;
 }
@@ -129,7 +140,7 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
-  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim }: Painted = {},
+  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -190,6 +201,18 @@ export function paintMap(
   };
   const linesOf = (mine: boolean) => scene.sight.filter(({ from }) => (from === picked) === mine);
 
+  /** The project's colour goes across, with the edge that a Fill has everywhere. */
+  const paintFill = ([x, y, w, h]: ReturnType<typeof onCanvas>, by: number, left: number) => {
+    const [across, down] = [Math.cos(FILL_ANGLE), Math.sin(FILL_ANGLE)];
+    const length = w * across + h * down;
+    const fill = ctx.createLinearGradient(x, y, x + length * across, y + length * down);
+    const edge = Math.min(1, by);
+    fill.addColorStop(edge, lead);
+    fill.addColorStop(edge, "transparent");
+    ctx.globalAlpha = left;
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+  };
   const paintMark = (mark: MapMark) => {
     const isPerson = mark.kind === "person";
     const ring = isPerson
@@ -200,6 +223,7 @@ export function paintMap(
       ctx.globalAlpha = 0.22;
       ctx.fillStyle = lead;
       ctx.fillRect(...ring);
+      if (past?.fill) paintFill(ring, past.fill, past.left);
       ctx.globalAlpha = 1;
       strokeOwn("look", 2, () => ctx.strokeRect(...ring));
     }
@@ -216,13 +240,14 @@ export function paintMap(
 
   /** Faint, and under everyone who is there now. */
   const paintGhost = (ghost: MapMark) => {
-    ctx.globalAlpha = 0.5;
+    ctx.globalAlpha = 0.5 * shows;
     paintMark(ghost);
     ctx.globalAlpha = 1;
   };
   /** Only the corners, as nobody is there any more. Doors and signs have a whole box. */
   const paintCorners = (ghost: MapMark) => {
     const [x, y, w, h] = onCanvas(markRect(ghost, scene.sprites));
+    ctx.globalAlpha = shows;
     const arm = Math.min(8, Math.max(2, Math.min(w, h) / 4));
     ctx.beginPath();
     for (const [atX, inX] of [[x, arm] as const, [x + w, -arm] as const])
@@ -232,6 +257,7 @@ export function paintMap(
         ctx.lineTo(atX, atY + inY);
       }
     edged(ctx, LIGHT, 2, () => ctx.stroke());
+    ctx.globalAlpha = 1;
   };
   /** Dots across, then down, and a point at the new place. A line of sight is never dotted. */
   const paintPath = ({ ghost, to }: Move) => {
@@ -248,6 +274,7 @@ export function paintMap(
     const length = Math.max(0, whole - PICK_PX - 2);
     const along = (by: number, aside = 0) =>
       [from[0] + lastX * by + lastY * aside, from[1] + lastY * by + lastX * aside] as const;
+    ctx.globalAlpha = shows;
     ctx.beginPath();
     ctx.moveTo(...start);
     ctx.lineTo(...from);
@@ -265,6 +292,7 @@ export function paintMap(
     edged(ctx, LIGHT, 1, () => ctx.stroke());
     ctx.fillStyle = "white";
     ctx.fill();
+    ctx.globalAlpha = 1;
   };
   /** An empty box where they will be. */
   const paintGoal = (to: Square) => {
@@ -279,7 +307,10 @@ export function paintMap(
   const isNear = ({ x, y }: Square) =>
     picked !== undefined &&
     Math.max(Math.abs(picked.x + lag.x - x), Math.abs(picked.y + lag.y - y)) < 0.5;
-  const ghost = move && !isNear(move.ghost) ? move.ghost : undefined;
+  const way = move ?? past?.move;
+  const ghost = way && !isNear(way.ghost) ? way.ghost : undefined;
+  /** How much of the ghost and path is left. */
+  const shows = move ? 1 : (past?.left ?? 1);
 
   const paintFocus = () => {
     if (!focused) return;
@@ -351,7 +382,7 @@ export function paintMap(
   stay();
   if (move && !isNear(move.to)) paintGoal(move.to);
   if (ghost) paintCorners(ghost);
-  if (move) paintPath(move);
+  if (way) paintPath(way);
   follow();
   if (picked) paintMark(picked);
   if (focused === picked) paintFocus();

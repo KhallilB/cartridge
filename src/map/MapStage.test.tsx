@@ -3,6 +3,7 @@ import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-l
 import { type RefObject, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
+import { stubMotion } from "../testing/fakeMotion";
 import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
@@ -52,6 +53,8 @@ let rings = 0;
 /** How strong each dimming of the map was, and around what. */
 let dims: { by: number; rect: number[] }[] = [];
 let parts: number[][] = [];
+/** How far each Fill was across whoever was saved, from 0 to 1, and how strong. */
+let fills: { reach: number; by: number }[] = [];
 let waiting = new Map<number, FrameRequestCallback>();
 let resize: (() => void)[] = [];
 let now = 0;
@@ -76,7 +79,7 @@ function settle() {
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
   [copies, frames, rings] = [[], 0, 0];
-  [dims, parts] = [[], []];
+  [dims, parts, fills] = [[], [], []];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
   let id = 0;
@@ -116,13 +119,32 @@ beforeEach(() => {
       moved = [x, y];
     },
     strokeRect: () => rings++,
-    fillStyle: "",
+    fillStyle: "" as string | { reach: number },
+    alpha: 1,
+    get globalAlpha() {
+      return drawing.alpha;
+    },
+    // A browser keeps the last one when it is given one that can't be.
+    set globalAlpha(asked: number) {
+      if (asked >= 0 && asked <= 1) drawing.alpha = asked;
+    },
+    createLinearGradient: () => {
+      const gradient = {
+        reach: 0,
+        addColorStop: (at: number) => Object.assign(gradient, { reach: at }),
+      };
+      return gradient;
+    },
+    fillRect: () => {
+      if (typeof drawing.fillStyle === "object")
+        fills.push({ reach: drawing.fillStyle.reach, by: drawing.globalAlpha });
+    },
     beginPath: () => {
       parts = [];
     },
     rect: (...rect: number[]) => parts.push(rect),
     fill: (rule?: string) => {
-      const by = Number(/([\d.]+)\)$/.exec(drawing.fillStyle)?.[1]);
+      const by = Number(/([\d.]+)\)$/.exec(`${drawing.fillStyle}`)?.[1]);
       if (rule === "evenodd") dims.push({ by, rect: (parts[1] ?? []).map(Math.round) });
     },
     drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
@@ -1389,6 +1411,21 @@ describe("Following the change", () => {
     expect(rest()).toEqual(mine);
   });
 
+  it("keeps the old place in view after a save until its ghost has left", () => {
+    const { rest, store, show, move } = follow();
+    move({ x: 28 });
+    settle();
+    const both = rest();
+    const saved = { key: PICK.key, as: 2 };
+    act(() => store.dispatch({ type: "saved", edits: [], saved }));
+    const at28 = { ...who, x: 28 };
+    show({ look: lookOf(...SIZE, [at28]), sides: { now: at28, after: at28 }, pickedKey: PICK.key });
+    for (let i = 0; i < 20; i++) frame();
+    expect([fills.length > 0, rest()]).toEqual([true, both]);
+    settle();
+    expect(rest()).toEqual({ cx: 28.5 * 16, cy: 22.5 * 16, zoom: 2.5 });
+  });
+
   it("uses the free part that shows the change largest, without a jump", () => {
     stubStageSize(640, 480);
     const wide = { x: 0, y: 0, w: 640, h: 130 };
@@ -1407,13 +1444,13 @@ describe("Following the change", () => {
     expect(Math.hypot(at().x - before.x, at().y - before.y)).toBeLessThan(90);
     settle();
     expect(middle()).toEqual([320, 65]);
-    // Moved by hand it stays in that part, also when the window is measured again.
+    // Moved by hand it stays in that part, also when that is another size.
     wheel({ deltaX: 20 });
     letGo();
-    const mine = [rest(), at()];
+    space.current = { ...space.current, clear: [{ ...wide, h: 120 }, high] };
     act(() => stage().measure());
     settle();
-    expect([rest(), at()]).toEqual(mine);
+    expect(middle()).toEqual([320, 60]);
     act(() => stage().follow(true));
     settle();
     expect(middle()).toEqual([540, 240]);
@@ -2309,7 +2346,7 @@ describe("Moving someone on the stage", () => {
 
   const HOME = { x: 20, y: 15 };
   /** Person 1 with a sprite, moved from HOME to `to`, on the side that is shown. */
-  async function changed(to = { x: 23, y: 17 }, other = mark("2", 5, 5)) {
+  async function changed(to = { x: 23, y: 17 }, other = mark("2", 5, 5), options: Options = {}) {
     // 16 wide, and as tall as their number says.
     const pictures = async ({ ids }: { ids: readonly number[] }) =>
       new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
@@ -2318,12 +2355,12 @@ describe("Moving someone on the stage", () => {
     const picture = { set: "crew", id: 16, label: "Porter", field: null };
     const now = { ...mark("1", 20, 15), picture };
     const sides = { now, after: { ...now, ...to } };
-    const stage = ready({ marks: [now, other], client });
+    const stage = ready({ marks: [now, other], client, ...options });
     /** The browser takes a frame between two changes, so that nothing is ever painted in between. */
-    const show = (showing: "now" | "after", more: Partial<Sides> = {}) => {
+    const show = (showing: "now" | "after", more: Partial<Sides> = {}, pickedKey = "people#1") => {
       const next = { ...sides, ...more };
       const look = lookOf(40, 30, [next[showing], other]);
-      stage.show({ look, sides: next, showing, pickedKey: "people#1" });
+      stage.show({ look, sides: next, showing, pickedKey });
     };
     await act(() => vi.advanceTimersByTimeAsync(20));
     show("after");
@@ -2442,6 +2479,210 @@ describe("Moving someone on the stage", () => {
     show("after", { after });
     frame();
     expect(copies.at(-1)?.from.height).toBe(32);
+  });
+
+  const SAVED = { key: "people#1", as: 2 };
+  const ended = { discard: HOME, save: { x: 23, y: 17 } };
+  /** Ends the change as the editor does: the store hears it first, and the next frame shows it. */
+  const end = (how: keyof typeof ended, { store, show }: Awaited<ReturnType<typeof changed>>) => {
+    act(() =>
+      store.dispatch(
+        how === "discard" ? { type: how } : { type: "saved", edits: [], saved: SAVED },
+      ),
+    );
+    const at = { ...LEFT, ...ended[how] };
+    show("after", { now: at, after: at });
+  };
+
+  it("walks people back along the path on Discard", async () => {
+    const stage = await changed();
+    const { stands, old, rest } = stage;
+    const camera = rest();
+    end("discard", stage);
+    const seen = walked(stands, 8);
+    // Up first, as they came down last, over a ghost and path that are only drawn by now.
+    expect(seen.every(({ x, y }) => Math.abs(x - 23) < 0.01 || Math.abs(y - 15) < 0.01)).toBe(true);
+    expect(seen.some(({ x, y }) => x > 20.5 && x < 22.9 && Math.abs(y - 15) < 0.01)).toBe(true);
+    expect([copies.length, old()]).toEqual([2, near(HOME)]);
+    // They can be picked where they are seen, and by the square that is theirs already.
+    for (const { x, y } of [stands(), HOME]) {
+      fireEvent.click(stage.canvas, on(x, y));
+      expect(stage.onSquare.mock.lastCall?.[2]).toMatchObject([{ name: "Person 1" }]);
+    }
+    settle();
+    expect([stands(), copies.length, waiting.size]).toEqual([near(HOME), 1, 0]);
+    expect([rest(), fills]).toEqual([camera, []]);
+  });
+
+  it("walks them back from halfway, wherever they were going", async () => {
+    for (const to of ["now", "after"] as const) {
+      const stage = await changed();
+      const { show, stands } = stage;
+      show("now");
+      walked(stands, 4);
+      if (to === "after") {
+        show("after");
+        walked(stands, 2);
+      }
+      const before = stands();
+      // On the way down or up, where straight back would leave the path.
+      expect([before.x, before.y > 15.1]).toEqual([expect.closeTo(23, 4), true]);
+      end("discard", stage);
+      const seen = [before, ...walked(stands, 60)];
+      const isOnWay = ({ x, y }: typeof before) =>
+        Math.abs(x - 23) < 0.01 || Math.abs(y - 15) < 0.01;
+      expect(seen.every(isOnWay)).toBe(true);
+      settle();
+      expect([stands(), copies.length]).toEqual([near(HOME), 1]);
+      cleanup();
+    }
+  });
+
+  it("fills with the project's colour on save, then drops the ghost and path", async () => {
+    const stage = await changed();
+    const { stands } = stage;
+    expect(fills).toEqual([]);
+    end("save", stage);
+    const seen: { reach: number; by: number; ghost: boolean }[] = [];
+    for (let i = 0; waiting.size > 0 && i < 200; i++) {
+      fills = [];
+      frame();
+      expect(stands()).toEqual(near({ x: 23, y: 17 }));
+      const { reach, by } = fills[0] ?? { reach: 0, by: 0 };
+      seen.push({ reach, by, ghost: copies.length === 2 });
+    }
+    // It goes across first, over nearly all of them, and only then does anything fade.
+    const full = seen.findIndex(({ by }, i) => i > 0 && by < (seen[i - 1]?.by ?? 0));
+    expect(full).toBeGreaterThan(8);
+    const filling = seen.slice(0, full);
+    expect(filling.every(({ ghost }) => ghost)).toBe(true);
+    expect(filling.map(({ reach }) => reach)).toEqual(
+      filling.map(({ reach }) => reach).sort((a, b) => a - b),
+    );
+    expect(filling.at(-1)?.reach).toBeGreaterThan(0.85);
+    const fading = seen.slice(full).map(({ by }) => by);
+    expect(fading).toEqual([...fading].sort((a, b) => b - a));
+    expect(seen.at(-1)).toEqual({ reach: 0, by: 0, ghost: false });
+    expect(copies).toHaveLength(1);
+  });
+
+  it("walks to where they were saved when that is done on Now", async () => {
+    const stage = await changed();
+    const { show, stands, store } = stage;
+    show("now");
+    settle();
+    const isOnWay = ({ x, y }: { x: number; y: number }) =>
+      Math.abs(x - 23) < 0.01 || Math.abs(y - 15) < 0.01;
+    act(() => store.dispatch({ type: "saved", edits: [], saved: SAVED }));
+    // The changes are gone a moment before their new place is known, though no frame passes.
+    const [old, at] = [HOME, ended.save].map((square) => ({ ...LEFT, ...square }));
+    show("after", { now: old, after: old });
+    show("after", { now: at, after: at });
+    const seen = walked(stands, 60);
+    expect(seen.every(isOnWay)).toBe(true);
+    expect(seen.some(({ x }) => x > 21 && x < 22.5)).toBe(true);
+    settle();
+    expect([stands(), copies.length]).toEqual([near(ended.save), 1]);
+  });
+
+  it("fills for a value that moves nobody too, and once for each save of theirs", async () => {
+    const { store, show } = await changed(HOME);
+    const save = (key: string, as: number) =>
+      act(() => store.dispatch({ type: "saved", edits: [], saved: { key, as } }));
+    const filled = () => {
+      show("after");
+      fills = [];
+      settle();
+      return fills.length > 0;
+    };
+    save("people#2", 2);
+    expect(filled()).toBe(false);
+    save("people#1", 3);
+    expect(filled()).toBe(true);
+    expect(filled()).toBe(false);
+    save("people#1", 4);
+    expect(filled()).toBe(true);
+  });
+
+  it.each(["discard", "save"] as const)("forgets a %s once anything else happens", async (how) => {
+    const others = {
+      "a new change": ({ show }: Awaited<ReturnType<typeof changed>>) =>
+        show("after", { now: { ...LEFT, ...ended[how] }, after: { ...LEFT, x: 10 } }),
+      "another pick": ({ show }: Awaited<ReturnType<typeof changed>>) => {
+        const at = { ...LEFT, ...ended[how] };
+        show("after", { now: at, after: at }, "people#2");
+      },
+      "motion turned off": ({ show }: Awaited<ReturnType<typeof changed>>) => {
+        const at = { ...LEFT, ...ended[how] };
+        show("after", { now: at, after: at });
+        document.documentElement.dataset.motion = "reduced";
+      },
+    };
+    for (const go of Object.values(others)) {
+      const stage = await changed();
+      end(how, stage);
+      walked(stage.stands, 2);
+      go(stage);
+      fills = [];
+      frame();
+      expect(fills).toEqual([]);
+      settle();
+      expect(waiting.size).toBe(0);
+      cleanup();
+    }
+  });
+
+  it("shows how a change ended at once with reduced motion", async () => {
+    document.documentElement.dataset.motion = "reduced";
+    for (const how of ["discard", "save"] as const) {
+      const stage = await changed();
+      end(how, stage);
+      fills = [];
+      frame();
+      expect([stage.stands(), copies.length, waiting.size, fills]).toEqual([
+        near(ended[how]),
+        1,
+        0,
+        [],
+      ]);
+      cleanup();
+    }
+  });
+
+  it("ends a flight when the window fills or the map is hidden, and sends nobody from under something", async () => {
+    const motion = stubMotion();
+    const flying = () => document.querySelectorAll(".crt-map-flying").length;
+    const space: { current: MapSpace } = { current: { ...filled(ALL), full: false } };
+    const stage = await changed(undefined, undefined, { space });
+    const name = document.createElement("h3");
+    const send = () => {
+      act(() => stage.stage().fly(name));
+      return flying();
+    };
+    expect(send()).toBe(1);
+    act(() => stage.stage().measure());
+    expect(flying()).toBe(1);
+    for (const full of [true, false]) {
+      space.current = { ...space.current, full };
+      act(() => stage.stage().measure());
+      expect([flying(), send()]).toEqual([0, 1]);
+    }
+    stubStageSize(0, 0);
+    act(() => stage.stage().measure());
+    expect(flying()).toBe(0);
+    stubStageSize(320, 240);
+    space.current = { ...space.current, covered: [ALL] };
+    expect(send()).toBe(0);
+    space.current = { ...space.current, covered: [] };
+    expect(send()).toBe(1);
+    // Someone who is taken along by a finger isn't sent anywhere.
+    act(() => stage.store.dispatch({ type: "dragStart", key: "people#1", from: HOME }));
+    expect(send()).toBe(0);
+    act(() => stage.store.dispatch({ type: "dragCancel" }));
+    expect(send()).toBe(1);
+    stage.unmount();
+    expect(flying()).toBe(0);
+    motion.restore();
   });
 
   it("shows the ghost and path with reduced motion", async () => {

@@ -5,7 +5,7 @@ import { sameSquare } from "./place";
 
 /** A way between two squares: across, then down. */
 export type Path = Readonly<{ from: Square; to: Square }>;
-const samePath = (a: Path, b: Path) => sameSquare(a.from, b.from) && sameSquare(a.to, b.to);
+export const samePath = (a: Path, b: Path) => sameSquare(a.from, b.from) && sameSquare(a.to, b.to);
 
 /** Where someone is painted, in squares, on the way to where they stand. */
 export interface Walk {

@@ -13,6 +13,12 @@ export interface Place extends Point {
   readonly width: number;
 }
 
+interface Box extends Place {
+  readonly height: number;
+}
+/** Which part of the way a copy fades over, as one in so many. */
+const FADES_AT = 4;
+
 interface Flight {
   readonly animation: Animation;
   readonly x: SpringState;
@@ -132,6 +138,22 @@ export function mergeInto(el: HTMLElement, box: HTMLElement, was: Place, into: P
   putBackAt(el, box, { ...was, ...into });
   slide(el, { x: was.x - into.x, y: was.y - into.y }, "press");
   removeAfter(el, flights.get(el)?.animation);
+}
+
+/** A copy of something shrinks into what it now belongs to, and is gone. Returns what ends it. */
+export function fly(el: HTMLElement, box: HTMLElement, from: Box, to: Box): () => void {
+  if (!canMove(el)) return () => {};
+  putBackAt(el, box, from);
+  el.style.height = `${from.height}px`;
+  const size = to.height / from.height;
+  const flying = play(el, "arrive", (left) => ({
+    translate: move((to.x - from.x) * (1 - left), (to.y - from.y) * (1 - left)),
+    scale: `${1 + (size - 1) * (1 - left)}`,
+    // Whole for most of the way, and gone as it lands.
+    opacity: visible(FADES_AT * left),
+  }));
+  removeAfter(el, flying);
+  return () => el.remove();
 }
 
 export function leave(el: HTMLElement, box: HTMLElement, was: Place, how: Leaving) {

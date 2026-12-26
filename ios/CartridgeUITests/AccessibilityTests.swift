@@ -364,10 +364,12 @@ extension PlayTests {
     return Findings()
   }
 
-  /// Down is positive. It stops with the finger, by the list's edge, where no slider is.
+  /// Down is positive. It stops with the finger, under the title's first letter, where no slider is.
+  /// Sideways the list's own edge lies beside the camera, and a finger there moves nothing.
   @MainActor private func scroll(by points: CGFloat) {
-    let place = CGVector(dx: 0.02, dy: points > 0 ? 0.3 : 0.8)
-    let start = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: place)
+    let list = app.scrollViews.firstMatch
+    let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: points > 0 ? 0.3 : 0.8))
+      .withOffset(CGVector(dx: app.staticTexts["Controls"].frame.minX + 2 - list.frame.minX, dy: 0))
     start.press(
       forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow,
       thenHoldForDuration: 0.1)

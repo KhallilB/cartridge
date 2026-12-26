@@ -84,6 +84,8 @@ export interface MapSpace {
   readonly clear: readonly Rect[];
   /** Whether that is in a filled window. */
   readonly full: boolean;
+  /** Whether the list or the editor is beside the map in its panel, and not below it. */
+  readonly isBeside?: boolean;
   /** What floats over the stage, and hides whoever is under it. */
   readonly covered: readonly Rect[];
 }
@@ -117,6 +119,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let size: Pick<Rect, "w" | "h"> = map;
   let density = 1;
   let full = false;
+  let isBeside: boolean | undefined;
   /** Where the last switch to or from a filled window came from, for as long as nothing moved. */
   let came: { readonly from: Camera; readonly to: Camera } | null = null;
   let target: Camera | null = null;
@@ -437,6 +440,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!w || !h) return press.cancel();
     const [best, turns] = [clearest(), (space?.current?.full ?? false) !== full];
     const isSame = sameRect(best, clear) && !turns;
+    // In its panel the map keeps up with the panel's edges.
+    const isDocked = !turns && !full;
+    // The list went between beside and below the map, which leaves it other space altogether.
+    const jumps = isDocked && space?.current?.isBeside !== isBeside;
+    isBeside = space?.current?.isBeside;
     size = { w, h };
     // Only the canvas has another size, so nothing on it moves.
     if (isSame && density === (window.devicePixelRatio || 1)) return draw();
@@ -446,7 +454,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const from = target;
     // Seen where it was, now around another middle, so it goes on from there.
     const [was, is] = [middle(clear), middle(best)];
-    motion = motion && shift(motion, is.x - was.x, is.y - was.y);
+    if (motion && !isDocked) motion = shift(motion, is.x - was.x, is.y - was.y);
     if (turns) {
       full = !full;
       if (came && sameCamera(target, came.to)) target = came.from;
@@ -456,6 +464,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     place();
     // Whoever is being edited stays in view, unless you had moved the map off them.
     if (wasSeen) bring(picked);
+    if (jumps && target) {
+      motion = restAt(target);
+      draw();
+    }
     came = turns && from && target ? { from, to: target } : null;
   };
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);

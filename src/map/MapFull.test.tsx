@@ -646,10 +646,18 @@ describe("Full window", () => {
       fireEvent.click(fillButton());
       for (let i = 0; i < 60 && at().opacity > 0.4; i++) frame();
       expect(at().opacity).toBeLessThan(0.4);
+      const { opacity } = at();
       resizeTo(1440, WIDE, HIGH);
-      expect(at()).toMatchObject({ opacity: 1, isUnder: false, pointerEvents: "" });
+      // It has another place there, but is still on its way back into sight.
+      expect(at()).toEqual({
+        box: expect.objectContaining({ height: expect.any(Number) }),
+        opacity,
+        isUnder: false,
+        pointerEvents: "none",
+      });
       expect(at().box.width).toBeGreaterThan(400);
       frame();
+      expect(Math.abs(at().opacity - opacity)).toBeLessThan(0.25);
       resizeTo(1000, 950, 686);
       expect(at().box).toEqual(at().isUnder ? own : floating);
       expect(at().opacity).toBeLessThan(0.6);
@@ -660,6 +668,11 @@ describe("Full window", () => {
       resizeTo(1440, WIDE, HIGH);
       settle();
       expectDocked();
+      // A switch that starts in a wide window never fades.
+      fireEvent.click(fillButton());
+      frame();
+      expect(centre().style.opacity).toBe("");
+      settle();
     });
   });
 

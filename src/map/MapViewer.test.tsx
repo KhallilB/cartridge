@@ -379,6 +379,14 @@ describe("Picking on a map", () => {
       },
     );
     stubStageSize(400, 300, [640, 700]);
+    const drawn: number[] = [];
+    const drawing = {
+      drawImage: (_art: unknown, _x: number, y: number, _w: number, h: number) => drawn.push(y, h),
+    };
+    const context = new Proxy(drawing as object, {
+      get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as null);
     openMap();
     const editor = (await row(/MOSS WARDEN/)).closest("aside") as HTMLElement;
     const body = editor.parentElement as HTMLElement;
@@ -391,8 +399,11 @@ describe("Picking on a map", () => {
       stubStageSize(400, 300, [width, height]);
       for (const tell of told) act(tell);
     };
+    drawn.length = 0;
     resize(639, 700);
     expect(placed()).toEqual(["under", "0px", "315px", "639px", "385px"]);
+    // The map is in its new place before any frame passes, at 2x in the middle of 315 px.
+    expect([Math.round((drawn.at(-2) ?? 0) / 2), drawn.at(-1)]).toEqual([15, 256]);
     // Closed for a moment, it stays as it was.
     resize(0, 0);
     expect(placed()).toEqual(["under", "0px", "315px", "639px", "385px"]);

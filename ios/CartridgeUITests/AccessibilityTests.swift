@@ -171,10 +171,11 @@ extension PlayTests {
 
   // MARK: Apple's audit
 
-  /// The screens a player meets, each with how to get there.
+  /// The screens a player meets, each with how to get there. The wait for a button is short, so each look has its own.
   @MainActor private func eachScreen(
-    _ settings: [String] = [], isSideways: Bool = false, _ look: @MainActor (String) throws -> Void
+    _ settings: [String] = [], isSideways: Bool = false, _ looks: (@MainActor (String) throws -> Void)...
   ) throws {
+    func look(_ screen: String) throws { for look in looks { try look(screen) } }
     func start(_ arguments: String...) {
       XCUIDevice.shared.orientation = .portrait
       app.launchArguments = arguments + settings
@@ -210,7 +211,7 @@ extension PlayTests {
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
     goToTheEnd(app.buttons["Reset"])
     try look("controls beside a controller")
-    try lookAtTheWait(look)
+    for look in looks { try lookAtTheWait(look) }
 
     app.terminate()
     try? FileManager.default.removeItem(at: folder)
@@ -293,7 +294,7 @@ extension PlayTests {
     return !(isAsking ? question : app).scrollViews.firstMatch.frame.contains(element.frame)
   }
 
-  /// Everything the audit finds, in words. It is asked again when a busy Mac kept it from finishing.
+  /// Everything the audit finds, in words. It is asked again when it doesn't finish, as on a busy Mac.
   @MainActor private func findings(_ kinds: XCUIAccessibilityAuditType) throws -> [String] {
     var found: [String] = []
     for turn in 1...5 {
@@ -306,18 +307,26 @@ extension PlayTests {
           return true
         }
         break
-      } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && turn < 5 {}
+      } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && turn < 5 {
+        // Its contrast check never ends while a list is at certain places, so the list moves a little.
+        guard app.buttons["Done"].exists else { continue }
+        let edge = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
+        edge.press(
+          forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 0, dy: 30)), withVelocity: .slow,
+          thenHoldForDuration: 0.1)
+      }
     }
     return found
   }
 
   @MainActor private func audit(_ settings: [String] = [], isSideways: Bool = false) throws {
     var found: [String] = []
-    try eachScreen(settings, isSideways: isSideways) { screen in
-      // These two change the text size, which moves a scrolled list, so the others look first.
-      let sizes: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
-      for kinds in [.all.subtracting(sizes), sizes] { found += try findings(kinds).map { "\(screen): \($0)" } }
-    }
+    // These two change the text size, which moves a scrolled list, so the others look first.
+    let sizes: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
+    try eachScreen(
+      settings, isSideways: isSideways,
+      { screen in found += try self.findings(.all.subtracting(sizes)).map { "\(screen): \($0)" } },
+      { screen in found += try self.findings(sizes).map { "\(screen): \($0)" } })
     XCTAssert(found.isEmpty, "\n" + found.joined(separator: "\n"))
   }
 
@@ -387,7 +396,9 @@ extension PlayTests {
   @MainActor func testAtTheLargestTextNothingIsCutOffOrOverlaps() throws {
     continueAfterFailure = true
     for isSideways in [false, true] {
-      try eachScreen(Self.largest, isSideways: isSideways) { try expectApart("\($0)\(isSideways ? ", sideways" : "")") }
+      try eachScreen(Self.largest, isSideways: isSideways) {
+        try self.expectApart("\($0)\(isSideways ? ", sideways" : "")")
+      }
     }
   }
 

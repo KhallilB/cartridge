@@ -1,4 +1,5 @@
-import type { ParseResult } from "../ipc/types";
+import { type AgentFocus, parseAgentFocusPayload } from "../approvals/model";
+import type { ParseResult, StudioEvent } from "../ipc/types";
 import { TOOL_IDS, type ToolId } from "./layout";
 
 /** The name agents use for each tool. */
@@ -32,4 +33,30 @@ export function parseAgentPane(raw: unknown, seq: number): ParseResult<AgentPane
     return { ok: true, value: { tool, record: null, seq } };
   if (tool !== "entities" || !isId(entity_type) || !isId(entity_id)) return invalid;
   return { ok: true, value: { tool, record: { schemaId: entity_type, entityId: entity_id }, seq } };
+}
+
+/** What the agent did last to show the person something. */
+export type AgentStep =
+  | { readonly kind: "focus"; readonly focus: AgentFocus }
+  | { readonly kind: "pane"; readonly pane: AgentPane };
+
+/** Whether what the agent showed before this is over. The end of its answer still leaves it. */
+export const isFreshStart = ({ kind }: StudioEvent) =>
+  kind === "agent.prompt" || kind === "agent.chat_cleared";
+
+/** Also what couldn't open at once. Null when it showed nothing since your last message. */
+export function lastAgentStep(activity: readonly StudioEvent[]): AgentStep | null {
+  for (let i = activity.length - 1; i >= 0; i--) {
+    const event = activity[i];
+    if (!event || isFreshStart(event)) return null;
+    const { kind, payload, seq } = event;
+    if (kind === "agent.focus") {
+      const focus = parseAgentFocusPayload(payload, seq, event.timestamp_ms);
+      if (focus.ok) return { kind: "focus", focus: focus.value };
+    } else if (kind === "ui.navigate") {
+      const pane = parseAgentPane(payload, seq);
+      if (pane.ok) return { kind: "pane", pane: pane.value };
+    }
+  }
+  return null;
 }

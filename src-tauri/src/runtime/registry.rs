@@ -447,7 +447,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
     add(
         reg,
         "agent_focus",
-        "Show the person the record you are working on, with a short summary of why, not the record's name. A map, or someone on one, is shown on the map, and x and y name a square there. Anything else opens in Records. The screen moves only if they have Follow agent on, and a wide window or the map already open. It doesn't while they have unsaved edits, have moved the map themselves or are using the keyboard in that panel. A text box they left the cursor in counts, even while they are in another window. It never changes who they picked on the map, so another map doesn't open while someone is picked. The open map then only points to what you mean.",
+        "Show the person the record you are working on, with a short summary of why, not the record's name. A map, or someone on one, is shown on the map, and x and y name a square there. If the map has no such square, only the map is shown. Anything else opens in Records. The screen moves only if they have Follow agent on, and a wide window or the map already open. It doesn't while they have unsaved edits, have moved the open map themselves, rest the pointer on it or are using the keyboard in that panel. A text box they left the cursor in counts, even while they are in another window. It never changes who they picked on the map, so another map doesn't open while someone is picked. The open map then only points to what you mean.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",

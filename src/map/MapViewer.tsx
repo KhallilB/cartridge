@@ -20,6 +20,7 @@ import type { CapabilityDescriptor, EntitySchema, StudioEvent } from "../ipc/typ
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
+import type { AgentStep } from "../shell/agentPane";
 import { type Fill, type Filled, useFillRoom } from "../shell/fill";
 import { Icon } from "../shell/icons";
 import { mixBoxes } from "../shell/layout";
@@ -135,8 +136,10 @@ export interface MapViewerProps {
   readonly isFollowed?: boolean;
   /** Tells what the agent reads. */
   readonly activity?: readonly StudioEvent[];
-  /** Opens what the agent points to when that isn't on a map. */
-  readonly onBackToRecord?: () => void;
+  /** What the agent did last to show you something, since your last message. */
+  readonly agentStep?: AgentStep | null;
+  /** Opens what that was about, when it isn't on a map. */
+  readonly onBackElsewhere?: () => void;
 }
 
 export function MapViewer({
@@ -156,7 +159,8 @@ export function MapViewer({
   openLook,
   isFollowed = false,
   activity = NO_ACTIVITY,
-  onBackToRecord,
+  agentStep = null,
+  onBackElsewhere,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
   const mapId = useMapState(store, (state) => state.mapId);
@@ -400,15 +404,19 @@ export function MapViewer({
   );
   const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
 
-  const agent = { store, isFollowed, look: shown, mapNames };
+  const agent = { store, isFollowed, hasStep: agentStep !== null, look: shown, mapNames };
   const backToAgent = () => {
     const go = () => store.dispatch({ type: "goToAgent", isAsked: true });
     const { agentLook } = store.getSnapshot();
-    if (!agentLook) {
-      store.dispatch({ type: "resumeAgent" });
-      onBackToRecord?.();
-    } else if (agentLook.mapId === mapId) go();
-    else leave(go);
+    // Another pane it wanted after that couldn't open.
+    const isPane = agentStep?.kind === "pane" && agentStep.pane.tool !== "map";
+    const isOnMap = agentLook !== null && !isPane;
+    if (isOnMap && agentLook.mapId !== mapId) return leave(go);
+    // The button goes away, and anything else that took its focus would hold the agent off.
+    viewer.current?.focus();
+    if (isOnMap) return go();
+    store.dispatch({ type: "resumeAgent" });
+    onBackElsewhere?.();
   };
 
   const isTooLarge =
@@ -421,6 +429,7 @@ export function MapViewer({
       className="crt-map-viewer"
       aria-label="Map viewer"
       tabIndex={-1}
+      data-focus-rest
       onKeyDownCapture={(e) => {
         // It ends what is being composed, and must not also clear the pick or close the panel.
         if (e.key === "Escape" && isComposing(e.nativeEvent)) e.stopPropagation();

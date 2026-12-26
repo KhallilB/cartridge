@@ -171,6 +171,14 @@ describe("isKeyboardInDrawer in a window that isn't active", () => {
     },
   );
 
+  it("doesn't count a place that only holds the focus, but does what is in it", () => {
+    vi.restoreAllMocks();
+    focusIn(DRAWER_ID, '<section tabindex="-1" data-focus-rest><button>Go</button></section>');
+    expect(isKeyboardInDrawer()).toBe(false);
+    document.querySelector("button")?.focus();
+    expect(isKeyboardInDrawer()).toBe(true);
+  });
+
   it("doesn't count a text box outside the drawer", () => {
     focusIn(DOCK_ID, "<input>");
     expect(isKeyboardInDrawer()).toBe(false);

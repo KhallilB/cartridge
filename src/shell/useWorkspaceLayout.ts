@@ -67,12 +67,13 @@ function isInDrawerPopup(focused: Element | null): boolean {
 }
 
 /**
- * True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count.
+ * True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count, nor
+ * does what only holds the focus, like the drawer itself or a `data-focus-rest`.
  * A text box always does: WebKit drops `:focus-visible` while another window is active.
  */
 export const isKeyboardInDrawer = () => {
   const focused = document.activeElement;
-  const typing = `#${DRAWER_ID} :focus-visible, #${DRAWER_ID} :read-write`;
+  const typing = `#${DRAWER_ID} :focus-visible:not([data-focus-rest]), #${DRAWER_ID} :read-write`;
   return focused?.matches(typing) || isInDrawerPopup(focused);
 };
 
@@ -134,13 +135,15 @@ export function useWorkspaceLayout(onLeave: LeaveTool = (_, run) => run()): Work
   const openTool = useCallback(
     (next: ToolId, { focus = false }: { readonly focus?: boolean } = {}) => {
       const from = focusedElement();
-      const moves = focus || !wide;
+      const isTool = latest.current.panes.tool === next;
+      // What had focus in another tool goes away with it.
+      const moves = focus || !wide || (!isTool && Boolean(from?.closest(`#${DRAWER_ID}`)));
       const show = () => {
         if (!from?.closest(`#${DRAWER_ID}`)) drawerOpener.current = from;
         setPanes((prev) => ({ ...prev, tool: next, drawer: true, dockNarrow: false }));
         if (moves) setFocusRequest({ paneId: DRAWER_ID });
       };
-      if (latest.current.panes.tool === next) return show();
+      if (isTool) return show();
       // What had focus may have been in the tool that is gone.
       const stays = () => !moves && isUsable(from);
       leaveTool(show, () => (stays() ? from : document.getElementById(DRAWER_ID)));

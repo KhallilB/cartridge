@@ -43,7 +43,7 @@ import type { PickRom } from "./project/openProject";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
-import { PANE_NAMES } from "./shell/agentPane";
+import { PANE_NAMES, lastAgentStep } from "./shell/agentPane";
 import { createFill, useFillRoom } from "./shell/fill";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
@@ -243,11 +243,12 @@ export function App({
   useEffect(() => {
     const isNew = agentPane !== followedPane.current;
     followedPane.current = agentPane;
-    // A record it pointed to after that comes first.
-    const isLast = (agentPane?.seq ?? 0) > (store.getSnapshot().agentFocus?.seq ?? 0);
     // On a narrow window this would cover the conversation being followed.
-    if (isNew && agentPane && isLast && wide && canFollow()) openTool(agentPane.tool);
-  }, [agentPane, store, wide, openTool, canFollow]);
+    if (!isNew || !agentPane || !wide || !canFollow()) return;
+    // You had closed the map after moving it.
+    if (agentPane.tool === "map") heldMap.store.dispatch({ type: "resumeAgent" });
+    openTool(agentPane.tool);
+  }, [agentPane, heldMap, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
     (selection: EntitySelection) => {
@@ -319,7 +320,7 @@ export function App({
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
   isMapOpen.current = isMapShown;
-  useAgentLook({
+  const recordToFollow = useAgentLook({
     client,
     projectId,
     headRev,
@@ -358,14 +359,27 @@ export function App({
     await reloadRef.current?.();
   };
 
+  const agentStep = useMemo(() => lastAgentStep(state.activity), [state.activity]);
+  const openAgentStep = () => {
+    if (!agentStep) return;
+    const record = agentStep.kind === "focus" ? agentStep.focus : agentStep.pane.record;
+    if (!record) {
+      if (agentStep.kind === "pane") openTool(agentStep.pane.tool, { focus: true });
+      return;
+    }
+    const { schemaId, entityId } = record;
+    const { selection } = state;
+    const isOpen = selection?.schemaId === schemaId && selection.entityId === entityId;
+    openEntity(isOpen ? selection : { schemaId, entityId, label: null });
+  };
+
   const toggleFollow = () => {
     const enabled = !state.followAgent;
-    const { agentFocus: focus, selection } = state;
-    // On the map it leaves the open record alone.
+    const { selection } = state;
+    const focus = recordToFollow();
     const moves =
       enabled &&
       focus &&
-      !heldMap.store.getSnapshot().agentLook &&
       (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
     if (moves) edits.leaveRecord(() => store.setFollowAgent(true));
     else store.setFollowAgent(enabled);
@@ -526,14 +540,8 @@ export function App({
                   openLook={openLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
-                  onBackToRecord={() => {
-                    const { agentFocus: focus } = state;
-                    if (!focus) return;
-                    const { schemaId, entityId } = focus;
-                    const isOpen =
-                      selection?.schemaId === schemaId && selection.entityId === entityId;
-                    openEntity(isOpen ? selection : { schemaId, entityId, label: null });
-                  }}
+                  agentStep={agentStep}
+                  onBackElsewhere={openAgentStep}
                   onLoadLatest={
                     canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
                   }

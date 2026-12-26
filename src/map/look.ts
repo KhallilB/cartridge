@@ -46,6 +46,9 @@ export interface MapLook {
   readonly marks: readonly MapMark[];
 }
 
+/** Whether a map has this square. */
+export const isOn = ({ width, height }: MapLook, { x, y }: Square) => x < width && y < height;
+
 export const refKey = ({ schema_id, id }: RecordRef): string => `${schema_id}#${id}`;
 
 /** Its record, or else all that tells it apart: two doors on one square can lead apart. */

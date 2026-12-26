@@ -12,6 +12,7 @@ import {
 import type { AdjustmentStore } from "../approvals/adjustments";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
+import { isTurnEdge } from "../emulator/controller/agentWork";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -205,6 +206,10 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     return [...attachments, ...withSuggestions(timeline, proposals, places)];
   }, [timeline, proposals, places, saved.items]);
   const rows = useMemo(() => groupTools(items), [items]);
+  const isAnswering = useMemo(
+    () => activity.filter(isTurnEdge).at(-1)?.kind === "agent.prompt",
+    [activity],
+  );
   const talked = items.some((i) => i.kind === "prompt" || i.kind === "assistant");
   const { scroller, content, atEnd, toEnd, onScroll } = useStickToEnd(items);
 
@@ -325,6 +330,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 projectId={projectId}
                 headRev={headRev}
                 tools={row.tools}
+                isGrowing={isAnswering && row === rows.at(-1)}
                 onOpen={props.links.openOnMap}
               />
             )}

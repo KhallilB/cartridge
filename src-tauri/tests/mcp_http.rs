@@ -1757,7 +1757,8 @@ async fn tools_list_covers_every_record_control() {
             "unsaved edits",
             "keyboard",
             "another window",
-            "moved the map",
+            "moved the open map",
+            "pointer on",
             "never changes who they picked",
         ] {
             assert!(

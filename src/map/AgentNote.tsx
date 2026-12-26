@@ -1,7 +1,7 @@
 import { Button } from "@kb.ui/react";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import type { MapLook } from "./look";
-import { markKey } from "./look";
+import { isOn, markKey } from "./look";
 import { type AgentLook, type MapStore, useMapState } from "./mapStore";
 
 /** Names what the agent points to. Null while that isn't known, or when it is this whole map. */
@@ -17,7 +17,8 @@ function whereAgentIs(
     return name ? `${name}, another map` : null;
   }
   const { square, key } = agent;
-  if (square) return `a square, ${square.x} across, ${square.y} down`;
+  // An agent can name a square that isn't there.
+  if (square && look && isOn(look, square)) return `a square, ${square.x} across, ${square.y} down`;
   return look?.marks.find((mark) => markKey(mark) === key)?.name ?? null;
 }
 
@@ -27,6 +28,8 @@ export interface AgentNoteProps {
   readonly look: MapLook | null;
   readonly mapNames: ReadonlyMap<string, string>;
   readonly isFollowed: boolean;
+  /** Whether it showed anything since your last message, so that there is a way back to it. */
+  readonly hasStep: boolean;
   readonly onBack: () => void;
 }
 
@@ -41,10 +44,18 @@ function useWhere(store: MapStore, look: MapLook | null, mapNames: ReadonlyMap<s
   );
 }
 
+const usePaused = ({
+  store,
+  isFollowed,
+  hasStep,
+}: Pick<AgentNoteProps, "store" | "isFollowed" | "hasStep">) =>
+  useMapState(store, (state) => state.agentPaused) && isFollowed && hasStep;
+
 /** Says where the agent is while the map doesn't show it, and how to go there. */
-export function AgentNote({ store, look, mapNames, isFollowed, onBack }: AgentNoteProps) {
+export function AgentNote(props: AgentNoteProps) {
+  const { store, look, mapNames, isFollowed, onBack } = props;
   const where = useWhere(store, look, mapNames);
-  const isPaused = useMapState(store, (state) => state.agentPaused) && isFollowed;
+  const isPaused = usePaused(props);
   const isOut = useMapState(
     store,
     ({ agentLook, agentAway, mapId }) => agentAway || (agentLook ?? { mapId }).mapId !== mapId,
@@ -72,9 +83,9 @@ export function AgentNote({ store, look, mapNames, isFollowed, onBack }: AgentNo
 }
 
 /** The same for screen readers, also when the map shows it. Moving the map doesn't repeat it. */
-export function AgentStatus({ store, look, mapNames, isFollowed }: Omit<AgentNoteProps, "onBack">) {
-  const where = useWhere(store, look, mapNames);
-  const isPaused = useMapState(store, (state) => state.agentPaused) && isFollowed;
+export function AgentStatus(props: Omit<AgentNoteProps, "onBack">) {
+  const where = useWhere(props.store, props.look, props.mapNames);
+  const isPaused = usePaused(props);
   return (
     <output className="crt-sr-only" aria-atomic="false">
       <span>{where && `The agent points to ${where}.`}</span>

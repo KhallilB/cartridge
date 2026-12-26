@@ -3900,6 +3900,41 @@ describe("What the agent suggests", () => {
       expect(waiting.size).toBe(0);
     });
 
+    it("leave the one that stays to pan the map, which opens and moves nothing", () => {
+      const { canvas, onSquare, rest, store } = ready();
+      for (const id of [1, 2]) fireEvent.pointerDown(canvas, finger(id, 40 + 60 * id));
+      fireEvent.pointerMove(canvas, finger(2, 280));
+      settle();
+      fireEvent.pointerUp(canvas, finger(2, 280, 0));
+      const zoom = rest()?.zoom ?? 0;
+      settle();
+      const before = drawn.at(-1)?.x ?? 0;
+      // A finger is never quite still.
+      fireEvent.pointerMove(canvas, finger(1, 98));
+      settle();
+      expect(drawn.at(-1)?.x).toBe(before);
+      fireEvent.pointerMove(canvas, finger(1, 80));
+      settle();
+      expect(drawn.at(-1)?.x).toBeCloseTo(before - 20);
+      fireEvent.pointerUp(canvas, finger(1, 80, 0));
+      fireEvent.click(canvas, finger(1, 80, 0));
+      letGo();
+      expect([rest()?.zoom, waiting.size]).toEqual([zoom, 0]);
+      expect(store.getSnapshot()).toMatchObject({ review: null, draft: [], drag: null });
+      expect(onSquare).not.toHaveBeenCalled();
+    });
+
+    it("are left to WebKit where it tells of a pinch by itself", () => {
+      vi.stubGlobal("GestureEvent", class {});
+      const { canvas, rest, store } = ready();
+      const before = rest()?.zoom ?? 0;
+      fireEvent.pointerDown(canvas, finger(1, 100));
+      spread(canvas);
+      expect(rest()?.zoom).toBe(before);
+      expect(store.getSnapshot().review).toBeNull();
+      vi.unstubAllGlobals();
+    });
+
     it("put an outline back that one of them was moving", () => {
       const { canvas, rest, store } = ready();
       const [before, at] = [rest()?.zoom ?? 0, dashed[0]?.x ?? 0];

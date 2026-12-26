@@ -146,7 +146,9 @@ interface StageParts {
   /** All of the stage, unless its owner says otherwise. */
   readonly space?: RefObject<MapSpace | null> | undefined;
   /** What the stage asks of its owner, always the latest. */
-  readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick" | "onMoveSuggested">>;
+  readonly owner: RefObject<
+    Pick<MapStageProps, "canMove" | "onPick" | "canMoveSuggested" | "onMoveSuggested">
+  >;
 }
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
@@ -593,7 +595,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const spot = shown && toMap(shown, clear, clientX - at.left, clientY - at.top);
     const isOver = ({ isGone, isTheirs, mark }: Outline) =>
       spot && !isGone && isTheirs && isIn(withSprite(mark, sprites.peek(mark)), spot);
-    const isOpen = ({ proposalId }: Outline) => Number(proposalId === review?.proposalId);
+    const isOpen = ({ proposalId, person }: Outline) =>
+      proposalId === review?.proposalId ? 1 + Number(person === review.person) : 0;
     return outlines.filter(isOver).sort((a, b) => isOpen(b) - isOpen(a));
   };
   const onPoint = ({ clientX, clientY }: Pick<PointerEvent, "clientX" | "clientY">) => {
@@ -694,6 +697,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       cancel: letGo,
     };
   };
+  const canTake = (each: MapSuggestion) =>
+    each.room !== null && owner.current?.canMoveSuggested?.(each) !== false;
   /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
   const press = watchPress(
     canvas,
@@ -703,7 +708,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
       const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
       const at = squareAt(x, y);
-      const [outline] = outlinesAt(x, y).filter(({ room }) => room);
+      const [outline] = outlinesAt(x, y).filter(canTake);
       const isReviewed = review !== null && outline?.proposalId === review.proposalId;
       if (at && outline?.to && (review ? isReviewed : under.length === 0)) {
         const by = { x: at.x - outline.to.x, y: at.y - outline.to.y };
@@ -720,7 +725,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const by = { x: at.x - Math.round(from.x), y: at.y - Math.round(from.y) };
       return () => carryMark(markKey(mark), x, y, by);
     },
-    { pinch: (by, x, y) => pinch(by, x, y, true), letGo },
+    {
+      pinch: (by, x, y) => pinch(by, x, y, true),
+      letGo,
+      pan: ({ clientX, clientY }) => carryMap(clientX, clientY),
+    },
   );
 
   /** Holds a map that is still on its way where it is seen, so that it stays under the pointer. */
@@ -1005,7 +1014,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     step([dx, dy]: readonly [number, number]) {
       if (review) {
         const each = reviewedIn(reviewed(), review);
-        if (!each?.room || !each.to) return false;
+        if (!each?.room || !each.to || !canTake(each)) return false;
         if (taken) return true;
         const to = nearest(each.room, { x: each.to.x + dx, y: each.to.y + dy });
         owner.current?.onMoveSuggested?.(each, to);
@@ -1121,6 +1130,8 @@ export interface MapStageProps {
   readonly canMove: (mark: MapMark) => boolean;
   /** Picked with the keyboard, or cleared. */
   readonly onPick: (mark: MapMark | null) => void;
+  /** False while the suggestion is being saved or rejected. */
+  readonly canMoveSuggested?: (each: MapSuggestion) => boolean;
   /** Someone in a suggestion was put on another square. */
   readonly onMoveSuggested?: (each: MapSuggestion, to: Square) => void;
   /** Clicked: the square, and who is painted there, the top one first. */

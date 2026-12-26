@@ -31,12 +31,12 @@ const spanOf = (fingers: Fingers) => {
 
 /**
  * Follows one pointer over the map. `find` sees what is under it as it comes down. Two fingers
- * `pinch`, and whatever the first one took along goes back.
+ * `pinch`, and whatever the first one took along goes back. The one that stays takes the map.
  */
 export function watchPress(
   canvas: HTMLElement,
   find: (at: Point) => () => Carry | null,
-  { pinch, letGo }: Pick<Hand, "pinch" | "letGo">,
+  { pinch, letGo, pan }: Pick<Hand, "pinch" | "letGo"> & { readonly pan: (at: Point) => Carry },
 ) {
   let press: Press | null = null;
   let fingers: Fingers | null = null;
@@ -105,9 +105,15 @@ export function watchPress(
     pinch(spanOf(fingers) / was, x, y, true);
   };
   const onLost = ({ pointerId }: PointerEvent) => {
-    if (fingers?.has(pointerId)) {
+    if (fingers?.delete(pointerId)) {
+      const [stays] = fingers;
       fingers = null;
       letGo();
+      if (stays) {
+        const [pointerId, at] = stays;
+        press = { pointerId, ...at, last: at, take: () => pan(at) };
+      }
+      return;
     }
     if (press?.pointerId !== pointerId) return;
     end();

@@ -8,7 +8,7 @@ import { pictureClient, pictureReply } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
 import type { Camera, Rect } from "./camera";
-import { type MapLook, type MapMark, markKey } from "./look";
+import { type MapLook, type MapMark, type Square, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
 import type { Place, Sides } from "./place";
 
@@ -53,6 +53,8 @@ let rings = 0;
 /** How strong each dimming of the map was, and around what. */
 let dims: { by: number; rect: number[] }[] = [];
 let parts: number[][] = [];
+/** The arrow to what the agent means, in the last frame. */
+let arrow: { x: number; y: number; angle: number } | null = null;
 /** How far each Fill was across whoever was saved, from 0 to 1, how strong, and its colour. */
 let fills: { reach: number; by: number; colour: string }[] = [];
 let waiting = new Map<number, FrameRequestCallback>();
@@ -79,7 +81,7 @@ function settle() {
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
   [copies, frames, rings] = [[], 0, 0];
-  [dims, parts, fills] = [[], [], []];
+  [dims, parts, fills, arrow] = [[], [], [], null];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
   let id = 0;
@@ -149,10 +151,14 @@ beforeEach(() => {
       const by = Number(/([\d.]+)\)$/.exec(`${drawing.fillStyle}`)?.[1]);
       if (rule === "evenodd") dims.push({ by, rect: (parts[1] ?? []).map(Math.round) });
     },
+    rotate: (angle: number) => {
+      arrow = { x: moved[0], y: moved[1], angle: Math.round((angle * 180) / Math.PI) };
+    },
     drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
       // No sprite in here is as wide as a map.
       if (from.width <= 16) return copies.push({ from, x: x + moved[0], y: y + moved[1], w, h });
       frames++;
+      arrow = null;
       copies = [];
       return drawn.push({ x, y, w, h });
     },
@@ -3250,5 +3256,76 @@ describe("Moving someone on the stage", () => {
     const mine = rest();
     show({ look: lookOf(40, 30, [mark("1", 30, 15)]), pickedKey: "people#1" });
     expect(rest()).toBe(mine);
+  });
+});
+
+describe("Where the agent looks", () => {
+  const far = mark("9", 36, 15);
+  const near = mark("8", 20, 15);
+  const point = (store: MapStore, key: string | null, square: Square | null = null, seq = 1) =>
+    act(() => {
+      store.dispatch({ type: "agentLook", look: { mapId: "deck", key, square, seq } });
+    });
+  /** At 2x, 20 by 15 squares are in view, around the middle. */
+  const close = (more: Options = {}) => {
+    const map = open({ marks: [near, far], ...more });
+    map.zoom(1.5);
+    settle();
+    return map;
+  };
+
+  it("points to them from the edge while they are out of view, and asks for no more frames", () => {
+    const { store, wheel, stage } = close();
+    point(store, "people#8");
+    settle();
+    expect([arrow, store.getSnapshot().agentAway]).toEqual([null, false]);
+    point(store, "people#9", null, 2);
+    settle();
+    expect(arrow).toMatchObject({ x: 320 - 17, angle: expect.any(Number) });
+    expect(Math.abs(arrow?.angle ?? 90)).toBeLessThan(5);
+    expect([store.getSnapshot().agentAway, waiting.size]).toEqual([true, 0]);
+    // Nothing moved, and it is gone once you bring them into view yourself.
+    expect(store.getSnapshot().camera?.cx).toBe(320);
+    wheel({ deltaX: 400 });
+    letGo();
+    expect([arrow, store.getSnapshot().agentAway]).toEqual([null, false]);
+    stage().zoom(-1);
+    settle();
+    point(store, null, { x: 0, y: 29 }, 3);
+    settle();
+    expect(arrow?.angle).toBeGreaterThan(90);
+    point(store, null, { x: 40, y: 2 }, 4);
+    settle();
+    // There is no such square on this map.
+    expect([arrow, store.getSnapshot().agentAway]).toEqual([null, false]);
+  });
+
+  it("keeps the arrow in the part that nothing covers, at every size", () => {
+    const free = { x: 0, y: 0, w: 200, h: 240 };
+    const over = { x: 200, y: 0, w: 120, h: 240 };
+    const space = { current: filled(free, [over]) };
+    const { store } = close({ space });
+    // On the stage, but under what floats over it.
+    const [under, seen] = [25, 18].map((x) => ({ x, y: 15 }));
+    point(store, null, seen);
+    settle();
+    expect(arrow).toBeNull();
+    point(store, null, under, 2);
+    settle();
+    expect(arrow).toMatchObject({ x: 200 - 17 });
+    for (const [w, h] of [
+      [120, 240],
+      [200, 90],
+      [60, 60],
+    ] as const) {
+      space.current = filled({ x: 0, y: 0, w, h }, [
+        { x: w, y: 0, w: 320 - w, h: 240 },
+        { x: 0, y: h, w: 320, h: 240 - h },
+      ]);
+      for (const tell of resize) act(() => tell());
+      settle();
+      const { x = -1, y = -1 } = arrow ?? {};
+      expect([x > 0 && x <= w - 13, y > 0 && y <= h - 13]).toEqual([true, true]);
+    }
   });
 });

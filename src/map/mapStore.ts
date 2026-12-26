@@ -26,6 +26,16 @@ export interface Drag {
   readonly dropped?: boolean;
 }
 
+/** What the agent points to: someone, a square, or with neither the whole map. */
+export interface AgentLook {
+  readonly mapId: string;
+  /** Its `markKey`. */
+  readonly key: string | null;
+  readonly square: Square | null;
+  /** Of the event that said so. A later one counts. */
+  readonly seq: number;
+}
+
 export interface MapState {
   readonly mapId: string | null;
   /** Always on the open map. Only you change it. */
@@ -55,6 +65,10 @@ export interface MapState {
   readonly pointed: boolean;
   /** Whether the map is to fill the window. Another map can open in it. */
   readonly full: boolean;
+  /** Kept apart from your pick, also while another map is open. Null when it isn't on a map. */
+  readonly agentLook: AgentLook | null;
+  /** What the agent points to is on this map, but out of view where the camera rests. */
+  readonly agentAway: boolean;
 }
 
 export type MapAction =
@@ -93,7 +107,9 @@ export type MapAction =
       readonly mapId: string;
       readonly camera: Camera;
       readonly least: number;
-    };
+    }
+  | { readonly type: "agentLook"; readonly look: AgentLook | null }
+  | { readonly type: "agentAway"; readonly on: boolean };
 
 export interface MapStore {
   getSnapshot(): MapState;
@@ -116,6 +132,8 @@ const CLOSED: MapState = {
   lit: [],
   pointed: false,
   full: false,
+  agentLook: null,
+  agentAway: false,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -162,6 +180,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         drag: null,
         showing: "after",
         full: state.full && action.mapId !== null,
+        agentLook: state.agentLook,
       };
     case "pick": {
       const { pick } = action;
@@ -252,6 +271,13 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       const same = follow === state.follow && least === state.least;
       return same && sameCamera(camera, state.camera) ? state : { ...state, camera, least, follow };
     }
+    case "agentLook": {
+      const { agentLook } = state;
+      if (action.look && agentLook && action.look.seq < agentLook.seq) return state;
+      return { ...state, agentLook: action.look, agentAway: false };
+    }
+    case "agentAway":
+      return action.on === state.agentAway ? state : { ...state, agentAway: action.on };
   }
 }
 

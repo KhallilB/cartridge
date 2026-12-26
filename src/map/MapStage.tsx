@@ -1,6 +1,7 @@
 import {
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
   type Ref,
   type RefObject,
   useImperativeHandle,
@@ -21,6 +22,7 @@ import {
   ZOOM_MIN,
   around,
   changeRect,
+  edgePoint,
   fit,
   fitWhole,
   grow,
@@ -54,6 +56,7 @@ import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
 import {
+  ARROW_PX,
   type Move,
   RINGS_PX,
   type Scene,
@@ -118,6 +121,8 @@ interface StageParts {
   readonly box: HTMLElement;
   /** The buttons over the marks. They move with the map. */
   readonly layer: HTMLElement;
+  /** What is said about the agent, at the bottom of the free part of the stage. */
+  readonly note: HTMLElement;
   readonly sprites: Sprites;
   /** All of the stage, unless its owner says otherwise. */
   readonly space?: RefObject<MapSpace | null> | undefined;
@@ -127,7 +132,7 @@ interface StageParts {
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
 function createStage(parts: StageParts, store: MapStore, mapId: string) {
-  const { canvas, box, layer, sprites, space, owner } = parts;
+  const { canvas, box, layer, note, sprites, space, owner } = parts;
   let given: Shown | null = null;
   let scene: Scene | null = null;
   let area: Rect | null = null;
@@ -184,7 +189,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let land = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit, follow, saved, discards } = store.getSnapshot();
+  let { lit, follow, saved, discards, agentLook } = store.getSnapshot();
+  /** How much of the free part of the stage `note` takes. */
+  let noted = 0;
 
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
@@ -263,6 +270,40 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     }
     side = showing;
   };
+  /** The middle of a square on the stage. */
+  const onStage = (camera: Camera, at: Square) => {
+    const [corner, box] = [mapCorner(camera, clear), METATILE_PX * camera.zoom];
+    return { x: corner.x + (at.x + 0.5) * box, y: corner.y + (at.y + 0.5) * box };
+  };
+  /** Where the agent means, if that is on this map. */
+  const agentAt = (): MapMark | Square | null => {
+    const look = store.getSnapshot().agentLook;
+    if (look?.mapId !== mapId) return null;
+    const at = look.square ?? scene?.marks.find((mark) => markKey(mark) === look.key);
+    return at && at.x * METATILE_PX < map.w && at.y * METATILE_PX < map.h ? at : null;
+  };
+  /** Whether the chat or the editor lies over any of a square. */
+  const isUnder = (camera: Camera, { x, y }: Square) => {
+    const [corner, box] = [mapCorner(camera, clear), METATILE_PX * camera.zoom];
+    const at = { x: corner.x + x * box, y: corner.y + y * box, w: box, h: box };
+    return space?.current?.covered.some((over) => overlaps(at, over)) ?? false;
+  };
+  /** Its middle is on the stage, and nothing lies over any of it. */
+  const isInView = (camera: Camera, at: Square) => {
+    const { x, y } = onStage(camera, at);
+    const isOn = x >= 0 && x < size.w && y >= 0 && y < size.h;
+    return isOn && !isUnder(camera, at);
+  };
+  const arrowTo = (camera: Camera) => {
+    const at = agentAt();
+    if (!at || isInView(camera, at)) return undefined;
+    const { x, y } = onStage(camera, at);
+    return edgePoint({ ...clear, h: clear.h - noted }, x, y, ARROW_PX + 4);
+  };
+  const tellAway = () => {
+    const at = target && agentAt();
+    store.dispatch({ type: "agentAway", on: Boolean(at && target && !isInView(target, at)) });
+  };
   const draw = () => {
     if (!scene || !motion) return;
     shown = sharp(seen(motion));
@@ -272,7 +313,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const dim = { by, rect: grow({ x, y, w, h }, RINGS_PX / shown.zoom) };
     const over = past && { ...past, fill: past.fill.value, left: past.left.value };
     const more = { lit, size, dim, lag: lag ?? undefined, past: over ?? undefined };
-    paintMap(canvas, scene, shown, clear, density, more);
+    paintMap(canvas, scene, shown, clear, density, { ...more, arrow: arrowTo(shown) });
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
@@ -333,6 +374,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     target = next;
     const { x, y } = mapCorner(next, clear);
     layer.style.transform = `translate(${x}px, ${y}px) scale(${next.zoom})`;
+    tellAway();
   };
   /** Bends the movement towards `next`, which is where the camera will rest. */
   const aim = (next: Camera) => {
@@ -577,7 +619,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const [was, best] = [middle(clear), clearest()];
     const is = middle(best);
     if (motion) motion = shift(motion, is.x - was.x, is.y - was.y);
-    clear = best;
+    clearTo(best);
+  };
+  /** The note goes along, at the bottom of what is free. */
+  const clearTo = (next: Rect) => {
+    clear = next;
+    Object.assign(note.style, {
+      left: `${next.x}px`,
+      top: `${next.y}px`,
+      width: `${next.w}px`,
+      height: `${next.h}px`,
+    });
   };
   /** Where the whole map is shown largest, or whatever is followed. */
   const clearest = () => {
@@ -600,8 +652,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const jumps = isDocked && space?.current?.isBeside !== isBeside;
     isBeside = space?.current?.isBeside;
     size = { w, h };
+    noted = note.firstElementChild?.clientHeight ?? 0;
     // Only the canvas has another size, so nothing on it moves.
-    if (isSame && density === (window.devicePixelRatio || 1)) return draw();
+    if (isSame && density === (window.devicePixelRatio || 1)) {
+      tellAway();
+      return draw();
+    }
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
     const from = heading();
     const wasSeen = picked && from && sameCamera(from, reveal(from, squareRect(picked), clear));
@@ -614,7 +670,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       full = !full;
       if (came && sameCamera(from, came.to)) [target, halted] = [came.from, null];
     }
-    clear = best;
+    clearTo(best);
     density = window.devicePixelRatio || 1;
     place();
     // Whoever is being edited stays in view, unless you had moved the map off them.
@@ -627,6 +683,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
   sizes?.observe(box);
+  if (note.firstElementChild) sizes?.observe(note.firstElementChild);
   const watches = [
     watchDensity(measure),
     watchColour(canvas, draw),
@@ -643,6 +700,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isDue = halted || isFollowing() || (waited && !waits && !loose);
     if (resized || (isDue && !holds)) place();
     else wake();
+    tellAway();
   };
   const bring = (mark: MapMark, sprites = scene?.sprites, isAsked = false) => {
     letGo();
@@ -666,13 +724,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
     return place && mark ? { ...mark, ...standsAt(place, draft) } : null;
   };
-  const isCovered = (mark: MapMark) => {
-    if (!target) return false;
-    const { x, y } = mapCorner(target, clear);
-    const box = METATILE_PX * target.zoom;
-    const at = { x: x + mark.x * box, y: y + mark.y * box, w: box, h: box };
-    return space?.current?.covered.some((over) => overlaps(at, over)) ?? false;
-  };
+  const isCovered = (mark: MapMark) => target !== null && isUnder(target, mark);
   const unsubscribe = store.subscribe(() => {
     const { drag, ...next } = store.getSnapshot();
     const { picked, move } = scene ?? {};
@@ -686,7 +738,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
         left: still(1),
       };
     if (past || next.lit !== lit || next.follow !== follow) wake();
-    ({ lit, follow, saved, discards } = next);
+    const isAgent = next.agentLook !== agentLook;
+    ({ lit, follow, saved, discards, agentLook } = next);
+    if (isAgent) {
+      tellAway();
+      wake();
+    }
     if (drag === moving) return;
     if (!moving) halt();
     moving = drag;
@@ -704,7 +761,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
       map = { x: 0, y: 0, w, h };
       if (resized) frame = null;
-      if (resized && box.clientWidth) clear = clearest();
+      if (resized && box.clientWidth) clearTo(clearest());
       refresh(resized);
     },
     /** Keeps this in view, or stops doing so. Below half a step only the whole map can rest. */
@@ -840,6 +897,8 @@ export interface MapStageProps {
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
   /** Clicked twice in a row on ground where nobody and nothing is. */
   readonly onEmptyTwice?: () => void;
+  /** What is said about the agent, over the map. */
+  readonly note?: ReactNode;
 }
 
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
@@ -849,6 +908,7 @@ export function MapStage(p: MapStageProps) {
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
+  const note = useRef<HTMLDivElement>(null);
   const stage = useRef<Stage | null>(null);
   /** Whether every click of a double click so far was on empty ground. */
   const onEmpty = useRef(false);
@@ -863,9 +923,9 @@ export function MapStage(p: MapStageProps) {
     owner.current = p;
   });
   useLayoutEffect(() => {
-    if (!canvas.current || !box.current || !layer.current) return;
-    const on = { canvas: canvas.current, box: box.current, layer: layer.current };
-    const parts = { ...on, sprites, space, owner };
+    if (!canvas.current || !box.current || !layer.current || !note.current) return;
+    const on = { canvas: canvas.current, box: box.current };
+    const parts = { ...on, layer: layer.current, note: note.current, sprites, space, owner };
     const mine = createStage(parts, store, mapId);
     stage.current = mine;
     return () => mine.stop();
@@ -909,6 +969,9 @@ export function MapStage(p: MapStageProps) {
 
   return (
     <div ref={box} className="crt-map-stage">
+      <div ref={note} className="crt-map-agent">
+        <div>{p.note}</div>
+      </div>
       <canvas
         ref={canvas}
         tabIndex={0}

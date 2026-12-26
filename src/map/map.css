@@ -100,6 +100,23 @@
   image-rendering: pixelated;
   transform-origin: 0 0;
 }
+/* MapStage.tsx puts it over the free part of the stage. The pointer goes to the map around it. */
+.crt-map-agent {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  align-items: end;
+  pointer-events: none;
+}
+.crt-map-agent-note {
+  margin: var(--crt-space-2);
+  padding: var(--crt-space-1) var(--crt-space-2);
+  border-radius: var(--crt-radius-mark);
+  background: var(--crt-stone-graphite);
+  box-shadow: 0 0 0 1px var(--crt-stone-border);
+  font-size: var(--crt-text-sm);
+  overflow-wrap: anywhere;
+}
 .crt-map-skip {
   position: absolute;
   top: var(--crt-space-2);

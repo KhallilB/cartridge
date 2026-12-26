@@ -91,6 +91,12 @@ const press = async (within: { findByRole: typeof screen.findByRole }, name: str
   act(() => button.focus());
   fireEvent.click(button);
 };
+/** The cards' buttons once each has one, as a card gets it only when its people are known. */
+const showButtons = async (count: number) => {
+  const all = () => chat().getAllByRole("button", { name: "Show on map" });
+  await waitFor(() => expect(all()).toHaveLength(count));
+  return all();
+};
 const open = async () => {
   await press(chat(), "Show on map");
   const found = await inReview();
@@ -235,7 +241,7 @@ describe("A review on the map", () => {
 
     const other = await suggest("lower:2", { x: 9 });
     await suggest("lower:1", { x: 6 });
-    fireEvent.click(chat().getAllByRole("button", { name: "Show on map" }).at(-1) as HTMLElement);
+    fireEvent.click((await showButtons(2))[1] as HTMLElement);
     await inReview();
     await settle("commit", other);
     const why = await screen.findByText("The review closed.");
@@ -298,6 +304,21 @@ describe("A review on the map", () => {
       null,
       expect.stringContaining("Lower Stair"),
     ]);
+  });
+
+  it("asks before approving another suggestion would lose half-typed text in the review", async () => {
+    const { suggest, headRev } = await start();
+    await suggest("lower:1", { x: 4, badge: [1, 9] });
+    await open();
+    type(await (await inReview()).findByRole("textbox", { name: "Badge" }), "1z");
+    await suggest("lower:2", { x: 6 });
+    // The reviewed one is folded, so this is the other's.
+    await press(chat(), "Approve");
+    const question = within(await screen.findByRole("dialog", { name: "Save a new version?" }));
+    fireEvent.click(question.getByRole("button", { name: "Keep editing" }));
+    await rest();
+    const badge = (await inReview()).getByRole<HTMLInputElement>("textbox", { name: "Badge" });
+    expect([headRev(), badge.value]).toEqual([0, "1z"]);
   });
 
   it("gives the card back when the map can't be drawn", async () => {
@@ -437,15 +458,15 @@ describe("A review on the map", () => {
     const { suggest, settle } = await start();
     const id = await suggest("lower:1", { x: 4 });
     await suggest("lower:1", { x: 5 });
-    const show = async (at: number) => {
-      fireEvent.click(chat().getAllByRole("button", { name: "Show on map" })[at] as HTMLElement);
+    const show = async (count: number) => {
+      fireEvent.click((await showButtons(count))[0] as HTMLElement);
       await inReview();
       await rest();
     };
-    await show(0);
+    await show(2);
     await settle("reject", id);
     await screen.findByText("The review closed.");
-    await show(0);
+    await show(1);
     pressEscape();
     expect(review()).toBeNull();
     expect(screen.queryByText("The review closed.")).toBeNull();
@@ -457,9 +478,9 @@ describe("A review on the map", () => {
       await suggest("lower:2", { x: 9 });
       type(await chat().findByRole("textbox", { name: "Across" }), "8");
       const id = await suggest("lower:1", { x: 4 });
-      const shows = chat().getAllByRole("button", { name: "Show on map" });
-      act(() => shows.at(-1)?.focus());
-      fireEvent.click(shows.at(-1) as HTMLElement);
+      const [, show] = (await showButtons(2)) as [HTMLElement, HTMLElement];
+      act(() => show.focus());
+      fireEvent.click(show);
       await press(await inReview(), "Approve");
       const question = await screen.findByRole("dialog", { name: "Save a new version?" });
       if (isSettled) await settle("reject", id);

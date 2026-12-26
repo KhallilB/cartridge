@@ -501,6 +501,7 @@ export function ProposalCard(p: ProposalCardProps) {
               variant="primary"
               size="sm"
               disabled={!canSave || busy}
+              onKeyDown={ignoreHeld}
               loading={saving}
               onClick={() => {
                 let asked = false;

@@ -87,8 +87,15 @@ async function start(answer: Answer = (_n, _p, usual) => usual()) {
     await rest();
     return made.id;
   };
+  const own = async (name: string, proposal_id: string) => {
+    const project_id = FAKE_PROJECT_ID;
+    await act(async () => {
+      await studio.client.invokeCommand(name, { project_id, proposal_id, reason: "No" });
+    });
+    await rest();
+  };
   const previews = () => studio.calls.filter(([name]) => name === "change_preview");
-  return { ...studio, client, suggest, previews };
+  return { ...studio, client, suggest, own, previews };
 }
 
 const rest = () => act(() => new Promise((done) => setTimeout(done, 40)));
@@ -159,7 +166,7 @@ describe("What the agent suggests on the map", () => {
     fireEvent.change(card, { target: { value: "7" } });
     await waitFor(() => expect(outlined().all).toEqual(["7,4"]));
     // Once for the card and the map together, and never for the 9 on the way there.
-    expect(asked(7)).toBe(1);
+    await waitFor(() => expect(asked(7)).toBe(1));
     expect(asked(9)).toBe(0);
     // A square that is refused leaves it where the card last could show it.
     fireEvent.change(card, { target: { value: "99" } });
@@ -348,5 +355,329 @@ describe("What the agent suggests on the map", () => {
         "The agent suggests bringing MOSS WARDEN here, to 4 across, 5 down (2 suggestions).",
       ),
     );
+  });
+});
+
+describe("Adjusting a suggestion on the map", () => {
+  type At = readonly [number, number];
+  const press = (kind: "pointerDown" | "pointerMove" | "pointerUp", at: At) =>
+    act(() => {
+      const more = { pointerId: 1, button: 0, buttons: kind === "pointerUp" ? 0 : 1 };
+      fireEvent[kind](canvas(), { ...middleOf(...at), ...more });
+    });
+  const grab = async (from: At, to: At) => {
+    press("pointerDown", from);
+    press("pointerMove", to);
+    await rest();
+  };
+  const drag = async (from: At, to: At) => {
+    await grab(from, to);
+    press("pointerUp", to);
+    fireEvent.click(canvas(), middleOf(...to));
+    await rest();
+  };
+  const click = async (...at: At) => {
+    press("pointerDown", at);
+    press("pointerUp", at);
+    fireEvent.click(canvas(), middleOf(...at));
+    await rest();
+  };
+  const key = (name: string) => fireEvent.keyDown(document.activeElement ?? window, { key: name });
+  const review = () => screen.queryByRole("region", { name: "Review" });
+  const inReview = async () => within(await screen.findByRole("region", { name: "Review" }));
+  const box = async (name = "Across") =>
+    (await inReview()).findByRole<HTMLInputElement>("textbox", { name });
+  const shows = async (across: string, down: string) => {
+    const [x, y] = [await box(), (await inReview()).queryByRole("textbox", { name: "Down" })];
+    await waitFor(() => expect(x.value).toBe(across));
+    if (y) expect((y as HTMLInputElement).value).toBe(down);
+  };
+  const isAt = (...squares: string[]) =>
+    waitFor(() => expect(outlined().all).toEqual([...squares].sort()));
+  const settled = ["commit", "reject"].map((how) => `changes_${how}`);
+
+  it("opens a review from Show on map or by dragging the outline", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await isAt("4,4");
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    await inReview();
+    key("Escape");
+    expect(review()).toBeNull();
+    await drag([4, 4], [6, 6]);
+    await shows("6", "6");
+    await isAt("6,6");
+    // Nobody is picked, and the drag stays with the suggestion.
+    expect(document.querySelector('.crt-map-mark[aria-pressed="true"]')).toBeNull();
+    expect(mark("MOSS WARDEN, 2 across, 4 down")).toBeTruthy();
+    key("Escape");
+    await isAt("6,6");
+    // A click on it does the same, and picking the person does not.
+    await click(6, 6);
+    await inReview();
+    await click(2, 4);
+    expect(review()).toBeNull();
+    expect(mark("MOSS WARDEN").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("takes whoever stands there before an outline, except while that one is reviewed", async () => {
+    const { suggest } = await start();
+    await suggest("lower:2", { x: 2, y: 4 });
+    await isAt("2,4");
+    await drag([2, 4], [3, 4]);
+    expect(review()).toBeNull();
+    expect(mark("MOSS WARDEN, 3 across")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Show on map" }));
+    await inReview();
+    // They stand where the game has them again, under the outline.
+    await drag([2, 4], [5, 5]);
+    await isAt("5,5");
+    await shows("5", "5");
+    // Somebody else can't be taken along by mistake.
+    await drag([2, 4], [9, 1]);
+    expect(review()).not.toBeNull();
+    key("Escape");
+    expect(mark("MOSS WARDEN, 3 across")).toBeTruthy();
+  });
+
+  it("goes through the suggestions on one square with each click, and drags the open one", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 6, y: 6 });
+    await suggest("lower:2", { x: 6, y: 6 });
+    await isAt("6,6", "6,6");
+    const about = async () => (await inReview()).getByRole("article").getAttribute("aria-label");
+    await click(6, 6);
+    const first = await about();
+    await click(6, 6);
+    const second = await about();
+    expect(second).not.toBe(first);
+    await drag([6, 6], [9, 6]);
+    expect(await about()).toBe(second);
+    await isAt("6,6", "9,6");
+    await click(6, 6);
+    expect(await about()).toBe(first);
+  });
+
+  it("approves with edits after a drag", async () => {
+    const studio = await start();
+    const edits = [
+      ["lower:1", 4],
+      ["lower:2", 10],
+    ].map(([entity_id, value]) => ({
+      schema_id: "people",
+      entity_id,
+      fields: { x: { kind: "u8", value } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await studio.client.invokeCommand("entity_batch_propose", asked);
+    });
+    await isAt("10,3", "4,4");
+    await drag([10, 3], [9, 6]);
+    await isAt("4,4", "9,6");
+    const before = studio.calls.length;
+    const approve = await (await inReview()).findByRole<HTMLButtonElement>("button", {
+      name: "Approve with edits",
+    });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(review()).toBeNull());
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across, 4 down")).toBeTruthy());
+    expect(mark("Keeper of the Lower Lantern Stair, 9 across, 6 down")).toBeTruthy();
+    const saves = studio.calls
+      .slice(before)
+      .filter(([name]) => name.endsWith("propose") || settled.includes(name));
+    // Both records in one version, and then the agent's own is settled.
+    expect(saves.map(([name]) => name)).toEqual([
+      "entity_batch_propose",
+      "changes_commit",
+      "changes_reject",
+    ]);
+    expect((saves[0]?.[1] as { edits: unknown[] }).edits).toHaveLength(2);
+    expect(studio.headRev()).toBe(1);
+    // It was your own doing.
+    expect(screen.queryByText("The review closed.")).toBeNull();
+  });
+
+  it("shows and saves the dragged place after a number was typed in the card", async () => {
+    const { suggest, calls } = await start();
+    await suggest("lower:1", { x: 4 });
+    await isAt("4,4");
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    for (const typed of ["9", "abc", ""]) {
+      const across = await box();
+      act(() => across.focus());
+      fireEvent.change(across, { target: { value: typed } });
+      await rest();
+      const from = outlined().all[0]?.split(",").map(Number) as unknown as At;
+      await drag(from, [6, 5]);
+      await shows("6", "5");
+      await isAt("6,5");
+      await drag([6, 5], [7, 6]);
+      await shows("7", "6");
+    }
+    const approve = (await inReview()).getByRole<HTMLButtonElement>("button", { name: /^Approve/ });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    await waitFor(() => expect(mark("MOSS WARDEN, 7 across, 6 down")).toBeTruthy());
+    expect(calls.filter(([name]) => name === "changes_commit")).toHaveLength(1);
+  });
+
+  it("does the same for your own change after a number was typed beside the map", async () => {
+    await start();
+    fireEvent.click(mark("MOSS WARDEN"));
+    const across = await screen.findByRole<HTMLInputElement>("textbox", { name: "Across" });
+    for (const [typed, from] of [
+      ["9", [9, 4]],
+      ["abc", [6, 5]],
+    ] as const) {
+      act(() => across.focus());
+      fireEvent.change(across, { target: { value: typed } });
+      await rest();
+      await drag(from, [6, 5]);
+      await drag([6, 5], [7, 5]);
+      await drag([7, 5], [6, 5]);
+      await waitFor(() => expect(across.value).toBe("6"));
+      expect(mark("MOSS WARDEN, 6 across, 5 down")).toBeTruthy();
+    }
+  });
+
+  it("moves with the arrow keys, also back to where it was suggested or stands", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 3 });
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    await shows("3", "4");
+    await isAt("3,4");
+    act(() => canvas().focus());
+    expect(canvas().getAttribute("aria-keyshortcuts")).toContain("ArrowUp ");
+    key("ArrowRight");
+    key("ArrowRight");
+    key("ArrowDown");
+    await isAt("5,5");
+    await shows("5", "5");
+    key("ArrowUp");
+    key("ArrowLeft");
+    key("ArrowLeft");
+    await isAt("3,4");
+    const { findByRole } = await inReview();
+    expect(await findByRole("button", { name: "Approve" })).toBeTruthy();
+    // Put back to where they stand, it can still be seen and taken from there.
+    key("ArrowLeft");
+    await rest();
+    await rest();
+    await isAt("2,4");
+    await drag([2, 4], [6, 4]);
+    await isAt("6,4");
+    // Nobody leaves the map.
+    for (let i = 0; i < 9; i++) key("ArrowUp");
+    await isAt("6,0");
+  });
+
+  it("lets go of a drag when the suggestion is answered meanwhile, and writes nothing", async () => {
+    const { suggest, own } = await start();
+    const id = await suggest("lower:1", { x: 4 });
+    await isAt("4,4");
+    await grab([4, 4], [6, 6]);
+    await own("changes_reject", id);
+    await waitFor(() => expect(review()).toBeNull());
+    await isAt();
+    press("pointerMove", [7, 7]);
+    press("pointerUp", [7, 7]);
+    await rest();
+    expect(screen.getByText("The review closed.")).toBeTruthy();
+    expect(screen.queryByText(/not saved/)).toBeNull();
+    expect(mark("MOSS WARDEN, 2 across, 4 down")).toBeTruthy();
+  });
+
+  it("lets go of a drag when another review opens meanwhile", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await suggest("lower:2", { x: 10 });
+    await isAt("10,3", "4,4");
+    await grab([4, 4], [6, 6]);
+    await isAt("10,3", "6,6");
+    const [other] = await screen.findAllByRole("button", { name: "Show on map" });
+    fireEvent.click(other as HTMLElement);
+    await shows("10", "3");
+    press("pointerUp", [6, 6]);
+    await rest();
+    await isAt("10,3", "4,4");
+    expect(screen.queryByText("Approve with edits")).toBeNull();
+  });
+
+  it("puts a held outline back when Approve is pressed, and saves nothing yet", async () => {
+    const { suggest, calls } = await start();
+    await suggest("lower:1", { x: 4 });
+    await isAt("4,4");
+    await click(4, 4);
+    const approve = async () => {
+      const button = (await inReview()).getByRole<HTMLButtonElement>("button", { name: "Approve" });
+      await waitFor(() => expect(button.disabled).toBe(false));
+      fireEvent.click(button);
+      await rest();
+    };
+    await grab([4, 4], [6, 6]);
+    await isAt("6,6");
+    await approve();
+    await isAt("4,4");
+    press("pointerMove", [7, 7]);
+    press("pointerUp", [7, 7]);
+    await rest();
+    await isAt("4,4");
+    const saved = () => calls.filter(([name]) => name === "changes_commit").length;
+    expect([saved(), review() !== null]).toEqual([0, true]);
+    // Now it is what the map shows.
+    await approve();
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across, 4 down")).toBeTruthy());
+    expect([saved(), calls.filter(([name]) => name === "entity_propose").length]).toEqual([1, 1]);
+  });
+
+  it("moves whoever was dragged last with the arrow keys", async () => {
+    const { client } = await start();
+    const edits = ["lower:1", "lower:2"].map((entity_id, i) => ({
+      schema_id: "people",
+      entity_id,
+      fields: { x: { kind: "u8", value: 4 + 6 * i } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await isAt("10,3", "4,4");
+    await click(4, 4);
+    act(() => canvas().focus());
+    key("ArrowDown");
+    await isAt("10,3", "4,5");
+    await drag([10, 3], [9, 6]);
+    key("ArrowRight");
+    await isAt("10,6", "4,5");
+  });
+
+  it("opens the first of several with a double click, and stays there", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 6, y: 6 });
+    await suggest("lower:2", { x: 6, y: 6 });
+    await isAt("6,6", "6,6");
+    const about = async () => (await inReview()).getByRole("article").getAttribute("aria-label");
+    await click(6, 6);
+    const first = await about();
+    fireEvent.click(canvas(), { ...middleOf(6, 6), detail: 2 });
+    fireEvent.doubleClick(canvas(), middleOf(6, 6));
+    await rest();
+    expect(await about()).toBe(first);
+  });
+
+  it("leaves one for only who is behind them where it is, and still moves the map", async () => {
+    const { client } = await start();
+    const fields = { level: { kind: "u8", value: 30 } };
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, fields };
+      const enemy = { schema_id: "enemies", entity_id: "0" };
+      await client.invokeCommand("entity_propose", { ...enemy, ...asked });
+    });
+    await isAt("2,4");
+    await click(2, 4);
+    expect(review()).toBeNull();
+    expect(mark("MOSS WARDEN").getAttribute("aria-pressed")).toBe("true");
   });
 });

@@ -48,7 +48,7 @@ import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
-import { useMapSuggestions } from "./useMapSuggestions";
+import { moveSuggested, useMapSuggestions } from "./useMapSuggestions";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
@@ -325,7 +325,13 @@ export function MapViewer({
   }, [openLook, current]);
   const adjustments = useAdjustmentStore(shared);
   const project = { client, projectId, headRev, schemas };
-  const suggested = useMapSuggestions({ ...project, proposals, adjustments, look: current });
+  const suggested = useMapSuggestions({
+    ...project,
+    proposals,
+    adjustments,
+    look: current,
+    reviewedId,
+  });
   const sides = useMemo(() => {
     const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
     return mark ? sidesOf(mark, place, draft, rev) : null;
@@ -671,6 +677,10 @@ export function MapViewer({
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}
+            onMoveSuggested={(each, to) => {
+              const proposal = proposals.find(({ id }) => id === each.proposalId);
+              moveSuggested(adjustments, proposal, each, to);
+            }}
             onSquare={(_x, _y, under) => {
               // Empty ground keeps the pick, so a double click there can mean something else.
               const mark = nextMark(under, pickedKey);
@@ -700,6 +710,8 @@ export function MapViewer({
                     openRecord({ schema_id: edit.schemaId, id: edit.entityId }, name)
                   }
                   onBeforeApprove={(run) => {
+                    // The card doesn't say what is held, so that goes back and nothing is saved.
+                    if (stage.current?.putBack()) return;
                     edits.onBeforeCommit(run, review.proposalId, afterQuestion);
                   }}
                   onUnsavedChange={onUnsavedChange}

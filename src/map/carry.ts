@@ -1,3 +1,5 @@
+import type { Hand } from "./hand";
+
 /** What a press takes along once it moves. It ends once, one way or the other. */
 export interface Carry {
   readonly move: (clientX: number, clientY: number) => void;
@@ -13,15 +15,31 @@ const isClick = (from: Point, to: Point) =>
   Math.hypot(to.clientX - from.clientX, to.clientY - from.clientY) < CLICK_PX;
 interface Press extends Point {
   readonly pointerId: number;
+  /** Where it is by now. */
+  last: Point;
   /** What was under it when it came down, should it move. */
   readonly take: () => Carry | null;
   /** Undefined until it has moved far enough, and null once it takes nothing along any more. */
   carry?: Carry | null;
 }
+/** The two fingers of a pinch, by their ids. */
+type Fingers = Map<number, Point>;
+const spanOf = (fingers: Fingers) => {
+  const [a, b] = [...fingers.values()];
+  return a && b ? Math.max(1, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)) : 1;
+};
 
-/** Follows one pointer over the map. `find` sees what is under it as it comes down. */
-export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry | null) {
+/**
+ * Follows one pointer over the map. `find` sees what is under it as it comes down. Two fingers
+ * `pinch`, and whatever the first one took along goes back.
+ */
+export function watchPress(
+  canvas: HTMLElement,
+  find: (at: Point) => () => Carry | null,
+  { pinch, letGo }: Pick<Hand, "pinch" | "letGo">,
+) {
   let press: Press | null = null;
+  let fingers: Fingers | null = null;
   let wasDrag = false;
   /** Where the last press came down, also one that takes nothing along. */
   let began: Point | null = null;
@@ -40,21 +58,34 @@ export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry
     wasDrag = true;
     if (press) press.carry = null;
   };
-  const onDown = ({ pointerId, clientX, clientY, button, ctrlKey }: PointerEvent) => {
-    // A second finger changes nothing about the first.
-    if (press && press.pointerId !== pointerId) return;
+  const onDown = (e: PointerEvent) => {
+    const { pointerId, clientX, clientY, button, ctrlKey } = e;
+    if (fingers) return;
+    if (press && press.pointerId !== pointerId) {
+      if (e.pointerType !== "touch") return;
+      const { last } = press;
+      fingers = new Map([
+        [press.pointerId, last],
+        [pointerId, { clientX, clientY }],
+      ]);
+      end();
+      press = null;
+      return;
+    }
     cancel();
     press = null;
     wasDrag = false;
     began = { clientX, clientY };
     // With Ctrl, macOS opens a menu and never tells of the release.
     if (button !== 0 || ctrlKey) return;
-    press = { pointerId, clientX, clientY, take: find({ clientX, clientY }) };
+    const at = { clientX, clientY };
+    press = { pointerId, ...at, last: at, take: find(at) };
     // jsdom has no capture.
     canvas.setPointerCapture?.(pointerId);
   };
   const moveTo = ({ pointerId, clientX, clientY }: PointerEvent) => {
     if (press?.pointerId !== pointerId) return;
+    press.last = { clientX, clientY };
     if (press.carry === undefined) {
       if (isClick(press, { clientX, clientY })) return;
       wasDrag = true;
@@ -63,15 +94,33 @@ export function watchPress(canvas: HTMLElement, find: (at: Point) => () => Carry
     }
     press.carry?.move(clientX, clientY);
   };
+  const pinchTo = ({ pointerId, clientX, clientY }: PointerEvent) => {
+    if (!fingers?.has(pointerId)) return;
+    const was = spanOf(fingers);
+    fingers.set(pointerId, { clientX, clientY });
+    const [a, b] = [...fingers.values()];
+    // WebKit tells of a pinch by itself.
+    if (!a || !b || "GestureEvent" in window) return;
+    const [x, y] = [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
+    pinch(spanOf(fingers) / was, x, y, true);
+  };
   const onLost = ({ pointerId }: PointerEvent) => {
+    if (fingers?.has(pointerId)) {
+      fingers = null;
+      letGo();
+    }
     if (press?.pointerId !== pointerId) return;
     end();
     press = null;
   };
   // Without a button down, its release went missing.
-  const onMove = (e: PointerEvent) => (e.buttons === 0 ? onLost(e) : moveTo(e));
+  const onMove = (e: PointerEvent) => {
+    if (e.buttons === 0) return onLost(e);
+    pinchTo(e);
+    moveTo(e);
+  };
   const onUp = (e: PointerEvent) => {
-    if (press?.pointerId !== e.pointerId) return;
+    if (press?.pointerId !== e.pointerId) return onLost(e);
     moveTo(e);
     const { carry } = press;
     press = null;

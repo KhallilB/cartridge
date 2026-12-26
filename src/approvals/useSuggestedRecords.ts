@@ -16,9 +16,12 @@ import { latestRecords, usePreview } from "../outcome/usePreview";
 import {
   type AdjustmentStore,
   type Adjustments,
+  type ByRecord,
   NO_ADJUSTMENTS,
+  adjustField,
   adjustedEdits,
   recordKey,
+  setField,
   useAdjustments,
 } from "./adjustments";
 import { type RecordEdit, isEditTo } from "./model";
@@ -26,7 +29,6 @@ import { askAs } from "./suggestionPreviews";
 import { useEditedRecords } from "./useEditedRecords";
 
 type Fields = Readonly<Record<string, FieldValue>>;
-type ByRecord<T> = Readonly<Record<string, Readonly<Record<string, T>>>>;
 
 export interface SuggestedRecord {
   readonly key: string;
@@ -101,12 +103,6 @@ const withoutPreview = (edit: RecordEdit, record = recordOf(edit)): PreviewRecor
   error: null,
   edits: edit.fields,
 });
-
-function setField<T>(all: ByRecord<T>, key: string, field: string, value?: T): ByRecord<T> {
-  if (all[key]?.[field] === value) return all;
-  const { [field]: _, ...rest } = all[key] ?? {};
-  return { ...all, [key]: value === undefined ? rest : { ...rest, [field]: value } };
-}
 
 interface Suggestion {
   readonly client: StudioClient | undefined;
@@ -239,12 +235,10 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       ? asked
       : suggested.map((edit, i) => ({ ...edit, fields: shown[i]?.edits ?? {} }))
     ).filter(({ fields }) => Object.keys(fields).length > 0),
-    onChange: ({ key, edit, label, preview: { before } }, field, value) => {
+    onChange: ({ edit, label, preview: { before } }, field, value) => {
       const old = before.record.fields[field];
-      const same = fieldValuesEqual(edit.fields[field] ?? old, value);
-      const next = same ? undefined : fieldValuesEqual(old, value) ? null : value;
       const name = suggestion.subject ?? label;
-      change(proposalId, (all) => setField(all, key, field, next), name);
+      change(proposalId, (all) => adjustField(all, edit, field, value, old), name);
     },
     onRawError: ({ key }, field, error) =>
       setRawErrors((all) => setField(all, key, field, error ?? undefined)),

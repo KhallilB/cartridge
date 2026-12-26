@@ -259,6 +259,48 @@ describe("Full window", () => {
     expect(byId("ws-drawer").hidden).toBe(true);
   });
 
+  it("Escape leaves the review after a drag and before full window", async () => {
+    const { client, headRev } = await openMap();
+    await pick();
+    const ref = {
+      schema_id: "people",
+      entity_id: "lower:1",
+      fields: { x: { kind: "u8", value: 4 } },
+    };
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: headRev(), ...ref };
+      await client.invokeCommand("entity_propose", asked);
+    });
+    key("f", canvas());
+    await still();
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    const review = () => screen.queryByRole("region", { name: "Review" });
+    const across = await within(
+      await screen.findByRole("region", { name: "Review" }),
+    ).findByRole<HTMLInputElement>("textbox", { name: "Across" });
+    await waitFor(() =>
+      expect(document.querySelector(".crt-map-mark[aria-description]")).toBeTruthy(),
+    );
+    press(4, 4);
+    move(6, 5);
+    key("Escape");
+    fireEvent.pointerUp(canvas(), { ...pointer, ...on(6, 5) });
+    // Only the drag is over, and nothing of it is kept.
+    expect([review() !== null, isFull(), across.value]).toEqual([true, true, "4"]);
+    press(4, 4);
+    move(6, 5);
+    fireEvent.pointerUp(canvas(), { ...pointer, ...on(6, 5) });
+    await waitFor(() => expect(across.value).toBe("6"));
+    key("Escape");
+    expect([review(), isFull(), pickedName()]).toEqual([null, true, "MOSS WARDEN"]);
+    key("Escape");
+    expect([isFull(), pickedName()]).toEqual([false, "MOSS WARDEN"]);
+    key("Escape");
+    expect([pickedName(), byId("ws-drawer").hidden]).toEqual([undefined, false]);
+    key("Escape");
+    expect(byId("ws-drawer").hidden).toBe(true);
+  });
+
   it("goes back the same steps with Escape from the message box, and keeps its focus", async () => {
     await openMap();
     await pick();

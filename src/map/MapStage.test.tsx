@@ -2174,7 +2174,9 @@ describe("Sprites on the stage", () => {
     const from = { x: 20, y: 10 };
     const to = { x: 20, y: 0 };
     show({
-      suggested: [{ proposalId: "a", key: markKey(who), from, to, mark: tall, isTheirs: true }],
+      suggested: [
+        { proposalId: "a", key: markKey(who), from, to, mark: tall, isTheirs: true, room: null },
+      ],
     });
     await arrive();
     expect(copies.map(({ from }) => from.height).sort()).toEqual([16, 32]);
@@ -2540,6 +2542,21 @@ describe("Moving someone on the stage", () => {
     expect(dragOf(store)).toEqual({ x: 22, y: 15 });
     release(canvas, 23, 15);
     expect(draftOf(store)).toEqual({ x: u8(23) });
+  });
+
+  it("puts them back when a second finger comes to zoom", () => {
+    const { canvas, store } = ready();
+    const finger = (pointerId: number, x: number) => ({
+      ...{ pointerId, buttons: 1, pointerType: "touch", ...on(x, 15) },
+    });
+    fireEvent.pointerDown(canvas, finger(1, 20));
+    fireEvent.pointerMove(canvas, finger(1, 22));
+    expect(dragOf(store)).toEqual({ x: 22, y: 15 });
+    fireEvent.pointerDown(canvas, finger(2, 24));
+    fireEvent.pointerMove(canvas, finger(2, 27));
+    fireEvent.pointerMove(canvas, finger(1, 21));
+    for (const id of [1, 2]) fireEvent.pointerUp(canvas, { ...finger(id, 21), buttons: 0 });
+    expect([dragOf(store), draftOf(store)]).toEqual([undefined, undefined]);
   });
 
   it("ends the drag when the map closes or has no size any more", () => {
@@ -3635,6 +3652,7 @@ describe("What the agent suggests", () => {
     to: { x, y },
     mark: { ...who, x, y },
     isTheirs: true,
+    room: null,
   });
   const [one, two] = [mark("1", 0), mark("2", 1)];
   const [first, second] = [moving("a", one, 10, 10), moving("b", two, 20, 10)];
@@ -3779,8 +3797,8 @@ describe("What the agent suggests", () => {
     );
   });
 
-  it("leaves the map, a pan and the button under it as they are", () => {
-    const { canvas, onSquare, rest, show, zoom } = open();
+  it("leaves the map and a pan under it as they are, and a click there opens its review", () => {
+    const { canvas, onSquare, rest, show, store, zoom } = open();
     zoom(1.5);
     settle();
     const at = { pointerId: 1, clientY: 50 };
@@ -3796,13 +3814,104 @@ describe("What the agent suggests", () => {
     expect(drawn.at(-1)?.x).toBe(left - 20);
     fireEvent.pointerUp(canvas, { ...at, clientX: 40 });
     settle();
-    // A click there still means the square, where nobody is.
     const size = (drawn.at(-1)?.w ?? 0) / 40;
     const { x = 0, y = 0 } = drawn.at(-1) ?? {};
     const spot = { clientX: x + 10.5 * size, clientY: y + 10.5 * size };
     fireEvent.pointerDown(canvas, { pointerId: 1, ...spot });
     fireEvent.pointerUp(canvas, { pointerId: 1, ...spot });
     fireEvent.click(canvas, spot);
-    expect(onSquare).toHaveBeenLastCalledWith(10, 10, []);
+    expect(onSquare).not.toHaveBeenCalled();
+    expect(store.getSnapshot().review?.proposalId).toBe("a");
+  });
+
+  it("goes along with a drag while the map holds still, and rests after it", () => {
+    const { canvas, rest, show, stage, store } = open({ size: [100, 80] });
+    const room = {
+      ref: { schema_id: "people", id: "1" },
+      x: { field: "x", base: { kind: "u8", value: 0 }, min: 0, max: 30 },
+      y: { field: "y", base: { kind: "u8", value: 0 }, min: 0, max: 79 },
+    } as const;
+    show({ suggested: [{ ...first, room }] });
+    act(() => store.dispatch({ type: "openReview", proposalId: "a" }));
+    act(() => stage().follow(true, "change"));
+    settle();
+    const before = rest();
+    const { x, y } = dashed[0] ?? { x: 0, y: 0 };
+    const at = (dx: number, buttons = 1) => ({
+      pointerId: 1,
+      buttons,
+      clientX: x + dx,
+      clientY: y,
+    });
+    fireEvent.pointerDown(canvas, at(0));
+    fireEvent.pointerMove(canvas, at(40));
+    settle();
+    expect(dashed[0]?.x).toBeGreaterThan(x + 20);
+    expect([rest(), waiting.size]).toEqual([before, 0]);
+    // Nowhere they may not stand, however far the pointer goes.
+    fireEvent.pointerMove(canvas, at(5000));
+    settle();
+    expect([rest(), waiting.size]).toEqual([before, 0]);
+    // Nobody takes the drop here, so it goes back.
+    fireEvent.pointerUp(canvas, at(5000, 0));
+    settle();
+    expect(dashed[0]?.x).toBeCloseTo(x);
+    expect([rest(), waiting.size]).toEqual([before, 0]);
+  });
+
+  describe("two fingers", () => {
+    const finger = (pointerId: number, x: number, buttons = 1) => ({
+      ...{ pointerId, buttons, pointerType: "touch", clientX: x, clientY: 100 },
+    });
+    const room = {
+      ref: { schema_id: "people", id: "1" },
+      x: { field: "x", base: { kind: "u8", value: 0 }, min: 0, max: 39 },
+      y: { field: "y", base: { kind: "u8", value: 0 }, min: 0, max: 29 },
+    } as const;
+    const ready = () => {
+      const stage = open();
+      // Middle: 100,100.
+      const on = { ...moving("a", one, 12, 12), room };
+      stage.show({ suggested: [on] });
+      settle();
+      return stage;
+    };
+    const spread = (canvas: HTMLElement) => {
+      fireEvent.pointerDown(canvas, finger(2, 140));
+      fireEvent.pointerMove(canvas, finger(2, 180));
+      fireEvent.pointerMove(canvas, finger(1, 60));
+      settle();
+      for (const id of [1, 2]) fireEvent.pointerUp(canvas, finger(id, 100, 0));
+      fireEvent.click(canvas, finger(1, 60, 0));
+      letGo();
+    };
+
+    it("zoom, and open or move nothing that is under them", () => {
+      const { canvas, rest, store } = ready();
+      const before = rest()?.zoom ?? 0;
+      fireEvent.pointerDown(canvas, finger(1, 100));
+      spread(canvas);
+      expect(rest()?.zoom).toBeGreaterThan(before * 2);
+      expect(store.getSnapshot().review).toBeNull();
+      expect(waiting.size).toBe(0);
+    });
+
+    it("put an outline back that one of them was moving", () => {
+      const { canvas, rest, store } = ready();
+      const [before, at] = [rest()?.zoom ?? 0, dashed[0]?.x ?? 0];
+      fireEvent.pointerDown(canvas, finger(1, 100));
+      fireEvent.pointerMove(canvas, finger(1, 130));
+      settle();
+      expect(dashed[0]?.x).toBeGreaterThan(at);
+      fireEvent.pointerDown(canvas, finger(2, 170));
+      settle();
+      expect(dashed[0]?.x).toBe(at);
+      fireEvent.pointerMove(canvas, finger(2, 250));
+      settle();
+      for (const id of [2, 1]) fireEvent.pointerUp(canvas, finger(id, 200, 0));
+      letGo();
+      expect(rest()?.zoom).toBeGreaterThan(before);
+      expect(store.getSnapshot()).toMatchObject({ review: { proposalId: "a" }, draft: [] });
+    });
   });
 });

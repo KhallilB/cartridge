@@ -51,6 +51,8 @@ export interface Place {
   /** Which of those changes were taken back since that was worked out. */
   readonly undone?: Undone;
 }
+/** The part of it that says which squares they may stand on. */
+export type Room = Pick<Place, "ref" | "x" | "y">;
 type Undone = Readonly<Record<"sight" | "look", boolean>>;
 
 /** Reads it from a preview. Null when it isn't known, or can't be changed. */
@@ -58,7 +60,7 @@ export function readPlace(
   { schema_id, entity_id, before }: PreviewRecord,
   { fields }: EntitySchema,
   { width, height }: Pick<MapLook, "width" | "height">,
-): Pick<Place, "ref" | "x" | "y"> | null {
+): Room | null {
   const place = before.outcome?.place;
   const read = (name: string | undefined, at: number | undefined, size: number) => {
     const field = fields.find((each) => each.name === name);
@@ -77,7 +79,7 @@ export function readPlace(
 
 const within = ({ min, max }: PlaceValue, at: number) => Math.min(max, Math.max(min, at));
 /** The nearest square they may stand on. */
-export const nearest = ({ x, y }: Place, to: Square): Square => ({
+export const nearest = ({ x, y }: Room, to: Square): Square => ({
   x: within(x, to.x),
   y: within(y, to.y),
 });
@@ -85,7 +87,7 @@ export const nearest = ({ x, y }: Place, to: Square): Square => ({
 export const sameSquare = (a: Square, b: Square) => a.x === b.x && a.y === b.y;
 
 /** Where the draft puts them. A number that is no place, such as one half typed, moves nobody. */
-export function standsAt(place: Place, draft: Edits, home?: Square): Square {
+export function standsAt(place: Room, draft: Edits, home?: Square): Square {
   const fields = fieldsFor(draft, place.ref);
   const read = (value: PlaceValue, from: number | undefined) => {
     const typed = numberIn(fields[value.field]);
@@ -147,10 +149,16 @@ const drawnAs = ({ x, y, reach, picture }: MapMark) =>
 export const isDrawnAlike = (a: MapMark, b: MapMark) => drawnAs(a) === drawnAs(b);
 
 /** A square as the two values that say it. */
-export const placeFields = ({ x, y }: Place, to: Square): Fields => ({
+export const placeFields = ({ x, y }: Room, to: Square): Fields => ({
   [x.field]: { ...x.base, value: to.x } as FieldValue,
   [y.field]: { ...y.base, value: to.y } as FieldValue,
 });
+
+/** Where a suggestion puts them by now. A value that isn't in it is as in the game. */
+export function putAt({ ref, x, y }: Room, edits: Edits, last: Square): Square {
+  const fields = { [x.field]: x.base, [y.field]: y.base, ...fieldsFor(edits, ref) };
+  return standsAt({ ref, x, y }, [{ schemaId: ref.schema_id, entityId: ref.id, fields }], last);
+}
 
 /** The draft with them on another square, which is no change if they are back where they were. */
 export function moveTo(draft: Edits, place: Place, to: Square): Edits {

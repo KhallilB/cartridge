@@ -308,6 +308,24 @@ describe("Full window", () => {
     expect((await box("Across")).value).toBe("6");
   });
 
+  it("keeps what floats over the map from an agent while the pointer is on it", async () => {
+    const { emit } = await openMap();
+    fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
+    fireEvent.click(fillButton());
+    const settle = () => act(() => new Promise((done) => setTimeout(done, 40)));
+    for (const on of [message(), canvas(), await row(/MOSS WARDEN/)]) {
+      fireEvent.pointerOver(on);
+      act(() => emit("ui.navigate", { pane: "changes" }));
+      await settle();
+      expect(isFull()).toBe(true);
+    }
+    // The rail stays where it is.
+    fireEvent.pointerOver(rail("Map"));
+    await settle();
+    expect(isSpread()).toBe(false);
+    expect(byId("ws-drawer").getAttribute("aria-label")).toBe("Changes panel");
+  });
+
   it("keeps the game running", async () => {
     const { asked, runningRev } = await openMap(true);
     const game = await playGame(runningRev);

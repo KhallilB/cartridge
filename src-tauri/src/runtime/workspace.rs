@@ -235,7 +235,7 @@ pub(crate) fn register_workspace_commands(reg: &mut CommandRegistry) -> Result<(
     add(
         reg,
         "ui_navigate",
-        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits, have moved the open map themselves, rest the pointer on it or are using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. It never changes who they picked on the map. With the records pane, entity_type and entity_id also open that record there. Use agent_focus instead to show it on the map, or to say why.",
+        "Open a pane for the person. It opens only if they have Follow agent on and a wide window, and not while they have unsaved edits, have moved the open map themselves or are using the keyboard in the side panel. With the pointer over the map panel, or over the chat while the map fills the window, it waits until the pointer leaves. A text box they left the cursor in counts, even while they are in another window. It never changes who they picked on the map. With the records pane, entity_type and entity_id also open that record there. Use agent_focus instead to show it on the map, or to say why.",
         RiskLevel::Control,
         obj(
             &["project_id", "pane"],

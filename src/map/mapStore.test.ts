@@ -38,6 +38,7 @@ const open: MapState = {
   agentAway: true,
   shows: null,
   over: true,
+  near: true,
 };
 const whole = {
   follow: "whole",
@@ -59,6 +60,7 @@ const whole = {
   agentAway: false,
   shows: null,
   over: false,
+  near: true,
 };
 
 describe("mapReducer", () => {

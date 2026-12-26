@@ -85,6 +85,7 @@ const rail = (name: string) =>
 const follow = () => fireEvent.click(button("Follow agent"));
 const panel = () =>
   document.querySelector("#ws-drawer:not([inert], [hidden])")?.getAttribute("aria-label") ?? null;
+const chat = () => screen.getByRole("main", { name: "Agent chat" });
 const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
 const onMap = (name: string) =>
   waitFor(() => expect(canvas()?.getAttribute("aria-label")).toContain(`Map of ${name},`));
@@ -832,6 +833,7 @@ describe("What the agent looks at", () => {
     expect(mapName()).toBe("Map of Lower Stair");
     expect(note()).toBe("The agent points to Hold, another map");
     fireEvent.pointerLeave(canvas());
+    fireEvent.pointerOver(chat());
     await onMap("Hold");
     // Leaving the map with the pointer still on it is no reason to come back.
     fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
@@ -851,8 +853,20 @@ describe("What the agent looks at", () => {
     }
     const leave = async () => {
       fireEvent.pointerLeave(canvas());
+      fireEvent.pointerOver(chat());
       await rest();
     };
+    const row = () =>
+      document.querySelector('.crt-map-event-item[data-key="people#lower:2"]') as HTMLElement;
+    /** From the map to something else in the panel, before it is pressed. */
+    const reach = async (to: Element) => {
+      fireEvent.pointerLeave(canvas(), { relatedTarget: to });
+      fireEvent.pointerOver(to);
+      await rest();
+    };
+    const touch = { pointerType: "touch", pointerId: 5 };
+    const RECORD = (emit: Emit) => pointTo(emit, "enemies", "2");
+    const PANE = async (emit: Emit) => open(emit, "changes");
 
     it.each<[string, string, (emit: Emit) => unknown]>([
       ["a record", "Records panel", (emit) => pointTo(emit, "enemies", "2")],
@@ -896,6 +910,140 @@ describe("What the agent looks at", () => {
       await rest();
       await leave();
       expect(panel()).toBe("Map panel");
+    });
+
+    it.each<[string, string, (emit: Emit) => Promise<void>]>([
+      ["a record", "Records panel", RECORD],
+      ["a pane", "Changes panel", PANE],
+    ])(
+      "keeps %s waiting while you reach for anything in the panel",
+      async (_what, opened, step) => {
+        const emit = await pointed();
+        await pick("MOSS WARDEN");
+        await step(emit);
+        await reach(button("Zoom in"));
+        const editor = within(screen.getByRole("region", { name: "On the map" }));
+        await reach(await editor.findByRole("textbox", { name: "Sight" }));
+        await reach(button("Close side panel"));
+        expect([panel(), pickedName()]).toEqual(["Map panel", "MOSS WARDEN"]);
+        fireEvent.click(button("‹ On this map"));
+        await reach(await waitFor(row));
+        expect(panel()).toBe("Map panel");
+        await leave();
+        expect(panel()).toBe(opened);
+      },
+    );
+
+    it("keeps another map waiting there too, but not a move of this one", async () => {
+      const emit = await pointed();
+      await pointTo(emit, ...ON_HOLD);
+      await reach(row());
+      expect(mapName()).toBe("Map of Lower Stair");
+      await leave();
+      await onMap("Hold");
+      await pointTo(emit, "maps", "lower");
+      await onMap("Lower Stair");
+      await lookLeft();
+      // Following goes on where the map is.
+      follow();
+      follow();
+      fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+      const was = view();
+      await pointTo(emit, ...KEEPER);
+      expect(view()).toBe(was);
+      await reach(button("Zoom in"));
+      expect(view()).not.toBe(was);
+    });
+
+    it("holds nothing for good when the pointer leaves the window", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      fireEvent.pointerOut(canvas(), { pointerType: "mouse", relatedTarget: button("Zoom in") });
+      await rest();
+      expect(panel()).toBe("Map panel");
+      fireEvent.pointerOut(canvas(), { pointerType: "mouse", relatedTarget: null });
+      await rest();
+      expect(panel()).toBe("Records panel");
+    });
+
+    it("holds nothing for good when the panel closes under the pointer", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      fireEvent.pointerOver(button("Close side panel"));
+      fireEvent.click(button("Close side panel"));
+      await rest();
+      expect(panel()).toBeNull();
+      await PANE(emit);
+      expect(panel()).toBe("Changes panel");
+    });
+
+    it.each(["canvas", "list"])(
+      "waits for a finger that rests on the %s, and for its tap",
+      async (on) => {
+        const { emit } = await startOnMap();
+        follow();
+        const at = on === "canvas" ? canvas() : await waitFor(row);
+        fireEvent.pointerDown(at, touch);
+        await RECORD(emit);
+        expect(panel()).toBe("Map panel");
+        fireEvent.pointerUp(at, touch);
+        fireEvent.pointerOut(at, { ...touch, relatedTarget: null });
+        await rest();
+        // The click of a tap comes after the finger is gone.
+        expect(panel()).toBe("Map panel");
+        await waitFor(() => expect(panel()).toBe("Records panel"));
+      },
+    );
+
+    const wellAfterTap = () => act(() => new Promise((done) => setTimeout(done, 450)));
+
+    it("goes on waiting for a mouse that has clicked, as it is still there", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      const mouse = { pointerType: "mouse", pointerId: 1 };
+      fireEvent.pointerDown(button("Zoom in"), mouse);
+      fireEvent.pointerUp(button("Zoom in"), mouse);
+      await wellAfterTap();
+      expect(panel()).toBe("Map panel");
+    });
+
+    it("goes on waiting for a finger that comes down again right after a tap", async () => {
+      const { emit } = await startOnMap();
+      follow();
+      const at = await waitFor(row);
+      fireEvent.pointerDown(at, touch);
+      await RECORD(emit);
+      fireEvent.pointerUp(at, touch);
+      fireEvent.pointerDown(at, touch);
+      await wellAfterTap();
+      expect(panel()).toBe("Map panel");
+    });
+
+    it("moves this map once a finger that rested on it is gone", async () => {
+      const { emit } = await startOnMap();
+      await lookLeft();
+      follow();
+      fireEvent.pointerDown(canvas(), touch);
+      const was = view();
+      await pointTo(emit, ...KEEPER);
+      expect(view()).toBe(was);
+      fireEvent.pointerUp(canvas(), touch);
+      await waitFor(() => expect(view()).not.toBe(was));
+    });
+
+    it("waits while a finger scrolls the panel, which cancels its pointer", async () => {
+      const { emit } = await startOnMap();
+      follow();
+      const at = await waitFor(row);
+      fireEvent.pointerDown(at, touch);
+      await PANE(emit);
+      fireEvent.pointerCancel(at, touch);
+      for (let i = 0; i < 12; i++) {
+        fireEvent.touchMove(at);
+        await rest();
+      }
+      expect(panel()).toBe("Map panel");
+      await waitFor(() => expect(panel()).toBe("Changes panel"));
     });
 
     it("leaves you where you went meanwhile", async () => {

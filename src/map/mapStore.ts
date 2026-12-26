@@ -80,6 +80,8 @@ export interface MapState {
   readonly shows: string | null;
   /** Whether a pointer rests on the map. */
   readonly over: boolean;
+  /** A pointer is over the panel, so nothing may take its place. */
+  readonly near: boolean;
 }
 
 export type MapAction =
@@ -129,7 +131,8 @@ export type MapAction =
   /** Shows someone without picking them. Another map loses the pick, which asks before this. */
   | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
   | { readonly type: "lookedAt" }
-  | { readonly type: "over"; readonly on: boolean };
+  | { readonly type: "over"; readonly on: boolean }
+  | { readonly type: "near"; readonly on: boolean };
 
 export interface MapStore {
   getSnapshot(): MapState;
@@ -159,6 +162,7 @@ const CLOSED: MapState = {
   agentAway: false,
   shows: null,
   over: false,
+  near: false,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -211,6 +215,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         agentLook: state.agentLook,
         agentRecord: state.agentRecord,
         agentPaused: state.agentPaused,
+        near: state.near,
       };
     case "pick": {
       const { pick } = action;
@@ -332,6 +337,9 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return state.shows === null ? state : { ...state, shows: null };
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
+    case "near":
+      if (action.on === state.near && (action.on || !state.over)) return state;
+      return { ...state, near: action.on, over: action.on && state.over };
   }
 }
 

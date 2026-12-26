@@ -1857,7 +1857,7 @@ describe("Moving whoever is picked", () => {
       await says("No changes");
       // Nor does it keep an agent away.
       act(() => (document.activeElement as HTMLElement).blur());
-      fireEvent.pointerLeave(document.querySelector(".crt-map-canvas") as Element);
+      fireEvent.pointerOver(screen.getByRole("main", { name: "Agent chat" }));
       act(() => emit("ui.navigate", { pane: "changes", entity_type: null, entity_id: null }));
       expect(screen.getByLabelText("Changes panel")).toBeTruthy();
     },

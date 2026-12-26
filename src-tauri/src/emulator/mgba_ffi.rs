@@ -34,9 +34,9 @@ extern "C" {
     fn free(ptr: *mut c_void);
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(unix, target_arch = "x86_64"))]
 type CLogVaList = *mut sys::__va_list_tag;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(not(all(unix, target_arch = "x86_64")))]
 type CLogVaList = sys::va_list;
 
 unsafe extern "C" fn noop_log(
@@ -201,7 +201,7 @@ impl MgbaCore {
     }
 
     /// Call before `load_rom`. mGBA only knows the save chip and clock of games in its own table.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "made-up-games"))]
     pub fn fit_save_chip_and_clock(&mut self, game_code: [u8; 4]) {
         let mut section = *b"override.CODE\0";
         section[9..13].copy_from_slice(&game_code);
@@ -220,7 +220,7 @@ impl MgbaCore {
     }
 
     /// Starts the cartridge clock at this moment on every reset. It then follows the frames played.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "made-up-games"))]
     pub fn pin_clock(&mut self, unix_seconds: i64) {
         // SAFETY: `raw` is a live, initialized core that `self` alone owns.
         let rtc = unsafe { &mut self.raw.as_mut().rtc };

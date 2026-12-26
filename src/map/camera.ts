@@ -144,6 +144,16 @@ export function zoomAt(
   return { cx: x + (camera.cx - x) * left, cy: y + (camera.cy - y) * left, zoom };
 }
 
+/** Where the line from the middle of `clear` to a point beyond it comes `inset` from its edge, and
+ * which way that points, in radians from the right. */
+export function edgePoint(clear: Rect, px: number, py: number, inset: number) {
+  const { x, y } = middle(clear);
+  const [dx, dy] = [px - x, py - y];
+  const along = (size: number, by: number) => Math.max(0, size / 2 - inset) / Math.abs(by);
+  const by = Math.min(1, along(clear.w, dx || 1), along(clear.h, dy || 1));
+  return { x: x + dx * by, y: y + dy * by, angle: Math.atan2(dy, dx) };
+}
+
 export function toSquare(camera: Camera, clear: Rect, px: number, py: number) {
   const { x, y } = toMap(camera, clear, px, py);
   return { x: Math.floor(x / METATILE_PX), y: Math.floor(y / METATILE_PX) };

@@ -19,6 +19,8 @@ const open: MapState = {
   lit: [],
   pointed: false,
   full: false,
+  agentLook: { mapId: "deck", key: "people#2", square: null, seq: 4 },
+  agentAway: true,
 };
 const whole = {
   follow: "whole",
@@ -32,6 +34,9 @@ const whole = {
   showing: "after",
   lit: [],
   pointed: false,
+  // Where the agent is outlasts the map.
+  agentLook: open.agentLook,
+  agentAway: false,
 };
 
 describe("mapReducer", () => {
@@ -77,6 +82,13 @@ describe("mapReducer", () => {
       [{ type: "pick", pick: bram }],
     ] satisfies MapAction[][])
       expect(showing(...actions)).toBe("now");
+  });
+
+  it("keeps the agent's look apart from the pick, and only the latest", () => {
+    const look = { mapId: "deck", key: "people#3", square: null, seq: 5 };
+    const now = mapReducer(open, { type: "agentLook", look });
+    expect([now.agentLook, now.pick]).toEqual([look, bram]);
+    expect(mapReducer(now, { type: "agentLook", look: { ...look, seq: 4 } })).toBe(now);
   });
 
   it("tells what is pointed at only when that changes", () => {

@@ -120,6 +120,11 @@ export interface Past {
   readonly left: number;
 }
 
+/** Where a point is at the edge of the stage, and which way it looks. */
+export type EdgeArrow = Readonly<{ x: number; y: number; angle: number }>;
+/** How large the disc of an edge arrow is, from its middle. */
+export const ARROW_PX = 13;
+
 interface Painted {
   /** How far from their square whoever is picked still is, in squares. */
   readonly lag?: Square | undefined;
@@ -131,6 +136,32 @@ interface Painted {
   readonly past?: Past | undefined;
   /** The part of the map that keeps its light, and how far the rest has lost it, from 0 to 1. */
   readonly dim?: Readonly<{ rect: Rect; by: number }> | undefined;
+  /** Points to what the agent means, while that is out of view. */
+  readonly arrow?: EdgeArrow | undefined;
+}
+
+/** White on a dark disc, as it can lie over any art and any person. */
+function paintArrow(ctx: CanvasRenderingContext2D, { x, y, angle }: EdgeArrow) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.beginPath();
+  ctx.arc(0, 0, ARROW_PX, 0, 2 * Math.PI);
+  ctx.fillStyle = "rgb(12, 14, 18)";
+  ctx.fill();
+  ctx.strokeStyle = "white";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  // With a shaft, as the three corners of a triangle look much alike.
+  ctx.beginPath();
+  ctx.moveTo(-7, 0);
+  ctx.lineTo(7, 0);
+  ctx.moveTo(2, -5);
+  ctx.lineTo(7, 0);
+  ctx.lineTo(2, 5);
+  ctx.lineWidth = 2.5;
+  ctx.stroke();
+  ctx.restore();
 }
 
 /** Draws what the camera sees, on a canvas as large as its space. `density` is screen pixels for each CSS pixel. */
@@ -140,7 +171,7 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
-  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past }: Painted = {},
+  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past, arrow }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -392,6 +423,7 @@ export function paintMap(
   if (square && lit.includes("place"))
     strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
+  if (arrow) paintArrow(ctx, arrow);
 }
 
 /** Tells when the window moves to a screen of another density, which may not change its size. */

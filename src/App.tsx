@@ -33,8 +33,9 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
-import { refKey } from "./map/look";
+import { type MapLook, refKey } from "./map/look";
 import { type MapStore, createMapStore, useMapState } from "./map/mapStore";
+import { useAgentLook } from "./map/useAgentLook";
 import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
@@ -103,6 +104,7 @@ export function App({
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const mapStore = useRef<MapStore | null>(null);
+  const openLook = useRef<MapLook | null>(null);
   const [fill] = useState(createFill);
   const layout = useWorkspaceLayout((tool, run, focusAfter) => {
     if (tool !== "map") return run();
@@ -298,6 +300,15 @@ export function App({
   const canPlay = can("playtest");
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
+  useAgentLook({
+    client,
+    projectId,
+    headRev,
+    hasMaps: can("map_view"),
+    focus: state.agentFocus,
+    store: heldMap.store,
+    openLook,
+  });
   const canFill = useFillRoom(fill) && isMapShown;
   const isFull = useMapState(heldMap.store, (map) => map.full) && canFill;
   const leaveFull = () => heldMap.store.dispatch({ type: "fill", full: false });
@@ -484,6 +495,7 @@ export function App({
                   onCommitted={commits.onCommitted}
                   onNotify={notify}
                   onSelectLinkedEntity={openEntity}
+                  openLook={openLook}
                   onLoadLatest={
                     canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
                   }

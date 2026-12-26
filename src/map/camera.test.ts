@@ -4,6 +4,7 @@ import {
   type Motion,
   type Rect,
   changeRect,
+  edgePoint,
   fit,
   fitWhole,
   hasRoom,
@@ -215,6 +216,27 @@ describe("What is under a point", () => {
 
   it("knows where a square is on the map", () => {
     expect(squareRect({ x: 3, y: 2 })).toEqual(rect(48, 32, 16, 16));
+  });
+
+  it("points from the edge of what is clear to a place beyond it", () => {
+    const clear = rect(100, 0, 200, 100);
+    // The middle is at 200 across and 50 down.
+    const seen = [
+      [900, 50],
+      [200, -500],
+      [0, 250],
+      [220, 500],
+    ].map(([x = 0, y = 0]) => edgePoint(clear, x, y, 10));
+    const degrees = seen.map(({ angle }) => Math.round((angle * 180) / Math.PI));
+    expect(degrees).toEqual([0, -90, 135, 87]);
+    expect(seen.map(({ x, y }) => [Math.round(x), Math.round(y)])).toEqual([
+      [290, 50],
+      [200, 10],
+      [160, 90],
+      [202, 90],
+    ]);
+    // Too small for its margin, it stays in the middle.
+    expect(edgePoint(rect(0, 0, 10, 10), 50, 5, 10)).toEqual({ x: 5, y: 5, angle: 0 });
   });
 
   it("keeps the spot under the pointer while zooming", () => {

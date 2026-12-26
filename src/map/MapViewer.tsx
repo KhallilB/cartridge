@@ -1,6 +1,7 @@
 import { Button, ToggleButton } from "@kb.ui/react";
 import {
   type Ref,
+  type RefObject,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -26,11 +27,12 @@ import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { formatVersionLabel } from "../ui/versionLabel";
+import { AgentNote, AgentStatus } from "./AgentNote";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
 import { type Rect, ZOOM_MAX } from "./camera";
-import { MAX_LOOK_SIDE, type MapMark, markKey, nextMark, refKey } from "./look";
+import { MAX_LOOK_SIDE, type MapLook, type MapMark, markKey, nextMark, refKey } from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
@@ -125,6 +127,8 @@ export interface MapViewerProps {
   readonly fill?: Fill | undefined;
   /** Goes back one step, for an Escape pressed elsewhere. Says whether there was one. */
   readonly stepBackRef?: Ref<() => boolean>;
+  /** Gets what is on the map, while that is of the latest version. */
+  readonly openLook?: RefObject<MapLook | null>;
 }
 
 export function MapViewer({
@@ -141,6 +145,7 @@ export function MapViewer({
   onLoadLatest,
   fill,
   stepBackRef,
+  openLook,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
   const mapId = useMapState(store, (state) => state.mapId);
@@ -249,6 +254,13 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
+  useLayoutEffect(() => {
+    if (!openLook) return;
+    openLook.current = rev === headRev ? read : null;
+    return () => {
+      openLook.current = null;
+    };
+  }, [openLook, read, rev, headRev]);
   const sides = useMemo(() => {
     const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
     return mark ? sidesOf(mark, place, draft, rev) : null;
@@ -350,6 +362,7 @@ export function MapViewer({
   );
   const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
 
+  const agent = { store, look: shown, mapNames };
   const isTooLarge =
     art.status === "ready" &&
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
@@ -459,6 +472,7 @@ export function MapViewer({
         </div>
       </div>
 
+      <AgentStatus {...agent} />
       {listError ? (
         <p className="wb-empty" role="alert">
           The map list can't be loaded: {listError}
@@ -494,6 +508,7 @@ export function MapViewer({
             showing={showing}
             store={store}
             space={space}
+            note={<AgentNote {...agent} />}
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}

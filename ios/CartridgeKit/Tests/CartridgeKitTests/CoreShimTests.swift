@@ -74,7 +74,7 @@ private let blueScreen: [UInt32] = [
 private let blueMultiboot = madeUpGame([0xEA00_0002, 0, 0, 0] + blueScreen)
 
 /// The desktop's play-test game, its words read from the Rust file that holds them.
-private func playTestGame() throws -> [UInt8] {
+func playTestGame() throws -> [UInt8] {
   let source = try String(contentsOf: repository.appending(path: "fixtures/play_test/mod.rs"), encoding: .utf8)
   let program = try #require(source.firstMatch(of: /const PROGRAM: \[u32; (\d+)\] = \[([^\]]+)\]/))
   let words = program.2.matches(of: /0x([0-9A-F]{8})/).compactMap { UInt32($0.1, radix: 16) }

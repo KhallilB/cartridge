@@ -3,6 +3,7 @@ import { readRecord } from "../inspector/readRecords";
 import type { StudioClient } from "../ipc/client";
 import { type MapLook, markKey, refKey } from "./look";
 import type { AgentLook } from "./mapStore";
+import { readLook } from "./useMapLook";
 
 /** Where a record is on a map, or null for Records. `open` is the map on screen, which needs no
  * read. A square is on the map the record is, or on the one it stands on. */
@@ -19,9 +20,7 @@ export async function placeOf(
   try {
     if (schemaId === "maps") {
       // One square is enough to know that the map is there. Theirs may not be on it.
-      const window = { x: 0, y: 0, width: 1, height: 1 };
-      const asked = { project_id: projectId, map_id: entityId, rev, ...window };
-      await client.invokeCommand("map_look", asked);
+      await readLook(client, projectId, entityId, rev, { width: 1, height: 1 });
       return on(entityId, null);
     }
     const { outcome } = await readRecord(client, projectId, schemaId, entityId, rev);

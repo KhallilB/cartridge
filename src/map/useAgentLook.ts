@@ -35,9 +35,9 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
   useLayoutEffect(() => {
     latest.current = options;
   });
-  const { client, projectId, hasMaps, state, store, isMapShown } = options;
+  const { client, projectId, hasMaps, state, store } = options;
   const found = useRef<{ readonly focus: AgentFocus; readonly look: AgentLook | null }>(null);
-  /** Set while a pointer rests on the map, which must not move under it. */
+  /** Set while a pointer is where something would move or go from under it. */
   const waits = useRef<(() => boolean) | null>(null);
   /** Gives up looking up a place. */
   const cancel = useRef(() => {});
@@ -59,6 +59,12 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
       );
     };
   };
+  /** What takes the place of the panel or its map waits longer than a move of the map. */
+  const isHeld = () => {
+    const { mapId, over, near } = store.getSnapshot();
+    const isMove = mapId !== null && found.current?.look?.mapId === mapId;
+    return latest.current.isMapShown && (isMove ? over : near);
+  };
   const go = (hasMoved: () => boolean) => {
     const { state, layout, isMapShown, canFollow, onRecord } = latest.current;
     const at = found.current;
@@ -66,14 +72,14 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     // Where the agent went after that comes first.
     if (!at || !state.followAgent || (state.agentPane?.seq ?? 0) > at.focus.seq) return;
     if (hasMoved() || !canFollow()) return;
-    if (!at.look) return onRecord(at.focus);
-    const map = store.getSnapshot();
-    if (isMapShown && map.over) {
+    if (isHeld()) {
       waits.current = hasMoved;
       return;
     }
+    if (!at.look) return onRecord(at.focus);
     // On a narrow window the map would cover the conversation being followed.
     if (!isMapShown && !layout.wide) return;
+    const map = store.getSnapshot();
     // Another map would lose who you picked.
     if (!map.pick || map.mapId === at.look.mapId) store.dispatch({ type: "goToAgent" });
     if (!isMapShown) layout.openTool("map");
@@ -116,11 +122,6 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     store.dispatch({ type: "agentLook", look: null });
   }, [start, store]);
 
-  // Closed under the pointer, the map is only hidden, and may never hear that the pointer left.
-  useEffect(() => {
-    if (!isMapShown) store.dispatch({ type: "over", on: false });
-  }, [isMapShown, store]);
-
   // biome-ignore lint/correctness/useExhaustiveDependencies: only when it is turned on.
   useEffect(() => {
     if (!state.followAgent) return;
@@ -137,7 +138,7 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     () =>
       store.subscribe(() => {
         const hasMoved = waits.current;
-        if (!hasMoved || store.getSnapshot().over) return;
+        if (!hasMoved || isHeld()) return;
         waits.current = null;
         // The map can be closing, which is only known once that is drawn.
         setTimeout(() => go(hasMoved));

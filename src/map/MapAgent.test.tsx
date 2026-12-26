@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { App } from "../App";
 import type { StudioClient } from "../ipc/client";
 import { stubStageSize } from "../testing/fakeStage";
@@ -85,6 +85,7 @@ const rail = (name: string) =>
 const follow = () => fireEvent.click(button("Follow agent"));
 const panel = () =>
   document.querySelector("#ws-drawer:not([inert], [hidden])")?.getAttribute("aria-label") ?? null;
+const chat = () => screen.getByRole("main", { name: "Agent chat" });
 const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
 const onMap = (name: string) =>
   waitFor(() => expect(canvas()?.getAttribute("aria-label")).toContain(`Map of ${name},`));
@@ -832,6 +833,7 @@ describe("What the agent looks at", () => {
     expect(mapName()).toBe("Map of Lower Stair");
     expect(note()).toBe("The agent points to Hold, another map");
     fireEvent.pointerLeave(canvas());
+    fireEvent.pointerOver(chat());
     await onMap("Hold");
     // Leaving the map with the pointer still on it is no reason to come back.
     fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
@@ -839,6 +841,251 @@ describe("What the agent looks at", () => {
     fireEvent.click(rail("Changes"));
     await rest();
     expect(panel()).toBe("Changes panel");
+  });
+
+  describe("with the pointer on the map", () => {
+    const open = (emit: Emit, pane: string) => act(() => emit("ui.navigate", { pane }));
+    async function pointed(answer?: Answer) {
+      const studio = await startOnMap(answer);
+      follow();
+      fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+      return studio.emit;
+    }
+    const leave = async () => {
+      fireEvent.pointerLeave(canvas());
+      fireEvent.pointerOver(chat());
+      await rest();
+    };
+    const row = () =>
+      document.querySelector('.crt-map-event-item[data-key="people#lower:2"]') as HTMLElement;
+    /** From the map to something else in the panel, before it is pressed. */
+    const reach = async (to: Element) => {
+      fireEvent.pointerLeave(canvas(), { relatedTarget: to });
+      fireEvent.pointerOver(to);
+      await rest();
+    };
+    const touch = { pointerType: "touch", pointerId: 5 };
+    const lift = (at: Element) => {
+      fireEvent.pointerUp(at, touch);
+      fireEvent.pointerOut(at, { ...touch, relatedTarget: null });
+      // jsdom leaves the fingers out of its own touch events.
+      fireEvent(at, Object.assign(new Event("touchend", { bubbles: true }), { touches: [] }));
+    };
+    /** From here on time only passes when told, so a slow machine changes nothing. */
+    const holdTime = () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => void vi.useRealTimers());
+    };
+    const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+    const RECORD = (emit: Emit) => pointTo(emit, "enemies", "2");
+    const PANE = async (emit: Emit) => open(emit, "changes");
+
+    it.each<[string, string, (emit: Emit) => unknown]>([
+      ["a record", "Records panel", (emit) => pointTo(emit, "enemies", "2")],
+      ["a pane", "Changes panel", (emit) => open(emit, "changes")],
+      [
+        "a pane while the place it named before is looked up",
+        "Changes panel",
+        async (emit) => {
+          act(() =>
+            emit("agent.focus", { entity_type: "people", entity_id: "hold:1", summary: "" }),
+          );
+          open(emit, "changes");
+          await rest();
+        },
+      ],
+      [
+        "a record after a pane",
+        "Records panel",
+        async (emit) => {
+          open(emit, "changes");
+          await pointTo(emit, "enemies", "2");
+        },
+      ],
+    ])("opens %s only once it has left", async (_what, opened, step) => {
+      const emit = await pointed();
+      await step(emit);
+      await rest();
+      expect([panel(), mapName()]).toEqual(["Map panel", "Map of Lower Stair"]);
+      await leave();
+      expect(panel()).toBe(opened);
+    });
+
+    it.each<[string, (emit: Emit) => unknown]>([
+      ["your next message", (emit) => prompt(emit)],
+      ["Follow agent going off and on", () => [follow(), follow()]],
+      ["you moving the map", () => fireEvent.click(button("Zoom in"))],
+    ])("opens no pane from before %s", async (_what, step) => {
+      const emit = await pointed();
+      open(emit, "changes");
+      step(emit);
+      await rest();
+      await leave();
+      expect(panel()).toBe("Map panel");
+    });
+
+    it.each<[string, string, (emit: Emit) => Promise<void>]>([
+      ["a record", "Records panel", RECORD],
+      ["a pane", "Changes panel", PANE],
+    ])(
+      "keeps %s waiting while you reach for anything in the panel",
+      async (_what, opened, step) => {
+        const emit = await pointed();
+        await pick("MOSS WARDEN");
+        await step(emit);
+        await reach(button("Zoom in"));
+        const editor = within(screen.getByRole("region", { name: "On the map" }));
+        await reach(await editor.findByRole("textbox", { name: "Sight" }));
+        await reach(button("Close side panel"));
+        expect([panel(), pickedName()]).toEqual(["Map panel", "MOSS WARDEN"]);
+        fireEvent.click(button("‹ On this map"));
+        await reach(await waitFor(row));
+        expect(panel()).toBe("Map panel");
+        await leave();
+        expect(panel()).toBe(opened);
+      },
+    );
+
+    it("keeps another map waiting there too, but not a move of this one", async () => {
+      const emit = await pointed();
+      await pointTo(emit, ...ON_HOLD);
+      await reach(row());
+      expect(mapName()).toBe("Map of Lower Stair");
+      await leave();
+      await onMap("Hold");
+      await pointTo(emit, "maps", "lower");
+      await onMap("Lower Stair");
+      await lookLeft();
+      // Following goes on where the map is.
+      follow();
+      follow();
+      fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+      const was = view();
+      await pointTo(emit, ...KEEPER);
+      expect(view()).toBe(was);
+      await reach(button("Zoom in"));
+      expect(view()).not.toBe(was);
+    });
+
+    it("holds nothing for good when the pointer leaves the window", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      fireEvent.pointerOut(canvas(), { pointerType: "mouse", relatedTarget: button("Zoom in") });
+      await rest();
+      expect(panel()).toBe("Map panel");
+      fireEvent.pointerOut(canvas(), { pointerType: "mouse", relatedTarget: null });
+      await rest();
+      expect(panel()).toBe("Records panel");
+    });
+
+    it("holds nothing for good when the panel closes under the pointer", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      fireEvent.pointerOver(button("Close side panel"));
+      fireEvent.click(button("Close side panel"));
+      await rest();
+      expect(panel()).toBeNull();
+      await PANE(emit);
+      expect(panel()).toBe("Changes panel");
+    });
+
+    it.each(["canvas", "list"])(
+      "waits for a finger that rests on the %s, and for its tap",
+      async (on) => {
+        const { emit } = await startOnMap();
+        follow();
+        const at = on === "canvas" ? canvas() : await waitFor(row);
+        fireEvent.pointerDown(at, touch);
+        await RECORD(emit);
+        expect(panel()).toBe("Map panel");
+        holdTime();
+        lift(at);
+        await pass(300);
+        // The click of a tap comes after the finger is gone.
+        expect(panel()).toBe("Map panel");
+        await pass(100);
+        expect(panel()).toBe("Records panel");
+      },
+    );
+
+    it("goes on waiting for a mouse that has clicked, as it is still there", async () => {
+      const emit = await pointed();
+      await RECORD(emit);
+      const mouse = { pointerType: "mouse", pointerId: 1 };
+      holdTime();
+      fireEvent.pointerDown(button("Zoom in"), mouse);
+      fireEvent.pointerUp(button("Zoom in"), mouse);
+      await pass(450);
+      expect(panel()).toBe("Map panel");
+    });
+
+    it("goes on waiting for a finger that comes down again right after a tap", async () => {
+      const { emit } = await startOnMap();
+      follow();
+      const at = await waitFor(row);
+      fireEvent.pointerDown(at, touch);
+      await RECORD(emit);
+      holdTime();
+      lift(at);
+      fireEvent.pointerDown(at, touch);
+      await pass(450);
+      expect(panel()).toBe("Map panel");
+    });
+
+    it("moves this map once a finger that rested on it is gone", async () => {
+      const { emit } = await startOnMap();
+      await lookLeft();
+      follow();
+      fireEvent.pointerDown(canvas(), touch);
+      const was = view();
+      await pointTo(emit, ...KEEPER);
+      expect(view()).toBe(was);
+      lift(canvas());
+      await waitFor(() => expect(view()).not.toBe(was));
+    });
+
+    it("waits while a finger scrolls the panel, which cancels its pointer", async () => {
+      const { emit } = await startOnMap();
+      follow();
+      const at = await waitFor(row);
+      fireEvent.pointerDown(at, touch);
+      await PANE(emit);
+      holdTime();
+      fireEvent.pointerCancel(at, touch);
+      await pass(1000);
+      expect(panel()).toBe("Map panel");
+      lift(at);
+      await pass(400);
+      expect(panel()).toBe("Changes panel");
+    });
+
+    it("leaves you where you went meanwhile", async () => {
+      const emit = await pointed();
+      open(emit, "changes");
+      fireEvent.click(rail("Bytes"));
+      await rest();
+      expect(panel()).not.toBe("Changes panel");
+    });
+  });
+
+  it("goes back to the newer record when one was asked for in Records after another", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    await pointTo(emit, "enemies", "2");
+    act(() => emit("ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "0" }));
+    expect(note()).toBe("The agent points to Enemies 0, in Records");
+    fireEvent.click(back() as HTMLElement);
+    expect(await screen.findByRole("heading", { name: "Moss Guard" })).toBeTruthy();
+  });
+
+  it("remembers a pane that was asked for while Follow agent was off", async () => {
+    const { emit } = await startOnMap();
+    act(() => emit("ui.navigate", { pane: "changes" }));
+    follow();
+    expect(panel()).toBe("Map panel");
+    fireEvent.click(button("Zoom in"));
+    expect(note()).toBe("The agent points to Changes");
   });
 
   it("stays out of the way in a narrow window, but moves a map that is open", async () => {
@@ -873,8 +1120,13 @@ describe("What the agent looks at", () => {
 });
 
 /** A finished call of the agent in the chat, with the answer the runtime gives. */
-async function use(studio: Awaited<ReturnType<typeof start>>, tool: string, params: Params) {
-  const call = { turn_id: "t", call_id: `${tool}-${JSON.stringify(params)}`, tool };
+async function use(
+  studio: Awaited<ReturnType<typeof start>>,
+  tool: string,
+  params: Params,
+  turn_id = "t",
+) {
+  const call = { turn_id, call_id: `${tool}-${JSON.stringify(params)}`, tool };
   act(() => studio.emit("agent.tool_call", { ...call, status: "started" }));
   const { entity_type, entity_id, x, y } = params;
   const result =
@@ -1033,11 +1285,14 @@ describe("What the agent read", () => {
     expect(asks).toHaveBeenCalledTimes(1);
   });
 
-  it("waits for nothing when an agent reads after the turn is over", async () => {
+  it.each<[string, (emit: Emit) => void]>([
+    ["the turn is over", (emit) => finish(emit)],
+    ["the chat is cleared", (emit) => act(() => emit("agent.chat_cleared", {}))],
+  ])("waits for nothing when an agent reads after %s", async (_what, end) => {
     const studio = await start();
     prompt(studio.emit);
-    finish(studio.emit);
-    await use(studio, "entity_get", person("lower:2"));
+    end(studio.emit);
+    await use(studio, "entity_get", person("lower:2"), "outside");
     await waitFor(() => expect(links()).toHaveLength(1));
   });
 

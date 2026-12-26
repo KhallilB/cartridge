@@ -36,6 +36,7 @@ import { MapViewer } from "./map/MapViewer";
 import { type MapLook, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
+import { usePointerNear } from "./map/usePointerNear";
 import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
@@ -238,17 +239,23 @@ export function App({
   });
 
   const { openTool, wide } = layout;
-  const { agentPane } = state;
+  const { agentPane, agentWants } = state;
+  const isPointed = useMapState(heldMap.store, (map) => map.near && agentWants !== null);
+  const isOnMap = layout.drawerOpen && layout.tool === "map";
   const followedPane = useRef(agentPane);
   useEffect(() => {
+    // The panel stays under a pointer until that leaves it.
+    if (isPointed && isOnMap) return;
     const isNew = agentPane !== followedPane.current;
     followedPane.current = agentPane;
     // On a narrow window this would cover the conversation being followed.
     if (!isNew || !agentPane || !wide || !canFollow()) return;
+    // You left the map meanwhile, or this is from before your message or what it points to now.
+    if (isPointed || agentPane !== agentWants) return;
     // You had closed the map after moving it.
     if (agentPane.tool === "map") heldMap.store.dispatch({ type: "resumeAgent" });
     openTool(agentPane.tool);
-  }, [agentPane, heldMap, wide, openTool, canFollow]);
+  }, [agentPane, agentWants, isPointed, isOnMap, heldMap, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
@@ -320,6 +327,7 @@ export function App({
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
   isMapOpen.current = isMapShown;
+  usePointerNear(heldMap.store, isMapShown);
   const recordToFollow = useAgentLook({
     client,
     projectId,

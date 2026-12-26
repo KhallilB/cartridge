@@ -46,6 +46,8 @@ export interface MapLook {
   readonly marks: readonly MapMark[];
 }
 
+export type MapSize = Pick<MapLook, "width" | "height">;
+
 /** Whether a map has this square. */
 export const isOn = ({ width, height }: MapLook, { x, y }: Square) => x < width && y < height;
 
@@ -102,15 +104,16 @@ function readMark(raw: unknown): MapMark | null {
   return { kind, name, x, y, record, linked, picture, reach, leads_to, note };
 }
 
-function readLook(raw: unknown): MapLook | null {
+function readLook(raw: unknown, part?: MapSize): MapLook | null {
   if (!isObj(raw) || typeof raw.name !== "string") return null;
   const { name, width, height } = raw;
   const map = readRef(raw.map);
   const rows = each(raw.rows, (row) => (typeof row === "string" ? row : null));
   const marks = each(raw.marks, readMark);
   if (!map || !rows || !marks || !isCount(width) || !isCount(height)) return null;
-  const rowFits = (row: string) => row.length === width && /^[.#]+$/.test(row);
-  if (height === 0 || rows.length !== height || !rows.every(rowFits)) return null;
+  const size = part ?? { width, height };
+  const rowFits = (row: string) => row.length === size.width && /^[.#]+$/.test(row);
+  if (height === 0 || rows.length !== size.height || !rows.every(rowFits)) return null;
   if (marks.some(({ x, y }) => x >= width || y >= height)) return null;
   // Marks with one key say the same, so the first stands for them all.
   const byKey = new Map([...marks].reverse().map((mark) => [markKey(mark), mark]));
@@ -118,11 +121,12 @@ function readLook(raw: unknown): MapLook | null {
   return { map, name, width, height, rows, marks: distinct };
 }
 
-/** Reads a whole map. A part of one is refused, because its rows don't match its size. */
+/** Reads a whole map, or a `part` as large as was asked for. Rows of any other size are refused. */
 export function parseMapLook(
   raw: unknown,
+  part?: MapSize,
 ): ParseResult<{ readonly project_id: string; readonly rev: number; readonly look: MapLook }> {
-  const look = isObj(raw) ? readLook(raw.look) : null;
+  const look = isObj(raw) ? readLook(raw.look, part) : null;
   if (!isObj(raw) || !look || typeof raw.project_id !== "string" || !isCount(raw.rev))
     return { ok: false, error: "The answer couldn't be read" };
   return { ok: true, value: { project_id: raw.project_id, rev: raw.rev, look } };

@@ -528,6 +528,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     point();
   };
   canvas.addEventListener("pointermove", onPoint);
+  canvas.addEventListener("pointerdown", onPoint);
   canvas.addEventListener("pointerleave", onLeave);
   /** Asks for the square under the pointer, or under the nearest point of the stage. */
   const steer = () => {
@@ -897,6 +898,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       press.stop();
       unsubscribe();
       canvas.removeEventListener("pointermove", onPoint);
+      canvas.removeEventListener("pointerdown", onPoint);
       canvas.removeEventListener("pointerleave", onLeave);
       store.dispatch({ type: "pointAt", on: false });
       store.dispatch({ type: "over", on: false });

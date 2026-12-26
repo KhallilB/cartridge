@@ -1758,7 +1758,7 @@ async fn tools_list_covers_every_record_control() {
             "keyboard",
             "another window",
             "moved the open map",
-            "pointer on",
+            "pointer over the map panel",
             "never changes who they picked",
         ] {
             assert!(

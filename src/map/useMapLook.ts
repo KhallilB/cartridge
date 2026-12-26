@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import { type MapLook, parseMapLook } from "./look";
+import { type MapLook, type MapSize, parseMapLook } from "./look";
 import { type DecodedMapImage, readMapArt } from "./mapModel";
 
 export type MapRead<T> =
@@ -24,9 +24,15 @@ const settle = <T>(read: Promise<T>): Promise<MapRead<T>> =>
     (err) => ({ status: "error", message: parseErrorPayload(err).message }),
   );
 
-async function readLook(client: StudioClient, projectId: string, mapId: string, rev: number) {
-  const params = { project_id: projectId, map_id: mapId, rev };
-  const parsed = parseMapLook(await client.invokeCommand("map_look", params));
+export async function readLook(
+  client: StudioClient,
+  projectId: string,
+  mapId: string,
+  rev: number,
+  part?: MapSize,
+) {
+  const params = { project_id: projectId, map_id: mapId, rev, ...part };
+  const parsed = parseMapLook(await client.invokeCommand("map_look", params), part);
   if (!parsed.ok) throw new Error(parsed.error);
   const { project_id, rev: readRev, look } = parsed.value;
   if (project_id !== projectId || readRev !== rev || look.map.id !== mapId)

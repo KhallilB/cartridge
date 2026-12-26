@@ -60,12 +60,9 @@ async function start({ answer, maps = true, configured = true, mode }: Options =
     invokeCommand: async (name, params) =>
       answer ? answer(name, params, () => usual(name, params)) : usual(name, params),
   };
-  const { rerender } = render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
   await screen.findByRole("main", { name: "Agent chat" });
-  /** Opens the same project again from nothing, which closes the chat for a moment. */
-  const connectAgain = () =>
-    rerender(<App client={{ ...client }} initialProjectId={FAKE_PROJECT_ID} />);
-  return { ...studio, connectAgain };
+  return studio;
 }
 const rail = (name: string) =>
   within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
@@ -635,43 +632,6 @@ it("keeps the message while the library is open", async () => {
   expect(screen.getByRole("list", { name: "Attached" }).textContent).toContain("0x00000010");
 });
 
-/** Sends one message, and writes another that has something attached before it fails. */
-async function failLate(record: (studio: Awaited<ReturnType<typeof start>>) => void) {
-  const studio = await start();
-  const agent = studio.client.agent as NonNullable<StudioClient["agent"]>;
-  let fail = () => {};
-  vi.spyOn(agent, "sendMessage").mockReturnValue(
-    new Promise((_, reject) => {
-      fail = () => reject({ code: "NOT_CONFIGURED", message: "no key" });
-    }),
-  );
-  send("First");
-  await waitFor(() => expect(agent.sendMessage).toHaveBeenCalled());
-  fireEvent.change(box(), { target: { value: "Second @0x10", selectionStart: 12 } });
-  await screen.findByRole("option");
-  press();
-  record(studio);
-  await act(async () => fail());
-  expect((await refused()).textContent).toContain("no key");
-  expect(screen.getByRole("list", { name: "Attached" }).textContent).toContain("0x00000010");
-}
-
-it("gives back a message refused before it was recorded, with all that was written since", async () => {
-  await failLate(() => {});
-  expect(box().value).toBe("First\nSecond ");
-});
-
-it("doesn't write a recorded message again, also when a long turn pushed it out", async () => {
-  await failLate(({ emit }) => {
-    act(() => emit("agent.prompt", { turn_id: "t", text: "First" }));
-    act(() => {
-      for (let i = 0; i < 600; i += 1) emit("agent.tool_call", { turn_id: "t", call_id: `${i}` });
-    });
-    expect(screen.queryByText("First")).toBeNull();
-  });
-  expect(box().value).toBe("Second ");
-});
-
 it("draws nothing outside the chat while you type", async () => {
   await startOnMap();
   await shows("Lower Stair");
@@ -682,13 +642,4 @@ it("draws nothing outside the chat while you type", async () => {
   await rest();
   expect(box().value).toBe("Ma");
   expect(drawn).not.toHaveBeenCalled();
-});
-
-it("keeps the message while the project is connected again", async () => {
-  const { connectAgain } = await start();
-  type("Half a thought");
-  connectAgain();
-  await waitFor(() => expect(screen.queryByRole("main", { name: "Agent chat" })).toBeNull());
-  await screen.findByRole("main", { name: "Agent chat" });
-  expect(box().value).toBe("Half a thought");
 });

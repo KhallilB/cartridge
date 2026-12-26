@@ -36,6 +36,8 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
   let spring = still(0);
   let raf = 0;
   let last: number | null = null;
+  /** It began in a narrow window, and has not ended since. */
+  let fades = false;
 
   const draw = () => {
     if (!asked) return;
@@ -44,10 +46,11 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
     const at = Math.min(1, Math.max(0, spring.value));
     const own: Box = { x: left, y: 0, w: w - left - right, h };
     // In a narrow window the panel lies over the chat, which then moves while it can't be seen.
-    const isFading = filled !== null && edges > 0;
-    const isUnder = isFading && at < 0.5;
+    const isNarrow = filled !== null && edges > 0;
+    const isFading = filled !== null && fades;
+    const isUnder = isNarrow && at < 0.5;
     const shown = Math.abs(2 * at - 1);
-    const box = filled && mixBoxes(own, filled.float, isFading ? Number(!isUnder) : at);
+    const box = filled && mixBoxes(own, filled.float, isNarrow ? Number(!isUnder) : at);
     const from = open ? rest : 0;
     // Written together, as the chat would lose its scroll if it were laid out in between.
     if (filled) space.dataset.filled = filled.full ? "over" : "back";
@@ -69,6 +72,7 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
     asked.fill?.setRoom(hasFillRoom(w, h, asked.fill.hasRoom()));
     const float = floatingChat(w, h);
     const wide = w - edges;
+    fades = edges > 0 || (fades && !spring.settled);
     filled = full || spring.value !== 0 ? { full, rest: rest - edges, wide, float, space } : null;
     draw();
   };

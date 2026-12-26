@@ -317,6 +317,45 @@ describe("Moving the map", () => {
     expect(Math.hypot(at().x - corner.x, at().y - corner.y)).toBeGreaterThan(150);
   });
 
+  it("keeps up with its panel at once, also when the list moves beside or below the map", () => {
+    stubStageSize(400, 700);
+    const docked = (w: number, h: number, isBeside: boolean): MapSpace => ({
+      full: false,
+      isBeside,
+      clear: [{ x: 0, y: 0, w, h }],
+      covered: [],
+    });
+    const space = { current: docked(400, 700, true) };
+    const { stage } = open({ size: [30, 30], space });
+    settle();
+    const go = (next: MapSpace) => {
+      space.current = next;
+      act(() => stage().measure());
+      frame();
+      const first = at();
+      const frames = settle();
+      return { off: Math.abs(first.y - at().y), frames };
+    };
+    expect(go(docked(400, 300, false))).toEqual({ off: 0, frames: 0 });
+    // The panel goes on changing its size after that. Only another zoom takes its time.
+    expect(go(docked(360, 420, false)).off).toBe(0);
+    space.current = docked(500, 500, false);
+    act(() => stage().measure());
+    frame();
+    expect(at().w).toBeGreaterThan(240);
+    expect(at().w).toBeLessThan(400);
+    expect([at().x + at().w / 2, at().y + at().h / 2]).toEqual([
+      expect.closeTo(250, 6),
+      expect.closeTo(250, 6),
+    ]);
+    settle();
+    expect(at().w).toBe(480);
+    expect(go(docked(400, 700, true))).toEqual({ off: 0, frames: 0 });
+    // Out of a filled window it goes on from what was seen, wherever the list is by then.
+    go({ ...filled({ x: 0, y: 0, w: 400, h: 700 }), isBeside: true });
+    expect(go(docked(400, 300, false)).off).toBeGreaterThan(40);
+  });
+
   it("goes on from what is seen as the window fills, and back to the same view", () => {
     const space: { current: MapSpace } = { current: { full: false, clear: [ALL], covered: [] } };
     const { wheel, zoom, rest, stage } = open({ space });

@@ -77,7 +77,8 @@ function layOut(body: HTMLElement, fill: Fill | undefined, onPlaced: (space: Map
     if (!w || !h) return;
     const own = mapLayout(filled?.rest ?? w, h, null, true);
     const over = filled && mapLayout(w, h, floatOver(body, filled), true);
-    body.dataset.editor = filled?.full ? "over" : own.editor.x > 0 ? "beside" : "under";
+    const isBeside = own.editor.x > 0;
+    body.dataset.editor = filled?.full ? "over" : isBeside ? "beside" : "under";
     // All of the window until it is back, so the canvas changes size only once each way.
     const stage = over?.stage ?? own.stage;
     for (const [name, rect] of Object.entries({ stage, editor: own.editor }))
@@ -85,9 +86,10 @@ function layOut(body: HTMLElement, fill: Fill | undefined, onPlaced: (space: Map
         body.style.setProperty(`--crt-${name}-${side}`, `${px}px`);
     ends = over && [own.editor, over.editor];
     move();
-    if (!over || !filled?.full) return onPlaced({ full: false, clear: own.clear, covered: [] });
+    if (!over || !filled?.full)
+      return onPlaced({ full: false, isBeside, clear: own.clear, covered: [] });
     const covered = [over.editor, ...(over.chat ? [over.chat] : [])];
-    onPlaced({ full: true, clear: over.clear, covered });
+    onPlaced({ full: true, isBeside, clear: over.clear, covered });
   };
   place();
   const unsubscribe = fill?.subscribe(() => (fill.get() === filled ? move() : place()));

@@ -336,6 +336,41 @@ private let good: [UInt8] = [0x11, 0x11], half: [UInt8] = [0x22, 0x11], whole: [
     #expect(try bytes(in: "save.before") == good)
   }
 
+  @Test func aFullPhoneNeverCostsTheGoodSaveBeforeTheNextOneIsKept() async throws {
+    let screen = try await openMidSave()
+    stop(screen, byLeaving: false)
+    try await goOn(screen)
+    try await step(.b, screen)
+    let inTheWay = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    try await look(screen)
+    #expect(try bytes(in: "save") == half, "the whole one couldn't be written")
+    #expect(try bytes(in: "save.before") == good)
+
+    try FileManager.default.removeItem(at: inTheWay)
+    try await look(screen)
+    #expect(try bytes(in: "save") == whole)
+    #expect(folder.bytes("save.before") == nil)
+  }
+
+  /// The app was killed after the second pause wrote its moment, and then the game was updated.
+  @Test func aMomentThatFailedNeverMakesTheNextSaveLookOlder() async throws {
+    try folder.files.write(save: save(0x11, 0x11), number: 1)
+    let screen = try open()
+    try await screen.play(5)
+    let inTheWay = try leaveNoRoomForTheMoment()
+    stop(screen, byLeaving: false)
+    try FileManager.default.removeItem(at: inTheWay)
+    try await goOn(screen)
+    try await step(.a, screen)
+    let noSave = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: noSave, withIntermediateDirectories: true)
+    stop(screen, byLeaving: false)
+    try FileManager.default.removeItem(at: noSave)
+    #expect(try bytes(in: "save") == good)
+    #expect(try folder.files.load(gameSHA256: Data(count: 32)).save?[1] == 0x22, "the newest is used")
+  }
+
   @Test func aRescuedSaveIsNotWrittenBesideANewMoment() async throws {
     try writeAsIfKilled(after: .moment)
     let screen = try open(otherVersion)

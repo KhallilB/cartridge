@@ -56,6 +56,10 @@ function subscribeToEither(listener: () => void) {
   };
 }
 
+/** Says when it gets reduced, for what is moving by then. Returns what stops that. */
+export const watchReducedMotion = (listener: () => void) =>
+  subscribeToEither(() => prefersReducedMotion() && listener());
+
 /** For what is drawn by hand: also changes while something is already moving. */
 export function useReducedMotion() {
   return useSyncExternalStore(subscribeToEither, prefersReducedMotion);

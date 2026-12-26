@@ -53,8 +53,8 @@ let rings = 0;
 /** How strong each dimming of the map was, and around what. */
 let dims: { by: number; rect: number[] }[] = [];
 let parts: number[][] = [];
-/** How far each Fill was across whoever was saved, from 0 to 1, and how strong. */
-let fills: { reach: number; by: number }[] = [];
+/** How far each Fill was across whoever was saved, from 0 to 1, how strong, and its colour. */
+let fills: { reach: number; by: number; colour: string }[] = [];
 let waiting = new Map<number, FrameRequestCallback>();
 let resize: (() => void)[] = [];
 let now = 0;
@@ -119,7 +119,7 @@ beforeEach(() => {
       moved = [x, y];
     },
     strokeRect: () => rings++,
-    fillStyle: "" as string | { reach: number },
+    fillStyle: "" as string | { reach: number; colour: string },
     alpha: 1,
     get globalAlpha() {
       return drawing.alpha;
@@ -131,13 +131,15 @@ beforeEach(() => {
     createLinearGradient: () => {
       const gradient = {
         reach: 0,
-        addColorStop: (at: number) => Object.assign(gradient, { reach: at }),
+        colour: "",
+        addColorStop: (at: number, colour: string) =>
+          Object.assign(gradient, { reach: at }, colour !== "transparent" && { colour }),
       };
       return gradient;
     },
     fillRect: () => {
       if (typeof drawing.fillStyle === "object")
-        fills.push({ reach: drawing.fillStyle.reach, by: drawing.globalAlpha });
+        fills.push({ ...drawing.fillStyle, by: drawing.globalAlpha });
     },
     beginPath: () => {
       parts = [];
@@ -1278,6 +1280,21 @@ describe("Following the change", () => {
     expect([rest(), at()]).toEqual([camera, corner]);
   });
 
+  it("gets dark around what is followed from the first frame", () => {
+    const { press } = follow({ isOn: false });
+    press();
+    for (let i = 0; i < 5; i++) frame();
+    expect(dims.length).toBeGreaterThan(3);
+    const zoom = at().w / (SIZE[0] * 16);
+    const [x = 0, y = 0, w = 0, h = 0] = dims.at(-1)?.rect ?? [];
+    // Square 20 across and 20 to 24 down, with 8 px around it for the rings.
+    expect([x - at().x, y - at().y, w, h].map((side) => side / zoom)).toEqual(
+      [320 - 8 / zoom, 320 - 8 / zoom, 16 + 16 / zoom, 80 + 16 / zoom].map((side) =>
+        expect.closeTo(side, -1),
+      ),
+    );
+  });
+
   it("goes on with one movement as the values change", () => {
     const { move } = follow();
     let last = at();
@@ -1328,6 +1345,48 @@ describe("Following the change", () => {
     expect(dims.length).toBeGreaterThan(before);
   });
 
+  it.each(["change", "whole", "free"] as const)(
+    "holds a map still that was on its way when someone is grabbed, then goes on to %s",
+    (what) => {
+      const { canvas, store, move, rest, press, stage, zoom, follows } = follow({ isOn: false });
+      if (what === "whole") {
+        press();
+        settle();
+        act(() => stage().follow(true));
+      } else if (what === "change") press();
+      else act(() => zoom(1.5));
+      const goal = rest();
+      for (let i = 0; i < 6; i++) frame();
+      const size = at().w / SIZE[0];
+      const [clientX, clientY] = [at().x + 20.5 * size, at().y + 20.5 * size];
+      const send = (type: "pointerDown" | "pointerMove" | "pointerUp", x: number) =>
+        fireEvent[type](canvas, {
+          pointerId: 1,
+          buttons: type === "pointerUp" ? 0 : 1,
+          clientX: clientX + x * size,
+          clientY,
+        });
+      send("pointerDown", 0);
+      send("pointerMove", 1);
+      const held = at();
+      expect(store.getSnapshot().drag?.to).toEqual({ x: 21, y: 20 });
+      settle();
+      send("pointerMove", 2);
+      settle();
+      expect([at(), store.getSnapshot().drag?.to]).toEqual([held, { x: 22, y: 20 }]);
+      // The buttons are where the map is.
+      const layer = document.querySelector<HTMLElement>(".crt-map-marks");
+      const zoomed = Number(/scale\(([\d.]+)\)/.exec(layer?.style.transform ?? "")?.[1]);
+      expect(zoomed).toBeCloseTo(held.w / (SIZE[0] * 16), 1);
+      send("pointerUp", 2);
+      move({ x: 22 });
+      settle();
+      expect(at()).not.toEqual(held);
+      const framed = { cx: 21.5 * 16, cy: 22.5 * 16, zoom: 2.5 };
+      expect([follows(), rest()]).toEqual([what, what === "change" ? framed : goal]);
+    },
+  );
+
   it("fits the picked person when nothing has changed, and is off with nobody picked", () => {
     const { rest, follows, store, show, press } = follow();
     // They see 4 down, which would fit at 2.5x.
@@ -1360,12 +1419,18 @@ describe("Following the change", () => {
     settle();
     const whole = { cx: 480, cy: 320, zoom: 1 / 3 };
     expect([rest(), follows()]).toEqual([whole, "change"]);
-    // Nothing else rests that far out, so there is nothing to turn off.
-    press(false);
-    expect([rest(), follows()]).toEqual([whole, "change"]);
     move({ x: 21 });
     settle();
     expect(rest()?.zoom).toBe(2.5);
+    move({ x: 58, y: 38 });
+    settle();
+    // Nothing else rests that far out, so turned off it is the whole map that is followed.
+    press(false);
+    settle();
+    expect([rest(), follows()]).toEqual([whole, "whole"]);
+    move({ x: 21 });
+    settle();
+    expect([rest(), follows()]).toEqual([whole, "whole"]);
   });
 
   it("is turned off by hand, and goes back when it is pressed again", () => {
@@ -1454,6 +1519,33 @@ describe("Following the change", () => {
     act(() => stage().follow(true));
     settle();
     expect(middle()).toEqual([540, 240]);
+  });
+
+  it("puts the whole map where that is largest once you zoom out to it", () => {
+    stubStageSize(640, 480);
+    const wide = { x: 0, y: 0, w: 640, h: 130 };
+    const high = { x: 440, y: 0, w: 200, h: 480 };
+    const space = { current: { full: true, clear: [wide, high], covered: [] } };
+    const { move, rest, zoom, follows } = follow({ space });
+    move({ x: 34, reach: undefined });
+    settle();
+    zoom(-3);
+    settle();
+    expect(follows()).toBe("whole");
+    expect(at().x + at().w / 2).toBeCloseTo(540, 0);
+    expect(rest()).toMatchObject({ cx: 480, cy: 320 });
+  });
+
+  it("keeps the whole map for the picked one's own button, when that is what a change needs", () => {
+    const { rest, follows, move } = follow();
+    move({ x: 59, y: 0, reach: undefined });
+    settle();
+    const whole = rest();
+    expect(whole?.zoom).toBeLessThan(0.5);
+    const buttons = [...document.querySelectorAll<HTMLElement>(".crt-map-mark")];
+    act(() => buttons.find((one) => one.ariaLabel?.startsWith("Person 1"))?.focus());
+    settle();
+    expect([rest(), follows()]).toEqual([whole, "change"]);
   });
 
   it("shows whatever gets focus, and stops following if it has to move for that", () => {
@@ -2346,13 +2438,18 @@ describe("Moving someone on the stage", () => {
 
   const HOME = { x: 20, y: 15 };
   /** Person 1 with a sprite, moved from HOME to `to`, on the side that is shown. */
-  async function changed(to = { x: 23, y: 17 }, other = mark("2", 5, 5), options: Options = {}) {
+  async function changed(
+    to = { x: 23, y: 17 },
+    other = mark("2", 5, 5),
+    options: Options = {},
+    tall = 16,
+  ) {
     // 16 wide, and as tall as their number says.
     const pictures = async ({ ids }: { ids: readonly number[] }) =>
       new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
         .buffer;
     const client = { ...pictureClient(() => 1).client, pictures };
-    const picture = { set: "crew", id: 16, label: "Porter", field: null };
+    const picture = { set: "crew", id: tall, label: "Porter", field: null };
     const now = { ...mark("1", 20, 15), picture };
     const sides = { now, after: { ...now, ...to } };
     const stage = ready({ marks: [now, other], client, ...options });
@@ -2413,6 +2510,23 @@ describe("Moving someone on the stage", () => {
     // Neither the map nor anyone who listens has to follow.
     expect([rest(), told.mock.calls]).toEqual([camera, []]);
     stop();
+  });
+
+  it("frames the new place with its sprite, also past an edge, alike on Now and After", async () => {
+    // At 2x that is 320 of the map's own pixels down, and all of the change takes 304.
+    stubStageSize(960, 640);
+    const { show, stage, rest } = await changed({ x: 21, y: 0 }, undefined, undefined, 64);
+    act(() => stage().follow(true, "change"));
+    settle();
+    const [camera, corner] = [rest(), at()];
+    // The head is 48 above the map, with 4 more for its ring, and nothing past that is shown.
+    expect(camera).toEqual({ cx: 21 * 16, cy: 160 - 52, zoom: 2 });
+    show("now");
+    settle();
+    expect([rest(), at()]).toEqual([camera, corner]);
+    show("after");
+    settle();
+    expect([rest(), at()]).toEqual([camera, corner]);
   });
 
   /** Lets frames pass, and gives where they were painted. A long way takes 2.6 squares at most. */
@@ -2540,15 +2654,18 @@ describe("Moving someone on the stage", () => {
 
   it("fills with the project's colour on save, then drops the ghost and path", async () => {
     const stage = await changed();
-    const { stands } = stage;
+    const { stands, canvas } = stage;
+    canvas.style.color = "rgb(1, 2, 3)";
     expect(fills).toEqual([]);
     end("save", stage);
+    const colours = new Set<string>();
     const seen: { reach: number; by: number; ghost: boolean }[] = [];
     for (let i = 0; waiting.size > 0 && i < 200; i++) {
       fills = [];
       frame();
       expect(stands()).toEqual(near({ x: 23, y: 17 }));
       const { reach, by } = fills[0] ?? { reach: 0, by: 0 };
+      for (const { colour } of fills) colours.add(colour);
       seen.push({ reach, by, ghost: copies.length === 2 });
     }
     // It goes across first, over nearly all of them, and only then does anything fade.
@@ -2562,6 +2679,9 @@ describe("Moving someone on the stage", () => {
     expect(filling.at(-1)?.reach).toBeGreaterThan(0.85);
     const fading = seen.slice(full).map(({ by }) => by);
     expect(fading).toEqual([...fading].sort((a, b) => b - a));
+    // A step at a time, and not all at once at the end.
+    expect(fading.filter((by) => by > 0.1 && by < 0.9).length).toBeGreaterThan(5);
+    expect([...colours]).toEqual(["rgb(1, 2, 3)"]);
     expect(seen.at(-1)).toEqual({ reach: 0, by: 0, ghost: false });
     expect(copies).toHaveLength(1);
   });
@@ -2675,6 +2795,28 @@ describe("Moving someone on the stage", () => {
     expect(send()).toBe(0);
     space.current = { ...space.current, covered: [] };
     expect(send()).toBe(1);
+    // Wherever the name went, by a scroll or as a docked panel gets another size.
+    let top = 40;
+    const nameAt = () => new DOMRect(10, top, 60, 20);
+    vi.spyOn(name, "getBoundingClientRect").mockImplementation(nameAt);
+    const scroll = () => fireEvent.scroll(stage.canvas);
+    const ways = { scroll, measure: () => act(() => stage.stage().measure()) };
+    for (const [way, go] of Object.entries(ways)) {
+      send();
+      go();
+      expect([way, flying()]).toEqual([way, 1]);
+      top += 5;
+      go();
+      expect([way, flying()]).toEqual([way, 0]);
+    }
+    expect(send()).toBe(1);
+    fireEvent(window, new Event("resize"));
+    expect([flying(), send()]).toEqual([0, 1]);
+    // An observer hears of this a little later.
+    document.documentElement.dataset.motion = "reduced";
+    await act(async () => {});
+    expect(flying()).toBe(0);
+    document.documentElement.removeAttribute("data-motion");
     // Someone who is taken along by a finger isn't sent anywhere.
     act(() => stage.store.dispatch({ type: "dragStart", key: "people#1", from: HOME }));
     expect(send()).toBe(0);

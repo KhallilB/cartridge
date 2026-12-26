@@ -88,6 +88,21 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
+  @Test func settingsOutsideTheirRangeAreHeldToIt() {
+    for screen in [Screen.approved, .approvedSideways] {
+      #expect(screen.layout(scale: 0.5) == screen.layout(scale: 0.85))
+      #expect(screen.layout(scale: 2) == screen.layout(scale: 1.2))
+      #expect(screen.layout(lift: -1) == screen.layout(lift: 0))
+      #expect(screen.layout(lift: 2) == screen.layout(lift: 1))
+    }
+  }
+
+  @Test func aControllersGameStaysInsideWideSafeEdges() {
+    let layout = ControllerLayout(
+      size: Screen.approvedSideways.size, safeArea: Insets(leading: 200, trailing: 200), scale: 1, lift: 0.5)
+    #expect(layout.attachedGameFrame.minX >= 200 && layout.attachedGameFrame.maxX <= 652)
+  }
+
   /// Only the scene holds these five sizes. Keys nearer the eye than the middle show up to 7% larger.
   @Test(arguments: [
     (Screen.approved, arrow: CGSize(width: 51.9, height: 47.8), round: CGSize(width: 42, height: 38.7)),

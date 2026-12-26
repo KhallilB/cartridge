@@ -522,13 +522,13 @@ describe("which it asks for", () => {
     expect(hook.asked()).toEqual(["1"]);
     await come(0);
     expect(hook.asked()).toEqual(["1", "5"]);
-    // Also for the same map, closed and opened again.
+    // Also for the same map, closed and opened again, which asks nothing twice.
     hook.stop();
     const next = hook.reopen();
     await pass(1000);
     expect(hook.asked()).toEqual(["1", "5"]);
     await come(1);
-    expect(hook.asked()).toEqual(["1", "5", "1"]);
+    expect(hook.asked()).toEqual(["1", "5", "far"]);
     next.unmount();
   });
 

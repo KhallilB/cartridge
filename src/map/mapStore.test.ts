@@ -36,6 +36,7 @@ const open: MapState = {
   agentPaused: true,
   agentDue: true,
   agentAway: true,
+  review: null,
   shows: null,
   over: true,
   near: true,
@@ -58,6 +59,7 @@ const whole = {
   agentPaused: true,
   agentDue: false,
   agentAway: false,
+  review: null,
   shows: null,
   over: false,
   near: true,
@@ -400,5 +402,55 @@ describe("full window", () => {
     }
     expect(steps).toEqual(["dragCancel", "fill", "clearPick"]);
     expect([now.drag, now.full, now.pick]).toEqual([null, false, null]);
+  });
+});
+
+describe("a review", () => {
+  const start = () => {
+    const store = createMapStore();
+    store.dispatch({ type: "openMap", mapId: "deck" });
+    store.dispatch({ type: "pick", pick: { mapId: "deck", key: "people#1" } });
+    const ref = { schema_id: "people", id: "1" };
+    const value = { kind: "u8", value: 4 } as const;
+    store.dispatch({ type: "change", ref, field: "x", value, base: undefined });
+    return store;
+  };
+  const open = { type: "openReview", proposalId: "a" } as const;
+
+  it("keeps your pick and your changes, and holds the agent off", () => {
+    const store = start();
+    store.dispatch({ type: "discard" });
+    expect(mapBusy(store.getSnapshot())).toBe(false);
+    store.dispatch(open);
+    expect(mapBusy(store.getSnapshot())).toBe(true);
+    const { pick } = store.getSnapshot();
+    store.dispatch({ type: "closeReview" });
+    expect(store.getSnapshot()).toMatchObject({ review: null, pick });
+  });
+
+  it("ends with a pick, another map or the map closing, and never without a map", () => {
+    const store = start();
+    const ends = [
+      { type: "pick", pick: { mapId: "deck", key: "people#1" } },
+      { type: "openMap", mapId: "hold" },
+      { type: "openMap", mapId: null },
+    ] as const;
+    for (const end of ends) {
+      store.dispatch(open);
+      expect(store.getSnapshot().review?.proposalId).toBe("a");
+      store.dispatch(end);
+      expect(store.getSnapshot().review).toBeNull();
+    }
+    store.dispatch(open);
+    expect(store.getSnapshot().review).toBeNull();
+  });
+
+  it("is what Escape leaves after a drag and before full window", () => {
+    const store = start();
+    store.dispatch({ type: "fill", full: true });
+    store.dispatch(open);
+    expect(escapeStep(store.getSnapshot())).toEqual({ type: "closeReview" });
+    store.dispatch({ type: "closeReview" });
+    expect(escapeStep(store.getSnapshot())).toEqual({ type: "fill", full: false });
   });
 });

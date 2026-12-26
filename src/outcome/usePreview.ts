@@ -137,6 +137,16 @@ export async function previewEdits(
   return sameAs(shared) ? remaining : ask(kept);
 }
 
+/** How a preview is asked for. `isWanted` tells later whether anyone still waits for it. */
+export type AskPreview = (
+  client: StudioClient,
+  projectId: string,
+  rev: number,
+  edits: Edits,
+  members: MemberFields,
+  isWanted: () => boolean,
+) => Promise<readonly PreviewRecord[]>;
+
 interface Answer {
   readonly subject: string;
   readonly question: string;
@@ -156,6 +166,7 @@ export function usePreview(
   delayMs = 80,
   /** Tell a member's fields apart, so edits to removed members can be left out. */
   schemas = NO_SCHEMAS,
+  ask: AskPreview = previewEdits,
 ): PreviewState {
   const subject = JSON.stringify([projectId, rev, edits.map((e) => [e.schemaId, e.entityId])]);
   const question = JSON.stringify([projectId, rev, edits]);
@@ -165,10 +176,10 @@ export function usePreview(
   const isAnswer = held?.question === question && held.attempt === attempt;
   // Each project refresh brings a new array, and a preview that failed before it may work now.
   if (isAnswer && held.failure && held.askedWith !== schemas) setAttempt(attempt + 1);
-  const latestSchemas = useRef(schemas);
+  const latest = useRef({ schemas, ask });
   useEffect(() => {
-    latestSchemas.current = schemas;
-  }, [schemas]);
+    latest.current = { schemas, ask };
+  }, [schemas, ask]);
   const asking = client !== undefined && edits.length > 0;
   // As text, because each project refresh brings the same kinds of record in a new array.
   const members = JSON.stringify(memberFields(schemas));
@@ -179,7 +190,7 @@ export function usePreview(
     const [project, version, asked] = JSON.parse(question) as [string, number, Edits];
     let active = true;
     const timer = setTimeout(() => {
-      const askedWith = latestSchemas.current;
+      const { schemas: askedWith, ask } = latest.current;
       const settle = (
         answer: (last: readonly PreviewRecord[] | null) => Pick<Answer, "records" | "failure">,
       ) => {
@@ -189,7 +200,8 @@ export function usePreview(
           return { subject, question, attempt, askedWith, ...answer(last) };
         });
       };
-      previewEdits(client, project, version, asked, JSON.parse(members) as MemberFields).then(
+      const known = JSON.parse(members) as MemberFields;
+      ask(client, project, version, asked, known, () => active).then(
         (records) =>
           settle((last) => ({ failure: null, records: keepLastGood(records, last ?? []) })),
         (e) => settle((last) => ({ failure: parseErrorPayload(e), records: last })),

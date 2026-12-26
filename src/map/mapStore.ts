@@ -27,6 +27,12 @@ export interface Drag {
   readonly dropped?: boolean;
 }
 
+export interface Review {
+  readonly proposalId: string;
+  /** Until whom it is about is in view, when opened somewhere else than on the map. */
+  readonly bring?: boolean;
+}
+
 /** What the agent points to: someone, a square, or with neither the whole map. */
 export interface AgentLook {
   readonly mapId: string;
@@ -76,6 +82,8 @@ export interface MapState {
   readonly agentDue: boolean;
   /** What the agent points to is on this map, but out of view where the camera rests. */
   readonly agentAway: boolean;
+  /** The suggestion that is open in the editor's place. Your pick and changes wait behind it. */
+  readonly review: Review | null;
   /** Who on this map gets the keyboard, once they are there. It isn't a pick. */
   readonly shows: string | null;
   /** Whether a pointer rests on the map. */
@@ -131,6 +139,11 @@ export type MapAction =
   /** Shows someone without picking them. Another map loses the pick, which asks before this. */
   | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
   | { readonly type: "lookedAt" }
+  /** On the open map. */
+  | ({ readonly type: "openReview" } & Review)
+  | { readonly type: "closeReview" }
+  /** Whom it is about is in view now. */
+  | { readonly type: "reviewShown" }
   | { readonly type: "over"; readonly on: boolean }
   | { readonly type: "near"; readonly on: boolean };
 
@@ -160,6 +173,7 @@ const CLOSED: MapState = {
   agentPaused: false,
   agentDue: false,
   agentAway: false,
+  review: null,
   shows: null,
   over: false,
   near: false,
@@ -178,8 +192,9 @@ const withDrag = (state: MapState, drag: Drag | null): MapState =>
 /** The place of whoever is picked, while they can be moved. */
 export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
 
-/** Whether an agent must leave the map as it is: with unsaved changes, or during a drag. */
-export const mapBusy = ({ draft, drag }: MapState) => draft.length > 0 || drag !== null;
+/** Whether an agent must leave the map as it is: with unsaved changes, in a drag or a review. */
+export const mapBusy = ({ draft, drag, review }: MapState) =>
+  draft.length > 0 || drag !== null || review !== null;
 
 /** Writes the drag into the draft, once it is known which values that takes. */
 function finish(state: MapState): MapState {
@@ -211,6 +226,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         place: undefined,
         drag: null,
         showing: "after",
+        review: null,
         full: state.full && action.mapId !== null,
         agentLook: state.agentLook,
         agentRecord: state.agentRecord,
@@ -220,7 +236,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "pick": {
       const { pick } = action;
       const isSame = pick.key === state.pick?.key && pick.mapId === state.mapId;
-      if (isSame) return { ...state, pick };
+      if (isSame) return { ...state, pick, review: null };
       const next = mapReducer(state, { type: "openMap", mapId: pick.mapId });
       return { ...next, pick, follow: pick.mapId === state.mapId ? state.follow : next.follow };
     }
@@ -294,7 +310,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return full === state.full ? state : { ...state, full };
     }
     case "follow":
-      if (action.follow === "change" && !state.pick) return state;
+      if (action.follow === "change" && !state.pick && !state.review) return state;
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {
       // A map that is closing can still report, after another was opened.
@@ -335,6 +351,18 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     }
     case "lookedAt":
       return state.shows === null ? state : { ...state, shows: null };
+    case "openReview": {
+      const { proposalId, bring } = action;
+      if (state.mapId === null) return state;
+      return { ...state, review: { proposalId, bring }, drag: null };
+    }
+    case "closeReview":
+      if (!state.review) return state;
+      return { ...state, review: null, follow: state.pick ? state.follow : unfollowed(state) };
+    case "reviewShown": {
+      if (!state.review?.bring) return state;
+      return { ...state, review: { proposalId: state.review.proposalId } };
+    }
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
     case "near":
@@ -344,8 +372,9 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
 }
 
 /** What Escape does next, one step for each press. Null when the panel is all that is left. */
-export function escapeStep({ drag, full, pick }: MapState): MapAction | null {
+export function escapeStep({ drag, review, full, pick }: MapState): MapAction | null {
   if (drag) return { type: "dragCancel" };
+  if (review) return { type: "closeReview" };
   if (full) return { type: "fill", full: false };
   return pick && { type: "clearPick" };
 }

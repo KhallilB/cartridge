@@ -61,5 +61,7 @@ jobs:
         run: ios/scripts/build-core.sh --self-test && ios/scripts/build-core.sh
       - name: Package tests
         run: swift test --package-path ios/CartridgeKit
+      - name: The sound ring, watched for unsafe sharing
+        run: swift test --package-path ios/CartridgeKit --sanitize=thread --filter Pacing
       - name: A running game moves between desktop and iPhone
         run: CARTRIDGE_PROBE_ALL=1 ios/scripts/check-moments.sh

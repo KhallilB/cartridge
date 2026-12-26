@@ -36,9 +36,11 @@ const char *cc_commit(void);
 
 // Both refuse any len but cc_state_size.
 bool cc_save_state(cc_core *core, uint8_t *out, size_t len);
+// A state from before mGBA found the chip can empty it, so the caller puts the save back, as MgbaCore::load_state does.
 bool cc_load_state(cc_core *core, const uint8_t *in, size_t len);
 
-// Returns the save's full size: the chip's or, until mGBA finds the chip, the loaded save's (0 if none).
+// Returns the size mGBA knows: the chip's or, until it finds the chip, the loaded save's (0 if none).
+// A chip found small hides the rest of a longer save, so the caller keeps that, as MgbaCore::battery_save does.
 // Writes nothing when max is smaller than that, so a save is never cut short.
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max);
 // Copies the bytes and does not reset. An empty save is refused.

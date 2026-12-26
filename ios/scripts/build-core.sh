@@ -1,5 +1,6 @@
 #!/bin/bash
 # Builds the desktop's emulator for iPhone, the simulator and this Mac, from third_party/mgba-build.txt.
+# With --self-test, checks what it refuses and builds nothing.
 set -euo pipefail
 
 ios=$(cd "$(dirname "$0")/.." && pwd)
@@ -96,5 +97,6 @@ build() {
 
 case ${1:-} in
 '') build ;;
-*) stop "usage: build-core.sh" ;;
+--self-test) . "$ios/scripts/build-core-tests.sh" ;;
+*) stop "usage: build-core.sh [--self-test]" ;;
 esac

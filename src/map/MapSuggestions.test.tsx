@@ -415,7 +415,50 @@ describe("Pointing at a suggestion's card", () => {
     expect([isLit(one), isLit(two)]).toEqual([false, false]);
   });
 
-  it("lights the whole card when it is about one person or they are folded away", async () => {
+  it("widens the outline also from a card about one record, until that goes away", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
+    fireEvent.pointerOver(screen.getByRole("textbox", { name: "Across" }));
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
+    // It is folded while it is reviewed, and tells of no pointer leaving it.
+    fireEvent.click(screen.getByRole("button", { name: "Show on map" }));
+    await screen.findByRole("region", { name: "Review" });
+    await rest();
+    expect([pointedAt.get("card"), wide()]).toEqual([[], []]);
+  });
+
+  it("lights the whole card for someone who is folded away in it", async () => {
+    const { client } = await start();
+    const at = { "hold:1": 4, "lower:1": 4, "lower:2": 10, "lower:3": 6 };
+    await act(async () => {
+      const edits = Object.entries(at).map(([entity_id, value]) => ({
+        ...{ schema_id: "people", entity_id },
+        fields: { x: { kind: "u8", value } },
+      }));
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await waitFor(() => expect(outlined().all).toEqual(["10,3", "4,4", "6,3"]));
+    const card = screen.getByRole("article");
+    const lit = () => [isLit(card), card.querySelectorAll("[data-lit]").length];
+    const more = await screen.findByRole("button", { name: "Show 1 more person" });
+    point(6, 3);
+    expect(lit()).toEqual([true, 0]);
+    point(4, 4);
+    expect(lit()).toEqual([false, 1]);
+    fireEvent.click(more);
+    point(6, 3);
+    expect(lit()).toEqual([false, 1]);
+    // Folded again it is still there, out of sight.
+    fireEvent.click(more);
+    point(4, 4);
+    point(6, 3);
+    expect(lit()).toEqual([true, 0]);
+  });
+
+  it("lights the whole card when it is about one record, until the map goes", async () => {
     const { suggest } = await start();
     await suggest("lower:1", { x: 4 });
     await waitFor(() => expect(outlined().all).toEqual(["4,4"]));

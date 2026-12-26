@@ -44,9 +44,9 @@ export function usePointedCard(
       const people = pointedAt.get("map").filter((each) => each.proposalId === proposalId);
       const parts = [...(card.current?.querySelectorAll<HTMLElement>("[data-person]") ?? [])];
       const isMeant = ({ dataset, hidden }: HTMLElement) =>
-        !hidden && people.some(({ person }) => person === dataset.person);
+        !hidden && parts.length > 1 && people.some(({ person }) => person === dataset.person);
       for (const part of parts) part.toggleAttribute("data-lit", isMeant(part));
-      // Someone who isn't on it, as they are folded away, is still in it.
+      // Someone who is folded away is still in it.
       card.current?.toggleAttribute("data-lit", people.length > 0 && !parts.some(isMeant));
     };
     light();

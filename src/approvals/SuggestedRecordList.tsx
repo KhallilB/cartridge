@@ -56,7 +56,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
           <div
             key={key}
             className="crt-suggested-record"
-            data-person={several ? person : undefined}
+            data-person={person}
             role={several ? "group" : undefined}
             aria-labelledby={several ? `${id}-${key}` : undefined}
             hidden={hidden}

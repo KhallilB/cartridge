@@ -14,4 +14,10 @@ public struct KeySet: OptionSet, Hashable, Sendable {
   public static let down = KeySet(rawValue: 1 << 7)
   public static let r = KeySet(rawValue: 1 << 8)
   public static let l = KeySet(rawValue: 1 << 9)
+
+  /// Each key with its name in `fixtures/shared/keys.json`, lowest bit first.
+  public static let names: [(name: String, key: KeySet)] = [
+    ("a", .a), ("b", .b), ("select", .select), ("start", .start), ("right", .right),
+    ("left", .left), ("up", .up), ("down", .down), ("r", .r), ("l", .l),
+  ]
 }

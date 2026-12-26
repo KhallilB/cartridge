@@ -231,6 +231,22 @@ extension GameCore {
     #expect(same(core.save, save))
   }
 
+  @Test func aMomentFromBeforeTheFirstFrameNeedsItsSaveWhenTheChipIsKnown() throws {
+    let game = Data(try playTestGame())
+    let saved = filled(3, 1) + filled(0x77, 2 * bank - 1)
+    let first = try GameCore(game: game)
+    try first.install(save: saved)
+    let moment = try first.saveState()
+
+    let core = try GameCore(game: game)
+    let state = try core.saveState()
+    #expect(throws: GameCoreError.saveMissing) { try core.resume(state: moment, save: nil) }
+    #expect(same(try core.saveState(), state))
+    #expect(same(core.save, filled(0xFF, 2 * bank)))
+    try core.resume(state: moment, save: saved)
+    #expect(same(core.save, saved))
+  }
+
   @Test func aMomentOfAGameWithoutASaveNeedsNone() throws {
     let core = try GameCore(game: Data(homebrew))
     core.run(3)

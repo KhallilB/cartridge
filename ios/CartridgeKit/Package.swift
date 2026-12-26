@@ -3,12 +3,15 @@ import PackageDescription
 
 let package = Package(
   name: "CartridgeKit",
-  platforms: [.iOS(.v26), .macOS(.v14)],
+  platforms: [.iOS(.v26), .macOS(.v15)],
   products: [.library(name: "CartridgeKit", targets: ["CartridgeKit"])],
   targets: [
     // Made by ios/scripts/build-core.sh.
     .binaryTarget(name: "CartridgeCore", path: "../build/CartridgeCore.xcframework"),
-    .target(name: "CartridgeKit", dependencies: ["CartridgeCore"]),
+    .target(
+      name: "CartridgeKit", dependencies: ["CartridgeCore"],
+      resources: [.process("Look/schemes.json")]),
+    .executableTarget(name: "moment-probe", dependencies: ["CartridgeKit"]),
     .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
   ]
 )

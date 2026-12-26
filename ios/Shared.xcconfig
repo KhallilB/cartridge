@@ -1,0 +1,12 @@
+SDKROOT = iphoneos
+IPHONEOS_DEPLOYMENT_TARGET = 26.0
+TARGETED_DEVICE_FAMILY = 1
+SWIFT_VERSION = 6.0
+MARKETING_VERSION = 0.1
+CURRENT_PROJECT_VERSION = 1
+CODE_SIGN_STYLE = Automatic
+ALWAYS_SEARCH_USER_PATHS = NO
+CARTRIDGE_APP_ID = dev.cartridge.phone
+
+// Git ignores this one. It holds DEVELOPMENT_TEAM, and may give the app another CARTRIDGE_APP_ID.
+#include? "Signing.local.xcconfig"

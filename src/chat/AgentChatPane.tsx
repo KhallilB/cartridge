@@ -12,7 +12,6 @@ import {
 import type { AdjustmentStore } from "../approvals/adjustments";
 import { useCheckpoints } from "../approvals/useCheckpoints";
 import { restoreCheckpoint, restoreRevision, whyNotSaved } from "../approvals/versionActions";
-import { isTurnEdge } from "../emulator/controller/agentWork";
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
@@ -57,6 +56,8 @@ export interface AgentChatPaneProps {
   readonly loadedRev?: number | null;
   readonly schemas?: readonly EntitySchema[];
   readonly activity: readonly StudioEvent[];
+  /** Whether the agent still works on your last message. */
+  readonly isAnswering?: boolean;
   readonly proposals: readonly ProposalSummary[];
   readonly agentStatus?: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
@@ -164,6 +165,7 @@ function useStickToEnd(changed: unknown) {
 /** The conversation is the workspace: asking, deciding and going back all happen here. */
 export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals } = props;
+  const { isAnswering = false } = props;
   const {
     schemas = EMPTY_SCHEMAS,
     onLoadLatest,
@@ -206,10 +208,6 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     return [...attachments, ...withSuggestions(timeline, proposals, places)];
   }, [timeline, proposals, places, saved.items]);
   const rows = useMemo(() => groupTools(items), [items]);
-  const isAnswering = useMemo(
-    () => activity.filter(isTurnEdge).at(-1)?.kind === "agent.prompt",
-    [activity],
-  );
   const talked = items.some((i) => i.kind === "prompt" || i.kind === "assistant");
   const { scroller, content, atEnd, toEnd, onScroll } = useStickToEnd(items);
 

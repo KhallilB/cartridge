@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import type { AgentFocus } from "../approvals/model";
 import type { RecordEdit } from "../approvals/model";
 import type { FieldValue } from "../inspector/model";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
@@ -67,6 +68,8 @@ export interface MapState {
   readonly full: boolean;
   /** Kept apart from your pick, also while another map is open. Null when it isn't on a map. */
   readonly agentLook: AgentLook | null;
+  /** What the agent points to instead, when that isn't on a map. */
+  readonly agentRecord: AgentFocus | null;
   /** You moved the map by hand, so it doesn't follow the agent for now. */
   readonly agentPaused: boolean;
   /** The map goes to what the agent points to, once that is there. */
@@ -116,7 +119,7 @@ export type MapAction =
       readonly camera: Camera;
       readonly least: number;
     }
-  | { readonly type: "agentLook"; readonly look: AgentLook | null }
+  | { readonly type: "agentLook"; readonly look: AgentLook | null; readonly record?: AgentFocus }
   | { readonly type: "pauseAgent" }
   | { readonly type: "resumeAgent" }
   /** `isAsked` when you want to, which also ends Follow change. Loses the pick on another map. */
@@ -150,6 +153,7 @@ const CLOSED: MapState = {
   pointed: false,
   full: false,
   agentLook: null,
+  agentRecord: null,
   agentPaused: false,
   agentDue: false,
   agentAway: false,
@@ -205,6 +209,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         showing: "after",
         full: state.full && action.mapId !== null,
         agentLook: state.agentLook,
+        agentRecord: state.agentRecord,
         agentPaused: state.agentPaused,
       };
     case "pick": {
@@ -299,7 +304,8 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "agentLook": {
       const { agentLook } = state;
       if (action.look && agentLook && action.look.seq < agentLook.seq) return state;
-      return { ...state, agentLook: action.look, agentDue: false, agentAway: false };
+      const { look, record = null } = action;
+      return { ...state, agentLook: look, agentRecord: record, agentDue: false, agentAway: false };
     }
     case "pauseAgent":
       return state.agentPaused ? state : { ...state, agentPaused: true, agentDue: false };

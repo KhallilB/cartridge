@@ -1,4 +1,5 @@
 import { type AgentFocus, parseAgentFocusPayload } from "../approvals/model";
+import { isTurnEdge } from "../emulator/controller/agentWork";
 import { parseEmuInputEvent } from "../emulator/model";
 import type { StudioClient, Unsubscribe } from "../ipc/client";
 import {
@@ -44,6 +45,25 @@ export type ConnectionState =
     }
   | { readonly status: "error"; readonly projectId: string; readonly error: ErrorPayload };
 
+/** When each of these was last seen, as `seq`. A long turn pushes its own start out of `activity`. */
+interface Turn {
+  readonly prompt: number;
+  readonly cleared: number;
+  readonly ended: number;
+}
+
+const NO_TURN: Turn = { prompt: 0, cleared: 0, ended: 0 };
+
+function nextTurn(turn: Turn, event: StudioEvent): Turn {
+  if (!isTurnEdge(event)) return turn;
+  if (event.kind === "agent.prompt") return { ...turn, prompt: event.seq };
+  if (event.kind === "agent.chat_cleared") return { ...turn, cleared: event.seq };
+  return { ...turn, ended: event.seq };
+}
+
+/** Whether the agent still works on your last message. */
+export const isAnswering = ({ prompt, cleared, ended }: Turn) => prompt > Math.max(cleared, ended);
+
 export interface StudioState {
   readonly mode: "tauri" | "preview";
   readonly connection: ConnectionState;
@@ -54,6 +74,9 @@ export interface StudioState {
   readonly agentFocus: AgentFocus | null;
   /** The last pane the agent pointed to while being followed. */
   readonly agentPane: AgentPane | null;
+  /** The last pane it asked for since your last message, opened or not. Pointing comes after it. */
+  readonly agentWants: AgentPane | null;
+  readonly turn: Turn;
   readonly emuAgentKeys: number;
   readonly streamError: ErrorPayload | null;
 }
@@ -124,6 +147,8 @@ export function createStudioStore(
     followAgent: false,
     agentFocus: null,
     agentPane: null,
+    agentWants: null,
+    turn: NO_TURN,
     emuAgentKeys: 0,
     streamError: null,
   };
@@ -280,19 +305,24 @@ export function createStudioStore(
 
         let nextAgentFocus = state.agentFocus;
         let nextAgentPane = state.agentPane;
+        const turn = nextTurn(state.turn, event);
+        let nextWants = state.agentWants;
         let nextSelection = state.selection;
         let nextEmuAgentKeys = state.emuAgentKeys;
         if (event.kind === "agent.focus") {
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
-          if (parsedFocus.ok) nextAgentFocus = parsedFocus.value;
+          if (parsedFocus.ok) [nextAgentFocus, nextWants] = [parsedFocus.value, null];
         } else if (event.kind === "ui.navigate") {
           const parsedPane = parseAgentPane(event.payload, event.seq);
+          if (parsedPane.ok) nextWants = parsedPane.value;
           const follows = state.followAgent && (options.canFollow?.() ?? true);
           if (follows && parsedPane.ok) {
             nextAgentPane = parsedPane.value;
             const { record } = parsedPane.value;
             if (record) nextSelection = agentSelection(record);
           }
+        } else if (event.kind === "agent.prompt" || event.kind === "agent.chat_cleared") {
+          nextWants = null;
         } else if (event.kind === "emu.input") {
           const press = parseEmuInputEvent(event.payload);
           if (press.ok && press.value.source === "agent") nextEmuAgentKeys = press.value.keys;
@@ -306,6 +336,8 @@ export function createStudioStore(
           activity: nextActivity,
           agentFocus: nextAgentFocus,
           agentPane: nextAgentPane,
+          agentWants: nextWants,
+          turn,
           selection: nextSelection,
           emuAgentKeys: nextEmuAgentKeys,
           streamError: null,
@@ -352,6 +384,8 @@ export function createStudioStore(
         followAgent: state.followAgent,
         agentFocus: null,
         agentPane: null,
+        agentWants: null,
+        turn: NO_TURN,
         emuAgentKeys: 0,
         streamError: null,
       });
@@ -381,6 +415,8 @@ export function createStudioStore(
         followAgent: false,
         agentFocus: null,
         agentPane: null,
+        agentWants: null,
+        turn: NO_TURN,
         emuAgentKeys: 0,
         streamError: null,
       });

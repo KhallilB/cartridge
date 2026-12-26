@@ -27,14 +27,20 @@ interface PaneState {
   readonly dockNarrow: boolean;
 }
 
+export interface OpenOptions {
+  /** Moves the keyboard into the drawer, for jumps made from somewhere else. */
+  readonly focus?: boolean;
+  /** Runs once it opens, which can take an answer about unsaved changes. */
+  readonly onShow?: () => void;
+}
+
 export interface WorkspaceLayout {
   readonly wide: boolean;
   /** The tool the drawer shows, or showed last. */
   readonly tool: ToolId;
   readonly drawerOpen: boolean;
   readonly dockOpen: boolean;
-  /** `focus` moves the keyboard into the drawer, for jumps made from somewhere else. */
-  openTool(tool: ToolId, options?: { readonly focus?: boolean }): void;
+  openTool(tool: ToolId, options?: OpenOptions): void;
   toggleTool(tool: ToolId): void;
   toggleDrawer(): void;
   closeDrawer(): void;
@@ -133,7 +139,7 @@ export function useWorkspaceLayout(onLeave: LeaveTool = (_, run) => run()): Work
   }, [dockOpen]);
 
   const openTool = useCallback(
-    (next: ToolId, { focus = false }: { readonly focus?: boolean } = {}) => {
+    (next: ToolId, { focus = false, onShow }: OpenOptions = {}) => {
       const from = focusedElement();
       const isTool = latest.current.panes.tool === next;
       // What had focus in another tool goes away with it.
@@ -142,6 +148,7 @@ export function useWorkspaceLayout(onLeave: LeaveTool = (_, run) => run()): Work
         if (!from?.closest(`#${DRAWER_ID}`)) drawerOpener.current = from;
         setPanes((prev) => ({ ...prev, tool: next, drawer: true, dockNarrow: false }));
         if (moves) setFocusRequest({ paneId: DRAWER_ID });
+        onShow?.();
       };
       if (isTool) return show();
       // What had focus may have been in the tool that is gone.

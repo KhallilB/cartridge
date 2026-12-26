@@ -20,7 +20,7 @@ import type { CapabilityDescriptor, EntitySchema, StudioEvent } from "../ipc/typ
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
-import type { AgentStep } from "../shell/agentPane";
+import type { AgentPane } from "../shell/agentPane";
 import { type Fill, type Filled, useFillRoom } from "../shell/fill";
 import { Icon } from "../shell/icons";
 import { mixBoxes } from "../shell/layout";
@@ -136,10 +136,10 @@ export interface MapViewerProps {
   readonly isFollowed?: boolean;
   /** Tells what the agent reads. */
   readonly activity?: readonly StudioEvent[];
-  /** What the agent did last to show you something, since your last message. */
-  readonly agentStep?: AgentStep | null;
-  /** Opens what that was about, when it isn't on a map. */
-  readonly onBackElsewhere?: () => void;
+  /** The pane the agent asked for after what it points to. */
+  readonly agentWants?: AgentPane | null;
+  /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
+  readonly onBackElsewhere?: (onShow: () => void) => void;
 }
 
 export function MapViewer({
@@ -159,7 +159,7 @@ export function MapViewer({
   openLook,
   isFollowed = false,
   activity = NO_ACTIVITY,
-  agentStep = null,
+  agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
@@ -404,19 +404,26 @@ export function MapViewer({
   );
   const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
 
-  const agent = { store, isFollowed, hasStep: agentStep !== null, look: shown, mapNames };
-  const backToAgent = () => {
-    const go = () => store.dispatch({ type: "goToAgent", isAsked: true });
+  const agent = { store, isFollowed, wants: agentWants, look: shown, mapNames, schemas };
+  /** The button goes away, and anything else here that took its focus could hold the agent off. */
+  const rest = () => {
+    if (!viewer.current) return;
+    viewer.current.dataset.focusRest = "";
+    // A dialog that closes hands the focus on to what is in here, unless this is a tab stop.
+    viewer.current.tabIndex = 0;
+    viewer.current.focus();
+  };
+  const backToAgent = (isElsewhere: boolean) => {
+    const resume = () => store.dispatch({ type: "resumeAgent" });
+    if (isElsewhere) return onBackElsewhere?.(resume);
     const { agentLook } = store.getSnapshot();
-    // Another pane it wanted after that couldn't open.
-    const isPane = agentStep?.kind === "pane" && agentStep.pane.tool !== "map";
-    const isOnMap = agentLook !== null && !isPane;
-    if (isOnMap && agentLook.mapId !== mapId) return leave(go);
-    // The button goes away, and anything else that took its focus would hold the agent off.
-    viewer.current?.focus();
-    if (isOnMap) return go();
-    store.dispatch({ type: "resumeAgent" });
-    onBackElsewhere?.();
+    const go = () => {
+      resume();
+      store.dispatch({ type: "goToAgent", isAsked: true });
+      rest();
+    };
+    if (agentLook && agentLook.mapId !== mapId) leave(go);
+    else go();
   };
 
   const isTooLarge =
@@ -429,7 +436,6 @@ export function MapViewer({
       className="crt-map-viewer"
       aria-label="Map viewer"
       tabIndex={-1}
-      data-focus-rest
       onKeyDownCapture={(e) => {
         // It ends what is being composed, and must not also clear the pick or close the panel.
         if (e.key === "Escape" && isComposing(e.nativeEvent)) e.stopPropagation();
@@ -453,7 +459,11 @@ export function MapViewer({
       }}
       onBlur={({ target }) => {
         // Leaving the window also blurs, but keeps the focus here for when you come back.
-        if (document.activeElement !== target) focused.current = null;
+        if (document.activeElement === target) return;
+        focused.current = null;
+        if (target !== viewer.current) return;
+        delete viewer.current.dataset.focusRest;
+        viewer.current.tabIndex = -1;
       }}
     >
       <div className="crt-map-toolbar">

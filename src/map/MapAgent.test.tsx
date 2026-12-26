@@ -138,6 +138,22 @@ async function commit(client: StudioClient) {
   const saved = { project_id: FAKE_PROJECT_ID, proposal_id: id };
   await act(async () => void (await client.invokeCommand("changes_commit", saved)));
 }
+/** Reads of someone that finish at once, which fill the history. */
+const readMany = (emit: Emit, count: number) =>
+  act(() => {
+    for (let i = 0; i < count; i++) {
+      const args = { schema_id: "people", entity_id: "lower:1" };
+      const result = { record: { schema_id: "people", id: "lower:1" } };
+      const done = {
+        turn_id: "t",
+        tool: "entity_get",
+        status: "completed",
+        arguments: args,
+        result,
+      };
+      emit("agent.tool_call", { ...done, call_id: `many-${i}` });
+    }
+  });
 const KEEPER = ["people", "lower:2"] as const;
 const ON_HOLD = ["people", "hold:1"] as const;
 
@@ -353,6 +369,211 @@ describe("What the agent looks at", () => {
     await onMap("Lower Stair");
   });
 
+  it.each([1440, 900])(
+    "goes back to who it names after the agent opened Changes, %i wide",
+    async (width) => {
+      window.innerWidth = width;
+      const { emit } = await startOnMap();
+      follow();
+      await pointTo(emit, ...KEEPER);
+      act(() => emit("ui.navigate", { pane: "changes" }));
+      if (panel() !== "Map panel") fireEvent.click(rail("Map"));
+      await onMap("Lower Stair");
+      await lookLeft();
+      expect(note()).toBe("The agent points to Keeper of the Lower Lantern Stair");
+      const was = view();
+      fireEvent.click(back() as HTMLElement);
+      await rest();
+      expect([panel(), note()]).toEqual(["Map panel", null]);
+      expect(view()).not.toBe(was);
+    },
+  );
+
+  it("stays with who it points to in view, whatever it wanted to open after that", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    fireEvent.click(button("Whole map"));
+    await pointTo(emit, ...KEEPER);
+    act(() => emit("ui.navigate", { pane: "changes" }));
+    expect(note()).toBe("Following is paused");
+    fireEvent.click(back() as HTMLElement);
+    await rest();
+    expect([panel(), note()]).toEqual(["Map panel", null]);
+  });
+
+  it.each([1440, 900])(
+    "says what Back to agent opens when that isn't on the map, %i wide",
+    async (width) => {
+      window.innerWidth = width;
+      const { emit } = await startOnMap();
+      follow();
+      const opens: [() => unknown, string, string][] = [
+        [() => act(() => emit("ui.navigate", { pane: "changes" })), "Changes", "Changes panel"],
+        [() => pointTo(emit, "enemies", "2"), "Enemies 2, in Records", "Records panel"],
+        [
+          () =>
+            act(() =>
+              emit("ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "0" }),
+            ),
+          "Enemies 0, in Records",
+          "Records panel",
+        ],
+      ];
+      for (const [step, name, opened] of opens) {
+        if (panel() !== "Map panel") fireEvent.click(rail("Map"));
+        await onMap("Lower Stair");
+        // It was opened, so the pause is over.
+        expect(note()).toBeNull();
+        fireEvent.click(button("Zoom in"));
+        await step();
+        expect(note()).toBe(`The agent points to ${name}`);
+        expect(status()).toBe(`The agent points to ${name}.Following the agent is paused.`);
+        fireEvent.click(back() as HTMLElement);
+        await waitFor(() => expect(panel()).toBe(opened));
+        // The keyboard goes along.
+        await waitFor(() => expect(document.activeElement?.id).toBe("ws-drawer"));
+      }
+    },
+  );
+
+  it.each([
+    ["a record", (emit: Emit) => pointTo(emit, "enemies", "2")],
+    ["another panel", (emit: Emit) => act(() => emit("ui.navigate", { pane: "changes" }))],
+    ["another map", (emit: Emit) => pointTo(emit, ...ON_HOLD)],
+  ])("keeps the way back to %s when you keep editing", async (_what, step) => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await changeSight();
+    fireEvent.click(button("Zoom in"));
+    await step(emit);
+    const was = note();
+    expect(was).toContain("The agent points to");
+    fireEvent.click(back() as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect([panel(), note(), pickedName()]).toEqual(["Map panel", was, "MOSS WARDEN"]);
+    expect(status()).toContain("Following the agent is paused.");
+    // Then nothing is asked twice, and it goes on.
+    fireEvent.click(back() as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() =>
+      expect([panel(), mapName()]).not.toEqual(["Map panel", "Map of Lower Stair"]),
+    );
+    await pointTo(emit, ...KEEPER);
+    await onMap("Lower Stair");
+  });
+
+  it("keeps your changes when Back to agent stays on this map", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await changeSight();
+    await lookLeft();
+    await pointTo(emit, ...KEEPER);
+    fireEvent.click(back() as HTMLElement);
+    await rest();
+    expect(note()).toBeNull();
+    expect(screen.getByText("1 change, not saved", { selector: "output" })).toBeTruthy();
+  });
+
+  it("goes on after Back to agent changed the map from the keyboard, until you use it there", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await pointTo(emit, ...ON_HOLD);
+    useKeyboard();
+    act(() => back()?.focus());
+    fireEvent.click(back() as HTMLElement);
+    await onMap("Hold");
+    // Another window has the keyboard for a while.
+    fireEvent.blur(document.activeElement as Element);
+    await pointTo(emit, ...KEEPER);
+    await onMap("Lower Stair");
+    await waitFor(() => expect(mark("Door")).toBeTruthy());
+    const viewer = screen.getByRole("region", { name: "Map viewer" });
+    act(() => mark("Door").focus());
+    // Only a place to rest, and no stop on the way for Tab.
+    expect(viewer.tabIndex).toBe(-1);
+    fireEvent.click(mark("Door"));
+    const through = await screen.findByRole("button", { name: "Go to Hold" });
+    act(() => through.focus());
+    fireEvent.click(through);
+    await onMap("Hold");
+    await rest();
+    expect(document.activeElement).toBe(viewer);
+    for (const [kind, id] of [KEEPER, ["enemies", "2"]] as const) {
+      await pointTo(emit, kind, id);
+      expect([panel(), mapName()]).toEqual(["Map panel", "Map of Hold"]);
+    }
+  });
+
+  it("keeps a place that arrives together with your message", async () => {
+    const { emit } = await startOnMap();
+    act(() => {
+      emit("agent.prompt", { turn_id: "t", text: "Go on" });
+      emit("agent.focus", { entity_type: "people", entity_id: "hold:1", summary: "" });
+    });
+    await rest();
+    expect(note()).toBe("The agent points to Hold, another map");
+  });
+
+  it.each(["agent.prompt", "agent.chat_cleared"])(
+    "forgets on %s what it wanted off the map",
+    async (kind) => {
+      const { emit } = await startOnMap();
+      follow();
+      for (const step of [
+        () => emit("ui.navigate", { pane: "changes" }),
+        () => emit("agent.focus", { entity_type: "enemies", entity_id: "2", summary: "" }),
+      ]) {
+        fireEvent.click(button("Zoom in"));
+        act(step);
+        await rest();
+        expect(note()).not.toBeNull();
+        act(() => emit(kind, { turn_id: "t", text: "Go on" }));
+        fireEvent.click(button("Zoom in"));
+        await rest();
+        expect([note(), status()]).toEqual([null, ""]);
+      }
+    },
+  );
+
+  it("goes on with nothing to go to when all the agent wanted was the map", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    act(() => emit("ui.navigate", { pane: "map" }));
+    expect(note()).toBe("Following is paused");
+    fireEvent.click(back() as HTMLElement);
+    expect([panel(), note()]).toEqual(["Map panel", null]);
+    await pointTo(emit, ...ON_HOLD);
+    await onMap("Hold");
+  });
+
+  it("keeps the way back to a record while you open another map", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    await pointTo(emit, "enemies", "2");
+    fireEvent.click(await waitFor(() => mark("Door")));
+    fireEvent.click(await screen.findByRole("button", { name: "Go to Hold" }));
+    await onMap("Hold");
+    expect(note()).toBe("The agent points to Enemies 2, in Records");
+  });
+
+  it("keeps the way back through a turn of any length", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    await pointTo(emit, "enemies", "2");
+    readMany(emit, 210);
+    expect(note()).toBe("The agent points to Enemies 2, in Records");
+    fireEvent.click(back() as HTMLElement);
+    expect(panel()).toBe("Records panel");
+  });
+
   it("goes back to who it names, also when the agent asked for the map after that", async () => {
     const { emit } = await startOnMap();
     follow();
@@ -444,7 +665,7 @@ describe("What the agent looks at", () => {
     await rest();
     expect([note(), back(), status()]).toEqual([null, null, ""]);
     await pointTo(emit, "enemies", "2");
-    expect([note(), status()]).toEqual(["Following is paused", "Following the agent is paused."]);
+    expect(note()).toBe("The agent points to Enemies 2, in Records");
     act(() => emit("agent.prompt", { turn_id: "t", text: "Go on" }));
     fireEvent.click(button("Zoom in"));
     await rest();
@@ -795,6 +1016,29 @@ describe("What the agent read", () => {
     finish(studio.emit);
     await waitFor(() => expect(links()).toHaveLength(4));
     expect(asked).toHaveLength(before);
+  });
+
+  it("still waits for the end of a turn that is longer than the history", async () => {
+    const asks = vi.fn();
+    const studio = await start((name, _params, usual) => {
+      if (name === "change_preview") asks();
+      return usual();
+    });
+    prompt(studio.emit);
+    readMany(studio.emit, 210);
+    await use(studio, "entity_get", person("lower:2"));
+    expect([asks.mock.calls.length, links().length]).toEqual([0, 0]);
+    finish(studio.emit);
+    await waitFor(() => expect(links()).toHaveLength(2));
+    expect(asks).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits for nothing when an agent reads after the turn is over", async () => {
+    const studio = await start();
+    prompt(studio.emit);
+    finish(studio.emit);
+    await use(studio, "entity_get", person("lower:2"));
+    await waitFor(() => expect(links()).toHaveLength(1));
   });
 
   it("shows no link while no read works, and doesn't keep asking", async () => {

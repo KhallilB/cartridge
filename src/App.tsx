@@ -43,13 +43,13 @@ import type { PickRom } from "./project/openProject";
 import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
-import { PANE_NAMES, lastAgentStep } from "./shell/agentPane";
+import { PANE_NAMES } from "./shell/agentPane";
 import { createFill, useFillRoom } from "./shell/fill";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { type EntitySelection, createStudioStore } from "./state/studioStore";
+import { type EntitySelection, createStudioStore, isAnswering } from "./state/studioStore";
 import { SlimAlert } from "./ui/SlimAlert";
 import { readSchemeOverride } from "./ui/schemePicker/SchemePicker";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
@@ -251,10 +251,10 @@ export function App({
   }, [agentPane, heldMap, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
-    (selection: EntitySelection) => {
+    (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
         store.selectEntity(selection);
-        openTool("entities", { focus: true });
+        openTool("entities", { focus: true, onShow });
       };
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
@@ -359,18 +359,14 @@ export function App({
     await reloadRef.current?.();
   };
 
-  const agentStep = useMemo(() => lastAgentStep(state.activity), [state.activity]);
-  const openAgentStep = () => {
-    if (!agentStep) return;
-    const record = agentStep.kind === "focus" ? agentStep.focus : agentStep.pane.record;
-    if (!record) {
-      if (agentStep.kind === "pane") openTool(agentStep.pane.tool, { focus: true });
-      return;
-    }
-    const { schemaId, entityId } = record;
-    const { selection } = state;
-    const isOpen = selection?.schemaId === schemaId && selection.entityId === entityId;
-    openEntity(isOpen ? selection : { schemaId, entityId, label: null });
+  /** Opens what the agent last showed off the map, once you agree to leave the map. */
+  const openForAgent = (onShow: () => void) => {
+    const { agentWants: pane } = state;
+    const record = pane ? pane.record : heldMap.store.getSnapshot().agentRecord;
+    if (record) {
+      const { schemaId, entityId } = record;
+      openEntity({ schemaId, entityId, label: null }, onShow);
+    } else if (pane) openTool(pane.tool, { focus: true, onShow });
   };
 
   const toggleFollow = () => {
@@ -490,6 +486,7 @@ export function App({
                   loadedRev={loadedRev}
                   schemas={ready.schemas}
                   activity={state.activity}
+                  isAnswering={isAnswering(state.turn)}
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
@@ -540,8 +537,8 @@ export function App({
                   openLook={openLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
-                  agentStep={agentStep}
-                  onBackElsewhere={openAgentStep}
+                  agentWants={state.agentWants}
+                  onBackElsewhere={openForAgent}
                   onLoadLatest={
                     canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
                   }

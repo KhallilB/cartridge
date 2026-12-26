@@ -1,8 +1,6 @@
 import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import type { AgentFocus } from "../approvals/model";
 import type { StudioClient } from "../ipc/client";
-import type { StudioEvent } from "../ipc/types";
-import { isFreshStart } from "../shell/agentPane";
 import type { WorkspaceLayout } from "../shell/useWorkspaceLayout";
 import type { StudioState } from "../state/studioStore";
 import type { MapLook } from "./look";
@@ -17,7 +15,7 @@ export interface AgentLookOptions {
   readonly hasMaps: boolean;
   readonly state: Pick<
     StudioState,
-    "agentFocus" | "agentPane" | "followAgent" | "selection" | "activity"
+    "agentFocus" | "agentPane" | "followAgent" | "selection" | "turn"
   >;
   readonly store: MapStore;
   readonly layout: Pick<WorkspaceLayout, "wide" | "tool" | "drawerOpen" | "openTool">;
@@ -29,9 +27,6 @@ export interface AgentLookOptions {
   /** Opens what isn't on a map. */
   readonly onRecord: (focus: AgentFocus) => void;
 }
-
-const lastOf = (activity: readonly StudioEvent[], is: (event: StudioEvent) => boolean) =>
-  activity.reduce((last, event) => (is(event) ? event.seq : last), 0);
 
 /** Finds where the agent looks, tells the map, and goes there while the agent is followed.
  * Returns what tells the record that following would open now, if there is one. */
@@ -96,7 +91,9 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     const arrive = (place: Omit<AgentLook, "seq"> | null) => {
       const look = place && { ...place, seq };
       found.current = { focus, look };
-      store.dispatch({ type: "agentLook", look });
+      store.dispatch(
+        look ? { type: "agentLook", look } : { type: "agentLook", look, record: focus },
+      );
       go(hasMoved);
     };
     if (!hasMaps) return arrive(null);
@@ -110,12 +107,12 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     return cancel.current;
   }, [client, projectId, hasMaps, store, seq]);
 
-  const start = lastOf(state.activity, isFreshStart);
+  const { prompt, cleared } = state.turn;
+  const start = Math.max(prompt, cleared);
   useEffect(() => {
-    if (start === 0 || (latest.current.state.agentFocus?.seq ?? 0) > start) return;
+    if ((latest.current.state.agentFocus?.seq ?? 0) > start) return;
     cancel.current();
     found.current = null;
-    waits.current = null;
     store.dispatch({ type: "agentLook", look: null });
   }, [start, store]);
 
@@ -131,7 +128,6 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     go(watchYou());
   }, [state.followAgent, store]);
 
-  const prompt = lastOf(state.activity, ({ kind }) => kind === "agent.prompt");
   useEffect(() => {
     if (prompt > 0) store.dispatch({ type: "resumeAgent" });
   }, [prompt, store]);

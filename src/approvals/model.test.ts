@@ -298,9 +298,21 @@ describe("parseAgentFocusPayload", () => {
       schemaId: "rom_sections",
       entityId: "hdr-title",
       summary: "Inspecting title block",
+      square: null,
       seq: 7,
       timestampMs: 12345,
     });
+  });
+
+  it("reads a square, and leaves out half of one or one that can't be", () => {
+    const squareOf = (more: object) => {
+      const focus = { entity_type: "halls", entity_id: "7", summary: "", ...more };
+      const res = parseAgentFocusPayload(focus, 1, 0);
+      return res.ok && res.value.square;
+    };
+    expect(squareOf({ x: 0, y: 11 })).toEqual({ x: 0, y: 11 });
+    for (const half of [{ x: 3 }, { y: 3 }, { x: 3, y: null }, { x: -1, y: 2 }, { x: "3", y: 2 }])
+      expect(squareOf(half)).toBeNull();
   });
 
   it("rejects missing or blank identifiers", () => {

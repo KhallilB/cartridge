@@ -1160,6 +1160,7 @@ describe("SchemaInspector", () => {
             schemaId: "trainers",
             entityId: "trainer-1",
             summary: "",
+            square: null,
             seq,
             timestampMs: 1,
           }}

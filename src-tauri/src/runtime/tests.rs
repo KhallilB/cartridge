@@ -594,6 +594,78 @@ async fn ordered_studio_event_stream_emits_monotonic_seqs_and_exact_kinds() {
     assert!(rx.try_recv().is_err(), "no extra events expected");
 }
 
+fn focus_on(extra: Value) -> Value {
+    let mut params = json!({
+        "project_id": "proj-1",
+        "entity_type": "halls",
+        "entity_id": "7",
+        "summary": "A free spot by the door"
+    });
+    for (name, value) in extra.as_object().into_iter().flatten() {
+        params[name] = value.clone();
+    }
+    params
+}
+
+#[tokio::test]
+async fn agent_focus_carries_a_square() {
+    let (_dir, reg, ctx) = setup_runtime("focus-square").await;
+    let mut rx = ctx.events.subscribe();
+    let params = focus_on(json!({"x": 0, "y": 11}));
+    reg.dispatch("agent_focus", params, &ctx)
+        .await
+        .expect("agent_focus");
+    let event = rx.try_recv().expect("agent.focus");
+    assert_eq!(
+        event.payload,
+        json!({
+            "entity_type": "halls",
+            "entity_id": "7",
+            "summary": "A free spot by the door",
+            "x": 0,
+            "y": 11
+        })
+    );
+}
+
+#[tokio::test]
+async fn agent_focus_refuses_half_a_square() {
+    let (_dir, reg, ctx) = setup_runtime("focus-half").await;
+    let mut rx = ctx.events.subscribe();
+    let together = "x and y must be given together";
+    for (half, reason) in [
+        (json!({"x": 3}), together),
+        (json!({"y": 3}), together),
+        (json!({"x": 3, "y": null}), together),
+        (json!({"x": 3, "y": -1}), "invalid value"),
+        (json!({"x": 3, "y": 1.5}), "invalid type"),
+    ] {
+        let err = reg.dispatch("agent_focus", focus_on(half), &ctx).await;
+        let err = err.expect_err(reason);
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        assert!(err.to_string().contains(reason), "{err}");
+    }
+    assert!(rx.try_recv().is_err(), "a refused call points at nothing");
+}
+
+#[tokio::test]
+async fn agent_focus_without_a_square_is_unchanged() {
+    let (_dir, reg, ctx) = setup_runtime("focus-plain").await;
+    let mut rx = ctx.events.subscribe();
+    reg.dispatch("agent_focus", focus_on(json!({})), &ctx)
+        .await
+        .expect("agent_focus");
+    let event = rx.try_recv().expect("agent.focus");
+    assert_eq!(
+        event.payload,
+        json!({
+            "entity_type": "halls",
+            "entity_id": "7",
+            "summary": "A free spot by the door"
+        })
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_event_publishers_deliver_strictly_monotonic_sequences() {
     let bus = EventBus::new(512);

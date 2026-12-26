@@ -36,18 +36,11 @@
           player.menu.close()
         }
       }
+      // For the looks of it, with none of the buttons below.
+      if CommandLine.arguments.contains("-attached") { Color.clear.allowsHitTesting(false).task { attach() } }
       if CommandLine.arguments.contains("-pretend-controller") {
         HStack {
-          Button("Attach") {
-            let configuration = GCVirtualController.Configuration()
-            configuration.elements = [
-              GCInputDirectionPad, GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputRightShoulder,
-              GCInputLeftTrigger,
-            ]
-            configuration.isHidden = true
-            controller = GCVirtualController(configuration: configuration)
-            controller?.connect()
-          }
+          Button("Attach") { attach() }
           Button("Hold Right") { controller?.setPosition(CGPoint(x: 1, y: 0), forDirectionPadElement: GCInputDirectionPad) }
           Button("Detach") { controller?.disconnect() }
           Button("Detach when away") { leavesWhenAway = true }
@@ -93,6 +86,16 @@
           }
         }
       }
+    }
+
+    private func attach() {
+      let configuration = GCVirtualController.Configuration()
+      configuration.elements = [
+        GCInputDirectionPad, GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputRightShoulder, GCInputLeftTrigger,
+      ]
+      configuration.isHidden = true
+      controller = GCVirtualController(configuration: configuration)
+      controller?.connect()
     }
 
     private func after(_ work: @escaping @MainActor () -> Void) {

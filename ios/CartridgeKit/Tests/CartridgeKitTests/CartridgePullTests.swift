@@ -151,6 +151,8 @@ private struct Dice: RandomNumberGenerator {
     #expect(play(&frames, from: 40).first?.seat == 1)
     frames.move(.pressIn)
     let home = play(&frames, from: 50)
+    frames.move(.pullOut)
+    #expect(play(&frames, from: 60).first?.seat == 1)
     #expect(home.first?.seat == 2 && home.first?.isHome == true)
   }
 
@@ -161,10 +163,11 @@ private struct Dice: RandomNumberGenerator {
     var moves: [CartridgeMove] = []
     for step in 0..<400 {
       let move: CartridgeMove =
-        switch Int.random(in: 0..<8, using: &random) {
+        switch Int.random(in: 0..<9, using: &random) {
         case 0...3: .drag(lift: Double.random(in: 0...2.25, using: &random))
         case 4, 5: .drop
         case 6: .cancel
+        case 7: .pullOut
         default: Bool.random(using: &random) ? .tap : .pressIn
         }
       moves.append(move)

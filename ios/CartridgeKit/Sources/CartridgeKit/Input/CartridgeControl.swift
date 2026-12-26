@@ -70,6 +70,13 @@ import Observation
     move(.pressIn)
   }
 
+  /// Without a drag.
+  public func pullOut() {
+    guard !isOut, !isAsking() else { return }
+    pull = nil
+    move(.pullOut)
+  }
+
   /// What VoiceOver does with it.
   public func activate() {
     guard !isOut else { return pressIn() }

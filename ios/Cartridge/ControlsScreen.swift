@@ -8,6 +8,15 @@ extension Color {
     blue: Double(Scheme.all[0].film.z))
 }
 
+extension View {
+  /// White words on the body's own teal, solid so that they can be read over any picture.
+  func slab() -> some View {
+    let body = Scheme.all[0].body
+    return buttonStyle(.borderedProminent).controlSize(.large)
+      .tint(Color(.sRGBLinear, red: Double(body.x), green: Double(body.y), blue: Double(body.z)))
+  }
+}
+
 /// The Controls screen, over the game or the whole screen. `ControlsMenu` decides what is on it.
 struct ControlsScreen: View {
   let menu: ControlsMenu
@@ -24,7 +33,7 @@ struct ControlsScreen: View {
         Text("Controls").font(.headline).lineLimit(1).minimumScaleFactor(0.5).accessibilityAddTraits(.isHeader)
         Spacer()
         let done = Button("Done") { menu.close() }.lineLimit(1).fixedSize()
-        marked(.done, done.buttonStyle(.bordered).controlSize(.large)).layoutPriority(1)
+        marked(.done, done.slab()).layoutPriority(1)
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 4)
@@ -58,7 +67,7 @@ struct ControlsScreen: View {
       // The tests' own controller buttons lie along the top and bottom.
       .padding(isAttached ? PretendController.clearance : EdgeInsets())
     #endif
-    .background(.black.opacity(0.94))
+    .background(.black)
     .tint(.lead)
   }
 
@@ -99,7 +108,7 @@ struct ControlsScreen: View {
         menu.focus = row
         menu.reset()
       }
-      marked(row, reset.buttonStyle(.bordered).controlSize(.large))
+      marked(row, reset.slab())
     // It stays at the top, above what scrolls.
     case .done: EmptyView()
     }
@@ -120,9 +129,10 @@ struct ControlsScreen: View {
   @ViewBuilder private func change(_ job: ControllerMap.Job) -> some View {
     let title = ControlsMenu.title(job)
     if menu.waiting == job {
-      HStack {
+      let place = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+      place {
         Text("Press a button for \(title)").frame(maxWidth: .infinity, alignment: .leading)
-        Button("Cancel") { menu.cancel() }.buttonStyle(.bordered).controlSize(.large)
+        Button("Cancel") { menu.cancel() }.slab()
       }
     } else {
       let button = menu.button(for: job)
@@ -131,14 +141,16 @@ struct ControlsScreen: View {
       } label: {
         HStack {
           Text(title).frame(maxWidth: .infinity, alignment: .leading)
-          mark(button)
+          // Apple's audit calls a symbol inside a Text cut off.
+          if let button, let symbol = menu.controller?.marks[button] { Image(systemName: symbol) } else { mark(button) }
         }
         .frame(minHeight: 44)
         .contentShape(.rect)
       }
       .buttonStyle(.plain)
       .accessibilityLabel(title)
-      .accessibilityValue(button.map(menu.name) ?? "No button")
+      // VoiceOver says "button" for the row itself.
+      .accessibilityValue(button.map { menu.name($0).replacing(" Button", with: "") } ?? "None")
     }
   }
 

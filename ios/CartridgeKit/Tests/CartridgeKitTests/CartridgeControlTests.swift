@@ -94,6 +94,23 @@ import Testing
     }
   }
 
+  @Test func withoutADragItComesOutPausesAndIsPressedIn() {
+    let hand = Hand()
+    hand.control.pullOut()
+    #expect(hand.control.isOut && hand.control.isUp && hand.outs == 1)
+    #expect(hand.drawn.cartridge.lift == 0, "it rises from where it is")
+    hand.play()
+    #expect(hand.drawn.cartridge.lift == 1 && hand.questions == 0)
+    hand.control.pullOut()
+    #expect(hand.outs == 1, "it is out already")
+    hand.control.activate()
+    hand.play()
+    #expect(!hand.control.isOut && hand.questions == 1 && hand.knocks == 1)
+    hand.isAsking = true
+    hand.control.pullOut()
+    #expect(!hand.control.isOut, "not under the question")
+  }
+
   @Test func aCartridgeTakenHoldOfAsItLandsStaysIn() {
     let hand = Hand()
     hand.pullOut()

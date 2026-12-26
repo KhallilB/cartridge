@@ -13,7 +13,7 @@ struct GameScreen: View {
       case .failed(let words):
         VStack(spacing: 20) {
           Text(words).multilineTextAlignment(.center)
-          Button("Try again") { Task { await player.open() } }.buttonStyle(.borderedProminent)
+          Button("Try again") { Task { await player.open() } }.slab()
           #if DEBUG
             RunningLinks(player: player)
           #endif
@@ -34,6 +34,7 @@ private struct OpenGame: View {
   let picture: GamePicture
   @State private var areKeysDown = false
   @Environment(\.dynamicTypeSize) private var textSize
+  @Environment(\.isCalm) private var isCalm
   private var isAttached: Bool { player.controllers.active != nil }
 
   var body: some View {
@@ -57,7 +58,7 @@ private struct OpenGame: View {
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(
           player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
-          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen, isCovered: isCovered)
+          isMenuOpen: player.menu.isOpen, isCovered: isCovered)
         GameView(picture: picture, frame: frame, report: report)
         Group {
           // As it comes out, the game's screen goes dark.
@@ -82,7 +83,10 @@ private struct OpenGame: View {
         player.menu.room = ControlsMenu.Room(layout)
       }
     }
-    .animation(.easeOut(duration: 0.2), value: player.cartridge.isUp)
+    #if DEBUG
+      .transaction { if $0.animation != nil { player.fades += 1 } }
+    #endif
+    .animation(isCalm ? nil : .easeOut(duration: 0.2), value: player.cartridge.isUp)
     .onChange(of: isAttached) { player.cartridge.controllerChanged() }
     .onChange(of: player.controls.settings.haptics) { player.haptics.isOn = $1 }
     .alert(
@@ -107,6 +111,7 @@ private struct OpenGame: View {
     }
     #if DEBUG
       .overlay { PretendController(player: player) }
+      .overlay { PretendVoiceOver() }
     #endif
   }
 
@@ -127,11 +132,12 @@ private struct OpenGame: View {
       }
       .multilineTextAlignment(.center)
       .minimumScaleFactor(0.4)
-      .padding(.horizontal, 8)
+      .padding(8)
+      .background(.black, in: .rect(cornerRadius: 12))
       .accessibilityElement(children: .combine)
       .allowsHitTesting(false)
       if player.canOpenControls {
-        Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large).tint(.lead)
+        Button("Controls") { player.menu.open() }.slab()
           .layoutPriority(1)
       }
     }
@@ -150,13 +156,17 @@ private struct OpenGame: View {
     reason == .controllerLeft ? "Paused. Your controller disconnected." : "Paused"
   }
 
+  /// Large words take the game's whole area, and scroll there.
   private func news(_ notice: GameSession.Notice) -> some View {
-    HStack {
-      Text(words(notice)).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
-      Button("OK") { session.dismiss(notice) }.buttonStyle(.borderedProminent)
+    let isLarge = textSize.isAccessibilitySize
+    let place = isLarge ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout())
+    let message = Text(words(notice)).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+    return place {
+      if isLarge { ScrollView { message } } else { message }
+      Button("OK") { session.dismiss(notice) }.slab()
     }
     .padding(12)
-    .background(.black.opacity(0.9), in: .rect(cornerRadius: 12))
+    .background(.black, in: .rect(cornerRadius: 12))
     .padding(8)
   }
 

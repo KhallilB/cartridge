@@ -73,6 +73,11 @@ final class PlayTests: XCTestCase {
     app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
   }
 
+  /// By its upper edge, as the pretend controller's own buttons can lie over the rest of it.
+  @MainActor func dismissTheMessage() {
+    app.buttons["OK"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+  }
+
   // MARK: Playing
 
   @MainActor func testHoldingRightOnTheScreenMovesTheDot() {
@@ -652,7 +657,7 @@ final class PlayTests: XCTestCase {
     app.buttons["Start again"].tap()
     wait("the game starts from its beginning") { self.report("x") == middle }
     XCTAssert(text("Your save was damaged").exists)
-    app.buttons["OK"].tap()
+    dismissTheMessage()
     XCTAssert(text("Your save was damaged").waitForNonExistence(timeout: 60))
     waitUntilPlaying()
   }

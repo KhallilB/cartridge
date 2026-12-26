@@ -361,6 +361,14 @@ This is a requirement, not left to the builder. Two clocks that run freely drift
 
 VoiceOver names every control and reads suggestions as "Moves, was 2, now 4". Text outside the drawn keys follows the system text size. State is never shown by colour alone. Every drag has a button that does the same.
 
+- **Keys:** each is a button that says when it is held. A double tap presses it once, for 80 ms, so the game can't miss it. A double tap that stays holds it for as long. Its action, "Hold", keeps it down without a finger, and "Let go" or another double tap ends that.
+- Of two opposite directions only the newest is held. A thumb on the other one goes first while it is there.
+- A held key never sticks. A pause, leaving the app, Controls, the cartridge coming out, starting again, and a controller coming or going all let go of it.
+- **D-pad:** it takes direct touch, so a thumb slides on it as it does without VoiceOver. Its four directions are still found by name, for Voice Control, Switch Control and a keyboard too.
+- **Cartridge:** a double tap asks whether to start again, or presses in one that is out. Its action pulls it out or presses it in, so nobody has to drag.
+- Words over the game have at least 4.5 to 1 contrast, whatever the game shows. Buttons there are white on the body's solid teal.
+- Increase Contrast shows the flat controller, and so does a phone that can't draw the finished one.
+
 ## How good it has to be
 
 Measured on a real iPhone in a release build. The simulator proves behaviour, not speed.

@@ -73,6 +73,8 @@ import SwiftUI
   }
 
   init() {
+    // Its words follow the text size only as it opens.
+    UILabel.appearance(whenContainedInInstancesOf: [UIAlertController.self]).adjustsFontForContentSizeCategory = true
     // Fingers that iOS reports together are seen in one turn of the main queue.
     haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
     let sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime())) }
@@ -217,7 +219,15 @@ import SwiftUI
     onKeys()
   }
 
-  /// Fingers, a controller and a keyboard together.
+  /// VoiceOver's double tap. Like a finger's, it plays on after a pause.
+  func tap(_ key: KeySet) { press { $0.tap(key, at: CACurrentMediaTime()) } }
+
+  /// VoiceOver's "Hold" and "Let go". Only a game being played has keys to hold.
+  func keep(_ key: KeySet, _ isHeld: Bool) {
+    if isPlaying { press { $0.keep(key, isHeld) } } else { playOn() }
+  }
+
+  /// Fingers, VoiceOver, a controller and a keyboard together.
   var input: InputMixer { session?.input ?? InputMixer() }
 
   var heldKeys: KeySet {
@@ -272,7 +282,9 @@ import SwiftUI
   }
 
   #if DEBUG
-    @ObservationIgnored weak var controllerPicture: ControllerPicture?
+    @ObservationIgnored var controllerReport: () -> String = { "" }
+    /// How often the screens over the game were told to animate.
+    @ObservationIgnored var fades = 0
 
     @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
 
@@ -285,9 +297,8 @@ import SwiftUI
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
-      let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) a=\(picture.picturesWithA) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " blocks=\(picture.blocks) \(controllerReport()) fades=\(fades) peeks=\(cartridge.timesShown)"
         + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
         + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"

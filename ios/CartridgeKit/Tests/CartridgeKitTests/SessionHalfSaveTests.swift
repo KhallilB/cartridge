@@ -323,6 +323,28 @@ private let good: [UInt8] = [0x11, 0x11], half: [UInt8] = [0x22, 0x11], whole: [
     #expect(folder.names == ["save"])
   }
 
+  @Test func aGoodSaveKeptAlreadyNeverStopsTheNextWrite() async throws {
+    let screen = try await openMidSave()
+    let inTheWay = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    stop(screen, byLeaving: false)
+    #expect(try bytes(in: "save") == good)
+    try FileManager.default.removeItem(at: inTheWay)
+    try await goOn(screen)
+    stop(screen, byLeaving: false)
+    #expect(try bytes(in: "save") == half)
+    #expect(try bytes(in: "save.before") == good)
+  }
+
+  @Test func aRescuedSaveIsNotWrittenBesideANewMoment() async throws {
+    try writeAsIfKilled(after: .moment)
+    let screen = try open(otherVersion)
+    let rescued = folder.bytes("save")
+    try await screen.play()
+    stop(screen, byLeaving: false)
+    #expect(folder.bytes("save") == rescued)
+  }
+
   @Test func theOlderSaveIsNeverUsedByItself() throws {
     try folder.files.write(save: save(0x11, 0x11), number: 7)
     let place = folder.url.appending(path: "save"), before = folder.url.appending(path: "save.before")

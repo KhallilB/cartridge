@@ -348,6 +348,40 @@ let neverSettles = Data(
     #expect(try onDisk().save?[1] == 0x22)
   }
 
+  @Test func aLookDuringAWriteIsLeftForTheNextOne() async throws {
+    let screen = try open()
+    screen.session.resume()
+    screen.session.input.touch(.a, at: 0)
+    try await screen.play(5)
+    let gate = blockQueue()
+    try await screen.playToTheNextLook()
+    try await screen.playToTheNextLook()
+    gate.signal()
+    queue.sync {}
+    #expect(folder.names.isEmpty, "one look was taken, so nothing has agreed yet")
+  }
+
+  @Test func writingTheSaveAgainNeverBringsBackADismissedWarning() async throws {
+    let game = Data(pokeGame(atBoot: [Poke(1, 0x11)], onA: [Poke(1, 0x22)]))
+    let screen = PretendScreen(try GameSession(game: game, files: folder.files, savesOn: queue))
+    let momentNew = folder.url.appending(path: "moment.new"), saveNew = folder.url.appending(path: "save.new")
+    try FileManager.default.createDirectory(at: momentNew, withIntermediateDirectories: true)
+    screen.session.resume()
+    try await screen.play(5)
+    screen.session.pause(.person)
+    try await waitUntil { screen.session.notice == .notKept }
+    try FileManager.default.createDirectory(at: saveNew, withIntermediateDirectories: true)
+    screen.session.resume()
+    screen.session.input.touch(.a, at: screen.time)
+    try await playUntilKept(screen)
+    await Task { @MainActor in }.value
+    screen.session.dismiss(.notKept)
+    try FileManager.default.removeItem(at: saveNew)
+    try await playUntilKept(screen)
+    await Task { @MainActor in }.value
+    #expect(screen.session.notice == nil)
+  }
+
   @Test func aSaveThatNeverSettlesIsWrittenAtTheFifthLook() async throws {
     let screen = PretendScreen(try GameSession(game: neverSettles, files: folder.files, savesOn: queue))
     screen.session.resume()

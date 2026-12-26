@@ -9,10 +9,10 @@ import {
   squareRect,
   within,
 } from "./camera";
-import { markRect, placeRect, spriteRect } from "./hit";
-import { type MapLook, type MapMark, type Square, reachSquares } from "./look";
+import { markRect, placeRect, spriteRect, withSprite } from "./hit";
+import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import type { Lit } from "./place";
+import { type Lit, sameSquare } from "./place";
 
 const canvasOf = (width: number, height: number) =>
   Object.assign(document.createElement("canvas"), { width, height });
@@ -127,6 +127,24 @@ export type EdgeArrow = Readonly<{ x: number; y: number; angle: number }>;
 /** How large the disc of an edge arrow is, from its middle. */
 export const ARROW_PX = 13;
 
+/** Someone as a suggestion would have them. */
+export interface Suggested {
+  readonly from: Square | null;
+  readonly to: Square | null;
+  readonly mark: MapMark;
+  readonly sprite: HTMLCanvasElement | undefined;
+  /** How much of it is there, from 0 to 1. */
+  readonly by: number;
+  /** Pointed at, so it goes over the others and isn't dimmed. */
+  readonly isBright: boolean;
+  /** How many others have their outline around the same square, inside this one. */
+  readonly nth: number;
+}
+/** How far out the outline of a suggestion is past what is there, and how far apart two are. */
+const [OUTLINE_PX, APART_PX] = [3, 5];
+/** As many boxes go around each other on one square. Two say that there are several. */
+const MOST_NESTED = 2;
+
 interface Painted {
   /** How far from their square whoever is picked still is, in squares. */
   readonly lag?: Square | undefined;
@@ -140,8 +158,21 @@ interface Painted {
   readonly dim?: Readonly<{ rect: Rect; by: number }> | undefined;
   /** What the agent read last, and how much of its ring is there, from 0 to 1. */
   readonly read?: Readonly<{ at: MapMark | Square; by: number }> | undefined;
+  /** What waits for an answer. */
+  readonly suggested?: readonly Suggested[] | undefined;
   /** Points to what the agent means, while that is out of view. */
   readonly arrow?: EdgeArrow | undefined;
+}
+
+/** How a path is drawn: how much of it, how wide its dots are, and how far it ends from a square. */
+interface PathStyle {
+  readonly by: number;
+  readonly wide: number;
+  /** Of whoever stands at its end, in the map's own pixels. */
+  readonly high: number;
+  readonly gap: number;
+  /** Only the outline of its point, as nothing is decided. */
+  readonly isClear?: boolean;
 }
 
 /** White on a dark disc, as it can lie over any art and any person. */
@@ -175,7 +206,16 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
-  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past, arrow, read }: Painted = {},
+  {
+    lag = { x: 0, y: 0 },
+    lit = [],
+    size = clear,
+    dim,
+    past,
+    arrow,
+    read,
+    suggested = [],
+  }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -295,28 +335,30 @@ export function paintMap(
     ctx.globalAlpha = 1;
   };
   /** Dots across, then down, and a point at the new place. A line of sight is never dotted. */
-  const paintPath = ({ ghost, to }: Move) => {
+  const paintPath = (
+    { ghost, to }: Pick<Move, "to"> & { readonly ghost: Square },
+    { by, wide, high, gap, isClear = false }: PathStyle,
+  ) => {
     const [across, down] = [Math.sign(to.x - ghost.x), Math.sign(to.y - ghost.y)];
     const [firstX, firstY] = across ? [across, 0] : [0, down];
     const [lastX, lastY] = down ? [0, down] : [across, 0];
     // From above, the point would be behind the head of whoever stands there.
-    const head = picked && down > 0 ? markRect(picked, scene.sprites).h / METATILE_PX : 1;
+    const head = down > 0 ? high / METATILE_PX : 1;
     const start = [left(ghost.x + 0.5 + firstX / 2), top(ghost.y + 0.5 + firstY / 2)] as const;
     const end = [left(to.x + 0.5 - lastX / 2), top(to.y + 0.5 - lastY * (head - 0.5))] as const;
     const from = across && down ? ([end[0], start[1]] as const) : start;
     const whole = (end[0] - from[0]) * lastX + (end[1] - from[1]) * lastY;
-    // Up to the ring of whoever stands there, which is painted over it.
-    const length = Math.max(0, whole - PICK_PX - 2);
+    const length = Math.max(0, whole - gap);
     const along = (by: number, aside = 0) =>
       [from[0] + lastX * by + lastY * aside, from[1] + lastY * by + lastX * aside] as const;
-    ctx.globalAlpha = shows;
+    ctx.globalAlpha = by;
     ctx.beginPath();
     ctx.moveTo(...start);
     ctx.lineTo(...from);
     ctx.lineTo(...along(Math.max(0, length - TIP_PX)));
     ctx.lineCap = "round";
     ctx.setLineDash([0.1, DOTS_PX]);
-    edged(ctx, LIGHT, lit.includes("place") ? 5 : 3, () => ctx.stroke());
+    edged(ctx, LIGHT, wide, () => ctx.stroke());
     ctx.setLineDash([]);
     ctx.lineCap = "butt";
     ctx.beginPath();
@@ -326,7 +368,7 @@ export function paintMap(
     ctx.closePath();
     edged(ctx, LIGHT, 1, () => ctx.stroke());
     ctx.fillStyle = "white";
-    ctx.fill();
+    if (!isClear) ctx.fill();
     ctx.globalAlpha = 1;
   };
   /** An empty box where they will be. */
@@ -411,6 +453,43 @@ export function paintMap(
     edged(ctx, "white", 1.5, () => ctx.stroke());
     ctx.globalAlpha = 1;
   };
+  /** Dashed and never filled, as nothing is decided. Past every ring that is on that square. */
+  const paintSuggested = (each: Suggested) => {
+    const { from, to, mark, sprite, by, isBright, nth } = each;
+    // The same faint path or ghost again and again would look bright.
+    const isAgain =
+      !isBright &&
+      suggested
+        .slice(0, suggested.indexOf(each))
+        .some((other) => markKey(other.mark) === markKey(mark) && sameSquare(other.mark, mark));
+    const isOwn = isOn(mark, picked) || isOn(mark, move?.ghost);
+    const ring = isOn(mark, focused) ? RINGS_PX : isOwn ? PICK_PX + 2 : 0;
+    const out = ring + OUTLINE_PX + Math.min(nth, MOST_NESTED - 1) * APART_PX;
+    const rect = withSprite(mark, sprite);
+    if (from && to && !isAgain && !sameSquare(from, to))
+      paintPath({ ghost: from, to }, { by, wide: 2, high: rect.h, gap: out + 2, isClear: true });
+    // Over someone who stands there, it would only blur the two until it is pointed at.
+    const there = scene.marks.find((other) => isOn(mark, other));
+    if (sprite && to && !isAgain && (!there || (isBright && scene.sprites.get(there) !== sprite))) {
+      ctx.globalAlpha = 0.7 * by;
+      ctx.drawImage(sprite, ...onCanvas(spriteRect(mark, sprite)));
+    }
+    const [x, y, w, h] = onCanvas(rect, out);
+    const dash = Math.min(6, Math.max(2, Math.min(w, h) / 6));
+    ctx.globalAlpha = by;
+    ctx.setLineDash([dash, dash * 0.8]);
+    const isLeftOut = nth >= MOST_NESTED && !isBright;
+    if (!isLeftOut) edged(ctx, "white", 1 + 1.5 * by, () => ctx.strokeRect(x, y, w, h));
+    if (!to && !isLeftOut) {
+      // Struck out, as it takes them away.
+      ctx.beginPath();
+      ctx.moveTo(x, y + h);
+      ctx.lineTo(x + w, y);
+      edged(ctx, "white", 1 + 1.5 * by, () => ctx.stroke());
+    }
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  };
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
@@ -418,6 +497,8 @@ export function paintMap(
   if (ghost) paintGhost(ghost);
   for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
   for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
+  const isOver = (each: Suggested) => each.isBright || (!each.to && isOn(each.mark, picked));
+  for (const each of suggested) if (!isOver(each)) paintSuggested(each);
   paintDim();
   if (focused !== picked) paintFocus();
   // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
@@ -428,11 +509,16 @@ export function paintMap(
   stay();
   if (move && !isNear(move.to)) paintGoal(move.to);
   if (ghost) paintCorners(ghost);
-  if (way) paintPath(way);
+  if (way) {
+    // Up to the ring of whoever stands there, which is painted over it.
+    const own = { by: shows, wide: lit.includes("place") ? 5 : 3, gap: PICK_PX + 2 };
+    paintPath(way, { ...own, high: picked ? markRect(picked, scene.sprites).h : METATILE_PX });
+  }
   follow();
   if (picked) paintMark(picked);
   if (focused === picked) paintFocus();
   stay();
+  for (const each of suggested) if (isOver(each)) paintSuggested(each);
   // The square itself, over whoever stands there.
   const square = move?.to ?? picked;
   if (square && lit.includes("place"))

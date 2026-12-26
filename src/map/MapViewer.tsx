@@ -10,13 +10,19 @@ import {
   useRef,
   useState,
 } from "react";
+import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustments";
 import { SaveFooter } from "../inspector/SaveFooter";
 import type { InspectorNotice } from "../inspector/SchemaInspector";
 import { resolveEditCapability } from "../inspector/model";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { type EntitySummary, parseEntitySearchResponse, parseErrorPayload } from "../ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema, StudioEvent } from "../ipc/types";
+import type {
+  CapabilityDescriptor,
+  EntitySchema,
+  ProposalSummary,
+  StudioEvent,
+} from "../ipc/types";
 import { SearchableList } from "../outcome/ValueRow";
 import type { RecordRef } from "../outcome/model";
 import { useSlow } from "../outcome/useSlow";
@@ -28,7 +34,7 @@ import { isComposing } from "../shell/useShortcuts";
 import type { EntitySelection } from "../state/studioStore";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { formatVersionLabel } from "../ui/versionLabel";
-import { AgentNote, AgentStatus } from "./AgentNote";
+import { AgentNote, AgentStatus, SuggestedStatus } from "./AgentNote";
 import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
@@ -40,10 +46,12 @@ import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
+import { useMapSuggestions } from "./useMapSuggestions";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
+const NO_PROPOSALS: readonly ProposalSummary[] = [];
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
 const EDITOR = ".crt-map-editor, .crt-map-foot > *";
 const OFF = {
@@ -136,6 +144,9 @@ export interface MapViewerProps {
   readonly isFollowed?: boolean;
   /** Tells what the agent reads. */
   readonly activity?: readonly StudioEvent[];
+  /** Every suggestion of the project, and what the person changed in each. */
+  readonly proposals?: readonly ProposalSummary[];
+  readonly adjustments?: AdjustmentStore;
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
   /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
@@ -159,6 +170,8 @@ export function MapViewer({
   openLook,
   isFollowed = false,
   activity = NO_ACTIVITY,
+  proposals = NO_PROPOSALS,
+  adjustments: shared,
   agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
@@ -269,13 +282,17 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
+  const current = rev === headRev ? read : null;
   useLayoutEffect(() => {
     if (!openLook) return;
-    openLook.current = rev === headRev ? read : null;
+    openLook.current = current;
     return () => {
       openLook.current = null;
     };
-  }, [openLook, read, rev, headRev]);
+  }, [openLook, current]);
+  const adjustments = useAdjustmentStore(shared);
+  const project = { client, projectId, headRev, schemas };
+  const suggested = useMapSuggestions({ ...project, proposals, adjustments, look: current });
   const sides = useMemo(() => {
     const mark = read?.marks.find((mark) => markKey(mark) === pickedKey);
     return mark ? sidesOf(mark, place, draft, rev) : null;
@@ -540,6 +557,7 @@ export function MapViewer({
       </div>
 
       <AgentStatus {...agent} />
+      <SuggestedStatus suggested={suggested} />
       {listError ? (
         <p className="wb-empty" role="alert">
           The map list can't be loaded: {listError}
@@ -576,6 +594,7 @@ export function MapViewer({
             store={store}
             space={space}
             read={reading}
+            suggested={suggested}
             note={<AgentNote {...agent} onBack={backToAgent} />}
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}

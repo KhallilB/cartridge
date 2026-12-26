@@ -11,6 +11,7 @@ import type { Camera, Rect } from "./camera";
 import { type MapLook, type MapMark, type Square, markKey } from "./look";
 import { type MapStore, createMapStore } from "./mapStore";
 import type { Place, Sides } from "./place";
+import type { MapSuggestion } from "./useMapSuggestions";
 
 const mark = (id: string, x: number, y = x): MapMark => ({
   kind: "person",
@@ -57,6 +58,10 @@ let parts: number[][] = [];
 let arrow: { x: number; y: number; angle: number } | null = null;
 /** The ring around what the agent read, in the last frame: its middle, its half width and height. */
 let ringed: { x: number; y: number; w: number; h: number; by: number } | null = null;
+/** Every dashed box in the last frame, which is what a suggestion is: its middle and how strong. */
+let dashed: { x: number; y: number; by: number }[] = [];
+/** How wide each of those is. */
+let boxed: number[] = [];
 /** How far each Fill was across whoever was saved, from 0 to 1, how strong, and its colour. */
 let fills: { reach: number; by: number; colour: string }[] = [];
 let waiting = new Map<number, FrameRequestCallback>();
@@ -83,6 +88,8 @@ function settle() {
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
   [copies, frames, rings] = [[], 0, 0];
+  let dash: number[] = [];
+  dashed = [];
   [dims, parts, fills, arrow, ringed] = [[], [], [], null, null];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
@@ -122,7 +129,17 @@ beforeEach(() => {
     translate: (x: number, y: number) => {
       moved = [x, y];
     },
-    strokeRect: () => rings++,
+    setLineDash: (next: number[]) => {
+      dash = next;
+    },
+    strokeStyle: "",
+    strokeRect: (x: number, y: number, w: number, h: number) => {
+      rings++;
+      // Each is stroked twice, dark and then light.
+      if (dash.length === 0 || drawing.strokeStyle !== "white") return;
+      dashed.push({ x: x + w / 2, y: y + h / 2, by: drawing.globalAlpha });
+      boxed.push(w);
+    },
     fillStyle: "" as string | { reach: number; colour: string },
     alpha: 1,
     get globalAlpha() {
@@ -164,7 +181,7 @@ beforeEach(() => {
       if (from.width <= 16) return copies.push({ from, x: x + moved[0], y: y + moved[1], w, h });
       frames++;
       [arrow, ringed] = [null, null];
-      copies = [];
+      [copies, dashed, boxed] = [[], [], []];
       return drawn.push({ x, y, w, h });
     },
   };
@@ -226,6 +243,7 @@ function open({
     readonly showing?: "now" | "after";
     readonly read?: { readonly key: string; readonly square: Square | null } | null;
     readonly note?: ReactNode;
+    readonly suggested?: readonly MapSuggestion[];
   }
   const first = lookOf(...size, marks);
   const view = ({ rev = 1, ...props }: Shown = {}) => (
@@ -697,6 +715,58 @@ describe("Moving the map", () => {
     expect(store.getSnapshot().over).toBe(true);
     unmount();
     expect(store.getSnapshot().over).toBe(false);
+  });
+
+  describe("with two fingers on the map", () => {
+    interface Finger {
+      readonly pointerId: number;
+      readonly clientX: number;
+      readonly clientY: number;
+    }
+    const left: Finger = { pointerId: 1, clientX: 40, clientY: 8 };
+    const right: Finger = { pointerId: 2, clientX: 200, clientY: 8 };
+    const touch = { pointerType: "touch" };
+    const both = () => {
+      const stage = open({ pickedKey: "people#1" });
+      for (const finger of [left, right])
+        fireEvent.pointerDown(stage.canvas, { ...touch, ...finger });
+      /** What a browser sends as one lifts, or is taken by the system. jsdom knows no fingers. */
+      const lift = (gone: Finger, targetTouches: Finger[], type = "touchend") => {
+        fireEvent.pointerLeave(stage.canvas, { ...touch, ...gone });
+        fireEvent(stage.canvas, Object.assign(new Event(type), { targetTouches }));
+      };
+      return { ...stage, lift, isOver: () => stage.store.getSnapshot().over };
+    };
+
+    it.each([
+      ["first", "touchend", left, right],
+      ["second", "touchend", right, left],
+      ["first", "touchcancel", left, right],
+    ])("still has a finger on it once the %s one is gone (%s)", (_which, type, gone, stays) => {
+      const { lift, isOver } = both();
+      lift(gone, [stays], type);
+      expect(isOver()).toBe(true);
+      lift(stays, [], type);
+      expect(isOver()).toBe(false);
+    });
+
+    it("goes by where the finger that stays is", () => {
+      const { lift, rest, store } = both();
+      const pointed = () => store.getSnapshot().pointed;
+      const { cx, cy, zoom } = rest() ?? { cx: 0, cy: 0, zoom: 1 };
+      const onThem = { clientX: 160 + (8 - cx) * zoom, clientY: 120 + (8 - cy) * zoom };
+      expect(pointed()).toBe(false);
+      lift(right, [{ ...left, ...onThem }]);
+      expect(pointed()).toBe(true);
+      lift(left, []);
+      expect(pointed()).toBe(false);
+    });
+
+    it("holds nothing for good once the map is gone under them", () => {
+      const { isOver, unmount } = both();
+      unmount();
+      expect(isOver()).toBe(false);
+    });
   });
 
   it("draws the pick again when the project's colour changes, until it is left", async () => {
@@ -2087,6 +2157,26 @@ describe("Sprites on the stage", () => {
     late.wheel({ deltaY: -900 });
     letGo();
     expect(late.rest()?.cy).toBeCloseTo(cy ?? 0, 9);
+  });
+
+  it("reads the look it suggests, and leaves room for it past the map's edge", async () => {
+    const who = { ...looks("1", 20, 16), y: 10 };
+    const { show, zoom, wheel, rest } = open({ client: tallClient(), marks: [who] });
+    await arrive();
+    zoom(2);
+    const up = () => {
+      for (let i = 0; i < 9; i++) wheel({ deltaY: -900 });
+      letGo();
+      return rest()?.cy ?? 0;
+    };
+    const before = up();
+    const tall = { ...looks("1", 20, 32), y: 0 };
+    const from = { x: 20, y: 10 };
+    const to = { x: 20, y: 0 };
+    show({ suggested: [{ proposalId: "a", key: markKey(who), from, to, mark: tall }] });
+    await arrive();
+    expect(copies.map(({ from }) => from.height).sort()).toEqual([16, 32]);
+    expect(up()).toBeLessThan(before - 10);
   });
 
   /** Scrolls up until nothing moves, and says where that is. */
@@ -3532,5 +3622,155 @@ describe("What the agent read", () => {
     show({ read: read("maps#deck", { x: 5, y: 5 }) });
     settle();
     expect(person?.w).toBeGreaterThan(ringed?.w ?? 0);
+  });
+});
+
+describe("What the agent suggests", () => {
+  const moving = (proposalId: string, who: MapMark, x: number, y: number): MapSuggestion => ({
+    proposalId,
+    key: markKey(who),
+    from: { x: who.x, y: who.y },
+    to: { x, y },
+    mark: { ...who, x, y },
+  });
+  const [one, two] = [mark("1", 0), mark("2", 1)];
+  const [first, second] = [moving("a", one, 10, 10), moving("b", two, 20, 10)];
+  // The whole map is at 0.5x, so a square is 8 across, and the first one is in the corner.
+  const middle = (x: number, y: number) => ({ x: x * 8 + 4, y: y * 8 + 4 });
+  const over = (x: number, y: number) => {
+    const at = middle(x, y);
+    return { pointerType: "mouse", clientX: at.x, clientY: at.y };
+  };
+  const strengths = () => dashed.map(({ by }) => Number(by.toFixed(2)));
+
+  it("arrives and leaves softly, and asks for no frames at rest", () => {
+    const { show } = open();
+    settle();
+    expect([dashed, waiting.size]).toEqual([[], 0]);
+    show({ suggested: [first] });
+    frame();
+    frame();
+    expect(strengths()[0]).toBeLessThan(0.3);
+    settle();
+    expect([dashed, waiting.size]).toEqual([[{ ...middle(10, 10), by: 0.45 }], 0]);
+    show({ suggested: [] });
+    frame();
+    frame();
+    expect(strengths()[0]).toBeGreaterThan(0.1);
+    settle();
+    expect([dashed, waiting.size]).toEqual([[], 0]);
+  });
+
+  it("is there and gone at once with reduced motion", () => {
+    document.documentElement.dataset.motion = "reduced";
+    const { show } = open();
+    settle();
+    show({ suggested: [first] });
+    expect(settle()).toBeLessThan(3);
+    expect(strengths()).toEqual([0.45]);
+    show({ suggested: [] });
+    expect(settle()).toBeLessThan(3);
+    expect(dashed).toEqual([]);
+  });
+
+  it("goes on from where it is when its values change, without coming again", () => {
+    const { show } = open();
+    show({ suggested: [first] });
+    settle();
+    show({ suggested: [moving("a", one, 12, 10), second] });
+    frame();
+    frame();
+    expect(dashed[0]).toEqual({ ...middle(12, 10), by: 0.45 });
+    expect(strengths()[1]).toBeLessThan(0.3);
+  });
+
+  it("is drawn once the stage has a size", () => {
+    stubStageSize(0, 0);
+    const { show } = open();
+    show({ suggested: [first] });
+    settle();
+    expect(dashed).toEqual([]);
+    stubStageSize(320, 240);
+    for (const tell of resize) act(() => tell());
+    settle();
+    expect(strengths()).toEqual([0.45]);
+  });
+
+  it("is bright for the pointer on it or on whoever it is about, and for the keyboard", () => {
+    const { canvas, show } = open();
+    show({ suggested: [first, second] });
+    settle();
+    const at = (x: number, y: number) => {
+      fireEvent.pointerMove(canvas, over(x, y));
+      settle();
+      return strengths().join();
+    };
+    // The bright one is painted last.
+    expect([at(10, 10), dashed[1]?.x]).toEqual(["0.45,1", middle(10, 10).x]);
+    expect([at(20, 10), dashed[1]?.x]).toEqual(["0.45,1", middle(20, 10).x]);
+    expect([at(0, 0), dashed[1]?.x]).toEqual(["0.45,1", middle(10, 10).x]);
+    expect(at(5, 20)).toBe("0.45,0.45");
+    act(() => screen.getByRole("button", { name: /^Person 2/ }).focus());
+    settle();
+    expect(dashed[1]).toMatchObject({ x: middle(20, 10).x, by: 1 });
+    expect(waiting.size).toBe(0);
+  });
+
+  it("lights everyone in one suggestion together", () => {
+    const { canvas, show } = open();
+    show({ suggested: [first, moving("a", two, 20, 10), moving("c", two, 30, 10)] });
+    settle();
+    fireEvent.pointerMove(canvas, over(10, 10));
+    settle();
+    expect(strengths()).toEqual([0.45, 1, 1]);
+  });
+
+  it("draws at most two around each other on one square, and says how many there are", () => {
+    const { canvas, show } = open();
+    const all = ["a", "b", "c", "d"].map((id) => moving(id, one, 10, 10));
+    show({ suggested: [...all, moving("e", one, 12, 10), second] });
+    settle();
+    expect(strengths()).toEqual([0.45, 0.45, 0.45, 0.45]);
+    const [inner = 0, outer = 0, ...others] = boxed;
+    expect(outer).toBeGreaterThan(inner + 4);
+    expect(others).toEqual([inner, inner]);
+    // The one pointed at is drawn wherever it is in the row.
+    fireEvent.pointerMove(canvas, over(10, 10));
+    settle();
+    expect(Math.max(...boxed)).toBe(outer);
+    expect(strengths().filter((by) => by === 1).length).toBeGreaterThan(1);
+    const words = screen
+      .getByRole("button", { name: /^Person 1/ })
+      .getAttribute("aria-description");
+    expect(words).toBe(
+      "The agent suggests moving them to 10 across, 10 down (4 suggestions). The agent suggests moving them to 12 across, 10 down",
+    );
+  });
+
+  it("leaves the map, a pan and the button under it as they are", () => {
+    const { canvas, onSquare, rest, show, zoom } = open();
+    zoom(1.5);
+    settle();
+    const at = { pointerId: 1, clientY: 50 };
+    fireEvent.pointerDown(canvas, { ...at, clientX: 100 });
+    fireEvent.pointerMove(canvas, { ...at, buttons: 1, clientX: 60 });
+    settle();
+    const [before, left] = [rest(), drawn.at(-1)?.x ?? 0];
+    show({ suggested: [first, moving("b", two, 39, 29)] });
+    settle();
+    expect([rest(), drawn.at(-1)?.x]).toEqual([before, left]);
+    fireEvent.pointerMove(canvas, { ...at, buttons: 1, clientX: 40 });
+    settle();
+    expect(drawn.at(-1)?.x).toBe(left - 20);
+    fireEvent.pointerUp(canvas, { ...at, clientX: 40 });
+    settle();
+    // A click there still means the square, where nobody is.
+    const size = (drawn.at(-1)?.w ?? 0) / 40;
+    const { x = 0, y = 0 } = drawn.at(-1) ?? {};
+    const spot = { clientX: x + 10.5 * size, clientY: y + 10.5 * size };
+    fireEvent.pointerDown(canvas, { pointerId: 1, ...spot });
+    fireEvent.pointerUp(canvas, { pointerId: 1, ...spot });
+    fireEvent.click(canvas, spot);
+    expect(onSquare).toHaveBeenLastCalledWith(10, 10, []);
   });
 });

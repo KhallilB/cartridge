@@ -51,7 +51,7 @@ import {
 } from "./camera";
 import { type Carry, watchPress } from "./carry";
 import { watchHand } from "./hand";
-import { SPRITE_ROOM, markRect, marksArea, marksUnder, spriteRect } from "./hit";
+import { SPRITE_ROOM, isIn, markRect, marksArea, marksUnder, spriteRect, withSprite } from "./hit";
 import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import { type AgentLook, type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
@@ -60,6 +60,7 @@ import {
   type Move,
   RINGS_PX,
   type Scene,
+  type Suggested,
   composeScene,
   paintArt,
   paintMap,
@@ -68,6 +69,7 @@ import {
 } from "./paint";
 import { type Sides, sameSquare, standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
+import { type MapSuggestion, inSentences, suggestedInWords } from "./useMapSuggestions";
 import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
 
 const FIT_PAD = 8;
@@ -83,7 +85,10 @@ const MAX_LEAD = 100;
 const FULL = 0.95;
 /** Less than this of what fades can't be seen. */
 const UNSEEN = 0.004;
+/** How much of a suggestion is drawn that isn't pointed at. */
+const FAINT = 0.45;
 const NO_MARKS: readonly MapMark[] = [];
+const NO_SUGGESTIONS: readonly MapSuggestion[] = [];
 /** All there is to know of a square that is shown like someone. */
 const A_SQUARE = { kind: "sign", name: "", leads_to: null, note: null } as const;
 const wayOf = ({ ghost, to }: Move): Path => ({ from: ghost, to });
@@ -117,6 +122,11 @@ interface Over {
   readonly isSaved: boolean;
   readonly fill: SpringState;
   readonly left: SpringState;
+}
+/** A suggestion that is drawn, also while it fades once it is gone. */
+interface Outline extends MapSuggestion, Pick<Suggested, "nth"> {
+  readonly by: SpringState;
+  readonly isGone: boolean;
 }
 interface StageParts {
   readonly canvas: HTMLCanvasElement;
@@ -195,6 +205,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** What the agent read last. It stays while its ring fades. */
   let read: MapStageProps["read"] = null;
   let ring = still(0);
+  let outlines: readonly Outline[] = [];
+  /** The suggestions that are pointed at. All of one lights together. */
+  let pointed: ReadonlySet<string> = new Set();
   /** How much of the free part of the stage `note` takes. */
   let noted = 0;
 
@@ -217,7 +230,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (isWhole() || zoom < ZOOM_MIN) return map;
     // While the marks aren't known, someone may stand at any edge.
     if (!given?.look && !given?.unread) return grow(map, SPRITE_ROOM);
-    const all = area && past && pastArea ? around(area, pastArea) : area;
+    const suggested = outlines.map(({ mark }) => withSprite(mark, sprites.peek(mark)));
+    const others = past && pastArea ? [pastArea, ...suggested] : suggested;
+    const all = area && others.reduce(around, area);
     return all ? around(map, grow(all, RINGS_PX / zoom)) : map;
   };
   const keep = (next: Camera) => keepOnMap(next, map, clear, room(next.zoom));
@@ -325,6 +340,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const agent = {
       read: at ? { at, by: Math.min(1, ring.value) } : undefined,
       arrow: arrowTo(shown),
+      suggested: outlines.map((each) => ({
+        ...each,
+        sprite: sprites.peek(each.mark),
+        by: Math.min(1, each.by.value),
+        isBright: pointed.has(each.proposalId),
+      })),
     };
     paintMap(canvas, scene, shown, clear, density, { ...more, ...agent });
   };
@@ -349,6 +370,16 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (next && next !== read) [read, ring] = [next, still(0)];
     ring = stepSpring(ring, next ? 1 : 0, SPRINGS.arrive, dt, prefersReducedMotion());
     return !ring.settled;
+  };
+  /** One step of every suggestion: bright for the one pointed at, and away once it is gone. */
+  const suggestBy = (dt: number) => {
+    const goal = ({ isGone, proposalId }: Outline) =>
+      isGone ? 0 : pointed.has(proposalId) ? 1 : FAINT;
+    outlines = outlines.flatMap((each) => {
+      const by = stepSpring(each.by, goal(each), SPRINGS.arrive, dt, prefersReducedMotion());
+      return each.isGone && by.value < UNSEEN ? [] : [{ ...each, by }];
+    });
+    return outlines.some(({ by }) => !by.settled);
   };
   /** One step of a change that is over. A save fills them first, and then the rest fades. */
   const letPast = (dt: number) => {
@@ -377,7 +408,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
     motion = stepCamera(motion, sharp(target), dt, prefersReducedMotion());
-    const steps = [goOn(dt), dimBy(dt), letPast(dt), ringBy(dt)];
+    const steps = [goOn(dt), dimBy(dt), letPast(dt), ringBy(dt), suggestBy(dt)];
     draw();
     const goesOn = steps.includes(true) || motion.some((one) => !one.settled);
     last = goesOn ? now : null;
@@ -404,6 +435,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (motion) return wake();
     motion = restAt(sharp(next));
     draw();
+    // They can have come before the stage had a size.
+    if (outlines.length > 0) wake();
   };
   const free = () => store.dispatch({ type: "follow", follow: "free" });
   /** You moved the map, which ends all following. */
@@ -516,20 +549,43 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     };
     const on = picked && (moving !== null || markKey(picked) === focusedKey || isUnder());
     store.dispatch({ type: "pointAt", on: Boolean(on) });
+    pointOut();
   };
-  const onPoint = ({ clientX, clientY }: PointerEvent) => {
+  /** Finds the suggestions pointed at: by whoever they are for, or by where they put them. */
+  const pointOut = () => {
+    if (outlines.length === 0) return;
+    const under = pointer ? marksAt(pointer.x, pointer.y) : [];
+    const top = under.find((mark) => mark === scene?.picked) ?? under[0];
+    const keys = [focusedKey, top && markKey(top)];
+    const at = pointer && canvas.getBoundingClientRect();
+    const spot =
+      pointer && at && shown && toMap(shown, clear, pointer.x - at.left, pointer.y - at.top);
+    const isUnder = ({ mark }: Outline) => spot && isIn(withSprite(mark, sprites.peek(mark)), spot);
+    const found = outlines.filter((each) => keys.includes(each.key) || isUnder(each));
+    const next = new Set(found.map(({ proposalId }) => proposalId));
+    if (next.size === pointed.size && [...next].every((id) => pointed.has(id))) return;
+    pointed = next;
+    wake();
+  };
+  const onPoint = ({ clientX, clientY }: Pick<PointerEvent, "clientX" | "clientY">) => {
     pointer = { x: clientX, y: clientY };
     store.dispatch({ type: "over", on: true });
     point();
   };
-  const onLeave = () => {
+  const leave = () => {
     pointer = null;
     store.dispatch({ type: "over", on: false });
     point();
   };
-  canvas.addEventListener("pointermove", onPoint);
-  canvas.addEventListener("pointerdown", onPoint);
-  canvas.addEventListener("pointerleave", onLeave);
+  /** Another finger can still be on the map. The last one to lift lets go. */
+  const onLift = ({ targetTouches: [stays] }: TouchEvent) => (stays ? onPoint(stays) : leave());
+  const points = new AbortController();
+  const heard = { passive: true, signal: points.signal };
+  canvas.addEventListener("pointermove", onPoint, heard);
+  canvas.addEventListener("pointerdown", onPoint, heard);
+  canvas.addEventListener("pointerleave", (e) => e.pointerType !== "touch" && leave(), heard);
+  canvas.addEventListener("touchend", onLift, heard);
+  canvas.addEventListener("touchcancel", onLift, heard);
   /** Asks for the square under the pointer, or under the nearest point of the stage. */
   const steer = () => {
     if (!grip) return;
@@ -803,6 +859,21 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       if (resized && box.clientWidth) clearTo(clearest());
       refresh(resized);
     },
+    /** Draws these. It moves nothing else, whatever you are doing. */
+    suggest(next: readonly MapSuggestion[]) {
+      const find = (all: typeof next, { proposalId, key }: MapSuggestion) =>
+        all.findIndex((each) => each.proposalId === proposalId && each.key === key);
+      const gone = outlines.filter((each) => find(next, each) < 0);
+      const known = next.map((each, i) => ({
+        ...each,
+        by: outlines[find(outlines, each)]?.by ?? still(0),
+        isGone: false,
+        nth: next.slice(0, i).filter(({ mark }) => sameSquare(mark, each.mark)).length,
+      }));
+      outlines = [...gone.map((each) => ({ ...each, isGone: true })), ...known];
+      pointOut();
+      if (outlines.length > 0) wake();
+    },
     /** Keeps this in view, or stops doing so. Below half a step only the whole map can rest. */
     follow(asked: boolean, what: "whole" | "change" = "whole") {
       letGo();
@@ -897,9 +968,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       land();
       press.stop();
       unsubscribe();
-      canvas.removeEventListener("pointermove", onPoint);
-      canvas.removeEventListener("pointerdown", onPoint);
-      canvas.removeEventListener("pointerleave", onLeave);
+      points.abort();
       store.dispatch({ type: "pointAt", on: false });
       store.dispatch({ type: "over", on: false });
       letGo();
@@ -940,6 +1009,8 @@ export interface MapStageProps {
   readonly onEmptyTwice?: () => void;
   /** What the agent read last in its turn. A new one each time that changes. */
   readonly read?: Pick<AgentLook, "key" | "square"> | null;
+  /** What the agent suggests for this map. */
+  readonly suggested?: readonly MapSuggestion[];
   /** What is said about the agent, over the map. */
   readonly note?: ReactNode;
 }
@@ -947,7 +1018,7 @@ export interface MapStageProps {
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
   const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
-  const { sides, showing, space, read } = p;
+  const { sides, showing, space, read, suggested = NO_SUGGESTIONS } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -977,6 +1048,15 @@ export function MapStage(p: MapStageProps) {
     () => stage.current?.show({ art, look, unread, pickedKey, sides, showing, read }),
     [art, look, unread, pickedKey, sides, showing, read],
   );
+  useLayoutEffect(() => stage.current?.suggest(suggested), [suggested]);
+  const words = useMemo(() => {
+    const all = new Map<string, string[]>();
+    for (const each of suggested)
+      all.set(each.key, [...(all.get(each.key) ?? []), suggestedInWords(each)]);
+    return new Map([...all].map(([key, words]) => [key, inSentences(words)]));
+  }, [suggested]);
+  /** Whose pictures are drawn. */
+  const pictured = [...marks, ...(sides ? [sides.now, sides.after] : [])];
   useImperativeHandle(ref, () => stage.current as MapStageHandle);
 
   const onRead = (set: string, pictures: Pictures) => {
@@ -1029,13 +1109,14 @@ export function MapStage(p: MapStageProps) {
         ref={layer}
         marks={marks}
         pickedKey={pickedKey}
+        suggested={words}
         onPick={onPick}
         onFocus={(mark) => stage.current?.focus(mark)}
         onKeyDown={onKeyDown}
       />
       <SpriteSets
         source={source}
-        marks={sides ? [...marks, sides.now, sides.after] : marks}
+        marks={[...pictured, ...suggested.map(({ mark }) => mark)]}
         onRead={onRead}
       />
     </div>

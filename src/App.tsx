@@ -545,6 +545,8 @@ export function App({
                   openLook={openLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
+                  proposals={ready.proposals}
+                  adjustments={adjustments}
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

@@ -6,6 +6,7 @@ import type { MapLook, MapMark, Square } from "./look";
 import {
   type Move,
   type Past,
+  type Suggested,
   composeScene,
   paintMap,
   paintPicture,
@@ -50,6 +51,7 @@ interface Options {
   readonly lit?: readonly Lit[];
   readonly past?: Past;
   readonly dim?: Readonly<{ rect: Rect; by: number }>;
+  readonly suggested?: readonly Suggested[];
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
@@ -64,6 +66,7 @@ function draw(zoom: number, options: Options = {}) {
       name in known
         ? known[name]
         : (...args: unknown[]) => {
+            if (name === "setLineDash") style.dash = args[0];
             calls.push([name, args, { ...known }]);
             return { addColorStop: () => {} };
           },
@@ -78,6 +81,7 @@ function draw(zoom: number, options: Options = {}) {
     lit: options.lit,
     dim: options.dim,
     past: options.past,
+    suggested: options.suggested,
   });
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
@@ -579,4 +583,151 @@ it("repaints for as long as the project's colour takes to change, until it is st
   expect(repaint).toHaveBeenCalledTimes(4);
   themed.remove();
   vi.unstubAllGlobals();
+});
+
+/** Someone a suggestion puts on another square. */
+const suggest = (who: MapMark, x: number, y: number, more: Partial<Suggested> = {}): Suggested => ({
+  from: { x: who.x, y: who.y },
+  to: { x, y },
+  mark: { ...who, x, y },
+  sprite: size(16, 16),
+  by: 1,
+  isBright: true,
+  nth: 0,
+  ...more,
+});
+const isDashed = ([, , style]: Call) => ((style.dash as number[] | undefined)?.length ?? 0) > 0;
+
+it("draws a suggestion clear and dashed, with a path to it whose point is empty", () => {
+  const who = person(2, 4);
+  const calls = draw(2, { marks: [who], suggested: [suggest(who, 6, 4)] });
+  const boxes = calls("strokeRect").filter(isDashed);
+  // Three pixels around the square, dark and then white.
+  expect(boxes.map(([, args]) => args)).toEqual([
+    [189, 125, 38, 38],
+    [189, 125, 38, 38],
+  ]);
+  expect(boxes[1]?.[2].strokeStyle).toBe("white");
+  // Never in the project's colour, and nothing is filled.
+  const styles = calls("stroke", "strokeRect").map(([, , style]) => style.strokeStyle);
+  expect(styles).not.toContain(LEAD);
+  expect([calls("fillRect"), calls("fill").length]).toEqual([[], 1]);
+  // The path ends before the box, whichever that is.
+  const tip = (nth: number) => {
+    const suggested = [suggest(who, 6, 4, { nth })];
+    const lines = draw(2, { marks: [who], suggested })("moveTo", "lineTo");
+    return Math.max(...lines.map(([, [x]]) => Number(x)));
+  };
+  expect([tip(0) < 189, tip(0) - tip(1)]).toEqual([true, 5]);
+  const dots = calls("stroke").filter(isDashed);
+  expect(dots.map(([, , style]) => (style.dash as number[])[0])).toEqual([0.1, 0.1]);
+  // Your own path is filled at its point.
+  const own = draw(2, { marks: [who], picked: who, move: { ghost: who, to: { x: 6, y: 4 } } });
+  expect(own("fill").length).toBeGreaterThan(1);
+});
+
+it("draws a suggested look over someone only for the one pointed at", () => {
+  const who = person(2, 4);
+  const sprites = new Map([[who, size(16, 16)]]);
+  const drawn = (more: Partial<Suggested>) =>
+    draw(2, { marks: [who], sprites, suggested: [suggest(who, 2, 4, more)] })("drawImage").length;
+  // The map, them, and what they would look like.
+  expect([drawn({}), drawn({ isBright: false })]).toEqual([3, 2]);
+  // It would look the same, so there is nothing to add.
+  expect(drawn({ sprite: sprites.get(who) })).toBe(2);
+  // No path either, as they stay.
+  expect(draw(2, { marks: [who], suggested: [suggest(who, 2, 4)] })("lineTo")).toEqual([]);
+});
+
+it("keeps suggestions around every other box and apart from each other", () => {
+  const [who, other] = [person(2, 4), person(6, 4)];
+  const reach = (options: Options, nth = 0) => {
+    const suggested = [suggest(who, 6, 4, { nth })];
+    const boxes = draw(2, { marks: [who, other], suggested, ...options })("strokeRect");
+    return 192 - Number(boxes.filter(isDashed)[0]?.[1][0]);
+  };
+  const free = reach({});
+  const [picked, focused] = [reach({ picked: other }), reach({ focused: other })];
+  expect([picked > free + 2, focused > picked + 2, reach({}, 1) > free + 3]).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  // Also around the ghost of someone you moved yourself.
+  const moved = { ...other, x: 1 };
+  const move = { ghost: other, to: { x: 1, y: 4 } };
+  expect(reach({ marks: [who, moved], picked: moved, move })).toBe(picked);
+});
+
+it("draws no third box around a square, unless it is of the one pointed at", () => {
+  const who = person(2, 4);
+  const boxes = (isBright: boolean, to: Suggested["to"] = { x: 6, y: 4 }) => {
+    const suggested = [suggest(who, 6, 4, { nth: 2, isBright, to })];
+    const calls = draw(2, { marks: [who], suggested });
+    return [calls("strokeRect").filter(isDashed).length, calls("lineTo").length > 0];
+  };
+  // Its path stays, as it comes from someone else.
+  expect([boxes(false), boxes(true)]).toEqual([
+    [0, true],
+    [2, true],
+  ]);
+  expect(boxes(false, null)).toEqual([0, false]);
+});
+
+it("draws what a suggestion does to whoever is picked over them", () => {
+  const who = person(2, 4);
+  const [own, other] = [size(16, 16), size(16, 16)];
+  const calls = (each: Suggested) =>
+    draw(2, { marks: [who], picked: who, sprites: new Map([[who, own]]), suggested: [each] });
+  const looks = calls(suggest(who, 2, 4, { sprite: other }))("drawImage").map(([, [art]]) => art);
+  expect([looks.at(-2) === own, looks.at(-1) === other]).toEqual([true, true]);
+  // Struck out over them too, also while nothing is pointed at.
+  for (const isBright of [true, false]) {
+    const all = calls(suggest(who, 2, 4, { to: null, isBright }))("drawImage", "lineTo");
+    expect(all.at(-1)?.[0]).toBe("lineTo");
+  }
+});
+
+it("draws a faint path and ghost once, however many suggest the same", () => {
+  const [who, other] = [person(2, 4), person(1, 1)];
+  const marks = [who, other];
+  const drawn = (more: readonly Suggested[]) => {
+    const calls = draw(2, { marks, suggested: more });
+    return [calls("drawImage").length, calls("stroke").filter(isDashed).length];
+  };
+  const faint = (nth: number, from = who) => suggest(from, 6, 4, { nth, isBright: false });
+  const one = drawn([faint(0)]);
+  expect(drawn([faint(0), faint(1), faint(2)])).toEqual(one);
+  // The one pointed at is drawn over it, and someone else has a path of their own.
+  const [images = 0, strokes = 0] = one;
+  const twice = [images + 1, strokes * 2];
+  expect(drawn([faint(0), suggest(who, 6, 4, { nth: 1 })])).toEqual(twice);
+  expect(drawn([faint(0), faint(1, other)])).toEqual(twice);
+});
+
+it("dims the faint ones with the map, and keeps the one pointed at in the light", () => {
+  const who = person(2, 4);
+  const dim = { rect: { x: 0, y: 0, w: 16, h: 16 }, by: 1 };
+  const order = (isBright: boolean) => {
+    const suggested = [suggest(who, 6, 4, { isBright, by: isBright ? 1 : 0.45 })];
+    const all = draw(2, { marks: [who], suggested, dim })("fill", "strokeRect");
+    const veil = all.findIndex(([, [rule]]) => rule === "evenodd");
+    return all.findIndex(isDashed) > veil;
+  };
+  expect([order(false), order(true)]).toEqual([false, true]);
+  const faint = draw(2, { marks: [who], suggested: [suggest(who, 6, 4, { by: 0.45 })] });
+  const [box] = faint("strokeRect").filter(isDashed);
+  expect(box?.[2].globalAlpha).toBe(0.45);
+});
+
+it("strikes out someone it takes away, and draws no path from another map", () => {
+  const who = person(2, 4);
+  const away = suggest(who, 2, 4, { to: null });
+  const lines = draw(2, { marks: [who], suggested: [away] })("moveTo", "lineTo");
+  expect(lines.map(([name, args]) => [name, ...args])).toEqual([
+    ["moveTo", 61, 163],
+    ["lineTo", 99, 125],
+  ]);
+  const come = draw(2, { marks: [], suggested: [suggest(who, 6, 4, { from: null })] });
+  expect([come("lineTo"), come("strokeRect").length, come("drawImage").length]).toEqual([[], 2, 2]);
 });

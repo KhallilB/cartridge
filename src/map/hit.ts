@@ -13,7 +13,8 @@ export const spriteRect = ({ x, y }: Square, { width, height }: Size): Rect => (
   h: height,
 });
 
-const withSprite = (mark: MapMark, sprite: Size | undefined): Rect =>
+/** The square of someone who looks like this, together with their sprite. */
+export const withSprite = (mark: MapMark, sprite: Size | undefined): Rect =>
   sprite ? around(squareRect(mark), spriteRect(mark, sprite)) : squareRect(mark);
 /** A mark's square together with its sprite. */
 export const markRect = (mark: MapMark, sprites: SpriteSizes) =>
@@ -36,7 +37,7 @@ export const marksArea = (
     return area ? around(area, rect) : rect;
   }, null);
 
-const isIn = ({ x, y, w, h }: Rect, at: Square) =>
+export const isIn = ({ x, y, w, h }: Rect, at: Square) =>
   at.x >= x && at.x < x + w && at.y >= y && at.y < y + h;
 
 /** Who is painted at a point of the map, the top one first, or else who that square belongs to.

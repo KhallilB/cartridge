@@ -7,13 +7,18 @@ export interface MapMarksProps {
   readonly ref: Ref<HTMLDivElement>;
   readonly marks: readonly MapMark[];
   readonly pickedKey: string | null;
+  /** What the agent suggests for someone, in words. */
+  readonly suggested: ReadonlyMap<string, string>;
   readonly onPick: (mark: MapMark) => void;
   readonly onFocus: (mark: MapMark | null) => void;
   readonly onKeyDown: (e: KeyboardEvent) => void;
 }
 
+const describe = (words: string | undefined) => (words ? { "aria-description": words } : {});
+
 /** A button over each mark, for the keyboard and screen readers. The canvas draws what is seen. */
-export function MapMarks({ ref, marks, pickedKey, onPick, onFocus, onKeyDown }: MapMarksProps) {
+export function MapMarks({ ref, marks, pickedKey, suggested, ...on }: MapMarksProps) {
+  const { onPick, onFocus, onKeyDown } = on;
   const ordered = useMemo(() => inReadingOrder(marks), [marks]);
   return (
     <div ref={ref} className="crt-map-marks" onKeyDown={onKeyDown}>
@@ -25,6 +30,7 @@ export function MapMarks({ ref, marks, pickedKey, onPick, onFocus, onKeyDown }: 
           data-key={markKey(mark)}
           style={{ left: mark.x * METATILE_PX, top: mark.y * METATILE_PX }}
           aria-label={`${mark.name}, ${mark.x} across, ${mark.y} down`}
+          {...describe(suggested.get(markKey(mark)))}
           aria-pressed={markKey(mark) === pickedKey}
           onClick={() => onPick(mark)}
           onFocus={() => onFocus(mark)}

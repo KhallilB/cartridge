@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import { useCheckpoints } from "../approvals/useCheckpoints";
@@ -21,10 +22,11 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
-import { Composer, type Draft } from "./Composer";
+import { Composer } from "./Composer";
 import { Milestone } from "./Milestone";
 import { ToolStrip } from "./ToolStrip";
 import { splitPrompt, withContext } from "./context";
+import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
 import {
   type ChatItem,
   type SuggestionPlaces,
@@ -37,7 +39,6 @@ import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
 const EMPTY_SCHEMAS: readonly EntitySchema[] = [];
-const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
 /** Older checkpoints stay in their own panel, so the chat opens on the conversation. */
 const SAVED_SHOWN = 3;
 const STICK_PX = 64;
@@ -60,6 +61,8 @@ export interface AgentChatPaneProps {
   readonly isAnswering?: boolean;
   readonly proposals: readonly ProposalSummary[];
   readonly agentStatus?: AgentStatus | null;
+  /** The message being written, when it is held outside the chat. */
+  readonly message?: DraftStore;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
@@ -175,7 +178,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   } = props;
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
-  const [draft, setDraft] = useState(EMPTY_DRAFT);
+  const [own] = useState(createDraftStore);
+  const { get: getDraft, set: setDraft, subscribe: onDraft } = props.message ?? own;
+  const draft = useSyncExternalStore(onDraft, getDraft);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -183,6 +188,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const [live, setLive] = useState(false);
   useEffect(() => setLive(true), []);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  /** The newest message that was recorded. A long turn pushes it out of `activity` again. */
+  const lastPrompt = useRef(0);
+  useLayoutEffect(() => {
+    for (const { kind, seq } of activity) if (kind === "agent.prompt") lastPrompt.current = seq;
+  }, [activity]);
   const saved = useCheckpoints(client, projectId, activity);
 
   // Closing the project takes the Stop button away, so stop its turn and forget the chat too.
@@ -232,6 +242,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const text = draft.text.trim();
     if (!agent || !text || streaming) return;
     const sent = draft;
+    const before = lastPrompt.current;
     setError(null);
     setDraft(EMPTY_DRAFT);
     setStreaming(true);
@@ -244,7 +255,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         prompt: withContext(text, sent.attachments),
       });
     } catch (err) {
-      setDraft((now) => (now.text.trim() === "" && now.attachments.length === 0 ? sent : now));
+      setDraft((now) => {
+        if (now.text.trim() === "" && now.attachments.length === 0) return sent;
+        // Nothing else shows a message that was never recorded.
+        return lastPrompt.current > before ? now : joinDrafts(sent, now);
+      });
       const { code, message } = parseErrorPayload(err);
       if (code !== TURN_CANCELLED) setError(message);
     } finally {

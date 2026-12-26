@@ -296,6 +296,30 @@ describe("App", () => {
     expect(inOther().map((s) => s.selected_entity)).toEqual(inOther().map(() => null));
   });
 
+  it("starts another project with an empty message, also when one from the first fails late", async () => {
+    let fail = () => {};
+    const sendMessage = () =>
+      new Promise((_, reject) => {
+        fail = () => reject({ code: "NETWORK", message: "offline" });
+      });
+    const agent = { status: async () => null, sendMessage, newChat: async () => {} };
+    const { client } = desktopApp();
+    render(<App client={{ ...client, agent: agent as unknown as AgentAccess }} />);
+    fireEvent.click(await screen.findByRole("button", { name: /^Open CARTRIDGE_HB/ }));
+    const box = () => screen.getByLabelText<HTMLTextAreaElement>("Message");
+    await waitFor(() => expect(box()).toBeTruthy());
+    fireEvent.change(box(), { target: { value: "For the first game" } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    fireEvent.change(box(), { target: { value: "And one more thing" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
+    await waitFor(() => expect(box().value).toBe(""));
+    await act(async () => fail());
+    expect(box().value).toBe("");
+  });
+
   it("clears a project that failed to load once it is deleted from the welcome screen", async () => {
     const { client } = desktopApp({ unreadable: true });
     render(<App client={client} />);

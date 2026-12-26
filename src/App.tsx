@@ -14,6 +14,7 @@ import { countWaiting } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
+import { createDraftStore } from "./chat/draft";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
 import { recordsRead } from "./emulator/controller/agentWork";
@@ -84,6 +85,8 @@ export function App({
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
+  const message = useMemo(createDraftStore, [targetProjectId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
   const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
@@ -497,6 +500,7 @@ export function App({
                   isAnswering={isAnswering(state.turn)}
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
+                  message={message}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}

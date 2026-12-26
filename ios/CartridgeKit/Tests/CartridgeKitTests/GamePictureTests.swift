@@ -104,4 +104,35 @@ private let device = MTLCreateSystemDefaultDevice()
       #expect(abs(Int(pixel[0]) - (index + 1) * 50) <= 1)
     }
   }
+
+  /// Turning the phone gives the screen new places to draw while the old ones are still on their way.
+  @Test func aFourthPictureWaitsUntilTheFirstIsDrawn() throws {
+    let device = try #require(device)
+    let renderer = try GameRenderer(device: device)
+    let place = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: GameRenderer.pixelFormat, width: 240, height: 160, mipmapped: false)
+    place.usage = .renderTarget
+    let target = try #require(device.makeTexture(descriptor: place))
+    func draw() -> (any MTLCommandBuffer)? { Self.picture.withUnsafeBytes { renderer.draw($0, on: target) } }
+
+    var waiting = try (1...3).map { _ in try #require(draw()) }
+    #expect(draw() == nil)
+    waiting[0].commit()
+    waiting[0].waitUntilCompleted()
+    waiting.append(try #require(draw()))
+    #expect(draw() == nil)
+  }
+
+  @Test func aDrawingThatIsGivenUpMakesRoomForTheNext() throws {
+    let device = try #require(device)
+    let renderer = try GameRenderer(device: device)
+    let place = MTLTextureDescriptor.texture2DDescriptor(
+      pixelFormat: GameRenderer.pixelFormat, width: 240, height: 160, mipmapped: false)
+    place.usage = .renderTarget
+    let target = try #require(device.makeTexture(descriptor: place))
+    for _ in 1...8 {
+      let isDrawn = autoreleasepool { Self.picture.withUnsafeBytes { renderer.draw($0, on: target) } != nil }
+      #expect(isDrawn)
+    }
+  }
 }

@@ -9,8 +9,15 @@ public final class GameRenderer {
 
   private let queue: any MTLCommandQueue
   private let pipeline: any MTLRenderPipelineState
-  /// One for each picture that may still be on its way to the screen.
-  private var pictures: [any MTLTexture]
+  /// One for each picture that may still be on its way to the screen, the oldest first.
+  private var pictures: [Picture]
+
+  private struct Picture {
+    let texture: any MTLTexture
+    /// Metal keeps it until it is drawn, so it is gone after that, or when the caller gave it up.
+    weak var commands: (any MTLCommandBuffer)?
+    var isFree: Bool { commands.map { $0.status == .completed || $0.status == .error } ?? true }
+  }
 
   /// Compiles its shader, so make it off the main thread.
   public init(device: any MTLDevice) throws {
@@ -27,7 +34,7 @@ public final class GameRenderer {
     let picture = MTLTextureDescriptor.texture2DDescriptor(
       pixelFormat: .rgba8Unorm, width: 240, height: 160, mipmapped: false)
     picture.storageMode = .shared
-    pictures = (0..<3).compactMap { _ in device.makeTexture(descriptor: picture) }
+    pictures = (0..<3).compactMap { _ in device.makeTexture(descriptor: picture).map { Picture(texture: $0) } }
     guard pictures.count == 3 else { throw Failure.noGraphics }
   }
 
@@ -44,16 +51,17 @@ public final class GameRenderer {
       width: size.width, height: size.height)
   }
 
-  /// Fills `target`. The caller shows it and commits. Nil when the graphics chip has no room.
+  /// Fills `target`. The caller shows it and commits. Nil when the graphics chip has no room for another yet.
   public func draw(_ picture: UnsafeRawBufferPointer, on target: any MTLTexture) -> (any MTLCommandBuffer)? {
+    guard pictures[0].isFree else { return nil }
     let pass = MTLRenderPassDescriptor()
     pass.colorAttachments[0].texture = target
     pass.colorAttachments[0].loadAction = .dontCare
     guard let bytes = picture.baseAddress, let commands = queue.makeCommandBuffer(),
       let encoder = commands.makeRenderCommandEncoder(descriptor: pass)
     else { return nil }
-    let texture = pictures.removeFirst()
-    pictures.append(texture)
+    let texture = pictures.removeFirst().texture
+    pictures.append(Picture(texture: texture, commands: commands))
     texture.replace(region: MTLRegionMake2D(0, 0, 240, 160), mipmapLevel: 0, withBytes: bytes, bytesPerRow: 960)
     var size = SIMD2(UInt32(target.width), UInt32(target.height))
     encoder.setRenderPipelineState(pipeline)

@@ -76,7 +76,7 @@ import {
 } from "./paint";
 import { type Sides, nearest, sameSquare, standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
-import { type MapSuggestion, inSentences, suggestedInWords } from "./useMapSuggestions";
+import { type MapSuggestion, inSentences, reviewedIn, suggestedInWords } from "./useMapSuggestions";
 import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
 
 const FIT_PAD = 8;
@@ -206,8 +206,6 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   } | null = null;
   /** The outline that is dragged, and where it is by now. Only a drop changes the suggestion. */
   let taken: { readonly each: MapSuggestion; readonly to: Square } | null = null;
-  /** Whom the arrow keys move in a review: the last one that was dragged. */
-  let lastTaken: string | null = null;
   const isHeld = () => moving !== null || taken !== null;
   let walk: Walk | null = null;
   /** The side that was painted last, to tell when it changes. */
@@ -632,10 +630,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Takes an outline along, which opens its review. Nothing is written before it is dropped. */
   const carryOutline = (each: MapSuggestion, x: number, y: number, by: Square): Carry => {
     canvas.focus({ preventScroll: true });
-    const { proposalId, key, room, to } = each;
-    if (review?.proposalId !== proposalId) store.dispatch({ type: "openReview", proposalId });
+    const { proposalId, person, room, to } = each;
+    if (review?.proposalId !== proposalId || review.person !== person)
+      store.dispatch({ type: "openReview", proposalId, person });
     halt();
-    lastTaken = key;
     const go = (asked: Square) => {
       const next = room ? nearest(room, asked) : asked;
       if (taken && sameSquare(taken.to, next)) return;
@@ -1006,8 +1004,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     /** Moves whoever is picked by a square. Says whether they can be moved at all. */
     step([dx, dy]: readonly [number, number]) {
       if (review) {
-        const open = reviewed().filter(({ room, to }) => room && to);
-        const each = open.find(({ key }) => key === lastTaken) ?? open[0];
+        const each = reviewedIn(reviewed(), review);
         if (!each?.room || !each.to) return false;
         if (taken) return true;
         const to = nearest(each.room, { x: each.to.x + dx, y: each.to.y + dy });
@@ -1154,9 +1151,9 @@ export function MapStage(p: MapStageProps) {
   const marks = look?.marks ?? NO_MARKS;
   const owner = useRef(p);
   const picked = marks.find((mark) => markKey(mark) === pickedKey);
-  const reviewedId = useMapState(store, ({ review }) => review?.proposalId ?? null);
-  const moves = reviewedId
-    ? suggested.some(({ proposalId, room }) => room && proposalId === reviewedId)
+  const review = useMapState(store, ({ review }) => review);
+  const moves = review
+    ? Boolean(reviewedIn(suggested, review)?.room)
     : picked !== undefined && p.canMove(picked);
 
   useLayoutEffect(() => {
@@ -1202,11 +1199,14 @@ export function MapStage(p: MapStageProps) {
     if (under.length > 0 || outlined.length === 0) return p.onSquare(at.x, at.y, under);
     // A double click is about the one that its first click opened.
     if (e.detail > 1) return;
-    const ids = [...new Set(suggested.map(({ proposalId }) => proposalId))].filter((id) =>
-      outlined.some(({ proposalId }) => proposalId === id),
-    );
-    const proposalId = ids[(ids.indexOf(reviewedId ?? "") + 1) % ids.length];
-    if (proposalId) store.dispatch({ type: "openReview", proposalId });
+    const isSame = (a: MapSuggestion, b: MapSuggestion | undefined) =>
+      a.proposalId === b?.proposalId && a.key === b.key;
+    const here = suggested.filter((each) => outlined.some((other) => isSame(each, other)));
+    const now = reviewedIn(suggested, review);
+    const next = here[(here.findIndex((each) => isSame(each, now)) + 1) % here.length];
+    if (!next) return;
+    const { proposalId, person } = next;
+    store.dispatch({ type: "openReview", proposalId, person });
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

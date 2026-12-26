@@ -9,7 +9,8 @@ export type Adjustments = Readonly<Record<string, Readonly<Record<string, FieldV
 export const NO_ADJUSTMENTS: Adjustments = {};
 
 /** How adjustments name a record. */
-export const recordKey = ({ schemaId, entityId }: RecordEdit) => `${schemaId}:${entityId}`;
+export const recordKey = ({ schemaId, entityId }: Omit<RecordEdit, "fields">) =>
+  `${schemaId}:${entityId}`;
 
 /** A suggestion's edits with what the person changed in them. */
 export const adjustedEdits = (

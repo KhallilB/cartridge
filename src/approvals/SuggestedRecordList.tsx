@@ -1,13 +1,18 @@
 import { Button } from "@kb.ui/react";
 import { useId, useState } from "react";
 import { RecordChange } from "../outcome/RecordChange";
+import { type SuggestedPerson, inWords } from "./people";
 import type { SuggestedRecord, SuggestedRecords } from "./useSuggestedRecords";
 
-/** More records than this start folded, so a long suggestion stays short. */
+/** More people than this start folded, so a long suggestion stays short. */
 const SHOWN_AT_FIRST = 3;
 
 export interface SuggestedRecordListProps {
   readonly suggestion: SuggestedRecords;
+  /** The same records, by whom they are about. */
+  readonly people: readonly SuggestedPerson[];
+  /** Shows only this one, where something else leads to the others. */
+  readonly only?: SuggestedPerson | undefined;
   readonly locked: boolean;
   /** True when `locked` only lasts until a save finishes. */
   readonly waiting: boolean;
@@ -19,17 +24,27 @@ export interface SuggestedRecordListProps {
 
 /** Each record of a suggestion before and after. Several get their names above them. */
 export function SuggestedRecordList(p: SuggestedRecordListProps) {
-  const { suggestion, saved, onOpenRecord } = p;
+  const { suggestion, people, only, saved, onOpenRecord } = p;
   const { records, names, failed, updating, edited } = suggestion;
   const id = useId();
   const [showAll, setShowAll] = useState(false);
   const [everShown, setEverShown] = useState(false);
+  /** Who was shown alone so far. */
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  if (only && !seen.has(only.key)) setSeen(new Set([...seen, only.key]));
   const several = records.length > 1;
-  const more = records.length - SHOWN_AT_FIRST;
+  const more = only ? [] : people.slice(SHOWN_AT_FIRST);
+  const isShown = ({ key }: SuggestedPerson, i: number) =>
+    only ? key === only.key : showAll || i < SHOWN_AT_FIRST;
+  const listed = people.flatMap((person, i) => {
+    const hidden = !isShown(person, i);
+    // Folding them again only hides them, so half-typed text isn't lost.
+    const isKept = only ? seen.has(person.key) : everShown;
+    return hidden && !isKept ? [] : person.records.map((record) => ({ record, hidden }));
+  });
   return (
     <>
-      {/* Folding them again only hides them, so half-typed text isn't lost. */}
-      {(everShown ? records : records.slice(0, SHOWN_AT_FIRST)).map((record, i) => {
+      {listed.map(({ record, hidden }) => {
         const { key, label, schema, preview, listed } = record;
         if (!schema) return null;
         return (
@@ -38,7 +53,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
             className="crt-suggested-record"
             role={several ? "group" : undefined}
             aria-labelledby={several ? `${id}-${key}` : undefined}
-            hidden={!showAll && i >= SHOWN_AT_FIRST}
+            hidden={hidden}
           >
             {several && (
               <div className="crt-inspector-bar">
@@ -86,7 +101,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
           </div>
         );
       })}
-      {more > 0 && (
+      {more.length > 0 && (
         <Button
           type="button"
           variant="ghost"
@@ -98,8 +113,8 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
           }}
         >
           {showAll
-            ? "Show fewer records"
-            : `Show ${more} more ${more === 1 ? "record" : "records"}`}
+            ? `Show fewer ${people.some(({ place }) => place) ? "people" : "records"}`
+            : `Show ${inWords(more).replace(" ", " more ")}`}
         </Button>
       )}
     </>

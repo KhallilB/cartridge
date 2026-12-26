@@ -17,6 +17,7 @@ import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { ignoreHeld } from "../ui/ignoreHeld";
 import { ByteChange } from "./ByteChange";
+import { type PeopleSteps, SuggestedPeople } from "./SuggestedPeople";
 import { SuggestedRecordList } from "./SuggestedRecordList";
 import { ShowBytes, WhatChanges } from "./WhatChanges";
 import { type AdjustmentStore, type Decision, useAdjustmentStore } from "./adjustments";
@@ -32,6 +33,7 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
+import { approveWords, peopleIn, personAt } from "./people";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { useExpiry } from "./useExpiry";
@@ -70,6 +72,8 @@ export interface ProposalCardProps {
   readonly onOpenBytes?: (offset: number) => void;
   /** Reviews it on the map where one of its records has a place. */
   readonly onShowOnMap?: ((mapId: string) => void) | undefined;
+  /** Shows several people one at a time, with a way from one to the next. */
+  readonly steps?: PeopleSteps;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
   readonly onBeforeApprove?: (run: () => void) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
@@ -352,8 +356,10 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "nothing saved yet"
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
-  const places = records.map(({ preview: { before, after } }) => before.outcome ?? after?.outcome);
-  const onMap = places.find((outcome) => outcome?.place)?.place?.map.id;
+  const people = peopleIn(records);
+  const onMap = people.find(({ place }) => place)?.place?.map.id;
+  const steps = people.length > 1 ? p.steps : undefined;
+  const only = steps && personAt(people, steps);
   const { onShowOnMap } = p;
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
@@ -403,14 +409,19 @@ export function ProposalCard(p: ProposalCardProps) {
       {loading ? (
         <p className="crt-proposal-summary">Loading…</p>
       ) : (
-        <SuggestedRecordList
-          suggestion={suggestion}
-          locked={!open || busy || !eligibility.eligible}
-          waiting={busy}
-          saved={saved}
-          outdated={outOfDate && eligibility.reason === "stale"}
-          onOpenRecord={p.onOpenRecord}
-        />
+        <>
+          {steps && <SuggestedPeople people={people} at={only} onStep={steps.onStep} />}
+          <SuggestedRecordList
+            suggestion={suggestion}
+            people={people}
+            only={only}
+            locked={!open || busy || !eligibility.eligible}
+            waiting={busy}
+            saved={saved}
+            outdated={outOfDate && eligibility.reason === "stale"}
+            onOpenRecord={p.onOpenRecord}
+          />
+        </>
       )}
       {payload && payload.kind !== "record_edits" && payload.kind !== "byte_patches" && (
         <p className="crt-proposal-summary">{summarize(payload, p.checkpoints)}</p>
@@ -510,7 +521,7 @@ export function ProposalCard(p: ProposalCardProps) {
                 asked = true;
               }}
             >
-              {edited ? "Approve with edits" : "Approve"}
+              {approveWords(people, edited)}
             </Button>
           </div>
         )}

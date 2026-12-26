@@ -477,7 +477,7 @@ describe("Adjusting a suggestion on the map", () => {
     await isAt("4,4", "9,6");
     const before = studio.calls.length;
     const approve = await (await inReview()).findByRole<HTMLButtonElement>("button", {
-      name: "Approve with edits",
+      name: "Approve 2 people with edits",
     });
     await waitFor(() => expect(approve.disabled).toBe(false));
     fireEvent.click(approve);

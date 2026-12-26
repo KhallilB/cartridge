@@ -79,7 +79,12 @@ import SwiftUI
     haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
     let sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime())) }
     cartridge = CartridgeControl(now: CACurrentMediaTime, sleep: sleep)
-    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: sleep)
+    var menuSleep = sleep
+    #if DEBUG
+      // Nothing in Controls ends by itself, so a busy Mac has the time to look at it.
+      if CommandLine.arguments.contains("-long-wait") { menuSleep = { await sleep($0 + 3600) } }
+    #endif
+    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: menuSleep)
     menu.letGo = { [weak self] in
       self?.session?.input.holdUntilReleased()
       self?.onKeys()
@@ -90,6 +95,21 @@ import SwiftUI
     cartridge.onKnock = { [haptics] in haptics.knock() }
     haptics.isAttached = { [controllers] in controllers.active != nil }
     haptics.onTap = { [weak self] in self?.feel($0) }
+    let helpers = [
+      UIAccessibility.voiceOverStatusDidChangeNotification, UIAccessibility.switchControlStatusDidChangeNotification,
+    ]
+    for change in helpers {
+      NotificationCenter.default.addObserver(forName: change, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.letGoWithoutAHelper() }
+      }
+    }
+  }
+
+  /// Once VoiceOver and Switch Control are both off, nobody can reach "Let go".
+  private func letGoWithoutAHelper() {
+    guard !UIAccessibility.isVoiceOverRunning, !UIAccessibility.isSwitchControlRunning else { return }
+    session?.input.keep(KeySet(rawValue: .max), false)
+    onKeys()
   }
 
   func open() async {

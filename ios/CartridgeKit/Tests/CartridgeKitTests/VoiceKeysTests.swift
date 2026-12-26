@@ -97,4 +97,42 @@ import Testing
     input.pad(nil, map: .nintendo)
     #expect(held(input) == [])
   }
+
+  /// Every game is resumed before it is played, and that looks at the controller again.
+  @Test func aControllerComingToAGameThatWasResumedLetsGo() throws {
+    let session = try playing()
+    session.input.keep(.right, true)
+    session.input.pad(PadState(), map: .nintendo)
+    #expect(held(session.input) == [])
+    session.input.keep(.right, true)
+    session.input.holdUntilReleased()
+    session.input.keep(.right, true)
+    session.input.pad(PadState(), map: .nintendo)
+    #expect(held(session.input) == .right, "the same controller")
+    session.input.pad(nil, map: .nintendo)
+    #expect(held(session.input) == [])
+  }
+
+  @Test func aFingerTakesAHeldKeyOverSoLiftingItLetsGo() {
+    var input = InputMixer()
+    input.keep([.right, .b], true)
+    input.touch(.right, at: 1)
+    #expect(held(input) == [.right, .b])
+    input.touch([], at: 2)
+    #expect(held(input) == .b, "the key nobody touched stays")
+    input.keep(.right, true)
+    input.touch(.up, at: 3)
+    input.touch([.up, .right], at: 4)
+    input.touch(.up, at: 5)
+    #expect(held(input) == [.up, .b], "also a thumb that slides over it")
+  }
+
+  /// What the app does once VoiceOver is off.
+  @Test func everyHeldKeyCanBeLetGoAtOnce() {
+    var input = InputMixer()
+    input.keep([.right, .up, .a, .l], true)
+    input.touch(.b, at: 1)
+    input.keep(KeySet(rawValue: .max), false)
+    #expect(held(input) == .b)
+  }
 }

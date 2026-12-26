@@ -26,14 +26,18 @@
     private func obey() {
       guard let folder = ProcessInfo.processInfo.environment["CARTRIDGE_SAVES"] else { return }
       let place = URL(filePath: folder).appending(path: "voice")
-      guard let wish = try? String(contentsOf: place, encoding: .utf8).split(separator: ":"),
-        let element = Self.window.flatMap({ Self.element(named: String(wish[0]), in: $0) })
-      else { return }
-      if wish.count == 1 {
-        _ = element.accessibilityActivate()
+      guard let wish = try? String(contentsOf: place, encoding: .utf8).split(separator: ":") else { return }
+      if wish == ["VoiceOver", "Off"] {
+        // It is off in a simulator, so only the news of it is missing.
+        NotificationCenter.default.post(name: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil)
       } else {
-        guard let action = element.accessibilityCustomActions?.first(where: { $0.name == wish[1] }) else { return }
-        _ = action.actionHandler?(action)
+        guard let element = Self.window.flatMap({ Self.element(named: String(wish[0]), in: $0) }) else { return }
+        if wish.count == 1 {
+          _ = element.accessibilityActivate()
+        } else {
+          guard let action = element.accessibilityCustomActions?.first(where: { $0.name == wish[1] }) else { return }
+          _ = action.actionHandler?(action)
+        }
       }
       try? FileManager.default.removeItem(at: place)
     }

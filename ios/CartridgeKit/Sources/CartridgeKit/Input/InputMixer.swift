@@ -19,8 +19,9 @@ public struct InputMixer: Sendable {
 
   public init() {}
 
-  /// The keys fingers hold now.
+  /// The keys fingers hold now. One that VoiceOver holds is the finger's from then on, so lifting it lets go.
   public mutating func touch(_ keys: KeySet, at time: Double) {
+    kept.subtract(keys)
     if !waiting.contains(.screen) {
       for (_, key) in KeySet.names where keys.contains(key) && !touched.contains(key) {
         press(key, at: time)
@@ -57,6 +58,10 @@ public struct InputMixer: Sendable {
     if (state != nil) != hasPad { (hasPad, kept) = (state != nil, []) }
     padState = state ?? PadState()
     self.map = map
+    countPadAgain()
+  }
+
+  private mutating func countPadAgain() {
     if padState.pressed.isEmpty { waiting.remove(.pad) }
     if stickKeys.isEmpty { waiting.remove(.stick) }
   }
@@ -73,7 +78,7 @@ public struct InputMixer: Sendable {
     (earliestRelease, kept) = ([:], [])
     waiting = [.screen, .pad, .stick, .keyboard]
     touch(touched, at: 0)
-    pad(padState, map: map)
+    countPadAgain()
     keyboard(typed)
   }
 

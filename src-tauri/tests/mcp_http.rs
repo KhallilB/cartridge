@@ -1757,6 +1757,8 @@ async fn tools_list_covers_every_record_control() {
             "unsaved edits",
             "keyboard",
             "another window",
+            "moved the map",
+            "never changes who they picked",
         ] {
             assert!(
                 text.contains(limit),

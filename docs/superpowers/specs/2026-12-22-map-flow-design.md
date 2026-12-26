@@ -279,7 +279,7 @@ If you adjusted the old one after sending your message, nothing switches by itse
 
 `map_look` also supplies the app's own marks, names and sight lines, so you and the agent see the same facts.
 
-`ui_navigate` stays as it is. It says it moves the screen, but nothing in the app listens to it. Agents are told to use `agent_focus`. **(call)**
+`ui_navigate` opens a panel, also the map, while Follow agent is on, by the same rules as `agent_focus`. Agents are told to use `agent_focus` to show someone. **(call)**
 
 The shared agent guidance from the outcomes work gains four lines:
 
@@ -351,7 +351,7 @@ Checked in the code on 2026-12-22, at `11785b5`:
 - The app compares the number and location of map people with the original game, but not their contents. Moving someone doesn't break that check.
 - `entity_batch_propose` takes edits to different kinds of record in one call. The app itself only uses `entity_propose`.
 - Attached records travel as lines at the end of the message. The message draft lives inside the chat pane.
-- `agent_focus` changes the selected record when Follow agent is on, and opens Records, not the map. Nothing in the app listens for `ui_navigate`.
+- `agent_focus` changes the selected record when Follow agent is on, and opens Records, not the map. Nothing in the app listens for `ui_navigate`. Both have changed since: see CRT-106.
 - `workspace_get` returns the open panel and selected record, with nothing about the map.
 - There is no way to replace a waiting suggestion.
 - The running game keeps the version it loaded. `emu_reload_latest` starts the newest one from the last in-game save.

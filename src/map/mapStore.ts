@@ -67,8 +67,14 @@ export interface MapState {
   readonly full: boolean;
   /** Kept apart from your pick, also while another map is open. Null when it isn't on a map. */
   readonly agentLook: AgentLook | null;
+  /** You moved the map by hand, so it doesn't follow the agent for now. */
+  readonly agentPaused: boolean;
+  /** The map goes to what the agent points to, once that is there. */
+  readonly agentDue: boolean;
   /** What the agent points to is on this map, but out of view where the camera rests. */
   readonly agentAway: boolean;
+  /** Whether a pointer rests on the map. */
+  readonly over: boolean;
 }
 
 export type MapAction =
@@ -109,7 +115,13 @@ export type MapAction =
       readonly least: number;
     }
   | { readonly type: "agentLook"; readonly look: AgentLook | null }
-  | { readonly type: "agentAway"; readonly on: boolean };
+  | { readonly type: "pauseAgent" }
+  | { readonly type: "resumeAgent" }
+  /** `isAsked` when you want to, which also ends Follow change. Loses the pick on another map. */
+  | { readonly type: "goToAgent"; readonly isAsked?: boolean }
+  | { readonly type: "agentReached" }
+  | { readonly type: "agentAway"; readonly on: boolean }
+  | { readonly type: "over"; readonly on: boolean };
 
 export interface MapStore {
   getSnapshot(): MapState;
@@ -133,7 +145,10 @@ const CLOSED: MapState = {
   pointed: false,
   full: false,
   agentLook: null,
+  agentPaused: false,
+  agentDue: false,
   agentAway: false,
+  over: false,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -148,6 +163,9 @@ const withDrag = (state: MapState, drag: Drag | null): MapState =>
   drag === state.drag ? state : { ...state, drag };
 /** The place of whoever is picked, while they can be moved. */
 export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
+
+/** Whether an agent must leave the map as it is: with unsaved changes, or during a drag. */
+export const mapBusy = ({ draft, drag }: MapState) => draft.length > 0 || drag !== null;
 
 /** Writes the drag into the draft, once it is known which values that takes. */
 function finish(state: MapState): MapState {
@@ -181,6 +199,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         showing: "after",
         full: state.full && action.mapId !== null,
         agentLook: state.agentLook,
+        agentPaused: state.agentPaused,
       };
     case "pick": {
       const { pick } = action;
@@ -274,10 +293,26 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "agentLook": {
       const { agentLook } = state;
       if (action.look && agentLook && action.look.seq < agentLook.seq) return state;
-      return { ...state, agentLook: action.look, agentAway: false };
+      return { ...state, agentLook: action.look, agentDue: false, agentAway: false };
     }
+    case "pauseAgent":
+      return state.agentPaused ? state : { ...state, agentPaused: true, agentDue: false };
+    case "resumeAgent":
+      return state.agentPaused ? { ...state, agentPaused: false } : state;
+    case "goToAgent": {
+      const { agentLook: look, mapId } = state;
+      if (!look) return state;
+      const isHere = look.mapId === mapId;
+      const next = isHere ? state : mapReducer(state, { type: "openMap", mapId: look.mapId });
+      const follow = action.isAsked ? unfollowed(next) : next.follow;
+      return { ...next, follow, agentPaused: false, agentDue: true };
+    }
+    case "agentReached":
+      return state.agentDue ? { ...state, agentDue: false } : state;
     case "agentAway":
       return action.on === state.agentAway ? state : { ...state, agentAway: action.on };
+    case "over":
+      return action.on === state.over ? state : { ...state, over: action.on };
   }
 }
 

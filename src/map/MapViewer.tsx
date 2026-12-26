@@ -129,6 +129,10 @@ export interface MapViewerProps {
   readonly stepBackRef?: Ref<() => boolean>;
   /** Gets what is on the map, while that is of the latest version. */
   readonly openLook?: RefObject<MapLook | null>;
+  /** Whether Follow agent is on. */
+  readonly isFollowed?: boolean;
+  /** Opens what the agent points to when that isn't on a map. */
+  readonly onBackToRecord?: () => void;
 }
 
 export function MapViewer({
@@ -146,6 +150,8 @@ export function MapViewer({
   fill,
   stepBackRef,
   openLook,
+  isFollowed = false,
+  onBackToRecord,
 }: MapViewerProps) {
   // All but the drag, which would draw everything again on each square.
   const mapId = useMapState(store, (state) => state.mapId);
@@ -362,7 +368,17 @@ export function MapViewer({
   );
   const mapNames = useMemo(() => new Map((maps ?? []).map((m) => [m.id, m.label])), [maps]);
 
-  const agent = { store, look: shown, mapNames };
+  const agent = { store, isFollowed, look: shown, mapNames };
+  const backToAgent = () => {
+    const go = () => store.dispatch({ type: "goToAgent", isAsked: true });
+    const { agentLook } = store.getSnapshot();
+    if (!agentLook) {
+      store.dispatch({ type: "resumeAgent" });
+      onBackToRecord?.();
+    } else if (agentLook.mapId === mapId) go();
+    else leave(go);
+  };
+
   const isTooLarge =
     art.status === "ready" &&
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
@@ -508,7 +524,7 @@ export function MapViewer({
             showing={showing}
             store={store}
             space={space}
-            note={<AgentNote {...agent} />}
+            note={<AgentNote {...agent} onBack={backToAgent} />}
             onEmptyTwice={hasRoom ? onFill : undefined}
             canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
             onPick={(mark) => (mark ? onPick(mark) : goBack())}

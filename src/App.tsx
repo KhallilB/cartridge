@@ -34,7 +34,7 @@ import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
 import { type MapLook, refKey } from "./map/look";
-import { type MapStore, createMapStore, useMapState } from "./map/mapStore";
+import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
 import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
@@ -96,14 +96,16 @@ export function App({
   /** Whether an agent may move the drawer now. */
   const canFollow = useCallback(() => {
     if (edits.isAsking() || latestAdjustments.current.deciding()) return false;
-    // It would take the map away from under the pointer.
-    if (mapStore.current?.getSnapshot().drag) return false;
+    const map = mapStore.current?.getSnapshot();
+    if (map && (mapBusy(map) || (map.agentPaused && isMapOpen.current))) return false;
     return !edits.hasPanelEdits() && !isKeyboardInDrawer();
   }, [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const mapStore = useRef<MapStore | null>(null);
+  /** Whether the map is on screen. Moving it by hand holds off the agent only while it is. */
+  const isMapOpen = useRef(false);
   const openLook = useRef<MapLook | null>(null);
   const [fill] = useState(createFill);
   const layout = useWorkspaceLayout((tool, run, focusAfter) => {
@@ -235,18 +237,17 @@ export function App({
     pickDestination: pickPatchDestination,
   });
 
-  const focusSeq = state.agentFocus?.seq ?? 0;
-  const paneSeq = state.agentPane?.seq ?? 0;
-  const agentSeq = Math.max(focusSeq, paneSeq);
-  const agentTool = (paneSeq > focusSeq && state.agentPane?.tool) || "entities";
-  const followedSeq = useRef(0);
   const { openTool, wide } = layout;
+  const { agentPane } = state;
+  const followedPane = useRef(agentPane);
   useEffect(() => {
-    const moved = state.followAgent && agentSeq !== followedSeq.current;
-    followedSeq.current = state.followAgent ? agentSeq : 0;
+    const isNew = agentPane !== followedPane.current;
+    followedPane.current = agentPane;
+    // A record it pointed to after that comes first.
+    const isLast = (agentPane?.seq ?? 0) > (store.getSnapshot().agentFocus?.seq ?? 0);
     // On a narrow window this would cover the conversation being followed.
-    if (moved && agentSeq > 0 && wide && canFollow()) openTool(agentTool);
-  }, [state.followAgent, agentSeq, agentTool, wide, openTool, canFollow]);
+    if (isNew && agentPane && isLast && wide && canFollow()) openTool(agentPane.tool);
+  }, [agentPane, store, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
     (selection: EntitySelection) => {
@@ -300,14 +301,22 @@ export function App({
   const canPlay = can("playtest");
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
+  isMapOpen.current = isMapShown;
   useAgentLook({
     client,
     projectId,
     headRev,
     hasMaps: can("map_view"),
-    focus: state.agentFocus,
+    state,
     store: heldMap.store,
+    layout,
+    isMapShown,
     openLook,
+    canFollow,
+    onRecord: (focus) => {
+      store.selectForAgent(focus);
+      if (wide) openTool("entities");
+    },
   });
   const canFill = useFillRoom(fill) && isMapShown;
   const isFull = useMapState(heldMap.store, (map) => map.full) && canFill;
@@ -335,9 +344,11 @@ export function App({
   const toggleFollow = () => {
     const enabled = !state.followAgent;
     const { agentFocus: focus, selection } = state;
+    // On the map it leaves the open record alone.
     const moves =
       enabled &&
       focus &&
+      !heldMap.store.getSnapshot().agentLook &&
       (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
     if (moves) edits.leaveRecord(() => store.setFollowAgent(true));
     else store.setFollowAgent(enabled);
@@ -496,6 +507,15 @@ export function App({
                   onNotify={notify}
                   onSelectLinkedEntity={openEntity}
                   openLook={openLook}
+                  isFollowed={state.followAgent}
+                  onBackToRecord={() => {
+                    const { agentFocus: focus } = state;
+                    if (!focus) return;
+                    const { schemaId, entityId } = focus;
+                    const isOpen =
+                      selection?.schemaId === schemaId && selection.entityId === entityId;
+                    openEntity(isOpen ? selection : { schemaId, entityId, label: null });
+                  }}
                   onLoadLatest={
                     canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
                   }

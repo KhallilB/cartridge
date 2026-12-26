@@ -84,6 +84,8 @@ const FULL = 0.95;
 /** Less than this of what fades can't be seen. */
 const UNSEEN = 0.004;
 const NO_MARKS: readonly MapMark[] = [];
+/** All there is to know of a square that is shown like someone. */
+const A_SQUARE = { kind: "sign", name: "", leads_to: null, note: null } as const;
 const wayOf = ({ ghost, to }: Move): Path => ({ from: ghost, to });
 const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   ArrowLeft: [-1, 0],
@@ -189,7 +191,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let land = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit, follow, saved, discards, agentLook } = store.getSnapshot();
+  let { lit, follow, saved, discards, agentLook, agentDue } = store.getSnapshot();
   /** How much of the free part of the stage `note` takes. */
   let noted = 0;
 
@@ -386,6 +388,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     draw();
   };
   const free = () => store.dispatch({ type: "follow", follow: "free" });
+  /** You moved the map, which ends all following. */
+  const byHand = () => {
+    store.dispatch({ type: "pauseAgent" });
+    free();
+  };
   const zoomTo = (zoom: number, { x, y }: typeof anchor) => {
     const from = heading();
     if (!from) return;
@@ -414,7 +421,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     halted = null;
     loose = true;
     if (!pinching) hand = setTimeout(letGo, LET_GO_MS);
-    free();
+    byHand();
     wake();
   };
 
@@ -494,10 +501,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const onPoint = ({ clientX, clientY }: PointerEvent) => {
     pointer = { x: clientX, y: clientY };
+    store.dispatch({ type: "over", on: true });
     point();
   };
   const onLeave = () => {
     pointer = null;
+    store.dispatch({ type: "over", on: false });
     point();
   };
   canvas.addEventListener("pointermove", onPoint);
@@ -700,6 +709,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isDue = halted || isFollowing() || (waited && !waits && !loose);
     if (resized || (isDue && !holds)) place();
     else wake();
+    seek();
+  };
+  /** Goes to what the agent means, if it is due. The whole map and Follow change show what they do. */
+  const seek = () => {
+    const { agentDue, agentLook } = store.getSnapshot();
+    const isKnown = agentLook?.key === null || given?.look || given?.unread;
+    if (agentDue && target && scene && isKnown) {
+      store.dispatch({ type: "agentReached" });
+      const at = agentAt();
+      if (at) bring({ ...A_SQUARE, ...at });
+    }
     tellAway();
   };
   const bring = (mark: MapMark, sprites = scene?.sprites, isAsked = false) => {
@@ -738,10 +758,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
         left: still(1),
       };
     if (past || next.lit !== lit || next.follow !== follow) wake();
-    const isAgent = next.agentLook !== agentLook;
-    ({ lit, follow, saved, discards, agentLook } = next);
+    const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
+    ({ lit, follow, saved, discards, agentLook, agentDue } = next);
     if (isAgent) {
-      tellAway();
+      seek();
       wake();
     }
     if (drag === moving) return;
@@ -779,7 +799,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       letGo();
       const from = heading();
       if (!from) return;
-      free();
+      byHand();
       zoomTo(stepZoom(from.zoom, by, least()), middle(clear));
     },
     /** A quarter of what is in view, each time. */
@@ -790,7 +810,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const [dx, dy] = [(across * clear.w) / 4, (down * clear.h) / 4];
       const next = pan(from, map, clear, dx, dy, room(from.zoom));
       if (!next) return;
-      free();
+      byHand();
       aim(next);
     },
     /** Moves whoever is picked by a square. Says whether they can be moved at all. */
@@ -861,6 +881,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       canvas.removeEventListener("pointermove", onPoint);
       canvas.removeEventListener("pointerleave", onLeave);
       store.dispatch({ type: "pointAt", on: false });
+      store.dispatch({ type: "over", on: false });
       letGo();
       cancelAnimationFrame(raf);
       sizes?.disconnect();

@@ -109,6 +109,9 @@
   pointer-events: none;
 }
 .crt-map-agent-note {
+  display: flex;
+  align-items: center;
+  gap: var(--crt-space-2);
   margin: var(--crt-space-2);
   padding: var(--crt-space-1) var(--crt-space-2);
   border-radius: var(--crt-radius-mark);
@@ -116,6 +119,10 @@
   box-shadow: 0 0 0 1px var(--crt-stone-border);
   font-size: var(--crt-text-sm);
   overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+.crt-map-agent-note > .kb-button {
+  flex: none;
 }
 .crt-map-skip {
   position: absolute;

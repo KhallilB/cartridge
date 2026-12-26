@@ -32,10 +32,12 @@ Use this workflow when piloting **Cartridge** from `agy`, `Claude Code`, or `Cod
 | List the checkpoints: versions the person labelled, or that Cartridge labelled itself, such as Initial import | `checkpoint_list` |
 | See what changed between two versions | `rom_diff` |
 | Check on a suggestion | `proposal_get`, or `proposal_list` for all of them |
-| Show the person a record, with a note on why | `agent_focus` |
+| Show the person a record, or a square of a map, with a note on why | `agent_focus` |
 | Show the person a pane | `ui_navigate` |
 | Approve or reject | No tool. Only the person can, in Cartridge |
 
 A `schema_id` is a kind of record, such as `trainers`. `entity_schemas` lists them. `agent_focus` and `ui_navigate` call the same thing `entity_type`.
 
-`agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. They never move it while the person has unsaved edits or is using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.
+`agent_focus` shows a map, or someone on one, on the map, and anything else in Records. For a square, name the map and give `x` and `y` together. It never changes who the person picked, so while someone is picked it opens no other map. The open map then only points to it.
+
+`agent_focus` and `ui_navigate` move the screen only while the person has Follow agent on, in a wide window. A map that is already open also follows in a narrow one. They never move it while the person has unsaved edits, has moved the map by hand or is using the keyboard in the side panel. A text box they left the cursor in counts, even while they are in another window. If the person edits a suggestion before approving it, `proposal_get` shows yours as rejected with the reason "Approved with edits"; the edited one is a separate suggestion in `proposal_list`.

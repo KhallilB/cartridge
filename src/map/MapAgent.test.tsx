@@ -74,6 +74,7 @@ const hold = () => {
 const button = (name: string) => screen.getByRole<HTMLButtonElement>("button", { name });
 const rail = (name: string) =>
   within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
+const follow = () => fireEvent.click(button("Follow agent"));
 const panel = () =>
   document.querySelector("#ws-drawer:not([inert], [hidden])")?.getAttribute("aria-label") ?? null;
 const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
@@ -82,9 +83,22 @@ const onMap = (name: string) =>
 const mapName = () => canvas()?.getAttribute("aria-label")?.split(",")[0];
 const mark = (name: string) =>
   document.querySelector(`.crt-map-mark[aria-label^="${name}"]`) as HTMLElement;
+const pickedName = () => document.querySelector(".crt-map-picked h3")?.textContent;
 const note = () => document.querySelector(".crt-map-agent-note span")?.textContent ?? null;
 const status = () => document.querySelector(".crt-map-viewer > output")?.textContent;
 const view = () => (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+const back = () => screen.queryByRole("button", { name: "Back to agent" });
+async function pick(name: string) {
+  fireEvent.click(await waitFor(() => mark(name)));
+  await screen.findByRole("region", { name: "On the map" });
+}
+async function changeSight() {
+  const own = within(screen.getByRole("region", { name: "On the map" }));
+  const sight = await own.findByRole("textbox", { name: "Sight" });
+  fireEvent.change(sight, { target: { value: "6" } });
+  await screen.findByText("1 change, not saved", { selector: "output" });
+  act(() => sight.blur());
+}
 /** Close enough that the map goes on past every edge, with its left on screen. */
 const lookLeft = async () => {
   for (let i = 0; i < 6; i++) fireEvent.click(button("Zoom in"));
@@ -95,6 +109,123 @@ const KEEPER = ["people", "lower:2"] as const;
 const ON_HOLD = ["people", "hold:1"] as const;
 
 describe("What the agent looks at", () => {
+  it("never changes who you picked when the agent looks at someone", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await pointTo(emit, ...KEEPER);
+    expect(pickedName()).toBe("MOSS WARDEN");
+    // Another map would lose the pick, so it is only named.
+    await pointTo(emit, ...ON_HOLD);
+    expect([pickedName(), mapName()]).toEqual(["MOSS WARDEN", "Map of Lower Stair"]);
+    expect(note()).toBe("The agent points to Hold, another map");
+    // Your own press may leave them.
+    fireEvent.click(back() as HTMLElement);
+    await onMap("Hold");
+    expect(pickedName()).toBeUndefined();
+  });
+
+  it("opens the map, not Records, for a person on a map when following", async () => {
+    const { emit } = await start();
+    follow();
+    await pointTo(emit, ...ON_HOLD);
+    expect(panel()).toBe("Map panel");
+    await onMap("Hold");
+    expect(pickedName()).toBeUndefined();
+    await pointTo(emit, "maps", "lower");
+    await onMap("Lower Stair");
+  });
+
+  it("goes there when Follow agent is turned on later", async () => {
+    const { emit } = await start();
+    await pointTo(emit, ...ON_HOLD);
+    expect(panel()).toBeNull();
+    follow();
+    await onMap("Hold");
+  });
+
+  it("opens Records, as today, for anything that isn't on a map", async () => {
+    const { emit } = await startOnMap((name, params, usual) => {
+      if (params.entity_id === "hold:1" || `${params.map_id}` === "nowhere")
+        throw { code: "NOT_FOUND", message: "no such entity" };
+      const [edit] = (params.edits ?? []) as { entity_id: string }[];
+      if (name === "change_preview" && edit?.entity_id === "hold:1")
+        throw { code: "CODEC", message: "damaged" };
+      return usual();
+    });
+    follow();
+    await pointTo(emit, "enemies", "0");
+    expect(panel()).toBe("Records panel");
+    expect(await screen.findByRole("heading", { name: "Moss Guard" })).toBeTruthy();
+    for (const [kind, id] of [ON_HOLD, ["maps", "nowhere"]] as const) {
+      fireEvent.click(rail("Map"));
+      await onMap("Lower Stair");
+      await pointTo(emit, kind, id);
+      expect(panel()).toBe("Records panel");
+    }
+  });
+
+  it("ignores an older place that arrives late", async () => {
+    const gate = hold();
+    const { emit } = await start(async (_name, params, usual) => {
+      const [edit] = (params.edits ?? []) as { entity_id: string }[];
+      if (edit?.entity_id === "hold:1") await gate.held;
+      return usual();
+    });
+    follow();
+    await pointTo(emit, ...ON_HOLD);
+    await pointTo(emit, "enemies", "2");
+    expect(panel()).toBe("Records panel");
+    await gate.release();
+    await rest();
+    expect(panel()).toBe("Records panel");
+    fireEvent.click(rail("Map"));
+    await onMap("Lower Stair");
+    expect([note(), status()]).toEqual([null, ""]);
+  });
+
+  it.each(["closed the panel", "opened another tool", "opened another map"])(
+    "leaves you where you are when you %s meanwhile",
+    async (what) => {
+      const gate = hold();
+      const { emit } = await startOnMap(async (_name, params, usual) => {
+        const [edit] = (params.edits ?? []) as { entity_id: string }[];
+        if (edit?.entity_id === "hold:1") await gate.held;
+        return usual();
+      });
+      follow();
+      await pointTo(emit, ...ON_HOLD);
+      if (what === "closed the panel") fireEvent.click(button("Close side panel"));
+      else if (what === "opened another tool") fireEvent.click(rail("Changes"));
+      else {
+        fireEvent.click(mark("Door"));
+        fireEvent.click(await screen.findByRole("button", { name: /Hold/ }));
+        await onMap("Hold");
+        fireEvent.click(await waitFor(() => mark("MOSS WARDEN")));
+      }
+      const was = [panel(), mapName(), pickedName()];
+      await gate.release();
+      await rest();
+      expect([panel(), mapName(), pickedName()]).toEqual(was);
+    },
+  );
+
+  it("stays with the panel the agent opened after it pointed", async () => {
+    const gate = hold();
+    const { emit } = await start(async (_name, params, usual) => {
+      const [edit] = (params.edits ?? []) as { entity_id: string }[];
+      if (edit?.entity_id === "hold:1") await gate.held;
+      return usual();
+    });
+    follow();
+    await pointTo(emit, ...ON_HOLD);
+    act(() => emit("ui.navigate", { pane: "changes" }));
+    expect(panel()).toBe("Changes panel");
+    await gate.release();
+    await rest();
+    expect(panel()).toBe("Changes panel");
+  });
+
   it("does not open or move the map with Follow agent off, and points an arrow at the edge", async () => {
     const { emit } = await start();
     await pointTo(emit, ...KEEPER);
@@ -113,6 +244,8 @@ describe("What the agent looks at", () => {
     expect(view()).toBe(was);
     expect(note()).toBe("The agent points to Keeper of the Lower Lantern Stair");
     expect(Math.abs(arrows.at(-1) ?? 180)).toBeLessThan(45);
+    // Nothing follows, so there is nothing to go back to.
+    expect(back()).toBeNull();
     await pointTo(emit, "maps", "lower", { x: 1, y: 4 });
     expect(note()).toBeNull();
     expect(status()).toBe("The agent points to a square, 1 across, 4 down.");
@@ -121,17 +254,152 @@ describe("What the agent looks at", () => {
     expect(note()).toBe("The agent points to Hold, another map");
   });
 
-  it("ignores an older place that arrives late", async () => {
-    const gate = hold();
-    const { emit } = await startOnMap(async (_name, params, usual) => {
-      const [edit] = (params.edits ?? []) as { entity_id: string }[];
-      if (edit?.entity_id === "hold:1") await gate.held;
-      return usual();
-    });
+  it("does not switch maps while you have unsaved changes, drag, point or review", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await changeSight();
+    for (const [kind, id] of [ON_HOLD, ["enemies", "2"]] as const) {
+      await pointTo(emit, kind, id);
+      expect([panel(), mapName(), pickedName()]).toEqual([
+        "Map panel",
+        "Map of Lower Stair",
+        "MOSS WARDEN",
+      ]);
+    }
+    follow();
+    follow();
+    await rest();
+    expect(panel()).toBe("Map panel");
+    fireEvent.click(button("Discard"));
+    const [at, to] = [
+      { clientX: 72, clientY: 158 },
+      { clientX: 136, clientY: 158 },
+    ];
+    fireEvent.pointerDown(canvas(), { pointerId: 1, ...at });
+    fireEvent.pointerMove(canvas(), { pointerId: 1, buttons: 1, ...to });
+    const spot = () => document.querySelector(".crt-map-picked p")?.textContent;
+    const was = view();
     await pointTo(emit, ...ON_HOLD);
     await pointTo(emit, "enemies", "2");
-    await gate.release();
+    expect([panel(), mapName(), view()]).toEqual(["Map panel", "Map of Lower Stair", was]);
+    fireEvent.pointerUp(canvas(), { pointerId: 1, ...to });
+    await waitFor(() => expect(spot()).toBe("4 across, 4 down"));
+  });
+
+  it("obeys the same rules when the agent opens the map panel itself", async () => {
+    const { emit } = await startOnMap();
+    const open = (pane: string) => act(() => emit("ui.navigate", { pane }));
+    open("changes");
+    expect(panel()).toBe("Map panel");
+    follow();
+    open("changes");
+    expect(panel()).toBe("Changes panel");
+    open("map");
+    await onMap("Lower Stair");
+    await pick("MOSS WARDEN");
+    await changeSight();
+    open("changes");
+    expect(panel()).toBe("Map panel");
+    fireEvent.click(button("Discard"));
+    fireEvent.click(button("Zoom in"));
+    open("changes");
+    expect(panel()).toBe("Map panel");
+    fireEvent.click(back() as HTMLElement);
+    open("changes");
+    expect(panel()).toBe("Changes panel");
+  });
+
+  it("pauses following when you move the map, until Back to agent or your next message", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await lookLeft();
+    expect(note()).toBe("Following is paused");
+    const was = view();
+    await pointTo(emit, ...KEEPER);
+    await pointTo(emit, ...ON_HOLD);
+    expect([mapName(), view()]).toEqual(["Map of Lower Stair", was]);
+    await pointTo(emit, ...KEEPER);
+    fireEvent.click(back() as HTMLElement);
     await rest();
-    expect([note(), status()]).toEqual([null, ""]);
+    expect(view()).not.toBe(was);
+    expect([note(), back()]).toEqual([null, null]);
+
+    fireEvent.wheel(canvas(), { deltaX: -300 });
+    await rest();
+    expect(back()?.getAttribute("aria-description")).toContain("follows it again");
+    act(() => emit("agent.prompt", { turn_id: "t", text: "Go on" }));
+    await pointTo(emit, ...ON_HOLD);
+    await onMap("Hold");
+  });
+
+  it("goes back to a record with Back to agent, and asks about changes", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    await pick("MOSS WARDEN");
+    await changeSight();
+    await pointTo(emit, "enemies", "2");
+    fireEvent.click(button("Zoom in"));
+    fireEvent.click(back() as HTMLElement);
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    expect(await screen.findByRole("heading", { name: "Clay Knight" })).toBeTruthy();
+    expect(panel()).toBe("Records panel");
+  });
+
+  it("moves nothing under a pointer, and goes there once it is gone", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+    await pointTo(emit, ...ON_HOLD);
+    expect(mapName()).toBe("Map of Lower Stair");
+    expect(note()).toBe("The agent points to Hold, another map");
+    fireEvent.pointerLeave(canvas());
+    await onMap("Hold");
+    // Leaving the map with the pointer still on it is no reason to come back.
+    fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+    await pointTo(emit, "maps", "lower");
+    fireEvent.click(rail("Changes"));
+    await rest();
+    expect(panel()).toBe("Changes panel");
+  });
+
+  it("stays out of the way in a narrow window, but moves a map that is open", async () => {
+    const { emit } = await start();
+    follow();
+    window.innerWidth = 900;
+    act(() => void window.dispatchEvent(new Event("resize")));
+    await pointTo(emit, ...ON_HOLD);
+    expect(panel()).toBeNull();
+    fireEvent.click(rail("Map"));
+    await onMap("Lower Stair");
+    act(() => (document.activeElement as HTMLElement).blur());
+    await pointTo(emit, ...ON_HOLD);
+    await onMap("Hold");
+  });
+
+  it("goes to someone on a map that is still being read, also in a newer version", async () => {
+    const gate = hold();
+    const { emit, client } = await startOnMap(async (name, params, usual) => {
+      if (name === "map_look" && params.map_id === "hold") await gate.held;
+      return usual();
+    });
+    follow();
+    await pointTo(emit, ...ON_HOLD);
+    await onMap("Hold");
+    expect(status()).toBe("");
+    const target = { project_id: FAKE_PROJECT_ID, schema_id: "rooms", entity_id: "0" };
+    const edit = { expected_revision: 0, fields: { light: { kind: "u8", value: 9 } } };
+    const { id } = (await client.invokeCommand("entity_propose", { ...target, ...edit })) as {
+      id: string;
+    };
+    await act(async () => {
+      await client.invokeCommand("changes_commit", {
+        project_id: FAKE_PROJECT_ID,
+        proposal_id: id,
+      });
+    });
+    await gate.release();
+    await waitFor(() => expect(status()).toBe("The agent points to MOSS WARDEN."));
+    expect(mapName()).toBe("Map of Hold");
   });
 });

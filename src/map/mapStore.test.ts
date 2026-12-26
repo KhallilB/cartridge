@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { type MapAction, type MapState, createMapStore, escapeStep, mapReducer } from "./mapStore";
+import {
+  type MapAction,
+  type MapState,
+  createMapStore,
+  escapeStep,
+  mapBusy,
+  mapReducer,
+} from "./mapStore";
 import type { Place } from "./place";
 
 const bram = { mapId: "deck", key: "people#1" };
@@ -20,7 +27,10 @@ const open: MapState = {
   pointed: false,
   full: false,
   agentLook: { mapId: "deck", key: "people#2", square: null, seq: 4 },
+  agentPaused: true,
+  agentDue: true,
   agentAway: true,
+  over: true,
 };
 const whole = {
   follow: "whole",
@@ -34,9 +44,12 @@ const whole = {
   showing: "after",
   lit: [],
   pointed: false,
-  // Where the agent is outlasts the map.
+  // Where the agent is and that you paused it outlast the map. The rest was about that map.
   agentLook: open.agentLook,
+  agentPaused: true,
+  agentDue: false,
   agentAway: false,
+  over: false,
 };
 
 describe("mapReducer", () => {
@@ -89,6 +102,29 @@ describe("mapReducer", () => {
     const now = mapReducer(open, { type: "agentLook", look });
     expect([now.agentLook, now.pick]).toEqual([look, bram]);
     expect(mapReducer(now, { type: "agentLook", look: { ...look, seq: 4 } })).toBe(now);
+    const due = mapReducer(now, { type: "goToAgent" });
+    expect([due.agentDue, due.agentPaused, due.pick, due.mapId]).toEqual([
+      true,
+      false,
+      bram,
+      "deck",
+    ]);
+    // Moving the map by hand calls it off.
+    expect(mapReducer(due, { type: "pauseAgent" })).toMatchObject({
+      agentPaused: true,
+      agentDue: false,
+    });
+    const change: MapState = { ...due, follow: "change" };
+    expect(mapReducer(change, { type: "goToAgent" }).follow).toBe("change");
+    expect(mapReducer(change, { type: "goToAgent", isAsked: true }).follow).toBe("free");
+  });
+
+  it("is busy with unsaved changes and during a drag, not with a pick alone", () => {
+    const x = { kind: "u8", value: 3 } as const;
+    const draft = [{ schemaId: "people", entityId: "1", fields: { x } }];
+    const drag = { key: bram.key, from: { x: 1, y: 1 }, to: { x: 1, y: 1 } };
+    const busy = [open, { ...open, draft }, { ...open, drag }].map(mapBusy);
+    expect(busy).toEqual([false, true, true]);
   });
 
   it("tells what is pointed at only when that changes", () => {

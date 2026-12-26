@@ -2,13 +2,13 @@ import CartridgeKit
 import Foundation
 import Testing
 
-@MainActor private final class PretendPads: PadSource {
+@MainActor final class DeskPads: PadSource {
   var report: @MainActor (PadEvent) -> Void = { _ in }
   func start(_ report: @escaping @MainActor (PadEvent) -> Void) { self.report = report }
 }
 
 /// Time that passes only when told to.
-@MainActor private final class Time {
+@MainActor final class Time {
   var now = 100.0
   private(set) var waits = 0
 
@@ -26,10 +26,10 @@ import Testing
 }
 
 /// The screen as a phone has it, with fingers and a controller.
-@MainActor private struct Desk {
+@MainActor struct Desk {
   let folder = Folder()
   let time = Time()
-  let pads = PretendPads()
+  let pads = DeskPads()
   let watcher: ControllerWatcher
   let controls: ControlsKeeper
   let menu: ControlsMenu

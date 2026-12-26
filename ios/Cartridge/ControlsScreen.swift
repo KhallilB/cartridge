@@ -17,6 +17,14 @@ extension View {
   }
 }
 
+extension ControlsKeeper {
+  /// What went wrong with the settings, for the Controls screen.
+  var messages: [String] {
+    (isNotKept ? ["Your changes couldn't be saved."] : [])
+      + (isNotRead ? ["Your control settings couldn't be read, so these are the defaults."] : [])
+  }
+}
+
 /// The Controls screen, over the game or the whole screen. `ControlsMenu` decides what is on it.
 struct ControlsScreen: View {
   let menu: ControlsMenu
@@ -26,11 +34,13 @@ struct ControlsScreen: View {
   let margins: EdgeInsets
   @Environment(\.dynamicTypeSize) private var textSize
   @State private var hasMore = false
+  @AccessibilityFocusState private var isAtTitle: Bool
 
   var body: some View {
     VStack(spacing: 0) {
       HStack {
         Text("Controls").font(.headline).lineLimit(1).minimumScaleFactor(0.5).accessibilityAddTraits(.isHeader)
+          .accessibilityFocused($isAtTitle)
         Spacer()
         let done = Button("Done") { menu.close() }.lineLimit(1).fixedSize()
         marked(.done, done.slab()).layoutPriority(1)
@@ -50,6 +60,7 @@ struct ControlsScreen: View {
         }
         .onChange(of: menu.focus) { follow(scroll) }
         .onChange(of: menu.waiting) { follow(scroll) }
+        .onChange(of: menu.isNewsInView ? menu.swaps : []) { follow(scroll) }
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in follow(scroll) }
         .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 1 } action: {
           hasMore = $1
@@ -69,18 +80,24 @@ struct ControlsScreen: View {
     #endif
     .background(.black)
     .tint(.lead)
+    .onAppear { isAtTitle = true }
   }
 
   /// A controller's focused row stays in view as news takes room or a row grows. Fingers scroll for themselves.
+  /// News that scrolls with the rows comes first, until the next push.
   private func follow(_ scroll: ScrollViewProxy) {
-    if isAttached { scroll.scrollTo(menu.focus) }
+    guard isAttached else { return }
+    if textSize.isAccessibilitySize, menu.isNewsInView, let news = menu.swaps.first {
+      scroll.scrollTo(news.had, anchor: .top)
+    } else {
+      scroll.scrollTo(menu.focus)
+    }
   }
 
   private var messages: some View {
     Group {
-      if controls.isNotKept { Text("Your changes couldn't be saved.") }
-      if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
-      ForEach(menu.swaps, id: \.button) { news($0) }
+      ForEach(controls.messages, id: \.self) { Text($0) }
+      ForEach(menu.swaps, id: \.had) { news($0) }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -162,11 +179,11 @@ struct ControlsScreen: View {
   private func news(_ swap: ControlsMenu.Swap) -> some View {
     let had = ControlsMenu.title(swap.had)
     let now = swap.nowOn.map { Text("is now on \(mark($0))") } ?? Text("has no button now")
-    return Text("\(mark(swap.button)) was \(had). \(had) \(now).")
+    let missing = Text("This controller has no button for \(had), so \(had) \(now).")
+    return (swap.button.map { Text("\(mark($0)) was \(had). \(had) \(now).") } ?? missing)
       .font(.subheadline)
       .frame(maxWidth: .infinity, alignment: .leading)
       .accessibilityLabel(menu.words(for: swap))
-      .onChange(of: swap, initial: true) { AccessibilityNotification.Announcement(menu.words(for: swap)).post() }
   }
 
   /// The focus mark a controller moves: an outline, so it isn't colour alone.

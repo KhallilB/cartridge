@@ -9,10 +9,11 @@ import Observation
   }
 
   public struct Swap: Equatable, Sendable {
-    public let button: PadButton
+    /// Nil when the controller has none for this job, and it got a free one.
+    public let button: PadButton?
     public let had: ControllerMap.Job
     public let nowOn: PadButton?
-    public init(button: PadButton, had: ControllerMap.Job, nowOn: PadButton?) {
+    public init(button: PadButton?, had: ControllerMap.Job, nowOn: PadButton?) {
       (self.button, self.had, self.nowOn) = (button, had, nowOn)
     }
   }
@@ -40,7 +41,11 @@ import Observation
   /// The job whose row waits for a press.
   public private(set) var waiting: ControllerMap.Job?
   /// The jobs that lost their buttons in the last change, to say so.
-  public private(set) var swaps: [Swap] = []
+  public private(set) var swaps: [Swap] = [] { didSet { isNewsInView = !swaps.isEmpty } }
+  /// The news has not been followed by a push yet, so it is shown instead of the marked row.
+  public private(set) var isNewsInView = false
+  /// How the last wait ended.
+  private var ending: String?
   private var chosen = Row.haptics
   /// Called as it opens, closes or changes a button: what is held then must press nothing in the game.
   @ObservationIgnored public var letGo: () -> Void = {}
@@ -85,12 +90,13 @@ import Observation
 
   public var focus: Row {
     get { rows.contains(chosen) ? chosen : .haptics }
-    set { chosen = newValue }
+    set { (chosen, isNewsInView) = (newValue, false) }
   }
 
   public func open() {
     guard !isOpen else { return }
-    (isOpen, chosen) = (true, .haptics)
+    (isOpen, chosen, changedPad) = (true, .haptics, controller?.id)
+    giveMissing()
     letGo()
   }
 
@@ -172,13 +178,19 @@ import Observation
     let end = now() + 5
     expiry = Task { [weak self, sleep] in
       await sleep(end)
-      if !Task.isCancelled { self?.cancel() }
+      if !Task.isCancelled { self?.giveUp(job) }
     }
+  }
+
+  private func giveUp(_ job: ControllerMap.Job) {
+    cancel()
+    let now = button(for: job).map { "is still on \(name($0))" } ?? "still has no button"
+    ending = "No button was pressed. \(Self.title(job)) \(now)."
   }
 
   public func cancel() {
     expiry?.cancel()
-    (expiry, waiting) = (nil, nil)
+    (expiry, waiting, ending) = (nil, nil, nil)
   }
 
   /// The right and bottom buttons are A and B the other way round.
@@ -208,10 +220,26 @@ import Observation
     var spare = old
     // Without A or B a controller can't work this screen, so that one gets a free button.
     if spare == nil, had == .key(.a) || had == .key(.b) {
-      spare = PadButton.allCases.first { present($0) != nil && map.job(of: $0) == nil }
+      spare = free(in: map)
     }
     if let spare { map.give(spare, to: had) }
     return Swap(button: button, had: had, nowOn: spare)
+  }
+
+  private func free(in map: ControllerMap) -> PadButton? {
+    PadButton.allCases.first { present($0) != nil && map.job(of: $0) == nil }
+  }
+
+  /// Another controller of this kind may have had a button for A or B that this one lacks.
+  private func giveMissing() {
+    guard controller != nil else { return }
+    var (next, news) = (map, [Swap]())
+    for job in [ControllerMap.Job.key(.a), .key(.b)] where present(next.button(for: job)) == nil {
+      guard let button = free(in: next) else { continue }
+      next.give(button, to: job)
+      news.append(Swap(button: nil, had: job, nowOn: button))
+    }
+    if !news.isEmpty { (map, swaps) = (next, news) }
   }
 
   public static func title(_ job: ControllerMap.Job) -> String {
@@ -229,7 +257,14 @@ import Observation
   public func words(for swap: Swap) -> String {
     let had = Self.title(swap.had)
     let now = swap.nowOn.map { "is now on \(name($0))" } ?? "has no button now"
-    return "\(name(swap.button)) was \(had). \(had) \(now)."
+    guard let button = swap.button else { return "This controller has no button for \(had), so \(had) \(now)." }
+    return "\(name(button)) was \(had). \(had) \(now)."
+  }
+
+  /// What VoiceOver says of the wait, how it ended and which jobs moved.
+  public var sayings: [String] {
+    if let waiting { return ["Press a button for \(Self.title(waiting))."] }
+    return (ending.map { [$0] } ?? []) + swaps.map(words)
   }
 
   // MARK: By controller
@@ -237,20 +272,22 @@ import Observation
   /// Every state of the controller, also while closed, so a button held since before is no new press.
   /// `canOpen` says the game was paused before this one.
   public func read(_ pad: PadState?, canOpen: Bool) {
-    let map = map
     let pressed = pad?.pressed ?? []
     let newButtons = pressed.subtracting(buttons)
     buttons = pressed
     if changedPad != controller?.id {
       cancel()
-      swaps = []
+      (swaps, changedPad) = ([], controller?.id)
+      if isOpen { giveMissing() }
     }
+    let map = map
     stickPush = pad.flatMap { push(of: $0.stick, zone: map.deadZone) }
     // The stick only moves. A job goes by a button.
     var ways = pressed.intersection(Self.ways)
     if let stickPush { ways.insert(stickPush) }
     let newWays = ways.subtracting(held)
     held = ways
+    if !newWays.isEmpty || !newButtons.isEmpty { isNewsInView = false }
     if let repeating, !held.contains(repeating.push) { stopRepeating() }
 
     func isNew(_ job: ControllerMap.Job) -> Bool { map.button(for: job).map(newButtons.contains) ?? false }
@@ -276,6 +313,7 @@ import Observation
     var next = map
     let news = give(button, to: job, in: &next)
     (map, swaps) = (next, news.map { [$0] } ?? [])
+    ending = "\(Self.title(job)) is now on \(name(button))."
     letGo()
   }
 

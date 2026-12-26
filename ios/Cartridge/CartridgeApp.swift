@@ -51,7 +51,9 @@ import SwiftUI
   }
   @ObservationIgnored private let taps = HapticPlayer()
   @ObservationIgnored private var sound: SoundOutput?
-  @ObservationIgnored private var isInFront = false
+  private var isInFront = false
+  /// What VoiceOver has been told.
+  @ObservationIgnored private var said = Sayings()
   @ObservationIgnored private var isOpening = false
   @ObservationIgnored private var isWatching = false
   /// Kept while games come and go, so its threads and textures are made once.
@@ -270,6 +272,33 @@ import SwiftUI
     follow()
   }
 
+  /// What VoiceOver could say now. While the app is away it says nothing.
+  var sayings: Sayings? {
+    guard isInFront, let session else { return nil }
+    var now = Sayings()
+    if case .paused(let reason) = session.state { now.pause = reason }
+    now.isAttached = controllers.active != nil
+    now.messages = session.notice.map { [$0.words] } ?? []
+    if menu.isOpen { now.messages += controls.messages + menu.sayings }
+    return now
+  }
+
+  /// Says once what is new.
+  func tell() {
+    guard let now = sayings else { return }
+    let news = now.news(since: said)
+    said = now
+    guard let news else { return }
+    var words = AttributedString(news)
+    // Or VoiceOver would drop it for the name of what it turns to.
+    words.accessibilitySpeechAnnouncementPriority = .high
+    AccessibilityNotification.Announcement(words).post()
+    #if DEBUG
+      spoken += news + "\n"
+      if let folder = Self.testFolder { try? Data(spoken.utf8).write(to: folder.appending(path: "spoken")) }
+    #endif
+  }
+
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
     let isPlaying = isPlaying
@@ -286,6 +315,7 @@ import SwiftUI
     /// How often the screens over the game were told to animate.
     @ObservationIgnored var fades = 0
 
+    @ObservationIgnored private var spoken = ""
     @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
 
     /// How many threads still follow the screen, for the tests.

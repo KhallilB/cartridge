@@ -1,8 +1,8 @@
 #!/bin/bash
-# Run by Xcode. Puts the made-up game in debug builds of the app, and nothing in release builds.
+# Run by Xcode. Puts the made-up game in debug and measuring builds of the app, and nothing in release builds.
 set -euo pipefail
 
-[ "$CONFIGURATION" = Debug ] || exit 0
+[ "$CONFIGURATION" = Debug ] || [[ " ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} " == *" METER "* ]] || exit 0
 root=$(cd "$(dirname "$0")/../.." && pwd)
 made=$(mktemp -d)
 trap 'rm -rf "$made"' EXIT

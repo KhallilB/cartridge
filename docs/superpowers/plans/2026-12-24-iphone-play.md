@@ -477,9 +477,9 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 ### Task 20: Measure it on a real iPhone
 
-**Found:** A1, B7. **Files:** Create `ios/Cartridge/Debug/Meter.swift`, `ios/README.md`.
+**Found:** A1, B7. **Files:** Create `ios/CartridgeKit/Sources/CartridgeKit/Pacing/Meter.swift`, `ios/README.md`.
 
-- [ ] **Step 1:** A debug-only meter with signposts: press to picture in frames, frames repeated or skipped, the longest gap between the game's refreshes, controller frames a second beside how often sound ran dry, ring lowest and highest, GPU time for the game and for the controller, and how long shaders take to compile at launch. It writes one summary line that can be copied. Its arithmetic is tested.
+- [x] **Step 1:** A meter with signposts, in a release only when `METER` is set for a measuring build: press to picture in frames, frames repeated or skipped, the longest gap between the game's refreshes, controller frames a second beside how often sound ran dry, ring lowest and highest, GPU time for the game and for the controller, and how long shaders take to compile at launch. It writes one summary line that can be copied. Its arithmetic is tested.
 - [ ] **Step 2:** `ios/README.md`: how to build the core, run tests, add an Apple account in Xcode, set `Signing.local.xcconfig` and install on an iPhone, and what a free account limits.
 - [ ] **Step 3:** Full check: every command under "Verification" in `AGENTS.md`, `swift test`, `check-moments.sh`, and the UI tests. Record a short simulator clip of the play-test game for Khallil.
 - [ ] **Step 4: On Khallil's iPhone,** once an account is in Xcode: run `moment-probe play` in the app against a Mac's moment, then ten minutes each upright with touch and sideways with a real controller. Record the meter's line against the spec's targets, Low Power Mode, an incoming call, and pulling the controller out. Anything that misses a target is a new ticket with its number. Without an iPhone, report these as **not checked**, never as passed.

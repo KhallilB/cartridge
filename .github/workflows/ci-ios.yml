@@ -96,3 +96,4 @@ jobs:
           said=$(ios/scripts/check-app.sh ios/build/app/Build/Products/Debug-iphonesimulator/Cartridge.app 2>&1) && exit 1
           echo "$said"
           grep -q "a game is in" <<<"$said"
+          grep -q "the meter is in" <<<"$said"

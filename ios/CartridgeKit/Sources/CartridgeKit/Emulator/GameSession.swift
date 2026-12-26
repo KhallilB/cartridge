@@ -31,7 +31,7 @@ public enum PauseReason: Equatable, Sendable {
   @ObservationIgnored public var input = InputMixer() {
     didSet {
       if input.actions.contains(.tray) { pause(.tray) }
-      send()
+      send(after: oldValue)
       onInput(input)
     }
   }
@@ -51,7 +51,7 @@ public enum PauseReason: Equatable, Sendable {
   public nonisolated let sound: SoundRing
   /// The game as it was when it was opened, for the cartridge's window. Nil when it starts from its beginning.
   public let window: WindowPicture?
-  private nonisolated let loop: GameLoop
+  nonisolated let loop: GameLoop
   private let keeper: SaveKeeper
   private let gameSHA256: Data
 
@@ -175,9 +175,17 @@ public enum PauseReason: Equatable, Sendable {
     if keeper.isFailing { notices.insert(.notKept, at: 0) }
   }
 
-  private func send() {
+  private func send(after before: InputMixer? = nil) {
     let (input, speed) = (input, speed)
-    loop.change { ($0.input, $0.speed) = (input, speed) }
+    #if DEBUG || METER
+      let pressedAt = loop.meter?.press(from: before, to: input)
+    #endif
+    loop.change {
+      ($0.input, $0.speed) = (input, speed)
+      #if DEBUG || METER
+        if $0.isRunning { $0.pressedAt = $0.pressedAt ?? pressedAt }
+      #endif
+    }
   }
 
   /// How many frames the game has played since it opened.

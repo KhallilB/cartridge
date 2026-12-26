@@ -82,6 +82,9 @@ private struct OpenGame: View {
       .onChange(of: layout, initial: true) {
         player.cartridge.cancelPull()
         player.menu.room = ControlsMenu.Room(layout)
+        #if DEBUG || METER
+          Meter.shared?.count { [isSideways = size.width > size.height] in $0.turn(isSideways: isSideways) }
+        #endif
       }
     }
     #if DEBUG
@@ -138,6 +141,9 @@ private struct OpenGame: View {
           .layoutPriority(1)
           .accessibilityFocused($isAtControls)
       }
+      #if DEBUG || METER
+        MeterButtons()
+      #endif
     }
     .padding(8)
     .frame(maxWidth: .infinity, maxHeight: .infinity)

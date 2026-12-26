@@ -326,6 +326,9 @@ import SwiftUI
     // Without a game there is nothing to draw, so the links stay off.
     picture?.follow(isPlaying: isPlaying, isInFront: isInFront && session != nil)
     sound?.play(isPlaying)
+    #if DEBUG || METER
+      if !isPlaying { Meter.shared?.save(in: Self.testFolder ?? .documentsDirectory) }
+    #endif
     UIApplication.shared.isIdleTimerDisabled = isPlaying
     // A pause lets go of every key.
     onKeys()

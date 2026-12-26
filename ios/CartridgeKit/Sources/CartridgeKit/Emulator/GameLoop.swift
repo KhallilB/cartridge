@@ -11,6 +11,10 @@ final class GameLoop: Sendable {
     var isRunning = false
     fileprivate var refresh: (time: Double, interval: Double)?
     fileprivate var isOver = false
+    #if DEBUG || METER
+      /// The oldest press that no frame has had yet.
+      var pressedAt: Double?
+    #endif
   }
 
   /// Everything a frame changes.
@@ -31,6 +35,10 @@ final class GameLoop: Sendable {
   private let machine: Mutex<Machine>
   private let isDue = DispatchSemaphore(value: 0)
   private let played = Atomic(0)
+  #if DEBUG || METER
+    /// Another one only in tests, before the game starts.
+    nonisolated(unsafe) var meter = Meter.shared
+  #endif
 
   init(core: sending GameCore) {
     let ring = SoundRing(frames: SoundMaker.ringSize)
@@ -77,6 +85,10 @@ final class GameLoop: Sendable {
   func stop() {
     change { $0.isRunning = false }
     machine.withLock { _ in }
+    #if DEBUG || METER
+      change { $0.pressedAt = nil }
+      meter?.count { $0.stop() }
+    #endif
   }
 
   /// Uses the game between frames.
@@ -103,8 +115,18 @@ final class GameLoop: Sendable {
   private func play(_ orders: Orders, _ refresh: (time: Double, interval: Double), on machine: inout Machine) {
     var input = orders.input
     let speed = input.actions.contains(.fast) ? 4 : orders.speed
+    #if DEBUG || METER
+      // Fast play skips pictures and drops its sound, so it isn't measured.
+      meter?.count { if speed == 1 { $0.start() } else { $0.stop() } }
+    #endif
     let due = machine.pacer.framesDue(at: refresh.time, refreshInterval: refresh.interval, speed: speed)
     guard due > 0 else { return }
+    #if DEBUG || METER
+      if let press = orders.pressedAt {
+        change { $0.pressedAt = nil }
+        meter?.count { $0.played(press: press, frame: framesPlayed + 1) }
+      }
+    #endif
     let keys = input.keys(at: refresh.time)
     for _ in 0..<due {
       machine.core.run(keys: keys)

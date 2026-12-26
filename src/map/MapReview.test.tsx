@@ -703,6 +703,30 @@ describe("A review of several people", () => {
     expect(pictures()).toHaveLength(0);
   });
 
+  it("says in a picture's name only who changes, and how many more", async () => {
+    const lower = { schema_id: "maps", id: "lower" };
+    const studio = await start(async (name, _params, usual) => {
+      const found = await usual();
+      if (name !== "change_preview") return found;
+      // Whoever is in the Hold comes from there, so four are about this map.
+      const words = JSON.stringify(found);
+      const hold = JSON.stringify({ schema_id: "maps", id: "hold" });
+      return JSON.parse(words.replaceAll(hold, JSON.stringify(lower)));
+    });
+    await suggestAll(studio, [...THREE.slice(0, 3), ["lower:3", { x: 9 }]]);
+    await waitFor(() => expect(pictures()).toHaveLength(1));
+    const name = () => pictures()[0]?.getAttribute("aria-label");
+    const [moss, others] = [
+      `${MOSS} goes to 4 across, 4 down.`,
+      `${KEEPER} goes to 10 across, 3 down. ${HOLD} goes to 4 across, 1 down.`,
+    ];
+    expect(name()).toBe(`Show on map: Lower Stair. ${moss} ${others} And 1 more.`);
+    // Put back where they stand, nothing changes about them any more.
+    type((await chat().findAllByRole("textbox", { name: "Across" }))[0] as HTMLElement, "2");
+    const last = "People lower:3 goes to 9 across, 3 down.";
+    expect(name()).toBe(`Show on map: Lower Stair. ${others} ${last}`);
+  });
+
   it("gives a trainer-only suggestion no picture and no Show on map", async () => {
     await suggestAll(await start(), [["0", { level: 30 }, "enemies"]]);
     await chat().findByRole("button", { name: "Approve" });

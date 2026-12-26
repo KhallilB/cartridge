@@ -5,6 +5,7 @@ import type { StudioClient } from "../ipc/client";
 import type { PreviewRecord } from "../outcome/model";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 import { MapStill } from "./MapStill";
+import { readMapOnce } from "./useMapLook";
 
 /** Where each frame has its outlines, one list for each time a canvas was drawn. */
 let frames: string[][] = [];
@@ -41,7 +42,10 @@ afterEach(() => {
 });
 
 /** Moves MOSS WARDEN, who stands on 2 across and 4 down. */
-async function start(fail: readonly string[] = []) {
+async function start(
+  fail: readonly string[] = [],
+  change = (_name: string, found: unknown) => found,
+) {
   const studio = createFakeStudio();
   const reads: string[] = [];
   const client: StudioClient = {
@@ -49,7 +53,7 @@ async function start(fail: readonly string[] = []) {
     invokeCommand: async (name, params) => {
       reads.push(name);
       if (fail.includes(name)) throw { code: "INTERNAL", message: "no" };
-      return studio.client.invokeCommand(name, params);
+      return change(name, await studio.client.invokeCommand(name, params));
     },
   };
   const moved = async (x: number, id = "lower:1") => {
@@ -70,7 +74,7 @@ async function start(fail: readonly string[] = []) {
       {...more}
     />
   );
-  return { still, moved, reads };
+  return { client, still, moved, reads };
 }
 const rest = () => act(() => new Promise((done) => setTimeout(done, 20)));
 
@@ -85,13 +89,78 @@ describe("A still picture of a map", () => {
     const [first, before] = [frames.at(-1), frames.length];
     // The card is drawn again for many reasons that change nothing here.
     rerender(still([...(records as PreviewRecord[])], { onOpen: undefined }));
+    await rest();
     expect(frames.length).toBe(before);
     rerender(still(await moved(9), { onOpen: undefined }));
+    await rest();
     expect(frames.at(-1)).not.toEqual(first);
     await rest();
     const drawn = frames.length;
     await rest();
     expect([frames.length, frame.mock.calls.length]).toEqual([drawn, 0]);
+  });
+
+  it("stays drawn once it can't be opened any more", async () => {
+    const { still, moved } = await start();
+    const records = await moved(4);
+    const { container, rerender } = render(still(records));
+    await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
+    const before = frames.at(-1);
+    // The same records and the same map, as after an approval, but another element.
+    rerender(still(records, { onOpen: undefined }));
+    expect(screen.queryByRole("button")).toBeNull();
+    await rest();
+    const { contexts } = vi.mocked(HTMLCanvasElement.prototype.getContext).mock;
+    expect(contexts.at(-1)).toBe(container.querySelector("canvas"));
+    expect(frames.at(-1)).toEqual(before);
+  });
+
+  it("isn't drawn again for pictures it already has", async () => {
+    const { still, moved } = await start([], (name, found) => {
+      if (name !== "map_look") return found;
+      const { look, ...more } = found as { look: { marks: object[] } };
+      const picture = { set: "looks", id: 1, label: "Porter", field: null };
+      const marks = look.marks.map((mark) => ({ ...mark, picture }));
+      return { ...more, look: { ...look, marks } };
+    });
+    const records = await moved(4);
+    const { rerender } = render(still(records));
+    await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
+    await rest();
+    const drawn = frames.length;
+    rerender(still(records));
+    await rest();
+    expect(frames.length).toBe(drawn);
+  });
+
+  it("keeps the eight maps that were used last", async () => {
+    const { client, reads } = await start();
+    const read = (i: number) => {
+      const { art, look } = readMapOnce(client, FAKE_PROJECT_ID, `m${i}`, 0);
+      return Promise.allSettled([art, look]);
+    };
+    // Only what was asked counts, so none of them has to be a map.
+    for (const i of [1, 2, 3, 4, 5, 6, 7, 8, 1, 9]) void read(i);
+    expect(reads).toHaveLength(18);
+    void read(1);
+    expect(reads).toHaveLength(18);
+    await read(2);
+    expect(reads).toHaveLength(20);
+    await rest();
+  });
+
+  it("doesn't hold on to the map, and reads it again when that is needed", async () => {
+    const { client, still, moved, reads } = await start();
+    const { rerender } = render(still(await moved(4)));
+    await waitFor(() => expect(frames.at(-1)?.length).toBeGreaterThan(0));
+    const first = frames.at(-1);
+    for (const i of [1, 2, 3, 4, 5, 6, 7, 8]) readMapOnce(client, FAKE_PROJECT_ID, `m${i}`, 0);
+    await rest();
+    const asked = reads.length;
+    rerender(still(await moved(9)));
+    await rest();
+    expect(reads.slice(asked)).toEqual(["entity_get", "map_look"]);
+    expect(frames.at(-1)).not.toEqual(first);
   });
 
   it("reads each map once for a version, however many cards show it", async () => {
@@ -151,6 +220,7 @@ describe("A still picture of a map", () => {
     expect(canvas?.width).toBe(160);
     vi.stubGlobal("devicePixelRatio", 2);
     for (const changed of turnDensity.splice(0)) changed();
+    await rest();
     expect([canvas?.width, canvas?.height]).toEqual([320, 192]);
   });
 });

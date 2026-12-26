@@ -35,6 +35,7 @@ export function SuggestedMaps({ suggestion, client, people, shown, onShow }: Sug
     <div className="crt-suggested-maps">
       {maps.map(({ map, map_name }) => {
         const words = people
+          .filter((each) => each.isChanged)
           .filter(({ before, after }) => [before, after].some((at) => at?.map.id === map.id))
           .map((person) => whatHappens(person, map.id));
         const others = words.length - NAMED;
@@ -45,7 +46,7 @@ export function SuggestedMaps({ suggestion, client, people, shown, onShow }: Sug
             source={{ client, projectId, rev }}
             map={{ ...map, name: map_name }}
             records={records}
-            label={`${said.join(". ")}.`}
+            label={said.map((words) => `${words}.`).join(" ")}
             onOpen={onShow && (() => onShow(map.id))}
           />
         );

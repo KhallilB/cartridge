@@ -9,6 +9,7 @@ import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions
 import type { EditGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
+import type { RecordRef } from "../outcome/model";
 import type { EntitySelection } from "../state/studioStore";
 import { useMakeRoom } from "../ui/useMakeRoom";
 
@@ -17,6 +18,8 @@ export interface ChatLinks {
   readonly openEntity: (selection: EntitySelection) => void;
   readonly openBytes: (offset: number) => void;
   readonly openChanges: (fromRev: number, toRev: number) => void;
+  /** Shows a record where it is, without picking it. Missing where maps can't be shown. */
+  readonly openOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
 }
 
 export interface ChatProposalCardProps {

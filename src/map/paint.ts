@@ -97,6 +97,8 @@ const FILL_ANGLE = Math.PI / 18;
 /** How far out the middle of the pick's ring and of the focus ring are, and the room both need. */
 const [PICK_PX, FOCUS_PX] = [2, 6];
 export const RINGS_PX = FOCUS_PX + 2;
+/** How far past a sprite the ring of what the agent read goes, on top of what is round about it. */
+const READ_PX = 3;
 /** How far apart the dots of a path are, and how long and wide its point is. */
 const [DOTS_PX, TIP_PX, TIP_HALF_PX] = [8, 7, 5];
 
@@ -136,6 +138,8 @@ interface Painted {
   readonly past?: Past | undefined;
   /** The part of the map that keeps its light, and how far the rest has lost it, from 0 to 1. */
   readonly dim?: Readonly<{ rect: Rect; by: number }> | undefined;
+  /** What the agent read last, and how much of its ring is there, from 0 to 1. */
+  readonly read?: Readonly<{ at: MapMark | Square; by: number }> | undefined;
   /** Points to what the agent means, while that is out of view. */
   readonly arrow?: EdgeArrow | undefined;
 }
@@ -171,7 +175,7 @@ export function paintMap(
   camera: Camera,
   clear: Rect,
   density: number,
-  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past, arrow }: Painted = {},
+  { lag = { x: 0, y: 0 }, lit = [], size = clear, dim, past, arrow, read }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
   if (canvas.width !== width || canvas.height !== height) {
@@ -396,6 +400,17 @@ export function paintMap(
     ctx.fillStyle = `rgba(12, 14, 18, ${(DIM * dim.by).toFixed(3)})`;
     ctx.fill("evenodd");
   };
+  /** Round and thin, as every box here says something else. */
+  const paintRead = (at: MapMark | Square, by: number) => {
+    const rect =
+      "kind" in at && at.kind === "person" ? markRect(at, scene.sprites) : squareRect(at);
+    const [x, y, w, h] = onCanvas(rect);
+    ctx.globalAlpha = by;
+    ctx.beginPath();
+    ctx.ellipse(x + w / 2, y + h / 2, w * 0.6 + READ_PX, h * 0.6 + READ_PX, 0, 0, 2 * Math.PI);
+    edged(ctx, "white", 1.5, () => ctx.stroke());
+    ctx.globalAlpha = 1;
+  };
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
@@ -423,6 +438,7 @@ export function paintMap(
   if (square && lit.includes("place"))
     strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
+  if (read) paintRead(read.at, read.by);
   if (arrow) paintArrow(ctx, arrow);
 }
 

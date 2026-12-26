@@ -22,6 +22,7 @@ export function MapMarks({ ref, marks, pickedKey, onPick, onFocus, onKeyDown }: 
           key={markKey(mark)}
           type="button"
           className="crt-map-mark"
+          data-key={markKey(mark)}
           style={{ left: mark.x * METATILE_PX, top: mark.y * METATILE_PX }}
           aria-label={`${mark.name}, ${mark.x} across, ${mark.y} down`}
           aria-pressed={markKey(mark) === pickedKey}

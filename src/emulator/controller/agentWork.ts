@@ -4,14 +4,21 @@ import type { ProposalSummary, StudioEvent } from "../../ipc/types";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
-/** The records in one finished read, whether it asked for one or several. */
-function recordsIn(payload: Record<string, unknown>): string[] {
+/** The records in one finished read, whether it asked for one or several, as `kind#id`. */
+export function recordsIn(payload: Record<string, unknown>): string[] {
   const { tool, status, result } = payload;
   if (status !== "completed" || !isObj(result)) return [];
   if (tool !== "entity_get" && tool !== "entity_get_batch") return [];
   const records = Array.isArray(result.records) ? result.records : [result.record];
   return records.filter(isObj).map(({ schema_id, id }) => `${schema_id}#${id}`);
 }
+
+/** Whether the agent's turn is over, or another one starts. */
+export const isTurnEdge = ({ kind, payload }: StudioEvent) =>
+  kind === "agent.prompt" ||
+  kind === "agent.chat_cleared" ||
+  kind === "agent.error" ||
+  (kind === "agent.message" && isObj(payload) && payload.done === true);
 
 /**
  * How many records the agent has read in this turn, since it last suggested something.
@@ -22,14 +29,12 @@ export function recordsRead(
   loaded: readonly ProposalSummary[],
 ): number {
   const seen = new Set<string>();
-  for (const { kind, payload } of activity) {
+  for (const event of activity) {
+    const { kind, payload } = event;
     const said = isObj(payload) ? payload : {};
     if (kind === "agent.tool_call") for (const id of recordsIn(said)) seen.add(id);
     const over =
-      kind === "agent.prompt" ||
-      kind === "agent.chat_cleared" ||
-      kind === "agent.error" ||
-      (kind === "agent.message" && said.done === true) ||
+      isTurnEdge(event) ||
       (kind === "proposal.created" && loaded.some((p) => p.id === said.id && !stagedByPlayer(p)));
     if (over) seen.clear();
   }

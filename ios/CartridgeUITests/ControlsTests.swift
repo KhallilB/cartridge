@@ -44,6 +44,16 @@ extension PlayTests {
     XCTAssertEqual(report("x"), place, "nothing moved it, and nothing is still held")
   }
 
+  @MainActor func testTheControlsButtonIsUnderThePausedWords() {
+    open()
+    waitUntilPlaying()
+    app.buttons["Pause"].tap()
+    let button = app.buttons["Controls"]
+    XCTAssert(button.waitForExistence(timeout: 60))
+    XCTAssertGreaterThanOrEqual(button.frame.minY, text("Paused").frame.maxY, "over none of the words")
+    XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+  }
+
   @MainActor func testSizeAndHapticsChangeInTheMiddleOfAGame() {
     open()
     waitUntilPlaying()

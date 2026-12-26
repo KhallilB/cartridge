@@ -23,7 +23,7 @@ struct ControlsScreen: View {
       if let swap = menu.swap { news(swap) }
       ScrollViewReader { scroll in
         ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
+          VStack(alignment: .leading, spacing: 8) {
             if controls.isNotKept { Text("Your changes couldn't be saved.") }
             if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
@@ -66,6 +66,7 @@ struct ControlsScreen: View {
         .disabled(range == nil)
     }
     .frame(minHeight: 44)
+    .padding(.horizontal, 6)
   }
 
   @ViewBuilder private func change(_ job: ControllerMap.Job) -> some View {

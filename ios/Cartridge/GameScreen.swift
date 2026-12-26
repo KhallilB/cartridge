@@ -55,7 +55,7 @@ private struct OpenGame: View {
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(
           player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
-          isCartridgeOut: player.cartridge.isOut)
+          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen)
         GameView(picture: picture, frame: frame, report: report)
         Group {
           // As it comes out, the game's screen goes dark.

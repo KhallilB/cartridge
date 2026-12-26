@@ -1,5 +1,5 @@
 import { startTransition, useCallback, useEffect, useRef, useState } from "react";
-import type { FieldValue } from "../inspector/model";
+import { type FieldValue, fieldValuesEqual } from "../inspector/model";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { type RecordEdit, evaluateProposal } from "./model";
 
@@ -27,6 +27,26 @@ export const adjustedEdits = (
     }
     return { ...edit, fields };
   });
+
+/** The changes with this value: gone when it is what was suggested, and null when the game has it. */
+export function adjustField(
+  changes: Adjustments,
+  edit: RecordEdit,
+  field: string,
+  value: FieldValue,
+  base: FieldValue | undefined,
+): Adjustments {
+  const isSuggested = fieldValuesEqual(edit.fields[field] ?? base, value);
+  const next = fieldValuesEqual(base, value) ? null : value;
+  return setField(changes, recordKey(edit), field, isSuggested ? undefined : next);
+}
+
+export type ByRecord<T> = Readonly<Record<string, Readonly<Record<string, T>>>>;
+export function setField<T>(all: ByRecord<T>, key: string, field: string, value?: T): ByRecord<T> {
+  if (all[key]?.[field] === value) return all;
+  const { [field]: _, ...rest } = all[key] ?? {};
+  return { ...all, [key]: value === undefined ? rest : { ...rest, [field]: value } };
+}
 
 interface Adjusted {
   readonly changes: Adjustments;

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { type AdjustmentStore, adjustedEdits } from "../approvals/adjustments";
+import { type AdjustmentStore, adjustField, adjustedEdits } from "../approvals/adjustments";
 import {
   type RecordEdit,
   evaluateProposal,
@@ -7,6 +7,7 @@ import {
   recordEditsIn,
 } from "../approvals/model";
 import { askAs } from "../approvals/suggestionPreviews";
+import { severalRecords } from "../approvals/suggestionWords";
 import { useExpiry } from "../approvals/useExpiry";
 import { stagedByPlayer } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
@@ -14,7 +15,16 @@ import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { PreviewRecord, RecordRef, RecordView } from "../outcome/model";
 import { keepLastGood, memberFields } from "../outcome/usePreview";
 import { type MapLook, type MapMark, type Square, isOn, markKey, refKey } from "./look";
-import { changedMark, inWords, sameSquare } from "./place";
+import {
+  type Room,
+  changedMark,
+  inWords,
+  nearest,
+  placeFields,
+  putAt,
+  readPlace,
+  sameSquare,
+} from "./place";
 
 /** What a suggestion does to one person on the open map. */
 export interface MapSuggestion {
@@ -27,6 +37,8 @@ export interface MapSuggestion {
   readonly mark: MapMark;
   /** Whether it changes their own record, and not only what is behind them. */
   readonly isTheirs: boolean;
+  /** Which squares they can be put on. Null when it can't put them anywhere else. */
+  readonly room: Room | null;
 }
 
 type Records = readonly PreviewRecord[];
@@ -38,6 +50,8 @@ export function suggestionsOn(
   look: MapLook,
   proposalId: string,
   records: Records,
+  schemas: readonly EntitySchema[] = [],
+  isReviewed = false,
 ): readonly MapSuggestion[] {
   const isThis = (map: RecordRef) => refKey(map) === refKey(look.map);
   const squareOn = ({ outcome, shared }: RecordView): Square | null => {
@@ -52,8 +66,8 @@ export function suggestionsOn(
     const there = look.marks.filter((mark) => mark.kind === "person" && sameSquare(mark, from));
     return there.length === 1 ? there[0] : undefined;
   };
-  // Put back to what the game has, a record doesn't change.
-  const changed = records.filter(({ edits }) => Object.keys(edits).length > 0);
+  // Put back to what the game has, a record doesn't change. A review still shows whose it is.
+  const changed = records.filter(({ edits }) => isReviewed || Object.keys(edits).length > 0);
   const placed = changed.flatMap((record): readonly MapSuggestion[] => {
     const { schema_id, entity_id: id, before, after } = record;
     if (!after?.outcome) return [];
@@ -67,6 +81,7 @@ export function suggestionsOn(
     const known = mark && changedMark(mark, at, { changed: record });
     const other = { kind: "person", record: ref, leads_to: null, note: null } as const;
     const looks = picture ? { picture } : {};
+    const schema = schemas.find((each) => each.id === schema_id);
     return [
       {
         proposalId,
@@ -75,6 +90,7 @@ export function suggestionsOn(
         to,
         mark: known ?? { ...other, name: title.text, ...at, ...looks },
         isTheirs: true,
+        room: schema && to ? readPlace(record, schema, look) : null,
       },
     ];
   });
@@ -93,6 +109,7 @@ export function suggestionsOn(
     to: mark,
     mark,
     isTheirs: false,
+    room: null,
   }));
   return [...placed, ...behind];
 }
@@ -229,11 +246,37 @@ interface Source {
   readonly schemas: readonly EntitySchema[];
   /** The open map, only while it is of the latest version. */
   readonly look: MapLook | null;
+  /** The one that is reviewed. */
+  readonly reviewedId?: string | null;
+}
+
+/** Puts someone in a suggestion on another square, as if that was typed in its card. */
+export function moveSuggested(
+  adjustments: AdjustmentStore,
+  proposal: ProposalSummary | undefined,
+  { room, mark }: MapSuggestion,
+  asked: Square,
+) {
+  const edits = proposal ? recordEditsIn(parseProposalPayload(proposal.patch_json)) : [];
+  const edit = edits.find(
+    ({ schemaId, entityId }) => room?.ref.schema_id === schemaId && room.ref.id === entityId,
+  );
+  if (!proposal || !room || !edit) return;
+  const fields = placeFields(room, nearest(room, asked));
+  adjustments.set(
+    proposal.id,
+    (old) =>
+      [room.x, room.y].reduce((all, { field, base }) => {
+        const value = fields[field];
+        return value ? adjustField(all, edit, field, value, base) : all;
+      }, old),
+    severalRecords(edits) ?? mark.name,
+  );
 }
 
 /** What the agent suggests for the open map, without what you staged by saving. */
 export function useMapSuggestions(source: Source): readonly MapSuggestion[] {
-  const { client, projectId, headRev, proposals, adjustments, schemas, look } = source;
+  const { client, projectId, headRev, proposals, adjustments, schemas, look, reviewedId } = source;
   const ends = proposals
     .filter(({ status, expires_at }) => status === "pending" && expires_at * 1000 > Date.now())
     .map(({ expires_at }) => expires_at);
@@ -270,10 +313,22 @@ export function useMapSuggestions(source: Source): readonly MapSuggestion[] {
     };
   }, [look, reader, waiting, adjustments, schemas]);
   const records = useSyncExternalStore(reader.subscribe, reader.get);
+  const adjusted = useSyncExternalStore(adjustments.subscribe, adjustments.all);
   return useMemo(() => {
     if (!look || waiting.length === 0) return NO_SUGGESTIONS;
-    return waiting.flatMap(({ id }) => suggestionsOn(look, id, records.get(id) ?? []));
-  }, [look, waiting, records]);
+    return waiting.flatMap(({ id, edits }) => {
+      const found = suggestionsOn(look, id, records.get(id) ?? [], schemas, id === reviewedId);
+      const changes = adjusted.get(id)?.changes;
+      if (!changes) return found;
+      // Their square is known before anything else that comes of it.
+      const now = adjustedEdits(edits, changes, schemas);
+      return found.map((each) => {
+        if (!each.room || !each.to) return each;
+        const to = putAt(each.room, now, each.to);
+        return { ...each, to, mark: { ...each.mark, ...to } };
+      });
+    });
+  }, [look, waiting, records, schemas, reviewedId, adjusted]);
 }
 
 /** Several of these as one text. The same again is only counted. */

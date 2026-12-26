@@ -54,7 +54,14 @@ import { watchHand } from "./hand";
 import { SPRITE_ROOM, isIn, markRect, marksArea, marksUnder, spriteRect, withSprite } from "./hit";
 import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
-import { type AgentLook, type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
+import {
+  type AgentLook,
+  type Drag,
+  type MapState,
+  type MapStore,
+  freePlace,
+  useMapState,
+} from "./mapStore";
 import {
   ARROW_PX,
   type Move,
@@ -67,7 +74,7 @@ import {
   watchColour,
   watchDensity,
 } from "./paint";
-import { type Sides, sameSquare, standsAt } from "./place";
+import { type Sides, nearest, sameSquare, standsAt } from "./place";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
 import { type MapSuggestion, inSentences, suggestedInWords } from "./useMapSuggestions";
 import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
@@ -139,7 +146,7 @@ interface StageParts {
   /** All of the stage, unless its owner says otherwise. */
   readonly space?: RefObject<MapSpace | null> | undefined;
   /** What the stage asks of its owner, always the latest. */
-  readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick">>;
+  readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick" | "onMoveSuggested">>;
 }
 
 /** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
@@ -191,7 +198,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** As the store last had it. */
   let moving: Drag | null = null;
   /** The pointer that leads it, and how far that is from their square, as a head can be. */
-  let grip: { x: number; y: number; readonly by: Square } | null = null;
+  let grip: {
+    x: number;
+    y: number;
+    readonly by: Square;
+    readonly go: (to: Square) => void;
+  } | null = null;
+  /** The outline that is dragged, and where it is by now. Only a drop changes the suggestion. */
+  let taken: { readonly each: MapSuggestion; readonly to: Square } | null = null;
+  /** Whom the arrow keys move in a review: the last one that was dragged. */
+  let lastTaken: string | null = null;
+  const isHeld = () => moving !== null || taken !== null;
   let walk: Walk | null = null;
   /** The side that was painted last, to tell when it changes. */
   let side: MapStageProps["showing"] = "after";
@@ -206,6 +223,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let read: MapStageProps["read"] = null;
   let ring = still(0);
   let outlines: readonly Outline[] = [];
+  /** The same as they were told, without a drag. */
+  let told: readonly MapSuggestion[] = NO_SUGGESTIONS;
   /** The suggestions that are pointed at. All of one lights together. */
   let pointed: ReadonlySet<string> = new Set();
   /** How much of the free part of the stage `note` takes. */
@@ -354,7 +373,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
-    const goal = isFollowing() && !moving && (scene?.picked || review) ? frame : null;
+    const goal = isFollowing() && !isHeld() && (scene?.picked || review) ? frame : null;
     const sides = goal && [goal.x, goal.y, goal.w, goal.h];
     // It gets dark around the right part, and then goes along with it.
     if (sides && veil[0]?.value === 0) veil = [0, ...sides].map(still);
@@ -570,6 +589,15 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     pointed = next;
     wake();
   };
+  /** Whose outline is there, the reviewed ones first. Who it is about is not enough. */
+  const outlinesAt = (clientX: number, clientY: number) => {
+    const at = canvas.getBoundingClientRect();
+    const spot = shown && toMap(shown, clear, clientX - at.left, clientY - at.top);
+    const isOver = ({ isGone, isTheirs, mark }: Outline) =>
+      spot && !isGone && isTheirs && isIn(withSprite(mark, sprites.peek(mark)), spot);
+    const isOpen = ({ proposalId }: Outline) => Number(proposalId === review?.proposalId);
+    return outlines.filter(isOver).sort((a, b) => isOpen(b) - isOpen(a));
+  };
   const onPoint = ({ clientX, clientY }: Pick<PointerEvent, "clientX" | "clientY">) => {
     pointer = { x: clientX, y: clientY };
     store.dispatch({ type: "over", on: true });
@@ -599,7 +627,39 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (!at) return;
     const within = (to: number, size: number) => Math.min(size / METATILE_PX - 1, Math.max(0, to));
     const to = { x: within(at.x - grip.by.x, map.w), y: within(at.y - grip.by.y, map.h) };
-    store.dispatch({ type: "dragTo", to });
+    grip.go(to);
+  };
+  /** Takes an outline along, which opens its review. Nothing is written before it is dropped. */
+  const carryOutline = (each: MapSuggestion, x: number, y: number, by: Square): Carry => {
+    canvas.focus({ preventScroll: true });
+    const { proposalId, key, room, to } = each;
+    if (review?.proposalId !== proposalId) store.dispatch({ type: "openReview", proposalId });
+    halt();
+    lastTaken = key;
+    const go = (asked: Square) => {
+      const next = room ? nearest(room, asked) : asked;
+      if (taken && sameSquare(taken.to, next)) return;
+      taken = { each, to: next };
+      suggest(told);
+    };
+    grip = { x, y, by, go };
+    if (to) go(to);
+    const end = (isDrop: boolean) => () => {
+      const last = taken;
+      [grip, taken] = [null, null];
+      if (isDrop && last) owner.current?.onMoveSuggested?.(each, last.to);
+      // A drop that isn't taken puts it back.
+      suggest(told);
+      refresh();
+    };
+    return {
+      move(x, y) {
+        if (grip) Object.assign(grip, { x, y });
+        steer();
+      },
+      end: end(true),
+      cancel: end(false),
+    };
   };
   /** Takes whoever was pressed along, picked first if they aren't. Null when they can't come. */
   const carryMark = (key: string, x: number, y: number, by: Square): Carry | null => {
@@ -611,7 +671,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // Picking them can have put someone else's changes away, or asks first and picks nobody yet.
     store.dispatch({ type: "dragStart", key, from: { x: mark.x, y: mark.y } });
     if (store.getSnapshot().drag?.key !== key) return null;
-    grip = { x, y, by };
+    grip = { x, y, by, go: (to) => store.dispatch({ type: "dragTo", to }) };
     const drop = (type: "dragEnd" | "dragCancel") => () => {
       grip = null;
       store.dispatch({ type });
@@ -637,21 +697,33 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     };
   };
   /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
-  const press = watchPress(canvas, ({ clientX: x, clientY: y }) => {
-    const { pick, place } = store.getSnapshot();
-    // Nobody is where the ghost is, so only someone else there can be taken along.
-    const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
-    const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
-    const at = squareAt(x, y);
-    const isFree = place === undefined || freePlace(store.getSnapshot());
-    const isPicked = mark && markKey(mark) === pick?.key;
-    if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
-      return () => carryMap(x, y);
-    // On the way somewhere, they are taken from where they are, or where they will be.
-    const from = sameSquare(at, mark) ? mark : paintedAt(mark);
-    const by = { x: at.x - Math.round(from.x), y: at.y - Math.round(from.y) };
-    return () => carryMark(markKey(mark), x, y, by);
-  });
+  const press = watchPress(
+    canvas,
+    ({ clientX: x, clientY: y }) => {
+      const { pick, place } = store.getSnapshot();
+      // Nobody is where the ghost is, so only someone else there can be taken along.
+      const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
+      const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
+      const at = squareAt(x, y);
+      const [outline] = outlinesAt(x, y).filter(({ room }) => room);
+      const isReviewed = review !== null && outline?.proposalId === review.proposalId;
+      if (at && outline?.to && (review ? isReviewed : under.length === 0)) {
+        const by = { x: at.x - outline.to.x, y: at.y - outline.to.y };
+        return () => carryOutline(outline, x, y, by);
+      }
+      // Nobody else is taken along by mistake.
+      if (review) return () => carryMap(x, y);
+      const isFree = place === undefined || freePlace(store.getSnapshot());
+      const isPicked = mark && markKey(mark) === pick?.key;
+      if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
+        return () => carryMap(x, y);
+      // On the way somewhere, they are taken from where they are, or where they will be.
+      const from = sameSquare(at, mark) ? mark : paintedAt(mark);
+      const by = { x: at.x - Math.round(from.x), y: at.y - Math.round(from.y) };
+      return () => carryMark(markKey(mark), x, y, by);
+    },
+    { pinch: (by, x, y) => pinch(by, x, y, true), letGo },
+  );
 
   /** Holds a map that is still on its way where it is seen, so that it stays under the pointer. */
   const halt = () => {
@@ -675,7 +747,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     }, null);
   /** All of what changes about whoever is picked, on either side. Null while that isn't known. */
   const changed = () => {
-    if (review) return reviewedArea();
+    if (review) return taken ? null : reviewedArea();
     const { picked } = scene ?? {};
     const look = given?.look;
     if (!picked || !look || moving) return null;
@@ -791,7 +863,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const waited = waits;
     compose();
     point();
-    const holds = halted && moving;
+    const holds = halted && isHeld();
     // The extra room is gone. A hand still on the map gets there when it lets go.
     const isDue = halted || isFollowing() || (waited && !waits && !loose);
     if (resized || (isDue && !holds)) place();
@@ -848,7 +920,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
     const isOther = next.review?.proposalId !== review?.proposalId;
     ({ lit, follow, saved, discards, agentLook, agentDue, review } = next);
-    if (isOther) refresh();
+    if (isOther) {
+      press.cancel();
+      refresh();
+    }
     if (isAgent) {
       seek();
       wake();
@@ -862,6 +937,31 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (mark && isCovered(mark)) bring(mark, sprites.of([mark]));
   });
 
+  /** Draws these. It moves nothing else, unless you follow what a review changes. */
+  const suggest = (all: readonly MapSuggestion[]) => {
+    told = all;
+    const isTaken = ({ proposalId, key }: MapSuggestion) =>
+      taken?.each.proposalId === proposalId && taken.each.key === key;
+    const next = all.map((each) =>
+      taken && isTaken(each)
+        ? { ...each, to: taken.to, mark: { ...each.mark, ...taken.to } }
+        : each,
+    );
+    const find = (all: readonly MapSuggestion[], { proposalId, key }: MapSuggestion) =>
+      all.findIndex((each) => each.proposalId === proposalId && each.key === key);
+    const gone = outlines.filter((each) => find(next, each) < 0);
+    const known = next.map((each, i) => ({
+      ...each,
+      by: outlines[find(outlines, each)]?.by ?? still(0),
+      isGone: false,
+      nth: next.slice(0, i).filter(({ mark }) => sameSquare(mark, each.mark)).length,
+    }));
+    outlines = [...gone.map((each) => ({ ...each, isGone: true })), ...known];
+    pointOut();
+    if (review && isFollowing() && !taken) place();
+    if (outlines.length > 0) wake();
+  };
+
   return {
     show(next: Shown) {
       const { width: w, height: h } = next.art;
@@ -873,22 +973,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       if (resized && box.clientWidth) clearTo(clearest());
       refresh(resized);
     },
-    /** Draws these. It moves nothing else, unless you follow what a review changes. */
-    suggest(next: readonly MapSuggestion[]) {
-      const find = (all: typeof next, { proposalId, key }: MapSuggestion) =>
-        all.findIndex((each) => each.proposalId === proposalId && each.key === key);
-      const gone = outlines.filter((each) => find(next, each) < 0);
-      const known = next.map((each, i) => ({
-        ...each,
-        by: outlines[find(outlines, each)]?.by ?? still(0),
-        isGone: false,
-        nth: next.slice(0, i).filter(({ mark }) => sameSquare(mark, each.mark)).length,
-      }));
-      outlines = [...gone.map((each) => ({ ...each, isGone: true })), ...known];
-      pointOut();
-      if (review && isFollowing()) place();
-      if (outlines.length > 0) wake();
-    },
+    suggest,
     /** Keeps this in view, or stops doing so. Below half a step only the whole map can rest. */
     follow(asked: boolean, what: "whole" | "change" = "whole") {
       letGo();
@@ -920,6 +1005,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     },
     /** Moves whoever is picked by a square. Says whether they can be moved at all. */
     step([dx, dy]: readonly [number, number]) {
+      if (review) {
+        const open = reviewed().filter(({ room, to }) => room && to);
+        const each = open.find(({ key }) => key === lastTaken) ?? open[0];
+        if (!each?.room || !each.to) return false;
+        if (taken) return true;
+        const to = nearest(each.room, { x: each.to.x + dx, y: each.to.y + dy });
+        owner.current?.onMoveSuggested?.(each, to);
+        const moved = { ...each.mark, ...to };
+        bring(moved, sprites.of([moved]));
+        return true;
+      }
       if (!freePlace(store.getSnapshot())) return false;
       // The pointer says where they go.
       if (moving) return true;
@@ -968,6 +1064,12 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     },
     reveal: (mark: MapMark) => bring(mark),
     wasDrag: press.wasDrag,
+    /** Ends dragging an outline, which puts it back. Says whether there was one. */
+    putBack() {
+      const isHeld = taken !== null;
+      if (isHeld) press.cancel();
+      return isHeld;
+    },
     refresh: () => refresh(),
     /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
     focus(mark: MapMark | null) {
@@ -979,6 +1081,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     },
     squareAt,
     marksAt,
+    outlinesAt,
     stop() {
       land();
       press.stop();
@@ -994,7 +1097,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
 }
 type Stage = ReturnType<typeof createStage>;
-export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal" | "measure" | "fly">;
+export type MapStageHandle = Pick<
+  Stage,
+  "follow" | "zoom" | "reveal" | "measure" | "fly" | "putBack"
+>;
 
 export interface MapStageProps {
   readonly ref?: Ref<MapStageHandle>;
@@ -1018,6 +1124,8 @@ export interface MapStageProps {
   readonly canMove: (mark: MapMark) => boolean;
   /** Picked with the keyboard, or cleared. */
   readonly onPick: (mark: MapMark | null) => void;
+  /** Someone in a suggestion was put on another square. */
+  readonly onMoveSuggested?: (each: MapSuggestion, to: Square) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
   /** Clicked twice in a row on ground where nobody and nothing is. */
@@ -1046,7 +1154,10 @@ export function MapStage(p: MapStageProps) {
   const marks = look?.marks ?? NO_MARKS;
   const owner = useRef(p);
   const picked = marks.find((mark) => markKey(mark) === pickedKey);
-  const moves = picked !== undefined && p.canMove(picked);
+  const reviewedId = useMapState(store, ({ review }) => review?.proposalId ?? null);
+  const moves = reviewedId
+    ? suggested.some(({ proposalId, room }) => room && proposalId === reviewedId)
+    : picked !== undefined && p.canMove(picked);
 
   useLayoutEffect(() => {
     owner.current = p;
@@ -1081,10 +1192,21 @@ export function MapStage(p: MapStageProps) {
   const onClick = (e: MouseEvent) => {
     const isDrag = stage.current?.wasDrag(e) ?? false;
     const under = stage.current?.marksAt(e.clientX, e.clientY) ?? [];
+    const outlined = stage.current?.outlinesAt(e.clientX, e.clientY) ?? [];
     // The first of the two can have landed on someone, or ended a pan.
-    onEmpty.current = !isDrag && under.length === 0 && (e.detail < 2 || onEmpty.current);
+    const isEmpty = under.length === 0 && outlined.length === 0;
+    onEmpty.current = !isDrag && isEmpty && (e.detail < 2 || onEmpty.current);
     const at = stage.current?.squareAt(e.clientX, e.clientY);
-    if (at && !isDrag) p.onSquare(at.x, at.y, under);
+    if (!at || isDrag) return;
+    // Whoever is under an outline comes first. Again on one square, it is the next one's turn.
+    if (under.length > 0 || outlined.length === 0) return p.onSquare(at.x, at.y, under);
+    // A double click is about the one that its first click opened.
+    if (e.detail > 1) return;
+    const ids = [...new Set(suggested.map(({ proposalId }) => proposalId))].filter((id) =>
+      outlined.some(({ proposalId }) => proposalId === id),
+    );
+    const proposalId = ids[(ids.indexOf(reviewedId ?? "") + 1) % ids.length];
+    if (proposalId) store.dispatch({ type: "openReview", proposalId });
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

@@ -176,7 +176,7 @@ function start(proposals: readonly ProposalSummary[], reply: Reply = answer) {
 const at = (square: MapSuggestion["to"]) => (square ? `${square.x},${square.y}` : "elsewhere");
 const inShort = ({ mark, from, to }: MapSuggestion) => `${mark.name}: ${at(from)} to ${at(to)}`;
 
-const ANY = { proposalId: "a", key: "", isTheirs: true };
+const ANY = { proposalId: "a", key: "", isTheirs: true, room: null };
 
 describe("whom a suggestion is about on this map", () => {
   it.each<[string, readonly Edit[], readonly string[]]>([
@@ -251,7 +251,7 @@ describe("whom a suggestion is about on this map", () => {
   it("says each of those on whoever it is about", () => {
     const mark = person("1", 1, 1);
     const words = (from: MapSuggestion["from"], to: MapSuggestion["to"]) =>
-      suggestedInWords({ proposalId: "a", key: "", from, to, mark, isTheirs: true });
+      suggestedInWords({ proposalId: "a", key: "", from, to, mark, isTheirs: true, room: null });
     expect(words(mark, { x: 4, y: 1 })).toBe("The agent suggests moving them to 4 across, 1 down");
     expect(words(mark, mark)).toBe("The agent suggests changing them");
     expect(words(mark, null)).toBe("The agent suggests taking them off this map");
@@ -320,12 +320,12 @@ describe("one that expires while the computer sleeps", () => {
 describe("a suggestion you adjust", () => {
   const move = proposal("a", [["people", "1", { x: 4 }]]);
 
-  it("stands where you put it once you stop typing, asked once for each place", async () => {
+  it("stands where you put it at once, and is asked about once you stop typing", async () => {
     const { adjust, calls, drawn } = start([move, proposal("b", [["people", "3", { x: 5 }]])]);
     await pass();
     expect(calls).toHaveLength(2);
     for (const x of [5, 6, 7]) adjust("a", "1", { x });
-    expect(drawn()[0]).toBe("Person 1: 1,1 to 4,1");
+    expect(drawn()[0]).toBe("Person 1: 1,1 to 7,1");
     await pass(79);
     expect(calls).toHaveLength(2);
     await pass(1);
@@ -353,7 +353,7 @@ describe("a suggestion you adjust", () => {
     expect(drawn()).toEqual(["Person 1: 1,1 to 4,1"]);
   });
 
-  it("stays where it was when it can't be asked at all, as on its card", async () => {
+  it("stands where its card says also when that can't be asked", async () => {
     const { adjust, calls, drawn, show } = start([move], (params: Parameters<typeof answer>[0]) => {
       if (params.edits[0]?.fields.x?.value === 7) throw { code: "INVALID_PARAMS", message: "no" };
       return answer(params);
@@ -361,7 +361,7 @@ describe("a suggestion you adjust", () => {
     await pass();
     adjust("a", "1", { x: 7 });
     await pass(80);
-    expect(drawn()).toEqual(["Person 1: 1,1 to 4,1"]);
+    expect(drawn()).toEqual(["Person 1: 1,1 to 7,1"]);
     // Away from it and back, it is asked again once the project is read again.
     adjust("a", "1", { x: 5 });
     await pass(80);

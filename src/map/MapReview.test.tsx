@@ -339,6 +339,35 @@ describe("A review on the map", () => {
     }
   });
 
+  it("gives the card back in a game without maps", async () => {
+    let hasMaps = true;
+    const { suggest } = await start(async (_name, params, usual) => {
+      const answer = (await usual()) as { items: unknown[] };
+      return params.schema_id === "maps" && !hasMaps ? { ...answer, items: [] } : answer;
+    }, false);
+    await suggest("lower:1", { x: 4 });
+    hasMaps = false;
+    for (let i = 0; i < 2; i++) {
+      await press(chat(), "Show on map");
+      await screen.findByText("This version has no maps.");
+      await chat().findByRole("button", { name: "Approve" });
+      expect([review(), screen.queryByText("Reviewing on the map")]).toEqual([null, null]);
+    }
+  });
+
+  it("approves once for each press, and not again while Enter is held", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await press(chat(), "Show on map");
+    const approve = (await inReview()).getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    // The browser clicks a button for each key-down that isn't prevented.
+    const clicks = [false, true].map((repeat) =>
+      fireEvent.keyDown(approve, { key: "Enter", repeat }),
+    );
+    expect(clicks).toEqual([true, false]);
+  });
+
   it("takes the focus once a slow map is there", async () => {
     let draw = () => {};
     const slow = new Promise<void>((done) => {

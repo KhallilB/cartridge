@@ -1,25 +1,15 @@
 import AVFAudio
 import CartridgeKit
-import Synchronization
 
 /// Plays the game's sound. Starting can take a while, so all but the speaker's own thread runs on `queue`.
 nonisolated final class SoundOutput: @unchecked Sendable {
-  /// What the speaker's thread shares. It never waits, locks or allocates.
-  private final class Speaker: Sendable {
-    let isStale = Atomic(false)
-    let isHeard = Atomic(false)
-    let timesDry = Atomic(0)
-    let helpings = Atomic(0)
-  }
-
-  private let ring: SoundRing
-  private let speaker = Speaker()
+  private let speaker: Speaker
   private let queue = DispatchQueue(label: "Sound", qos: .userInitiated)
   private var engine: AVAudioEngine?
   private var plan = SoundPlan()
 
   init(ring: SoundRing) {
-    self.ring = ring
+    speaker = Speaker(ring: ring)
     listen(.AVAudioEngineConfigurationChange) { output, _ in
       // An engine that still runs has already followed the change.
       output.engine?.isRunning == false ? output.plan.engineBroke() : nil
@@ -34,11 +24,8 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     queue.async { [self] in follow(plan.play(isOn)) }
   }
 
-  /// How often the sound ran out while something was playing.
-  var timesDry: Int { speaker.timesDry.load(ordering: .relaxed) }
-
-  /// How often the speaker was given all the game's sound it asked for.
-  var helpings: Int { speaker.helpings.load(ordering: .relaxed) }
+  var timesDry: Int { speaker.timesDry }
+  var helpings: Int { speaker.helpings }
 
   private func listen(
     _ name: Notification.Name,
@@ -71,33 +58,19 @@ nonisolated final class SoundOutput: @unchecked Sendable {
   }
 
   private func start() -> Bool {
-    // What waited while nothing was heard is old.
-    speaker.isStale.store(true, ordering: .releasing)
-    do {
+    speaker.start {
       // Quiet when the phone is set to silent, and beside the player's own music.
       try AVAudioSession.sharedInstance().setCategory(.ambient)
       try AVAudioSession.sharedInstance().setActive(true)
       try engine?.start()
-      return true
-    } catch {
-      return false
     }
   }
 
   private func makeEngine() -> AVAudioEngine {
     let engine = AVAudioEngine()
     let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000, channels: 2, interleaved: true)!
-    let source = AVAudioSourceNode(format: format) { @Sendable [ring, speaker] _, _, count, list in
-      let samples = UnsafeMutableBufferPointer<Int16>(UnsafeMutableAudioBufferListPointer(list)[0])
-      if speaker.isStale.exchange(false, ordering: .acquiring) { ring.empty() }
-      let filled = ring.read(into: samples) * 2
-      let isFull = filled >= Int(count) * 2
-      if isFull {
-        speaker.helpings.add(1, ordering: .relaxed)
-      } else {
-        samples[filled...].update(repeating: 0)
-      }
-      if speaker.isHeard.exchange(isFull, ordering: .relaxed), !isFull { speaker.timesDry.add(1, ordering: .relaxed) }
+    let source = AVAudioSourceNode(format: format) { @Sendable [speaker] _, _, _, list in
+      speaker.fill(UnsafeMutableBufferPointer<Int16>(UnsafeMutableAudioBufferListPointer(list)[0]))
       return noErr
     }
     engine.attach(source)

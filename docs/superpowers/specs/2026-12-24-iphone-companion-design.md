@@ -303,7 +303,7 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - Size and height can be set, so small and large hands both reach. Upright and sideways are remembered apart.
 - The two controls offer only what differs on this screen. A D-pad direction, a third of the pad, never gets under 44 points, or under its approved size where that is smaller. So sideways most phones can only grow. Where a short screen leaves no room to move the keys, there is no height to set.
 - Sideways, keys that are made larger or moved up stay clear of the Dynamic Island, whichever way round the phone is held. A notch is longer, and A is beside it even as approved.
-- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read is set aside under another name before the first change, never deleted.
+- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read, or couldn't read when the app opened, is set aside under another name before the first change, never deleted.
 
 ### Plug-in and Bluetooth controllers
 

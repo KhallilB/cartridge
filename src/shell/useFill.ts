@@ -27,7 +27,8 @@ const SIDES = [
 const byId = (id: string) => document.getElementById(id);
 const still = (value: number): SpringState => ({ value, velocity: 0, settled: true });
 
-/** Moves the panel over the others and the chat over the panel, and back, with one spring. */
+/** Moves the panel over the others and the chat over the panel, and back, with one spring.
+ *  In a narrow window the chat fades out where it is, and in where it goes. */
 function createMover(space: HTMLElement, drawer: HTMLElement) {
   const chat = space.querySelector<HTMLElement>(":scope > .ws-centre");
   let asked: FillRequest | null = null;
@@ -38,17 +39,26 @@ function createMover(space: HTMLElement, drawer: HTMLElement) {
 
   const draw = () => {
     if (!asked) return;
-    const { fill, open, rest, left, right } = asked;
+    const { fill, open, rest, edges, left, right } = asked;
     const [w, h] = [space.clientWidth, space.clientHeight];
     const at = Math.min(1, Math.max(0, spring.value));
     const own: Box = { x: left, y: 0, w: w - left - right, h };
-    const box = filled && mixBoxes(own, filled.float, at);
+    // In a narrow window the panel lies over the chat, which then moves while it can't be seen.
+    const isFading = filled !== null && edges > 0;
+    const isUnder = isFading && at < 0.5;
+    const shown = Math.abs(2 * at - 1);
+    const box = filled && mixBoxes(own, filled.float, isFading ? Number(!isUnder) : at);
     const from = open ? rest : 0;
     // Written together, as the chat would lose its scroll if it were laid out in between.
     if (filled) space.dataset.filled = filled.full ? "over" : "back";
     else delete space.dataset.filled;
     drawer.style.width = filled ? `${from + (w - from) * at}px` : "";
-    if (chat) for (const [name, side] of SIDES) chat.style[name] = box ? `${box[side]}px` : "";
+    if (chat) {
+      for (const [name, side] of SIDES) chat.style[name] = box ? `${box[side]}px` : "";
+      chat.style.zIndex = isUnder ? "0" : "";
+      chat.style.opacity = isFading ? `${shown}` : "";
+      chat.style.pointerEvents = isFading && shown < 0.5 ? "none" : "";
+    }
     fill?.set(filled, at);
   };
   /** Everything gets its last size here. From then on only the wrappers move. */

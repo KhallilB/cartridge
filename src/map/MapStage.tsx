@@ -444,11 +444,11 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const wasSeen =
       picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
     const from = target;
+    // Seen where it was, now around another middle, so it goes on from there.
+    const [was, is] = [middle(clear), middle(best)];
+    motion = motion && shift(motion, is.x - was.x, is.y - was.y);
     if (turns) {
       full = !full;
-      // Seen where it was, now around another middle, so it goes on from there.
-      const [was, is] = [middle(clear), middle(best)];
-      motion = motion && shift(motion, is.x - was.x, is.y - was.y);
       if (came && sameCamera(target, came.to)) target = came.from;
     }
     clear = best;

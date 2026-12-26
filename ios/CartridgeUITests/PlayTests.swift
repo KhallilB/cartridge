@@ -34,20 +34,97 @@ final class PlayTests: XCTestCase {
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
   }
 
+  /// The dot's place once the picture has caught up with the keys.
+  @MainActor private func restingX() -> Int {
+    var place = report("x")
+    for _ in 0..<20 {
+      waitUntilPlaying()
+      let next = report("x")
+      if next == place { return place }
+      place = next
+    }
+    XCTFail("the dot never stands still")
+    return place
+  }
+
+  /// Nothing moves for as long as it takes to look twenty times.
+  @MainActor private func expectStandingStill() {
+    let before = report("frames")
+    for _ in 0..<20 { XCTAssertEqual(report("frames"), before) }
+  }
+
   @MainActor private func text(_ words: String) -> XCUIElement {
     app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
   }
 
-  // MARK: Leaving
+  // MARK: Playing
+
+  @MainActor func testHoldingRightOnTheScreenMovesTheDot() {
+    open()
+    waitUntilPlaying()
+    let start = report("x")
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > start }
+  }
+
+  @MainActor func testTheKeysFollowThePhoneWhenItTurns() {
+    open()
+    waitUntilPlaying()
+    XCUIDevice.shared.orientation = .landscapeLeft
+    addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    wait("the picture is beside the keys") {
+      self.app.images["Game"].frame.minX > self.app.buttons["Right"].frame.maxX
+    }
+    let (screen, picture) = (app.windows.firstMatch.frame, app.images["Game"].frame)
+    XCTAssert(screen.contains(picture))
+    for name in ["A", "B", "Select", "Start", "Right", "Left", "Up", "Down", "R", "L", "Pause"] {
+      let key = app.buttons[name].frame
+      XCTAssert(screen.contains(key) && !picture.intersects(key), "\(name) is on the screen, beside the picture")
+    }
+    let start = report("y")
+    app.buttons["Up"].press(forDuration: 0.3)
+    wait("the dot moves up") { self.report("y") < start }
+  }
+
+  // MARK: Stopping
+
+  @MainActor func testTheRoundKeyPausesAndAnyKeyPlaysOn() {
+    open()
+    waitUntilPlaying()
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    expectStandingStill()
+    app.buttons["Play on"].tap()
+    waitUntilPlaying()
+
+    app.buttons["Pause"].tap()
+    XCTAssert(text("press A to play on").waitForExistence(timeout: 60))
+    app.buttons["A"].tap()
+    waitUntilPlaying()
+    XCTAssertFalse(text("Paused").exists)
+  }
+
+  @MainActor func testAnotherFingerNeverUndoesThePause() {
+    open()
+    waitUntilPlaying()
+    // Two fingers land in one touch event.
+    app.buttons["Pause"].pinch(withScale: 1.2, velocity: 1)
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    expectStandingStill()
+  }
 
   @MainActor func testGoingHomeAndBackGoesOn() {
     open()
     waitUntilPlaying()
-    let frames = report("frames")
+    let start = report("x")
+    app.buttons["Left"].press(forDuration: 0.3)
+    wait("the dot moves left") { self.report("x") < start }
+    let (place, frames) = (restingX(), report("frames"))
     XCUIDevice.shared.press(.home)
     XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
     app.activate()
     waitUntilPlaying()
+    XCTAssertEqual(report("x"), place)
     XCTAssertGreaterThan(report("frames"), frames, "the same game, not a new one")
 
     // Closed by iOS, and opened another day.
@@ -56,6 +133,19 @@ final class PlayTests: XCTestCase {
     app.terminate()
     app.launch()
     waitUntilPlaying()
+    XCTAssertEqual(report("x"), place)
+  }
+
+  @MainActor func testAPauseByThePlayerOutlastsGoingHome() {
+    open()
+    waitUntilPlaying()
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    expectStandingStill()
   }
 
   // MARK: When a file is wrong

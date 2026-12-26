@@ -13,6 +13,17 @@ private let device = MTLCreateSystemDefaultDevice()
     return [UInt8(16 + x), UInt8(16 + y), (x + y) % 2 == 0 ? 40 : 220, 255]
   }
 
+  @Test func aWideFrameIsFilledNoWiderThanItsHeightAllows() {
+    let place = GameRenderer.pixels(in: CGRect(x: 0, y: 0, width: 600, height: 200), scale: 1)
+    #expect(place == CGRect(x: 150, y: 0, width: 300, height: 200))
+  }
+
+  @Test func aWidthThatWasDividedAndMultipliedLosesNoPixels() {
+    let points: CGFloat = 906.0 / 2 / 7 * 7
+    #expect(points < 453, "just under, or this checks nothing")
+    #expect(GameRenderer.pixels(in: CGRect(x: 0, y: 0, width: points, height: 1000), scale: 2).width == 906)
+  }
+
   /// Red, green, blue and alpha for each pixel of a drawing this size.
   private func drawn(width: Int, height: Int) throws -> [UInt8] {
     let device = try #require(device)

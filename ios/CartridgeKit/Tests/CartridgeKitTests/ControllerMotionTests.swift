@@ -66,6 +66,28 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(film.motion.pose.glow.enumerated().allSatisfy { $0.offset == a || $0.element == 0 })
   }
 
+  @Test func aCartridgeCaughtOnItsWayInDoesNotKnockInTheHand() {
+    var film = Film()
+    film.motion.dragCartridge(to: 0)
+    _ = film.motion.dropCartridge()
+    film.play(1.5)
+    film.motion.seatCartridge()
+    film.play(1.0 / 120)
+    film.motion.dragCartridge(to: 1)
+    #expect(film.poses(1).allSatisfy { $0.dockDip == 0 })
+  }
+
+  @Test func manyKeysTipTheBodyNoFurtherThanHalfAUnit() {
+    let scene = Screen.approved.layout().scene
+    for (keys, end) in [([.l, .r, .up], 0.5), ([.select, .start, .down], -0.5)] as [(KeySet, Double)] {
+      var film = Film(motion: ControllerMotion(scene: scene))
+      film.motion.hold(keys, roundKey: false)
+      film.play(1)
+      let lean = -Double(film.motion.pose.pitch) * Double(scene.bodyHalf.y) / 0.03 / 0.62
+      #expect(abs(lean - end) < 1e-4, "\(lean)")
+    }
+  }
+
   @Test func eachPressAndReleaseSendsALight() {
     var film = Film()
     film.motion.hold(.b, roundKey: false)

@@ -87,6 +87,13 @@ private struct OddStep: Decodable {
 }
 
 @Suite struct AxisTests {
+  @Test func anAxisThatWasOnlyKickedIsMoving() {
+    var axis = Axis(0, .press)
+    #expect(!axis.isMoving)
+    axis.kick(1)
+    #expect(axis.isMoving)
+  }
+
   @Test func anAxisAtRestStaysStill() {
     var axis = Axis(0.4, .land)
     let isMoving = axis.step(1.0 / 60, reduced: false)

@@ -68,7 +68,7 @@ struct ControlsScreen: View {
         .overlay(alignment: .bottom) {
           if hasMore, menu.controller == nil {
             Image(systemName: "chevron.compact.down").font(.largeTitle).accessibilityLabel("More below")
-              .frame(maxWidth: .infinity).background(.black).allowsHitTesting(false)
+              .frame(maxWidth: .infinity).background(.black, ignoresSafeAreaEdges: .vertical).allowsHitTesting(false)
           }
         }
       }

@@ -43,7 +43,7 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import { PANE_NAMES } from "./shell/agentPane";
-import { createFill } from "./shell/fill";
+import { createFill, useFillRoom } from "./shell/fill";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
@@ -298,12 +298,13 @@ export function App({
   const canPlay = can("playtest");
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
-  const isFull = useMapState(heldMap.store, (map) => map.full) && isMapShown;
+  const canFill = useFillRoom(fill) && isMapShown;
+  const isFull = useMapState(heldMap.store, (map) => map.full) && canFill;
   const leaveFull = () => heldMap.store.dispatch({ type: "fill", full: false });
-  // Closing the map, or opening something else in its place, ends it for good.
+  // Closing the map, opening something else in its place or too small a window ends it for good.
   useLayoutEffect(() => {
-    if (!isMapShown) heldMap.store.dispatch({ type: "fill", full: false });
-  }, [isMapShown, heldMap]);
+    if (!canFill) heldMap.store.dispatch({ type: "fill", full: false });
+  }, [canFill, heldMap]);
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.
@@ -340,7 +341,7 @@ export function App({
     onDock: () => ready && shown.toggleDock(),
     onFill: () => {
       const { full, mapId } = heldMap.store.getSnapshot();
-      if (!isMapShown || mapId === null) return false;
+      if (!canFill || mapId === null) return false;
       heldMap.store.dispatch({ type: "fill", full: !full });
       return true;
     },

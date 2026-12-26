@@ -7,14 +7,25 @@ import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
 /** The space of the panels, and of the map in its own panel. */
 const [WIDE, HIGH, BODY_W, BODY_H] = [1392, 828, 400, 700];
+/** What the window leaves for the panels now. */
+let panes = { w: WIDE, h: HIGH };
+const told = new Set<() => void>();
+function resizeTo(width: number, w: number, h = HIGH) {
+  panes = { w, h };
+  window.innerWidth = width;
+  act(() => {
+    window.dispatchEvent(new Event("resize"));
+    for (const tell of told) tell();
+  });
+}
 const isSpread = () => shell().hasAttribute("data-filled");
 const px = (value: string) => Number.parseFloat(value);
 function stubLayout() {
   const read = (el: Element, side: "w" | "h") => {
     const isWide = side === "w";
-    if (el.classList.contains("ws-panes")) return isWide ? WIDE : HIGH;
+    if (el.classList.contains("ws-panes")) return isWide ? panes.w : panes.h;
     if (el.classList.contains("crt-map-body"))
-      return isWide ? (isSpread() ? WIDE : BODY_W) : BODY_H;
+      return isWide ? (isSpread() ? panes.w : BODY_W) : BODY_H;
     if (!el.classList.contains("crt-map-stage")) return 0;
     const body = el.parentElement as HTMLElement;
     return px(body.style.getPropertyValue(`--crt-stage-${side}`)) || 0;
@@ -32,6 +43,20 @@ beforeEach(() => {
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
   localStorage.setItem("cartridge.ui.motion", "reduced");
+  panes = { w: WIDE, h: HIGH };
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(readonly tell: () => void) {}
+      observe(el: Element) {
+        if (el.matches(".ws-panes")) told.add(this.tell);
+      }
+      unobserve() {}
+      disconnect() {
+        told.delete(this.tell);
+      }
+    },
+  );
   stubLayout();
 });
 afterEach(() => {
@@ -314,27 +339,34 @@ describe("Full window", () => {
     expect(chat().closest("[inert]")).toBeNull();
   });
 
-  it("leaves full window when another tool opens or a version is loaded", async () => {
-    const { runningRev } = await openMap(true);
-    await playGame(runningRev);
-    key("f", document.body);
-    expect(isFull()).toBe(true);
-    fireEvent.click(rail("Records"));
-    expect(isSpread()).toBe(false);
-    fireEvent.click(rail("Map"));
-    await row(/MOSS WARDEN/);
-    expect(isFull()).toBe(false);
-    await pick();
-    await type("Sight", "6");
-    key("f", canvas());
-    const save = () => screen.getByRole("button", { name: "Save" });
-    await waitFor(() => expect(save().getAttribute("aria-disabled")).not.toBe("true"));
-    fireEvent.click(save());
-    const load = await screen.findByRole("button", { name: "Load this version" });
-    expect(isFull()).toBe(true);
-    fireEvent.click(load);
-    expect(isFull()).toBe(false);
-    await waitFor(() => expect(runningRev()).toBe(1));
+  describe("leaves full window when another tool opens or a version is loaded", () => {
+    it("ends it for another tool, and for the map after that", async () => {
+      await openMap();
+      key("f", document.body);
+      expect(isFull()).toBe(true);
+      fireEvent.click(rail("Records"));
+      expect(isSpread()).toBe(false);
+      fireEvent.click(rail("Map"));
+      await row(/MOSS WARDEN/);
+      expect(isFull()).toBe(false);
+    });
+
+    it("stays for a save, and ends to load what was saved", async () => {
+      const { runningRev } = await openMap(true);
+      await playGame(runningRev);
+      await pick();
+      await type("Sight", "6");
+      key("f", canvas());
+      const map = within(byId("ws-drawer").querySelector(".crt-map-foot") as HTMLElement);
+      const save = () => map.getByRole("button", { name: "Save" });
+      await waitFor(() => expect(save().getAttribute("aria-disabled")).not.toBe("true"));
+      fireEvent.click(save());
+      const load = await map.findByRole("button", { name: "Load this version" });
+      expect(isFull()).toBe(true);
+      fireEvent.click(load);
+      expect(isFull()).toBe(false);
+      await waitFor(() => expect(runningRev()).toBe(1));
+    });
   });
 
   it("shows the game with ⌘E from a full window, and says it is hidden until then", async () => {
@@ -371,5 +403,211 @@ describe("Full window", () => {
     act(() => void fireEvent.click(fillButton()));
     expect(centre.getAttribute("style") || "").not.toMatch(/left|width/);
     expect(body.dataset.editor).toBe("under");
+  });
+
+  it("isn't there without room for it, and ends when the window gets too small", async () => {
+    await openMap();
+    const button = () => screen.queryByRole("button", { name: "Fill the window" });
+    key("f", document.body);
+    expect(isFull()).toBe(true);
+    // The least that will do, and then less.
+    resizeTo(1100, 832, 552);
+    expect(isFull()).toBe(true);
+    resizeTo(1100, 831, 552);
+    expect([isSpread(), button()]).toEqual([false, null]);
+    expect(key("f", document.body)).toBe(true);
+    twice(5, 6);
+    expect(isSpread()).toBe(false);
+    // It takes a little more than that to be offered again, and it doesn't come back by itself.
+    resizeTo(1100, 840, 600);
+    expect(button()).toBeNull();
+    resizeTo(1100, 848, 568);
+    expect(isFull()).toBe(false);
+    key("f", document.body);
+    expect(isFull()).toBe(true);
+    resizeTo(1100, 1392, 551);
+    expect(isSpread()).toBe(false);
+  });
+
+  it("follows the size of the window while it fills it", async () => {
+    await openMap();
+    key("f", document.body);
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const at = () => [byId("ws-drawer"), centre].map((el) => px(el.style.width));
+    expect([at(), px(centre.style.top)]).toEqual([[1392, 400], 416]);
+    resizeTo(1300, 1252, 700);
+    expect([at(), px(centre.style.top)]).toEqual([[1252, 320], 700 - 364 - 12]);
+  });
+
+  it("keeps the toolbar as it was, and the panel's borders out of the map in a narrow window", async () => {
+    await openMap();
+    const viewer = document.querySelector(".crt-map-viewer") as HTMLElement;
+    const body = viewer.querySelector(".crt-map-body") as HTMLElement;
+    const seen = () => [viewer.style.getPropertyValue("--crt-map-toolbar"), body.style.width];
+    key("f", document.body);
+    expect(seen()).toEqual(["calc(492px - 2 * var(--crt-pane-pad))", "1392px"]);
+    resizeTo(1100, 1050, 728);
+    expect(seen()).toEqual(["calc(478px - 2 * var(--crt-pane-pad))", "1048px"]);
+    key("f", document.body);
+    expect(seen()).toEqual(["", ""]);
+  });
+
+  it("takes the focus out of a message box that the panel comes to lie over", async () => {
+    window.innerWidth = 1100;
+    panes = { w: 1050, h: 728 };
+    await openMap();
+    for (const leave of [() => key("Escape"), () => resizeTo(850, 800, 728)]) {
+      key("f", document.body);
+      message().focus();
+      fireEvent.change(message(), { target: { value: "Make them turn" } });
+      leave();
+      expect(isSpread()).toBe(false);
+      expect(document.activeElement).toBe(byId("ws-drawer"));
+      expect(message().value).toBe("Make them turn");
+    }
+  });
+
+  /** Where everything is after each frame, which come only when asked for. */
+  async function openByFrame(motion: "auto" | "reduced") {
+    localStorage.setItem("cartridge.ui.motion", motion);
+    let waiting = new Map<number, FrameRequestCallback>();
+    let [id, now] = [0, 0];
+    vi.stubGlobal("requestAnimationFrame", (run: FrameRequestCallback) => {
+      waiting.set(++id, run);
+      return id;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (asked: number) => waiting.delete(asked));
+    const frame = () =>
+      act(() => {
+        const due = [...waiting.values()];
+        waiting = new Map();
+        now += 1000 / 60;
+        for (const run of due) run(now);
+      });
+    await openMap();
+    await pick();
+    const settle = () => {
+      for (let i = 0; i < 300 && waiting.size > 0; i++) frame();
+      expect(waiting.size).toBe(0);
+    };
+    settle();
+    const side = document.querySelector(".crt-map-sidebar") as HTMLElement;
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const seen = () => [
+      ...[byId("ws-drawer").style.width, centre.style.left, centre.style.top].map(px),
+      ...[centre.style.width, centre.style.height, side.style.width, side.style.height].map(px),
+      ...(side.style.transform.match(/-?[\d.]+(?=px)/g) ?? []).map(Number),
+    ];
+    return { frame, settle, seen, waits: () => waiting.size };
+  }
+  const gaps = (a: readonly number[], b: readonly number[]) => a.map((v, i) => (b[i] ?? 0) - v);
+
+  it("turns back halfway without a jump", async () => {
+    const { frame, settle, seen } = await openByFrame("auto");
+    const widths: string[] = [];
+    const watch = () => {
+      const { width } = canvas().style;
+      if (widths.at(-1) !== width) widths.push(width);
+    };
+    watch();
+    fireEvent.click(fillButton());
+    // The first frame is where everything was: the panel at 492, and the chat beside it.
+    const places = [seen()];
+    expect(places[0]).toEqual([492, 493, 0, 478, 828, 492, 385, 0, 315]);
+    const run = (frames: number) => {
+      for (let i = 0; i < frames; i++) {
+        frame();
+        watch();
+        places.push(seen());
+      }
+    };
+    run(8);
+    const steps = () => places.slice(1).map((next, i) => gaps(places[i] ?? next, next));
+    const before = steps().at(-1) ?? [];
+    fireEvent.click(fillButton());
+    expect(isOut(byId("ws-dock"))).toBe(false);
+    expect(seen()).toEqual(places.at(-1));
+    run(1);
+    // It keeps its speed at first, then slows down and turns.
+    for (const [i, step] of (steps().at(-1) ?? []).entries()) {
+      const speed = before[i] ?? 0;
+      expect(Math.abs(step - speed)).toBeLessThanOrEqual(Math.abs(speed));
+      if (Math.abs(speed) > 1) expect(Math.sign(step)).toBe(Math.sign(speed));
+    }
+    run(12);
+    const back = steps().at(-1) ?? [];
+    expect(back.map(Math.sign)).toEqual(before.map((step) => -Math.sign(step)));
+    // Turned once more, it still ends in a filled window, and then in its own place.
+    fireEvent.click(fillButton());
+    settle();
+    watch();
+    expect(seen()).toEqual([1392, 12, 416, 400, 400, 440, 676, 940, 12]);
+    fireEvent.click(fillButton());
+    settle();
+    watch();
+    expect([isSpread(), byId("ws-drawer").style.width]).toEqual([false, ""]);
+    // The canvas took its last size once each way.
+    expect(widths).toEqual(["400px", "1392px", "400px"]);
+  });
+
+  it("never lays the chat out halfway between two places", async () => {
+    // A browser lays out when a size is read. A chat without its height then loses its scroll.
+    const { settle } = await openByFrame("auto");
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const panes = centre.parentElement as HTMLElement;
+    const read: boolean[] = [];
+    for (const [side, size] of Object.entries({ clientWidth: 1392, clientHeight: 828 }))
+      Object.defineProperty(panes, side, {
+        configurable: true,
+        get() {
+          read.push((panes.dataset.filled !== undefined) === (centre.style.height !== ""));
+          return size;
+        },
+      });
+    for (const _ of ["there", "back"]) {
+      fireEvent.click(fillButton());
+      settle();
+    }
+    expect(read.length).toBeGreaterThan(20);
+    expect(read).not.toContain(false);
+  });
+
+  it("stops moving when the project closes", async () => {
+    const { frame, waits } = await openByFrame("auto");
+    fireEvent.click(fillButton());
+    frame();
+    expect(waits()).toBeGreaterThan(0);
+    cleanup();
+    expect(waits()).toBe(0);
+  });
+
+  it("switches at once with reduced motion", async () => {
+    const { seen, settle } = await openByFrame("reduced");
+    fireEvent.click(fillButton());
+    expect(seen()).toEqual([1392, 12, 416, 400, 400, 440, 676, 940, 12]);
+    settle();
+    fireEvent.click(fillButton());
+    expect(isSpread()).toBe(false);
+    settle();
+  });
+
+  it("brings whoever is dropped under the chat back into view", async () => {
+    await openMap();
+    await pick();
+    key("f", document.body);
+    await still();
+    for (let i = 0; i < 6; i++) fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+    await still();
+    press(2, 4);
+    // To the middle of the chat, whichever square that shows.
+    const at = { clientX: 212, clientY: 488 };
+    fireEvent.pointerMove(canvas(), { ...pointer, buttons: 1, ...at });
+    fireEvent.pointerUp(canvas(), { ...pointer, ...at });
+    await still();
+    const [x = 0, y = 0] = (stands()?.match(/\d+/g) ?? []).map(Number);
+    // Above the chat there is more room than beside it here.
+    const { clientX, clientY } = on(x, y);
+    expect(clientY).toBeLessThan(404 - 40);
+    expect(clientX).toBeLessThan(928);
   });
 });

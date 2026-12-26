@@ -16,6 +16,10 @@ export const restZoom = (zoom: number) =>
 export const sameCamera = (a: Camera | null, b: Camera | null) =>
   a === b || (a?.cx === b?.cx && a?.cy === b?.cy && a?.zoom === b?.zoom);
 
+export const sameRect = (a: Rect, b: Rect) =>
+  a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
+export const middle = ({ x, y, w, h }: Rect) => ({ x: x + w / 2, y: y + h / 2 });
+
 /** Shows all of `target` with `pad` around it, as far as the smallest zoom allows. */
 export function fit(target: Rect, clear: Rect, pad: number): Camera {
   const zoom = Math.min((clear.w - 2 * pad) / target.w, (clear.h - 2 * pad) / target.h);

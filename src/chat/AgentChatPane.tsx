@@ -96,9 +96,28 @@ function useStickToEnd(changed: unknown) {
   const content = useRef<HTMLDivElement>(null);
   const [atEnd, setAtEnd] = useState(true);
   const stick = useRef(true);
+  /** What is read at the top, and how far into it. */
+  const reading = useRef<{ readonly on: Element; readonly part: number } | null>(null);
+  /** The size and position this set or saw last, as a new size also scrolls. */
+  const known = useRef({ width: 0, height: 0, top: 0 });
   const toEnd = useCallback(() => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
+    // The box can change size before the browser says that this scrolled.
+    stick.current = true;
+    setAtEnd(true);
+  }, []);
+  const read = useCallback(() => {
+    const from = scroller.current?.getBoundingClientRect().top ?? 0;
+    let on: Element | null = content.current;
+    const isNext = (each: Element) => {
+      const { top, bottom } = each.getBoundingClientRect();
+      return bottom > from && (top <= from || on === content.current);
+    };
+    // As deep as it goes, as an answer that is still coming in gets longer below that.
+    for (let next = on; next; next = [...next.children].find(isNext) ?? null) on = next;
+    const at = on?.getBoundingClientRect();
+    reading.current = on && at ? { on, part: (from - at.top) / (at.height || 1) } : null;
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: new content is the trigger.
   useLayoutEffect(() => {
@@ -106,14 +125,34 @@ function useStickToEnd(changed: unknown) {
   }, [changed, toEnd]);
   useEffect(() => {
     // A card grows after its record loads, with no new item to announce it.
-    if (!content.current || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => stick.current && toEnd());
+    const el = scroller.current;
+    if (!el || !content.current || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      const { clientWidth: width, clientHeight: height } = el;
+      const { on, part } = reading.current ?? {};
+      const isResized = width !== known.current.width || height !== known.current.height;
+      if (stick.current) toEnd();
+      else if (!isResized) read();
+      else if (on?.isConnected && part !== undefined) {
+        // Its words take more or fewer lines now, and what you were reading stays at the top.
+        const at = on.getBoundingClientRect();
+        el.scrollTop += at.top + at.height * part - el.getBoundingClientRect().top;
+      }
+      known.current = { width, height, top: el.scrollTop };
+    });
     observer.observe(content.current);
+    observer.observe(el);
     return () => observer.disconnect();
-  }, [toEnd]);
+  }, [toEnd, read]);
   const onScroll = () => {
     const el = scroller.current;
     if (!el) return;
+    const { width, height, top } = known.current;
+    const isResized = width !== el.clientWidth || height !== el.clientHeight;
+    // Without an observer nothing is known, and every scroll is yours.
+    if (width > 0 && (isResized || top === el.scrollTop)) return;
+    read();
+    known.current.top = el.scrollTop;
     stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < STICK_PX;
     setAtEnd(stick.current);
   };

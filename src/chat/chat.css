@@ -40,6 +40,7 @@
 }
 
 .crt-chat-pane {
+  container-type: size;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -48,7 +49,8 @@
 }
 
 .crt-chat-scroll {
-  flex: 1;
+  /* A notice under it leaves it about three lines, also in a short chat. */
+  flex: 1 1 3lh;
   min-height: 0;
   overflow: auto;
 }
@@ -118,7 +120,20 @@
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
+  min-height: 0;
   padding-bottom: var(--crt-space-3);
+}
+
+/* A long notice scrolls in a short chat, so the message box stays in sight. */
+.crt-chat-foot > [role="alert"] {
+  align-items: safe center;
+  min-height: 0;
+  max-height: 50cqh;
+  overflow-y: auto;
+}
+
+.crt-chat-foot > .crt-composer {
+  flex: none;
 }
 
 .crt-chat-latest {

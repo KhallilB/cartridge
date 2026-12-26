@@ -28,11 +28,24 @@ export const FLOAT_GAP = 12;
 
 /** Where the chat floats then: at the bottom left, in a space of this size. */
 export function floatingChat(width: number, height: number): Box {
-  // Too narrow for anything beside the chat, that needs some of the height.
-  const share = width < 700 ? 0.3 : 0.52;
-  const w = Math.max(0, Math.min(width < 1000 ? 320 : 400, width - 2 * FLOAT_GAP));
-  const h = Math.min(400, Math.round(height * share));
+  // In a narrow window the panel is shown above the chat, that needs most of the height.
+  const share = width < WIDE_MIN_PX - RAIL_PX - 2 ? 0.3 : 0.52;
+  const w = width < 1352 ? 320 : 400;
+  const h = Math.min(400, Math.max(200, Math.round(height * share)));
   return { x: FLOAT_GAP, y: height - h - FLOAT_GAP, w, h };
+}
+
+/** Whether filling this space shows more than the panel does, with a chat of use over it. */
+export function hasFillRoom(width: number, height: number, had: boolean): boolean {
+  // Once there is room it takes a little less to keep it, so nothing flickers at the limit.
+  const more = had ? 0 : 16;
+  return width >= 832 + more && height >= 552 + more;
+}
+
+/** Part of the way from one place to another. */
+export function mixBoxes(from: Box, to: Box, at: number): Box {
+  const mix = (side: keyof Box) => from[side] + (to[side] - from[side]) * at;
+  return { x: mix("x"), y: mix("y"), w: mix("w"), h: mix("h") };
 }
 
 interface Request {

@@ -1,0 +1,15 @@
+/// <reference types="vite/client" />
+import { expect, it } from "vitest";
+import css from "./chat.css?raw";
+
+// Nothing here lays anything out, so this only keeps what was seen to work in a browser.
+it("lets a long notice scroll in half of the chat, with the message box in sight", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+  const notice = rule('.crt-chat-foot > [role="alert"]');
+  expect(notice).toMatch(/max-height: 50cqh;/);
+  expect(notice).toMatch(/min-height: 0;/);
+  expect(notice).toMatch(/overflow-y: auto;/);
+  expect(notice).toMatch(/align-items: safe center;/);
+  expect(rule(".crt-chat-foot > .crt-composer")).toMatch(/flex: none;/);
+  expect(rule(".crt-chat-pane")).toMatch(/container-type: size;/);
+});

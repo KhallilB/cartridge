@@ -118,6 +118,7 @@
   /* Scrolls only when a value and the footer don't both fit. */
   overflow-y: auto;
   background: var(--crt-stone-graphite);
+  transition: border-radius var(--crt-settle), box-shadow var(--crt-settle);
 }
 /* Ends above Discard and Save, however tall they are, so they never cover what has focus. */
 .crt-map-scroll {
@@ -135,6 +136,11 @@
 }
 [data-editor="under"] > .crt-map-sidebar {
   border-top: 1px solid var(--crt-stone-border);
+}
+/* It goes to its place in a filled window and back from the corner. MapViewer.tsx moves it. */
+.crt-map-sidebar[style*="transform"] {
+  top: 0;
+  left: 0;
 }
 [data-editor="over"] > .crt-map-sidebar {
   border-radius: var(--crt-radius-value);

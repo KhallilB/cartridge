@@ -49,22 +49,22 @@ public struct ControllerMap: Codable, Equatable, Sendable {
   public init(from decoder: any Decoder) throws {
     let file = try decoder.container(keyedBy: CodingKeys.self)
     let (keyTexts, actionTexts) = (
-      try file.decode([String: Lenient].self, forKey: .keys),
-      try file.decodeIfPresent([String: Lenient].self, forKey: .actions)
+      try? file.decode([String: Lenient].self, forKey: .keys),
+      try? file.decode([String: Lenient].self, forKey: .actions)
     )
     let defaults = decoder.userInfo[Self.fallback] as? ControllerMap ?? .nintendo
     self = defaults
     let zone = (try? file.decode(Float.self, forKey: .deadZone)) ?? deadZone
     deadZone = (0...0.95).contains(zone) ? zone : deadZone
 
-    var saved: [(job: Job, button: PadButton?)] = KeySet.names.compactMap { name, key in
-      keyTexts[name].map { (.key(key), $0.button) }
+    func entry(_ job: Job, _ name: String, in list: [String: Lenient]?) -> (job: Job, button: PadButton?)? {
+      // In a list that can't be read, no button can.
+      guard let list else { return (job, nil) }
+      return list[name].map { (job, $0.button) }
     }
-    // Without a list of actions, each one counts as a button that can't be read.
-    saved += AppAction.allCases.compactMap { action in
-      guard let actionTexts else { return (.action(action), nil) }
-      return actionTexts[action.rawValue].map { (.action(action), $0.button) }
-    }
+    let saved =
+      KeySet.names.compactMap { entry(.key($0.key), $0.name, in: keyTexts) }
+      + AppAction.allCases.compactMap { entry(.action($0), $0.rawValue, in: actionTexts) }
     keys = [:]
     actions = [:]
     // The buttons that can be read first. Each does one job, whatever the file says.

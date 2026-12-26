@@ -224,6 +224,8 @@ export function MapViewer({
   // biome-ignore lint/correctness/useExhaustiveDependencies: whoever is picked starts at the top.
   useLayoutEffect(() => {
     if (scroller.current) scroller.current.scrollTop = 0;
+    const name = scroller.current?.querySelector(".crt-map-picked h3");
+    if (name) stage.current?.fly(name);
   }, [pickedKey]);
 
   const rowOf = (key: string | null) =>

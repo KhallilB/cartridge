@@ -3,7 +3,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { fakeMapLook } from "../testing/fakeMaps";
-import { pictureReply } from "../testing/fakePictures";
+import { stubMotion } from "../testing/fakeMotion";
+import { pictureReply, stubDrawing } from "../testing/fakePictures";
 import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 import { formatVersionLabel } from "../ui/versionLabel";
@@ -659,6 +660,133 @@ describe("Finding a map", () => {
     expect(await chooseMap("hold", "Hold")).toEqual(["Hold"]);
     expect(asked("entity_search").map((params) => params.offset)).toEqual([0, 1]);
   });
+});
+
+describe("Flying to the editor", () => {
+  let motion: ReturnType<typeof stubMotion>;
+  beforeEach(() => {
+    stubDrawing();
+    motion = stubMotion();
+  });
+  afterEach(() => {
+    motion.restore();
+    delete document.documentElement.dataset.motion;
+  });
+  const picture = { set: "crew", id: 1, label: "Porter", field: null };
+  const pictured =
+    (answer: Answer = (_name, _params, usual) => usual()): Answer =>
+    async (name, params, usual) => {
+      const reply = (await answer(name, params, usual)) as { look: MapLook };
+      if (name !== "map_look") return reply;
+      const marks = reply.look.marks.map((mark) =>
+        mark.kind === "person" ? { ...mark, picture } : mark,
+      );
+      return { ...reply, look: { ...reply.look, marks } };
+    };
+  const flying = () => [...document.querySelectorAll<HTMLElement>(".crt-map-flying")];
+  /** Everyone's sprite is one dot. It is read once the list is there. */
+  async function openRead(answer?: Answer, store = createMapStore()) {
+    const opened = openMap(pictured(answer), store);
+    await row(/MOSS WARDEN/);
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    return opened;
+  }
+  const mark = (name: string) => {
+    const found = onMap().find(({ says }) => says?.startsWith(name));
+    if (!found) throw new Error(`no ${name} on the map`);
+    return found.button;
+  };
+
+  it("sends a copy of whoever is picked from where they stand, however they are picked", async () => {
+    const { store } = await openRead();
+    const ways = {
+      map: async () => clickSquare(await canvas(), 2, 4),
+      list: async () => fireEvent.click(await row(/MOSS WARDEN/)),
+      keyboard: () => fireEvent.click(mark("MOSS WARDEN")),
+    };
+    for (const [way, go] of Object.entries(ways)) {
+      await go();
+      expect([way, picked(), flying().length]).toEqual([way, ["MOSS WARDEN"], 1]);
+      const [copy] = flying();
+      // On the bottom of square 2, 4 at 2x, one dot of 2 by 2 in its middle.
+      expect(copy?.style).toMatchObject({
+        left: "88px",
+        top: "180px",
+        width: "2px",
+        height: "2px",
+      });
+      expect([copy?.inert, copy?.getAttribute("aria-hidden")]).toEqual([true, "true"]);
+      expect(document.activeElement).not.toBe(copy);
+      await act(async () => motion.running(copy)[0]?.finish());
+      expect([way, flying()]).toEqual([way, []]);
+      act(() => store.dispatch({ type: "clearPick" }));
+    }
+  });
+
+  it("leaves no flying copy behind when the pick changes halfway", async () => {
+    const { showVersion } = await openRead((name, params, usual) =>
+      name === "map_look" && params.rev === 1 ? lookReply(1, without("MOSS WARDEN")) : usual(),
+    );
+    fireEvent.click(await row(/MOSS WARDEN/));
+    const [first] = flying();
+    fireEvent.click(mark("Person 3"));
+    expect([first?.isConnected, flying().length]).toEqual([false, 1]);
+    // The end of the first one, which comes late, takes nothing else with it.
+    fireEvent.click(wayBack());
+    expect(flying()).toEqual([]);
+    fireEvent.click(await row(/MOSS WARDEN/));
+    expect(flying()).toHaveLength(1);
+    // Gone from the map halfway.
+    showVersion(1);
+    await waitFor(() => expect(picked()).toEqual([]));
+    expect(flying()).toEqual([]);
+  });
+
+  it("leaves none behind when the panel closes or the map goes", async () => {
+    const { store } = await openRead();
+    fireEvent.click(await row(/MOSS WARDEN/));
+    expect(flying()).toHaveLength(1);
+    act(() => store.dispatch({ type: "openMap", mapId: "hold" }));
+    expect(flying()).toEqual([]);
+    await canvas("Hold");
+    cleanup();
+    await openRead(undefined, store);
+    act(() => store.dispatch({ type: "openMap", mapId: "lower" }));
+    fireEvent.click(await row(/MOSS WARDEN/));
+    expect(flying()).toHaveLength(1);
+    // Only hidden, as a panel is that another tool takes the place of.
+    stubStageSize(0, 0);
+    act(() => motion.layout());
+    cleanup();
+    expect(flying()).toEqual([]);
+    // Someone who was picked before is not picked again by coming back.
+    stubStageSize(400, 300);
+    openMap(pictured(), store);
+    await screen.findByRole("heading", { name: "MOSS WARDEN" });
+    await act(() => new Promise((done) => setTimeout(done, 0)));
+    expect(flying()).toEqual([]);
+  });
+
+  it.each(["reduced motion", "no sprite", "out of view", "a door"])(
+    "sends nobody with %s",
+    async (why) => {
+      const { store, pictures } = openMap(pictured());
+      if (why === "no sprite") pictures.mockImplementation(async () => pictureReply([0]));
+      if (why === "reduced motion") document.documentElement.dataset.motion = "reduced";
+      await row(/MOSS WARDEN/);
+      await act(() => new Promise((done) => setTimeout(done, 0)));
+      if (why === "out of view") {
+        for (let i = 0; i < 8; i++)
+          fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+        const map = await canvas();
+        for (let i = 0; i < 9; i++) fireEvent.keyDown(map, { key: "ArrowRight", shiftKey: true });
+        await act(() => new Promise((done) => setTimeout(done, 1500)));
+      }
+      fireEvent.click(await row(why === "a door" ? /^Door/ : /MOSS WARDEN/));
+      expect(store.getSnapshot().pick).not.toBeNull();
+      expect(flying()).toEqual([]);
+    },
+  );
 });
 
 describe("What the map shows", () => {

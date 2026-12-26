@@ -268,6 +268,36 @@ describe("Saving", () => {
     expect(questions()).toEqual([]);
   });
 
+  it.each(["saved", "refused"])("fills the map and the values when they are %s", async (end) => {
+    const fills = vi.fn(() => ({ addColorStop: () => {} }));
+    const context = new Proxy({ createLinearGradient: fills } as object, {
+      get: (known, name) => Reflect.get(known, name) ?? (() => {}),
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(
+      (kind: string) => (kind === "2d" ? context : null) as never,
+    );
+    await openMap((name, _params, usual) => {
+      if (name === "changes_commit" && end === "refused")
+        throw { code: "INTERNAL", message: "disk full" };
+      return usual();
+    });
+    await pick();
+    fills.mockClear();
+    await type("On the map", "Across", "5");
+    await save();
+    const said = end === "saved" ? "Saved as v1" : "Not saved.";
+    await screen.findByText(said);
+    const fresh = () => document.querySelectorAll(".crt-map-block [data-fresh]").length;
+    if (end === "saved") {
+      await waitFor(() => expect([fills.mock.calls.length > 0, fresh() > 0]).toEqual([true, true]));
+      // Nothing waits for it.
+      expect((await box("On the map", "Across")).readOnly).toBe(false);
+    } else {
+      await act(() => new Promise((done) => setTimeout(done, 100)));
+      expect([fills.mock.calls, fresh()]).toEqual([[], 0]);
+    }
+  });
+
   it("saves with Enter from a value", async () => {
     const { names } = await openMap();
     await pick();

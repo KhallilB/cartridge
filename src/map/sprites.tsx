@@ -8,18 +8,29 @@ export function createSprites() {
   const sets = new Map<string, Pictures>();
   /** What each one was last drawn as, by its key. */
   let shown = new Map<string, HTMLCanvasElement>();
+  /** Every picture as it was last read, also once nobody has it any more. */
+  const kept = new Map<string, HTMLCanvasElement>();
   const readOf = ({ picture }: MapMark) => picture && sets.get(picture.set)?.get(picture.id);
+  /** The same picture as it was before, or else what they were last drawn as, while it is read. */
+  const spriteOf = (mark: MapMark) => {
+    if (!mark.picture) return undefined;
+    const image = readOf(mark);
+    if (image !== undefined) return image ? paintPicture(image) : undefined;
+    return kept.get(`${mark.picture.set} ${mark.picture.id}`) ?? shown.get(markKey(mark));
+  };
   return {
     read(set: string, pictures: Pictures) {
       sets.set(set, pictures);
+      for (const [id, image] of pictures)
+        if (image) kept.set(`${set} ${id}`, paintPicture(image));
+        else kept.delete(`${set} ${id}`);
     },
+    /** What someone looks like who may not be drawn now, so it changes nothing about who is. */
+    peek: spriteOf,
     /** Someone's old sprite stays until the new one is in. One that can't be read is left out. */
     of(marks: readonly MapMark[]): ReadonlyMap<MapMark, HTMLCanvasElement> {
       const found = marks.flatMap((mark) => {
-        if (!mark.picture) return [];
-        const image = readOf(mark);
-        const sprite =
-          image === undefined ? shown.get(markKey(mark)) : image && paintPicture(image);
+        const sprite = spriteOf(mark);
         return sprite ? [[mark, sprite] as const] : [];
       });
       shown = new Map(found.map(([mark, sprite]) => [markKey(mark), sprite]));

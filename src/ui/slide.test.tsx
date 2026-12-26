@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { placeInList, stubMotion, stubPlaces } from "../testing/fakeMotion";
 import { Glide } from "./Glide";
 import { Swap } from "./Swap";
-import { slide } from "./slide";
+import { fly, slide } from "./slide";
 import { useMakeRoom } from "./useMakeRoom";
 
 let motion: ReturnType<typeof stubMotion>;
@@ -64,6 +64,34 @@ it("goes by the same switch as the stylesheets, even when it isn't stored", () =
   document.documentElement.dataset.motion = "auto";
   slide(el, { x: 80, y: 0 }, "arrive");
   expect(motion.running(el)).toHaveLength(1);
+});
+
+it("flies a copy into its place and takes it away there, or sooner when asked", async () => {
+  const box = document.createElement("div");
+  const from = { x: 10, y: 20, width: 40, height: 80 };
+  const to = { x: 110, y: 40, width: 10, height: 20 };
+  const start = () => {
+    const el = document.createElement("canvas");
+    return [el, fly(el, box, from, to)] as const;
+  };
+  const [el, stop] = start();
+  // Only a drawing: nobody can press, focus or hear it.
+  expect([el.parentElement, el.inert, el.getAttribute("aria-hidden")]).toEqual([box, true, "true"]);
+  expect(el.style).toMatchObject({ left: "10px", top: "20px", width: "40px", height: "80px" });
+  const frames = motion.running(el)[0]?.frames ?? [];
+  expect(frames[0]).toMatchObject({ translate: "0px 0px", scale: "1", opacity: 1 });
+  expect(frames.at(-1)).toMatchObject({ translate: "100px 20px", scale: "0.25", opacity: 0 });
+  await act(async () => motion.running(el)[0]?.finish());
+  expect(box.childElementCount).toBe(0);
+  stop();
+  const [, stopNow] = start();
+  expect(box.childElementCount).toBe(1);
+  stopNow();
+  expect(box.childElementCount).toBe(0);
+  document.documentElement.dataset.motion = "reduced";
+  const [none, stopNone] = start();
+  expect([box.childElementCount, none.isConnected]).toEqual([0, false]);
+  stopNone();
 });
 
 it("goes straight to its place with reduced motion", () => {

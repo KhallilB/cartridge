@@ -52,6 +52,8 @@ export interface MapState {
   readonly lit: readonly Lit[];
   /** Whether whoever is picked is pointed at on the map. */
   readonly pointed: boolean;
+  /** Whether the map is to fill the window. Another map can open in it. */
+  readonly full: boolean;
 }
 
 export type MapAction =
@@ -83,6 +85,7 @@ export type MapAction =
   | { readonly type: "show"; readonly showing: MapState["showing"] }
   | { readonly type: "light"; readonly lit: MapState["lit"] }
   | { readonly type: "pointAt"; readonly on: boolean }
+  | { readonly type: "fill"; readonly full: boolean }
   | { readonly type: "follow"; readonly follow: MapState["follow"] }
   | {
       readonly type: "rest";
@@ -111,6 +114,7 @@ const CLOSED: MapState = {
   showing: "after",
   lit: [],
   pointed: false,
+  full: false,
 };
 
 const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
@@ -149,6 +153,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         place: undefined,
         drag: null,
         showing: "after",
+        full: state.full && action.mapId !== null,
       };
     case "pick": {
       const { pick } = action;
@@ -213,6 +218,11 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return `${action.lit}` === `${state.lit}` ? state : { ...state, lit: action.lit };
     case "pointAt":
       return action.on === state.pointed ? state : { ...state, pointed: action.on };
+    case "fill": {
+      // Without a map there is nothing to fill it with.
+      const full = action.full && state.mapId !== null;
+      return full === state.full ? state : { ...state, full };
+    }
     case "follow":
       return state.follow === action.follow ? state : { ...state, follow: action.follow };
     case "rest": {
@@ -225,6 +235,13 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       return same && sameCamera(camera, state.camera) ? state : { ...state, camera, least, follow };
     }
   }
+}
+
+/** What Escape does next, one step for each press. Null when the panel is all that is left. */
+export function escapeStep({ drag, full, pick }: MapState): MapAction | null {
+  if (drag) return { type: "dragCancel" };
+  if (full) return { type: "fill", full: false };
+  return pick && { type: "clearPick" };
 }
 
 export function createMapStore(): MapStore {

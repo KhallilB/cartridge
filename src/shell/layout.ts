@@ -7,6 +7,8 @@ export const RAIL_PX = 48;
 export const WIDE_MIN_PX = 1200;
 export const CHAT_MIN_PX = 480;
 export const DRAWER_MIN_PX = 280;
+/** Its width over the chat in a narrow window, as in workbench.css. */
+export const DRAWER_NARROW_PX = 480;
 export const DOCK_MIN_PX = 320;
 /** No real window is wider, so a bigger stored width is damage, not a choice. */
 const STORED_MAX_PX = 10_000;
@@ -19,6 +21,19 @@ export const DEFAULT_WIDTHS: Readonly<Record<PaneId, number>> = {
   checkpoints: 360,
   dock: 420,
 };
+
+export type Box = Readonly<Record<"x" | "y" | "w" | "h", number>>;
+/** How far the chat floats from the edges of a panel that fills the window. */
+export const FLOAT_GAP = 12;
+
+/** Where the chat floats then: at the bottom left, in a space of this size. */
+export function floatingChat(width: number, height: number): Box {
+  // Too narrow for anything beside the chat, that needs some of the height.
+  const share = width < 700 ? 0.3 : 0.52;
+  const w = Math.max(0, Math.min(width < 1000 ? 320 : 400, width - 2 * FLOAT_GAP));
+  const h = Math.min(400, Math.round(height * share));
+  return { x: FLOAT_GAP, y: height - h - FLOAT_GAP, w, h };
+}
 
 interface Request {
   /** Wanted width in pixels, or null while closed. */

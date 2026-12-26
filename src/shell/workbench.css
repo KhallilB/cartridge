@@ -304,6 +304,28 @@ body,
   border-radius: var(--crt-radius-value);
 }
 
+/* A side panel fills the window. The chat floats over it, and the game stays behind it as it was.
+   useFill.ts says where the chat goes. */
+.ws-shell .ws-panes[data-filled] > .ws-drawer {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: auto;
+  transition: none;
+}
+
+.ws-shell .ws-panes[data-filled] > .ws-centre {
+  position: absolute;
+  z-index: 2;
+  background: var(--crt-stone-graphite);
+  border-radius: var(--crt-radius-value);
+  box-shadow: 0 0 0 1px var(--crt-stone-border), var(--crt-depth-over);
+}
+
+.ws-shell .ws-panes[data-filled] > .ws-dock {
+  margin-inline-start: auto;
+}
+
 .ws-pane-head {
   display: flex;
   flex: none;

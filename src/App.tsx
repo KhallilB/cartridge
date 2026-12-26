@@ -1,6 +1,14 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
@@ -26,7 +34,7 @@ import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
 import { refKey } from "./map/look";
-import { type MapStore, createMapStore } from "./map/mapStore";
+import { type MapStore, createMapStore, useMapState } from "./map/mapStore";
 import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
@@ -35,6 +43,7 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import { PANE_NAMES } from "./shell/agentPane";
+import { createFill } from "./shell/fill";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
@@ -94,6 +103,7 @@ export function App({
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
   const mapStore = useRef<MapStore | null>(null);
+  const [fill] = useState(createFill);
   const layout = useWorkspaceLayout((tool, run, focusAfter) => {
     if (tool !== "map") return run();
     edits.map.onLeave(() => {
@@ -107,6 +117,7 @@ export function App({
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
   const reloadRef = useRef<(() => Promise<void>) | null>(null);
+  const stepBackRef = useRef<(() => boolean) | null>(null);
   const centreRef = useRef<HTMLDivElement>(null);
   const leavingWelcome = useRef(false);
   const discardFocus = useMemo(
@@ -285,13 +296,27 @@ export function App({
   const can = (kind: string) =>
     ready?.project.capabilities.some((c) => c.kind === kind && c.available) === true;
   const canPlay = can("playtest");
+  const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
+  const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
+  const isFull = useMapState(heldMap.store, (map) => map.full) && isMapShown;
+  const leaveFull = () => heldMap.store.dispatch({ type: "fill", full: false });
+  // Closing the map, or opening something else in its place, ends it for good.
+  useLayoutEffect(() => {
+    if (!isMapShown) heldMap.store.dispatch({ type: "fill", full: false });
+  }, [isMapShown, heldMap]);
+  const showGame = () => {
+    layout.openDock();
+    // In a narrow window the game takes the map's place, which can ask first.
+    if (layout.wide) leaveFull();
+  };
+  const shown = isFull ? { ...layout, toggleDock: showGame } : layout;
   // Leaving the map has asked about its changes already, and those in Records stay there.
   const showOnMap = (mapId: string, record: RecordRef) => {
     heldMap.store.dispatch({ type: "pick", pick: { mapId, key: refKey(record), bring: true } });
     openTool("map", { focus: true });
   };
   const loadLatest = async () => {
-    layout.openDock();
+    showGame();
     await reloadRef.current?.();
   };
 
@@ -312,8 +337,15 @@ export function App({
       else if (overlay === null && !isDialogOpen()) setOverlay("palette");
     },
     onDrawer: () => ready && layout.toggleDrawer(),
-    onDock: () => ready && layout.toggleDock(),
+    onDock: () => ready && shown.toggleDock(),
+    onFill: () => {
+      const { full, mapId } = heldMap.store.getSnapshot();
+      if (!isMapShown || mapId === null) return false;
+      heldMap.store.dispatch({ type: "fill", full: !full });
+      return true;
+    },
     onEscape: () => {
+      if (isMapShown && stepBackRef.current?.()) return true;
       if (layout.closeTop()) return true;
       if (!atLibrary || !ready) return false;
       leaveLibrary();
@@ -353,7 +385,6 @@ export function App({
     onBeforeCommit: edits.chat.onBeforeCommit,
     onNotify: notify,
   };
-  const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const agentReads = recordsRead(state.activity, ready?.proposals ?? []);
   const pendingCount = ready ? countWaiting(ready.proposals, ready.project.project.head_rev) : 0;
 
@@ -362,7 +393,9 @@ export function App({
       <WorkbenchShell
         client={client}
         state={state}
-        layout={layout}
+        layout={shown}
+        full={isFull}
+        fill={fill}
         schemeId={scheme}
         pendingCount={pendingCount}
         atLibrary={atLibrary}
@@ -442,6 +475,8 @@ export function App({
                   projectId={project.id}
                   headRev={headRev}
                   store={heldMap.store}
+                  fill={fill}
+                  stepBackRef={stepBackRef}
                   schemas={ready.schemas}
                   capabilities={ready.project.capabilities}
                   edits={edits.map}

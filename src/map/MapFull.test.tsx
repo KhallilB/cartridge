@@ -1,0 +1,375 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import type { StudioClient } from "../ipc/client";
+import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
+
+/** The space of the panels, and of the map in its own panel. */
+const [WIDE, HIGH, BODY_W, BODY_H] = [1392, 828, 400, 700];
+const isSpread = () => shell().hasAttribute("data-filled");
+const px = (value: string) => Number.parseFloat(value);
+function stubLayout() {
+  const read = (el: Element, side: "w" | "h") => {
+    const isWide = side === "w";
+    if (el.classList.contains("ws-panes")) return isWide ? WIDE : HIGH;
+    if (el.classList.contains("crt-map-body"))
+      return isWide ? (isSpread() ? WIDE : BODY_W) : BODY_H;
+    if (!el.classList.contains("crt-map-stage")) return 0;
+    const body = el.parentElement as HTMLElement;
+    return px(body.style.getPropertyValue(`--crt-stage-${side}`)) || 0;
+  };
+  const get = (side: "w" | "h") =>
+    function (this: Element) {
+      return read(this, side);
+    };
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(get("w"));
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(get("h"));
+}
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  vi.stubGlobal("localStorage", window.sessionStorage);
+  localStorage.clear();
+  localStorage.setItem("cartridge.ui.motion", "reduced");
+  stubLayout();
+});
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+const shell = () => document.querySelector(".ws-panes") as HTMLElement;
+const byId = (id: string) => document.getElementById(id) as HTMLElement;
+const rail = (name: string) =>
+  within(screen.getByRole("navigation", { name: "Tools" })).getByRole("button", { name });
+const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+const chat = () => screen.getByRole("main", { name: "Agent chat" });
+const message = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+const fillButton = () => screen.getByRole("button", { name: "Fill the window" });
+// jsdom knows only the attribute.
+const isOut = (el: Element | null | undefined) => el?.hasAttribute("inert");
+const isFull = () => {
+  const full = isSpread();
+  // The button says it, and the game is out of reach, for as long as it is.
+  expect(fillButton().getAttribute("aria-pressed")).toBe(`${full}`);
+  expect(isOut(byId("ws-dock"))).toBe(full);
+  return full;
+};
+const pickedName = () => document.querySelector(".crt-map-picked h3")?.textContent;
+const key = (name: string, on: Element = document.activeElement ?? document.body, more = {}) =>
+  fireEvent.keyDown(on, { key: name, ...more });
+const row = (name: RegExp) =>
+  waitFor(() => {
+    const found = screen
+      .getAllByRole("button", { name })
+      .find((button) => button.matches(".crt-map-event-item"));
+    if (!found) throw new Error(`no row for ${name}`);
+    return found;
+  });
+
+async function openMap(play = false) {
+  const kinds = ["map_view", "entity_read", "entity_edit", ...(play ? ["playtest"] : [])];
+  const capabilities = kinds.map((kind) => ({ kind, available: true, reason: null }));
+  const studio = createFakeStudio({ capabilities: capabilities as never });
+  const asked: string[] = [];
+  const client: StudioClient = {
+    ...studio.client,
+    invokeCommand: async (name, params) => {
+      asked.push(name);
+      return studio.client.invokeCommand(name, params);
+    },
+  };
+  render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+  await screen.findByRole("main", { name: "Agent chat" });
+  fireEvent.click(rail("Map"));
+  await row(/MOSS WARDEN/);
+  return { ...studio, asked };
+}
+async function playGame(runningRev: () => number | null) {
+  const dock = within(byId("ws-dock"));
+  fireEvent.click(await dock.findByRole("button", { name: "Play" }));
+  await waitFor(() => expect(runningRev()).toBe(0));
+  return dock.findByRole("application");
+}
+async function pick() {
+  fireEvent.click(await row(/MOSS WARDEN/));
+  await screen.findByRole("region", { name: "On the map" });
+}
+const box = async (name: string) =>
+  within(await screen.findByRole("region", { name: "On the map" })).findByRole<HTMLInputElement>(
+    "textbox",
+    { name },
+  );
+async function type(name: string, value: string) {
+  const input = await box(name);
+  input.focus();
+  fireEvent.change(input, { target: { value } });
+  await screen.findByText("1 change, not saved", { selector: "output" });
+}
+
+// Lower Stair is 12 by 8 squares, and the camera rests on the middle of all of it.
+const on = (x: number, y: number) => {
+  const zoom = px(document.querySelector(".crt-map-zoom span")?.textContent?.split("·")[1] ?? "");
+  const [, left = 0, top = 0] =
+    /translate\((-?[\d.]+)px, (-?[\d.]+)px\)/.exec(
+      (document.querySelector(".crt-map-marks") as HTMLElement).style.transform,
+    ) ?? [];
+  const at = (corner: string | number, square: number) =>
+    Number(corner) + (square + 0.5) * 16 * zoom;
+  return { clientX: at(left, x), clientY: at(top, y) };
+};
+const click = (x: number, y: number, detail = 1) =>
+  fireEvent.click(canvas(), { ...on(x, y), detail });
+function twice(x: number, y: number) {
+  click(x, y);
+  click(x, y, 2);
+  fireEvent.doubleClick(canvas(), { ...on(x, y), detail: 2 });
+}
+/** Lets the camera take its new place, which it does a frame later. */
+const still = () => act(() => new Promise((done) => setTimeout(done, 50)));
+const pointer = { pointerId: 1 };
+const press = (x: number, y: number) =>
+  fireEvent.pointerDown(canvas(), { ...pointer, ...on(x, y) });
+const move = (x: number, y: number) =>
+  fireEvent.pointerMove(canvas(), { ...pointer, buttons: 1, ...on(x, y) });
+const stands = () => document.querySelector(".crt-map-picked p")?.textContent;
+
+describe("Full window", () => {
+  it("fills the window with F, the button or a double click on empty ground", async () => {
+    await openMap();
+    expect(isFull()).toBe(false);
+    const ways = [() => key("f"), () => fireEvent.click(fillButton()), () => twice(5, 6)];
+    for (const go of ways) {
+      go();
+      expect(isFull()).toBe(true);
+      await still();
+      go();
+      expect(isFull()).toBe(false);
+      await still();
+    }
+  });
+
+  it("keeps the pick through a double click", async () => {
+    await openMap();
+    await pick();
+    await type("Sight", "6");
+    twice(5, 6);
+    expect([isFull(), pickedName()]).toEqual([true, "MOSS WARDEN"]);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect((await box("Sight")).value).toBe("6");
+  });
+
+  it("does nothing on a double click that is on someone, or ends a pan", async () => {
+    await openMap();
+    twice(2, 4);
+    expect([isFull(), pickedName()]).toEqual([false, "MOSS WARDEN"]);
+    // The first of the two clicks was on them.
+    click(2, 4);
+    click(5, 6, 2);
+    fireEvent.doubleClick(canvas(), on(5, 6));
+    expect(isFull()).toBe(false);
+    click(5, 6);
+    press(5, 6);
+    move(7, 6);
+    fireEvent.pointerUp(canvas(), { ...pointer, ...on(7, 6) });
+    click(7, 6, 2);
+    fireEvent.doubleClick(canvas(), on(7, 6));
+    expect(isFull()).toBe(false);
+  });
+
+  it("does not fill the window while you type F, or in the game, a list or a dialog", async () => {
+    const { runningRev } = await openMap(true);
+    const game = await playGame(runningRev);
+    for (const place of [message(), screen.getByRole("combobox", { name: "Map" }), game]) {
+      place.focus();
+      key("f", place);
+      expect(isFull()).toBe(false);
+    }
+    canvas().focus();
+    for (const more of [{ repeat: true }, { ctrlKey: true }, { metaKey: true }]) {
+      key("f", canvas(), more);
+      expect(isFull()).toBe(false);
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Find record" }));
+    key("f", await screen.findByRole("dialog"));
+    expect(isSpread()).toBe(false);
+  });
+
+  it("fills nothing while another tool is open, or none", async () => {
+    await openMap();
+    fireEvent.click(rail("Records"));
+    expect(key("f", document.body)).toBe(true);
+    fireEvent.click(rail("Records"));
+    expect(key("f", document.body)).toBe(true);
+    expect(isSpread()).toBe(false);
+    fireEvent.click(rail("Map"));
+    await row(/MOSS WARDEN/);
+    expect(isFull()).toBe(false);
+  });
+
+  it("Escape cancels a drag first, then leaves full window, then clears the pick", async () => {
+    await openMap();
+    await pick();
+    key("f", canvas());
+    await still();
+    press(2, 4);
+    move(4, 4);
+    expect(stands()).toBe("4 across, 4 down");
+    const seen = () => [stands(), isFull(), pickedName(), byId("ws-drawer").hidden];
+    const HOME = "2 across, 4 down";
+    const back = () => {
+      key("Escape");
+      const after = seen();
+      for (let i = 0; i < 3; i++) key("Escape", undefined, { repeat: true });
+      // Held down, it goes no further.
+      expect(seen()).toEqual(after);
+      return after;
+    };
+    expect(back()).toEqual([HOME, true, "MOSS WARDEN", false]);
+    expect(back()).toEqual([HOME, false, "MOSS WARDEN", false]);
+    expect(back()).toEqual([undefined, false, undefined, false]);
+    key("Escape");
+    expect(byId("ws-drawer").hidden).toBe(true);
+  });
+
+  it("goes back the same steps with Escape from the message box, and keeps its focus", async () => {
+    await openMap();
+    await pick();
+    key("f", canvas());
+    message().focus();
+    key("Escape");
+    expect([isFull(), pickedName()]).toEqual([false, "MOSS WARDEN"]);
+    key("Escape");
+    expect([pickedName(), byId("ws-drawer").hidden]).toEqual([undefined, false]);
+    expect(document.activeElement).toBe(message());
+    key("Escape");
+    expect(byId("ws-drawer").hidden).toBe(true);
+  });
+
+  it("keeps the message text and chat position across the switch", async () => {
+    await openMap();
+    await pick();
+    await type("Sight", "6");
+    fireEvent.change(message(), { target: { value: "Make him loo" } });
+    const scroller = document.querySelector(".crt-chat-scroll") as HTMLElement;
+    scroller.scrollTop = 120;
+    message().focus();
+    const parts = () => [chat(), message(), scroller, canvas(), byId("ws-dock"), byId("ws-drawer")];
+    const before = [...parts(), await box("Sight")];
+    for (const full of [true, false]) {
+      fireEvent.click(fillButton());
+      expect(isFull()).toBe(full);
+      expect([...parts(), await box("Sight")]).toEqual(before);
+      for (const [i, el] of parts().entries()) expect(el).toBe(before[i]);
+      expect([message().value, scroller.scrollTop]).toEqual(["Make him loo", 120]);
+      expect(document.activeElement).toBe(message());
+      expect((await box("Sight")).value).toBe("6");
+    }
+  });
+
+  it("goes on with a drag across the switch", async () => {
+    await openMap();
+    await pick();
+    press(2, 4);
+    move(4, 4);
+    key("f", canvas());
+    expect(isFull()).toBe(true);
+    await still();
+    move(6, 5);
+    expect(stands()).toBe("6 across, 5 down");
+    fireEvent.pointerUp(canvas(), { ...pointer, ...on(6, 5) });
+    expect((await box("Across")).value).toBe("6");
+  });
+
+  it("keeps the game running", async () => {
+    const { asked, runningRev } = await openMap(true);
+    const game = await playGame(runningRev);
+    const before = asked.length;
+    for (const full of [true, false]) {
+      fireEvent.click(fillButton());
+      expect(isFull()).toBe(full);
+      expect(within(byId("ws-dock")).getByRole("application")).toBe(game);
+      expect(byId("ws-dock").hidden).toBe(false);
+    }
+    expect(asked.slice(before).filter((name) => name.startsWith("emu_"))).not.toContain(
+      "emu_pause",
+    );
+  });
+
+  it("can't Tab into what the map covers", async () => {
+    await openMap(true);
+    const [dock, side, game] = ["ws-dock", "ws-drawer-handle", "ws-dock-handle"].map(byId);
+    for (const covered of [dock, side, game]) {
+      const inside = covered === dock ? dock?.querySelector("button") : covered;
+      inside?.focus();
+      expect(document.activeElement).toBe(inside);
+      key("f", document.body);
+      expect([dock, side, game].map(isOut)).toEqual([true, true, true]);
+      expect(document.activeElement).toBe(byId("ws-drawer"));
+      key("f", document.body);
+      expect([dock, side, game].map(isOut)).toEqual([false, false, false]);
+    }
+    expect(chat().closest("[inert]")).toBeNull();
+  });
+
+  it("leaves full window when another tool opens or a version is loaded", async () => {
+    const { runningRev } = await openMap(true);
+    await playGame(runningRev);
+    key("f", document.body);
+    expect(isFull()).toBe(true);
+    fireEvent.click(rail("Records"));
+    expect(isSpread()).toBe(false);
+    fireEvent.click(rail("Map"));
+    await row(/MOSS WARDEN/);
+    expect(isFull()).toBe(false);
+    await pick();
+    await type("Sight", "6");
+    key("f", canvas());
+    const save = () => screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save().getAttribute("aria-disabled")).not.toBe("true"));
+    fireEvent.click(save());
+    const load = await screen.findByRole("button", { name: "Load this version" });
+    expect(isFull()).toBe(true);
+    fireEvent.click(load);
+    expect(isFull()).toBe(false);
+    await waitFor(() => expect(runningRev()).toBe(1));
+  });
+
+  it("shows the game with ⌘E from a full window, and says it is hidden until then", async () => {
+    await openMap(true);
+    key("f", document.body);
+    expect(screen.getByRole("button", { name: "Show emulator" })).toBeTruthy();
+    key("e", document.body, { metaKey: true });
+    expect([isFull(), byId("ws-dock").hidden]).toEqual([false, false]);
+    expect(screen.getByRole("button", { name: "Hide emulator" })).toBeTruthy();
+  });
+
+  it("closes the map from a full window, and opens it in its place again", async () => {
+    await openMap();
+    key("f", document.body);
+    fireEvent.click(screen.getByRole("button", { name: "Close side panel" }));
+    expect([isSpread(), byId("ws-drawer").hidden, isOut(byId("ws-dock"))]).toEqual([
+      false,
+      true,
+      false,
+    ]);
+    fireEvent.click(rail("Map"));
+    expect(isFull()).toBe(false);
+  });
+
+  it("lays the map out over the whole window, clear of the chat and the editor", async () => {
+    await openMap();
+    key("f", document.body);
+    const centre = document.querySelector(".ws-centre") as HTMLElement;
+    const { left, top, width, height } = centre.style;
+    expect([left, top, width, height]).toEqual(["12px", "416px", "400px", "400px"]);
+    const body = document.querySelector(".crt-map-body") as HTMLElement;
+    expect(body.dataset.editor).toBe("over");
+    expect(body.style.getPropertyValue("--crt-stage-w")).toBe(`${WIDE}px`);
+    act(() => void fireEvent.click(fillButton()));
+    expect(centre.getAttribute("style") || "").not.toMatch(/left|width/);
+    expect(body.dataset.editor).toBe("under");
+  });
+});

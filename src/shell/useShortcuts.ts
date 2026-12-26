@@ -4,6 +4,8 @@ export interface Shortcuts {
   readonly onPalette: () => void;
   readonly onDrawer: () => void;
   readonly onDock: () => void;
+  /** Fills the window with a panel, or goes back. Returns whether there was one to fill it with. */
+  readonly onFill: () => boolean;
   /** Returns whether it closed something. */
   readonly onEscape: () => boolean;
 }
@@ -18,6 +20,13 @@ const DIALOG =
 const POPUP = `${DIALOG}, :is([role='menu'], [role='listbox']):not([hidden] *, [inert] *)`;
 const isPopupOpen = () => document.querySelector(POPUP) !== null;
 export const isDialogOpen = () => document.querySelector(DIALOG) !== null;
+
+/** Where a plain letter means something else: typing, the game, or a choice in a list. */
+const TAKES_LETTERS = `input, textarea, select, [contenteditable]:not([contenteditable='false']),
+  [role='application'], [role='textbox'], [role='combobox'], [role='listbox'], [role='menu'],
+  [role='dialog'], [role='alertdialog']`;
+const takesLetters = ({ target }: Event) =>
+  target instanceof Element && target.closest(TAKES_LETTERS) !== null;
 
 /** Whether an input method uses this key. WebKit ends composing just before its last key. */
 export const isComposing = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
@@ -41,6 +50,12 @@ export function useShortcuts(shortcuts: Shortcuts): void {
       if (e.repeat || latest.current.onEscape()) e.preventDefault();
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      const isPlain = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.repeat;
+      if (isPlain && e.key.toLowerCase() === "f") {
+        if (e.defaultPrevented || isComposing(e) || takesLetters(e) || isPopupOpen()) return;
+        if (latest.current.onFill()) e.preventDefault();
+        return;
+      }
       if (!isMod(e) || e.shiftKey || e.altKey) return;
       const { onPalette, onDrawer, onDock } = latest.current;
       const key = e.key.toLowerCase();

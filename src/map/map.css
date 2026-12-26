@@ -15,6 +15,10 @@
   justify-content: space-between;
   gap: var(--crt-space-2);
 }
+/* Keeps its place in a filled window, so the button that filled it is still under the pointer. */
+.crt-map-viewer > .crt-map-toolbar {
+  max-width: var(--crt-map-toolbar, none);
+}
 .crt-map-toolbar .kb-combobox {
   flex: 1 1 200px;
   max-width: 360px;
@@ -29,6 +33,8 @@
 }
 .crt-map-zoom {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: end;
   margin-left: auto;
   white-space: nowrap;
   align-items: center;
@@ -129,6 +135,10 @@
 }
 [data-editor="under"] > .crt-map-sidebar {
   border-top: 1px solid var(--crt-stone-border);
+}
+[data-editor="over"] > .crt-map-sidebar {
+  border-radius: var(--crt-radius-value);
+  box-shadow: 0 0 0 1px var(--crt-stone-border), var(--crt-depth-over);
 }
 .crt-map-foot > .crt-inspector-foot {
   position: static;

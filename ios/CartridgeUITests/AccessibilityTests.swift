@@ -309,6 +309,12 @@ extension PlayTests {
   private struct Findings {
     var words: [String] = []
     var inList: Set<String> = [], whole: Set<String> = []
+
+    mutating func add(_ next: Findings) {
+      words += next.words
+      inList.formUnion(next.inList)
+      whole.formUnion(next.whole)
+    }
   }
 
   /// Everything with words in the list of Controls or of iOS's question: its kind, its words and which of those alike
@@ -369,7 +375,11 @@ extension PlayTests {
   @MainActor private func scroll(by points: CGFloat) {
     let list = app.scrollViews.firstMatch
     let start = list.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: points > 0 ? 0.3 : 0.8))
-      .withOffset(CGVector(dx: app.staticTexts["Controls"].frame.minX + 2 - list.frame.minX, dy: 0))
+    let title = app.staticTexts["Controls"].frame.minX
+    drag(start.withOffset(CGVector(dx: title + 2 - list.frame.minX, dy: 0)), by: points)
+  }
+
+  @MainActor private func drag(_ start: XCUICoordinate, by points: CGFloat) {
     start.press(
       forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow,
       thenHoldForDuration: 0.1)
@@ -380,12 +390,23 @@ extension PlayTests {
     goToTheTop()
     var all = Findings()
     for _ in 0..<40 {
-      let next = try findings(.contrast)
-      all.words += next.words
-      all.inList.formUnion(next.inList)
-      all.whole.formUnion(next.whole)
+      all.add(try findings(.contrast))
       if all.whole == all.inList { return all.words }
       scroll(by: -app.scrollViews.firstMatch.frame.height / 2)
+    }
+    return all.words + neverWhole(all)
+  }
+
+  /// On a short phone iOS hides a button's edge in its question, so each of its lists is seen from both ends.
+  @MainActor private func findingsInTheQuestion(_ first: Findings) throws -> [String] {
+    var all = Findings(inList: first.inList, whole: first.whole)
+    let lists = app.alerts.firstMatch.scrollViews
+    for index in 0..<lists.count {
+      for way in [1.0, -1] where all.whole != all.inList {
+        let list = lists.element(boundBy: index)
+        drag(list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), by: way * list.frame.height / 3)
+        all.add(try findings(.contrast))
+      }
     }
     return all.words + neverWhole(all)
   }
@@ -405,7 +426,7 @@ extension PlayTests {
       case "waiting for a button":
         words += neverWhole(first).filter { $0.contains("Press a button") || $0.contains("Cancel") }
       // Sideways the largest words don't fit in iOS's own question. They are the same words as upright.
-      case "question": if settings != Self.largest || !isSideways { words += neverWhole(first) }
+      case "question": if settings != Self.largest || !isSideways { words += try findingsInTheQuestion(first) }
       default: if app.buttons["Done"].exists { words += try findingsInEveryRow() }
       }
       found += words.map { "\(screen): \($0)" }

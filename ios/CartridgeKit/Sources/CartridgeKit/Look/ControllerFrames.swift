@@ -10,6 +10,8 @@ public struct ControllerFrames: Sendable {
     public var ratio: CGFloat
     public var scheme: Scheme
     public var isAttached, isCalm: Bool
+    /// Beside a real controller, the dock and the round key show too.
+    public var isDockShown = false
     /// The picture in the cartridge's window.
     public var window: WindowPicture?
 
@@ -65,6 +67,7 @@ public struct ControllerFrames: Sendable {
     areKeysDown = stage.isAttached
     motion = ControllerMotion(scene: stage.layout.scene)
     motion.setAttached(stage.isAttached)
+    motion.showDock(stage.isDockShown)
     // With a controller here from the start, nobody sees the keys go down.
     _ = motion.advance(0, reduced: true)
   }
@@ -72,13 +75,14 @@ public struct ControllerFrames: Sendable {
   public mutating func show(_ stage: Stage) {
     guard stage != self.stage else { return }
     tryAgain()
-    if stage.isAttached != self.stage.isAttached {
+    if (stage.isAttached, stage.isDockShown) != (self.stage.isAttached, self.stage.isDockShown) {
       motion.setAttached(stage.isAttached)
+      motion.showDock(stage.isDockShown)
       // Behind the flat one, nobody sees the keys go down.
       if !isReady { _ = motion.advance(0, reduced: true) }
     }
     var before = self.stage
-    before.isAttached = stage.isAttached
+    (before.isAttached, before.isDockShown) = (stage.isAttached, stage.isDockShown)
     if stage != before { isStale = true }
     motion.scene = stage.layout.scene
     self.stage = stage
@@ -137,7 +141,9 @@ public struct ControllerFrames: Sendable {
       lastTime = nil
       return nil
     }
-    motion.hold(stage.isAttached ? [] : input.keys(at: time).union(unseen), roundKey: isRoundKeyHeld && !stage.isAttached)
+    motion.hold(
+      stage.isAttached ? [] : input.keys(at: time).union(unseen),
+      roundKey: isRoundKeyHeld && (stage.isDockShown || !stage.isAttached))
     unseen = []
     // This goes on for longer than the shortest tap, so the tap's end is always seen.
     let isMoving = motion.advance(time - (lastTime ?? time - 1.0 / 60), reduced: stage.isCalm)

@@ -269,7 +269,7 @@ public struct TouchTracker { public init(layout: ControllerLayout)
   public var keys: KeySet { get } }
 ```
 
-Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within 9 points of its middle (the approved look), and keeps its finger until lifted. Within 9 points of the middle between A and B, measured along the line from one to the other, a finger presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger more than 12 points outside its key's area presses nothing, and presses again when it comes back; for A and B, outside both areas. Only the D-pad keeps following a finger that strays. A finger that starts on nothing presses nothing. Touch areas come from the drawn shapes through `onScreen`, then grow to 44 points.
+Rules the tests fix: the D-pad gives eight equal 45° directions, nothing within 9 points of its middle (the approved look), and keeps its finger until lifted. Within 9 points of the middle between A and B, measured along the line from one to the other, a finger presses both. A finger that starts on A or B can slide between them, but never onto Start, Select, L or R. A finger more than 12 points outside its key's area presses nothing, and presses again when it comes back; for A and B, outside both areas. Only the D-pad keeps following a finger that strays. A finger that starts on nothing presses nothing. The drawn and touch areas are placed first, in points, with no touch area under 44. The scene is worked out from them, so that `onScreen` puts each key where its area is.
 
 - [ ] **Step 1:** Failing tests, each at 375 × 667, 393 × 852, 402 × 874, 440 × 956 and their sideways sizes where layout matters:
 
@@ -413,16 +413,28 @@ The first thing that can be held and played, with plain drawing.
 
 ```swift
 public struct ControllerMotion {
-  public mutating func hold(_ keys: KeySet); public mutating func setAttached(_: Bool)
+  public init(scene: ControllerScene); public var scene: ControllerScene     // a new one when the phone turns
+  public mutating func hold(_ keys: KeySet, roundKey: Bool); public mutating func setAttached(_: Bool)
   public mutating func dragCartridge(to: Double); public mutating func dropCartridge() -> Bool   // true: seated
-  public mutating func advance(_ dt: Double, reduced: Bool) -> Bool     // false: nothing left to draw
+  public mutating func cancelDrag()                                         // interrupted: back where it was
+  public mutating func tapCartridge() -> Bool; public mutating func seatCartridge()              // true: it was out
+  public mutating func advance(_ dt: Double, reduced: Bool) -> Bool     // false: nothing left to draw since the last call
   public var pose: ControllerPose { get } }
 public struct ControllerPose: Equatable, Sendable { public struct Pulse: Equatable, Sendable { public var age, from: Float; public var pressed: Bool }
-  public var sink, glow: [Float]; public var pulses: [[Pulse]]      // ten keys; five pulses each, newest first
-  public var lift, pitch, yaw, dockDip, present, seat: Float }      // present 0…1; seat 1…2
+  public var sink, glow: [Float]; public var pulses: [[Pulse]]      // ten keys, then the round key; five pulses for each of the ten, newest first
+  public var lift, pitch, yaw, dockDip, present, seat: Float }      // lift −.33 sunk, 0 up; present 0…1; seat 1 out, 2 in, a little past each as it arrives
 ```
 
-- [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; landing dips the dock once; with `reduced`, one `advance` reaches the end; a cartridge let go past 60% seats, and otherwise springs back.
+Where the approved mock-up and the desktop differ, the mock-up wins:
+
+- A real controller arriving sinks the keys on Settle. When it leaves they rise straight up on Land, with no extra lift, no tip and no knock on the dock.
+- Seating knocks the dock with a fixed 1.5, once, and only when the cartridge was let go more than .15 out. A tap on a seated cartridge nudges it with .8, and on one that is out presses it in.
+- The body leans by where each key is drawn, scaled by the drawn body's own size, and is level while the keys are down. The arrows lean it their own way.
+- The pull's full range, two lifts and then a rubber band to 2.25, comes with Task 17.
+- The caller keeps the keys down until the game is nearly home, by calling `setAttached(false)` only then (Tasks 14 and 16).
+- The dock's own view fades it out and in on Settle as it changes place (Task 17). The pose doesn't carry that.
+
+- [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
 - [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
 
 ### Task 16: The controller's picture

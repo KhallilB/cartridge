@@ -119,10 +119,10 @@
   box-shadow: 0 0 0 1px var(--crt-stone-border);
   font-size: var(--crt-text-sm);
   overflow-wrap: anywhere;
-  pointer-events: auto;
 }
 .crt-map-agent-note > .kb-button {
   flex: none;
+  pointer-events: auto;
 }
 .crt-map-skip {
   position: absolute;

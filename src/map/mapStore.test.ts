@@ -26,6 +26,12 @@ const open: MapState = {
   lit: [],
   pointed: false,
   full: false,
+  agentRecord: {
+    schemaId: "enemies",
+    entityId: "2",
+    summary: "",
+    seq: 3,
+  } as MapState["agentRecord"],
   agentLook: { mapId: "deck", key: "people#2", square: null, seq: 4 },
   agentPaused: true,
   agentDue: true,
@@ -47,6 +53,7 @@ const whole = {
   pointed: false,
   // Where the agent is and that you paused it outlast the map. The rest was about that map.
   agentLook: open.agentLook,
+  agentRecord: open.agentRecord,
   agentPaused: true,
   agentDue: false,
   agentAway: false,

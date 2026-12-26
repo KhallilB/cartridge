@@ -56,6 +56,8 @@ export interface AgentChatPaneProps {
   readonly loadedRev?: number | null;
   readonly schemas?: readonly EntitySchema[];
   readonly activity: readonly StudioEvent[];
+  /** Whether the agent still works on your last message. */
+  readonly isAnswering?: boolean;
   readonly proposals: readonly ProposalSummary[];
   readonly agentStatus?: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
@@ -163,6 +165,7 @@ function useStickToEnd(changed: unknown) {
 /** The conversation is the workspace: asking, deciding and going back all happen here. */
 export function AgentChatPane(props: AgentChatPaneProps) {
   const { client, projectId, headRev, loadedRev = null, activity, proposals } = props;
+  const { isAnswering = false } = props;
   const {
     schemas = EMPTY_SCHEMAS,
     onLoadLatest,
@@ -325,6 +328,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                 projectId={projectId}
                 headRev={headRev}
                 tools={row.tools}
+                isGrowing={isAnswering && row === rows.at(-1)}
                 onOpen={props.links.openOnMap}
               />
             )}

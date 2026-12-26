@@ -27,14 +27,20 @@ interface PaneState {
   readonly dockNarrow: boolean;
 }
 
+export interface OpenOptions {
+  /** Moves the keyboard into the drawer, for jumps made from somewhere else. */
+  readonly focus?: boolean;
+  /** Runs once it opens, which can take an answer about unsaved changes. */
+  readonly onShow?: () => void;
+}
+
 export interface WorkspaceLayout {
   readonly wide: boolean;
   /** The tool the drawer shows, or showed last. */
   readonly tool: ToolId;
   readonly drawerOpen: boolean;
   readonly dockOpen: boolean;
-  /** `focus` moves the keyboard into the drawer, for jumps made from somewhere else. */
-  openTool(tool: ToolId, options?: { readonly focus?: boolean }): void;
+  openTool(tool: ToolId, options?: OpenOptions): void;
   toggleTool(tool: ToolId): void;
   toggleDrawer(): void;
   closeDrawer(): void;
@@ -67,12 +73,13 @@ function isInDrawerPopup(focused: Element | null): boolean {
 }
 
 /**
- * True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count.
+ * True while the keyboard is in use inside the drawer. A mouse click on a button doesn't count, nor
+ * does what only holds the focus, like the drawer itself or a `data-focus-rest`.
  * A text box always does: WebKit drops `:focus-visible` while another window is active.
  */
 export const isKeyboardInDrawer = () => {
   const focused = document.activeElement;
-  const typing = `#${DRAWER_ID} :focus-visible, #${DRAWER_ID} :read-write`;
+  const typing = `#${DRAWER_ID} :focus-visible:not([data-focus-rest]), #${DRAWER_ID} :read-write`;
   return focused?.matches(typing) || isInDrawerPopup(focused);
 };
 
@@ -132,15 +139,18 @@ export function useWorkspaceLayout(onLeave: LeaveTool = (_, run) => run()): Work
   }, [dockOpen]);
 
   const openTool = useCallback(
-    (next: ToolId, { focus = false }: { readonly focus?: boolean } = {}) => {
+    (next: ToolId, { focus = false, onShow }: OpenOptions = {}) => {
       const from = focusedElement();
-      const moves = focus || !wide;
+      const isTool = latest.current.panes.tool === next;
+      // What had focus in another tool goes away with it.
+      const moves = focus || !wide || (!isTool && Boolean(from?.closest(`#${DRAWER_ID}`)));
       const show = () => {
         if (!from?.closest(`#${DRAWER_ID}`)) drawerOpener.current = from;
         setPanes((prev) => ({ ...prev, tool: next, drawer: true, dockNarrow: false }));
         if (moves) setFocusRequest({ paneId: DRAWER_ID });
+        onShow?.();
       };
-      if (latest.current.panes.tool === next) return show();
+      if (isTool) return show();
       // What had focus may have been in the tool that is gone.
       const stays = () => !moves && isUsable(from);
       leaveTool(show, () => (stays() ? from : document.getElementById(DRAWER_ID)));

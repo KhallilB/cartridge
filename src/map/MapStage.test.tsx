@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
-import { type RefObject, createRef } from "react";
+import { type ReactNode, type RefObject, createRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
 import { stubMotion } from "../testing/fakeMotion";
@@ -225,6 +225,7 @@ function open({
     readonly sides?: Sides;
     readonly showing?: "now" | "after";
     readonly read?: { readonly key: string; readonly square: Square | null } | null;
+    readonly note?: ReactNode;
   }
   const first = lookOf(...size, marks);
   const view = ({ rev = 1, ...props }: Shown = {}) => (
@@ -688,6 +689,14 @@ describe("Moving the map", () => {
     }
     expect(waiting.size).toBe(0);
     expect(store.getSnapshot()).toBe(before);
+  });
+
+  it("no longer has the pointer on it once it is gone", () => {
+    const { store, canvas, unmount } = open();
+    fireEvent.pointerMove(canvas, { clientX: 40, clientY: 40 });
+    expect(store.getSnapshot().over).toBe(true);
+    unmount();
+    expect(store.getSnapshot().over).toBe(false);
   });
 
   it("draws the pick again when the project's colour changes, until it is left", async () => {
@@ -3337,6 +3346,20 @@ describe("Where the agent looks", () => {
     }
   });
 
+  it("keeps the arrow off what is said about the agent", () => {
+    const { store, show } = close();
+    const own = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")?.get;
+    vi.spyOn(Element.prototype, "clientHeight", "get").mockImplementation(function (this: Element) {
+      return this.parentElement?.className === "crt-map-agent" ? 60 : own?.call(this);
+    });
+    show({ note: "The agent points there" });
+    for (const tell of resize) act(() => tell());
+    point(store, null, { x: 20, y: 29 });
+    settle();
+    expect(arrow?.angle).toBeGreaterThan(80);
+    expect(arrow?.y).toBeLessThanOrEqual(240 - 60 - 13);
+  });
+
   it("goes to them once with the one camera, at the zoom that is there", () => {
     const { store } = close();
     point(store, "people#9");
@@ -3493,5 +3516,21 @@ describe("What the agent read", () => {
     show({ read: null });
     expect(settle()).toBeLessThan(3);
     expect(ringed).toBeNull();
+  });
+
+  it("goes round all of a person, not only their square", async () => {
+    const { client } = pictureClient(() => 32);
+    const picture = { set: "walkers", id: 1, label: "Porter", field: "look" };
+    const { show } = open({ client, marks: [{ ...mark("1", 5), picture }, mark("2", 9)] });
+    settle();
+    await act(async () => {
+      for (let i = 0; i < 12; i++) await Promise.resolve();
+    });
+    show({ read: read("people#1") });
+    settle();
+    const person = ringed;
+    show({ read: read("maps#deck", { x: 5, y: 5 }) });
+    settle();
+    expect(person?.w).toBeGreaterThan(ringed?.w ?? 0);
   });
 });

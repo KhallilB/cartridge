@@ -18,9 +18,8 @@ export async function placeOf(
   if (open?.marks.some((mark) => mark.record && markKey(mark) === key)) return on(open.map.id, key);
   try {
     if (schemaId === "maps") {
-      // One square is enough to know that both are there, however large the map is.
-      const { x, y } = square ?? { x: 0, y: 0 };
-      const window = { x, y, width: 1, height: 1 };
+      // One square is enough to know that the map is there. Theirs may not be on it.
+      const window = { x: 0, y: 0, width: 1, height: 1 };
       const asked = { project_id: projectId, map_id: entityId, rev, ...window };
       await client.invokeCommand("map_look", asked);
       return on(entityId, null);

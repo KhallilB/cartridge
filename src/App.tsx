@@ -49,7 +49,7 @@ import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
 import "./shell/workbench.css";
-import { type EntitySelection, createStudioStore } from "./state/studioStore";
+import { type EntitySelection, createStudioStore, isAnswering } from "./state/studioStore";
 import { SlimAlert } from "./ui/SlimAlert";
 import { readSchemeOverride } from "./ui/schemePicker/SchemePicker";
 import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
@@ -243,17 +243,18 @@ export function App({
   useEffect(() => {
     const isNew = agentPane !== followedPane.current;
     followedPane.current = agentPane;
-    // A record it pointed to after that comes first.
-    const isLast = (agentPane?.seq ?? 0) > (store.getSnapshot().agentFocus?.seq ?? 0);
     // On a narrow window this would cover the conversation being followed.
-    if (isNew && agentPane && isLast && wide && canFollow()) openTool(agentPane.tool);
-  }, [agentPane, store, wide, openTool, canFollow]);
+    if (!isNew || !agentPane || !wide || !canFollow()) return;
+    // You had closed the map after moving it.
+    if (agentPane.tool === "map") heldMap.store.dispatch({ type: "resumeAgent" });
+    openTool(agentPane.tool);
+  }, [agentPane, heldMap, wide, openTool, canFollow]);
 
   const openEntity = useCallback(
-    (selection: EntitySelection) => {
+    (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
         store.selectEntity(selection);
-        openTool("entities", { focus: true });
+        openTool("entities", { focus: true, onShow });
       };
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
@@ -319,7 +320,7 @@ export function App({
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
   isMapOpen.current = isMapShown;
-  useAgentLook({
+  const recordToFollow = useAgentLook({
     client,
     projectId,
     headRev,
@@ -358,14 +359,23 @@ export function App({
     await reloadRef.current?.();
   };
 
+  /** Opens what the agent last showed off the map, once you agree to leave the map. */
+  const openForAgent = (onShow: () => void) => {
+    const { agentWants: pane } = state;
+    const record = pane ? pane.record : heldMap.store.getSnapshot().agentRecord;
+    if (record) {
+      const { schemaId, entityId } = record;
+      openEntity({ schemaId, entityId, label: null }, onShow);
+    } else if (pane) openTool(pane.tool, { focus: true, onShow });
+  };
+
   const toggleFollow = () => {
     const enabled = !state.followAgent;
-    const { agentFocus: focus, selection } = state;
-    // On the map it leaves the open record alone.
+    const { selection } = state;
+    const focus = recordToFollow();
     const moves =
       enabled &&
       focus &&
-      !heldMap.store.getSnapshot().agentLook &&
       (selection?.schemaId !== focus.schemaId || selection.entityId !== focus.entityId);
     if (moves) edits.leaveRecord(() => store.setFollowAgent(true));
     else store.setFollowAgent(enabled);
@@ -476,6 +486,7 @@ export function App({
                   loadedRev={loadedRev}
                   schemas={ready.schemas}
                   activity={state.activity}
+                  isAnswering={isAnswering(state.turn)}
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
                   onSetUpAgent={openAgents}
@@ -526,14 +537,8 @@ export function App({
                   openLook={openLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
-                  onBackToRecord={() => {
-                    const { agentFocus: focus } = state;
-                    if (!focus) return;
-                    const { schemaId, entityId } = focus;
-                    const isOpen =
-                      selection?.schemaId === schemaId && selection.entityId === entityId;
-                    openEntity(isOpen ? selection : { schemaId, entityId, label: null });
-                  }}
+                  agentWants={state.agentWants}
+                  onBackElsewhere={openForAgent}
                   onLoadLatest={
                     canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
                   }

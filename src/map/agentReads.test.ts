@@ -58,6 +58,11 @@ describe("What the agent read last on a map", () => {
     ["who it pointed to", [prompt, get("1"), focus("people", "2")], "people#2"],
     ["not who it failed to", [prompt, get("1"), focus("people", "2", {}, "error")], "people#1"],
     ["a square of this map", [prompt, focus("maps", "deck", { x: 2, y: 3 })], { x: 2, y: 3 }],
+    [
+      "not a square that isn't on it",
+      [prompt, get("1"), focus("maps", "deck", { x: 4, y: 0 })],
+      "people#1",
+    ],
     ["not a square of another map", [prompt, focus("maps", "hold", { x: 2, y: 3 })], null],
     ["not the map as a whole", [prompt, get("1"), focus("maps", "deck")], "people#1"],
     ["still, while it writes", [prompt, get("1"), said(false)], "people#1"],

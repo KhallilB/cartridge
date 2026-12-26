@@ -2,7 +2,7 @@ import { parseAgentFocusPayload } from "../approvals/model";
 import { isTurnEdge, recordsIn } from "../emulator/controller/agentWork";
 import { isObj } from "../inspector/model";
 import type { StudioEvent } from "../ipc/types";
-import { type MapLook, markKey, refKey } from "./look";
+import { type MapLook, isOn, markKey, refKey } from "./look";
 import type { AgentLook } from "./mapStore";
 
 type Spot = Pick<AgentLook, "key" | "square">;
@@ -29,7 +29,8 @@ export function lastReadOn(look: MapLook, activity: readonly StudioEvent[]): Spo
     const event = activity[i];
     if (!event || isTurnEdge(event)) return null;
     if (event.kind !== "agent.tool_call") continue;
-    const isHere = ({ key, square }: Read) => here.has(key) || (key === map && square !== null);
+    const isHere = ({ key, square }: Read) =>
+      square ? (here.has(key) || key === map) && isOn(look, square) : here.has(key);
     const last = readsIn(event.payload).filter(isHere).at(-1);
     if (last) return last;
   }

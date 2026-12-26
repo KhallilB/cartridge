@@ -17,6 +17,12 @@ it("leaves a finger on the map to the map", () => {
   expect(rule(".crt-map-canvas")).toMatch(/touch-action: none;/);
 });
 
+it("lets the pointer through to whoever is under the agent's note, but not on its button", () => {
+  expect(rule(".crt-map-agent")).toMatch(/pointer-events: none;/);
+  expect(rule(".crt-map-agent-note")).not.toMatch(/pointer-events/);
+  expect(rule(".crt-map-agent-note > .kb-button")).toMatch(/pointer-events: auto;/);
+});
+
 it("cuts off what is wider than a panel on its way, so nothing scrolls sideways", () => {
   const filled = shell.split(".ws-panes[data-filled] .ws-pane-body {")[1]?.split("}")[0];
   expect(filled).toMatch(/overflow-x: hidden;/);

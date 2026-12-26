@@ -572,6 +572,97 @@ describe("Full window", () => {
     expect(read).not.toContain(false);
   });
 
+  describe("in a narrow window", () => {
+    const own = { left: 0, top: 0, width: 950, height: 686 };
+    const floating = { left: 12, top: 468, width: 320, height: 206 };
+    const centre = () => document.querySelector(".ws-centre") as HTMLElement;
+    const at = () => {
+      const { left, top, width, height, opacity, zIndex, pointerEvents } = centre().style;
+      const box = { left: px(left), top: px(top), width: px(width), height: px(height) };
+      return { box, opacity: Number(opacity || 1), isUnder: zIndex === "0", pointerEvents };
+    };
+    const expectDocked = () => {
+      const { left, top, width, height, opacity, zIndex, pointerEvents } = centre().style;
+      expect(isSpread()).toBe(false);
+      expect([left, top, width, height, opacity, zIndex, pointerEvents].join("")).toBe("");
+    };
+    const openNarrow = async () => {
+      window.innerWidth = 1000;
+      panes = { w: 950, h: 686 };
+      return openByFrame("auto");
+    };
+
+    it("fades the chat out below the panel and in where it floats, and back", async () => {
+      const { frame, waits } = await openNarrow();
+      for (const way of ["there", "back"]) {
+        fireEvent.click(fillButton());
+        const seen = [at()];
+        while (waits() > 0 && seen.length < 300) {
+          frame();
+          if (isSpread()) seen.push(at());
+        }
+        // Over the panel, it is never larger than where it floats.
+        for (const { box, isUnder } of seen) expect(box).toEqual(isUnder ? own : floating);
+        const under = seen.map(({ isUnder }) => isUnder);
+        const [first, last] = way === "there" ? [true, false] : [false, true];
+        expect([under[0], under.at(-1)]).toEqual([first, last]);
+        // It changes place once, while it can't be seen, and nothing else comes in one frame.
+        const change = under.indexOf(last);
+        expect(under.slice(change)).not.toContain(first);
+        expect(seen[change]?.opacity).toBeLessThan(0.2);
+        const ends = [seen[0], seen.at(-1)].map((end) => end?.opacity ?? 0);
+        for (const opacity of ends) expect(opacity).toBeGreaterThan(0.98);
+        const steps = seen.slice(1).map((next, i) => next.opacity - (seen[i]?.opacity ?? 0));
+        expect(Math.max(...steps.map(Math.abs))).toBeLessThan(0.25);
+        // Hardly seen, it takes no clicks from the map.
+        for (const { opacity, pointerEvents } of seen)
+          expect(pointerEvents).toBe(opacity < 0.5 ? "none" : "");
+      }
+      expectDocked();
+    });
+
+    it("turns back halfway without a jump, with its text", async () => {
+      const { frame, settle } = await openNarrow();
+      const [box, main] = [message(), centre()];
+      fireEvent.change(box, { target: { value: "Make them turn" } });
+      fireEvent.click(fillButton());
+      for (let i = 0; i < 60 && at().isUnder; i++) frame();
+      expect(at().isUnder).toBe(false);
+      frame();
+      const before = at();
+      expect(before.opacity).toBeLessThan(0.5);
+      fireEvent.click(fillButton());
+      expect(at()).toEqual(before);
+      frame();
+      expect(Math.abs(at().opacity - before.opacity)).toBeLessThan(0.25);
+      settle();
+      expectDocked();
+      expect([message(), centre()]).toEqual([box, main]);
+      expect(box.value).toBe("Make them turn");
+    });
+
+    it("goes on in a window that gets wide or narrow on the way", async () => {
+      const { frame, settle } = await openNarrow();
+      fireEvent.click(fillButton());
+      for (let i = 0; i < 60 && at().opacity > 0.4; i++) frame();
+      expect(at().opacity).toBeLessThan(0.4);
+      resizeTo(1440, WIDE, HIGH);
+      expect(at()).toMatchObject({ opacity: 1, isUnder: false, pointerEvents: "" });
+      expect(at().box.width).toBeGreaterThan(400);
+      frame();
+      resizeTo(1000, 950, 686);
+      expect(at().box).toEqual(at().isUnder ? own : floating);
+      expect(at().opacity).toBeLessThan(0.6);
+      settle();
+      expect(at()).toEqual({ box: floating, opacity: 1, isUnder: false, pointerEvents: "" });
+      fireEvent.click(fillButton());
+      frame();
+      resizeTo(1440, WIDE, HIGH);
+      settle();
+      expectDocked();
+    });
+  });
+
   it("stops moving when the project closes", async () => {
     const { frame, waits } = await openByFrame("auto");
     fireEvent.click(fillButton());

@@ -49,8 +49,8 @@
 }
 
 .crt-chat-scroll {
-  /* A notice under it leaves it about three lines, also in a short chat. */
-  flex: 1 1 3lh;
+  /* About three lines at least, of which it gives up most when a notice needs them. */
+  flex: 1 3 3lh;
   min-height: 0;
   overflow: auto;
 }

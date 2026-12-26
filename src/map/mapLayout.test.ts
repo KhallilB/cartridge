@@ -62,7 +62,7 @@ describe("mapLayout", () => {
   const windows = [
     880, 900, 1000, 1100, 1199, 1200, 1280, 1366, 1401, 1402, 1420, 1440, 1920, 2560,
   ];
-  it.each(windows)("shows no map smaller than in its panel, in a window %i wide", (window) => {
+  it.each(windows)("keeps these maps as large as in a panel, in a window %i wide", (window) => {
     const wide = window >= 1200;
     const space = window - 48 - 2;
     for (const h of [560, 600, 640, 700, 800, 1000, 1400]) {

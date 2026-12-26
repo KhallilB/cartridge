@@ -286,6 +286,37 @@ describe("Moving the map", () => {
     ]);
   });
 
+  it("shows the whole map in the larger of two parts that show it equally large", () => {
+    const small = { x: 0, y: 0, w: 120, h: 120 };
+    const large = { x: 120, y: 0, w: 200, h: 120 };
+    for (const clear of [
+      [small, large],
+      [large, small],
+    ]) {
+      open({ size: [6, 6], space: { current: { full: true, clear, covered: [] } } });
+      settle();
+      const { x, y, w, h } = at();
+      expect([w, x + w / 2, y + h / 2]).toEqual([96, 220, 60]);
+      cleanup();
+    }
+  });
+
+  it("goes on from what is seen when what floats on it changes place or size", () => {
+    stubStageSize(640, 480);
+    const space: { current: MapSpace } = { current: filled({ x: 340, y: 0, w: 300, h: 480 }) };
+    const { zoom, rest, stage } = open({ space });
+    zoom(1.5);
+    settle();
+    const [before, corner] = [rest(), at()];
+    space.current = filled({ x: 0, y: 0, w: 640, h: 200 });
+    act(() => stage().measure());
+    frame();
+    expect(Math.hypot(at().x - corner.x, at().y - corner.y)).toBeLessThan(20);
+    settle();
+    expect(rest()).toEqual(before);
+    expect(Math.hypot(at().x - corner.x, at().y - corner.y)).toBeGreaterThan(150);
+  });
+
   it("goes on from what is seen as the window fills, and back to the same view", () => {
     const space: { current: MapSpace } = { current: { full: false, clear: [ALL], covered: [] } };
     const { wheel, zoom, rest, stage } = open({ space });
@@ -1785,6 +1816,10 @@ describe("Moving someone on the stage", () => {
     const near = dragOf(store)?.x ?? x;
     fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 300, clientY: 60 });
     expect(dragOf(store)?.x).toBeGreaterThan(near + 3);
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 150, clientY: 110 });
+    const low = dragOf(store)?.y ?? 0;
+    fireEvent.pointerMove(canvas, { pointerId: 1, buttons: 1, clientX: 150, clientY: 220 });
+    expect(dragOf(store)?.y).toBeGreaterThan(low + 2);
   });
 
   it("goes on with a drag when a second finger comes and goes", () => {

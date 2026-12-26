@@ -35,7 +35,7 @@ export function floatingChat(width: number, height: number): Box {
   return { x: FLOAT_GAP, y: height - h - FLOAT_GAP, w, h };
 }
 
-/** Whether filling this space shows more than the panel does, with a chat of use over it. */
+/** Whether filling this space shows nearly every map no smaller, with a chat of use over it. */
 export function hasFillRoom(width: number, height: number, had: boolean): boolean {
   // Once there is room it takes a little less to keep it, so nothing flickers at the limit.
   const more = had ? 0 : 16;

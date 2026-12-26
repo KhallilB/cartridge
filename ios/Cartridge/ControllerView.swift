@@ -26,10 +26,6 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
   private let isOver = Atomic(false)
   /// Frames that reached the screen, for the tests.
   let drawn = Atomic(0)
-  #if DEBUG
-    /// Those with something on its way.
-    let moving = Atomic(0)
-  #endif
   /// Called when `isReady` or `areKeysDown` changes, and when the cartridge comes home.
   @MainActor var onChange: () -> Void = {}
 
@@ -153,9 +149,6 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
     guard let commands = renderer.draw(picture, step, ratio: ratio, on: texture) else {
       return finish(step, seconds: nil)
     }
-    #if DEBUG
-      if case .moving = step { moving.add(1, ordering: .relaxed) }
-    #endif
     isDrawing.store(true, ordering: .relaxed)
     commands.addCompletedHandler { [self] done in
       finish(step, seconds: done.error == nil ? done.gpuEndTime - done.gpuStartTime : nil)
@@ -233,8 +226,8 @@ final class ControllerBackdrop: UIView {
     #if DEBUG
       player.controllerReport = { [weak self] in
         guard let self else { return "" }
-        let (drawn, moving) = (picture?.drawn.load(ordering: .relaxed), picture?.moving.load(ordering: .relaxed))
-        return "drawn=\(drawn ?? 0) moving=\(moving ?? 0) flat=\(flat.isHidden ? 0 : 1)"
+        let drawn = picture?.drawn.load(ordering: .relaxed) ?? 0
+        return "drawn=\(drawn) calm=\(stage.isCalm ? 1 : 0) flat=\(flat.isHidden ? 0 : 1)"
       }
     #endif
     Task { await finish() }

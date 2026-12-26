@@ -105,13 +105,31 @@ extension PlayTests {
     try holdRight()
     app.buttons["Attach"].tap()
     wait("the keys make room") { !self.app.buttons["Right"].exists }
+    // At the field's edge the dot rests as well, and a key still held would walk it back there.
+    let edge = 160
+    wait("it is pushed off the edge") {
+      if self.report("x") >= edge { self.app.buttons["Push left"].tap() }
+      return self.report("x") < edge
+    }
     let place = restingX()
+    XCTAssertLessThan(place, edge)
     app.buttons["Detach"].tap()
     XCTAssert(text("Your controller disconnected").waitForExistence(timeout: 60))
     try voice("Play on")
     waitUntilPlaying()
     XCTAssertFalse(isHeld("Right"))
     XCTAssertEqual(restingX(), place)
+  }
+
+  @MainActor func testAFingerOrVoiceOverTurnedOffLetsGoOfAHeldKey() throws {
+    open("-pretend-voiceover")
+    waitUntilPlaying()
+    try holdRight()
+    app.buttons["Right"].tap()
+    wait("the finger let go of it") { !self.isHeld("Right") }
+    try holdRight()
+    try voice("VoiceOver", "Off")
+    XCTAssertFalse(isHeld("Right"))
   }
 
   @MainActor func testStartingAgainLetsGoOfAHeldKey() throws {
@@ -171,16 +189,13 @@ extension PlayTests {
 
   // MARK: Apple's audit
 
-  /// The screens a player meets, each with how to get there. The wait for a button is short, so each look has its own.
+  /// The screens a player meets, each with how to get there.
   @MainActor private func eachScreen(
-    _ settings: [String] = [], isSideways: Bool = false, _ looks: (@MainActor (String) throws -> Void)...
+    _ settings: [String] = [], isSideways: Bool = false, _ look: @MainActor (String) throws -> Void
   ) throws {
-    func look(_ screen: String) throws { for look in looks { try look(screen) } }
     func start(_ arguments: String...) {
       XCUIDevice.shared.orientation = .portrait
-      app.launchArguments = arguments + settings
-      app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
-      app.launch()
+      open(arguments + settings)
       waitUntilPlaying()
       if isSideways { XCUIDevice.shared.orientation = .landscapeLeft }
       let game = app.images["Game"]
@@ -211,7 +226,7 @@ extension PlayTests {
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
     goToTheEnd(app.buttons["Reset"])
     try look("controls beside a controller")
-    for look in looks { try lookAtTheWait(look) }
+    try lookAtTheWait(look)
 
     app.terminate()
     try? FileManager.default.removeItem(at: folder)
@@ -233,18 +248,24 @@ extension PlayTests {
     }
   }
 
-  /// It ends by itself after five seconds. On a slow Mac it is started and looked at again.
-  @MainActor private func lookAtTheWait(_ look: @MainActor (String) throws -> Void) throws {
-    let row = app.buttons["A"], waiting = text("Press a button for A")
-    for _ in 0..<10 where !row.isHittable { app.scrollViews.firstMatch.swipeDown(velocity: .slow) }
-    for _ in 0..<5 {
-      row.tap()
-      XCTAssert(waiting.waitForExistence(timeout: 60))
-      try look("waiting for a button")
-      if waiting.exists { return }
-      XCTAssert(row.waitForExistence(timeout: 60))
+  @MainActor private func goToTheTop() {
+    let row = app.switches["Haptics"].firstMatch
+    wait("the top of the list") {
+      let before = row.frame
+      self.app.scrollViews.firstMatch.swipeDown(velocity: .fast)
+      return row.frame == before
     }
-    XCTFail("it always ended before it was looked at")
+  }
+
+  /// A's row while it waits for a press.
+  @MainActor private func lookAtTheWait(_ look: @MainActor (String) throws -> Void) rethrows {
+    let row = app.buttons["A"], waiting = text("Press a button for A")
+    goToTheTop()
+    for _ in 0..<10 where !row.isHittable { app.scrollViews.firstMatch.swipeUp(velocity: .slow) }
+    row.tap()
+    XCTAssert(waiting.waitForExistence(timeout: 60))
+    try look("waiting for a button")
+    XCTAssert(waiting.exists)
   }
 
   /// Words and buttons lie side by side or one in another, and none leaves its place.
@@ -284,49 +305,109 @@ extension PlayTests {
     }
   }
 
-  /// Words that the edges of a list hide, wholly or in part, in Controls or in iOS's own question.
-  /// The audit measures them against what it sees there.
-  @MainActor private func isUnderAnEdge(_ element: XCUIElement) -> Bool {
-    let question = app.alerts.firstMatch
-    let isAsking = question.exists && element.elementType == .staticText
-    let isListed = app.buttons["Done"].exists && !["Controls", "Done"].contains(element.label)
-    guard isAsking || isListed else { return false }
-    return !(isAsking ? question : app).scrollViews.firstMatch.frame.contains(element.frame)
+  /// What one audit found, in words, and which things in a list it saw whole.
+  private struct Findings {
+    var words: [String] = []
+    var inList: Set<String> = [], whole: Set<String> = []
   }
 
-  /// Everything the audit finds, in words. It is asked again when it doesn't finish, as on a busy Mac.
-  @MainActor private func findings(_ kinds: XCUIAccessibilityAuditType) throws -> [String] {
-    var found: [String] = []
+  /// Everything with words in the list of Controls or of iOS's question: its kind, its words and which of those alike
+  /// it is. An edge can hide it, wholly or in part.
+  @MainActor private func listed() throws -> [String: (frame: CGRect, isWhole: Bool)] {
+    let question = app.alerts.firstMatch, more = app.images["More below"]
+    guard question.exists || app.buttons["Done"].exists else { return [:] }
+    var (things, counts) = ([String: (CGRect, Bool)](), [String: Int]())
+    for list in (question.exists ? question : app).scrollViews.allElementsBoundByIndex {
+      var open = list.frame.insetBy(dx: -1, dy: -1)
+      if more.exists { open.size.height = more.frame.minY - open.minY }
+      func collect(_ thing: any XCUIElementSnapshot) {
+        if [.staticText, .button, .switch, .slider, .image].contains(thing.elementType), !thing.label.isEmpty {
+          let name = Self.name(thing.elementType, thing.label)
+          counts[name, default: 0] += 1
+          things["\(name) \(counts[name]!)"] = (thing.frame, open.contains(thing.frame))
+        }
+        for child in thing.children { collect(child) }
+      }
+      collect(try list.snapshot())
+    }
+    return things
+  }
+
+  private static func name(_ kind: XCUIElement.ElementType, _ label: String) -> String { "\(kind.rawValue) '\(label)'" }
+
+  /// It is asked again when it doesn't finish, as on a busy Mac.
+  /// What an edge hides is measured against the edge, so that is passed over and must be seen whole elsewhere.
+  @MainActor private func findings(_ kinds: XCUIAccessibilityAuditType) throws -> Findings {
     for turn in 1...5 {
+      let things = try listed()
+      let hidden = things.filter { !$0.value.isWhole }
+      var found = Findings()
       do {
-        found = []
         try app.performAccessibilityAudit(for: kinds) { issue in
-          if issue.auditType == .contrast, let element = issue.element, self.isUnderAnEdge(element) { return true }
-          let name = issue.element.map { "\($0.elementType.rawValue) '\($0.label)' \($0.frame)" } ?? "nothing"
-          found.append("\(issue.compactDescription) \(name): \(issue.detailedDescription)")
+          let name = issue.element.map { Self.name($0.elementType, $0.label) } ?? "nothing"
+          let frame = issue.element?.frame ?? .null
+          let isHidden = hidden.contains { thing, place in
+            thing.hasPrefix("\(name) ") && place.frame.insetBy(dx: -1, dy: -1).contains(frame)
+          }
+          if issue.auditType == .contrast, isHidden { return true }
+          found.words.append("\(issue.compactDescription) \(name) \(frame): \(issue.detailedDescription)")
           return true
         }
-        break
+        found.inList = Set(things.keys)
+        found.whole = found.inList.subtracting(hidden.keys)
+        return found
       } catch let error as NSError where error.domain == "com.apple.xcode.xctest.accessibilityAudit" && turn < 5 {
         // Its contrast check never ends while a list is at certain places, so the list moves a little.
-        guard app.buttons["Done"].exists else { continue }
-        let edge = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5))
-        edge.press(
-          forDuration: 0.1, thenDragTo: edge.withOffset(CGVector(dx: 0, dy: 30)), withVelocity: .slow,
-          thenHoldForDuration: 0.1)
+        if app.buttons["Done"].exists { scroll(by: 30) }
       }
     }
-    return found
+    return Findings()
+  }
+
+  /// Down is positive. It stops with the finger, by the list's edge, where no slider is.
+  @MainActor private func scroll(by points: CGFloat) {
+    let place = CGVector(dx: 0.02, dy: points > 0 ? 0.3 : 0.8)
+    let start = app.scrollViews.firstMatch.coordinate(withNormalizedOffset: place)
+    start.press(
+      forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: points)), withVelocity: .slow,
+      thenHoldForDuration: 0.1)
+  }
+
+  /// Goes down the list of Controls until every row has passed the contrast check as a whole.
+  @MainActor private func findingsInEveryRow() throws -> [String] {
+    goToTheTop()
+    var all = Findings()
+    for _ in 0..<40 {
+      let next = try findings(.contrast)
+      all.words += next.words
+      all.inList.formUnion(next.inList)
+      all.whole.formUnion(next.whole)
+      if all.whole == all.inList { return all.words }
+      scroll(by: -app.scrollViews.firstMatch.frame.height / 2)
+    }
+    return all.words + neverWhole(all)
+  }
+
+  private func neverWhole(_ found: Findings) -> [String] {
+    found.inList.subtracting(found.whole).sorted().map { "\($0) was never seen whole" }
   }
 
   @MainActor private func audit(_ settings: [String] = [], isSideways: Bool = false) throws {
     var found: [String] = []
-    // These two change the text size, which moves a scrolled list, so the others look first.
-    let sizes: XCUIAccessibilityAuditType = [.dynamicType, .textClipped]
-    try eachScreen(
-      settings, isSideways: isSideways,
-      { screen in found += try self.findings(.all.subtracting(sizes)).map { "\(screen): \($0)" } },
-      { screen in found += try self.findings(sizes).map { "\(screen): \($0)" } })
+    try eachScreen(settings, isSideways: isSideways) { screen in
+      let first = try findings(.all.subtracting([.dynamicType, .textClipped]))
+      var words = first.words
+      // These two change the text size, which moves a scrolled list, so the others look first.
+      words += try findings([.dynamicType, .textClipped]).words
+      switch screen {
+      case "waiting for a button":
+        words += neverWhole(first).filter { $0.contains("Press a button") || $0.contains("Cancel") }
+      // Sideways the largest words don't fit in iOS's own question. They are the same words as upright.
+      case "question": if settings != Self.largest || !isSideways { words += neverWhole(first) }
+      default: if app.buttons["Done"].exists { words += try findingsInEveryRow() }
+      }
+      found += words.map { "\(screen): \($0)" }
+    }
     XCTAssert(found.isEmpty, "\n" + found.joined(separator: "\n"))
   }
 
@@ -345,48 +426,20 @@ extension PlayTests {
     }
   }
 
-  /// Pictures with something on its way, for each thing done. A change that is there at once needs one of them.
-  @MainActor private func movement(_ settings: String...) throws -> [String: Int] {
-    app.launchArguments = ["-pretend-voiceover", "-pretend-controller"] + settings
-    app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
-    app.launch()
-    waitUntilPlaying()
-    wait("the controller is drawn") { self.report("drawn") > 0 }
-    var moved: [String: Int] = [:]
-    func see(_ name: String, _ act: () throws -> Void) rethrows {
-      let before = report("moving") + report("fades")
-      try act()
-      Thread.sleep(forTimeInterval: 1.5)
-      moved[name] = report("moving") + report("fades") - before
-    }
-    try see("a held key") { try voice("Right", "Hold") }
-    try see("the pause") { try voice("Pause") }
-    see("controls") {
-      app.buttons["Controls"].tap()
-      app.buttons["Done"].tap()
-    }
-    try see("the cartridge") { try voice("Cartridge", "Pull out") }
-    try see("the cartridge going in") {
+  /// What less motion draws is tested in the package, with a clock of its own. Here the app asks for it.
+  @MainActor func testWithLessMotionTheAppAsksForNone() throws {
+    for isCalm in [false, true] {
+      open(["-pretend-voiceover"] + (isCalm ? ["-less-motion"] : []))
+      waitUntilPlaying()
+      wait("the controller is told") { self.report("calm") == (isCalm ? 1 : 0) }
+      try voice("Cartridge", "Pull out")
+      XCTAssert(text("Press the cartridge in").waitForExistence(timeout: 60))
       try voice("Cartridge", "Press in")
+      XCTAssert(app.alerts.firstMatch.waitForExistence(timeout: 60))
       app.alerts.firstMatch.buttons["Keep playing"].tap()
+      waitUntilPlaying()
+      if isCalm { XCTAssertEqual(report("fades"), 0) } else { wait("the dark fades in") { self.report("fades") > 0 } }
     }
-    see("a controller") {
-      app.buttons["Attach"].tap()
-      wait("the keys make room") { !self.app.buttons["Right"].exists }
-    }
-    see("a controller leaving") {
-      app.buttons["Detach"].tap()
-      wait("the keys are back") { self.app.buttons["Right"].exists }
-    }
-    return moved
-  }
-
-  @MainActor func testWithLessMotionEverythingIsAtItsEndAtOnce() throws {
-    let usual = try movement(), less = try movement("-less-motion")
-    for name in ["a held key", "the cartridge", "the cartridge going in", "a controller", "a controller leaving"] {
-      XCTAssertGreaterThan(usual[name] ?? 0, 4, "\(name) moves: \(usual)")
-    }
-    for (name, count) in less { XCTAssertLessThanOrEqual(count, 2, "\(name): \(less)") }
   }
 
   @MainActor func testTheAuditPassesUpright() throws { try audit() }
@@ -397,21 +450,19 @@ extension PlayTests {
     continueAfterFailure = true
     for isSideways in [false, true] {
       try eachScreen(Self.largest, isSideways: isSideways) {
-        try self.expectApart("\($0)\(isSideways ? ", sideways" : "")")
+        try expectApart("\($0)\(isSideways ? ", sideways" : "")")
       }
     }
   }
 
   @MainActor func testAtTheLargestTextCancelIsNotBrokenInTwo() throws {
-    app.launchArguments = ["-pretend-voiceover", "-attached"] + Self.largest
-    app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
-    app.launch()
+    open(["-pretend-voiceover", "-attached"] + Self.largest)
     waitUntilPlaying()
     wait("the keys make room") { !self.app.buttons["Right"].exists }
     try voice("Pause")
     app.buttons["Controls"].tap()
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
-    try lookAtTheWait { _ in
+    lookAtTheWait { _ in
       XCTAssertEqual(app.buttons["Cancel"].frame.height, app.buttons["Done"].frame.height, accuracy: 2)
     }
   }

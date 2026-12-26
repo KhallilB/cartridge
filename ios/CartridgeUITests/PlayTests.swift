@@ -10,8 +10,11 @@ final class PlayTests: XCTestCase {
 
   override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
 
-  @MainActor func open(_ arguments: String...) {
-    app.launchArguments = arguments
+  @MainActor func open(_ arguments: String...) { open(arguments) }
+
+  /// Nothing in Controls ends by itself. The five seconds it waits for a button are tested in the package.
+  @MainActor func open(_ arguments: [String]) {
+    app.launchArguments = arguments + ["-long-wait"]
     app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
     app.launch()
   }

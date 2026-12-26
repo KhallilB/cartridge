@@ -352,8 +352,14 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
         const reach = squares > 0 && mark.reach ? { ...mark.reach, squares } : undefined;
         return { ...mark, x: Number(x.value), y: Number(y.value), reach };
       });
-      const look = { ...found, marks };
-      const window = { x: 0, y: 0, width: look.width, height: look.height };
+      const [x, y] = [Number(p.x ?? 0), Number(p.y ?? 0)];
+      const width = Number(p.width ?? found.width - x);
+      const height = Number(p.height ?? found.height - y);
+      const isIn = (at: { x: number; y: number }) =>
+        at.x >= x && at.y >= y && at.x < x + width && at.y < y + height;
+      const rows = found.rows.slice(y, y + height).map((row) => row.slice(x, x + width));
+      const look = { ...found, rows, marks: marks.filter(isIn) };
+      const window = { x, y, width, height };
       return { project_id: FAKE_PROJECT_ID, rev: p.rev ?? head(), look, window };
     },
     entity_get: (p) => {

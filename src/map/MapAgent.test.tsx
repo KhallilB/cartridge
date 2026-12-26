@@ -841,6 +841,92 @@ describe("What the agent looks at", () => {
     expect(panel()).toBe("Changes panel");
   });
 
+  describe("with the pointer on the map", () => {
+    const open = (emit: Emit, pane: string) => act(() => emit("ui.navigate", { pane }));
+    async function pointed(answer?: Answer) {
+      const studio = await startOnMap(answer);
+      follow();
+      fireEvent.pointerMove(canvas(), { clientX: 200, clientY: 150 });
+      return studio.emit;
+    }
+    const leave = async () => {
+      fireEvent.pointerLeave(canvas());
+      await rest();
+    };
+
+    it.each<[string, string, (emit: Emit) => unknown]>([
+      ["a record", "Records panel", (emit) => pointTo(emit, "enemies", "2")],
+      ["a pane", "Changes panel", (emit) => open(emit, "changes")],
+      [
+        "a pane while the place it named before is looked up",
+        "Changes panel",
+        async (emit) => {
+          act(() =>
+            emit("agent.focus", { entity_type: "people", entity_id: "hold:1", summary: "" }),
+          );
+          open(emit, "changes");
+          await rest();
+        },
+      ],
+      [
+        "a record after a pane",
+        "Records panel",
+        async (emit) => {
+          open(emit, "changes");
+          await pointTo(emit, "enemies", "2");
+        },
+      ],
+    ])("opens %s only once it has left", async (_what, opened, step) => {
+      const emit = await pointed();
+      await step(emit);
+      await rest();
+      expect([panel(), mapName()]).toEqual(["Map panel", "Map of Lower Stair"]);
+      await leave();
+      expect(panel()).toBe(opened);
+    });
+
+    it.each<[string, (emit: Emit) => unknown]>([
+      ["your next message", (emit) => prompt(emit)],
+      ["Follow agent going off and on", () => [follow(), follow()]],
+      ["you moving the map", () => fireEvent.click(button("Zoom in"))],
+    ])("opens no pane from before %s", async (_what, step) => {
+      const emit = await pointed();
+      open(emit, "changes");
+      step(emit);
+      await rest();
+      await leave();
+      expect(panel()).toBe("Map panel");
+    });
+
+    it("leaves you where you went meanwhile", async () => {
+      const emit = await pointed();
+      open(emit, "changes");
+      fireEvent.click(rail("Bytes"));
+      await rest();
+      expect(panel()).not.toBe("Changes panel");
+    });
+  });
+
+  it("goes back to the newer record when one was asked for in Records after another", async () => {
+    const { emit } = await startOnMap();
+    follow();
+    fireEvent.click(button("Zoom in"));
+    await pointTo(emit, "enemies", "2");
+    act(() => emit("ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "0" }));
+    expect(note()).toBe("The agent points to Enemies 0, in Records");
+    fireEvent.click(back() as HTMLElement);
+    expect(await screen.findByRole("heading", { name: "Moss Guard" })).toBeTruthy();
+  });
+
+  it("remembers a pane that was asked for while Follow agent was off", async () => {
+    const { emit } = await startOnMap();
+    act(() => emit("ui.navigate", { pane: "changes" }));
+    follow();
+    expect(panel()).toBe("Map panel");
+    fireEvent.click(button("Zoom in"));
+    expect(note()).toBe("The agent points to Changes");
+  });
+
   it("stays out of the way in a narrow window, but moves a map that is open", async () => {
     const { emit } = await start();
     follow();
@@ -873,8 +959,13 @@ describe("What the agent looks at", () => {
 });
 
 /** A finished call of the agent in the chat, with the answer the runtime gives. */
-async function use(studio: Awaited<ReturnType<typeof start>>, tool: string, params: Params) {
-  const call = { turn_id: "t", call_id: `${tool}-${JSON.stringify(params)}`, tool };
+async function use(
+  studio: Awaited<ReturnType<typeof start>>,
+  tool: string,
+  params: Params,
+  turn_id = "t",
+) {
+  const call = { turn_id, call_id: `${tool}-${JSON.stringify(params)}`, tool };
   act(() => studio.emit("agent.tool_call", { ...call, status: "started" }));
   const { entity_type, entity_id, x, y } = params;
   const result =
@@ -1033,11 +1124,14 @@ describe("What the agent read", () => {
     expect(asks).toHaveBeenCalledTimes(1);
   });
 
-  it("waits for nothing when an agent reads after the turn is over", async () => {
+  it.each<[string, (emit: Emit) => void]>([
+    ["the turn is over", (emit) => finish(emit)],
+    ["the chat is cleared", (emit) => act(() => emit("agent.chat_cleared", {}))],
+  ])("waits for nothing when an agent reads after %s", async (_what, end) => {
     const studio = await start();
     prompt(studio.emit);
-    finish(studio.emit);
-    await use(studio, "entity_get", person("lower:2"));
+    end(studio.emit);
+    await use(studio, "entity_get", person("lower:2"), "outside");
     await waitFor(() => expect(links()).toHaveLength(1));
   });
 

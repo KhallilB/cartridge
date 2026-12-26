@@ -97,7 +97,12 @@ export function LookedAt(props: LookedAtProps) {
   rev.current = headRev;
   useEffect(() => {
     const wanted: string[] = JSON.parse(asked);
-    if (wanted.length > 0) void findSeen(client, projectId, rev.current, wanted).then(setSeen);
+    let isLatest = true;
+    const show = (found: readonly Seen[]) => isLatest && setSeen(found);
+    if (wanted.length > 0) void findSeen(client, projectId, rev.current, wanted).then(show);
+    return () => {
+      isLatest = false;
+    };
   }, [client, projectId, asked]);
   if (seen.length === 0) return null;
   const more = seen.length - SHOWN;

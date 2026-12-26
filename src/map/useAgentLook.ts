@@ -37,7 +37,7 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
   });
   const { client, projectId, hasMaps, state, store, isMapShown } = options;
   const found = useRef<{ readonly focus: AgentFocus; readonly look: AgentLook | null }>(null);
-  /** Set while a pointer rests on the map, which must not move under it. */
+  /** Set while a pointer rests on the map, which must neither move nor go from under it. */
   const waits = useRef<(() => boolean) | null>(null);
   /** Gives up looking up a place. */
   const cancel = useRef(() => {});
@@ -66,12 +66,12 @@ export function useAgentLook(options: AgentLookOptions): () => AgentFocus | null
     // Where the agent went after that comes first.
     if (!at || !state.followAgent || (state.agentPane?.seq ?? 0) > at.focus.seq) return;
     if (hasMoved() || !canFollow()) return;
-    if (!at.look) return onRecord(at.focus);
     const map = store.getSnapshot();
     if (isMapShown && map.over) {
       waits.current = hasMoved;
       return;
     }
+    if (!at.look) return onRecord(at.focus);
     // On a narrow window the map would cover the conversation being followed.
     if (!isMapShown && !layout.wide) return;
     // Another map would lose who you picked.

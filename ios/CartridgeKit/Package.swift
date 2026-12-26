@@ -10,7 +10,7 @@ let package = Package(
     .binaryTarget(name: "CartridgeCore", path: "../build/CartridgeCore.xcframework"),
     .target(
       name: "CartridgeKit", dependencies: ["CartridgeCore"],
-      resources: [.process("Look/schemes.json")]),
+      resources: [.process("Look/schemes.json"), .process("Look/Game.metal.txt")]),
     .executableTarget(name: "moment-probe", dependencies: ["CartridgeKit"]),
     .testTarget(name: "CartridgeKitTests", dependencies: ["CartridgeCore", "CartridgeKit"]),
   ]

@@ -26,6 +26,8 @@ public enum Spring: String, CaseIterable, Sendable {
 
 public struct SpringState: Equatable, Sendable {
   public var value, velocity: Double
+  /// Seconds. A longer wait between two pictures counts as this long.
+  static let longestStep = 0.1
 
   public init(value: Double, velocity: Double = 0) {
     self.value = value
@@ -34,7 +36,7 @@ public struct SpringState: Equatable, Sendable {
 
   /// Exact for any step up to 0.1 s, so the frame rate changes nothing. True while moving.
   public mutating func step(to target: Double, _ spring: Spring, dt: Double, reduced: Bool) -> Bool {
-    let time = min(max(dt, 0), 0.1)
+    let time = min(max(dt, 0), Self.longestStep)
     if !reduced && time == 0 { return value != target || velocity != 0 }
 
     let (frequency, damping) = (spring.frequency, spring.damping)

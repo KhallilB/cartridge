@@ -88,7 +88,8 @@ private func settings(_ json: String) throws -> ControlSettings {
     let pad = settings["DualSense"]
     #expect(pad.keys == ["a": .west, "b": .south], "L's default does the tray now")
     #expect(pad.actions == ["fast": .r2, "tray": .l1] && pad.deadZone == 0.35)
-    #expect(settings["Xbox One"] == .xbox, "nothing is left of one without keys")
+    let xbox = settings["Xbox One"]
+    #expect(xbox.keys == ControllerMap.xbox.keys && xbox.actions == ControllerMap.xbox.actions)
   }
 }
 

@@ -32,6 +32,7 @@ import SwiftUI
   let controllers = ControllerWatcher(source: SystemPads())
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
+  @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
   @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
@@ -101,8 +102,11 @@ import SwiftUI
     onKeys()
   }
 
+  /// Fingers, a controller and a keyboard together.
+  var input: InputMixer { session?.input ?? InputMixer() }
+
   var heldKeys: KeySet {
-    var input = session?.input ?? InputMixer()
+    var input = input
     return input.keys(at: CACurrentMediaTime())
   }
 
@@ -138,13 +142,19 @@ import SwiftUI
     picture.follow(isPlaying: isPlaying, isInFront: isInFront)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
+    // A pause lets go of every key.
+    onKeys()
   }
 
   #if DEBUG
+    @ObservationIgnored weak var controllerPicture: ControllerPicture?
+
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
+      let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
+        + " drawn=\(drawn)"
     }
   #endif
 }

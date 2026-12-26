@@ -3266,6 +3266,8 @@ describe("Where the agent looks", () => {
     act(() => {
       store.dispatch({ type: "agentLook", look: { mapId: "deck", key, square, seq } });
     });
+  const go = (store: MapStore, isAsked = false) =>
+    act(() => store.dispatch({ type: "goToAgent", isAsked }));
   /** At 2x, 20 by 15 squares are in view, around the middle. */
   const close = (more: Options = {}) => {
     const map = open({ marks: [near, far], ...more });
@@ -3327,5 +3329,102 @@ describe("Where the agent looks", () => {
       const { x = -1, y = -1 } = arrow ?? {};
       expect([x > 0 && x <= w - 13, y > 0 && y <= h - 13]).toEqual([true, true]);
     }
+  });
+
+  it("goes to them once with the one camera, at the zoom that is there", () => {
+    const { store } = close();
+    point(store, "people#9");
+    go(store);
+    expect(settle()).toBeGreaterThan(5);
+    const { camera, agentDue, agentAway, follow } = store.getSnapshot();
+    expect([camera?.zoom, agentDue, agentAway, follow]).toEqual([2, false, false, "free"]);
+    expect(camera?.cx).toBeGreaterThan(420);
+    expect(arrow).toBeNull();
+  });
+
+  it("jumps there with reduced motion", () => {
+    document.documentElement.dataset.motion = "reduced";
+    const { store } = close();
+    point(store, "people#9");
+    go(store);
+    expect(settle()).toBeLessThan(3);
+    expect(store.getSnapshot().agentAway).toBe(false);
+  });
+
+  it("leaves the whole map whole, also where it is smaller than any step", () => {
+    for (const size of [[40, 30] as const, [120, 90] as const]) {
+      const { store, rest } = open({ size, marks: [far] });
+      settle();
+      const was = rest();
+      point(store, "people#9");
+      go(store, true);
+      settle();
+      expect([rest(), store.getSnapshot().follow, arrow]).toEqual([was, "whole", null]);
+      cleanup();
+    }
+  });
+
+  it("leaves what you follow in view, and only points, until you ask", () => {
+    const store = createMapStore();
+    store.dispatch({ type: "pick", pick: { mapId: "deck", key: "people#8" } });
+    const { stage, rest } = close({ store, pickedKey: "people#8" });
+    act(() => stage().follow(true, "change"));
+    settle();
+    const was = rest();
+    point(store, "people#9");
+    go(store);
+    settle();
+    expect([rest(), store.getSnapshot().follow]).toEqual([was, "change"]);
+    expect(arrow).not.toBeNull();
+    go(store, true);
+    settle();
+    expect([store.getSnapshot().follow, arrow]).toEqual(["free", null]);
+    expect(store.getSnapshot().pick?.key).toBe("people#8");
+  });
+
+  it("waits for a map that isn't read yet, unless you move it first", () => {
+    for (const isMoved of [false, true]) {
+      const { store, show, stage, zoom } = open({ marks: [far], look: null });
+      zoom(1.5);
+      act(() => store.dispatch({ type: "resumeAgent" }));
+      settle();
+      point(store, "people#9");
+      go(store);
+      settle();
+      expect(store.getSnapshot().agentDue).toBe(true);
+      if (isMoved) act(() => stage().zoom(1));
+      show({ look: lookOf(40, 30, [far]) });
+      settle();
+      const { agentDue, agentAway } = store.getSnapshot();
+      expect([agentDue, agentAway]).toEqual([false, isMoved]);
+      cleanup();
+    }
+  });
+
+  it.each(["a pan", "a pinch", "the wheel", "a zoom button", "the keyboard"])(
+    "is paused by %s",
+    (what) => {
+      const { store, canvas, wheel, stage } = close();
+      act(() => store.dispatch({ type: "resumeAgent" }));
+      const at = { pointerId: 1, clientY: 50 };
+      if (what === "a pan") {
+        fireEvent.pointerDown(canvas, { ...at, clientX: 100 });
+        fireEvent.pointerMove(canvas, { ...at, buttons: 1, clientX: 60 });
+        fireEvent.pointerUp(canvas, { ...at, clientX: 60 });
+      } else if (what === "a pinch") wheel({ ctrlKey: true, deltaY: -30, clientX: 9, clientY: 9 });
+      else if (what === "the wheel") wheel({ deltaX: 30 });
+      else if (what === "a zoom button") act(() => stage().zoom(1));
+      else fireEvent.keyDown(canvas, { key: "ArrowLeft", shiftKey: true });
+      expect(store.getSnapshot().agentPaused).toBe(true);
+    },
+  );
+
+  it("isn't paused by what moves the map for you", () => {
+    const { store, stage } = close({ pickedKey: "people#8" });
+    act(() => store.dispatch({ type: "resumeAgent" }));
+    act(() => stage().reveal(far));
+    act(() => stage().follow(true));
+    for (const tell of resize) act(() => tell());
+    expect(store.getSnapshot().agentPaused).toBe(false);
   });
 });

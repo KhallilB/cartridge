@@ -25,7 +25,7 @@ function makeFocusEvent(seq: number, entityId: string, summary: string): StudioE
 }
 
 describe("Follow agent mode", () => {
-  it("tracks agent.focus without hijacking selection when off, and follows when enabled", async () => {
+  it("tracks agent.focus, and leaves the selection to whoever finds out where it is", async () => {
     const client = createPreviewStudioClient();
     const store = createStudioStore(client);
     await store.connect(PREVIEW_PROJECT_ID);
@@ -36,9 +36,10 @@ describe("Follow agent mode", () => {
 
     store.setFollowAgent(true);
     expect(store.getSnapshot().followAgent).toBe(true);
-    expect(store.getSnapshot().selection?.entityId).toBe("hdr-title");
-
     client.emitPreviewEvent?.(makeFocusEvent(2, "hdr-checksum", "Checking checksum"));
+    expect(store.getSnapshot().agentFocus?.entityId).toBe("hdr-checksum");
+    expect(store.getSnapshot().selection).toBeNull();
+    store.selectForAgent({ schemaId: "rom_sections", entityId: "hdr-checksum" });
     expect(store.getSnapshot().selection?.entityId).toBe("hdr-checksum");
   });
 

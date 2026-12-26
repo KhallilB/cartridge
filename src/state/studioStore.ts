@@ -67,6 +67,8 @@ export interface StudioStore {
   refresh(): Promise<void>;
   disconnect(): void;
   selectEntity(selection: EntitySelection | null): void;
+  /** Opens what the agent points to. A record that is already open keeps the name it has. */
+  selectForAgent(record: Pick<EntitySelection, "schemaId" | "entityId">): void;
   setFollowAgent(enabled: boolean): void;
 }
 
@@ -280,15 +282,12 @@ export function createStudioStore(
         let nextAgentPane = state.agentPane;
         let nextSelection = state.selection;
         let nextEmuAgentKeys = state.emuAgentKeys;
-        const follows = state.followAgent && (options.canFollow?.() ?? true);
         if (event.kind === "agent.focus") {
           const parsedFocus = parseAgentFocusPayload(event.payload, event.seq, event.timestamp_ms);
-          if (parsedFocus.ok) {
-            nextAgentFocus = parsedFocus.value;
-            if (follows) nextSelection = agentSelection(parsedFocus.value);
-          }
+          if (parsedFocus.ok) nextAgentFocus = parsedFocus.value;
         } else if (event.kind === "ui.navigate") {
           const parsedPane = parseAgentPane(event.payload, event.seq);
+          const follows = state.followAgent && (options.canFollow?.() ?? true);
           if (follows && parsedPane.ok) {
             nextAgentPane = parsedPane.value;
             const { record } = parsedPane.value;
@@ -389,10 +388,11 @@ export function createStudioStore(
     selectEntity(selection) {
       setState({ ...state, selection });
     },
+    selectForAgent(record) {
+      setState({ ...state, selection: agentSelection(record) });
+    },
     setFollowAgent(enabled) {
-      const nextSelection =
-        enabled && state.agentFocus ? agentSelection(state.agentFocus) : state.selection;
-      setState({ ...state, followAgent: enabled, agentPane: null, selection: nextSelection });
+      setState({ ...state, followAgent: enabled, agentPane: null });
     },
   };
 }

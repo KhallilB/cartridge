@@ -201,7 +201,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let land = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit, follow, saved, discards, agentLook, agentDue } = store.getSnapshot();
+  let { lit, follow, saved, discards, agentLook, agentDue, review } = store.getSnapshot();
   /** What the agent read last. It stays while its ring fades. */
   let read: MapStageProps["read"] = null;
   let ring = still(0);
@@ -211,6 +211,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** How much of the free part of the stage `note` takes. */
   let noted = 0;
 
+  /** Whom the open review is about, on this map. */
+  const reviewed = () =>
+    outlines.filter((each) => !each.isGone && each.proposalId === review?.proposalId);
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
   const isWhole = () => store.getSnapshot().follow === "whole";
@@ -351,7 +354,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
-    const goal = isFollowing() && !moving && scene?.picked ? frame : null;
+    const goal = isFollowing() && !moving && (scene?.picked || review) ? frame : null;
     const sides = goal && [goal.x, goal.y, goal.w, goal.h];
     // It gets dark around the right part, and then goes along with it.
     if (sides && veil[0]?.value === 0) veil = [0, ...sides].map(still);
@@ -562,7 +565,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       pointer && at && shown && toMap(shown, clear, pointer.x - at.left, pointer.y - at.top);
     const isUnder = ({ mark }: Outline) => spot && isIn(withSprite(mark, sprites.peek(mark)), spot);
     const found = outlines.filter((each) => keys.includes(each.key) || isUnder(each));
-    const next = new Set(found.map(({ proposalId }) => proposalId));
+    const next = new Set([...found, ...reviewed()].map(({ proposalId }) => proposalId));
     if (next.size === pointed.size && [...next].every((id) => pointed.has(id))) return;
     pointed = next;
     wake();
@@ -662,8 +665,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     turn(seen(motion));
     motion = restAt(sharp(target));
   };
+  /** All of what the open review changes on this map, on either side. */
+  const reviewedArea = () =>
+    reviewed().reduce<Rect | null>((area, { from, to, mark }) => {
+      const at = to ?? mark;
+      const reach = given?.look && mark.reach ? reachSquares(given.look, at, mark.reach) : [];
+      const all = around(changeRect(from ?? at, at, reach), withSprite(mark, sprites.peek(mark)));
+      return area ? around(area, all) : all;
+    }, null);
   /** All of what changes about whoever is picked, on either side. Null while that isn't known. */
   const changed = () => {
+    if (review) return reviewedArea();
     const { picked } = scene ?? {};
     const look = given?.look;
     if (!picked || !look || moving) return null;
@@ -834,7 +846,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       };
     if (past || next.lit !== lit || next.follow !== follow) wake();
     const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
-    ({ lit, follow, saved, discards, agentLook, agentDue } = next);
+    const isOther = next.review?.proposalId !== review?.proposalId;
+    ({ lit, follow, saved, discards, agentLook, agentDue, review } = next);
+    if (isOther) refresh();
     if (isAgent) {
       seek();
       wake();
@@ -853,13 +867,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const { width: w, height: h } = next.art;
       const resized = map.w !== w || map.h !== h;
       given = next;
-      if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
+      if (wanted && !review && markKey(wanted) !== next.pickedKey) wanted = null;
       map = { x: 0, y: 0, w, h };
       if (resized) frame = null;
       if (resized && box.clientWidth) clearTo(clearest());
       refresh(resized);
     },
-    /** Draws these. It moves nothing else, whatever you are doing. */
+    /** Draws these. It moves nothing else, unless you follow what a review changes. */
     suggest(next: readonly MapSuggestion[]) {
       const find = (all: typeof next, { proposalId, key }: MapSuggestion) =>
         all.findIndex((each) => each.proposalId === proposalId && each.key === key);
@@ -872,6 +886,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       }));
       outlines = [...gone.map((each) => ({ ...each, isGone: true })), ...known];
       pointOut();
+      if (review && isFollowing()) place();
       if (outlines.length > 0) wake();
     },
     /** Keeps this in view, or stops doing so. Below half a step only the whole map can rest. */

@@ -161,6 +161,30 @@
   padding: var(--crt-pane-pad);
   overflow-y: auto;
 }
+.crt-map-scroll[hidden],
+.crt-map-foot[hidden] {
+  display: none;
+}
+.crt-map-review {
+  display: flex;
+  flex-direction: column;
+  gap: var(--crt-space-2);
+}
+/* On the edge of what scrolls, or the card shows through in the space below it. */
+.crt-map-review .crt-proposal-foot {
+  bottom: calc(-1px - var(--crt-pane-pad));
+}
+.crt-map-waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+  font-size: var(--crt-text-sm);
+}
+.crt-map-waiting > p {
+  flex: 1 1 160px;
+  margin: 0;
+}
 [data-editor="beside"] > .crt-map-sidebar {
   border-left: 1px solid var(--crt-stone-border);
 }

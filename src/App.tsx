@@ -1,6 +1,7 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
 import {
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -11,6 +12,7 @@ import {
 } from "react";
 import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
+import { ReviewedOnMap } from "./approvals/reviewedOnMap";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
@@ -70,6 +72,17 @@ export interface AppProps {
 /** In a browser, `?game=harbour` or `?game=unknown` opens another made-up game. */
 const openPreview = () =>
   createPreviewStudioClient(new URLSearchParams(window.location.search).get("game"));
+
+/** What every part of the app shares. */
+const AppContext = (p: {
+  readonly toasts: ReturnType<typeof createToastManager>;
+  readonly reviewed: string | null;
+  readonly children: ReactNode;
+}) => (
+  <Toast.Provider toastManager={p.toasts} timeout={2000} limit={3}>
+    <ReviewedOnMap.Provider value={p.reviewed}>{p.children}</ReviewedOnMap.Provider>
+  </Toast.Provider>
+);
 
 export function App({
   client: injectedClient,
@@ -288,11 +301,11 @@ export function App({
     [openTool, setViews],
   );
   const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
-  const openOnMap = useCallback(
-    (mapId: string, record: RecordRef) => {
+  const goToMap = useCallback(
+    (mapId: string, act: (map: MapStore) => void) => {
       const map = heldMap.store;
       const show = () => {
-        map.dispatch({ type: "lookAt", mapId, key: refKey(record) });
+        act(map);
         openTool("map", { focus: true });
       };
       if (map.getSnapshot().mapId === mapId) return show();
@@ -304,9 +317,27 @@ export function App({
     },
     [edits, heldMap, openTool],
   );
+  const openOnMap = useCallback(
+    (mapId: string, record: RecordRef) =>
+      goToMap(mapId, (map) => map.dispatch({ type: "lookAt", mapId, key: refKey(record) })),
+    [goToMap],
+  );
+  const reviewOnMap = useCallback(
+    (proposalId: string, mapId: string) =>
+      goToMap(mapId, (map) => {
+        if (map.getSnapshot().mapId !== mapId) map.dispatch({ type: "openMap", mapId });
+        map.dispatch({ type: "openReview", proposalId, bring: true });
+      }),
+    [goToMap],
+  );
   const links = useMemo<ChatLinks>(
-    () => ({ openEntity, openBytes, openChanges, openOnMap: hasMaps ? openOnMap : undefined }),
-    [openBytes, openChanges, openEntity, openOnMap, hasMaps],
+    () => ({
+      openEntity,
+      openBytes,
+      openChanges,
+      ...(hasMaps && { openOnMap, showOnMap: reviewOnMap }),
+    }),
+    [openBytes, openChanges, openEntity, openOnMap, reviewOnMap, hasMaps],
   );
 
   const openAgents = () => {
@@ -356,6 +387,11 @@ export function App({
   useLayoutEffect(() => {
     if (!canFill) heldMap.store.dispatch({ type: "fill", full: false });
   }, [canFill, heldMap]);
+  // Nothing else could approve it while its other cards are folded.
+  useLayoutEffect(() => {
+    if (!isMapShown) heldMap.store.dispatch({ type: "closeReview" });
+  }, [isMapShown, heldMap]);
+  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.
@@ -452,7 +488,7 @@ export function App({
   const pendingCount = ready ? countWaiting(ready.proposals, ready.project.project.head_rev) : 0;
 
   return (
-    <Toast.Provider toastManager={toastManager} timeout={2000} limit={3}>
+    <AppContext toasts={toastManager} reviewed={reviewed}>
       <WorkbenchShell
         client={client}
         state={state}
@@ -660,6 +696,6 @@ export function App({
         className="wb-toast-viewport"
         aria-label="Notifications"
       />
-    </Toast.Provider>
+    </AppContext>
   );
 }

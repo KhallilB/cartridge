@@ -20,6 +20,8 @@ export interface ChatLinks {
   readonly openChanges: (fromRev: number, toRev: number) => void;
   /** Shows a record where it is, without picking it. Missing where maps can't be shown. */
   readonly openOnMap?: ((mapId: string, record: RecordRef) => void) | undefined;
+  /** Reviews a suggestion on a map. Missing as above. */
+  readonly showOnMap?: ((proposalId: string, mapId: string) => void) | undefined;
 }
 
 export interface ChatProposalCardProps {
@@ -106,6 +108,7 @@ function Suggestion(props: ChatProposalCardProps) {
           links.openEntity({ schemaId, entityId, label: name }))
       }
       onOpenBytes={links?.openBytes}
+      onShowOnMap={links?.showOnMap && ((mapId) => links.showOnMap?.(proposal.id, mapId))}
       links={
         links &&
         (committed ? makesVersion : offset !== null) && (

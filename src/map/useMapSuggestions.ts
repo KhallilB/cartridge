@@ -25,6 +25,8 @@ export interface MapSuggestion {
   readonly to: Square | null;
   /** As it would have them. Someone it takes away is still where they stand. */
   readonly mark: MapMark;
+  /** Whether it changes their own record, and not only what is behind them. */
+  readonly isTheirs: boolean;
 }
 
 type Records = readonly PreviewRecord[];
@@ -66,7 +68,14 @@ export function suggestionsOn(
     const other = { kind: "person", record: ref, leads_to: null, note: null } as const;
     const looks = picture ? { picture } : {};
     return [
-      { proposalId, key, from, to, mark: known ?? { ...other, name: title.text, ...at, ...looks } },
+      {
+        proposalId,
+        key,
+        from,
+        to,
+        mark: known ?? { ...other, name: title.text, ...at, ...looks },
+        isTheirs: true,
+      },
     ];
   });
   // A record without a place of its own can be behind someone here, or several.
@@ -77,9 +86,14 @@ export function suggestionsOn(
   );
   const isBehind = (mark: MapMark) =>
     mark.linked && others.has(refKey(mark.linked)) && !placed.some((s) => s.key === markKey(mark));
-  const behind = look.marks
-    .filter(isBehind)
-    .map((mark) => ({ proposalId, key: markKey(mark), from: mark, to: mark, mark }));
+  const behind = look.marks.filter(isBehind).map((mark) => ({
+    proposalId,
+    key: markKey(mark),
+    from: mark,
+    to: mark,
+    mark,
+    isTheirs: false,
+  }));
   return [...placed, ...behind];
 }
 

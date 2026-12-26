@@ -1,0 +1,67 @@
+name: CI — iPhone
+
+on:
+  pull_request:
+    paths:
+      - "ios/**"
+      - "third_party/**"
+      - "fixtures/shared/**"
+      - "fixtures/play_test/**"
+      - "src-tauri/src/emulator/**"
+      - "src-tauri/examples/moment_probe.rs"
+      - "src-tauri/build.rs"
+      - "src-tauri/wrapper.h"
+      - "src-tauri/Cargo.toml"
+      - "fixtures/homebrew/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-ios.yml"
+  push:
+    branches: [main]
+    paths:
+      - "ios/**"
+      - "third_party/**"
+      - "fixtures/shared/**"
+      - "fixtures/play_test/**"
+      - "src-tauri/src/emulator/**"
+      - "src-tauri/examples/moment_probe.rs"
+      - "src-tauri/build.rs"
+      - "src-tauri/wrapper.h"
+      - "src-tauri/Cargo.toml"
+      - "fixtures/homebrew/**"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/ci-ios.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: Package Tests & Moments
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update && rustup target add x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Provision cmake & libclang
+        run: |
+          brew install cmake llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: Build the emulator
+        run: ios/scripts/build-core.sh --self-test && ios/scripts/build-core.sh
+      - name: Package tests
+        run: swift test --package-path ios/CartridgeKit
+      - name: The game's threads, watched for unsafe sharing
+        run: swift test --package-path ios/CartridgeKit --sanitize=thread --filter 'Pacing|Session'
+      - name: A running game moves between desktop and iPhone
+        run: CARTRIDGE_PROBE_ALL=1 ios/scripts/check-moments.sh

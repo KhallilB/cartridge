@@ -35,6 +35,7 @@ import {
   recordEditsIn,
 } from "./model";
 import { approveWords, peopleIn, personAt } from "./people";
+import { usePointedCard } from "./pointedAt";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
 import { useExpiry } from "./useExpiry";
@@ -363,6 +364,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const only = steps && personAt(people, steps);
   const { onShowOnMap } = p;
   const canShow = open && eligibility.eligible;
+  const pointing = usePointedCard(card, proposal.id, isFolded);
   const hasResult = records.some(({ preview }) => preview.before.outcome);
   const made = {
     client,
@@ -377,6 +379,7 @@ export function ProposalCard(p: ProposalCardProps) {
   const article = (
     <article
       ref={card}
+      {...pointing}
       // Half-typed text stays in it.
       hidden={isFolded}
       tabIndex={-1}

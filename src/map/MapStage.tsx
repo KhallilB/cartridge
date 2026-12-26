@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { pointedAt } from "../approvals/pointedAt";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
 import { prefersReducedMotion } from "../ui/motionPreference";
 import { fly } from "../ui/slide";
@@ -227,6 +228,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let told: readonly MapSuggestion[] = NO_SUGGESTIONS;
   /** The suggestions that are pointed at. All of one lights together. */
   let pointed: ReadonlySet<string> = new Set();
+  /** Whom a card is pointed at for. */
+  let fromCard = pointedAt.get("card");
   /** How much of the free part of the stage `note` takes. */
   let noted = 0;
 
@@ -349,6 +352,14 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const at = target && agentAt();
     store.dispatch({ type: "agentAway", on: Boolean(at && target && !isInView(target, at)) });
   };
+  /** Whether it is the one that is shown in a review of several, or that a card is pointed at for. */
+  const isMeant = (each: MapSuggestion) => {
+    const open = reviewed();
+    const isShown = open.length > 1 && reviewedIn(open, review) === each;
+    const isPointed = ({ proposalId, person }: (typeof fromCard)[number]) =>
+      proposalId === each.proposalId && person === each.person;
+    return isShown || fromCard.some(isPointed);
+  };
   const draw = () => {
     if (!scene || !motion) return;
     shown = sharp(seen(motion));
@@ -367,6 +378,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
         sprite: sprites.peek(each.mark),
         by: Math.min(1, each.by.value),
         isBright: pointed.has(each.proposalId),
+        isLit: isMeant(each),
       })),
     };
     paintMap(canvas, scene, shown, clear, density, { ...more, ...agent });
@@ -575,7 +587,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   /** Finds the suggestions pointed at: by whoever they are for, or by where they put them. */
   const pointOut = () => {
-    if (outlines.length === 0) return;
+    if (outlines.length === 0) return pointedAt.set("map", []);
     const under = pointer ? marksAt(pointer.x, pointer.y) : [];
     const top = under.find((mark) => mark === scene?.picked) ?? under[0];
     const keys = [focusedKey, top && markKey(top)];
@@ -584,7 +596,14 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       pointer && at && shown && toMap(shown, clear, pointer.x - at.left, pointer.y - at.top);
     const isUnder = ({ mark }: Outline) => spot && isIn(withSprite(mark, sprites.peek(mark)), spot);
     const found = outlines.filter((each) => keys.includes(each.key) || isUnder(each));
-    const next = new Set([...found, ...reviewed()].map(({ proposalId }) => proposalId));
+    pointedAt.set(
+      "map",
+      found
+        .filter(({ isGone }) => !isGone)
+        .map(({ proposalId, person }) => ({ proposalId, person })),
+    );
+    const all = [...found, ...reviewed(), ...fromCard];
+    const next = new Set(all.map(({ proposalId }) => proposalId));
     if (next.size === pointed.size && [...next].every((id) => pointed.has(id))) return;
     pointed = next;
     wake();
@@ -944,6 +963,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (mark && isCovered(mark)) bring(mark, sprites.of([mark]));
   });
 
+  const ignoreCards = pointedAt.subscribe(() => {
+    if (fromCard === pointedAt.get("card")) return;
+    fromCard = pointedAt.get("card");
+    pointOut();
+    if (outlines.length > 0) wake();
+  });
+
   /** Draws these. It moves nothing else, unless you follow what a review changes. */
   const suggest = (all: readonly MapSuggestion[]) => {
     told = all;
@@ -1092,6 +1118,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       land();
       press.stop();
       unsubscribe();
+      ignoreCards();
+      pointedAt.set("map", []);
       points.abort();
       store.dispatch({ type: "pointAt", on: false });
       store.dispatch({ type: "over", on: false });

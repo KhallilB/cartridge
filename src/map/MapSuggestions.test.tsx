@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
+import { pointedAt } from "../approvals/pointedAt";
 import type { StudioClient } from "../ipc/client";
 import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
@@ -10,6 +11,7 @@ interface Dashed {
   readonly x: number;
   readonly y: number;
   readonly by: number;
+  readonly width: number;
 }
 /** Every dashed box in the last frame, on the canvas, and how strong. */
 let boxes: Dashed[] = [];
@@ -43,6 +45,7 @@ beforeEach(() => {
         x: x + w / 2,
         y: y + h / 2,
         by: Number(known.globalAlpha),
+        width: Number(known.lineWidth),
       });
       everBoxed++;
     },
@@ -139,6 +142,8 @@ const outlined = () => {
     bright: boxes.filter(({ by }) => by === 1).map(square),
   };
 };
+/** Those that stand out among the bright ones. */
+const wide = () => boxes.filter(({ width }) => width > 3).map(square);
 const point = (x: number, y: number) => act(() => fireEvent.pointerMove(canvas(), middleOf(x, y)));
 const said = () =>
   [...document.querySelectorAll(".crt-map-viewer > output")].map((el) => el.textContent).join("");
@@ -365,6 +370,58 @@ describe("What the agent suggests on the map", () => {
         "The agent suggests bringing MOSS WARDEN here, to 4 across, 5 down (2 suggestions).",
       ),
     );
+  });
+});
+
+describe("Pointing at a suggestion's card", () => {
+  const cardOf = async (name: RegExp) =>
+    within(screen.getByRole("main", { name: "Agent chat" })).findByRole("group", { name });
+  const isLit = (el: Element) => el.hasAttribute("data-lit");
+
+  it("lights the person when the card is pointed at, and the reverse", async () => {
+    const { client } = await start();
+    await act(async () => {
+      const edits = ["lower:1", "lower:2"].map((entity_id, i) => ({
+        ...{ schema_id: "people", entity_id },
+        fields: { x: { kind: "u8", value: 4 + 6 * i } },
+      }));
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await waitFor(() => expect(outlined().all).toEqual(["10,3", "4,4"]));
+    const [one, two] = [await cardOf(/lower:1/), await cardOf(/lower:2/)];
+    await waitFor(() => expect(wide()).toEqual([]));
+    fireEvent.pointerOver(within(two).getByRole("textbox", { name: "Across" }));
+    await rest();
+    // The whole suggestion is bright, and only the one it is about stands out.
+    expect([outlined().bright.sort(), wide()]).toEqual([["10,3", "4,4"], ["10,3"]]);
+    fireEvent.pointerLeave(two.closest("article") as HTMLElement);
+    await rest();
+    expect([outlined().bright, wide()]).toEqual([[], []]);
+    act(() => within(one).getByRole("textbox", { name: "Across" }).focus());
+    await rest();
+    expect(wide()).toEqual(["4,4"]);
+
+    expect([isLit(one), isLit(two)]).toEqual([false, false]);
+    point(10, 3);
+    expect([isLit(one), isLit(two)]).toEqual([false, true]);
+    // On the person as much as on their outline.
+    point(2, 4);
+    expect([isLit(one), isLit(two)]).toEqual([true, false]);
+    fireEvent.pointerLeave(canvas());
+    expect([isLit(one), isLit(two)]).toEqual([false, false]);
+  });
+
+  it("lights the whole card when it is about one person or they are folded away", async () => {
+    const { suggest } = await start();
+    await suggest("lower:1", { x: 4 });
+    await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
+    const card = screen.getByRole("article");
+    point(4, 4);
+    expect(isLit(card)).toBe(true);
+    // The map goes, and with it whoever is pointed at there.
+    cleanup();
+    expect(pointedAt.get("map")).toEqual([]);
   });
 });
 

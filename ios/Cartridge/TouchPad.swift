@@ -145,7 +145,10 @@ final class TouchPadView: UIView {
     let isHeld = { [player] in player.heldKeys.contains(key) }
     button.activate = { [player] in player.tap(key) }
     button.value = { isHeld() ? "Held" : nil }
-    button.action = { [player] in isHeld() ? ("Let go", { player.keep(key, false) }) : ("Hold", { player.keep(key, true) }) }
+    button.action = { [player] in
+      let held = isHeld()
+      return (held ? "Let go" : "Hold", { player.keep(key, !held) })
+    }
     return button
   }
 

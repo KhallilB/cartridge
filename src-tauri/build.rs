@@ -102,6 +102,8 @@ fn build_libmgba() {
         .allowlist_var("mPLATFORM_.*")
         .allowlist_var("mLOG_.*")
         .allowlist_var("projectVersion")
+        .allowlist_var("gitCommit")
+        .allowlist_var("GBASavestateVersion")
         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
         .generate()
         .expect("unable to generate libmgba bindings");

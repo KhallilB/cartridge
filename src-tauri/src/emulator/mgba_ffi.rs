@@ -61,6 +61,20 @@ fn install_silent_logger() {
     });
 }
 
+/// The version of mGBA's saved states. Another version's may not load.
+pub(super) fn state_version() -> u32 {
+    // SAFETY: a constant in libmgba that nothing writes to.
+    unsafe { sys::GBASavestateVersion }
+}
+
+/// The commit mGBA was really built from, as its own build recorded it.
+#[cfg(test)]
+pub(super) fn built_commit() -> &'static str {
+    // SAFETY: `gitCommit` is a static NUL-terminated string literal in libmgba.
+    let commit = unsafe { CStr::from_ptr(sys::gitCommit) };
+    commit.to_str().expect("a commit is ASCII")
+}
+
 /// Quarantined `libmgba` C-FFI implementation of [`EmulatorCore`].
 pub struct MgbaCore {
     raw: NonNull<sys::mCore>,

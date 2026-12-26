@@ -145,6 +145,26 @@ struct LookControllerFramesTests {
     #expect(screen.steps[rest - 1] == .fresh(scale: 0.5))
   }
 
+  /// Whatever happens: with Reduce Motion the first picture is of the end.
+  @Test(arguments: [false, true]) func withReduceMotionNothingTravels(isCalm: Bool) throws {
+    let changes: [(name: String, change: (inout Screenful) -> Void)] = [
+      ("a key", { $0.touch(.right) }), ("the key let go", { $0.touch([]) }),
+      ("the cartridge out", { $0.frames.move(.pullOut) }), ("the cartridge in", { $0.frames.move(.pressIn) }),
+      ("a controller", { $0.frames.show(Screenful.stage(.tall, isAttached: true, isCalm: isCalm)) }),
+      ("a controller leaving", { $0.frames.show(Screenful.stage(.tall, isCalm: isCalm)) }),
+    ]
+    var screen = Screenful(isCalm: isCalm)
+    screen.run(3)
+    for (name, change) in changes {
+      change(&screen)
+      screen.run(3)
+      let moving = screen.steps.filter { if case .moving = $0 { true } else { false } }.count
+      #expect(isCalm ? moving <= 1 : moving > 4, "\(name): \(moving)")
+      let (first, end) = (try #require(screen.drawn.first).picture.pose, try screen.last().pose)
+      if isCalm { #expect((first.seat, first.lift) == (end.seat, end.lift), "\(name)") }
+    }
+  }
+
   @Test func aTurnOfThePhoneReplacesThePicture() throws {
     var screen = Screenful()
     screen.run(1)

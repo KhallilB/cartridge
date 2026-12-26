@@ -209,7 +209,7 @@ extension PlayTests {
     waitUntilPlaying()
   }
 
-  /// Chooses again if the wait ran out before the press got there.
+  /// Chooses the row and presses until the button is taken.
   @MainActor private func give(_ button: String, to row: XCUIElement, choosing choose: String? = nil) {
     let before = row.value as? String
     wait("\(button) is taken") {

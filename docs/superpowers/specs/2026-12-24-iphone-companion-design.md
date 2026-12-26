@@ -363,7 +363,7 @@ VoiceOver names every control and reads suggestions as "Moves, was 2, now 4". Te
 
 - **Keys:** each is a button that says when it is held. A double tap presses it once, for 80 ms, so the game can't miss it. A double tap that stays holds it for as long. Its action, "Hold", keeps it down without a finger, and "Let go" or another double tap ends that.
 - Of two opposite directions only the newest is held. A thumb on the other one goes first while it is there.
-- A held key never sticks. A pause, leaving the app, Controls, the cartridge coming out, starting again, and a controller coming or going all let go of it.
+- A held key never sticks. A pause, leaving the app, Controls, the cartridge coming out, starting again, and a controller coming or going all let go of it. So does a finger that presses the key and lifts. Turning VoiceOver off lets go of every key held through it, unless Switch Control is still on, which has "Let go" too.
 - **D-pad:** it takes direct touch, so a thumb slides on it as it does without VoiceOver. Its four directions are still found by name, for Voice Control, Switch Control and a keyboard too.
 - **Cartridge:** a double tap asks whether to start again, or presses in one that is out. Its action pulls it out or presses it in, so nobody has to drag.
 - Words over the game have at least 4.5 to 1 contrast, whatever the game shows. Buttons there are white on the body's solid teal.

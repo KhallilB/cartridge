@@ -494,6 +494,25 @@ describe("Moving the map", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("comes to rest on whole pixels, and never steps back once it seems still", () => {
+    // A quarter of this width leaves the map's corner halfway between two pixels.
+    stubStageSize(322, 240);
+    const { zoom, canvas } = open();
+    zoom(0.5);
+    settle();
+    for (const [key, way] of [["ArrowRight", 1] as const, ["ArrowLeft", -1] as const]) {
+      const from = drawn.length;
+      fireEvent.keyDown(canvas, { key, shiftKey: true });
+      settle();
+      const seen = drawn.slice(from).map(({ x }) => x);
+      const steps = seen.slice(1).map((x, i) => Math.sign(x - (seen[i] ?? x)));
+      expect(new Set(steps.filter((step) => step !== 0))).toEqual(new Set([-way]));
+      // Its last step is while it can still be seen to move.
+      const last = steps.map(Math.abs).lastIndexOf(1);
+      expect(steps.length - last).toBeGreaterThan(10);
+    }
+  });
+
   it("jumps to the end with reduced motion, also when it is turned on halfway", () => {
     const { zoom } = open({ size: [8, 6] });
     zoom(1);

@@ -53,6 +53,9 @@ import Testing
     menu.read(PadState(pressed: Set(buttons), stick: stick), canOpen: canOpen)
   }
 
+  /// The buttons of the controller in use.
+  var map: ControllerMap { controls.settings[watcher.active?.kind ?? ""] }
+
   func tap(_ button: PadButton) {
     hold(button)
     hold()
@@ -90,7 +93,8 @@ private let small = Screen(375, 667, Insets(top: 20))
 
   @Test func theScreenListsWhatCanBeSetHere() {
     #expect(Desk().menu.rows == [.done, .size, .height, .haptics, .reset])
-    #expect(Desk(controller: "DualSense").menu.rows == [.done, .haptics], "no keys on the screen to set")
+    let beside = Desk(controller: "DualSense").menu.rows
+    #expect(!beside.contains(.size) && !beside.contains(.height), "no keys on the screen to set")
   }
 
   /// The height that has no room at the default size has some at a smaller one.
@@ -154,8 +158,8 @@ private let small = Screen(375, 667, Insets(top: 20))
     desk.hold(stick: [0.1, -0.9])
     desk.hold()
     #expect(desk.menu.focus == .haptics)
-    desk.tap(.down)
-    #expect(desk.menu.focus == .haptics, "nor below")
+    for _ in 0..<20 { desk.tap(.down) }
+    #expect(desk.menu.focus == .reset, "nor below the last")
   }
 
   @Test func aWaveringStickStepsOnce() {
@@ -270,5 +274,184 @@ private let small = Screen(375, 667, Insets(top: 20))
     finger.moved(1, to: a)
     session.input.touch(finger.keys, at: 3)
     #expect(session.input.keys(at: 4).isEmpty)
+  }
+}
+
+@MainActor @Suite struct ButtonChangeTests {
+  private let a = ControllerMap.Job.key(.a), r = ControllerMap.Job.key(.r)
+
+  /// A Nintendo-order controller with the screen open.
+  private func desk(_ kind: String = "DualSense") -> Desk {
+    let desk = Desk(controller: kind)
+    desk.menu.open()
+    return desk
+  }
+
+  @Test func theButtonRowsBelongToTheControllerInUse() {
+    #expect(
+      desk().menu.rows == [.done, .haptics, .xbox]
+        + [.a, .b, .select, .start, .right, .left, .up, .down, .r, .l].map { .button(.key($0)) }
+        + [.button(.action(.fast)), .button(.action(.loadVersion)), .button(.action(.tray)), .reset])
+    #expect(!Desk().menu.rows.contains(.xbox))
+  }
+
+  @Test(arguments: [PadButton.west, .menu, .down, .south]) func theNextNewPressIsTakenWhateverItIs(button: PadButton) {
+    let desk = desk()
+    desk.menu.focus = .button(a)
+    // This controller's A, which chooses the row and is still down.
+    desk.hold(.east)
+    #expect(desk.menu.waiting == a)
+    desk.hold(.east)
+    #expect(desk.menu.waiting == a, "the press that chose is not the one")
+    desk.hold()
+    desk.tap(button)
+    #expect(desk.menu.waiting == nil && desk.menu.isOpen)
+    #expect(desk.menu.focus == .button(a), "it was not a way to move")
+    #expect(desk.map.button(for: a) == button)
+  }
+
+  @Test func aStickIsNoButton() {
+    let desk = desk()
+    desk.menu.choose(a)
+    desk.hold(stick: [0, -1])
+    #expect(desk.menu.waiting == a && desk.menu.focus == .haptics)
+  }
+
+  @Test func aButtonInUseSwapsAndSaysWhatItWas() throws {
+    let desk = desk()
+    desk.pads.report(.arrived(AttachedPad(id: 2, kind: "DualSense", names: [.r1: "R1", .east: "Circle"])))
+    desk.menu.choose(a)
+    desk.tap(.r1)
+    #expect(desk.map.button(for: a) == .r1 && desk.map.button(for: r) == .east)
+    let swap = try #require(desk.menu.swap)
+    #expect(swap == ControlsMenu.Swap(button: .r1, had: r, nowOn: .east))
+    #expect(desk.menu.words(for: swap) == "R1 was R. R is now on Circle.")
+    desk.menu.choose(a)
+    #expect(desk.menu.swap == nil, "the news goes as the next change starts")
+    desk.tap(.r1)
+    #expect(desk.menu.swap == nil, "it did that already")
+  }
+
+  @Test func noPressForFiveSecondsLeavesItAsItWas() async {
+    let desk = desk()
+    desk.menu.choose(a)
+    await desk.time.pass(4.9)
+    #expect(desk.menu.waiting == a)
+    await desk.time.pass(0.2)
+    #expect(desk.menu.waiting == nil)
+    desk.tap(.west)
+    #expect(desk.map.button(for: a) == .east)
+  }
+
+  @Test func eachNewWaitHasItsOwnFiveSeconds() async {
+    let desk = desk()
+    desk.menu.choose(a)
+    await desk.time.pass(4)
+    desk.menu.choose(r)
+    await desk.time.pass(2)
+    #expect(desk.menu.waiting == r)
+  }
+
+  enum End: CaseIterable { case cancel, close, leave, unplug, otherPad }
+
+  @Test(arguments: End.allCases) func theWaitEndsAndNothingChanges(end: End) async {
+    let desk = desk()
+    desk.menu.choose(a)
+    switch end {
+    case .cancel: desk.menu.cancel()
+    case .close: desk.menu.close()
+    case .leave: desk.menu.rest()
+    case .unplug:
+      desk.pads.report(.left(1))
+      desk.menu.read(nil, canOpen: false)
+      #expect(!desk.menu.rows.contains(.button(a)), "the rows go")
+    case .otherPad:
+      desk.pads.report(.arrived(AttachedPad(id: 2, kind: "Xbox One")))
+      desk.menu.read(PadState(), canOpen: false)
+    }
+    #expect(desk.menu.waiting == nil)
+    desk.tap(.west)
+    #expect(desk.controls.settings == ControlSettings())
+    await desk.time.pass(6)
+    #expect(desk.time.waits == 0)
+  }
+
+  @Test func xboxOrderSwapsWhichOfTheTwoIsA() {
+    let desk = desk()
+    #expect(!desk.menu.isXboxOrder)
+    desk.menu.focus = .xbox
+    desk.tap(.east)
+    #expect(desk.menu.isXboxOrder)
+    #expect(desk.map.button(for: a) == .south && desk.map.button(for: .key(.b)) == .east)
+    #expect(desk.menu.swap == nil, "A and B changed places, which the switch says")
+    desk.tap(.left)
+    #expect(desk.map == .nintendo)
+    desk.tap(.right)
+    #expect(desk.map == .xbox)
+    #expect(Desk(controller: "Xbox One").menu.isXboxOrder, "as it comes")
+  }
+
+  @Test func turningXboxOrderOnAfterAChangeByHandSwapsAndSaysSo() {
+    let desk = desk()
+    desk.menu.choose(a)
+    desk.tap(.west)
+    desk.menu.choose(r)
+    desk.tap(.south)
+    #expect(!desk.menu.isXboxOrder)
+    desk.menu.isXboxOrder = true
+    #expect(desk.menu.isXboxOrder)
+    // R had the bottom button, and takes the one A had.
+    #expect(desk.map.button(for: r) == .west)
+    #expect(desk.menu.swap == ControlsMenu.Swap(button: .south, had: r, nowOn: .west))
+  }
+
+  @Test func eachKindKeepsItsOwnButtonsAndResetGivesOneKindItsOwnBack() {
+    let desk = desk()
+    desk.menu.choose(a)
+    desk.tap(.west)
+    desk.pads.report(.left(1))
+    desk.pads.report(.arrived(AttachedPad(id: 2, kind: "Xbox One")))
+    #expect(desk.map == .xbox)
+    desk.menu.choose(a)
+    desk.tap(.north)
+    desk.pads.report(.left(2))
+    desk.pads.report(.arrived(AttachedPad(id: 3, kind: "DualSense")))
+    #expect(desk.map.button(for: a) == .west, "plugged in again")
+    desk.controls.settings.upright.size = 0.9
+    desk.menu.reset()
+    #expect(desk.map == .nintendo)
+    #expect(desk.controls.settings["Xbox One"].button(for: a) == .north)
+    #expect(desk.controls.settings.upright.size == 0.9, "the keys on the screen are another matter")
+  }
+
+  /// A button that changes its job while it is down does neither job until it is let go.
+  @Test func aButtonGivenAJobWhileDownDoesNothingUntilLetGo() throws {
+    let desk = desk()
+    let session = try GameSession(game: Data(homebrew), files: desk.folder.files)
+    desk.menu.letGo = { session.input.holdUntilReleased() }
+    func hold(_ buttons: PadButton...) {
+      let state = PadState(pressed: Set(buttons))
+      session.input.pad(state, map: desk.map)
+      desk.menu.read(state, canOpen: false)
+    }
+    desk.menu.choose(a)
+    hold(.r2)
+    #expect(session.input.actions.isEmpty)
+    hold(.r2)
+    #expect(session.input.keys(at: 1).isEmpty && session.input.actions.isEmpty)
+    hold()
+    hold(.r2)
+    #expect(session.input.keys(at: 2) == .a)
+    hold()
+    // The same by the switch, under a button that does nothing until the switch makes it B.
+    hold(.east)
+    desk.menu.isXboxOrder = true
+    #expect(desk.menu.isOpen && desk.map.button(for: .key(.b)) == .east)
+    hold(.east)
+    #expect(session.input.keys(at: 3).isEmpty)
+    hold()
+    // Only the game hears this one, since B would also close the screen.
+    session.input.pad(PadState(pressed: [.east]), map: desk.map)
+    #expect(session.input.keys(at: 4) == .b)
   }
 }

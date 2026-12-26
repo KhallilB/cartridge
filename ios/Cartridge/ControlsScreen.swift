@@ -20,11 +20,14 @@ struct ControlsScreen: View {
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 4)
+      if let swap = menu.swap { news(swap) }
       ScrollViewReader { scroll in
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             if controls.isNotKept { Text("Your changes couldn't be saved.") }
+            if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
+            if menu.controller == nil { Text("Connect a controller to change its buttons.").font(.footnote) }
           }
           .padding(12)
         }
@@ -44,7 +47,11 @@ struct ControlsScreen: View {
         if menu.range(row) == nil { Text("Smaller keys leave room to move them.").font(.footnote) }
       }
     case .haptics: marked(row, Toggle("Haptics", isOn: $controls.settings.haptics))
-    case .reset: Button("Reset") { menu.reset() }.buttonStyle(.bordered).controlSize(.large)
+    case .xbox:
+      Text(menu.controller?.kind ?? "").font(.headline).padding(.top, 8)
+      marked(row, Toggle("Xbox order", isOn: Binding { menu.isXboxOrder } set: { menu.isXboxOrder = $0 }))
+    case .button(let job): marked(row, change(job))
+    case .reset: marked(row, Button("Reset") { menu.reset() }.buttonStyle(.bordered).controlSize(.large))
     // It stays at the top, above what scrolls.
     case .done: EmptyView()
     }
@@ -59,6 +66,46 @@ struct ControlsScreen: View {
         .disabled(range == nil)
     }
     .frame(minHeight: 44)
+  }
+
+  @ViewBuilder private func change(_ job: ControllerMap.Job) -> some View {
+    let title = ControlsMenu.title(job)
+    if menu.waiting == job {
+      HStack {
+        Text("Press a button for \(title)").frame(maxWidth: .infinity, alignment: .leading)
+        Button("Cancel") { menu.cancel() }.buttonStyle(.bordered).controlSize(.large)
+      }
+    } else {
+      let button = menu.button(for: job)
+      Button {
+        menu.choose(job)
+      } label: {
+        HStack {
+          Text(title).frame(maxWidth: .infinity, alignment: .leading)
+          mark(button)
+        }
+        .frame(minHeight: 32)
+        .contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(title)
+      .accessibilityValue(button.map(menu.name) ?? "No button")
+    }
+  }
+
+  private func mark(_ button: PadButton?) -> Text {
+    guard let button else { return Text("None") }
+    return menu.controller?.marks[button].map { Text(Image(systemName: $0)) } ?? Text(menu.name(button))
+  }
+
+  private func news(_ swap: ControlsMenu.Swap) -> some View {
+    let had = ControlsMenu.title(swap.had)
+    return Text("\(mark(swap.button)) was \(had). \(had) is now on \(mark(swap.nowOn)).")
+      .font(.subheadline)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 18)
+      .accessibilityLabel(menu.words(for: swap))
+      .onChange(of: swap, initial: true) { AccessibilityNotification.Announcement(menu.words(for: swap)).post() }
   }
 
   /// The focus mark a controller moves: an outline, so it isn't colour alone.

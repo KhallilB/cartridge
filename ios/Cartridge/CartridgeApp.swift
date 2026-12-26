@@ -286,7 +286,7 @@ import SwiftUI
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
-      return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
+      return "\(picture.dot) a=\(picture.picturesWithA) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
         + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
         + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"

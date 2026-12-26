@@ -7,6 +7,8 @@ import Synchronization
   public var settings: ControlSettings { didSet { if settings != oldValue { keep() } } }
   /// The last change couldn't be written, so it lasts only until the app closes.
   public private(set) var isNotKept = false
+  /// The file that was there gave nothing, so these are the defaults. False again once a change is kept.
+  public private(set) var isNotRead = false
   /// The newest settings, until a write takes them. The ones before them are never written.
   private let next = Mutex<ControlSettings?>(nil)
   /// Only used on the queue, so nothing waits for it.
@@ -17,6 +19,7 @@ import Synchronization
     self.queue = queue
     var file = ControlsFile(folder: folder)
     settings = file.read()
+    isNotRead = file.isNotRead
     self.file = Mutex(file)
   }
 
@@ -31,7 +34,10 @@ import Synchronization
   private nonisolated func write(_ settings: ControlSettings?) {
     guard let settings else { return }
     let isKept = file.withLock { (try? $0.write(settings)) != nil }
-    DispatchQueue.main.async { self.isNotKept = !isKept }
+    DispatchQueue.main.async {
+      self.isNotKept = !isKept
+      if isKept { self.isNotRead = false }
+    }
   }
 }
 
@@ -42,15 +48,21 @@ private struct ControlsFile {
   private(set) var unwritten: ControlSettings?
   /// It was there at launch and couldn't be read, so nothing in use came from it.
   private var isUnread = false
+  /// It was there, and the defaults are in use in its place.
+  private(set) var isNotRead = false
   private var place: URL { folder.appending(path: "controls.json") }
 
   init(folder: URL) { self.folder = folder }
 
   mutating func read() -> ControlSettings {
     do {
-      return Self.settings(try Data(contentsOf: place)) ?? ControlSettings()
+      let bytes = try Data(contentsOf: place)
+      let settings = Self.settings(bytes) ?? ControlSettings()
+      isNotRead = settings == ControlSettings() && !Self.isUnderstood(bytes)
+      return settings
     } catch {
       isUnread = (error as? CocoaError)?.code != .fileReadNoSuchFile
+      isNotRead = isUnread
       return ControlSettings()
     }
   }

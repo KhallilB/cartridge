@@ -26,7 +26,10 @@
         HStack {
           Button("Attach") {
             let configuration = GCVirtualController.Configuration()
-            configuration.elements = [GCInputDirectionPad, GCInputButtonA, GCInputButtonB, GCInputLeftTrigger]
+            configuration.elements = [
+              GCInputDirectionPad, GCInputButtonA, GCInputButtonB, GCInputButtonX, GCInputRightShoulder,
+              GCInputLeftTrigger,
+            ]
             configuration.isHidden = true
             controller = GCVirtualController(configuration: configuration)
             controller?.connect()
@@ -51,7 +54,10 @@
     /// Buttons by where they sit, each pressed and let go. Beside a controller the bottom of the screen is bare.
     @ViewBuilder private var presses: some View {
       if let controller, player.controllers.active != nil {
-        let buttons = [("South", GCInputButtonA), ("East", GCInputButtonB), ("Tray", GCInputLeftTrigger)]
+        let buttons = [
+          ("South", GCInputButtonA), ("East", GCInputButtonB), ("Tray", GCInputLeftTrigger),
+          ("West", GCInputButtonX), ("R1", GCInputRightShoulder),
+        ]
         let ways = [("Push up", 0, 1), ("Push down", 0, -1), ("Push left", -1, 0), ("Push right", 1, 0)]
         VStack {
           HStack {

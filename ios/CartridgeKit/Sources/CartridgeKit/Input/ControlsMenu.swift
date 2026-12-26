@@ -3,7 +3,22 @@ import Observation
 /// The Controls screen: what it lists, where a controller's focus is and what a press does there.
 /// iOS gives an iPhone app no focus from a controller, so this holds it.
 @MainActor @Observable public final class ControlsMenu {
-  public enum Row: Sendable { case done, size, height, haptics, reset }
+  public enum Row: Hashable, Sendable {
+    case done, size, height, haptics, xbox, reset
+    case button(ControllerMap.Job)
+  }
+
+  public struct Swap: Equatable, Sendable {
+    public let button: PadButton
+    public let had: ControllerMap.Job
+    public let nowOn: PadButton?
+    public init(button: PadButton, had: ControllerMap.Job, nowOn: PadButton?) {
+      (self.button, self.had, self.nowOn) = (button, had, nowOn)
+    }
+  }
+
+  private static let jobs: [ControllerMap.Job] =
+    KeySet.names.map { .key($0.key) } + [.action(.fast), .action(.loadVersion), .action(.tray)]
 
   /// What the screen it lies on has room for.
   public struct Room: Equatable, Sendable {
@@ -22,8 +37,12 @@ import Observation
 
   public private(set) var isOpen = false
   public var room = Room()
+  /// The job whose row waits for a press.
+  public private(set) var waiting: ControllerMap.Job?
+  /// The job that lost its button in the last change, to say so.
+  public private(set) var swap: Swap?
   private var chosen = Row.haptics
-  /// Called as it opens and closes: what is held then must press nothing in the game.
+  /// Called as it opens, closes or changes a button: what is held then must press nothing in the game.
   @ObservationIgnored public var letGo: () -> Void = {}
 
   @ObservationIgnored private let controls: ControlsKeeper
@@ -32,6 +51,10 @@ import Observation
   @ObservationIgnored private let sleep: @MainActor (Double) async -> Void
   /// What the controller holds, the stick's push among it.
   @ObservationIgnored private var held: Set<PadButton> = []
+  @ObservationIgnored private var buttons: Set<PadButton> = []
+  /// The controller a wait or its news is about.
+  @ObservationIgnored private var changedPad: Int?
+  @ObservationIgnored private var expiry: Task<Void, Never>?
   @ObservationIgnored private var stickPush: PadButton?
   @ObservationIgnored private var repeating: (push: PadButton, task: Task<Void, Never>)?
 
@@ -43,11 +66,14 @@ import Observation
     (self.controls, self.controllers, self.now, self.sleep) = (controls, controllers, now, sleep)
   }
 
-  isolated deinit { repeating?.task.cancel() }
+  isolated deinit {
+    repeating?.task.cancel()
+    expiry?.cancel()
+  }
 
   /// From the top. Beside a real controller the screen has no keys, so none are set.
   public var rows: [Row] {
-    if controllers.active != nil { return [.done, .haptics] }
+    if controllers.active != nil { return [.done, .haptics, .xbox] + Self.jobs.map(Row.button) + [.reset] }
     var rows: [Row] = [.done]
     if room.sizes != nil { rows.append(.size) }
     if room.canSetHeight { rows.append(.height) }
@@ -69,13 +95,18 @@ import Observation
 
   public func close() {
     guard isOpen else { return }
-    isOpen = false
+    (isOpen, swap) = (false, nil)
     rest()
     letGo()
   }
 
   /// The app is left, so nothing goes on by itself.
   public func rest() {
+    stopRepeating()
+    cancel()
+  }
+
+  private func stopRepeating() {
     repeating?.task.cancel()
     repeating = nil
   }
@@ -89,7 +120,14 @@ import Observation
     }
   }
 
-  public func reset() { keys = ControlSettings.Keys() }
+  /// This controller's buttons as they came, or without one this way's size and height.
+  public func reset() {
+    guard controllers.active != nil else { return keys = ControlSettings.Keys() }
+    cancel()
+    swap = nil
+    map = .outOfTheBox(for: kind)
+    letGo()
+  }
 
   /// The ends of size or height, or nil when there is nothing to choose.
   public func range(_ row: Row) -> ClosedRange<Double>? {
@@ -108,22 +146,101 @@ import Observation
     if row == .size { keys.size = value } else { keys.height = value }
   }
 
+  // MARK: Buttons
+
+  public var controller: AttachedPad? { controllers.active }
+  private var kind: String { controller?.kind ?? "" }
+  private var map: ControllerMap {
+    get { controls.settings[kind] }
+    set { controls.settings[kind] = newValue }
+  }
+
+  public func button(for job: ControllerMap.Job) -> PadButton? { map.button(for: job) }
+
+  /// The next new press is this job's. Five seconds without one leaves it as it was.
+  public func choose(_ job: ControllerMap.Job) {
+    cancel()
+    (waiting, swap, changedPad) = (job, nil, controller?.id)
+    let end = now() + 5
+    expiry = Task { [weak self, sleep] in
+      await sleep(end)
+      if !Task.isCancelled { self?.cancel() }
+    }
+  }
+
+  public func cancel() {
+    expiry?.cancel()
+    (expiry, waiting) = (nil, nil)
+  }
+
+  /// The right and bottom buttons are A and B the other way round.
+  public var isXboxOrder: Bool {
+    get { map.button(for: .key(.a)) == .south && map.button(for: .key(.b)) == .east }
+    set {
+      guard newValue != isXboxOrder else { return }
+      cancel()
+      var next = map
+      let (a, b): (PadButton, PadButton) = newValue ? (.south, .east) : (.east, .south)
+      let news = [Self.give(a, to: .key(.a), in: &next), Self.give(b, to: .key(.b), in: &next)]
+      // That A and B changed places is what the switch says.
+      let other = news.compactMap { $0 }.first { $0.had != .key(.a) && $0.had != .key(.b) }
+      (map, swap, changedPad) = (next, other, controller?.id)
+      letGo()
+    }
+  }
+
+  /// A button in use swaps: what it did moves to the button this job had.
+  private static func give(_ button: PadButton, to job: ControllerMap.Job, in map: inout ControllerMap) -> Swap? {
+    let old = map.button(for: job)
+    guard let had = map.give(button, to: job) else { return nil }
+    if let old { map.give(old, to: had) }
+    return Swap(button: button, had: had, nowOn: old)
+  }
+
+  public static func title(_ job: ControllerMap.Job) -> String {
+    switch job {
+    case .key(let key): KeySet.names.first { $0.key == key }?.name.capitalized ?? ""
+    case .action(.fast): "Fast"
+    case .action(.loadVersion): "Load version"
+    case .action(.tray): "Tray"
+    }
+  }
+
+  /// The button's own name.
+  public func name(_ button: PadButton) -> String { controller?.names[button] ?? button.rawValue.capitalized }
+
+  public func words(for swap: Swap) -> String {
+    let (had, now) = (Self.title(swap.had), swap.nowOn.map(name) ?? "no button")
+    return "\(name(swap.button)) was \(had). \(had) is now on \(now)."
+  }
+
   // MARK: By controller
 
   /// Every state of the controller, also while closed, so a button held since before is no new press.
   /// `canOpen` says the game was paused before this one.
   public func read(_ pad: PadState?, canOpen: Bool) {
-    let map = controls.settings[controllers.active?.kind ?? ""]
+    let map = map
+    let newButtons = (pad?.pressed ?? []).subtracting(buttons)
+    buttons = pad?.pressed ?? []
+    if changedPad != controller?.id {
+      cancel()
+      swap = nil
+    }
     var pressed = pad?.pressed ?? []
     stickPush = pad.flatMap { push(of: $0.stick, zone: map.deadZone) }
     if let stickPush { pressed.insert(stickPush) }
     let new = pressed.subtracting(held)
     held = pressed
-    if let repeating, !held.contains(repeating.push) { rest() }
+    if let repeating, !held.contains(repeating.push) { stopRepeating() }
 
     func isNew(_ job: ControllerMap.Job) -> Bool { map.button(for: job).map(new.contains) ?? false }
     guard isOpen else {
       if canOpen, isNew(.action(.tray)) { open() }
+      return
+    }
+    if let job = waiting {
+      // Whatever it is, the press is the job's and nothing else.
+      if let button = PadButton.allCases.first(where: newButtons.contains) { take(button, for: job) }
       return
     }
     if isNew(.key(.b)) { return close() }
@@ -132,6 +249,14 @@ import Observation
       step(push)
       goOn(push)
     }
+  }
+
+  private func take(_ button: PadButton, for job: ControllerMap.Job) {
+    cancel()
+    var next = map
+    let news = Self.give(button, to: job, in: &next)
+    (map, swap) = (next, news)
+    letGo()
   }
 
   /// The way the stick leans most. It must come well back before it can push again.
@@ -146,6 +271,8 @@ import Observation
     switch focus {
     case .done: close()
     case .haptics: controls.settings.haptics.toggle()
+    case .xbox: isXboxOrder.toggle()
+    case .button(let job): choose(job)
     case .reset: reset()
     case .size, .height: break
     }
@@ -159,12 +286,13 @@ import Observation
       if rows.indices.contains(index) { focus = rows[index] }
     default:
       if focus == .haptics { controls.settings.haptics = push == .right }
+      if focus == .xbox { isXboxOrder = push == .right }
     }
   }
 
   /// A push that stays steps again, after a moment and then steadily.
   private func goOn(_ push: PadButton) {
-    rest()
+    stopRepeating()
     // Read now: the task may start much later.
     var end = now() + 0.4
     let task = Task { [weak self, now, sleep] in

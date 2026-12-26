@@ -8,10 +8,14 @@ public struct AttachedPad: Equatable, Identifiable, Sendable {
   /// The symbol for each button, after any swap in iOS Settings.
   public let marks: [PadButton: String]
 
-  public init(id: Int, kind: String, marks: [PadButton: String] = [:]) {
+  /// Each button's own name, as the controller has it.
+  public let names: [PadButton: String]
+
+  public init(id: Int, kind: String, marks: [PadButton: String] = [:], names: [PadButton: String] = [:]) {
     self.id = id
     self.kind = kind
     self.marks = marks
+    self.names = names
   }
 }
 

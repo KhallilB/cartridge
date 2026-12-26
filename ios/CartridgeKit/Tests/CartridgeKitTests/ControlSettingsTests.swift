@@ -272,3 +272,35 @@ private func settings(_ json: String) throws -> ControlSettings {
     #expect(!open().settings.haptics, "nor does a save touch the controls")
   }
 }
+
+/// What the player is told when the settings in use are not the ones kept.
+@MainActor @Suite struct UnreadControlsTests {
+  private let folder = Folder()
+
+  private func open(_ text: String?) throws -> ControlsKeeper {
+    try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+    if let text { try Data(text.utf8).write(to: folder.url.appending(path: "controls.json")) }
+    return ControlsKeeper(folder: folder.url)
+  }
+
+  @Test(arguments: ["", "not settings", "[1]", #"{"upright": {"size": "large"}, "next": 2}"#])
+  func aFileThatGaveOnlyTheDefaultsIsSaidUntilAChangeIsKept(text: String) async throws {
+    let controls = try open(text)
+    #expect(controls.isNotRead)
+    controls.settings.haptics = false
+    controls.finish()
+    try await waitUntil { !controls.isNotRead }
+  }
+
+  @Test(arguments: [nil, "{}", #"{"haptics": false, "next": 2}"#, #"{"haptics": true}"#])
+  func nothingIsSaidOfAFileThatWasReadEvenInPart(text: String?) throws {
+    #expect(try !open(text).isNotRead)
+  }
+
+  /// A folder where the file should be can't be read.
+  @Test func aFileThatCantBeOpenedIsSaid() throws {
+    try FileManager.default.createDirectory(
+      at: folder.url.appending(path: "controls.json"), withIntermediateDirectories: true)
+    #expect(ControlsKeeper(folder: folder.url).isNotRead)
+  }
+}

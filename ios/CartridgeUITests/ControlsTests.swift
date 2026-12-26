@@ -161,4 +161,109 @@ extension PlayTests {
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
     expectStandingStill()
   }
+
+  // MARK: A controller's buttons
+
+  /// Attached, paused and on the Controls screen, by the controller alone.
+  @MainActor private func openControlsByController() {
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    app.buttons["Tray"].tap()
+    wait("it pauses") { self.text("Paused").exists }
+    app.buttons["Tray"].tap()
+    XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
+  }
+
+  @MainActor private func playOnByController(pressing button: String) {
+    app.buttons["Done"].tap()
+    wait("it plays on") {
+      if self.text("Paused").exists { self.app.buttons[button].tap() }
+      return !self.text("Paused").exists
+    }
+    waitUntilPlaying()
+  }
+
+  @MainActor private func expectTheGamesA(on button: String) {
+    let seen = report("a")
+    wait("\(button) is the game's A") {
+      self.app.buttons[button].tap()
+      return self.report("a") > seen
+    }
+  }
+
+  @MainActor func testAChangedToTheLeftButtonStaysAndMovesTheGamesA() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    let row = app.buttons["A"]
+    let before = row.value as? String
+    app.buttons["Push down"].tap()
+    app.buttons["Push down"].tap()
+    wait("on A's row") { row.isSelected }
+    app.buttons["East"].tap()
+    XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
+    app.buttons["West"].tap()
+    wait("it is taken") { row.exists && row.value as? String != before }
+    let after = row.value as? String
+    playOnByController(pressing: "West")
+    expectTheGamesA(on: "West")
+
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.terminate()
+    app.launch()
+    waitUntilPlaying()
+    openControlsByController()
+    XCTAssertEqual(row.value as? String, after)
+    playOnByController(pressing: "West")
+    let seen = report("a")
+    app.buttons["East"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("a"), seen, "the old button is A no longer")
+    expectTheGamesA(on: "West")
+  }
+
+  @MainActor func testAButtonInUseSwapsAndSaysSo() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    let (a, r) = (app.buttons["A"], app.buttons["R"])
+    let (first, second) = (a.value as? String, r.value as? String)
+    a.tap()
+    app.buttons["R1"].tap()
+    XCTAssert(text("was R. R is now on").waitForExistence(timeout: 60))
+    XCTAssertEqual(a.value as? String, second)
+    XCTAssertEqual(r.value as? String, first)
+    app.buttons["Reset"].tap()
+    wait("back as it came") { a.value as? String == first && r.value as? String == second }
+  }
+
+  @MainActor func testXboxOrderChangesWhichButtonPressesAndWhichGoesBack() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    let order = app.switches["Xbox order"]
+    app.buttons["Push down"].tap()
+    wait("on the switch") { order.isSelected }
+    app.buttons["East"].tap()
+    wait("on") { order.value as? String == "1" }
+    // A is at the bottom now.
+    app.buttons["South"].tap()
+    wait("off") { order.value as? String == "0" }
+    app.buttons["South"].tap()
+    wait("South is B again") { !self.app.buttons["Done"].exists }
+  }
+
+  @MainActor func testAControllerThatLeavesTakesItsRowsAndTheWait() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    app.buttons["A"].tap()
+    XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
+    app.buttons["Detach"].tap()
+    XCTAssert(text("Connect a controller to change its buttons.").waitForExistence(timeout: 60))
+    XCTAssertFalse(text("Press a button for A").exists)
+    app.buttons["Done"].tap()
+    expectStandingStill()
+  }
 }

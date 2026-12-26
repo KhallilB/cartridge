@@ -166,7 +166,10 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     /// How often one of them has asked whether to.
     var asks: Int { askCount.load(ordering: .acquiring) }
 
-    private let place = Atomic(0), seenBlocks = Atomic(0)
+    private let place = Atomic(0), seenBlocks = Atomic(0), seenA = Atomic(0)
+
+    /// In how many pictures the made-up game showed A held.
+    var picturesWithA: Int { seenA.load(ordering: .relaxed) }
 
     /// The number the made-up game has saved. It shows that many blocks while Select is held.
     var blocks: Int { seenBlocks.load(ordering: .relaxed) }
@@ -177,6 +180,8 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     private func findDot(in picture: UnsafeRawBufferPointer) {
       let count = stride(from: 1, to: 240, by: 4).count { picture[(138 * 240 + $0) * 4 + 1] > 200 }
       if count > 0 { seenBlocks.store(count, ordering: .relaxed) }
+      // Its square for A, lit, is yellow.
+      if picture[(52 * 240 + 220) * 4] > 200, picture[(52 * 240 + 220) * 4 + 1] > 200 { seenA.add(1, ordering: .relaxed) }
       func isWhite(_ x: Int, _ y: Int) -> Bool { picture[(y * 240 + x) * 4..<(y * 240 + x) * 4 + 3].allSatisfy { $0 == 255 } }
       // It is four pixels wide, so one of every four finds it.
       for y in stride(from: 8, to: 92, by: 4) {

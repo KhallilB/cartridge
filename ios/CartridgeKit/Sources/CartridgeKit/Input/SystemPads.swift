@@ -49,7 +49,11 @@
         MainActor.assumeIsolated { self?.report(.changed(id, Self.state(of: gamepad))) }
       }
       let marks = buttons.compactMap { button, input in input.sfSymbolsName.map { (button, $0) } }
-      report(.arrived(AttachedPad(id: id, kind: controller.productCategory, marks: Dictionary(uniqueKeysWithValues: marks))))
+      let names = buttons.compactMap { button, input in input.localizedName.map { (button, $0) } }
+      let pad = AttachedPad(
+        id: id, kind: controller.productCategory, marks: Dictionary(uniqueKeysWithValues: marks),
+        names: Dictionary(uniqueKeysWithValues: names))
+      report(.arrived(pad))
       report(.changed(id, Self.state(of: gamepad)))
     }
 

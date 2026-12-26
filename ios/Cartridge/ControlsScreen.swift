@@ -1,15 +1,18 @@
 import CartridgeKit
 import SwiftUI
 
+extension Color {
+  /// The controller's own teal.
+  static let lead = Color(
+    .sRGBLinear, red: Double(Scheme.all[0].film.x), green: Double(Scheme.all[0].film.y),
+    blue: Double(Scheme.all[0].film.z))
+}
+
 /// The Controls screen, over the game's own area. `ControlsMenu` decides what is on it.
 struct ControlsScreen: View {
   let menu: ControlsMenu
   @Bindable var controls: ControlsKeeper
   let isAttached: Bool
-
-  private let lead = Color(
-    .sRGBLinear, red: Double(Scheme.all[0].film.x), green: Double(Scheme.all[0].film.y),
-    blue: Double(Scheme.all[0].film.z))
 
   var body: some View {
     VStack(spacing: 0) {
@@ -35,7 +38,7 @@ struct ControlsScreen: View {
       }
     }
     .background(.black.opacity(0.94))
-    .tint(lead)
+    .tint(.lead)
   }
 
   @ViewBuilder private func row(_ row: ControlsMenu.Row) -> some View {
@@ -114,7 +117,7 @@ struct ControlsScreen: View {
     let isFocused = isAttached && menu.focus == row
     return view
       .padding(6)
-      .overlay { if isFocused { RoundedRectangle(cornerRadius: 8).stroke(lead, lineWidth: 3) } }
+      .overlay { if isFocused { RoundedRectangle(cornerRadius: 8).stroke(Color.lead, lineWidth: 3) } }
       .accessibilityAddTraits(isFocused ? .isSelected : [])
       .id(row)
   }

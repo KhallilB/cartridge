@@ -8,6 +8,7 @@
 #include <mgba/core/config.h>
 #include <mgba/core/core.h>
 #include <mgba/core/log.h>
+#include <mgba/internal/gba/savedata.h>
 #include <mgba/internal/gba/serialize.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -112,7 +113,7 @@ void cc_run_frame(cc_core *core) {
 const uint8_t *cc_pixels(const cc_core *core) { return core->pixels; }
 
 size_t cc_read_sound(cc_core *core, int16_t *stereo, size_t max_frames) {
-  if (!core->loaded) return 0;
+  if (!core->loaded || !max_frames) return 0;
   blip_t *left = core->mgba->getAudioChannel(core->mgba, 0);
   blip_t *right = core->mgba->getAudioChannel(core->mgba, 1);
   // Both channels are filled together, so one count serves for both.
@@ -144,6 +145,13 @@ bool cc_load_state(cc_core *core, const uint8_t *in, size_t len) {
   return core->mgba->loadState(core->mgba, core->state);
 }
 
+bool cc_state_has_save_chip(const uint8_t *in, size_t len) {
+  if (len != sizeof(struct GBASerializedState)) return false;
+  // One byte in the state, where autodetect is -1.
+  const uint8_t type = in[offsetof(struct GBASerializedState, savedata.type)];
+  return type != (uint8_t)SAVEDATA_AUTODETECT && type != SAVEDATA_FORCE_NONE;
+}
+
 size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max) {
   void *save = NULL;
   const size_t size = core->loaded ? core->mgba->savedataClone(core->mgba, &save) : 0;
@@ -156,6 +164,11 @@ size_t cc_copy_save(cc_core *core, uint8_t *out, size_t max) {
 bool cc_load_save(cc_core *core, const uint8_t *bytes, size_t len) {
   struct VFile *file = core->loaded && len ? VFileMemChunk(bytes, len) : NULL;
   return file && core->mgba->loadSave(core->mgba, file);
+}
+
+void cc_remove_save(cc_core *core) {
+  // mGBA always answers false when there is no file to load.
+  if (core->loaded) core->mgba->loadSave(core->mgba, NULL);
 }
 
 void cc_pin_clock(cc_core *core, int64_t unix_seconds) {

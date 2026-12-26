@@ -94,6 +94,15 @@ private struct OddStep: Decodable {
     #expect(axis.value == 0.4)
   }
 
+  @Test func aPictureDrawnTwiceAtOnceMovesNothing() {
+    // Close enough to its target that any time at all would end it there.
+    var axis = Axis(0.00005, .land)
+    axis.target = 0
+    let isMoving = axis.step(0, reduced: false)
+    #expect(isMoving)
+    #expect(axis.value == 0.00005)
+  }
+
   @Test func aKickMovesAnAxisAndItComesBack() {
     var axis = Axis(0, .press)
     axis.kick(2)

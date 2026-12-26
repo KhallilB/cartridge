@@ -52,7 +52,7 @@
       let names = buttons.compactMap { button, input in input.localizedName.map { (button, $0) } }
       let pad = AttachedPad(
         id: id, kind: controller.productCategory, marks: Dictionary(uniqueKeysWithValues: marks),
-        names: Dictionary(uniqueKeysWithValues: names))
+        names: Dictionary(uniqueKeysWithValues: names), buttons: Set(buttons.map(\.0)))
       report(.arrived(pad))
       report(.changed(id, Self.state(of: gamepad)))
     }

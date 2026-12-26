@@ -16,6 +16,11 @@
   /// A controller for the tests, who can't plug one in: it holds Right, and it can leave.
   struct PretendController: View {
     let player: Player
+    /// The room its buttons take at the top and bottom.
+    static var clearance: EdgeInsets {
+      CommandLine.arguments.contains("-pretend-controller")
+        ? EdgeInsets(top: 120, leading: 0, bottom: 150, trailing: 0) : EdgeInsets()
+    }
     @State private var controller: GCVirtualController?
     @State private var leavesWhenAway = false
     @State private var comesBack = false
@@ -60,6 +65,7 @@
         ]
         let ways = [("Push up", 0, 1), ("Push down", 0, -1), ("Push left", -1, 0), ("Push right", 1, 0)]
         VStack {
+          Button("Hold East") { controller.setValue(1, forButtonElement: GCInputButtonB) }
           HStack {
             ForEach(buttons, id: \.0) { name, element in
               Button(name) {

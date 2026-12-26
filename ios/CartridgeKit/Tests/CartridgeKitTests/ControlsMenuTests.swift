@@ -175,7 +175,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     #expect(desk.controls.settings.haptics)
   }
 
-  @Test func aPushHeldDownGoesOnStepping() async {
+  @Test func aPushHeldDownGoesOnStepping() async throws {
     let desk = Desk(controller: "DualSense")
     desk.menu.open()
     desk.tap(.up)
@@ -185,18 +185,18 @@ private let small = Screen(375, 667, Insets(top: 20))
     await desk.time.pass(0.3)
     #expect(desk.menu.focus == .done, "not at once")
     await desk.time.pass(0.2)
-    #expect(desk.menu.focus == .haptics)
+    try await waitUntil { desk.menu.focus == .haptics }
     desk.menu.focus = .done
     await desk.time.pass(0.2)
-    #expect(desk.menu.focus == .haptics, "and again")
+    try await waitUntil { desk.menu.focus == .haptics }
     desk.hold()
     desk.menu.focus = .done
     await desk.time.pass(1)
     #expect(desk.menu.focus == .done, "not once it is let go")
-    #expect(desk.time.waits == 0)
+    try await waitUntil { desk.time.waits == 0 }
   }
 
-  @Test(arguments: [true, false]) func nothingStepsAfterItIsLeftOrClosed(isClosed: Bool) async {
+  @Test(arguments: [true, false]) func nothingStepsAfterItIsLeftOrClosed(isClosed: Bool) async throws {
     let desk = Desk(controller: "DualSense")
     desk.menu.open()
     desk.hold(.up)
@@ -204,7 +204,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     if isClosed { desk.menu.close() } else { desk.menu.rest() }
     await desk.time.pass(1)
     #expect(desk.menu.isOpen == !isClosed)
-    #expect(desk.time.waits == 0)
+    try await waitUntil { desk.time.waits == 0 }
   }
 
   @Test func leftAndRightTurnHapticsOffAndOn() {
@@ -314,7 +314,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     let desk = desk()
     desk.menu.choose(a)
     desk.hold(stick: [0, -1])
-    #expect(desk.menu.waiting == a && desk.menu.focus == .haptics)
+    #expect(desk.menu.waiting == a && desk.menu.focus == .button(a), "nor did it move")
   }
 
   @Test func aButtonInUseSwapsAndSaysWhatItWas() throws {
@@ -323,22 +323,22 @@ private let small = Screen(375, 667, Insets(top: 20))
     desk.menu.choose(a)
     desk.tap(.r1)
     #expect(desk.map.button(for: a) == .r1 && desk.map.button(for: r) == .east)
-    let swap = try #require(desk.menu.swap)
+    let swap = try #require(desk.menu.swaps.first)
     #expect(swap == ControlsMenu.Swap(button: .r1, had: r, nowOn: .east))
     #expect(desk.menu.words(for: swap) == "R1 was R. R is now on Circle.")
     desk.menu.choose(a)
-    #expect(desk.menu.swap == nil, "the news goes as the next change starts")
+    #expect(desk.menu.swaps.isEmpty, "the news goes as the next change starts")
     desk.tap(.r1)
-    #expect(desk.menu.swap == nil, "it did that already")
+    #expect(desk.menu.swaps.isEmpty, "it did that already")
   }
 
-  @Test func noPressForFiveSecondsLeavesItAsItWas() async {
+  @Test func noPressForFiveSecondsLeavesItAsItWas() async throws {
     let desk = desk()
     desk.menu.choose(a)
     await desk.time.pass(4.9)
     #expect(desk.menu.waiting == a)
     await desk.time.pass(0.2)
-    #expect(desk.menu.waiting == nil)
+    try await waitUntil { desk.menu.waiting == nil }
     desk.tap(.west)
     #expect(desk.map.button(for: a) == .east)
   }
@@ -354,7 +354,7 @@ private let small = Screen(375, 667, Insets(top: 20))
 
   enum End: CaseIterable { case cancel, close, leave, unplug, otherPad }
 
-  @Test(arguments: End.allCases) func theWaitEndsAndNothingChanges(end: End) async {
+  @Test(arguments: End.allCases) func theWaitEndsAndNothingChanges(end: End) async throws {
     let desk = desk()
     desk.menu.choose(a)
     switch end {
@@ -373,7 +373,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     desk.tap(.west)
     #expect(desk.controls.settings == ControlSettings())
     await desk.time.pass(6)
-    #expect(desk.time.waits == 0)
+    try await waitUntil { desk.time.waits == 0 }
   }
 
   @Test func xboxOrderSwapsWhichOfTheTwoIsA() {
@@ -383,7 +383,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     desk.tap(.east)
     #expect(desk.menu.isXboxOrder)
     #expect(desk.map.button(for: a) == .south && desk.map.button(for: .key(.b)) == .east)
-    #expect(desk.menu.swap == nil, "A and B changed places, which the switch says")
+    #expect(desk.menu.swaps.isEmpty, "A and B changed places, which the switch says")
     desk.tap(.left)
     #expect(desk.map == .nintendo)
     desk.tap(.right)
@@ -402,7 +402,7 @@ private let small = Screen(375, 667, Insets(top: 20))
     #expect(desk.menu.isXboxOrder)
     // R had the bottom button, and takes the one A had.
     #expect(desk.map.button(for: r) == .west)
-    #expect(desk.menu.swap == ControlsMenu.Swap(button: .south, had: r, nowOn: .west))
+    #expect(desk.menu.swaps == [ControlsMenu.Swap(button: .south, had: r, nowOn: .west)])
   }
 
   @Test func eachKindKeepsItsOwnButtonsAndResetGivesOneKindItsOwnBack() {
@@ -453,5 +453,106 @@ private let small = Screen(375, 667, Insets(top: 20))
     // Only the game hears this one, since B would also close the screen.
     session.input.pad(PadState(pressed: [.east]), map: desk.map)
     #expect(session.input.keys(at: 4) == .b)
+  }
+}
+
+/// A or B moved onto a D-pad direction, and controllers that lack buttons.
+@MainActor @Suite struct ControllerFaultTests {
+  private let a = ControllerMap.Job.key(.a), b = ControllerMap.Job.key(.b), r = ControllerMap.Job.key(.r)
+  private let tray = ControllerMap.Job.action(.tray)
+
+  private func desk(_ kind: String = "DualSense", buttons: Set<PadButton> = Set(PadButton.allCases)) -> Desk {
+    let desk = Desk()
+    desk.pads.report(.arrived(AttachedPad(id: 1, kind: kind, buttons: buttons)))
+    desk.menu.open()
+    return desk
+  }
+
+  /// The controller reports its D-pad and its stick apart, and only the stick is left to move with.
+  @Test(arguments: [ControllerMap.Job.key(.a), .key(.b), .action(.tray)])
+  func withAJobOnDownTheStickStillReachesEveryRowAndTakesItBack(job: ControllerMap.Job) {
+    let desk = desk()
+    desk.menu.choose(job)
+    desk.tap(.down)
+    #expect(desk.map.button(for: job) == .down)
+    func push(_ y: Float) {
+      desk.hold(stick: [0, y])
+      desk.hold()
+    }
+    for _ in 0..<20 { push(1) }
+    #expect(desk.menu.focus == .done && desk.menu.isOpen)
+    var seen: [ControlsMenu.Row] = [.done]
+    while desk.menu.isOpen, desk.menu.focus != .reset, seen.count < 30 {
+      push(-1)
+      seen.append(desk.menu.focus)
+    }
+    #expect(seen == desk.menu.rows)
+    desk.tap(desk.map.button(for: a)!)
+    #expect(desk.map == .nintendo, "Reset, by the controller alone")
+  }
+
+  @Test(arguments: [PadButton.up, .down, .left, .right]) func aStickPushOnThePausedGameNeverOpensIt(way: PadButton) {
+    let desk = Desk(controller: "DualSense")
+    desk.controls.settings["DualSense"].give(way, to: tray)
+    desk.hold(stick: way == .up ? [0, 1] : way == .down ? [0, -1] : way == .left ? [-1, 0] : [1, 0], canOpen: true)
+    #expect(!desk.menu.isOpen)
+    desk.hold()
+    desk.hold(way, canOpen: true)
+    #expect(desk.menu.isOpen, "the button itself does")
+  }
+
+  @Test func aDiagonalPushKeepsItsWayUntilTheOtherIsClearlyStronger() {
+    let desk = desk()
+    desk.hold(stick: [0.6, -0.62])
+    #expect(desk.menu.focus == .xbox, "down, which is a touch stronger")
+    for stick in [[0.62, -0.6], [0.6, -0.62], [0.62, -0.6]] as [SIMD2<Float>] { desk.hold(stick: stick) }
+    #expect(desk.menu.focus == .xbox && !desk.menu.isXboxOrder, "one push, one way")
+    desk.hold(stick: [0.9, -0.4])
+    #expect(desk.menu.isXboxOrder, "clearly across now")
+  }
+
+  @Test func choosingARowStopsTheStepping() async throws {
+    let desk = desk()
+    desk.hold(.down)
+    desk.menu.choose(a)
+    try await waitUntil { desk.time.waits == 1 }
+    await desk.time.pass(1)
+    #expect(desk.menu.focus == .button(a), "the row that waits is the marked one")
+  }
+
+  @Test func aButtonThisControllerLacksShowsAsNone() {
+    let desk = desk(buttons: Set(PadButton.allCases).subtracting([.options, .r3]))
+    #expect(desk.menu.button(for: .key(.select)) == nil)
+    #expect(desk.menu.button(for: .action(.loadVersion)) == nil)
+    #expect(desk.menu.button(for: a) == .east)
+  }
+
+  @Test func aSwapWithAMissingButtonLeavesTheOtherJobWithNone() throws {
+    let desk = desk(buttons: Set(PadButton.allCases).subtracting([.options]))
+    desk.menu.choose(.key(.select))
+    desk.tap(.r1)
+    #expect(desk.menu.button(for: .key(.select)) == .r1)
+    #expect(desk.menu.button(for: r) == nil)
+    #expect(desk.map.button(for: r) == nil, "nothing is put on the missing button")
+    let swap = try #require(desk.menu.swaps.first)
+    #expect(desk.menu.words(for: swap) == "R1 was R. R has no button now.")
+    desk.menu.reset()
+    #expect(desk.map == .nintendo)
+    desk.menu.isXboxOrder = true
+    #expect(desk.map == .xbox)
+  }
+
+  @Test func turningXboxOrderOnSaysEveryJobThatMoved() {
+    let desk = desk()
+    for (job, button) in [(a, PadButton.west), (b, .north), (r, .south), (.key(.l), .east)] {
+      desk.menu.choose(job)
+      desk.tap(button)
+    }
+    desk.menu.isXboxOrder = true
+    #expect(
+      desk.menu.swaps == [
+        ControlsMenu.Swap(button: .south, had: r, nowOn: .west),
+        ControlsMenu.Swap(button: .east, had: .key(.l), nowOn: .north),
+      ])
   }
 }

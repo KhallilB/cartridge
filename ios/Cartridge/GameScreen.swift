@@ -47,6 +47,8 @@ private struct OpenGame: View {
         size: size,
         safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing),
         scale: keys.size, lift: keys.height)
+      // With no keys to keep in view, or large text, Controls takes the whole screen.
+      let isCovered = player.menu.isOpen && (isAttached || textSize.isAccessibilitySize)
       // The game waits for the keys to go down before it takes their room.
       let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
@@ -55,7 +57,7 @@ private struct OpenGame: View {
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
         TouchPad(
           player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
-          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen)
+          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen, isCovered: isCovered)
         GameView(picture: picture, frame: frame, report: report)
         Group {
           // As it comes out, the game's screen goes dark.
@@ -66,11 +68,10 @@ private struct OpenGame: View {
         .frame(width: frame.width, height: frame.height)
         .position(x: frame.midX, y: frame.midY)
         if player.menu.isOpen {
-          // Large text takes the whole screen.
-          let area =
-            textSize.isAccessibilitySize
-            ? CGRect(origin: CGPoint(x: safe.leading, y: safe.top), size: room.size) : frame
-          ControlsScreen(menu: player.menu, controls: player.controls, isAttached: isAttached)
+          let area = isCovered ? CGRect(origin: .zero, size: size) : frame
+          ControlsScreen(
+            menu: player.menu, controls: player.controls, isAttached: isAttached,
+            margins: isCovered ? safe : EdgeInsets())
             .frame(width: area.width, height: area.height)
             .position(x: area.midX, y: area.midY)
         }

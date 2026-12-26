@@ -8,11 +8,14 @@ extension Color {
     blue: Double(Scheme.all[0].film.z))
 }
 
-/// The Controls screen, over the game's own area. `ControlsMenu` decides what is on it.
+/// The Controls screen, over the game or the whole screen. `ControlsMenu` decides what is on it.
 struct ControlsScreen: View {
   let menu: ControlsMenu
   @Bindable var controls: ControlsKeeper
   let isAttached: Bool
+  /// The screen's unsafe edges, when this covers all of it.
+  let margins: EdgeInsets
+  @State private var hasMore = false
 
   var body: some View {
     VStack(spacing: 0) {
@@ -23,20 +26,41 @@ struct ControlsScreen: View {
       }
       .padding(.horizontal, 12)
       .padding(.vertical, 4)
-      if let swap = menu.swap { news(swap) }
+      Group {
+        if controls.isNotKept { Text("Your changes couldn't be saved.") }
+        if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
+        ForEach(menu.swaps, id: \.button) { news($0) }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 18)
       ScrollViewReader { scroll in
         ScrollView {
           VStack(alignment: .leading, spacing: 8) {
-            if controls.isNotKept { Text("Your changes couldn't be saved.") }
-            if controls.isNotRead { Text("Your control settings couldn't be read, so these are the defaults.") }
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
             if menu.controller == nil { Text("Connect a controller to change its buttons.").font(.footnote) }
           }
           .padding(12)
         }
+        // The focused row stays in view as news takes room or a row grows.
         .onChange(of: menu.focus) { scroll.scrollTo(menu.focus) }
+        .onChange(of: menu.waiting) { scroll.scrollTo(menu.focus) }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in scroll.scrollTo(menu.focus) }
+        .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 1 } action: {
+          hasMore = $1
+        }
+        .overlay(alignment: .bottom) {
+          if hasMore, menu.controller == nil {
+            Image(systemName: "chevron.compact.down").font(.largeTitle).accessibilityLabel("More below")
+              .allowsHitTesting(false)
+          }
+        }
       }
     }
+    .padding(margins)
+    #if DEBUG
+      // The tests' own controller buttons lie along the top and bottom.
+      .padding(isAttached ? PretendController.clearance : EdgeInsets())
+    #endif
     .background(.black.opacity(0.94))
     .tint(.lead)
   }
@@ -49,12 +73,22 @@ struct ControlsScreen: View {
         slider("Height", row)
         if menu.range(row) == nil { Text("Smaller keys leave room to move them.").font(.footnote) }
       }
-    case .haptics: marked(row, Toggle("Haptics", isOn: $controls.settings.haptics))
+    case .haptics:
+      marked(row, Toggle("Haptics", isOn: Binding { controls.settings.haptics } set: {
+        (menu.focus, controls.settings.haptics) = (row, $0)
+      }))
     case .xbox:
-      Text(menu.controller?.kind ?? "").font(.headline).padding(.top, 8)
-      marked(row, Toggle("Xbox order", isOn: Binding { menu.isXboxOrder } set: { menu.isXboxOrder = $0 }))
+      Text(menu.controller?.kind ?? "").font(.headline).padding(.top, 8).accessibilityAddTraits(.isHeader)
+      marked(row, Toggle("Xbox order", isOn: Binding { menu.isXboxOrder } set: {
+        (menu.focus, menu.isXboxOrder) = (row, $0)
+      }))
     case .button(let job): marked(row, change(job))
-    case .reset: marked(row, Button("Reset") { menu.reset() }.buttonStyle(.bordered).controlSize(.large))
+    case .reset:
+      let reset = Button("Reset") {
+        menu.focus = row
+        menu.reset()
+      }
+      marked(row, reset.buttonStyle(.bordered).controlSize(.large))
     // It stays at the top, above what scrolls.
     case .done: EmptyView()
     }
@@ -88,7 +122,7 @@ struct ControlsScreen: View {
           Text(title).frame(maxWidth: .infinity, alignment: .leading)
           mark(button)
         }
-        .frame(minHeight: 32)
+        .frame(minHeight: 44)
         .contentShape(.rect)
       }
       .buttonStyle(.plain)
@@ -104,10 +138,10 @@ struct ControlsScreen: View {
 
   private func news(_ swap: ControlsMenu.Swap) -> some View {
     let had = ControlsMenu.title(swap.had)
-    return Text("\(mark(swap.button)) was \(had). \(had) is now on \(mark(swap.nowOn)).")
+    let now = swap.nowOn.map { Text("is now on \(mark($0))") } ?? Text("has no button now")
+    return Text("\(mark(swap.button)) was \(had). \(had) \(now).")
       .font(.subheadline)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.horizontal, 18)
       .accessibilityLabel(menu.words(for: swap))
       .onChange(of: swap, initial: true) { AccessibilityNotification.Announcement(menu.words(for: swap)).post() }
   }

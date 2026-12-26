@@ -11,7 +11,14 @@ public struct AttachedPad: Equatable, Identifiable, Sendable {
   /// Each button's own name, as the controller has it.
   public let names: [PadButton: String]
 
-  public init(id: Int, kind: String, marks: [PadButton: String] = [:], names: [PadButton: String] = [:]) {
+  /// The buttons it has. Some controllers lack Options or a stick's click.
+  public let buttons: Set<PadButton>
+
+  public init(
+    id: Int, kind: String, marks: [PadButton: String] = [:], names: [PadButton: String] = [:],
+    buttons: Set<PadButton> = Set(PadButton.allCases)
+  ) {
+    self.buttons = buttons
     self.id = id
     self.kind = kind
     self.marks = marks

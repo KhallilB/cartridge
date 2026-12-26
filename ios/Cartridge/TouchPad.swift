@@ -10,12 +10,15 @@ struct TouchPad: UIViewRepresentable {
   let isPlaying: Bool
   let isCartridgeOut: Bool
   let isMenuOpen: Bool
+  /// Controls covers the screen, so VoiceOver reaches nothing here.
+  let isCovered: Bool
 
   func makeUIView(context: Context) -> TouchPadView { TouchPadView(player: player) }
 
   func updateUIView(_ view: TouchPadView, context: Context) {
     view.playOn.cover(isMenuOpen)
     view.show(layout, isAttached: isAttached, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
+    if isCovered { view.accessibilityElements = [] }
   }
 }
 

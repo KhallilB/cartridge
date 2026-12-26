@@ -209,6 +209,20 @@ extension PlayTests {
     waitUntilPlaying()
   }
 
+  /// Chooses again if the wait ran out before the press got there.
+  @MainActor private func give(_ button: String, to row: XCUIElement, choosing choose: String? = nil) {
+    let before = row.value as? String
+    wait("\(button) is taken") {
+      if self.text("Press a button for").exists {
+        self.app.buttons[button].tap()
+      } else if row.exists {
+        if row.value as? String != before { return true }
+        if let choose { self.app.buttons[choose].tap() } else { row.tap() }
+      }
+      return false
+    }
+  }
+
   @MainActor private func expectTheGamesA(on button: String) {
     let seen = report("a")
     wait("\(button) is the game's A") {
@@ -226,10 +240,8 @@ extension PlayTests {
     app.buttons["Push down"].tap()
     app.buttons["Push down"].tap()
     wait("on A's row") { row.isSelected }
-    app.buttons["East"].tap()
-    XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
-    app.buttons["West"].tap()
-    wait("it is taken") { row.exists && row.value as? String != before }
+    give("West", to: row, choosing: "East")
+    XCTAssertNotEqual(row.value as? String, before)
     let after = row.value as? String
     playOnByController(pressing: "West")
     expectTheGamesA(on: "West")
@@ -255,8 +267,7 @@ extension PlayTests {
     openControlsByController()
     let (a, r) = (app.buttons["A"], app.buttons["R"])
     let (first, second) = (a.value as? String, r.value as? String)
-    a.tap()
-    app.buttons["R1"].tap()
+    give("R1", to: a)
     XCTAssert(text("was R. R is now on").waitForExistence(timeout: 60))
     XCTAssertEqual(a.value as? String, second)
     XCTAssertEqual(r.value as? String, first)
@@ -288,8 +299,81 @@ extension PlayTests {
     XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
     app.buttons["Detach"].tap()
     XCTAssert(text("Connect a controller to change its buttons.").waitForExistence(timeout: 60))
-    XCTAssertFalse(text("Press a button for A").exists)
+    app.buttons["Attach"].tap()
+    XCTAssert(app.switches["Xbox order"].waitForExistence(timeout: 60))
+    XCTAssertFalse(text("Press a button for A").exists, "nothing waits any more")
     app.buttons["Done"].tap()
     expectStandingStill()
+  }
+
+  @MainActor func testBesideAControllerControlsFillsTheScreen() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControls()
+    let done = app.buttons["Done"]
+    XCTAssert(app.images["Game"].frame.contains(done.frame), "keys to keep in view")
+    XCTAssert(app.buttons["Play on"].exists)
+    app.buttons["Attach"].tap()
+    wait("it takes the screen") { done.frame.maxY < self.app.images["Game"].frame.minY }
+    XCTAssertFalse(app.buttons["Play on"].exists || app.buttons["Cartridge"].exists, "nothing behind it is reached")
+  }
+
+  @MainActor func testATappedRowIsTheMarkedOneAndTakesAFullTouch() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    let order = app.switches["Xbox order"]
+    order.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+    wait("the switch is marked") { order.isSelected }
+    let row = app.buttons["B"]
+    XCTAssertGreaterThanOrEqual(row.frame.height, 44)
+    give("West", to: row)
+    XCTAssert(row.isSelected)
+    app.buttons["Reset"].tap()
+    wait("Reset is marked") { self.app.buttons["Reset"].isSelected }
+  }
+
+  @MainActor func testAButtonHeldOnDoneNeverPlaysOn() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    let done = app.buttons["Done"]
+    app.buttons["Push up"].tap()
+    wait("on Done") { done.isSelected }
+    app.buttons["Hold East"].tap()
+    wait("it closes") { !done.exists }
+    app.buttons["Push up"].tap()
+    XCTAssert(text("Paused").exists)
+    expectStandingStill()
+    app.buttons["East"].tap()
+    app.buttons["East"].tap()
+    waitUntilPlaying()
+  }
+
+  @MainActor func testLeavingDuringAWaitEndsIt() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    openControlsByController()
+    app.buttons["A"].tap()
+    XCTAssert(text("Press a button for A").waitForExistence(timeout: 60))
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
+    XCTAssertFalse(text("Press a button for A").exists)
+  }
+
+  @MainActor func testControlsSaysWhenThereIsMoreBelow() {
+    open("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+    waitUntilPlaying()
+    XCUIDevice.shared.orientation = .landscapeLeft
+    addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+    openControls()
+    let more = app.images["More below"]
+    XCTAssert(more.waitForExistence(timeout: 60))
+    wait("it goes at the end") {
+      self.app.scrollViews.firstMatch.swipeUp()
+      return !more.exists
+    }
   }
 }

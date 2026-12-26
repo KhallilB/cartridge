@@ -51,7 +51,7 @@
 | `fixtures/shared/*.json` | Springs, schemes, keys and controller defaults, read by TypeScript, Rust and Swift tests |
 | `ios/CoreShim/cartridge_core.{h,c}` | The only C interface Swift sees |
 | `ios/scripts/build-core.sh`, `check-moments.sh` | Build the XCFramework; run the proof |
-| `ios/CartridgeKit/Sources/CartridgeKit/Emulator/` | `GameCore`, `KeySet`, `Moment`, `GameSession`, `SaveFiles` |
+| `ios/CartridgeKit/Sources/CartridgeKit/Emulator/` | `GameCore`, `KeySet`, `Moment`, `GameSession`, `GameLoop`, `PictureBoxes`, `SaveFiles`, `SaveKeeper` |
 | `…/Input/` | `ControllerLayout`, `TouchTracker`, `ControllerMap`, `InputMixer`, `ControllerWatcher` |
 | `…/Pacing/` | `FramePacer`, `SoundRing`, `RateControl`, `Resampler` |
 | `…/Motion/` | `Spring`, `Axis`, `ControllerMotion` |
@@ -352,19 +352,22 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
 
 ### Task 13: A game that keeps itself
 
-**Found:** A3, A5, B3, B6. **Files:** Create `…/Emulator/{GameSession,SaveFiles}.swift` and tests.
+**Found:** A3, A5, B3, B6. **Files:** Create `…/Emulator/{GameSession,GameLoop,PictureBoxes,SaveFiles,SaveKeeper}.swift`, `…/Pacing/SoundMaker.swift` and tests.
 
 **Interfaces — Produces:**
 
 ```swift
 @MainActor @Observable public final class GameSession {
   public init(game: Data, files: SaveFiles) throws   // a file that can't be read stops it, so no blank save replaces it
+                                                     // tests may also give a clock and the queue saves are written on
   public var input: InputMixer                    // the screen and the watcher write here
   public private(set) var state: State            // .playing, .paused(PauseReason)
-  public private(set) var notice: Notice?         // .saveSetAside, .momentSetAside, .notKept
-  public func resume(); public func pause(_ reason: PauseReason)
+  public var notice: Notice? { get }              // .saveSetAside, .momentSetAside, .notKept: the first not dismissed
+  public func dismiss(_ notice: Notice)           // the one the player saw
+  public func resume(); public func pause(_ reason: PauseReason)   // pausing writes both files, without waiting
   public var speed: Int                           // 1, 2, 4
-  public func leaveForeground()                   // returns after the files are written
+  public func leaveForeground()                   // returns after the files are written. Call it before opening the game again
+  public nonisolated var framesPlayed: Int { get }
   // From the drawing thread:
   public nonisolated func screenRefreshed(at time: Double, interval: Double)       // wakes the game's thread
   public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer) -> Void)
@@ -374,12 +377,15 @@ public enum PauseReason: Equatable, Sendable { case person, tray, controllerLeft
 public struct SaveFiles: Sendable { public init(folder: URL)
   public func write(save: Data, number: UInt64) throws         // one folder for each game
   public func write(moment: Moment, number: UInt64) throws
-  public func load(gameSHA256: Data) throws -> Loaded }        // the newest good save, and a moment to go on from
+  // The newest good save, and a moment to go on from. `play` tries the moment before any file moves.
+  public func load(gameSHA256: Data, play: (Moment) throws -> Void) throws -> Loaded }
 ```
 
 `resume(state:save: nil)` throws `saveMissing` when the state has a save chip, so a lost save never blanks one. When a moment had a save and its file is missing or damaged, start the game with the newest good save instead. Refuse a save over 256 KiB before writing a moment, or it can't be read back. The moment is written first, since it holds the save too.
 
-The save is written when the app stops being in front, not every two seconds as on the desktop. A crash in the middle of play loses that sitting's progress.
+The save is also written during play. Every two seconds of play the game's thread reads it between frames, and `SaveKeeper` writes it on a queue of its own if it isn't on disk yet. A look can land while the game is partway through saving, so a changed save waits until two looks in a row agree, or until the fifth look if it never settles. When play pauses for any reason, the moment and the save are written together at once on the same queue, and play doesn't wait for them. That happens once for each pause, and nothing more is written until the game goes on or the app leaves. Leaving writes both too, and waits for them and for any write before them, so an older save never lands last. If a write fails, the game plays on and the player is told once. The next look tries the save again, but the moment waits for the next pause or for leaving. The warning goes once neither is failing. A crash loses about four seconds of saving, or ten if the save never settles.
+
+A save is settled once two looks, two seconds of play apart, have agreed on it. One that a pause or leaving finds equal to the last look isn't, since that look may have been a frame ago. A save that isn't settled may be half-made, so before it replaces the file `save`, that file gets a second name, `save.before`, unless there is one already. It is a hard link, so it takes no room and `save` is never missing. A settled write removes `save.before` after it lands, so while `save` may be half-made, `save.before` holds the last settled one, also after a restart. If the moment can't be written, a pause leaves `save` alone unless the new save is settled, and the looks write it later. Leaving always writes the newest save, since no look follows. If the second name can't be given, a pause and the fifth look leave `save` alone, and leaving still replaces it. `load` never uses or removes `save.before`. Offering it to the player is a later ticket.
 
 Both files carry a number inside what the checksum covers, and the next one written is higher than any read. A save and a moment written together share theirs. `load` gives the newest good save, even one found only inside a moment for another version of the game or another emulator. It offers the moment only when no save is newer. A damaged file is set aside as `….damaged-1`, and a moment that can't run here as `moment.other-1`, once a save found only inside it is on disk as `save`. Nothing is deleted.
 

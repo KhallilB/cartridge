@@ -75,6 +75,20 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
     }
   }
 
+  /// An ordinary leave, and then another version of the game or of the app.
+  @Test(arguments: MadeFor.allCases) func aSaveAndAMomentWrittenTogetherBothCount(madeFor: MadeFor) throws {
+    try folder.files.write(moment: moment(madeFor, save: new), number: 5)
+    try folder.files.write(save: new, number: 5)
+    let (save, whole) = (folder.bytes("save"), folder.bytes("moment"))
+    let kept = try folder.files.load(gameSHA256: game)
+    #expect(kept.save == new && kept.number == 5)
+    #expect(!kept.saveSetAside && !kept.momentSetAside)
+    #expect(kept.moment == (madeFor == .thisGame ? moment(save: new) : nil))
+    #expect(folder.bytes("save") == save, "not written again")
+    #expect(folder.bytes(madeFor == .thisGame ? "moment" : "moment.other-1") == whole)
+    #expect(folder.names.count == 2)
+  }
+
   @Test(arguments: MadeFor.allCases) func aNewerSaveBeatsAnOlderMoment(madeFor: MadeFor) throws {
     try folder.files.write(moment: moment(madeFor, save: old), number: 4)
     try folder.files.write(save: new, number: 5)
@@ -150,12 +164,12 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
 
   @Test func whatCouldNotBeReadBackIsNotWritten() {
     let large = Data(count: Moment.maxSaveBytes + 1)
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: moment(save: large), number: 1) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: large, number: 1) }
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(save: Data(), number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(moment: moment(save: large), number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(save: large, number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(save: Data(), number: 1) }
     var withoutAState = moment(save: old)
     withoutAState.state = Data()
-    #expect(throws: SaveFiles.Failure.tooLarge) { try folder.files.write(moment: withoutAState, number: 1) }
+    #expect(throws: SaveFiles.Failure.wrongSize) { try folder.files.write(moment: withoutAState, number: 1) }
     #expect(folder.names.isEmpty)
   }
 
@@ -206,7 +220,7 @@ enum SaveIs: CaseIterable { case damaged, missing, older }
   }
 }
 
-private func passesOnProtection() throws -> Bool {
+func passesOnProtection() throws -> Bool {
   let folder = Folder(), plain = folder.url.appending(path: "plain")
   do {
     try makeProtected(folder.url)
@@ -217,11 +231,11 @@ private func passesOnProtection() throws -> Bool {
   return try protection(plain) == .complete
 }
 
-private func makeProtected(_ folder: URL) throws {
+func makeProtected(_ folder: URL) throws {
   try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
   try (folder as NSURL).setResourceValue(URLFileProtection.complete, forKey: .fileProtectionKey)
 }
 
-private func protection(_ place: URL) throws -> URLFileProtection? {
+func protection(_ place: URL) throws -> URLFileProtection? {
   try place.resourceValues(forKeys: [.fileProtectionKey]).fileProtection
 }

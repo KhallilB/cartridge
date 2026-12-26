@@ -18,7 +18,12 @@ final class GameLoop: Sendable {
     let core: GameCore
     var pacer = FramePacer()
     var sound: SoundMaker
+    var look: @Sendable (GameCore) -> Void = { _ in }
+    var framesSinceLook = 0
   }
+
+  /// Two seconds of play between two looks at the save. Fast play looks as often in frames, so sooner by the clock.
+  private static let framesBetweenLooks = 120
 
   let pictures = PictureBoxes()
   let sound: SoundRing
@@ -55,8 +60,10 @@ final class GameLoop: Sendable {
     isDue.signal()
   }
 
-  func start() {
+  /// `look` is called on the game's thread, between frames, after every two seconds' worth of them.
+  func start(look: @escaping @Sendable (GameCore) -> Void) {
     machine.withLock {
+      $0.look = look
       $0.pacer = FramePacer()
       $0.sound.startAgain()
     }
@@ -104,6 +111,11 @@ final class GameLoop: Sendable {
       machine.sound.take(from: machine.core, isHeard: speed == 1, gameRate: machine.pacer.gameRate)
     }
     machine.core.withPixels(pictures.put)
+    machine.framesSinceLook += due
+    if machine.framesSinceLook >= Self.framesBetweenLooks {
+      machine.framesSinceLook = 0
+      machine.look(machine.core)
+    }
     played.add(due, ordering: .releasing)
   }
 }

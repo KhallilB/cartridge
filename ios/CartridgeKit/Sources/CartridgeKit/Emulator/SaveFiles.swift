@@ -5,7 +5,7 @@ import Foundation
 /// Each file has a number. The highest is the newest, and a save and a moment written together share theirs.
 public struct SaveFiles: Sendable {
   public enum Failure: Error, Equatable, Sendable {
-    case tooLarge
+    case wrongSize
     case system(Int32)
   }
 
@@ -18,7 +18,19 @@ public struct SaveFiles: Sendable {
     public var number: UInt64 = 0
     /// These were damaged and are kept under another name.
     public var saveSetAside = false, momentSetAside = false
-    fileprivate var saveIsOnlyInMoment = false
+    /// What the file `save` holds. A newer moment can be ahead of it.
+    var onDisk: Data?
+    var standing = Standing.settled
+  }
+
+  /// How sure it is that the file `save` isn't half-made.
+  /// Unless it is settled, `save.before` holds the last one that was.
+  enum Standing {
+    case settled
+    /// Not yet. Once the game has played on without changing it, it is.
+    case unsettled
+    /// The game started again from the file, so staying the same proves nothing. Only a new save can settle it.
+    case doubtful
   }
 
   private struct Kind {
@@ -42,43 +54,64 @@ public struct SaveFiles: Sendable {
   }
 
   public func write(save: Data, number: UInt64) throws {
-    guard (1...Moment.maxSaveBytes).contains(save.count) else { throw Failure.tooLarge }
+    guard (1...Moment.maxSaveBytes).contains(save.count) else { throw Failure.wrongSize }
     try write(save, number: number, as: Self.save)
   }
 
   /// Refuses a moment that couldn't be read back.
   public func write(moment: Moment, number: UInt64) throws {
     guard moment.save.count <= Moment.maxSaveBytes, (1...Moment.maxStateBytes).contains(moment.state.count) else {
-      throw Failure.tooLarge
+      throw Failure.wrongSize
     }
     try write(moment.bytes, number: number, as: Self.moment)
   }
 
+  /// Gives the file `save` a second name, so replacing it can't cost the player that save. The first one kept stays.
+  func keepSaveBefore() throws {
+    guard link(folder.appending(path: Self.save.name).path, saveBefore.path) == 0 else {
+      if [EEXIST, ENOENT].contains(errno) { return }
+      throw Failure.system(errno)
+    }
+    // On disk before `save` is replaced, even if the battery dies.
+    try sync(folder)
+  }
+
+  func dropSaveBefore() { unlink(saveBefore.path) }
+
   /// Throws when a file is there but can't be read. Going on would let a blank save replace it.
-  public func load(gameSHA256: Data) throws -> Loaded {
-    // Both are read before anything moves, so a failure here loses no news of damage.
+  /// `play` tries a moment that should run here. If it throws, the moment is set aside as damaged.
+  public func load(gameSHA256: Data, play: (Moment) throws -> Void = { _ in }) throws -> Loaded {
+    // Reading, trying the moment and rescuing its save all come before any move, so a failure loses no news of damage.
     let (saveFile, momentFile) = (try read(Self.save), try read(Self.moment))
     for kind in [Self.save, Self.moment] { unlink(newFile(kind).path) }
     var loaded = Loaded()
     var momentGoesTo: String?
+    var saveIsOnlyInMoment = false
+    var wereWrittenTogether = false
 
     switch saveFile {
     case .missing: break
     case .damaged: loaded.saveSetAside = true
-    case .found(let number, let save): (loaded.number, loaded.save) = (number, save)
+    case .found(let number, let save): (loaded.number, loaded.save, loaded.onDisk) = (number, save, save)
     }
     switch momentFile {
     case .missing: break
     case .damaged: momentGoesTo = "damaged"
     case .found(let number, let bytes):
       if let moment = try? Moment(bytes: bytes) {
-        loaded.saveIsOnlyInMoment = !moment.save.isEmpty && (loaded.save == nil || number > loaded.number)
-        if loaded.saveIsOnlyInMoment { loaded.save = moment.save }
+        saveIsOnlyInMoment = !moment.save.isEmpty && (loaded.save == nil || number > loaded.number)
+        if saveIsOnlyInMoment { loaded.save = moment.save }
         let isNewest = loaded.save == nil || !moment.save.isEmpty && number >= loaded.number
         if (try? moment.check(game: gameSHA256)) == nil {
           momentGoesTo = "other"
         } else if isNewest {
-          loaded.moment = moment
+          do {
+            try play(moment)
+            loaded.moment = moment
+            wereWrittenTogether = number == loaded.number
+          } catch {
+            momentGoesTo = "damaged"
+          }
         }
       } else {
         momentGoesTo = "damaged"
@@ -87,20 +120,21 @@ public struct SaveFiles: Sendable {
     }
 
     // The save is whole on disk before the file that had it moves.
-    let rescued = momentGoesTo != nil && loaded.saveIsOnlyInMoment ? loaded.save : nil
+    let rescued = momentGoesTo != nil && saveIsOnlyInMoment ? loaded.save : nil
     if let rescued { try prepare(rescued, number: loaded.number, as: Self.save) }
     if loaded.saveSetAside { try setAside(Self.save, as: "damaged") }
-    if rescued != nil { try putInPlace(Self.save) }
+    if let rescued {
+      // It may be half-made. Without a second name for the older one, the newest still counts.
+      if rescued != loaded.onDisk { try? keepSaveBefore() }
+      try putInPlace(Self.save)
+      loaded.onDisk = rescued
+    }
     if let momentGoesTo { try setAside(Self.moment, as: momentGoesTo) }
     loaded.momentSetAside = momentGoesTo == "damaged"
+    if FileManager.default.fileExists(atPath: saveBefore.path) {
+      loaded.standing = wereWrittenTogether ? .unsettled : .doubtful
+    }
     return loaded
-  }
-
-  /// For a moment that `load` gave and the emulator turns down. A save found only in it is put on disk first.
-  public func setMomentAside(_ loaded: inout Loaded) throws {
-    if loaded.saveIsOnlyInMoment, let save = loaded.save { try write(save: save, number: loaded.number) }
-    try setAside(Self.moment, as: "damaged")
-    (loaded.moment, loaded.momentSetAside, loaded.saveIsOnlyInMoment) = (nil, true, false)
   }
 
   private enum Read {
@@ -177,6 +211,8 @@ public struct SaveFiles: Sendable {
     guard file >= 0 else { throw Failure.system(errno) }
     return FileHandle(fileDescriptor: file, closeOnDealloc: true)
   }
+
+  private var saveBefore: URL { folder.appending(path: "save.before") }
 
   private func newFile(_ kind: Kind) -> URL { folder.appending(path: "\(kind.name).new") }
 

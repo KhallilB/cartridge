@@ -43,89 +43,93 @@ public enum PauseReason: Equatable, Sendable {
   /// Only for the speaker's thread. Already at its rate, 48,000 pairs a second.
   public nonisolated let sound: SoundRing
   private nonisolated let loop: GameLoop
-  private let files: SaveFiles
+  private let keeper: SaveKeeper
   private let gameSHA256: Data
-  /// The last number given to a file. One is never used twice, even if the write failed.
-  @ObservationIgnored private var number: UInt64
 
-  /// Opens the game where it was left, paused. `clock` is for tests with made-up games.
-  public init(game: Data, files: SaveFiles, clock: Int64? = nil) throws {
-    self.files = files
+  /// Opens the game where it was left, paused. `clock` and `queue` are for tests.
+  public init(
+    game: Data, files: SaveFiles, clock: Int64? = nil,
+    savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
+  ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
-    var kept = try files.load(gameSHA256: gameSHA256)
-    try Self.goOn(core, &kept, files: files)
-    number = kept.number
+    let kept = try files.load(gameSHA256: gameSHA256) { try Self.goOn(core, from: $0) }
+    if kept.moment == nil, let save = kept.save { try core.install(save: save) }
+    keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
     if kept.saveSetAside { notices.append(.saveSetAside) }
     if kept.momentSetAside { notices.append(.momentSetAside) }
   }
 
-  isolated deinit { loop.finish() }
+  isolated deinit {
+    loop.stop()
+    loop.finish()
+    keeper.finish()
+  }
 
-  /// From the moment if there is one, or else from the save.
-  private nonisolated static func goOn(_ core: GameCore, _ kept: inout SaveFiles.Loaded, files: SaveFiles) throws {
-    if let moment = kept.moment {
-      do {
-        // mGBA sets the game's clock from its save only as the game restarts.
-        if !moment.save.isEmpty { try core.install(save: moment.save) }
-        try core.resume(moment)
-        // A moment holds no picture. Play one frame for it, then go back.
-        core.run(keys: [])
-        try core.resume(moment)
-        return
-      } catch {
-        try files.setMomentAside(&kept)
-      }
-    }
-    if let save = kept.save { try core.install(save: save) }
+  private nonisolated static func goOn(_ core: GameCore, from moment: Moment) throws {
+    // mGBA sets the game's clock from its save only as the game restarts.
+    if !moment.save.isEmpty { try core.install(save: moment.save) }
+    try core.resume(moment)
+    // A moment holds no picture. Play one frame for it, then go back.
+    core.run(keys: [])
+    core.dropSound()
+    try core.resume(moment)
   }
 
   public func resume() {
     guard state != .playing else { return }
     input.holdUntilReleased()
     state = .playing
-    loop.start()
+    loop.start { [keeper, weak self] core in
+      keeper.look(at: core) { Task { @MainActor in self?.tellIfNotKept() } }
+    }
   }
 
-  /// The first reason stays until the game goes on.
+  /// The first reason stays until the game goes on. The save and the moment are written without waiting for them.
   public func pause(_ reason: PauseReason) {
-    guard state == .playing else { return }
+    guard stop(reason) else { return }
+    keep(isLeaving: false) { [weak self] in Task { @MainActor in self?.tellIfNotKept() } }
+  }
+
+  /// False if the game was paused already.
+  @discardableResult private func stop(_ reason: PauseReason) -> Bool {
+    guard state == .playing else { return false }
     state = .paused(reason)
     loop.stop()
     input.holdUntilReleased()
     send()
+    return true
   }
 
-  /// Shows the next one, if there is one.
-  public func dismissNotice() { notices = Array(notices.dropFirst()) }
+  /// Takes the one the player saw, since a more serious one may have come first meanwhile.
+  public func dismiss(_ notice: Notice) { notices.removeAll { $0 == notice } }
 
   /// Pauses, lets go of every key and returns once the save and the moment are on disk.
+  /// Call it before opening the same game again.
   public func leaveForeground() {
-    pause(.leftApp)
+    stop(.leftApp)
     input.holdUntilReleased()
-    do {
-      try keep()
-    } catch {
-      if !notices.contains(.notKept) { notices.append(.notKept) }
-    }
+    keep(isLeaving: true)
+    keeper.finish()
+    tellIfNotKept()
   }
 
-  private func keep() throws {
+  private func keep(isLeaving: Bool, whenDone: @escaping @Sendable () -> Void = {}) {
     let (state, save) = loop.withCore { core in (Result { try core.saveState() }, core.save) }
-    number += 1
-    // The moment first. It holds the save too, so stopping in between loses nothing.
-    let momentKept = Result {
-      let moment = Moment(
+    let moment = Result {
+      Moment(
         gameSHA256: gameSHA256, mgbaCommit: GameCore.emulatorCommit, stateVersion: GameCore.stateVersion,
         save: save ?? Data(), state: try state.get())
-      try files.write(moment: moment, number: number)
     }
-    // Without its moment too: the higher number beats an older one.
-    if let save { try files.write(save: save, number: number) }
-    try momentKept.get()
+    keeper.keep(moment, save: save, isLeaving: isLeaving, whenDone: whenDone)
+  }
+
+  private func tellIfNotKept() {
+    notices.removeAll { $0 == .notKept }
+    if keeper.isFailing { notices.insert(.notKept, at: 0) }
   }
 
   private func send() {

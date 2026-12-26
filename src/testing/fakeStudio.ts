@@ -346,8 +346,11 @@ export function createFakeStudio(options: FakeStudioOptions = {}) {
       // Some tests ask for a version that was never saved, where nobody has moved.
       const world = worlds[Number(p.rev ?? head())];
       const marks = found.marks.map((mark) => {
-        const { x, y } = (mark.record && world?.get(refKey(mark.record))?.fields) ?? {};
-        return x && y ? { ...mark, x: Number(x.value), y: Number(y.value) } : mark;
+        const { x, y, sight } = (mark.record && world?.get(refKey(mark.record))?.fields) ?? {};
+        if (!x || !y) return mark;
+        const squares = Number(sight?.value);
+        const reach = squares > 0 && mark.reach ? { ...mark.reach, squares } : undefined;
+        return { ...mark, x: Number(x.value), y: Number(y.value), reach };
       });
       const look = { ...found, marks };
       const window = { x: 0, y: 0, width: look.width, height: look.height };

@@ -7,11 +7,11 @@ import {
   type Place,
   groundAt,
   isDrawnAlike,
-  isOutdated,
   lightsOf,
   readPlace,
   sidesOf,
   standsAt,
+  takenBack,
 } from "./place";
 
 const u8 = (value: number): FieldValue => ({ kind: "u8", value });
@@ -149,6 +149,17 @@ describe("sidesOf", () => {
     expect(isDrawnAlike(look.now, look.after)).toBe(false);
   });
 
+  it("has what the map has for all that no change gives them", () => {
+    const newer = { ...cook, reach: { ...reach, squares: 2 }, picture: { ...picture, id: 4 } };
+    const none = changed(picture, picture, reach);
+    expect(sidesOf(newer, place({ changed: none }), [], 2).after).toEqual(newer);
+    const all = changed(picture, { ...picture, id: 5 }, null);
+    const seen = (sight: boolean, look: boolean) =>
+      sidesOf(newer, place({ changed: all, undone: { sight, look } }), [], 2).after;
+    expect(seen(true, false)).toEqual({ ...newer, picture: { ...picture, id: 5 } });
+    expect(seen(false, true)).toEqual({ ...newer, reach: undefined });
+  });
+
   it("goes by the map until their record is read from its version", () => {
     const moved = { ...cook, y: 5 };
     const { now, after } = sidesOf(moved, place(), draft, 2);
@@ -193,8 +204,13 @@ describe("lightsOf", () => {
   });
 });
 
-it("tells an answer by a change taken back since, unless that only moved them", () => {
-  const answer = { ...preview(PLACE), edits: { col: u8(6), wage: u8(2) } } as PreviewRecord;
-  expect(isOutdated(answer, { wage: u8(3) })).toBe(false);
-  expect(isOutdated(answer, { col: u8(6) })).toBe(true);
+it("tells which parts were taken back since, whatever else was", () => {
+  const { before, ...rest } = preview({ ...PLACE, reach_field: "eyes" });
+  const main = { picture: { set: "sprites", id: 1, label: "Cook", field: "coat" } };
+  const outcome = { ...before.outcome, main };
+  const edits = { col: u8(6), wage: u8(2), eyes: u8(3), coat: u8(5) };
+  const answer = { ...rest, before: { ...before, outcome }, edits } as unknown as PreviewRecord;
+  expect(takenBack(answer, { eyes: u8(9), coat: u8(5) })).toEqual({ sight: false, look: false });
+  expect(takenBack(answer, { col: u8(6), coat: u8(5) })).toEqual({ sight: true, look: false });
+  expect(takenBack(answer, { eyes: u8(3) })).toEqual({ sight: false, look: true });
 });

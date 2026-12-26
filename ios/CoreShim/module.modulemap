@@ -1,0 +1,5 @@
+module CartridgeCore {
+  header "cartridge_core.h"
+  link framework "CoreFoundation"
+  export *
+}

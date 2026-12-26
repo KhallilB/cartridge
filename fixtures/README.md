@@ -51,6 +51,10 @@ cargo test -p cartridge the_committed_words_match_the_source
 
 It fails and prints the new `PROGRAM` to paste into `mod.rs`. If it says the headers differ, the header in one of the two files changed. It needs a `clang` that can build for `armv4t`. Without one it prints `SKIPPED`, except in CI on Linux, where it fails.
 
+## Shared Moment (`shared/moment.bin`)
+
+A made-up moment, with short text where a real save and state would be. The desktop and the iPhone must both read it to the same fields and write it back unchanged. The layout and the order of refusals are in [the plan](../docs/superpowers/plans/2026-12-24-iphone-play.md), Task 6.
+
 ## Zero-Binary & Copyright Policy
 
 Do not commit `.gba`, `.sav`, `.bps`, BIOS images, or any copyrighted game assets to git (`.gitignore` blocks binary ROM/save/patch extensions). Always generate test ROMs in memory or a temporary path via `build_homebrew_rom()`, `build_play_test_game()` or `write_homebrew_rom_to(&path)`.

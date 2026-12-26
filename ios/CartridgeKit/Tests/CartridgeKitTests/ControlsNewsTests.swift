@@ -163,6 +163,16 @@ import Testing
     #expect(other.map.button(for: b) == .r3 && other.menu.sayings.last == "East was B. B is now on South.")
   }
 
+  @Test(arguments: [false, true]) func aKeyWhoseBorrowedButtonIsTakenGetsTheOneJustFreed(alsoB: Bool) throws {
+    let desk = borrowing([(a, .l3)] + (alsoB ? [(b, .r3)] : [])), lent = try #require(desk.menu.button(for: a)), others = desk.menu.button(for: b)
+    let saved = desk.map.button(for: a)
+    desk.menu.choose(r)
+    desk.tap(lent)
+    #expect(desk.menu.button(for: r) == lent && desk.menu.button(for: a) == .r1)
+    #expect(desk.menu.button(for: b) == others && desk.map.button(for: a) == saved)
+    #expect(desk.menu.sayings.last == "\(lent.rawValue.capitalized) was A. A is now on R1.")
+  }
+
   @Test func pressingTheButtonAKeyBorrowsMakesItItsOwnAndMovesNothing() {
     let desk = borrowing([(a, .l3)])
     var expected = desk.map

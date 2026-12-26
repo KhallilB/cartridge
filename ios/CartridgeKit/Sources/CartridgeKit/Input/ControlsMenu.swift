@@ -175,7 +175,8 @@ import Observation
     var map = saved
     for job in Self.needed where present(map.button(for: job)) == nil {
       let free = PadButton.allCases.filter { present($0) != nil && map.job(of: $0) == nil }
-      if let button = free.first(where: { $0 == borrowed[job] }) ?? free.first { map.give(button, to: job) }
+      let button = free.first { $0 == borrowed[job] } ?? free.first { !borrowed.values.contains($0) } ?? free.first
+      if let button { map.give(button, to: job) }
     }
     return map
   }
@@ -239,6 +240,8 @@ import Observation
     var next = saved
     borrowed = borrowing.reduce(into: [:]) { $0[$1] = old.button(for: $1) }
     for (button, job) in gifts {
+      // Whoever borrowed it moves to the button this job leaves.
+      for (key, lent) in borrowed where lent == button && key != job { borrowed[key] = old.button(for: job) }
       // A borrowed button isn't saved, and with two gifts it may be the other job's now.
       let had = [next.button(for: job)] + gifts.map { old.button(for: $0.1) }
       guard let loser = next.give(button, to: job) else { continue }

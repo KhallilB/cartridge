@@ -43,6 +43,8 @@ public struct ControllerLayout: Equatable, Sendable {
   public let sizes: ClosedRange<Double>?
   /// The heights that differ at this size, or nil without room for more than one.
   public let heights: ClosedRange<Double>?
+  /// Some size leaves room for more than one height. The smallest leaves the most.
+  public let canSetHeight: Bool
 
   /// What `scale` can be on some screen.
   public static let allSizes = 0.85...1.2
@@ -55,10 +57,13 @@ public struct ControllerLayout: Equatable, Sendable {
   /// The approved look has a `scale` of 1 and a `lift` of 0.5. More of each makes the thumbs' keys larger and higher.
   /// Outside `sizes` and `heights` they stay as they are at the nearest end.
   public init(size: CGSize, safeArea: Insets, scale: Double = 1, lift: Double = 0.5) {
-    let places =
+    func arranged(at scale: Double) -> Places {
       size.width > size.height
-      ? Places(sideways: size, hasCamera: safeArea.leading > 0, scale: scale, lift: lift)
-      : Places(upright: size, safeArea: safeArea, scale: scale, lift: lift)
+        ? Places(sideways: size, hasCamera: safeArea.leading > 0, scale: scale, lift: lift)
+        : Places(upright: size, safeArea: safeArea, scale: scale, lift: lift)
+    }
+    let places = arranged(at: scale)
+    canSetHeight = places.heights != nil || arranged(at: places.sizes.lowerBound).heights != nil
     sizes = places.sizes.upperBound - places.sizes.lowerBound > 0.01 ? places.sizes : nil
     heights = places.heights
 

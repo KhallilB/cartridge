@@ -34,6 +34,7 @@ import SwiftUI
   /// How this player wants the keys, haptics and a controller's buttons.
   let controls = ControlsKeeper(folder: testFolder ?? .applicationSupportDirectory)
   let haptics: Haptics
+  let menu: ControlsMenu
   /// The cartridge is back in, and the player is asked whether to start again.
   private(set) var isAsking = false
   /// What that would start from. Otherwise it is the game's beginning.
@@ -74,8 +75,12 @@ import SwiftUI
   init() {
     // Fingers that iOS reports together are seen in one turn of the main queue.
     haptics = Haptics(isOn: controls.settings.haptics) { work in DispatchQueue.main.async { work() } }
-    cartridge = CartridgeControl(now: CACurrentMediaTime) {
-      try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime()))
+    let sleep: @MainActor (Double) async -> Void = { try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime())) }
+    cartridge = CartridgeControl(now: CACurrentMediaTime, sleep: sleep)
+    menu = ControlsMenu(controls: controls, controllers: controllers, now: CACurrentMediaTime, sleep: sleep)
+    menu.letGo = { [weak self] in
+      self?.session?.input.holdUntilReleased()
+      self?.onKeys()
     }
     cartridge.onOut = { [weak self] in self?.pause(.out) }
     cartridge.onAsk = { [weak self] in self?.ask() }
@@ -102,6 +107,7 @@ import SwiftUI
 
   /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
   func startAgain() {
+    menu.close()
     isAsking = false
     guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
     (startsAgain, undismissed, wasSaveWhole) = (true, session.notices, session.isSaveWhole)
@@ -159,6 +165,7 @@ import SwiftUI
   /// Asks whether to start again. The game waits for the answer.
   func ask() {
     guard let session else { return }
+    menu.close()
     session.pause(.person)
     session.putBack()
     session.input.holdUntilReleased()
@@ -183,7 +190,10 @@ import SwiftUI
     controllers.onState = { [weak self] pad in
       guard let self else { return }
       let map = controls.settings[controllers.active?.kind ?? ""]
+      // The press that pauses the game doesn't open the screen as well.
+      let canOpen = canOpenControls
       press { $0.pad(pad, map: map) }
+      menu.read(pad, canOpen: canOpen)
       cartridge.obey(input.actions)
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
@@ -219,8 +229,14 @@ import SwiftUI
 
   func pause(_ reason: PauseReason) { session?.pause(reason) }
 
+  /// Only from a paused game whose cartridge is in.
+  var canOpenControls: Bool {
+    guard case .paused(let reason) = session?.state else { return false }
+    return reason != .out && !isAsking
+  }
+
   func playOn() {
-    guard isInFront, !isAsking else { return }
+    guard isInFront, !isAsking, !menu.isOpen else { return }
     session?.resume()
   }
 
@@ -237,6 +253,7 @@ import SwiftUI
   func left() {
     isInFront = false
     cartridge.putHome()
+    menu.rest()
     session?.leaveForeground()
     session?.putBack()
     controls.finish()

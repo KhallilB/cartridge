@@ -2,15 +2,15 @@ import XCTest
 
 /// Plays the made-up game as a person would. The app says where the game's white dot is.
 final class PlayTests: XCTestCase {
-  @MainActor private var app = XCUIApplication()
+  @MainActor var app = XCUIApplication()
   /// This test's saves, on the Mac that runs the simulator.
-  private let folder = FileManager.default.temporaryDirectory.appending(path: "saves-\(UUID().uuidString)")
+  let folder = FileManager.default.temporaryDirectory.appending(path: "saves-\(UUID().uuidString)")
 
   override func setUp() async throws { continueAfterFailure = false }
 
   override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
 
-  @MainActor private func open(_ arguments: String...) {
+  @MainActor func open(_ arguments: String...) {
     app.launchArguments = arguments
     app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
     app.launch()
@@ -18,7 +18,7 @@ final class PlayTests: XCTestCase {
 
   // MARK: What the app says
 
-  @MainActor private func report(_ name: String) -> Int {
+  @MainActor func report(_ name: String) -> Int {
     number(name, in: app.images["Game"].value as? String ?? "")
   }
 
@@ -32,13 +32,13 @@ final class PlayTests: XCTestCase {
     line.split(separator: " ").first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
   }
 
-  @MainActor private func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
+  @MainActor func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
     let met = expectation(for: NSPredicate { _, _ in MainActor.assumeIsolated(isSo) }, evaluatedWith: nil)
     met.expectationDescription = what
     wait(for: [met], timeout: 60)
   }
 
-  @MainActor private func waitUntilPlaying() {
+  @MainActor func waitUntilPlaying() {
     XCTAssert(app.images["Game"].waitForExistence(timeout: 60))
     let before = report("frames")
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
@@ -51,7 +51,7 @@ final class PlayTests: XCTestCase {
   }
 
   /// The dot's place once the picture has caught up with the keys.
-  @MainActor private func restingX() -> Int {
+  @MainActor func restingX() -> Int {
     var place = report("x")
     for _ in 0..<20 {
       waitUntilPlaying()
@@ -64,12 +64,12 @@ final class PlayTests: XCTestCase {
   }
 
   /// Nothing moves for as long as it takes to look twenty times.
-  @MainActor private func expectStandingStill() {
+  @MainActor func expectStandingStill() {
     let before = report("frames")
     for _ in 0..<20 { XCTAssertEqual(report("frames"), before) }
   }
 
-  @MainActor private func text(_ words: String) -> XCUIElement {
+  @MainActor func text(_ words: String) -> XCUIElement {
     app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", words)).firstMatch
   }
 
@@ -221,7 +221,7 @@ final class PlayTests: XCTestCase {
   // MARK: The controls as this player wants them
 
   /// The settings an earlier day left.
-  private func leave(controls: String) throws {
+  func leave(controls: String) throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data(controls.utf8).write(to: folder.appending(path: "controls.json"))
   }

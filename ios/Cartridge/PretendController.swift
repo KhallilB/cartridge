@@ -26,7 +26,7 @@
         HStack {
           Button("Attach") {
             let configuration = GCVirtualController.Configuration()
-            configuration.elements = [GCInputDirectionPad]
+            configuration.elements = [GCInputDirectionPad, GCInputButtonA, GCInputButtonB, GCInputLeftTrigger]
             configuration.isHidden = true
             controller = GCVirtualController(configuration: configuration)
             controller?.connect()
@@ -44,7 +44,38 @@
         }
         .buttonStyle(.bordered)
         .frame(maxHeight: .infinity, alignment: .top)
+        .overlay(alignment: .bottom) { presses.buttonStyle(.bordered) }
       }
+    }
+
+    /// Buttons by where they sit, each pressed and let go. Beside a controller the bottom of the screen is bare.
+    @ViewBuilder private var presses: some View {
+      if let controller, player.controllers.active != nil {
+        let buttons = [("South", GCInputButtonA), ("East", GCInputButtonB), ("Tray", GCInputLeftTrigger)]
+        let ways = [("Push up", 0, 1), ("Push down", 0, -1), ("Push left", -1, 0), ("Push right", 1, 0)]
+        VStack {
+          HStack {
+            ForEach(buttons, id: \.0) { name, element in
+              Button(name) {
+                controller.setValue(1, forButtonElement: element)
+                after { controller.setValue(0, forButtonElement: element) }
+              }
+            }
+          }
+          HStack {
+            ForEach(ways, id: \.0) { name, x, y in
+              Button(name) {
+                controller.setPosition(CGPoint(x: x, y: y), forDirectionPadElement: GCInputDirectionPad)
+                after { controller.setPosition(.zero, forDirectionPadElement: GCInputDirectionPad) }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    private func after(_ work: @escaping @MainActor () -> Void) {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { work() }
     }
   }
 #endif

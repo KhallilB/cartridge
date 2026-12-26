@@ -8,6 +8,8 @@ pub mod emulator;
 pub mod homebrew_fixture;
 pub mod mcp;
 pub mod persistence;
+#[path = "../../fixtures/play_test/mod.rs"]
+pub mod play_test_fixture;
 #[allow(clippy::expect_used)]
 #[path = "../../fixtures/practice/mod.rs"]
 pub mod practice_fixture;

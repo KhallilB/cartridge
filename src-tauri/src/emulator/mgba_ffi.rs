@@ -144,6 +144,8 @@ impl MgbaCore {
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"useBios".as_ptr(), 0);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"skipBios".as_ptr(), 1);
             sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"logLevel".as_ptr(), 0);
+            // Unset means silence. The iPhone must use the same value: it changes state bytes.
+            sys::mCoreConfigSetDefaultIntValue(&mut m.config, c"volume".as_ptr(), 0x100);
             sys::mCoreLoadForeignConfig(m, &m.config);
 
             if let Some(set_audio_buf) = m.setAudioBufferSize {
@@ -182,6 +184,34 @@ impl MgbaCore {
             }
         }
         self.configure_audio_rates();
+    }
+
+    /// Call before `load_rom`. mGBA only knows the save chip and clock of games in its own table.
+    #[cfg(test)]
+    pub fn fit_save_chip_and_clock(&mut self, game_code: [u8; 4]) {
+        let mut section = *b"override.CODE\0";
+        section[9..13].copy_from_slice(&game_code);
+        // One is mGBA's HW_RTC.
+        for (key, value) in [(c"savetype", c"FLASH1M"), (c"hardware", c"1")] {
+            // SAFETY: `new` set up the config, every string ends in NUL, and mGBA copies them.
+            unsafe {
+                sys::ConfigurationSetValue(
+                    sys::mCoreConfigGetOverrides(&mut self.raw.as_mut().config),
+                    section.as_ptr().cast(),
+                    key.as_ptr(),
+                    value.as_ptr(),
+                );
+            }
+        }
+    }
+
+    /// Starts the cartridge clock at this moment on every reset. It then follows the frames played.
+    #[cfg(test)]
+    pub fn pin_clock(&mut self, unix_seconds: i64) {
+        // SAFETY: `raw` is a live, initialized core that `self` alone owns.
+        let rtc = unsafe { &mut self.raw.as_mut().rtc };
+        rtc.override_ = sys::mRTCGenericType_RTC_FAKE_EPOCH;
+        rtc.value = unix_seconds * 1000;
     }
 
     fn attach_save(&mut self, save: &[u8]) -> Result<(), EmulatorError> {

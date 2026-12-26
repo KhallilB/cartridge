@@ -94,6 +94,7 @@ fn build_libmgba() {
         .clang_arg("-DM_CORE_GBA=1")
         .allowlist_function("mCore.*")
         .allowlist_function("mLog.*")
+        .allowlist_function("ConfigurationSetValue")
         .allowlist_function("GBAIsROM")
         .allowlist_function("VFile.*")
         .allowlist_function("blip_.*")

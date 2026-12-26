@@ -103,10 +103,10 @@ Task 9 waits on Khallil, so it is built early, straight after Task 2, and other 
 
 **Produces:** `play_test_fixture::build_play_test_game() -> Vec<u8>`, exposed as `homebrew_fixture` is, and `square_centre(key: u16) -> (usize, usize)`.
 
-- [ ] **Step 1:** Failing tests with `MgbaCore`: each key lights only its own square; ten frames of Right move the dot ten pixels, and it stops at the edges; the bar is at a different place on each of 240 frames; the counter survives a new core with the save installed; A gives sound and no key gives silence; A and B sound different; the clock row changes when the clock is pinned a second later.
-- [ ] **Step 2:** Write the game in ARM assembly, assembled with `clang -target armv4t-none-eabi`, and commit its words beside the source as `fixtures/homebrew` does. Mode 3. Ten squares laid out like a controller, lit while held; a dot the D-pad moves one pixel a frame; a bar that crosses every 240 frames; A plays 440 Hz and B 880 Hz while held; Start adds one to a counter in the save chip and Select shows it as a row of blocks; a row shows the clock's seconds. Header code `CTPT`, which is our own and not a real game's. Leave 0xC4 to 0xC9 free.
-- [ ] **Step 3:** mGBA doesn't know our code, so the tests give the game its parts: `MgbaCore::fit_save_chip_and_clock(game_code: [u8; 4])`, called before `load_rom`, sets a 1 Mbit save chip and a clock for that code through mGBA's own config section `override.<code>`. Pinning the clock needs `MgbaCore::pin_clock(unix_seconds: i64)`. Both are compiled only for tests. The tests sit inside the crate so a plain `cargo test` runs them. Task 7 opens both to its example behind a `made-up-games` feature.
-- [ ] **Step 4:** Run `cargo test -p cartridge play_test_game`. Expected: pass. Commit: `test: add a made-up game that answers every key`
+- [x] **Step 1:** Failing tests with `MgbaCore`: each key lights only its own square; ten frames of Right move the dot ten pixels, and it stops at the edges; the bar is at a different place on each of 240 frames; the counter survives a new core with the save installed; A gives sound and no key gives silence; A and B sound different; the clock row changes when the clock is pinned a second later.
+- [x] **Step 2:** Write the game in ARM assembly, assembled with `clang -target armv4t-none-eabi`, and commit its words beside the source as `fixtures/homebrew` does. Mode 3. Ten squares laid out like a controller, lit while held; a dot the D-pad moves one pixel a frame; a bar that crosses every 240 frames; A plays 440 Hz and B 880 Hz while held; Start adds one to a counter in the save chip and Select shows it as a row of blocks; a row shows the clock's seconds. Header code `CTPT`, which is our own and not a real game's. Leave 0xC4 to 0xC9 free.
+- [x] **Step 3:** mGBA doesn't know our code, so the tests give the game its parts: `MgbaCore::fit_save_chip_and_clock(game_code: [u8; 4])`, called before `load_rom`, sets a 1 Mbit save chip and a clock for that code through mGBA's own config section `override.<code>`. Pinning the clock needs `MgbaCore::pin_clock(unix_seconds: i64)`. Both are compiled only for tests. The tests sit inside the crate so a plain `cargo test` runs them. Task 7 opens both to its example behind a `made-up-games` feature.
+- [x] **Step 4:** Run `cargo test -p cartridge play_test_game`. Expected: pass. Commit: `test: add a made-up game that answers every key`
 
 ### Task 4: One mGBA build for both apps
 
@@ -230,10 +230,10 @@ A throwaway, so Khallil can judge the look and movement on their own phone befor
 
 **Files:** `wireframes/iphone-companion/` only. Untracked, never committed.
 
-- [ ] **Step 1:** Build one web page for a phone screen that uses the desktop's materials, light and springs, with a made-up picture in place of the game: upright and sideways, all ten keys by touch, the tray following a finger, a suggestion arriving, hold to approve, pulling the cartridge down to load, a controller attaching and leaving, and all eight schemes.
-- [ ] **Step 2:** Check it at 393 × 852 and 852 × 393 in the browser pane, with Reduce Motion on and off.
-- [ ] **Step 3:** Publish it as a private artifact and give Khallil the link to open on an iPhone.
-- [ ] **Step 4: Stop until Khallil approves the look.** Write the approved sizes and any changed rule into the spec and `docs/design-language.md`, including the shelf's exception to "one cartridge on screen" and hold to approve. Commit those two: `docs(design): add the iPhone's controller, tray and shelf`
+- [x] **Step 1:** Build one web page for a phone screen that uses the desktop's materials, light and springs, with a made-up picture in place of the game: upright and sideways, all ten keys by touch, the tray following a finger, a suggestion arriving, hold to approve, pulling the cartridge down to load, a controller attaching and leaving, and all eight schemes.
+- [x] **Step 2:** Check it at 393 × 852 and 852 × 393 in the browser pane, with Reduce Motion on and off.
+- [x] **Step 3:** Publish it as a private artifact and give Khallil the link to open on an iPhone.
+- [x] **Step 4: Stop until Khallil approves the look.** Write the approved sizes and any changed rule into the spec and `docs/design-language.md`, including the shelf's exception to "one cartridge on screen" and hold to approve. Commit those two: `docs(design): add the iPhone's controller, tray and shelf`
 
 ### Task 10: Keys under a thumb
 
@@ -372,7 +372,7 @@ public struct SaveFiles: Sendable { public init(folder: URL)
 
 `GameCore` runs on one thread of its own. The session is told each screen refresh and its time, so tests drive it without a screen. The newest finished picture passes to the renderer through a triple buffer. Save files are checksummed and replaced whole, as ADR-0009 does on the desktop, left out of backups, with `completeUntilFirstUserAuthentication` protection.
 
-- [ ] **Step 1:** Failing package tests: a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
+- [ ] **Step 1:** Failing package tests: only normal speed makes sound, and faster play leaves nothing behind to be heard later, as on the desktop; a save written, then loaded, is equal; a flipped byte sets the file aside unchanged and reports it; `leaveForeground()` has both files on disk when it returns, and keys are empty; reopening continues on the same frame's picture; a moment for another game isn't loaded; `controllerLeft` pauses.
 - [ ] **Step 2:** Implement the session and files. Run `swift test --package-path ios/CartridgeKit --filter Session`. Expected: pass. Commit: `feat(ios): keep a game running and its save safe`
 
 ### Task 14: The app plays

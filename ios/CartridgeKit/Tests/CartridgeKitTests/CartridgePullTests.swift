@@ -191,7 +191,7 @@ private struct Dice: RandomNumberGenerator {
 
   // MARK: Where a finger finds it
 
-  @Test(arguments: Screen.all) func itsAreasAreLargeEnoughAndCoverNoKey(screen: Screen) {
+  @Test(arguments: Screen.every) func itsAreasAreLargeEnoughAndCoverNoKey(screen: Screen) {
     for scale in [0.85, 1, 1.2] {
       for lift in [0, 0.5, 1] {
         let layout = screen.layout(scale: scale, lift: lift)

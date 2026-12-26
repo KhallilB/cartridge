@@ -78,7 +78,8 @@ struct ControlsScreen: View {
       // The tests' own controller buttons lie along the top and bottom.
       .padding(isAttached ? PretendController.clearance : EdgeInsets())
     #endif
-    .background(.black)
+    // Beside it lies the camera's column on a folded iPhone Duo.
+    .background(.black, ignoresSafeAreaEdges: .vertical)
     .tint(.lead)
     .onAppear { isAtTitle = true }
   }

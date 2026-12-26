@@ -285,7 +285,8 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The round key's touch area ends where the D-pad's begins, so it sits above the D-pad and never beside it.
 - A and B split halfway between them. Within 9 points of the split, one thumb presses both.
 - The camera is the desktop's, 20 units back and tilted 0.4, so a key and its touch area line up.
-- Other screens follow the same rules at their own size. All 19 sizes checked, from 375 × 553 to 956 × 440, keep every touch area at 44 points or more with none overlapping.
+- Other screens follow the same rules at their own size. On an upright screen that is short for its width, the dock and the top row get smaller first. If that isn't enough, everything gets narrower, the game too, in the middle between the side edges. Beside a real controller the game keeps the whole width between them.
+- All 16 sizes checked, from 320 × 568 to 956 × 440, keep every touch area at 44 points or more with none overlapping. From 375 × 553 up, each direction of an upright D-pad has 44 as well. Among them are an iPhone Duo folded, 466 × 678, and open, 669 × 951. Folded, its camera and clock take 84 points on the right. Its edges when open aren't measured yet, so those were tried with three sets.
 - Turning the phone releases every key.
 
 ## Controls

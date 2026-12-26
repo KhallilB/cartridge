@@ -32,6 +32,16 @@ struct Screen: CustomTestStringConvertible {
     Screen(693, 320, Insets(leading: 43, bottom: 18, trailing: 43)),
   ]
   static let all = upright + sideways
+  /// Short for how wide they are: the shortest promised, and an iPhone Duo folded and open. Folded, its simulator has
+  /// the camera and the clock in a column of 84 points. How it is open isn't measured, so several edges are tried.
+  static let tight = [
+    Screen(375, 553, Insets(top: 20)), Screen(375, 553, Insets()), Screen(375, 553, Insets(top: 20, bottom: 34)),
+    Screen(466, 678, Insets(bottom: 34, trailing: 84)), Screen(466, 678, Insets()),
+    Screen(466, 678, Insets(top: 50, bottom: 34)),
+    Screen(669, 951, Insets(top: 82, bottom: 34)), Screen(669, 951, Insets()),
+    Screen(669, 951, Insets(top: 50, bottom: 34)),
+  ]
+  static let every = all + tight
 }
 
 private let settings: [(scale: Double, lift: Double)] = [0.85, 1, 1.2].flatMap { scale in
@@ -81,6 +91,10 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
       CGPoint(x: 300.1, y: 756.3), CGPoint(x: 185.3, y: 895.1)),
     (Screen.upright[1], 109.9, around(88.3, 546.2, 149.8, 149.8), CGPoint(x: 327.8, y: 527),
       CGPoint(x: 260.3, y: 559.9), CGPoint(x: 157.9, y: 643.1)),
+    (Screen.upright[0], 89.9, around(71.8, 461.9, 120.9, 120.9), CGPoint(x: 281.3, y: 446.5),
+      CGPoint(x: 226.8, y: 473), CGPoint(x: 134.8, y: 544.4)),
+    (Screen.upright[2], 119.1, around(91.6, 627.5, 156.5, 156.5), CGPoint(x: 326.3, y: 607.4),
+      CGPoint(x: 255.7, y: 641.8), CGPoint(x: 157.9, y: 754.1)),
   ])
   func theCartridgeIsSmallAndTheThumbsKeysStayWhereTheyWere(
     screen: Screen, cartridge: Double, dpad: CGRect, a: CGPoint, b: CGPoint, select: CGPoint
@@ -153,7 +167,30 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
-  @Test(arguments: Screen.all)
+  /// How wide everything is laid out: all there is between the edges, or as much as leaves the keys their size.
+  @Test(arguments: zip(Screen.tight, [332, 351.5, 298, 382, 466, 392.5, 601, 669, 628] as [CGFloat]))
+  func onAShortScreenEverythingIsNarrowerAndInTheMiddle(screen: Screen, width: CGFloat) {
+    let middle = (screen.safeArea.leading + screen.size.width - screen.safeArea.trailing) / 2
+    for (scale, lift) in settings {
+      let layout = screen.layout(scale: scale, lift: lift)
+      #expect(abs(layout.gameFrame.width - width) < 2, "\(layout.gameFrame)")
+      #expect(layout.dpad.radius * 2 / 3 >= 43.999, "a direction is \(layout.dpad.radius * 2 / 3)")
+      let parts = [
+        layout.gameFrame, layout.body, layout.sceneFrame, layout.dockFrame, layout.roundKey, layout.attachedGameFrame,
+      ]
+      #expect(parts.allSatisfy { abs($0.midX - middle) < 0.01 }, "\(parts)")
+      #expect(abs(layout.dpad.centre.x - layout.dpad.radius - 14 * width / 393 - layout.gameFrame.minX) < 1)
+    }
+  }
+
+  @Test(arguments: Screen.upright) func aScreenWithRoomIsUsedToItsEdges(screen: Screen) {
+    for layout in settings.map({ screen.layout(scale: $0.scale, lift: $0.lift) }) {
+      #expect(layout.gameFrame.minX == 0 && layout.gameFrame.width == screen.size.width)
+      #expect(layout.sceneFrame.minX == 0 && layout.sceneFrame.width == screen.size.width)
+    }
+  }
+
+  @Test(arguments: Screen.every)
   func everyAreaIsAtLeast44PointsAndNoneOverlap(screen: Screen) {
     for (scale, lift) in settings {
       let layout = screen.layout(scale: scale, lift: lift)
@@ -171,7 +208,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
-  @Test(arguments: Screen.all)
+  @Test(arguments: Screen.every)
   func gameKeepsThreeToTwoAndFitsTheSafeArea(screen: Screen) {
     for layout in settings.map({ screen.layout(scale: $0.scale, lift: $0.lift) }) {
       for game in [layout.gameFrame, layout.attachedGameFrame] {
@@ -185,7 +222,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
-  @Test(arguments: Screen.all)
+  @Test(arguments: Screen.every)
   func touchAreasSitOverWhatIsDrawn(screen: Screen) {
     for (scale, lift) in settings {
       let layout = screen.layout(scale: scale, lift: lift)
@@ -236,7 +273,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     #expect(sideways[1] > sideways[2] + 5)
   }
 
-  @Test(arguments: Screen.all)
+  @Test(arguments: Screen.every)
   func aRealControllersGameLeavesTheRestInSight(screen: Screen) {
     let layout = screen.layout()
     #expect(isApart(layout.attachedRoundKey, layout.attachedGameFrame))
@@ -258,7 +295,7 @@ private func around(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFl
     }
   }
 
-  @Test(arguments: Screen.all)
+  @Test(arguments: Screen.every)
   func tracesDontCrossOnTheirWayIntoTheDock(screen: Screen) {
     for (scale, lift) in settings {
       let scene = screen.layout(scale: scale, lift: lift).scene

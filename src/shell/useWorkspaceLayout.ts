@@ -1,4 +1,5 @@
 import {
+  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -75,17 +76,26 @@ export const isKeyboardInDrawer = () => {
   return focused?.matches(typing) || isInDrawerPopup(focused);
 };
 
+const isUsable = (opener: HTMLElement | null) =>
+  opener?.isConnected && !opener.closest("[hidden], [inert]");
+
 /** Hiding a pane would drop the focus inside it or on its resize handle, so hand it back. */
 function returnFocus(paneId: string, opener: HTMLElement | null, fallbackId: string) {
   const losing = [paneId, handleId(paneId)].some((id) =>
     document.getElementById(id)?.contains(document.activeElement),
   );
   if (!losing) return;
-  const usable = opener?.isConnected && !opener.closest("[hidden], [inert]");
-  (usable ? opener : document.getElementById(fallbackId))?.focus();
+  (isUsable(opener) ? opener : document.getElementById(fallbackId))?.focus();
 }
 
-export function useWorkspaceLayout(): WorkspaceLayout {
+/** Runs `run` once `tool` may go from view. `focusAfter` takes the focus if it had to ask. */
+export type LeaveTool = (
+  tool: ToolId,
+  run: () => void,
+  focusAfter: RefObject<HTMLElement | null>,
+) => void;
+
+export function useWorkspaceLayout(onLeave: LeaveTool = (_, run) => run()): WorkspaceLayout {
   const wide = useSyncExternalStore(onResize, () => window.innerWidth >= WIDE_MIN_PX);
   const [panes, setPanes] = useState<PaneState>(() => ({
     tool: "entities",
@@ -103,6 +113,18 @@ export function useWorkspaceLayout(): WorkspaceLayout {
 
   const { tool, drawer: drawerOpen } = panes;
   const dockOpen = wide ? panes.dockWide : panes.dockNarrow;
+  const latest = useRef({ panes, onLeave });
+  latest.current = { panes, onLeave };
+  const leaveTool = useCallback((run: () => void, focused: () => HTMLElement | null) => {
+    const { panes, onLeave } = latest.current;
+    if (!panes.drawer) return run();
+    const focusAfter = {
+      get current() {
+        return focused();
+      },
+    };
+    onLeave(panes.tool, run, focusAfter);
+  }, []);
 
   // A narrower window can hide the dock without anyone closing it.
   useLayoutEffect(() => {
@@ -112,31 +134,48 @@ export function useWorkspaceLayout(): WorkspaceLayout {
   const openTool = useCallback(
     (next: ToolId, { focus = false }: { readonly focus?: boolean } = {}) => {
       const from = focusedElement();
-      if (!from?.closest(`#${DRAWER_ID}`)) drawerOpener.current = from;
-      setPanes((prev) => ({ ...prev, tool: next, drawer: true, dockNarrow: false }));
-      if (focus || !wide) setFocusRequest({ paneId: DRAWER_ID });
+      const moves = focus || !wide;
+      const show = () => {
+        if (!from?.closest(`#${DRAWER_ID}`)) drawerOpener.current = from;
+        setPanes((prev) => ({ ...prev, tool: next, drawer: true, dockNarrow: false }));
+        if (moves) setFocusRequest({ paneId: DRAWER_ID });
+      };
+      if (latest.current.panes.tool === next) return show();
+      // What had focus may have been in the tool that is gone.
+      const stays = () => !moves && isUsable(from);
+      leaveTool(show, () => (stays() ? from : document.getElementById(DRAWER_ID)));
     },
-    [wide],
+    [wide, leaveTool],
   );
 
   const closeDrawer = useCallback(() => {
-    returnFocus(DRAWER_ID, drawerOpener.current, railButtonId(tool));
-    setPanes((prev) => ({ ...prev, drawer: false }));
-  }, [tool]);
+    const [opener, railButton] = [drawerOpener.current, railButtonId(tool)];
+    const close = () => {
+      returnFocus(DRAWER_ID, opener, railButton);
+      setPanes((prev) => ({ ...prev, drawer: false }));
+    };
+    leaveTool(close, () => (isUsable(opener) ? opener : document.getElementById(railButton)));
+  }, [tool, leaveTool]);
 
   const setDock = useCallback(
     (open: boolean) => {
-      if (open) dockOpener.current = focusedElement();
-      else returnFocus(DOCK_ID, dockOpener.current, DOCK_TOGGLE_ID);
+      if (!open) returnFocus(DOCK_ID, dockOpener.current, DOCK_TOGGLE_ID);
+      const from = focusedElement();
       if (wide) {
+        if (open) dockOpener.current = from;
         writeStored(DOCK_KEY, open ? "open" : "closed");
         setPanes((prev) => ({ ...prev, dockWide: open }));
         return;
       }
-      setPanes((prev) => ({ ...prev, dockNarrow: open, drawer: open ? false : prev.drawer }));
-      if (open) setFocusRequest({ paneId: DOCK_ID });
+      if (!open) return setPanes((prev) => ({ ...prev, dockNarrow: false }));
+      const show = () => {
+        dockOpener.current = from;
+        setPanes((prev) => ({ ...prev, dockNarrow: true, drawer: false }));
+        setFocusRequest({ paneId: DOCK_ID });
+      };
+      leaveTool(show, () => document.getElementById(DOCK_ID));
     },
-    [wide],
+    [wide, leaveTool],
   );
 
   return useMemo(

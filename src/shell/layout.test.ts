@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CHAT_MIN_PX, parseWidths, resolveWidths } from "./layout";
+import { CHAT_MIN_PX, hasFillRoom, parseWidths, resolveWidths } from "./layout";
 
 describe("resolveWidths", () => {
   it.each([
@@ -25,5 +25,15 @@ describe("parseWidths", () => {
 
   it("keeps the widths it understands and drops the rest", () => {
     expect(parseWidths('{"dock":420,"bytes":610,"gone":300}')).toEqual({ dock: 420, bytes: 610 });
+  });
+});
+
+describe("hasFillRoom", () => {
+  it("needs a wide and high enough space, and doesn't flicker around the limit", () => {
+    expect([hasFillRoom(848, 568, false), hasFillRoom(847, 900, false)]).toEqual([true, false]);
+    expect(hasFillRoom(1392, 567, false)).toBe(false);
+    // Once there is room, a few pixels less don't take it away.
+    expect([hasFillRoom(832, 552, true), hasFillRoom(831, 900, true)]).toEqual([true, false]);
+    expect(hasFillRoom(1392, 551, true)).toBe(false);
   });
 });

@@ -7,13 +7,15 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::adapters::gen3::events::{
-    list_map_events, map_events_schema, read_map_event, validate_map_configs, verify_map_groups,
-    MapEventsConfig,
+    list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
 };
 use crate::adapters::gen3::locate::{locate_map_fields, locate_record_fields};
 use crate::adapters::gen3::map::{list_maps, map_schema, read_map, MapTableConfig};
 use crate::adapters::gen3::map_look::{map_look, People};
 use crate::adapters::gen3::map_names::MapNames;
+use crate::adapters::gen3::map_people::{
+    map_events_schema, person_limits, stage_person, Fighters, MapPeople,
+};
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
     notes, outcome, party_limits, records_in_use, validate_outcome, FieldNames, FieldPictures,
@@ -225,6 +227,17 @@ impl Gen3Adapter {
         let people = tables.map_events.as_ref();
         let trainers = people.and_then(|p| tables.records.get(&p.linked_trainer_schema));
         MapNames::open(rom, maps, &self.profile.name_lists, trainers)
+    }
+
+    fn map_people<'a>(&'a self, rom: &'a [u8]) -> Option<MapPeople<'a>> {
+        let ctx = self.map_events_ctx().ok()?;
+        let names = self.map_names(rom, ctx.0);
+        Some(MapPeople::open(rom, &self.profile, ctx, names))
+    }
+
+    fn fighters(&self, rom: &[u8], schema_id: &str) -> Option<Fighters> {
+        let (maps, cfg, trainers) = self.map_events_ctx().ok()?;
+        (cfg.linked_trainer_schema == schema_id).then(|| Fighters::open(rom, maps, cfg, trainers))
     }
 
     pub fn profile(&self) -> &Gen3Profile {
@@ -469,15 +482,20 @@ impl GameAdapter for Gen3Adapter {
         only.pop().unwrap_or_default()
     }
 
-    /// Reads each table at most once: that is nearly all a note costs.
+    /// Reads each table and everyone on maps at most once: that is nearly all a note costs.
     fn notes_for_each(
         &self,
         rom: &[u8],
         changes: &[(&EntityRecord, &EntityRecord)],
     ) -> Vec<Vec<OutcomeNote>> {
         let mut in_use: BTreeMap<&str, OnceCell<Vec<EntityRecord>>> = BTreeMap::new();
-        let for_change = |(before, after): &(&EntityRecord, &EntityRecord)| {
+        let mut people = None;
+        let for_change = |&(before, after): &(&EntityRecord, &EntityRecord)| {
             let schema_id = &after.schema_id;
+            if schema_id == "map_events" {
+                let people = people.get_or_insert_with(|| self.map_people(rom));
+                return Some(people.as_mut()?.notes((before, after), changes));
+            }
             let (schema_id, table) = self.profile.tables.records.get_key_value(schema_id)?;
             let records = &*in_use.entry(schema_id).or_default();
             let read = |id: &EntityId| self.read_entity(rom, schema_id, id).ok();
@@ -669,37 +687,71 @@ impl GameAdapter for Gen3Adapter {
     }
 }
 
+/// What the views of one schema's records share.
+struct Links<'a> {
+    names: FieldNames<'a>,
+    pictures: FieldPictures<'a>,
+    /// Only for people on maps.
+    people: Option<MapPeople<'a>>,
+    /// Only for the records that those people link to.
+    fighters: Option<Fighters>,
+}
+
 impl Gen3Adapter {
-    fn field_links<'a>(
-        &'a self,
-        rom: &'a [u8],
-        schema_id: &str,
-    ) -> (FieldNames<'a>, FieldPictures<'a>) {
+    fn field_links<'a>(&'a self, rom: &'a [u8], schema_id: &str) -> Links<'a> {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
-        (
-            FieldNames::open(rom, &self.profile.name_lists, fields),
-            FieldPictures::open(rom, &self.profile.picture_sets, fields),
-        )
+        let is_people = schema_id == "map_events";
+        Links {
+            names: FieldNames::open(rom, &self.profile.name_lists, fields),
+            pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
+            people: is_people.then(|| self.map_people(rom)).flatten(),
+            fighters: self.fighters(rom, schema_id),
+        }
     }
 
     fn view_with(
         &self,
         rom: &[u8],
-        (names, pictures): &(FieldNames<'_>, FieldPictures<'_>),
+        links: &Links<'_>,
         schema_id: &str,
         id: &EntityId,
     ) -> Result<RecordView, AdapterError> {
         let record = self.read_entity(rom, schema_id, id)?;
         let table = self.profile.tables.records.get(schema_id);
         let party = table.and_then(|t| t.party.as_ref());
+        let limits = if schema_id == "map_events" {
+            let (maps, events, _) = self.map_events_ctx()?;
+            person_limits(rom, maps, events, &record)
+        } else {
+            party.map_or_else(BTreeMap::new, |p| party_limits(p, &record))
+        };
+        let (outcome, shared) = match &links.people {
+            Some(people) => (people.outcome(&record), people.shared(&record)),
+            None => (
+                table.and_then(|t| outcome(t, &links.names, &links.pictures, &record)),
+                links.fighters.as_ref().and_then(|f| f.shared(&record)),
+            ),
+        };
         Ok(RecordView {
-            names: names.of(&record),
-            limits: party.map_or_else(BTreeMap::new, |p| party_limits(p, &record)),
-            outcome: table.and_then(|t| outcome(t, names, pictures, &record)),
+            names: links.names.of(&record),
+            limits,
+            outcome,
             record,
-            shared: None,
+            shared,
         })
+    }
+
+    fn stage_person(&self, rom: &[u8], edit: &StagedEdit) -> Result<Vec<BytePatch>, AdapterError> {
+        let (maps, events, trainers) = self.map_events_ctx()?;
+        let schema = self.schemas.iter().find(|s| s.id == edit.schema_id);
+        let schema = schema.ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
+        let checked = |(field, patch): (&str, BytePatch)| {
+            reject_signature_overlap(&self.checks, field, patch.offset, &patch.bytes)?;
+            Ok(patch)
+        };
+        let patches = stage_person(rom, maps, events, schema, trainers, edit)?;
+        patches.into_iter().map(checked).collect()
     }
 
     /// Callers must have passed `verify_rom_bytes` for this ROM first.
@@ -708,9 +760,10 @@ impl Gen3Adapter {
         rom: &[u8],
         edit: &StagedEdit,
     ) -> Result<Vec<BytePatch>, AdapterError> {
-        if (edit.schema_id == "maps" && self.profile.tables.maps.is_some())
-            || (edit.schema_id == "map_events" && self.profile.tables.map_events.is_some())
-        {
+        if edit.schema_id == "map_events" {
+            return self.stage_person(rom, edit);
+        }
+        if edit.schema_id == "maps" && self.profile.tables.maps.is_some() {
             return Err(AdapterError::ConstraintViolation {
                 field: "*".into(),
                 message: "These records can't be changed".into(),
@@ -722,12 +775,7 @@ impl Gen3Adapter {
             .records
             .get(&edit.schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(edit.schema_id.clone()))?;
-        if edit.changes.is_empty() {
-            return Err(AdapterError::ConstraintViolation {
-                field: "*".into(),
-                message: "There is nothing to change".into(),
-            });
-        }
+        require_changes(edit)?;
         let idx = parse_entity_index(&edit.schema_id, &edit.id, table.count)?;
         let (start, end) = record_span(rom.len(), table, &edit.schema_id, idx)?;
         let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
@@ -929,6 +977,16 @@ impl Gen3Adapter {
         patches.sort_by_key(|p| p.offset);
         Ok(patches)
     }
+}
+
+pub(crate) fn require_changes(edit: &StagedEdit) -> Result<(), AdapterError> {
+    if edit.changes.is_empty() {
+        return Err(AdapterError::ConstraintViolation {
+            field: "*".into(),
+            message: "There is nothing to change".into(),
+        });
+    }
+    Ok(())
 }
 
 pub(crate) struct ResolvedParty {
@@ -1295,7 +1353,7 @@ fn build_schemas(profile: &Gen3Profile) -> Vec<EntitySchema> {
         schemas.push(map_schema(maps));
     }
     if let Some(ref events) = profile.tables.map_events {
-        schemas.push(map_events_schema(events));
+        schemas.push(map_events_schema(events, &profile.picture_sets));
     }
     schemas
 }
@@ -1657,7 +1715,7 @@ fn encode_profile_field(f: &ProfileField, val: &FieldValue) -> Result<Vec<u8>, A
     }
 }
 
-fn check_int_bounds(
+pub(crate) fn check_int_bounds(
     field: &str,
     val: i64,
     min: Option<i64>,
@@ -1901,8 +1959,8 @@ pub(crate) mod tests {
             .expect("list events");
         let battle_of = |event: &EntitySummary| {
             let event = adapter.read_entity(&rom, "map_events", &event.id);
-            match event.expect("read event").fields.get("linked_trainer_id") {
-                Some(FieldValue::Text(id)) if !id.is_empty() => format!("(trainer {id})"),
+            match event.expect("read event").fields.get("linked_trainer") {
+                Some(FieldValue::EntityRef(id)) => format!("(trainer {id})"),
                 _ => String::new(),
             }
         };
@@ -2501,7 +2559,7 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 10);
+        assert_eq!(named.len(), 11);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
             let in_game = list.table.as_ref().map(|table| table.count);

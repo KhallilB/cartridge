@@ -1,0 +1,270 @@
+import { useSyncExternalStore } from "react";
+import type { RecordEdit } from "../approvals/model";
+import type { FieldValue } from "../inspector/model";
+import type { PreviewRecord, RecordRef } from "../outcome/model";
+import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
+import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
+import type { Square } from "./look";
+import { type Lit, type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
+
+/** Someone or something on a map. `key` is its `markKey`. */
+export interface Pick {
+  readonly mapId: string;
+  readonly key: string;
+  /** Until they are on screen, when picked somewhere else than on the map. */
+  readonly bring?: boolean;
+}
+
+/** Someone on their way to another square, which changes nothing yet. */
+export interface Drag {
+  readonly key: string;
+  readonly from: Square;
+  readonly to: Square;
+  /** They left their square, and are moved also if they are dropped back on it. */
+  readonly away?: true;
+  /** Let go before it was known whether they can be moved. */
+  readonly dropped?: boolean;
+}
+
+export interface MapState {
+  readonly mapId: string | null;
+  /** Always on the open map. Only you change it. */
+  readonly pick: Pick | null;
+  /** "whole" keeps the whole map in view. Moving or zooming by hand makes it "free". */
+  readonly follow: "whole" | "free";
+  /** Where the camera rests, or is on its way to rest. Never a passing position. */
+  readonly camera: Camera | null;
+  /** The smallest zoom it can rest at here. */
+  readonly least: number;
+  /** Your unsaved changes. They outlast a new version and the map itself. */
+  readonly draft: readonly RecordEdit[];
+  /** How often they were discarded, which half-typed text goes by. */
+  readonly discards: number;
+  /** Whoever was saved last, and as which version. */
+  readonly saved: { readonly key: string; readonly as: number } | null;
+  /** Of whoever is picked. Undefined until it is read, and null when they can't be moved. */
+  readonly place: Place | null | undefined;
+  /** Always of whoever is picked. */
+  readonly drag: Drag | null;
+  /** Whether the map has whoever is picked as the game does, or as your changes do. */
+  readonly showing: "now" | "after";
+  /** What the values pointed at in the editor are on the map. */
+  readonly lit: readonly Lit[];
+  /** Whether whoever is picked is pointed at on the map. */
+  readonly pointed: boolean;
+  /** Whether the map is to fill the window. Another map can open in it. */
+  readonly full: boolean;
+}
+
+export type MapAction =
+  | { readonly type: "openMap"; readonly mapId: string | null }
+  | { readonly type: "pick"; readonly pick: Pick }
+  | { readonly type: "clearPick" }
+  | {
+      readonly type: "change";
+      readonly ref: RecordRef;
+      readonly field: string;
+      readonly value: FieldValue;
+      /** What the game has, which is no change. */
+      readonly base: FieldValue | undefined;
+    }
+  | { readonly type: "discard" }
+  | {
+      readonly type: "saved";
+      readonly edits: readonly RecordEdit[];
+      readonly saved: NonNullable<MapState["saved"]>;
+    }
+  /** A newer version was read, which may already have some of the changes. */
+  | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
+  | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
+  | { readonly type: "dragStart"; readonly key: string; readonly from: Square }
+  | { readonly type: "dragTo"; readonly to: Square }
+  | { readonly type: "dragEnd" }
+  | { readonly type: "dragCancel" }
+  | { readonly type: "nudge"; readonly dx: number; readonly dy: number }
+  | { readonly type: "show"; readonly showing: MapState["showing"] }
+  | { readonly type: "light"; readonly lit: MapState["lit"] }
+  | { readonly type: "pointAt"; readonly on: boolean }
+  | { readonly type: "fill"; readonly full: boolean }
+  | { readonly type: "follow"; readonly follow: MapState["follow"] }
+  | {
+      readonly type: "rest";
+      readonly mapId: string;
+      readonly camera: Camera;
+      readonly least: number;
+    };
+
+export interface MapStore {
+  getSnapshot(): MapState;
+  subscribe(listener: () => void): () => void;
+  dispatch(action: MapAction): void;
+}
+
+const CLOSED: MapState = {
+  mapId: null,
+  pick: null,
+  follow: "whole",
+  camera: null,
+  least: ZOOM_MIN,
+  draft: [],
+  discards: 0,
+  saved: null,
+  place: undefined,
+  drag: null,
+  showing: "after",
+  lit: [],
+  pointed: false,
+  full: false,
+};
+
+const withDraft = (state: MapState, draft: MapState["draft"]): MapState =>
+  draft === state.draft ? state : { ...state, draft };
+const show = (state: MapState, showing: MapState["showing"]): MapState =>
+  showing === state.showing ? state : { ...state, showing };
+/** What you change is what you see. */
+const withChange = (state: MapState, draft: MapState["draft"]): MapState =>
+  withDraft(show(state, "after"), draft);
+
+const withDrag = (state: MapState, drag: Drag | null): MapState =>
+  drag === state.drag ? state : { ...state, drag };
+/** The place of whoever is picked, while they can be moved. */
+export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
+
+/** Writes the drag into the draft, once it is known which values that takes. */
+function finish(state: MapState): MapState {
+  const { drag, draft } = state;
+  if (!drag || (!drag.away && sameSquare(drag.from, drag.to))) return withDrag(state, null);
+  if (state.place === undefined) return withDrag(state, { ...drag, dropped: true });
+  const place = freePlace(state);
+  const left = withDrag(state, null);
+  return place ? withChange(left, moveTo(draft, place, drag.to)) : left;
+}
+
+export function mapReducer(state: MapState, action: MapAction): MapState {
+  switch (action.type) {
+    case "openMap":
+      return {
+        ...(action.mapId === state.mapId ? state : CLOSED),
+        mapId: action.mapId,
+        pick: null,
+        draft: state.draft,
+        discards: state.discards,
+        saved: state.saved,
+        place: undefined,
+        drag: null,
+        showing: "after",
+        full: state.full && action.mapId !== null,
+      };
+    case "pick": {
+      const { pick } = action;
+      const isSame = pick.key === state.pick?.key && pick.mapId === state.mapId;
+      if (isSame) return { ...state, pick };
+      return { ...mapReducer(state, { type: "openMap", mapId: pick.mapId }), pick };
+    }
+    case "clearPick":
+      return { ...state, pick: null, place: undefined, drag: null, showing: "after" };
+    case "change":
+      return withChange(
+        state,
+        mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
+      );
+    case "discard":
+      return { ...state, draft: [], discards: state.discards + 1, drag: null, showing: "after" };
+    case "saved":
+      return {
+        ...withChange(state, withoutSaved(state.draft, action.edits)),
+        saved: action.saved,
+      };
+    case "rebase":
+      return withDraft(state, rebaseEdits(state.draft, action.now));
+    case "place": {
+      // Whoever was picked before can still report.
+      if (action.key !== state.pick?.key) return state;
+      const next = { ...state, place: action.place };
+      const { drag } = next;
+      if (!drag || next.place === undefined) return next;
+      const place = freePlace(next);
+      if (!place) return withDrag(next, null);
+      const held = { ...drag, to: nearest(place, drag.to) };
+      return drag.dropped ? finish({ ...next, drag: held }) : withDrag(next, held);
+    }
+    case "dragStart": {
+      const { key, from } = action;
+      const isReady = key === state.pick?.key && (state.place === undefined || freePlace(state));
+      return isReady ? withDrag(state, { key, from, to: from }) : state;
+    }
+    case "dragTo": {
+      const { drag, place } = state;
+      if (!drag || drag.dropped) return state;
+      const to = place ? nearest(place, action.to) : action.to;
+      return sameSquare(to, drag.to) ? state : withDrag(state, { ...drag, to, away: true });
+    }
+    case "dragEnd":
+      return finish(state);
+    case "dragCancel":
+      return withDrag(state, null);
+    case "nudge": {
+      const { draft, showing } = state;
+      const place = freePlace(state);
+      if (!place || state.drag) return state;
+      // From where they are seen, which is not where the changes put them on Now.
+      const at = standsAt(place, showing === "now" ? [] : draft);
+      const to = nearest(place, { x: at.x + action.dx, y: at.y + action.dy });
+      return sameSquare(at, to) ? state : withChange(state, moveTo(draft, place, to));
+    }
+    case "show":
+      return show(state, action.showing);
+    case "light":
+      return `${action.lit}` === `${state.lit}` ? state : { ...state, lit: action.lit };
+    case "pointAt":
+      return action.on === state.pointed ? state : { ...state, pointed: action.on };
+    case "fill": {
+      // Without a map there is nothing to fill it with.
+      const full = action.full && state.mapId !== null;
+      return full === state.full ? state : { ...state, full };
+    }
+    case "follow":
+      return state.follow === action.follow ? state : { ...state, follow: action.follow };
+    case "rest": {
+      // A map that is closing can still report, after another was opened.
+      if (action.mapId !== state.mapId) return state;
+      const { camera, least } = action;
+      // Only the whole map rests that far out, however it got there.
+      const follow = camera.zoom < ZOOM_MIN ? "whole" : state.follow;
+      const same = follow === state.follow && least === state.least;
+      return same && sameCamera(camera, state.camera) ? state : { ...state, camera, least, follow };
+    }
+  }
+}
+
+/** What Escape does next, one step for each press. Null when the panel is all that is left. */
+export function escapeStep({ drag, full, pick }: MapState): MapAction | null {
+  if (drag) return { type: "dragCancel" };
+  if (full) return { type: "fill", full: false };
+  return pick && { type: "clearPick" };
+}
+
+export function createMapStore(): MapStore {
+  let state = CLOSED;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    dispatch(action) {
+      const next = mapReducer(state, action);
+      // Some are asked for on every frame, and mostly change nothing.
+      if (next === state) return;
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+/** One part of the state. Only a change to that part draws again. */
+export const useMapState = <T>(store: MapStore, part: (state: MapState) => T): T =>
+  useSyncExternalStore(store.subscribe, () => part(store.getSnapshot()));

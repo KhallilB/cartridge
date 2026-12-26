@@ -3,6 +3,7 @@ pub(crate) mod locate;
 pub mod map;
 pub(crate) mod map_look;
 pub(crate) mod map_names;
+pub(crate) mod map_people;
 pub mod names;
 pub mod outcome;
 pub mod pictures;

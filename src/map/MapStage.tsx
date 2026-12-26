@@ -1,0 +1,708 @@
+import {
+  type KeyboardEvent,
+  type MouseEvent,
+  type Ref,
+  type RefObject,
+  useImperativeHandle,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import type { PictureSource, Pictures } from "../outcome/usePictures";
+import { prefersReducedMotion } from "../ui/motionPreference";
+import { SPRINGS } from "../ui/springs";
+import { MapMarks } from "./MapMarks";
+import {
+  type Camera,
+  type Motion,
+  type Rect,
+  ZOOM_MIN,
+  around,
+  fitWhole,
+  grow,
+  hasRoom,
+  keepOnMap,
+  mapCorner,
+  middle,
+  nearestOnMap,
+  overlaps,
+  pan,
+  restAt,
+  reveal,
+  sameCamera,
+  sameRect,
+  seen,
+  settleZoom,
+  shift,
+  snap,
+  squareRect,
+  stepCamera,
+  stepZoom,
+  toMap,
+  toSquare,
+  zoomAt,
+} from "./camera";
+import { type Carry, watchPress } from "./carry";
+import { watchHand } from "./hand";
+import { SPRITE_ROOM, markRect, marksArea, marksUnder } from "./hit";
+import { type MapLook, type MapMark, type Square, markKey } from "./look";
+import { type DecodedMapImage, METATILE_PX } from "./mapModel";
+import { type Drag, type MapState, type MapStore, freePlace } from "./mapStore";
+import {
+  RINGS_PX,
+  type Scene,
+  composeScene,
+  paintArt,
+  paintMap,
+  watchColour,
+  watchDensity,
+} from "./paint";
+import { type Sides, sameSquare, standsAt } from "./place";
+import { SpriteSets, type Sprites, createSprites } from "./sprites";
+import { type Walk, isOnPath, standStill, stepWalk, takePath } from "./walk";
+
+const FIT_PAD = 8;
+/** How long after the last wheel event the hand counts as gone. */
+const LET_GO_MS = 150;
+/** How long the wheel may turn during a pinch before it counts as over, if the fingers don't move. */
+const LOST_MS = 2000;
+/** How many pixels of a pan sideways can count against a scroll down that follows it. */
+const MAX_LEAD = 100;
+const NO_MARKS: readonly MapMark[] = [];
+const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
+const KEYS = Object.keys(ARROWS);
+
+/** Where the camera shows things, as other things can float over the stage. */
+export interface MapSpace {
+  /** The parts that nothing covers. The one that shows the map largest is used. */
+  readonly clear: readonly Rect[];
+  /** Whether that is in a filled window. */
+  readonly full: boolean;
+  /** What floats over the stage, and hides whoever is under it. */
+  readonly covered: readonly Rect[];
+}
+type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "showing"> & {
+  readonly art: HTMLCanvasElement;
+};
+interface StageParts {
+  readonly canvas: HTMLCanvasElement;
+  readonly box: HTMLElement;
+  /** The buttons over the marks. They move with the map. */
+  readonly layer: HTMLElement;
+  readonly sprites: Sprites;
+  /** All of the stage, unless its owner says otherwise. */
+  readonly space?: RefObject<MapSpace | null> | undefined;
+  /** What the stage asks of its owner, always the latest. */
+  readonly owner: RefObject<Pick<MapStageProps, "canMove" | "onPick">>;
+}
+
+/** Owns what moves: the camera and its frame loop. React only hears where it comes to rest. */
+function createStage(parts: StageParts, store: MapStore, mapId: string) {
+  const { canvas, box, layer, sprites, space, owner } = parts;
+  let given: Shown | null = null;
+  let scene: Scene | null = null;
+  let area: Rect | null = null;
+  /** Marks or sprites are on their way, so there is more room for now. */
+  let waits = false;
+  let focusedKey: string | null = null;
+  let map: Rect = { x: 0, y: 0, w: 0, h: 0 };
+  let clear: Rect = map;
+  /** Of the canvas, which goes on under what floats over it. */
+  let size: Pick<Rect, "w" | "h"> = map;
+  let density = 1;
+  let full = false;
+  /** Where the last switch to or from a filled window came from, for as long as nothing moved. */
+  let came: { readonly from: Camera; readonly to: Camera } | null = null;
+  let target: Camera | null = null;
+  /** To be shown once the stage has a size, if they are still picked by then. */
+  let wanted: MapMark | null = null;
+  let motion: Motion | null = null;
+  let shown: Camera | null = null;
+  let raf = 0;
+  let last: number | null = null;
+  let hand: ReturnType<typeof setTimeout> | undefined;
+  /** Moved by hand, and not yet at rest. */
+  let loose = false;
+  /** Fingers are known to be down, so a pause is not the end. */
+  let pinching = false;
+  let lost: ReturnType<typeof setTimeout> | undefined;
+  /** How much more a pan has gone a way the map can move than a way it can't. */
+  let lead = 0;
+  let anchor = { x: 0, y: 0 };
+  /** As the store last had it. */
+  let moving: Drag | null = null;
+  /** The pointer that leads it, and how far that is from their square, as a head can be. */
+  let grip: { x: number; y: number; readonly by: Square } | null = null;
+  let walk: Walk | null = null;
+  /** The side that was painted last, to tell when it changes. */
+  let side: MapStageProps["showing"] = "after";
+  /** Where a pointer is over the map, which also counts while it rests and they walk. */
+  let pointer: { readonly x: number; readonly y: number } | null = null;
+  let { lit } = store.getSnapshot();
+
+  const whole = () => fitWhole(map, clear, FIT_PAD);
+  const least = () => Math.min(ZOOM_MIN, whole().zoom);
+  const isWhole = () => store.getSnapshot().follow === "whole";
+  /** Where the camera may go: the map, and any heads and rings past it, but not from the whole map. */
+  const room = (zoom: number): Rect => {
+    if (isWhole()) return map;
+    // While the marks aren't known, someone may stand at any edge.
+    if (!given?.look && !given?.unread) return grow(map, SPRITE_ROOM);
+    return area ? around(map, grow(area, RINGS_PX / zoom)) : map;
+  };
+  const keep = (next: Camera) => keepOnMap(next, map, clear, room(next.zoom));
+
+  /** Works out what to draw, when that changes and not on every frame. */
+  const compose = () => {
+    if (!given) return;
+    const { art, look, unread, pickedKey, showing = "after" } = given;
+    const key = moving?.key ?? pickedKey;
+    const shown = look?.marks.find((mark) => markKey(mark) === key);
+    // Someone who is dragged is picked, though that may not have been drawn yet.
+    const { sides } = given;
+    const { now, after } =
+      sides && markKey(sides.now) === key ? sides : { now: shown, after: shown };
+    const marks = (look?.marks ?? NO_MARKS).map((mark) =>
+      moving && mark === shown ? { ...mark, ...after, ...moving.to } : mark,
+    );
+    const to = moving?.to ?? after;
+    // A copy, as on Now whoever is picked is that very mark.
+    const move = now && to && !sameSquare(now, to) ? { ghost: { ...now }, to } : undefined;
+    const find = (key: string | null) => marks.find((mark) => markKey(mark) === key);
+    const focused = find(focusedKey);
+    if (!focused) focusedKey = null;
+    // The ghost comes first, as the sprite that is kept until the next is read is the last one.
+    const all = move ? [move.ghost, ...marks] : marks;
+    const known = sprites.of(all);
+    const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
+    area = marksArea(all, known, isWaiting);
+    waits = look ? all.some(isWaiting) : !unread;
+    const picked = find(key);
+    scene = composeScene(art, look && { ...look, marks }, known, picked, focused, move);
+    if (!picked || !key) walk = null;
+    else {
+      if (walk?.key !== key) walk = standStill(key, picked);
+      const path = move && !moving ? { from: move.ghost, to: move.to } : null;
+      if (!isOnPath(walk, path))
+        walk = takePath(walk, showing === side ? null : path, showing === "now");
+    }
+    side = showing;
+  };
+  const draw = () => {
+    if (!scene || !motion) return;
+    shown = snap(seen(motion), clear, density);
+    const { picked } = scene;
+    const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
+    paintMap(canvas, scene, shown, clear, density, lag ?? undefined, lit, size);
+  };
+  /** One step of whoever is picked towards their square. Says whether they are still on the way. */
+  const goOn = (dt: number) => {
+    const picked = scene?.picked;
+    if (!walk || !picked) return false;
+    const spring = moving && !moving.dropped ? SPRINGS.press : SPRINGS.land;
+    walk = stepWalk(walk, picked, spring, dt, prefersReducedMotion());
+    return !walk.x.settled || !walk.y.settled;
+  };
+  const tick = (now: number) => {
+    raf = 0;
+    if (!motion || !target) return;
+    const dt = last === null ? 1 / 60 : (now - last) / 1000;
+    motion = stepCamera(motion, target, dt, prefersReducedMotion());
+    const walks = goOn(dt);
+    draw();
+    const goesOn = walks || motion.some((one) => !one.settled);
+    last = goesOn ? now : null;
+    if (goesOn) wake();
+    // The map can move under a pointer that doesn't.
+    steer();
+    point();
+  };
+  const wake = () => {
+    if (raf === 0) raf = requestAnimationFrame(tick);
+  };
+  /** Puts the buttons where the camera will rest, so a browser scrolls nothing to show one. */
+  const turn = (next: Camera) => {
+    target = next;
+    const { x, y } = mapCorner(next, clear);
+    layer.style.transform = `translate(${x}px, ${y}px) scale(${next.zoom})`;
+  };
+  /** Bends the movement towards `next`, which is where the camera will rest. */
+  const aim = (next: Camera) => {
+    turn(next);
+    store.dispatch({ type: "rest", mapId, camera: next, least: least() });
+    if (motion) return wake();
+    motion = restAt(next);
+    draw();
+  };
+  const free = () => store.dispatch({ type: "follow", follow: "free" });
+  const zoomTo = (zoom: number, { x, y }: typeof anchor) => {
+    if (!target) return;
+    const next = zoomAt(target, clear, x, y, zoom - target.zoom);
+    aim(zoom < ZOOM_MIN ? whole() : keep(next));
+  };
+  /** The fingers of a pinch are there, or known to be gone. */
+  const found = () => {
+    clearTimeout(lost);
+    lost = undefined;
+  };
+  /** After a pan or a pinch: rests at the nearest sharp zoom, around the same spot. */
+  const letGo = () => {
+    clearTimeout(hand);
+    found();
+    pinching = false;
+    lead = 0;
+    if (!loose || !target) return;
+    loose = false;
+    zoomTo(settleZoom(target.zoom, least()), anchor);
+  };
+  const hold = () => {
+    clearTimeout(hand);
+    loose = true;
+    if (!pinching) hand = setTimeout(letGo, LET_GO_MS);
+    free();
+    wake();
+  };
+
+  /** Follows the hand at once, and takes along any movement under way. */
+  const panBy = (dx: number, dy: number) => {
+    // The end of a pinch can go missing, which would otherwise keep the wheel for good.
+    if (pinching) lost ??= setTimeout(letGo, LOST_MS);
+    // A pan can start before a pinch has come to rest.
+    if (!pinching && target && target.zoom !== store.getSnapshot().camera?.zoom) letGo();
+    const next = target && pan(target, map, clear, dx, dy, room(target.zoom));
+    if (!next || !target || !motion) return;
+    const { cx, cy, zoom } = target;
+    motion = shift(motion, (next.cx - cx) * zoom, (next.cy - cy) * zoom);
+    turn(next);
+    hold();
+  };
+  const pinch = (by: number, clientX: number, clientY: number, held: boolean) => {
+    // WebKit sends no wheel for a pinch it reports itself, so that one is over.
+    if (pinching && !held) letGo();
+    pinching = held;
+    found();
+    if (!motion) return;
+    const now = seen(motion);
+    const at = canvas.getBoundingClientRect();
+    // Beside the map there is nothing to hold on to, and zooming there would push it away.
+    anchor = nearestOnMap(now, map, clear, clientX - at.left, clientY - at.top);
+    const next = zoomAt(now, clear, anchor.x, anchor.y, now.zoom * (by - 1), least());
+    if (next.zoom === now.zoom) return;
+    turn(next);
+    motion = restAt(next);
+    hold();
+  };
+
+  /** Merely reaching an edge doesn't count, and nor does a stray step halfway through a pan. */
+  const takes = (dx: number, dy: number) => {
+    if (pinching || !target) return pinching;
+    const { across, down } = hasRoom(target, map, clear, room(target.zoom));
+    const further = Math.abs(dx) - Math.abs(dy);
+    const goes = further > 0 ? across : down;
+    const strays = !goes && loose && lead >= 0;
+    const step = Math.abs(further);
+    lead = goes ? Math.min(MAX_LEAD, Math.max(0, lead) + step) : lead - step;
+    return goes || strays;
+  };
+
+  const squareAt = (clientX: number, clientY: number) => {
+    const at = canvas.getBoundingClientRect();
+    return shown && toSquare(shown, clear, clientX - at.left, clientY - at.top);
+  };
+  /** Where someone is painted, in squares. */
+  const paintedAt = (mark: MapMark): Square =>
+    walk && mark === scene?.picked ? { x: walk.x.value, y: walk.y.value } : mark;
+  /** Who is painted there. The ghost is below them all, and stands for whoever is picked. */
+  const marksAt = (clientX: number, clientY: number) => {
+    if (!shown || !scene) return [];
+    const { marks, picked, move } = scene;
+    const at = canvas.getBoundingClientRect();
+    const point = toMap(shown, clear, clientX - at.left, clientY - at.top);
+    const under = marksUnder(
+      move ? [move.ghost, ...marks] : marks,
+      scene.sprites,
+      point,
+      paintedAt,
+    );
+    return picked && under.includes(picked) ? under.filter((mark) => mark !== move?.ghost) : under;
+  };
+  /** Tells whether whoever is picked is pointed at. Focus on their button counts as much. */
+  const point = () => {
+    const { picked, move } = scene ?? {};
+    const isUnder = () => {
+      const under = pointer ? marksAt(pointer.x, pointer.y) : [];
+      // They are painted over everyone, and their ghost under everyone.
+      return under.some((mark) => mark === picked) || (under[0] && under[0] === move?.ghost);
+    };
+    const on = picked && (moving !== null || markKey(picked) === focusedKey || isUnder());
+    store.dispatch({ type: "pointAt", on: Boolean(on) });
+  };
+  const onPoint = ({ clientX, clientY }: PointerEvent) => {
+    pointer = { x: clientX, y: clientY };
+    point();
+  };
+  const onLeave = () => {
+    pointer = null;
+    point();
+  };
+  canvas.addEventListener("pointermove", onPoint);
+  canvas.addEventListener("pointerleave", onLeave);
+  /** Asks for the square under the pointer, or under the nearest point of the stage. */
+  const steer = () => {
+    if (!grip) return;
+    const { left, top } = canvas.getBoundingClientRect();
+    const x = Math.min(left + size.w - 1, Math.max(left, grip.x));
+    const y = Math.min(top + size.h - 1, Math.max(top, grip.y));
+    const at = squareAt(x, y);
+    if (!at) return;
+    const within = (to: number, size: number) => Math.min(size / METATILE_PX - 1, Math.max(0, to));
+    const to = { x: within(at.x - grip.by.x, map.w), y: within(at.y - grip.by.y, map.h) };
+    store.dispatch({ type: "dragTo", to });
+  };
+  /** Takes whoever was pressed along, picked first if they aren't. Null when they can't come. */
+  const carryMark = (key: string, x: number, y: number, by: Square): Carry | null => {
+    // Text half typed in a box gives way, and Escape and the arrows are for the map from here on.
+    canvas.focus({ preventScroll: true });
+    const mark = given?.look?.marks.find((mark) => markKey(mark) === key);
+    if (!mark) return null;
+    if (store.getSnapshot().pick?.key !== key) owner.current?.onPick(mark);
+    // Picking them can have put someone else's changes away, or asks first and picks nobody yet.
+    store.dispatch({ type: "dragStart", key, from: { x: mark.x, y: mark.y } });
+    if (store.getSnapshot().drag?.key !== key) return null;
+    grip = { x, y, by };
+    const drop = (type: "dragEnd" | "dragCancel") => () => {
+      grip = null;
+      store.dispatch({ type });
+    };
+    return {
+      move(x, y) {
+        if (grip) Object.assign(grip, { x, y });
+        steer();
+      },
+      end: drop("dragEnd"),
+      cancel: drop("dragCancel"),
+    };
+  };
+  const carryMap = (startX: number, startY: number): Carry => {
+    let at = { x: startX, y: startY };
+    return {
+      move(x, y) {
+        panBy(at.x - x, at.y - y);
+        at = { x, y };
+      },
+      end: letGo,
+      cancel: letGo,
+    };
+  };
+  /** Whoever is picked is painted over the rest. Someone below another is picked with a click. */
+  const press = watchPress(canvas, ({ clientX: x, clientY: y }) => {
+    const { pick, place } = store.getSnapshot();
+    // Nobody is where the ghost is, so only someone else there can be taken along.
+    const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
+    const mark = under.find((mark) => markKey(mark) === pick?.key) ?? under[0];
+    const at = squareAt(x, y);
+    const isFree = place === undefined || freePlace(store.getSnapshot());
+    const isPicked = mark && markKey(mark) === pick?.key;
+    if (!mark || !at || !owner.current?.canMove(mark) || (isPicked && !isFree))
+      return () => carryMap(x, y);
+    // On the way somewhere, they are taken from where they are, or where they will be.
+    const from = sameSquare(at, mark) ? mark : paintedAt(mark);
+    const by = { x: at.x - Math.round(from.x), y: at.y - Math.round(from.y) };
+    return () => carryMark(markKey(mark), x, y, by);
+  });
+
+  /** After a new size or version: keeps your view, or fits the whole map again. */
+  const place = () => {
+    if (!scene || !clear.w || !clear.h) return;
+    letGo();
+    const held = target ?? store.getSnapshot().camera;
+    aim(isWhole() || !held ? whole() : keep(held));
+    if (wanted) bring(wanted);
+  };
+  /** Where the whole map is shown largest. */
+  const clearest = () => {
+    const all = { x: 0, y: 0, w: box.clientWidth, h: box.clientHeight };
+    const zoomIn = (part: Rect) => fitWhole(map, part, FIT_PAD).zoom;
+    const larger = (a: Rect, b: Rect) => zoomIn(b) - zoomIn(a) || b.w * b.h - a.w * a.h;
+    return [...(space?.current?.clear ?? [all])].sort(larger)[0] ?? all;
+  };
+  const measure = () => {
+    const [w, h] = [box.clientWidth, box.clientHeight];
+    if (!w || !h) return press.cancel();
+    const [best, turns] = [clearest(), (space?.current?.full ?? false) !== full];
+    const isSame = sameRect(best, clear) && !turns;
+    size = { w, h };
+    // Only the canvas has another size, so nothing on it moves.
+    if (isSame && density === (window.devicePixelRatio || 1)) return draw();
+    const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
+    const wasSeen =
+      picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
+    const from = target;
+    // Seen where it was, now around another middle, so it goes on from there.
+    const [was, is] = [middle(clear), middle(best)];
+    motion = motion && shift(motion, is.x - was.x, is.y - was.y);
+    if (turns) {
+      full = !full;
+      if (came && sameCamera(target, came.to)) target = came.from;
+    }
+    clear = best;
+    density = window.devicePixelRatio || 1;
+    place();
+    // Whoever is being edited stays in view, unless you had moved the map off them.
+    if (wasSeen) bring(picked);
+    came = turns && from && target ? { from, to: target } : null;
+  };
+  const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+  sizes?.observe(box);
+  const watches = [
+    watchDensity(measure),
+    watchColour(canvas, draw),
+    watchHand(box, { takes, pan: panBy, pinch, letGo }),
+  ];
+  measure();
+
+  const refresh = (resized = false) => {
+    const waited = waits;
+    compose();
+    point();
+    // The extra room is gone. A hand still on the map gets there when it lets go.
+    if (resized || (waited && !waits && !loose)) place();
+    else wake();
+  };
+  const bring = (mark: MapMark, sprites = scene?.sprites) => {
+    letGo();
+    wanted = target ? null : mark;
+    // Everyone is already in view on the whole map, which must stay whole.
+    if (!target || !sprites || isWhole()) return;
+    const painted = grow(markRect(mark, sprites), RINGS_PX / target.zoom);
+    // The square comes last, as it counts most when not all of it fits.
+    aim(reveal(reveal(target, painted, clear), squareRect(mark), clear));
+  };
+  /** Whoever is picked, where your changes put them. The map itself hears of those later. */
+  const movedMark = (): MapMark | null => {
+    const { place, draft, pick } = store.getSnapshot();
+    const mark = given?.look?.marks.find((mark) => markKey(mark) === pick?.key);
+    return place && mark ? { ...mark, ...standsAt(place, draft) } : null;
+  };
+  const isCovered = (mark: MapMark) => {
+    if (!target) return false;
+    const { x, y } = mapCorner(target, clear);
+    const box = METATILE_PX * target.zoom;
+    const at = { x: x + mark.x * box, y: y + mark.y * box, w: box, h: box };
+    return space?.current?.covered.some((over) => overlaps(at, over)) ?? false;
+  };
+  const unsubscribe = store.subscribe(() => {
+    const { drag, lit: next } = store.getSnapshot();
+    if (next !== lit) wake();
+    lit = next;
+    if (drag === moving) return;
+    moving = drag;
+    refresh();
+    // Dropped under the editor or the chat, they would be gone from sight.
+    const mark = drag ? null : movedMark();
+    if (mark && isCovered(mark)) bring(mark, sprites.of([mark]));
+  });
+
+  return {
+    show(next: Shown) {
+      const { width: w, height: h } = next.art;
+      const resized = map.w !== w || map.h !== h;
+      given = next;
+      if (wanted && markKey(wanted) !== next.pickedKey) wanted = null;
+      map = { x: 0, y: 0, w, h };
+      if (resized && box.clientWidth) clear = clearest();
+      refresh(resized);
+    },
+    /** Keeps the whole map in view, or stops doing so. Nothing else rests below half a step. */
+    follow(asked: boolean) {
+      letGo();
+      // Off its place, it goes back there first.
+      const on = asked || (isWhole() && !sameCamera(target, whole()));
+      if (on) store.dispatch({ type: "follow", follow: "whole" });
+      else if (target && target.zoom >= ZOOM_MIN) free();
+      if (on && target) aim(whole());
+    },
+    zoom(by: 1 | -1) {
+      letGo();
+      if (!target) return;
+      free();
+      const middle = { x: clear.x + clear.w / 2, y: clear.y + clear.h / 2 };
+      zoomTo(stepZoom(target.zoom, by, least()), middle);
+    },
+    /** A quarter of what is in view, each time. */
+    nudge([across, down]: readonly [number, number]) {
+      letGo();
+      if (!target) return;
+      const [dx, dy] = [(across * clear.w) / 4, (down * clear.h) / 4];
+      const next = pan(target, map, clear, dx, dy, room(target.zoom));
+      if (!next) return;
+      free();
+      aim(next);
+    },
+    /** Moves whoever is picked by a square. Says whether they can be moved at all. */
+    step([dx, dy]: readonly [number, number]) {
+      if (!freePlace(store.getSnapshot())) return false;
+      // The pointer says where they go.
+      if (moving) return true;
+      store.dispatch({ type: "nudge", dx, dy });
+      const moved = movedMark();
+      if (moved) bring(moved, sprites.of([moved]));
+      return true;
+    },
+    measure,
+    reveal: (mark: MapMark) => bring(mark),
+    wasDrag: press.wasDrag,
+    refresh: () => refresh(),
+    /** Rings what the keyboard is on and brings it into view, but not again for a window's return. */
+    focus(mark: MapMark | null) {
+      const key = mark && markKey(mark);
+      if (key === focusedKey) return;
+      focusedKey = key;
+      refresh();
+      if (mark) bring(mark);
+    },
+    squareAt,
+    marksAt,
+    stop() {
+      press.stop();
+      unsubscribe();
+      canvas.removeEventListener("pointermove", onPoint);
+      canvas.removeEventListener("pointerleave", onLeave);
+      store.dispatch({ type: "pointAt", on: false });
+      letGo();
+      cancelAnimationFrame(raf);
+      sizes?.disconnect();
+      for (const stop of watches) stop();
+    },
+  };
+}
+type Stage = ReturnType<typeof createStage>;
+export type MapStageHandle = Pick<Stage, "follow" | "zoom" | "reveal" | "measure">;
+
+export interface MapStageProps {
+  readonly ref?: Ref<MapStageHandle>;
+  readonly mapId: string;
+  readonly name: string;
+  readonly image: DecodedMapImage;
+  /** Null while who and what is on the map isn't known. */
+  readonly look: MapLook | null;
+  /** That can't be known, so nobody more is coming. */
+  readonly unread?: boolean;
+  /** The version the map is shown at, where its sprites are read. */
+  readonly source: PictureSource;
+  readonly pickedKey: string | null;
+  /** Whoever is picked before and after your changes, and which of the two `look` has. */
+  readonly sides?: Sides | null;
+  readonly showing?: MapState["showing"];
+  readonly store: MapStore;
+  /** Where the camera shows things. All of the stage without it. */
+  readonly space?: RefObject<MapSpace | null>;
+  /** Whether someone can be moved, as far as is known before they are picked. */
+  readonly canMove: (mark: MapMark) => boolean;
+  /** Picked with the keyboard, or cleared. */
+  readonly onPick: (mark: MapMark | null) => void;
+  /** Clicked: the square, and who is painted there, the top one first. */
+  readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
+  /** Clicked twice in a row on ground where nobody and nothing is. */
+  readonly onEmptyTwice?: () => void;
+}
+
+/** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
+export function MapStage(p: MapStageProps) {
+  const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
+  const { sides, showing, space } = p;
+  const box = useRef<HTMLDivElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const layer = useRef<HTMLDivElement>(null);
+  const stage = useRef<Stage | null>(null);
+  /** Whether every click of a double click so far was on empty ground. */
+  const onEmpty = useRef(false);
+  const [sprites] = useState(createSprites);
+  const art = useMemo(() => paintArt(image), [image]);
+  const marks = look?.marks ?? NO_MARKS;
+  const owner = useRef(p);
+  const picked = marks.find((mark) => markKey(mark) === pickedKey);
+  const moves = picked !== undefined && p.canMove(picked);
+
+  useLayoutEffect(() => {
+    owner.current = p;
+  });
+  useLayoutEffect(() => {
+    if (!canvas.current || !box.current || !layer.current) return;
+    const on = { canvas: canvas.current, box: box.current, layer: layer.current };
+    const parts = { ...on, sprites, space, owner };
+    const mine = createStage(parts, store, mapId);
+    stage.current = mine;
+    return () => mine.stop();
+  }, [mapId, store, sprites, space]);
+  useLayoutEffect(
+    () => stage.current?.show({ art, look, unread, pickedKey, sides, showing }),
+    [art, look, unread, pickedKey, sides, showing],
+  );
+  useImperativeHandle(ref, () => stage.current as MapStageHandle);
+
+  const onRead = (set: string, pictures: Pictures) => {
+    sprites.read(set, pictures);
+    stage.current?.refresh();
+  };
+  const onClick = (e: MouseEvent) => {
+    const isDrag = stage.current?.wasDrag(e) ?? false;
+    const under = stage.current?.marksAt(e.clientX, e.clientY) ?? [];
+    // The first of the two can have landed on someone, or ended a pan.
+    onEmpty.current = !isDrag && under.length === 0 && (e.detail < 2 || onEmpty.current);
+    const at = stage.current?.squareAt(e.clientX, e.clientY);
+    if (at && !isDrag) p.onSquare(at.x, at.y, under);
+  };
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape") {
+      // Escape goes back one level: clear the pick first, close the panel next time.
+      if (e.repeat || !picked || store.getSnapshot().full) return;
+      e.preventDefault();
+      return onPick(null);
+    }
+    const arrow = ARROWS[e.key];
+    if (!arrow || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.shiftKey) stage.current?.nudge(arrow);
+    // Someone else's button is no place to move whoever is picked from.
+    else if (
+      (e.target as Element).getAttribute("aria-pressed") === "false" ||
+      !stage.current?.step(arrow)
+    )
+      return;
+    e.preventDefault();
+  };
+
+  return (
+    <div ref={box} className="crt-map-stage">
+      <canvas
+        ref={canvas}
+        tabIndex={0}
+        className="crt-map-canvas"
+        aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
+        aria-keyshortcuts={[...(moves ? KEYS : []), ...KEYS.map((key) => `Shift+${key}`)].join(" ")}
+        onClick={onClick}
+        onDoubleClick={() => onEmpty.current && p.onEmptyTwice?.()}
+        onKeyDown={onKeyDown}
+      />
+      <MapMarks
+        ref={layer}
+        marks={marks}
+        pickedKey={pickedKey}
+        onPick={onPick}
+        onFocus={(mark) => stage.current?.focus(mark)}
+        onKeyDown={onKeyDown}
+      />
+      <SpriteSets
+        source={source}
+        marks={sides ? [...marks, sides.now, sides.after] : marks}
+        onRead={onRead}
+      />
+    </div>
+  );
+}

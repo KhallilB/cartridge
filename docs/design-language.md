@@ -313,6 +313,7 @@ Each matches kbui's published curve to within 0.3%.
 | A refused value | None | None | The reason arrives under it, Arrive, and the rows below make room. No shake, no flash |
 | Menus, dialogs, palette | None | None | Open with Arrive, close with Press |
 | Side panel, emulator, activity log | None | None | Slide from their own edge with Arrive while the chat makes room |
+| The map filling the window | None | None | The panel grows over the game while the chat and the editor glide to float on it, all with one Settle, and back the same way. In a narrow window, where the panel lies over the chat, the chat fades out under it and then in where it floats. What you look at stays in the middle. The chat keeps what you were reading at the top, or stays at its end. A window too small to show more this way doesn't offer it |
 | Panels being resized | Handle lights, Arrive | Follows the pointer exactly | Double-click reset, Land |
 | The whole window | None | None | Project colour flows across everything, Settle |
 | Forms, text, byte grid, the game | None | None | Never animated |

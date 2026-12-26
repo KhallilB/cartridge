@@ -435,7 +435,8 @@ async fn retail_previews_match_a_saved_project() {
     for (id, expected) in [(sawyer, 7), (custom_moves, 10)] {
         let (rom, adapter) = retail_emerald();
         let studio = Studio::open("preview-retail", &rom, Arc::new(adapter)).await;
-        let saved = check_against_saving(&studio, &*game.adapter, &id.to_string(), 1).await;
+        let record = ("trainers", &*id.to_string());
+        let saved = check_against_saving(&studio, &*game.adapter, record, 1).await;
         println!("trainer {id}: {saved} edits saved and read back");
         assert_eq!(saved, expected);
     }

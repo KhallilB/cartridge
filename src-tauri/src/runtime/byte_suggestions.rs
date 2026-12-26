@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::runtime::edit_reasons::{record_names, Listed};
+use crate::runtime::edit_reasons::{check_limits_after, record_names, Listed};
 use crate::runtime::entities::{match_adapter, why_not_editable, AdapterCatalog};
 use crate::runtime::registry::{add, parse, to_json, CommandRegistry, RiskLevel, RuntimeError};
 use crate::runtime::staged_edits::{changes_nothing, refuse_unrecognised, CHANGES_NOTHING};
@@ -13,8 +13,8 @@ use crate::runtime::writer::{
     apply_patches, PatchPart, ProjectWriter, ProposalDraft, ProposalPayload,
 };
 use crate::sdk::{
-    BaseProvenance, BytePatch, EntityRecord, EntitySchema, EntitySummary, FieldDescriptor,
-    GameAdapter, PlatformAdapter, StagedEdit,
+    AdapterError, BaseProvenance, BytePatch, EntityRecord, EntitySchema, EntitySummary,
+    FieldDescriptor, GameAdapter, PlatformAdapter, StagedEdit,
 };
 
 pub(super) const MAX_WORDS: usize = 200;
@@ -293,15 +293,117 @@ fn why_use_records(
     patched: &[u8],
     base: BaseProvenance<'_>,
 ) -> Option<String> {
+    let game = Game { adapter, rom, base };
     let before = read_editable(adapter, rom);
+    let name = |c: &Changed| name_of(adapter.schemas(), &before, c.record);
     let kinds = before.iter();
-    let changed: Vec<Changed> = kinds
-        .flat_map(|kind| kind.changed(adapter, patched))
-        .collect();
-    let (first, others) = changed.split_first()?;
-    let shared = !others.is_empty() && first.changes_all(others, adapter, rom, base);
-    let name = name_of(adapter.schemas(), &before, first.record);
-    Some(point_to_records(&name, first, others, shared))
+    let read = kinds.flat_map(|kind| kind.changed(adapter, patched));
+    let mut changed: Vec<Changed> = read.collect();
+    game.refuse_gains(&mut changed);
+    let only_gains = |c: &Changed| c.fields.is_empty() && !c.refused.is_empty();
+    let (gaining, mut changed): (Vec<_>, Vec<_>) = changed.into_iter().partition(only_gains);
+    let shared = game.covers_all(&changed);
+    if let Some(nth) = shared {
+        changed.swap(0, nth);
+    }
+    let Some((first, others)) = changed.split_first() else {
+        return why_past_limits(adapter, patched, &gaining, name);
+    };
+    Some(point_to_records(
+        &name(first),
+        first,
+        others,
+        shared.is_some(),
+    ))
+}
+
+/// Says which value that only bytes can add is past its limits, or `None` when none is.
+fn why_past_limits(
+    adapter: &dyn GameAdapter,
+    patched: &[u8],
+    gaining: &[Changed],
+    name: impl Fn(&Changed) -> String,
+) -> Option<String> {
+    let mut kinds = gaining.chunk_by(|a, b| a.record.schema_id == b.record.schema_id);
+    kinds.find_map(|kind| {
+        let schema_id = &kind.first()?.record.schema_id;
+        let ids: Vec<_> = kind.iter().map(|c| c.record.id.clone()).collect();
+        let mut views = adapter.view_entities(patched, schema_id, &ids);
+        kind.iter().find_map(|c| {
+            let Some(Ok(view)) = views.next() else {
+                return Some(point_to_records(&name(c), c, &[], false));
+            };
+            let edit = edit_to(c.after.as_ref()?, &c.refused);
+            let why = check_limits_after(&edit, None, &view, adapter.schemas()).err()?;
+            Some(format!("{}: {why}", name(c)))
+        })
+    })
+}
+
+/// The version a suggestion is for.
+struct Game<'a> {
+    adapter: &'a dyn GameAdapter,
+    rom: &'a [u8],
+    base: BaseProvenance<'a>,
+}
+
+impl Game<'_> {
+    /// Checks the whole game once, so give it every edit together.
+    fn stage(&self, edits: &[StagedEdit]) -> Vec<Result<Vec<BytePatch>, AdapterError>> {
+        if edits.is_empty() {
+            return Vec::new();
+        }
+        let base = Some(self.base);
+        let staged = self.adapter.stage_each_with_base(self.rom, edits, base);
+        staged.unwrap_or_default()
+    }
+
+    /// Moves each value its record can't be given from `fields` to `refused`.
+    fn refuse_gains(&self, changed: &mut [Changed]) {
+        let (mut gains, mut edits) = (Vec::new(), Vec::new());
+        for (nth, c) in changed.iter().enumerate() {
+            let Some(after) = &c.after else { continue };
+            let is_gain = |f: &&&FieldDescriptor| !c.record.fields.contains_key(&f.name);
+            for field in c.fields.iter().filter(is_gain) {
+                edits.push(edit_to(after, &[field]));
+                gains.push((nth, *field));
+            }
+        }
+        for ((nth, field), staged) in gains.into_iter().zip(self.stage(&edits)) {
+            if staged.is_err() {
+                changed[nth].fields.retain(|f| f.name != field.name);
+                changed[nth].refused.push(field);
+            }
+        }
+    }
+
+    /// The first record whose values alone change all the others too, as they share them.
+    fn covers_all(&self, changed: &[Changed]) -> Option<usize> {
+        if changed.len() < 2 {
+            return None;
+        }
+        let edits = changed
+            .iter()
+            .map(|c| Some(edit_to(c.after.as_ref()?, &c.fields)));
+        let edits: Vec<_> = edits.collect::<Option<_>>()?;
+        let mut alone = self.rom.to_vec();
+        self.stage(&edits).iter().position(|staged| {
+            let Ok(patches) = staged else { return false };
+            if apply_patches(&mut alone, patches).is_err() {
+                return false;
+            }
+            let covers = edits.iter().all(|edit| {
+                let read = self.adapter.read_entity(&alone, &edit.schema_id, &edit.id);
+                let has = |(f, value)| read.as_ref().is_ok_and(|r| r.fields.get(f) == Some(value));
+                edit.changes.iter().all(has)
+            });
+            for BytePatch { offset, bytes } in patches {
+                let place = *offset..offset + bytes.len();
+                alone[place.clone()].copy_from_slice(&self.rom[place]);
+            }
+            covers
+        })
+    }
 }
 
 /// Every record of a kind that has values to edit.
@@ -317,43 +419,17 @@ struct Changed<'a> {
     /// `None` when it can't be read any more.
     after: Option<EntityRecord>,
     fields: Vec<&'a FieldDescriptor>,
+    /// Values it gains that the adapter won't add.
+    refused: Vec<&'a FieldDescriptor>,
 }
 
-impl Changed<'_> {
-    /// Whether suggesting this record's values alone changes all the others too, as they share them.
-    fn changes_all(
-        &self,
-        others: &[Changed],
-        adapter: &dyn GameAdapter,
-        rom: &[u8],
-        base: BaseProvenance<'_>,
-    ) -> bool {
-        let Some(after) = &self.after else {
-            return false;
-        };
-        let value =
-            |f: &&FieldDescriptor| Some((f.name.clone(), after.fields.get(&f.name)?.clone()));
-        let edit = StagedEdit {
-            schema_id: self.record.schema_id.clone(),
-            id: self.record.id.clone(),
-            changes: self.fields.iter().filter_map(value).collect(),
-        };
-        let mut alone = rom.to_vec();
-        let staged = adapter.stage_edit_with_base(rom, &edit, Some(base)).ok();
-        let applied = staged.is_some_and(|patches| apply_patches(&mut alone, &patches).is_ok());
-        applied
-            && others.iter().all(|c| {
-                let read = adapter.read_entity(&alone, &c.record.schema_id, &c.record.id);
-                let value = |record: &EntityRecord, f: &FieldDescriptor| {
-                    record.fields.get(&f.name).cloned()
-                };
-                c.after
-                    .as_ref()
-                    .zip(read.ok())
-                    .is_some_and(|(after, read)| {
-                        c.fields.iter().all(|f| value(after, f) == value(&read, f))
-                    })
-            })
+/// Gives a record these of its values in `after`.
+fn edit_to(after: &EntityRecord, fields: &[&FieldDescriptor]) -> StagedEdit {
+    let value = |f: &&FieldDescriptor| Some((f.name.clone(), after.fields.get(&f.name)?.clone()));
+    StagedEdit {
+        schema_id: after.schema_id.clone(),
+        id: after.id.clone(),
+        changes: fields.iter().filter_map(value).collect(),
     }
 }
 
@@ -386,17 +462,22 @@ impl Kind<'_> {
                     record,
                     after: None,
                     fields: Vec::new(),
+                    refused: Vec::new(),
                 });
             };
             let fields = self.schema.fields.iter();
             let editable = fields.filter(|f| !f.constraints.readonly);
-            let changes =
-                |f: &&FieldDescriptor| record.fields.get(&f.name) != after.fields.get(&f.name);
+            // Bytes may take a value away.
+            let changes = |f: &&FieldDescriptor| {
+                let value = after.fields.get(&f.name);
+                value.is_some() && value != record.fields.get(&f.name)
+            };
             let fields: Vec<_> = editable.filter(changes).collect();
             (!fields.is_empty()).then_some(Changed {
                 record,
                 after: Some(after),
                 fields,
+                refused: Vec::new(),
             })
         })
     }

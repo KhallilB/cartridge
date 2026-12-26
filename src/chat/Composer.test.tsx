@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
 import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { StudioClient } from "../ipc/client";
@@ -7,7 +7,11 @@ import { Composer, type Draft } from "./Composer";
 
 const onSend = vi.fn();
 beforeEach(() => onSend.mockReset());
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const client: StudioClient = {
   mode: "preview",
@@ -78,4 +82,30 @@ it("does not send on the Enter that accepts a word in an input method", () => {
   Object.defineProperty(accept, "isComposing", { value: true });
   fireEvent(box, accept);
   expect(onSend).not.toHaveBeenCalled();
+});
+
+it("fits half-typed text again when the box gets narrower", () => {
+  const told: (() => void)[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(run: () => void) {
+        told.push(run);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  let width = 600;
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockImplementation(() => width);
+  vi.spyOn(Element.prototype, "scrollHeight", "get").mockImplementation(() => 24000 / width);
+  render(<Host />);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  expect(input.style.height).toBe("40px");
+  width = 300;
+  act(() => {
+    for (const tell of told) tell();
+  });
+  expect(input.style.height).toBe("80px");
 });

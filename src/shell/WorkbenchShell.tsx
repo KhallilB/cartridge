@@ -18,17 +18,20 @@ import { ActivityRail, type RailAgent, TOOL_LABELS } from "./ActivityRail";
 import { ActivityStrip, activityRows, streamStatusLabel } from "./ActivityStrip";
 import { StatusBar } from "./StatusBar";
 import { TopBar, type TopBarProps } from "./TopBar";
+import type { Fill } from "./fill";
 import { Icon } from "./icons";
 import {
   CHAT_MIN_PX,
   DEFAULT_WIDTHS,
   DOCK_MIN_PX,
   DRAWER_MIN_PX,
+  DRAWER_NARROW_PX,
   type PaneId,
   RAIL_PX,
   parseWidths,
   resolveWidths,
 } from "./layout";
+import { useFill } from "./useFill";
 import { DOCK_ID, DRAWER_ID, handleId, useViewportWidth } from "./useWorkspaceLayout";
 
 const WIDTHS_KEY = "cartridge.ui.widths";
@@ -43,6 +46,10 @@ export interface WorkbenchShellProps extends Omit<TopBarProps, "onAgents"> {
   readonly centre?: ReactNode;
   readonly drawer?: ReactNode;
   readonly emulator?: ReactNode;
+  /** Whether the drawer fills the window, with the centre floating over it. */
+  readonly full?: boolean;
+  /** Tells what is in the drawer how it is laid out then. */
+  readonly fill?: Fill;
 }
 
 /** Pane widths live here, so a drag never re-renders the chat or the game. */
@@ -58,7 +65,7 @@ function usePaneWidths() {
 
 export function WorkbenchShell(props: WorkbenchShellProps) {
   const { client, state, layout, schemeId, agent, pendingCount = 0, atLibrary = false } = props;
-  const { centre, drawer, emulator } = props;
+  const { centre, drawer, emulator, full = false, fill } = props;
   const [activityOpen, setActivityOpen] = useState(false);
   const activityId = useId();
   const activityRef = useRef<HTMLElement>(null);
@@ -92,6 +99,13 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
     const width = resolveWidths(available, { ...want, [pane]: widthOf(wanted) })[pane];
     return { "--ws-pane-width": `${width}px` } as CSSProperties;
   };
+  const inPlace = wide
+    ? { rest: fitted.drawer || widthOf(tool), edges: 0 }
+    : { rest: Math.min(DRAWER_NARROW_PX, available), edges: 2 };
+  // One pixel more for the handle between them.
+  const beside = (px: number) => (wide && px > 0 ? px + 1 : 0);
+  const [left, right] = [beside(fitted.drawer), beside(fitted.dock)];
+  useFill({ fill, full, ...inPlace, open: drawerOpen, left, right });
   const percent = (px: number) => (px / available) * 100;
   const pixels = (pct: number) => Math.round((pct / 100) * available);
 
@@ -105,7 +119,12 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
       data-wide={wide}
       style={schemeVars}
     >
-      <TopBar {...props} onAgents={agent?.onOpen} />
+      <TopBar
+        {...props}
+        // Covered, the game is as good as hidden.
+        layout={full ? { ...layout, dockOpen: false } : layout}
+        onAgents={agent?.onOpen}
+      />
 
       <div className="ws-main">
         <ActivityRail
@@ -126,6 +145,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             aria-label={`${TOOL_LABELS[tool]} panel`}
             tabIndex={-1}
             hidden={!drawerOpen}
+            inert={!drawerOpen}
             style={paneStyle("drawer", tool)}
           >
             <div className="ws-pane-head">
@@ -147,6 +167,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             <Panel.Handle
               id={handleId(DRAWER_ID)}
               aria-label="Resize side panel"
+              inert={full}
               className="ws-handle"
               size={percent(fitted.drawer)}
               min={percent(DRAWER_MIN_PX)}
@@ -163,6 +184,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             <Panel.Handle
               id={handleId(DOCK_ID)}
               aria-label="Resize emulator"
+              inert={full}
               className="ws-handle"
               size={percent(available - fitted.drawer - fitted.dock)}
               min={percent(CHAT_MIN_PX)}
@@ -180,6 +202,7 @@ export function WorkbenchShell(props: WorkbenchShellProps) {
             aria-label="Emulator"
             tabIndex={-1}
             hidden={!dockOpen}
+            inert={full}
             style={paneStyle("dock", "dock")}
           >
             {emulator}

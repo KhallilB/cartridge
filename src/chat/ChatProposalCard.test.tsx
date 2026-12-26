@@ -291,6 +291,21 @@ describe("ChatProposalCard", () => {
     });
   });
 
+  it("stays a suggestion for several when only one is left to save", async () => {
+    const studio = makeStudio();
+    show(suggest({ 0: LEVEL, 1: { rank: u8(1) } }), studio);
+    const mara = within(await screen.findByRole("group", { name: "MARA" }));
+    type("Level", "12", mara);
+    fireEvent.click(button("Approve with edits"));
+    await waitFor(() => expect(studio.sent()).toHaveLength(3));
+    expect(studio.sent()[0]).toEqual([
+      "entity_batch_propose",
+      expect.objectContaining({
+        edits: [{ schema_id: "patrols", entity_id: "1", fields: { rank: u8(1) } }],
+      }),
+    ]);
+  });
+
   it("sends only what After showed when a smaller size removes an edited member", async () => {
     const three = { ...PATROLS[0], size: u8(3), beast_2: u8(2), level_2: u8(16) };
     const studio = makeStudio({ versions: [{ 0: three } as Record<string, Fields>] });
@@ -412,6 +427,10 @@ describe("ChatProposalCard", () => {
     expect(button("Approve").disabled).toBe(true);
     fireEvent.click(button("Approve"));
     await screen.findByText("1 change, saved");
+    // A second yes can come while the question fades out, after it was saved.
+    act(() => proceed());
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(screen.getByText("1 change, saved")).toBeTruthy();
     expect(studio.sent().map(([name]) => name)).toEqual(["changes_commit"]);
   });
 

@@ -1,15 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EntityRecord } from "../inspector/model";
-import {
-  MAX_MAP_TILES,
-  METATILE_PX,
-  decodeMapRgba,
-  formatScriptRef,
-  hitTestMapEvent,
-  loadMapSnapshot,
-  parseMapEventRecord,
-  parseMapRecord,
-} from "./mapModel";
+import type { StudioClient } from "../ipc/client";
+import { MAX_MAP_TILES, METATILE_PX, decodeMapRgba, parseMapRecord, readMapArt } from "./mapModel";
 
 function makeSolidTile4bpp(colorIdx: number): number[] {
   const b = ((colorIdx & 0xf) << 4) | (colorIdx & 0xf);
@@ -87,29 +79,6 @@ function makeMapRecord(overrides?: Partial<EntityRecord["fields"]>): EntityRecor
   };
 }
 
-function makeEventRecord(overrides?: Partial<EntityRecord["fields"]>): EntityRecord {
-  return {
-    schema_id: "map_events",
-    id: "0:0:0",
-    fields: {
-      map_id: { kind: "text", value: "0:0" },
-      bank: { kind: "u8", value: 0 },
-      map_index: { kind: "u8", value: 0 },
-      local_id: { kind: "u8", value: 1 },
-      graphics_id: { kind: "u8", value: 5 },
-      x: { kind: "u16", value: 3 },
-      y: { kind: "u16", value: 4 },
-      trainer_type: { kind: "u16", value: 1 },
-      trainer_range: { kind: "u16", value: 2 },
-      script_ptr: { kind: "pointer", value: 0x08100020 },
-      script_offset: { kind: "u32", value: 0x00100020 },
-      linked_trainer_id: { kind: "text", value: "42" },
-      linked_trainer_schema: { kind: "text", value: "trainers" },
-      ...overrides,
-    },
-  };
-}
-
 describe("parseMapRecord", () => {
   it("parses valid maps EntityRecord into DecodedMap", () => {
     const res = parseMapRecord(makeMapRecord());
@@ -140,38 +109,6 @@ describe("parseMapRecord", () => {
       }).ok,
     ).toBe(false);
     expect(parseMapRecord({ ...makeMapRecord(), schema_id: "other" }).ok).toBe(false);
-  });
-});
-
-describe("parseMapEventRecord", () => {
-  it("parses valid map_events record with trainer and script links", () => {
-    const res = parseMapEventRecord(makeEventRecord());
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.value).toMatchObject({
-      id: "0:0:0",
-      mapId: "0:0",
-      localId: 1,
-      x: 3,
-      y: 4,
-      scriptPtr: 0x08100020,
-      scriptOffset: 0x00100020,
-      linkedTrainerId: "42",
-      linkedTrainerSchema: "trainers",
-    });
-  });
-
-  it("normalizes empty linked trainer strings to null", () => {
-    const res = parseMapEventRecord(
-      makeEventRecord({
-        linked_trainer_id: { kind: "text", value: "" },
-        linked_trainer_schema: { kind: "text", value: "" },
-      }),
-    );
-    expect(res.ok).toBe(true);
-    if (!res.ok) return;
-    expect(res.value.linkedTrainerId).toBeNull();
-    expect(res.value.linkedTrainerSchema).toBeNull();
   });
 });
 
@@ -235,148 +172,19 @@ describe("decodeMapRgba", () => {
   });
 });
 
-describe("hitTestMapEvent", () => {
-  const events = [
-    {
-      id: "0:0:0",
-      mapId: "0:0",
-      localId: 1,
-      graphicsId: 1,
-      x: 1,
-      y: 2,
-      trainerType: 0,
-      trainerRange: 0,
-      scriptPtr: 0,
-      scriptOffset: 0,
-      linkedTrainerId: null,
-      linkedTrainerSchema: null,
-    },
-    {
-      id: "0:0:1",
-      mapId: "0:0",
-      localId: 2,
-      graphicsId: 2,
-      x: 1,
-      y: 2,
-      trainerType: 1,
-      trainerRange: 2,
-      scriptPtr: 0x08001000,
-      scriptOffset: 0x1000,
-      linkedTrainerId: "7",
-      linkedTrainerSchema: "trainers",
-    },
-  ];
+describe("readMapArt", () => {
+  const read = (change: object = {}) => {
+    const reply = { project_id: "p-1", rev: 2, record: makeMapRecord(), names: {}, limits: {} };
+    const invokeCommand = async () => ({ ...reply, ...change });
+    return readMapArt({ invokeCommand } as unknown as StudioClient, "p-1", "0:0", 2);
+  };
 
-  it("returns topmost matching event scaled by zoom, or null outside bounds", () => {
-    expect(hitTestMapEvent(events, 16 * 2 + 4, 32 * 2 + 4, 2)?.id).toBe("0:0:1");
-    expect(hitTestMapEvent(events, 0, 0, 2)).toBeNull();
-  });
-});
-
-type Invoke = (name: string, params: Record<string, unknown>) => Promise<unknown>;
-
-describe("loadMapSnapshot", () => {
-  it("paginates truncated map_events searches and rejects mismatched map response", async () => {
-    const mapRecord = makeMapRecord();
-    const invoke = async (name: string, params: Record<string, unknown>) => {
-      if (name === "entity_get" && params.schema_id === "maps") {
-        return { project_id: "p-1", rev: 2, record: mapRecord };
-      }
-      if (name === "entity_search" && params.schema_id === "map_events") {
-        return params.offset === 0
-          ? { items: [{ id: "0:0:0" }], truncated: true, next_offset: 1 }
-          : { items: [{ id: "0:0:1" }], truncated: false, next_offset: null };
-      }
-      if (name === "entity_get_batch" && params.schema_id === "map_events") {
-        const ids = params.entity_ids as readonly string[];
-        return {
-          project_id: "p-1",
-          rev: 2,
-          records: ids.map((id) => ({ ...makeEventRecord(), id })),
-        };
-      }
-      throw new Error(`unexpected ${name}`);
-    };
-    const parseGet = (raw: unknown) => {
-      const r = raw as { project_id: string; rev: number; record: EntityRecord };
-      return { ok: true as const, value: r };
-    };
-    const parseBatch = (raw: unknown) => {
-      const r = raw as { project_id: string; rev: number; records: readonly EntityRecord[] };
-      return { ok: true as const, value: r };
-    };
-    const parseSearch = (raw: unknown) => {
-      const r = raw as {
-        items: readonly { readonly id: string }[];
-        truncated: boolean;
-        next_offset: number | null;
-      };
-      return { ok: true as const, value: r };
-    };
-    const load = (call: Invoke, mapId: string, loadEvents = true) =>
-      loadMapSnapshot(call, parseGet, parseBatch, parseSearch, "p-1", mapId, 2, loadEvents);
-
-    const snap = await load(invoke, "0:0");
-    expect(snap.events).toHaveLength(2);
-
-    // A whole game has more events than the page limit, so the search must be for this map only.
-    const allIds = [
-      ...Array.from({ length: 2500 }, (_, i) => `0:0:${i + 2}`),
-      ...["10:3:0", "0:3:0", "0:3:1"],
-    ];
-    const wholeGame = async (name: string, params: Record<string, unknown>) => {
-      if (name !== "entity_search")
-        return params.schema_id === "maps"
-          ? { project_id: "p-1", rev: 2, record: { ...mapRecord, id: "0:3" } }
-          : invoke(name, params);
-      const hits = allIds.filter((id) => id.includes(String(params.query ?? "")));
-      const end = Number(params.offset) + Number(params.limit);
-      const truncated = end < hits.length;
-      return {
-        items: hits.slice(Number(params.offset), end).map((id) => ({ id })),
-        truncated,
-        next_offset: truncated ? end : null,
-      };
-    };
-    const late = await load(wholeGame, "0:3");
-    expect(late.events.map((e) => e.id)).toEqual(["0:3:0", "0:3:1"]);
-
-    const endless = async (name: string, params: Record<string, unknown>) =>
-      name === "entity_search"
-        ? { items: [], truncated: true, next_offset: Number(params.offset) + 100 }
-        : invoke(name, params);
-    await expect(load(endless, "0:0")).rejects.toThrow(/too many events/i);
-
-    const otherRev = async (name: string, params: Record<string, unknown>) => {
-      const answer = await invoke(name, params);
-      return name === "entity_get_batch" ? { ...answer, rev: 1 } : answer;
-    };
-    await expect(load(otherRev, "0:0")).rejects.toThrow(/mismatch/i);
-
-    const mismatch = async (name: string, params: Record<string, unknown>) => {
-      if (name === "entity_get" && params.schema_id === "maps") {
-        return { project_id: "other", rev: 2, record: mapRecord };
-      }
-      return { items: [], truncated: false, next_offset: null };
-    };
-    await expect(load(mismatch, "0:0")).rejects.toThrow(/mismatch/i);
-
-    const noEvents = await load(
-      async (name, params) => {
-        if (name === "entity_search") throw new Error("should not search map_events");
-        return invoke(name, params);
-      },
-      "0:0",
-      false,
+  it("draws the map that was asked for, and refuses any other", async () => {
+    expect((await read()).widthPx).toBe(METATILE_PX);
+    await expect(read({ project_id: "other" })).rejects.toThrow("a different map");
+    await expect(read({ rev: 1 })).rejects.toThrow("a different map");
+    await expect(read({ record: { ...makeMapRecord(), id: "0:1" } })).rejects.toThrow(
+      "a different map",
     );
-    expect(noEvents.events).toEqual([]);
-  });
-});
-
-describe("formatScriptRef", () => {
-  it("formats script offset and pointer or reports none", () => {
-    expect(formatScriptRef(0x00100020, 0x08100020)).toBe("0x00100020 (0x08100020)");
-    expect(formatScriptRef(0, 0)).toBe("None");
-    expect(formatScriptRef(0, 0x02000000)).toBe("Not in this game (0x02000000)");
   });
 });

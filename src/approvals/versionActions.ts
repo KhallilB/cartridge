@@ -1,7 +1,8 @@
+import { buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { ProposalSummary } from "../ipc/types";
-import { buildRevertProposePayload } from "./model";
+import { type RecordEdit, buildRevertProposePayload } from "./model";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
@@ -40,6 +41,36 @@ export async function commitStaged(client: StudioClient, projectId: string, prop
       .catch(() => {});
     throw error;
   }
+}
+
+/** Stages a person's own edits as one suggestion, to be saved by `commitEdit`. */
+export async function stageEdits(
+  client: StudioClient,
+  projectId: string,
+  rev: number,
+  edits: readonly RecordEdit[],
+  /** Fewer can be left of a suggestion for several, which stays one for several. */
+  several = edits.length > 1,
+): Promise<unknown> {
+  const [first] = edits;
+  if (!first) throw { code: "INVALID_PARAMS", message: "There is nothing to save" };
+  const requestId = newRequestId("edit");
+  const { schemaId, entityId, fields } = first;
+  if (!several)
+    return client.invokeCommand(
+      "entity_propose",
+      buildEntityProposePayload(projectId, requestId, rev, schemaId, entityId, fields),
+    );
+  return client.invokeCommand("entity_batch_propose", {
+    project_id: projectId,
+    request_id: requestId,
+    expected_revision: rev,
+    edits: edits.map((edit) => ({
+      schema_id: edit.schemaId,
+      entity_id: edit.entityId,
+      fields: edit.fields,
+    })),
+  });
 }
 
 /** Commits an edit staged a moment ago, given the runtime's answer to staging it. */

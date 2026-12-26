@@ -9,6 +9,7 @@ const keys = {
   onPalette: vi.fn(),
   onDrawer: vi.fn(),
   onDock: vi.fn(),
+  onFill: vi.fn(() => true),
   onEscape: vi.fn(() => true),
 };
 beforeEach(() => vi.clearAllMocks());
@@ -35,6 +36,34 @@ describe("useShortcuts", () => {
     }
   });
 
+  it("fills the window with a plain F, once for each press", () => {
+    render(<Page />);
+    expect(press("f")).toBe(false);
+    // As it is with Caps Lock on.
+    expect(press("F")).toBe(false);
+    expect(keys.onFill).toHaveBeenCalledTimes(2);
+    for (const held of ["metaKey", "ctrlKey", "altKey", "shiftKey", "repeat", "isComposing"])
+      expect(press("f", { [held]: true })).toBe(true);
+    expect(keys.onFill).toHaveBeenCalledTimes(2);
+    keys.onFill.mockReturnValueOnce(false);
+    expect(press("f")).toBe(true);
+  });
+
+  it.each([
+    ["a text box", <input key="a" />],
+    ["a larger text box", <textarea key="b" />],
+    ["a native list", <select key="c" />],
+    ["text that can be edited", <p key="d" contentEditable suppressContentEditableWarning />],
+    ["the game", <div key="e" role="application" />],
+    ["a list", <div key="f" role="listbox" tabIndex={-1} />],
+    ["a menu", <div key="g" role="menu" />],
+    ["a dialog", <div key="h" role="dialog" />],
+  ])("leaves F to %s", (_where, content) => {
+    const { container } = render(<Page>{content}</Page>);
+    expect(press("f", {}, container.firstElementChild as Element)).toBe(true);
+    expect(keys.onFill).not.toHaveBeenCalled();
+  });
+
   it("doesn't move panes behind a dialog", () => {
     render(
       <Page>
@@ -43,6 +72,8 @@ describe("useShortcuts", () => {
     );
     press("b", cmd);
     press("e", cmd);
+    press("f");
+    expect(keys.onFill).not.toHaveBeenCalled();
     expect(keys.onDrawer).not.toHaveBeenCalled();
     expect(keys.onDock).not.toHaveBeenCalled();
   });
@@ -64,13 +95,21 @@ describe("useShortcuts", () => {
     expect(keys.onEscape).toHaveBeenCalledTimes(times);
   });
 
+  it("closes one thing for one press of Escape, and lets nobody else use the rest", () => {
+    render(<Page />);
+    press("Escape");
+    for (let i = 0; i < 3; i++) expect(press("Escape", { repeat: true })).toBe(false);
+    expect(keys.onEscape).toHaveBeenCalledTimes(1);
+  });
+
   it("leaves Escape to the game while it has the keys", () => {
     const { container } = render(
       <Page>
         <div role="application" />
       </Page>,
     );
-    press("Escape", {}, container.firstElementChild as Element);
+    for (const repeat of [false, true])
+      expect(press("Escape", { repeat }, container.firstElementChild as Element)).toBe(true);
     expect(keys.onEscape).not.toHaveBeenCalled();
   });
 });

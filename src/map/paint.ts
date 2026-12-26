@@ -1,0 +1,379 @@
+import {
+  type Camera,
+  type Rect,
+  ZOOM_MIN,
+  around,
+  grow,
+  mapCorner,
+  overlaps,
+  squareRect,
+} from "./camera";
+import { markRect, placeRect, spriteRect } from "./hit";
+import { type MapLook, type MapMark, type Square, reachSquares } from "./look";
+import { type DecodedMapImage, METATILE_PX } from "./mapModel";
+import type { Lit } from "./place";
+
+const canvasOf = (width: number, height: number) =>
+  Object.assign(document.createElement("canvas"), { width, height });
+
+const painted = new WeakMap<ImageData, HTMLCanvasElement>();
+/** A picture on a canvas of its own, drawn once so that moving only has to copy it. */
+export function paintPicture(image: ImageData): HTMLCanvasElement {
+  const known = painted.get(image);
+  if (known) return known;
+  const picture = canvasOf(image.width, image.height);
+  picture.getContext("2d")?.putImageData(image, 0, 0);
+  painted.set(image, picture);
+  return picture;
+}
+
+export function paintArt({ widthPx, heightPx, pixels }: DecodedMapImage): HTMLCanvasElement {
+  if (typeof ImageData === "undefined") return canvasOf(widthPx, heightPx);
+  return paintPicture(new ImageData(new Uint8ClampedArray(pixels), widthPx, heightPx));
+}
+
+type SightLine = Readonly<{ from: MapMark; to: Square }>;
+/** Those on one square, who hide each other, and all that is painted of them. */
+type Crowd = Readonly<{ count: number; painted: Rect; near: readonly Rect[] } & Square>;
+/** Someone as the game has them, and where the changes put them. */
+export type Move = Readonly<{ ghost: MapMark; to: Square }>;
+/** Everything on the map, worked out before it moves. */
+export interface Scene {
+  readonly art: HTMLCanvasElement;
+  /** From the bottom up. Whoever is picked is painted over them all, but keeps their place here. */
+  readonly marks: readonly MapMark[];
+  /** Those left out get a plain marker. */
+  readonly sprites: ReadonlyMap<MapMark, HTMLCanvasElement>;
+  readonly sight: readonly SightLine[];
+  readonly crowds: readonly Crowd[];
+  readonly picked: MapMark | undefined;
+  readonly focused: MapMark | undefined;
+  /** Of whoever is picked. The ghost has a sprite here, but is nobody to pick. */
+  readonly move: Move | undefined;
+}
+
+/** People go from back to front, and doors, signs and items over them. */
+export function composeScene(
+  art: HTMLCanvasElement,
+  look: MapLook | null,
+  sprites: Scene["sprites"],
+  picked: MapMark | undefined,
+  focused: MapMark | undefined,
+  move?: Move,
+): Scene {
+  // Whoever is first on a shared square is on top, so a click picks them first.
+  const all = [...(look?.marks ?? [])].reverse();
+  const isPerson = (mark: MapMark) => mark.kind === "person";
+  const people = all.filter(isPerson).sort((a, b) => a.y - b.y);
+  const marks = [...people, ...all.filter((mark) => !isPerson(mark))];
+  const sight = marks.flatMap((from) =>
+    (from.reach?.directions ?? []).flatMap((way) => {
+      const reach = { squares: from.reach?.squares ?? 0, directions: [way] };
+      const to = look && reachSquares(look, from, reach).at(-1);
+      return to ? [{ from, to }] : [];
+    }),
+  );
+  const crowds = new Map<string, Crowd>();
+  for (const person of people) {
+    const [{ x, y }, rect] = [person, markRect(person, sprites)];
+    const { count, painted } = crowds.get(`${x},${y}`) ?? { count: 0, painted: rect };
+    crowds.set(`${x},${y}`, { x, y, count: count + 1, painted: around(painted, rect), near: [] });
+  }
+  const shared = [...crowds.values()].flatMap((crowd) => {
+    if (crowd.count < 2) return [];
+    // As far as a number and the rings before it reach at the smallest zoom they are drawn at.
+    const reach = grow(crowd.painted, (BADGE_PX + RINGS_PX) / ZOOM_MIN);
+    const others = marks.filter((mark) => mark.x !== crowd.x || mark.y !== crowd.y);
+    const near = others.map((mark) => (isPerson(mark) ? markRect(mark, sprites) : placeRect(mark)));
+    return [{ ...crowd, near: near.filter((rect) => overlaps(rect, reach)) }];
+  });
+  return { art, marks, sprites, sight, crowds: shared, picked, focused, move };
+}
+
+const [LIGHT, SHADE] = ["rgba(255, 255, 255, 0.85)", "rgba(12, 14, 18, 0.7)"];
+const BADGE_PX = 12;
+/** How far out the middle of the pick's ring and of the focus ring are, and the room both need. */
+const [PICK_PX, FOCUS_PX] = [2, 6];
+export const RINGS_PX = FOCUS_PX + 2;
+/** How far apart the dots of a path are, and how long and wide its point is. */
+const [DOTS_PX, TIP_PX, TIP_HALF_PX] = [8, 7, 5];
+
+/** Strokes twice, dark and then in `colour`, so that it shows on any art. */
+function edged(ctx: CanvasRenderingContext2D, colour: string, width: number, stroke: () => void) {
+  for (const [style, lineWidth] of [[SHADE, width + 2] as const, [colour, width] as const]) {
+    ctx.strokeStyle = style;
+    ctx.lineWidth = lineWidth;
+    stroke();
+  }
+}
+
+/** Draws what the camera sees, on a canvas as large as its space. `density` is screen pixels for each CSS pixel. */
+export function paintMap(
+  canvas: HTMLCanvasElement,
+  scene: Scene,
+  camera: Camera,
+  clear: Rect,
+  density: number,
+  /** How far from their square whoever is picked still is, in squares. */
+  lag: Square = { x: 0, y: 0 },
+  /** Which parts of whoever is picked are pointed at in the editor. */
+  lit: readonly Lit[] = [],
+  /** Of all of the canvas, which can go on past what is clear. */
+  size: Pick<Rect, "w" | "h"> = clear,
+): void {
+  const [width, height] = [size.w * density, size.h * density].map(Math.round);
+  if (canvas.width !== width || canvas.height !== height) {
+    Object.assign(canvas, { width, height });
+    canvas.style.width = `${canvas.width / density}px`;
+    canvas.style.height = `${canvas.height / density}px`;
+  }
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const { art, picked, focused, move } = scene;
+  const { zoom } = camera;
+  const corner = mapCorner(camera, clear);
+  ctx.setTransform(density, 0, 0, density, 0, 0);
+  ctx.clearRect(0, 0, canvas.width / density, canvas.height / density);
+  // Sharp pixels, until so many would be dropped that the art can't be read.
+  ctx.imageSmoothingEnabled = zoom < ZOOM_MIN;
+  ctx.imageSmoothingQuality = "medium";
+  ctx.lineJoin = "round";
+  ctx.drawImage(art, corner.x, corner.y, art.width * zoom, art.height * zoom);
+
+  const box = METATILE_PX * zoom;
+  const lead = getComputedStyle(canvas).color;
+  const left = (x: number) => corner.x + x * box;
+  const top = (y: number) => corner.y + y * box;
+
+  /** A part of the map on the canvas, with some screen pixels around it. */
+  const onCanvas = (rect: Rect, by = 0) => {
+    const { x, y, w, h } = grow(rect, by / zoom);
+    return [corner.x + x * zoom, corner.y + y * zoom, w * zoom, h * zoom] as const;
+  };
+
+  /** Something of whoever is picked. Lit it is wider with a white core, so not only in colour. */
+  const strokeOwn = (as: Lit, width: number, stroke: () => void) => {
+    const isLit = lit.includes(as);
+    edged(ctx, lead, isLit ? width + 2 : width, stroke);
+    if (!isLit) return;
+    ctx.strokeStyle = "white";
+    ctx.lineWidth = 1.5;
+    stroke();
+  };
+  const paintSight = (lines: readonly SightLine[], isMine: boolean) => {
+    if (lines.length === 0) return;
+    ctx.beginPath();
+    for (const { from, to } of lines) {
+      const [dx, dy] = [Math.sign(to.x - from.x), Math.sign(to.y - from.y)];
+      const [endX, endY] = [to.x + 0.5 + dx * 0.3, to.y + 0.5 + dy * 0.3];
+      ctx.moveTo(left(from.x + 0.5 + dx * 0.5), top(from.y + 0.5 + dy * 0.5));
+      ctx.lineTo(left(endX), top(endY));
+      // A bar where it ends. One behind their own head sticks out on both sides of it.
+      const head = scene.sprites.get(from);
+      const hides = dy < 0 && head && top(endY) > top(from.y + 1) - head.height * zoom;
+      const half = hides ? head.width / METATILE_PX / 2 + (RINGS_PX + 2) / box : 0.25;
+      ctx.moveTo(left(endX - dy * half), top(endY - dx * half));
+      ctx.lineTo(left(endX + dy * half), top(endY + dx * half));
+    }
+    if (isMine) strokeOwn("sight", 3, () => ctx.stroke());
+    else edged(ctx, LIGHT, 1, () => ctx.stroke());
+  };
+  const linesOf = (mine: boolean) => scene.sight.filter(({ from }) => (from === picked) === mine);
+
+  const paintMark = (mark: MapMark) => {
+    const isPerson = mark.kind === "person";
+    const ring = isPerson
+      ? onCanvas(markRect(mark, scene.sprites), PICK_PX)
+      : onCanvas(placeRect(mark));
+    if (mark === picked) {
+      // Around the whole sprite and before it, so that nothing covers who it is.
+      ctx.globalAlpha = 0.22;
+      ctx.fillStyle = lead;
+      ctx.fillRect(...ring);
+      ctx.globalAlpha = 1;
+      strokeOwn("look", 2, () => ctx.strokeRect(...ring));
+    }
+    const sprite = scene.sprites.get(mark);
+    if (sprite) ctx.drawImage(sprite, ...onCanvas(spriteRect(mark, sprite)));
+    else if (isPerson) {
+      ctx.beginPath();
+      ctx.arc(left(mark.x + 0.5), top(mark.y + 0.5), box * 0.3, 0, 2 * Math.PI);
+      ctx.fillStyle = LIGHT;
+      ctx.fill();
+      edged(ctx, LIGHT, 1, () => ctx.stroke());
+    } else if (mark !== picked) edged(ctx, LIGHT, 1, () => ctx.strokeRect(...ring));
+  };
+
+  /** Faint, and under everyone who is there now. */
+  const paintGhost = (ghost: MapMark) => {
+    ctx.globalAlpha = 0.5;
+    paintMark(ghost);
+    ctx.globalAlpha = 1;
+  };
+  /** Only the corners, as nobody is there any more. Doors and signs have a whole box. */
+  const paintCorners = (ghost: MapMark) => {
+    const [x, y, w, h] = onCanvas(markRect(ghost, scene.sprites));
+    const arm = Math.min(8, Math.max(2, Math.min(w, h) / 4));
+    ctx.beginPath();
+    for (const [atX, inX] of [[x, arm] as const, [x + w, -arm] as const])
+      for (const [atY, inY] of [[y, arm] as const, [y + h, -arm] as const]) {
+        ctx.moveTo(atX + inX, atY);
+        ctx.lineTo(atX, atY);
+        ctx.lineTo(atX, atY + inY);
+      }
+    edged(ctx, LIGHT, 2, () => ctx.stroke());
+  };
+  /** Dots across, then down, and a point at the new place. A line of sight is never dotted. */
+  const paintPath = ({ ghost, to }: Move) => {
+    const [across, down] = [Math.sign(to.x - ghost.x), Math.sign(to.y - ghost.y)];
+    const [firstX, firstY] = across ? [across, 0] : [0, down];
+    const [lastX, lastY] = down ? [0, down] : [across, 0];
+    // From above, the point would be behind the head of whoever stands there.
+    const head = picked && down > 0 ? markRect(picked, scene.sprites).h / METATILE_PX : 1;
+    const start = [left(ghost.x + 0.5 + firstX / 2), top(ghost.y + 0.5 + firstY / 2)] as const;
+    const end = [left(to.x + 0.5 - lastX / 2), top(to.y + 0.5 - lastY * (head - 0.5))] as const;
+    const from = across && down ? ([end[0], start[1]] as const) : start;
+    const whole = (end[0] - from[0]) * lastX + (end[1] - from[1]) * lastY;
+    // Up to the ring of whoever stands there, which is painted over it.
+    const length = Math.max(0, whole - PICK_PX - 2);
+    const along = (by: number, aside = 0) =>
+      [from[0] + lastX * by + lastY * aside, from[1] + lastY * by + lastX * aside] as const;
+    ctx.beginPath();
+    ctx.moveTo(...start);
+    ctx.lineTo(...from);
+    ctx.lineTo(...along(Math.max(0, length - TIP_PX)));
+    ctx.lineCap = "round";
+    ctx.setLineDash([0.1, DOTS_PX]);
+    edged(ctx, LIGHT, lit.includes("place") ? 5 : 3, () => ctx.stroke());
+    ctx.setLineDash([]);
+    ctx.lineCap = "butt";
+    ctx.beginPath();
+    ctx.moveTo(...along(length));
+    ctx.lineTo(...along(length - TIP_PX, TIP_HALF_PX));
+    ctx.lineTo(...along(length - TIP_PX, -TIP_HALF_PX));
+    ctx.closePath();
+    edged(ctx, LIGHT, 1, () => ctx.stroke());
+    ctx.fillStyle = "white";
+    ctx.fill();
+  };
+  /** An empty box where they will be. */
+  const paintGoal = (to: Square) => {
+    const box = onCanvas(squareRect(to));
+    ctx.globalAlpha = 0.22;
+    ctx.fillStyle = lead;
+    ctx.fillRect(...box);
+    ctx.globalAlpha = 1;
+    edged(ctx, lead, 2, () => ctx.strokeRect(...box));
+  };
+  /** Whether whoever is picked is painted on a square, or nearly. */
+  const isNear = ({ x, y }: Square) =>
+    picked !== undefined &&
+    Math.max(Math.abs(picked.x + lag.x - x), Math.abs(picked.y + lag.y - y)) < 0.5;
+  const ghost = move && !isNear(move.ghost) ? move.ghost : undefined;
+
+  const paintFocus = () => {
+    if (!focused) return;
+    const [x, y, w, h] = onCanvas(markRect(focused, scene.sprites), FOCUS_PX);
+    // Pushed inside where the stage would cut it off, and in another colour than the pick's.
+    const [fromX, fromY] = [Math.max(2, x), Math.max(2, y)];
+    const [wide, high] = [Math.min(size.w - 2, x + w) - fromX, Math.min(size.h - 2, y + h) - fromY];
+    if (wide > 0 && high > 0)
+      edged(ctx, "white", 2, () => ctx.strokeRect(fromX, fromY, wide, high));
+  };
+
+  const isOn = ({ x, y }: Square, mark: MapMark | undefined) => mark?.x === x && mark.y === y;
+  /** Beside the head and past any ring, on the first side that is inside the stage and free. */
+  const paintCount = (crowd: Crowd) => {
+    const onMap = (x: number, y: number, w: number, h: number): Rect => ({
+      x: (x - corner.x) / zoom,
+      y: (y - corner.y) / zoom,
+      w: w / zoom,
+      h: h / zoom,
+    });
+    if (!overlaps(crowd.painted, onMap(0, 0, size.w, size.h))) return;
+    const by = isOn(crowd, focused) ? RINGS_PX : isOn(crowd, picked) ? PICK_PX + 2 : 0;
+    const [x, y, w, h] = onCanvas(crowd.painted, by);
+    const beside = Math.max(0, Math.min(y, size.h - BADGE_PX));
+    const sides = [
+      [x + w, beside],
+      [x - BADGE_PX, beside],
+      [x + (w - BADGE_PX) / 2, y - BADGE_PX],
+      [x + (w - BADGE_PX) / 2, y + h],
+    ] as const;
+    const inside = sides.filter(
+      ([atX, atY]) => atX >= 0 && atX + BADGE_PX <= size.w && atY >= 0 && atY + BADGE_PX <= size.h,
+    );
+    const isFree = ([atX, atY]: (typeof sides)[number]) =>
+      !crowd.near.some((rect) => overlaps(rect, onMap(atX, atY, BADGE_PX, BADGE_PX)));
+    const [atX, atY] = inside.find(isFree) ?? inside[0] ?? sides[0];
+    ctx.font = `600 ${BADGE_PX - 2}px sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgb(12, 14, 18)";
+    ctx.fillRect(atX, atY, BADGE_PX, BADGE_PX);
+    ctx.fillStyle = "white";
+    ctx.fillText(`${crowd.count}`, atX + BADGE_PX / 2, atY + BADGE_PX / 2);
+  };
+  // Smaller squares have no room for a number that can be read.
+  const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
+
+  paintSight(linesOf(false), false);
+  if (ghost) paintGhost(ghost);
+  for (const mark of scene.marks) if (mark !== picked) paintMark(mark);
+  for (const crowd of crowds) if (!isOn(crowd, picked)) paintCount(crowd);
+  if (focused !== picked) paintFocus();
+  // Whoever is picked goes over everyone, and over the numbers and the focus ring beside them.
+  const follow = () => ctx.translate(lag.x * box, lag.y * box);
+  const stay = () => ctx.setTransform(density, 0, 0, density, 0, 0);
+  follow();
+  paintSight(linesOf(true), true);
+  stay();
+  if (move && !isNear(move.to)) paintGoal(move.to);
+  if (ghost) paintCorners(ghost);
+  if (move) paintPath(move);
+  follow();
+  if (picked) paintMark(picked);
+  if (focused === picked) paintFocus();
+  stay();
+  // The square itself, over whoever stands there.
+  const square = move?.to ?? picked;
+  if (square && lit.includes("place"))
+    strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
+  for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
+}
+
+/** Tells when the window moves to a screen of another density, which may not change its size. */
+export function watchDensity(changed: () => void): () => void {
+  let screen: MediaQueryList | undefined;
+  const watch = () => {
+    screen?.removeEventListener("change", onChange);
+    screen = window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`);
+    screen?.addEventListener("change", onChange);
+  };
+  const onChange = () => {
+    watch();
+    changed();
+  };
+  watch();
+  return () => screen?.removeEventListener("change", onChange);
+}
+
+/** Repaints while the project's colour or the theme changes, as a canvas doesn't by itself. */
+export function watchColour(canvas: HTMLElement, repaint: () => void): () => void {
+  const themed = canvas.closest("[data-theme]") ?? document.documentElement;
+  let raf = 0;
+  const flow = () => {
+    repaint();
+    // The colour takes a moment to arrive, so it is followed until it has.
+    raf = themed.getAnimations?.().length ? requestAnimationFrame(flow) : 0;
+  };
+  const observer = new MutationObserver(() => {
+    cancelAnimationFrame(raf);
+    flow();
+  });
+  observer.observe(themed, { attributeFilter: ["data-theme", "data-scheme"] });
+  return () => {
+    observer.disconnect();
+    cancelAnimationFrame(raf);
+  };
+}

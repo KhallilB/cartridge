@@ -1,0 +1,73 @@
+// @vitest-environment jsdom
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { useUnsavedEdits } from "./useUnsavedEdits";
+
+afterEach(cleanup);
+
+function guard() {
+  const { result } = renderHook(() => useUnsavedEdits(() => []));
+  return {
+    edits: result.current.guards,
+    lost: () => (result.current.question.open ? result.current.question.lost : null),
+    discard: () => act(() => result.current.question.onDiscard()),
+  };
+}
+
+it("asks before the project closes, but not before a new version, about changes on the map", () => {
+  const { edits, lost, discard } = guard();
+  edits.map.onUnsavedChange("draft", true);
+  const [save, close] = [vi.fn(), vi.fn()];
+  act(() => edits.chat.onBeforeCommit(save));
+  expect(save).toHaveBeenCalledOnce();
+  expect(lost()).toBeNull();
+  act(() => edits.leaveProject(close));
+  expect(close).not.toHaveBeenCalled();
+  expect(lost()).toMatchObject({ map: true, record: false, leaving: true });
+  discard();
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("asks once, also when leaving leads on to something that would ask again", () => {
+  const { edits, lost, discard } = guard();
+  edits.map.onUnsavedChange("draft", true);
+  edits.record.onUnsavedChange("draft", true);
+  const show = vi.fn();
+  act(() => edits.openRecord(() => edits.map.onLeave(show)));
+  expect(lost()).toMatchObject({ map: true, record: true });
+  discard();
+  expect(show).toHaveBeenCalledOnce();
+  expect(lost()).toBeNull();
+});
+
+it("still knows the changes after a no, and after a save that was let through", () => {
+  const { edits, lost, discard } = guard();
+  edits.record.onUnsavedChange("draft", true);
+  act(() => edits.chat.onBeforeCommit(vi.fn()));
+  discard();
+  // The save can still fail, and then they are all still there.
+  act(() => edits.leaveRecord(vi.fn()));
+  expect(lost()).toMatchObject({ record: true, leaving: true });
+});
+
+it("keeps a choice that waits for a save when something else is only saved", () => {
+  const { edits, lost } = guard();
+  edits.map.onUnsavedChange("draft", true);
+  edits.map.onSaving(true);
+  const [first, second] = [vi.fn(), vi.fn()];
+  act(() => edits.map.onLeave(first));
+  act(() => edits.chat.onBeforeCommit(vi.fn()));
+  edits.map.onUnsavedChange("draft", false);
+  act(() => edits.map.onSaving(false));
+  expect(first).toHaveBeenCalledOnce();
+  // A question about a later choice takes its place as well.
+  edits.map.onUnsavedChange("draft", true);
+  edits.map.onSaving(true);
+  act(() => edits.map.onLeave(first));
+  edits.map.onUnsavedChange("draft", false);
+  edits.record.onUnsavedChange("draft", true);
+  act(() => edits.leaveRecord(second));
+  expect(lost()).toMatchObject({ record: true });
+  act(() => edits.map.onSaving(false));
+  expect(first).toHaveBeenCalledOnce();
+});

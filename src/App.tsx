@@ -1,6 +1,15 @@
 import { Toast, createToastManager } from "@kb.ui/react";
 import { isTauri } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
@@ -24,6 +33,9 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer } from "./map/MapViewer";
+import { refKey } from "./map/look";
+import { type MapStore, createMapStore, useMapState } from "./map/mapStore";
+import type { RecordRef } from "./outcome/model";
 import { useExportPatch } from "./project/ExportPatchButton";
 import type { PickPatchDestination } from "./project/exportPatch";
 import type { PickRom } from "./project/openProject";
@@ -31,6 +43,7 @@ import { CommandPalette } from "./shell/CommandPalette";
 import { ToolPanels, useToolViews } from "./shell/ToolPanels";
 import { WorkbenchShell } from "./shell/WorkbenchShell";
 import { PANE_NAMES } from "./shell/agentPane";
+import { createFill, useFillRoom } from "./shell/fill";
 import { isDialogOpen, useShortcuts } from "./shell/useShortcuts";
 import { isKeyboardInDrawer, railButtonId, useWorkspaceLayout } from "./shell/useWorkspaceLayout";
 import "./ui/tokens.css";
@@ -69,19 +82,42 @@ export function App({
   const [targetProjectId, setTargetProjectId] = useState<string | null>(
     () => initialProjectId ?? (client.mode === "preview" ? PREVIEW_PROJECT_ID : null),
   );
-  const { guards: edits, question: discardQuestion } = useUnsavedEdits();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
+  const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
+    unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+  );
+  // Read through a ref, as a new `canFollow` would start the studio store again.
+  const latestAdjustments = useRef(adjustments);
+  useEffect(() => {
+    latestAdjustments.current = adjustments;
+  }, [adjustments]);
   /** Whether an agent may move the drawer now. */
-  const canFollow = useCallback(() => !edits.hasRecordEdits() && !isKeyboardInDrawer(), [edits]);
+  const canFollow = useCallback(() => {
+    if (edits.isAsking() || latestAdjustments.current.deciding()) return false;
+    // It would take the map away from under the pointer.
+    if (mapStore.current?.getSnapshot().drag) return false;
+    return !edits.hasPanelEdits() && !isKeyboardInDrawer();
+  }, [edits]);
   const store = useMemo(() => createStudioStore(client, { canFollow }), [client, canFollow]);
   const toastManager = useMemo(() => createToastManager(), []);
   const state = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
-  const layout = useWorkspaceLayout();
+  const mapStore = useRef<MapStore | null>(null);
+  const [fill] = useState(createFill);
+  const layout = useWorkspaceLayout((tool, run, focusAfter) => {
+    if (tool !== "map") return run();
+    edits.map.onLeave(() => {
+      mapStore.current?.dispatch({ type: "discard" });
+      run();
+    }, focusAfter);
+  });
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
   const [agentStatus, setAgentStatus] = useState<AgentStatus | null>(null);
   const [picked, setPicked] = useState<{ projectId: string; scheme: SchemeId } | null>(null);
   const reloadRef = useRef<(() => Promise<void>) | null>(null);
+  const stepBackRef = useRef<(() => boolean) | null>(null);
   const centreRef = useRef<HTMLDivElement>(null);
   const leavingWelcome = useRef(false);
   const discardFocus = useMemo(
@@ -98,6 +134,10 @@ export function App({
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
   const [views, setViews] = useToolViews(projectId);
+  const [heldMap, setHeldMap] = useState(() => ({ projectId, store: createMapStore() }));
+  // Another project starts on its own first map.
+  if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
+  mapStore.current = heldMap.store;
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -215,7 +255,7 @@ export function App({
       const { selection: now } = store.getSnapshot();
       const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
       if (same) show();
-      else edits.leaveRecord(show);
+      else edits.openRecord(show);
     },
     [edits, openTool, store],
   );
@@ -253,9 +293,31 @@ export function App({
     onNewProject: () => setOverlay("new"),
   };
 
-  const canPlay = ready?.project.capabilities.some((c) => c.kind === "playtest" && c.available);
-  const loadLatest = async () => {
+  const can = (kind: string) =>
+    ready?.project.capabilities.some((c) => c.kind === kind && c.available) === true;
+  const canPlay = can("playtest");
+  const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
+  const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
+  const canFill = useFillRoom(fill) && isMapShown;
+  const isFull = useMapState(heldMap.store, (map) => map.full) && canFill;
+  const leaveFull = () => heldMap.store.dispatch({ type: "fill", full: false });
+  // Closing the map, opening something else in its place or too small a window ends it for good.
+  useLayoutEffect(() => {
+    if (!canFill) heldMap.store.dispatch({ type: "fill", full: false });
+  }, [canFill, heldMap]);
+  const showGame = () => {
     layout.openDock();
+    // In a narrow window the game takes the map's place, which can ask first.
+    if (layout.wide) leaveFull();
+  };
+  const shown = isFull ? { ...layout, toggleDock: showGame } : layout;
+  // Leaving the map has asked about its changes already, and those in Records stay there.
+  const showOnMap = (mapId: string, record: RecordRef) => {
+    heldMap.store.dispatch({ type: "pick", pick: { mapId, key: refKey(record), bring: true } });
+    openTool("map", { focus: true });
+  };
+  const loadLatest = async () => {
+    showGame();
     await reloadRef.current?.();
   };
 
@@ -276,8 +338,15 @@ export function App({
       else if (overlay === null && !isDialogOpen()) setOverlay("palette");
     },
     onDrawer: () => ready && layout.toggleDrawer(),
-    onDock: () => ready && layout.toggleDock(),
+    onDock: () => ready && shown.toggleDock(),
+    onFill: () => {
+      const { full, mapId } = heldMap.store.getSnapshot();
+      if (!canFill || mapId === null) return false;
+      heldMap.store.dispatch({ type: "fill", full: !full });
+      return true;
+    },
     onEscape: () => {
+      if (isMapShown && stepBackRef.current?.()) return true;
       if (layout.closeTop()) return true;
       if (!atLibrary || !ready) return false;
       leaveLibrary();
@@ -299,10 +368,12 @@ export function App({
         client={client}
         onReload={() => store.refresh()}
         {...edits.record}
+        adjustments={adjustments}
         onNotify={notify}
         agentFocus={state.agentFocus}
         followAgent={state.followAgent}
         canFollow={canFollow}
+        onShowOnMap={can("map_view") ? showOnMap : undefined}
       />
     ) : (
       <SlimAlert tone="info" title={`${selection.label ?? selection.entityId}:`}>
@@ -315,7 +386,6 @@ export function App({
     onBeforeCommit: edits.chat.onBeforeCommit,
     onNotify: notify,
   };
-  const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const agentReads = recordsRead(state.activity, ready?.proposals ?? []);
   const pendingCount = ready ? countWaiting(ready.proposals, ready.project.project.head_rev) : 0;
 
@@ -324,7 +394,9 @@ export function App({
       <WorkbenchShell
         client={client}
         state={state}
-        layout={layout}
+        layout={shown}
+        full={isFull}
+        fill={fill}
         schemeId={scheme}
         pendingCount={pendingCount}
         atLibrary={atLibrary}
@@ -370,6 +442,7 @@ export function App({
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}
+                  adjustments={adjustments}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}
@@ -397,17 +470,25 @@ export function App({
               onViews={setViews}
               onOpenTool={(tool) => openTool(tool, { focus: true })}
               inspector={inspector}
-              map={(view, onViewChange) => (
+              map={
                 <MapViewer
                   client={client}
                   projectId={project.id}
                   headRev={headRev}
+                  store={heldMap.store}
+                  fill={fill}
+                  stepBackRef={stepBackRef}
                   schemas={ready.schemas}
-                  view={view}
-                  onViewChange={onViewChange}
+                  capabilities={ready.project.capabilities}
+                  edits={edits.map}
+                  onCommitted={commits.onCommitted}
+                  onNotify={notify}
                   onSelectLinkedEntity={openEntity}
+                  onLoadLatest={
+                    canPlay && loadedRev !== null && loadedRev < headRev ? loadLatest : undefined
+                  }
                 />
-              )}
+              }
               onSelectEntity={(next) => {
                 if (next) return openEntity(next);
                 edits.leaveRecord(() => {
@@ -490,7 +571,10 @@ export function App({
         pickRom={pickRom}
         onCreated={openFromLibrary}
       />
-      <DiscardEditsDialog {...discardQuestion} discardFocusRef={discardFocus} />
+      <DiscardEditsDialog
+        {...discardQuestion}
+        discardFocusRef={discardQuestion.mapFocusRef ?? discardFocus}
+      />
       <CommandPalette
         open={overlay === "palette"}
         client={client}

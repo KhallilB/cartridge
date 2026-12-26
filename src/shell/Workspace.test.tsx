@@ -76,6 +76,25 @@ async function approve(card: Awaited<ReturnType<typeof askAgent>>) {
   fireEvent.click(button);
 }
 
+/** Two projects of the same game in one library: Lantern Keep and Tide Keep. */
+function twoProjects(options: FakeStudioOptions = {}) {
+  const { client } = createFakeStudio({ mode: "tauri", ...options });
+  const invoke = client.invokeCommand;
+  client.invokeCommand = async (name, params) => {
+    if (name === "rom_library_list") return { items: [], next_offset: null };
+    const { project, ...rest } = (await invoke("project_get", {})) as ProjectSnapshot;
+    const other = { ...project, id: "other", title: "Tide Keep" };
+    const profile = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
+    if (name === "project_list") return [project, other].map((p) => ({ ...p, ...profile }));
+    const wantsOther = params.project_id === "other";
+    if (wantsOther && /^project_(get|open)$/.test(name)) return { ...rest, project: other };
+    const answer = await invoke(name, params);
+    const names = answer !== null && typeof answer === "object" && "project_id" in answer;
+    return wantsOther && names ? { ...answer, project_id: "other" } : answer;
+  };
+  return client;
+}
+
 describe("landing", () => {
   it("opens a ROM straight into the chat, with the message box ready", async () => {
     const { client } = createFakeStudio({ mode: "tauri" });
@@ -132,21 +151,7 @@ describe("landing", () => {
   });
 
   it("puts focus in the chat of another project opened from the library", async () => {
-    const { client } = createFakeStudio({ mode: "tauri" });
-    const invoke = client.invokeCommand;
-    client.invokeCommand = async (name, params) => {
-      if (name === "rom_library_list") return { items: [], next_offset: null };
-      const { project, ...rest } = (await invoke("project_get", {})) as ProjectSnapshot;
-      const other = { ...project, id: "other", title: "Tide Keep" };
-      const profile = { layer: 1, profile_id: null, profile_title: null, downgrade_reason: null };
-      if (name === "project_list") return [project, other].map((p) => ({ ...p, ...profile }));
-      const wantsOther = params.project_id === "other";
-      if (wantsOther && /^project_(get|open)$/.test(name)) return { ...rest, project: other };
-      const answer = await invoke(name, params);
-      return wantsOther && name === "entity_schemas"
-        ? { ...(answer as object), project_id: "other" }
-        : answer;
-    };
+    const client = twoProjects();
     render(<App client={client} initialProjectId="fake-dungeon" />);
     await screen.findByRole("heading", { name: "Lantern Keep · Original" });
     fireEvent.click(tool("Library"));
@@ -155,6 +160,27 @@ describe("landing", () => {
     fireEvent.click(open);
     await screen.findByRole("heading", { name: "Tide Keep · Original" });
     await waitFor(() => expect(document.activeElement).toBe(message()));
+  });
+
+  it("starts another project on its own first map, with nobody picked", async () => {
+    const capabilities = [{ kind: "map_view", available: true, reason: null }] as const;
+    render(<App client={twoProjects({ capabilities })} initialProjectId="fake-dungeon" />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    fireEvent.click(tool("Map"));
+    const map = () => screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
+    await waitFor(() => expect(map().value).toBe("Lower Stair"));
+    map().focus();
+    fireEvent.input(map(), { target: { value: "hold" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Door.*\(/ }));
+    expect(screen.getByRole("heading", { name: "Door" })).toBeTruthy();
+
+    fireEvent.click(tool("Library"));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Tide Keep" }));
+    await screen.findByRole("heading", { name: "Tide Keep · Original" });
+    await waitFor(() => expect(map().value).toBe("Lower Stair"));
+    await screen.findByRole("button", { name: /MOSS WARDEN.*\(/ });
+    expect(screen.queryByRole("button", { name: "‹ On this map" })).toBeNull();
   });
 });
 
@@ -201,6 +227,23 @@ describe("drawer and dock", () => {
     press("Escape", {});
     expect(dock()).toBeNull();
     expect(chat()).toBeTruthy();
+  });
+
+  it("keeps a width you chose", async () => {
+    window.innerWidth = 2400;
+    const mapWidth = async (stored: string | null) => {
+      if (stored) localStorage.setItem("cartridge.ui.widths", stored);
+      const capabilities = [{ kind: "map_view", available: true, reason: null }] as const;
+      const { client } = createFakeStudio({ capabilities });
+      const { unmount } = render(<App client={client} initialProjectId="fake-dungeon" />);
+      await screen.findByRole("main", { name: "Agent chat" });
+      fireEvent.click(tool("Map"));
+      const width = document.getElementById("ws-drawer")?.style.getPropertyValue("--ws-pane-width");
+      unmount();
+      return width;
+    };
+    expect(await mapWidth(null)).toBe("860px");
+    expect(await mapWidth('{"map":560}')).toBe("560px");
   });
 
   it("resets a dragged width on double-click", async () => {
@@ -335,27 +378,28 @@ describe("edits to a suggestion in the Records panel", () => {
   const events = [
     ["ui.navigate", { pane: "map", entity_type: null, entity_id: null }],
     ["ui.navigate", { pane: "records", entity_type: "enemies", entity_id: "1" }],
-    ["agent.focus", { entity_type: "enemies", entity_id: "1", summary: "" }],
+    ["agent.focus", { pane: null, entity_type: "enemies", entity_id: "1", summary: "" }],
   ] as const;
 
-  it.each(events)("stay on screen through %s %o", async (kind, payload) => {
+  it.each(events)("let the agent move on through %s %o, and are kept", async (kind, payload) => {
     const { emit } = await openWorkspace();
     const { level } = await editSuggestionInRecords();
     fireEvent.click(screen.getByRole("button", { name: "Follow agent" }));
     act(() => emit(kind, payload));
-    expect(drawer()?.getAttribute("aria-label")).toBe("Records panel");
-    expect(level.isConnected).toBe(true);
-    expect(level.value).toBe("20");
+    if (payload.pane === "map") expect(drawer()?.getAttribute("aria-label")).toBe("Map panel");
+    else await waitFor(() => expect(level.isConnected).toBe(false));
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    expect(chat.getByLabelText<HTMLInputElement>("Level").value).toBe("20");
   });
 
-  it("ask before the person leaves the record", async () => {
+  it("are kept when the person leaves the record, without asking", async () => {
     await openWorkspace();
     const { level } = await editSuggestionInRecords();
     fireEvent.click(screen.getByRole("button", { name: /All records/ }));
-    const question = within(await askingToDiscard());
-    expect(level.isConnected).toBe(true);
-    fireEvent.click(question.getByRole("button", { name: /Discard/ }));
     await waitFor(() => expect(level.isConnected).toBe(false));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const chat = within(screen.getByRole("main", { name: "Agent chat" }));
+    expect(chat.getByLabelText<HTMLInputElement>("Level").value).toBe("20");
   });
 
   it("are saved without asking, and stop counting once they are", async () => {
@@ -453,6 +497,7 @@ describe("keyboard", () => {
 
     press("Escape", {});
     expect(drawer()).toBeNull();
+    press("Escape", { repeat: true });
     expect(cancelInFlight).not.toHaveBeenCalled();
     press("Escape", {});
     expect(cancelInFlight).toHaveBeenCalledTimes(1);
@@ -474,6 +519,7 @@ describe("keyboard", () => {
 
     press("Escape", {});
     expect(drawer()).toBeNull();
+    press("Escape", { repeat: true });
     expect(cancelTurn).not.toHaveBeenCalled();
     press("Escape", {});
     expect(cancelTurn).toHaveBeenCalledTimes(1);
@@ -498,6 +544,21 @@ describe("keyboard", () => {
     await waitFor(() => expect(document.querySelector(".kb-tooltip")).toBeNull());
     press("Escape", {});
     expect(drawer()).toBeNull();
+    expect(cancelInFlight).not.toHaveBeenCalled();
+  });
+
+  it("doesn't stop the agent with the Escape that closed a panel, held under a tooltip", async () => {
+    const { client } = createFakeStudio();
+    const cancelInFlight = vi.fn(async () => {});
+    render(<App client={{ ...client, mcp: { cancelInFlight } as unknown as McpAccess }} />);
+    await screen.findByRole("heading", { name: "Lantern Keep · Original" });
+    press("b");
+    press("Escape", {});
+    expect(drawer()).toBeNull();
+    // The focus goes back to what opened the panel, which then says what it is.
+    act(() => tool("Bytes").focus());
+    await waitFor(() => expect(document.querySelector(".kb-tooltip")).toBeTruthy());
+    press("Escape", { repeat: true });
     expect(cancelInFlight).not.toHaveBeenCalled();
   });
 

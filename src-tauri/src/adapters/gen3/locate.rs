@@ -18,20 +18,22 @@ const MAP_HEADER_FIELDS: &[(&str, usize, usize)] = &[
 ];
 
 /// (field, offset, length) in a character record.
-const OBJECT_EVENT_FIELDS: &[(&str, usize, usize)] = &[
+pub(super) const OBJECT_EVENT_FIELDS: &[(&str, usize, usize)] = &[
     ("local_id", 0, 1),
     ("graphics_id", 1, 1),
     ("x", 4, 2),
     ("y", 6, 2),
     ("elevation", 8, 1),
     ("movement_type", 9, 1),
-    ("trainer_type", 0x0C, 2),
+    ("trainer_type", TRAINER_TYPE_AT, TRAINER_TYPE_LEN),
     ("trainer_range", 0x0E, 2),
     ("script_ptr", 0x10, 4),
     // Pointing at another script can also change who the character battles.
-    ("linked_trainer_id", 0x10, 4),
+    ("linked_trainer", 0x10, 4),
     ("flag_id", 0x14, 2),
 ];
+const TRAINER_TYPE_AT: usize = 0x0C;
+const TRAINER_TYPE_LEN: usize = 2;
 /// Opcode and battle type, which decide if a trainer is linked; its id follows.
 const BATTLE_PREFIX_LEN: usize = 2;
 const TRAINER_ID_LEN: usize = 2;
@@ -153,13 +155,16 @@ pub(crate) fn locate_map_fields(
                     resolve_trainer_from_script(rom, u32_at(event, 0x10)?, cfg, trainer_count);
                 let mut record = Record::new(ranges);
                 record.fields(OBJECT_EVENT_FIELDS, start);
+                // The type decides whether they have a sight range at all.
+                let type_at = start.saturating_add(TRAINER_TYPE_AT);
+                record.hit("trainer_range", type_at, TRAINER_TYPE_LEN, false);
                 if let Some(battle) = &battle {
                     // Any byte up to the id can stop the script from reaching this battle.
                     let script = script as usize;
                     let lead_in = battle.script_pos.saturating_add(BATTLE_PREFIX_LEN);
                     let id_at = script.saturating_add(lead_in);
-                    record.hit("linked_trainer_id", script, lead_in, false);
-                    record.field("linked_trainer_id", id_at, TRAINER_ID_LEN);
+                    record.hit("linked_trainer", script, lead_in, false);
+                    record.field("linked_trainer", id_at, TRAINER_ID_LEN);
                 }
                 let label = names.person_on_map((bank, map_idx), event[0], battle.as_ref());
                 record.finish("map_events", format!("{id}:{ev_idx}"), label, out);

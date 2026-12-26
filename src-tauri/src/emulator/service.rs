@@ -324,6 +324,11 @@ impl Audio {
             }
         }
     }
+
+    /// Drains unheard samples, or the next audible frame would play them.
+    fn discard(&mut self, core: &mut dyn EmulatorCore) {
+        while core.drain_audio(&mut self.scratch) > 0 {}
+    }
 }
 
 struct Session {
@@ -353,14 +358,19 @@ impl Session {
         })
     }
 
-    fn step(&mut self) -> Result<(), ServiceError> {
+    /// Only the real-time worker at normal speed is `audible`.
+    fn step(&mut self, audible: bool) -> Result<(), ServiceError> {
         let loaded = self.loaded.as_mut().ok_or(ServiceError::NotLoaded)?;
         loaded.core.set_keys(self.keys);
         loaded.core.step_frame()?;
         loaded.core.read_frame_rgba(&mut loaded.frame_rgba)?;
         loaded.frame = loaded.frame.saturating_add(1);
         if let Some(audio) = self.audio.as_mut() {
-            audio.play(loaded.core.as_mut());
+            if audible {
+                audio.play(loaded.core.as_mut());
+            } else {
+                audio.discard(loaded.core.as_mut());
+            }
         }
         Ok(())
     }
@@ -399,7 +409,7 @@ impl Session {
             self.keys = step.keys;
             for _ in 0..step.frames {
                 limits.check(frames_executed)?;
-                self.step()?;
+                self.step(false)?;
                 frames_executed = frames_executed.saturating_add(1);
             }
         }
@@ -778,7 +788,7 @@ impl EmulatorService {
         for _ in 0..frames {
             // The player may take over mid-step, and waits for this lock to do it.
             check()?;
-            session.step()?;
+            session.step(false)?;
         }
         Ok(session.status(self.input_owner()))
     }
@@ -968,12 +978,7 @@ fn run_worker(shared: &Shared) {
         if session.shutdown {
             return;
         }
-        for _ in 0..session.speed {
-            if session.step().is_err() {
-                session.paused = true;
-                break;
-            }
-        }
+        run_tick(&mut session);
         drop(session);
 
         deadline += FRAME_PERIOD;
@@ -983,6 +988,17 @@ fn run_worker(shared: &Shared) {
             deadline = now;
         }
         thread::sleep(deadline.saturating_duration_since(now));
+    }
+}
+
+/// One frame period of the game: `speed` frames.
+fn run_tick(session: &mut Session) {
+    let audible = session.speed == 1;
+    for _ in 0..session.speed {
+        if session.step(audible).is_err() {
+            session.paused = true;
+            break;
+        }
     }
 }
 
@@ -1000,6 +1016,10 @@ fn run_saver(shared: &Shared, interval: Duration) {
         let _ = shared.flush_battery_save();
     }
 }
+
+#[cfg(test)]
+#[path = "service_sound_tests.rs"]
+mod sound_tests;
 
 #[cfg(test)]
 mod tests {

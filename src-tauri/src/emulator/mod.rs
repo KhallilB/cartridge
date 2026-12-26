@@ -1,7 +1,11 @@
 pub mod audio;
 pub mod core;
 pub mod mgba_ffi;
+#[cfg(test)]
+mod play_test_game_tests;
 pub mod service;
+#[cfg(test)]
+mod sound_tests;
 #[cfg(test)]
 pub(crate) mod test_rom;
 

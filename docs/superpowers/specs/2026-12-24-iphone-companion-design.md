@@ -202,9 +202,9 @@ There are three places: the shelf, the game and the tray.
 │         │ cartridge│         │  and the connection light
 │         ╰──┬┬┬┬┬┬──╯         │
 │  ╭ L ╮     ││││││     ╭ R ╮  │  traces, one per button
-│                              │
+│             ( ≡ )            │  round key opens the tray
 │    ▲                    (A)  │
-│  ◀   ▶      ( ≡ )   (B)      │  round key opens the tray
+│  ◀   ▶              (B)      │
 │    ▼                         │
 │           −     +            │
 └──────────────────────────────┘
@@ -218,7 +218,7 @@ The game is as tall as the screen allows, with the D-pad on the left and A and B
 
 ### With a controller attached
 
-The on-screen keys sink into the stone and are gone, and the game grows into the space. Sideways it fills the height of the screen with nothing over it. Touch the screen and the cartridge and round key show for three seconds. **(call)**
+The on-screen keys sink into the stone and are gone, and the game takes the space. Upright it is already full width, so it moves to the middle. Sideways it fills the height of the screen with nothing over it. Touch the screen and the cartridge and round key show for three seconds. **(call)**
 
 ### The tray
 
@@ -252,6 +252,39 @@ The round key pauses the game and slides the tray up from the bottom. It holds w
 ### The shelf
 
 The projects on your computer, each as its own coloured cartridge lying on stone, with how many versions the phone is behind. Pick one and it travels to the dock. This is the one place more than one cartridge shows, so the design language gets a line for it. Games already on the phone play with no connection. The others say "On your computer".
+
+### The approved look
+
+Khallil approved the moving mock-up on 2026-12-24, with one change: the round key moved to the exact middle. Whether it was seen on a real iPhone is not recorded. The sideways D-pad is the tightest fit, so judge that first.
+
+Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top and 34 at the bottom, or 59 left and right and 21 at the bottom when sideways. Touch is the area that answers a finger.
+
+| Part | Upright | Sideways |
+| --- | --- | --- |
+| Game | x 0, y 59, 393 × 262 | x 138, y 4.5, 576 × 384 |
+| Dock | centre x 196.5, cartridge floor y 426.6, scale 0.8 | centre x 80, cartridge floor y 126, scale 0.4375 |
+| Cartridge touch | x 118.1 to 274.9, y 330.6 to 429.8 | x 36 to 124, y 73.5 to 127.7 |
+| Body | x 6 to 387, y 480.4 to 844, corner 44 | x 6 to 846, y 6 to 387, corner 44 |
+| D-pad | centre 96, 658.6, half 82, dead spot 9 | centre 71.5, 316.5, half 66.5, dead spot 9 |
+| Controller attached | game y 307.5, dock 162.5 with floor 660.7 and scale 0.6, round key 292.5, 640.3 | game x 131.25, y 0, 589.5 × 393 |
+
+| Key | Upright centre | Size | Touch | Sideways centre | Size | Touch |
+| --- | --- | --- | --- | --- | --- | --- |
+| A | 342, 637.6 | 64 × 58.9 | 74 × 74 | 814.4, 297.5 | 55.3 × 50.9 | 65.3 × 65.3 |
+| B | 268, 673.6 | 64 × 58.9 | 74 × 74 | 749.1, 333.5 | 55.3 × 50.9 | 65.3 × 65.3 |
+| Select | 165.5, 794 | 46 × 29 | 60 × 44 | 102, 191.6 | 44 × 27 | 60 × 44 |
+| Start | 227.5, 794 | 46 × 29 | 60 × 44 | 750, 191.6 | 44 × 27 | 60 × 44 |
+| L | 74, 519.1 | 104 × 34 | 120 × 52 | 68, 44.6 | 102 × 27 | 120 × 50 |
+| R | 319, 519.1 | 104 × 34 | 120 × 52 | 784, 44.6 | 102 × 27 | 120 × 50 |
+| Round key | 196.5, 550.6 | 42 × 38.7 | 52 × 52 | 784, 116.7 | 40 × 36.8 | 54 × 54 |
+| D-pad arrows | 53 across or 48.9 up from its centre | 51.9 × 47.8 | the D-pad | 42.6 across or 39.3 up from its centre | 41.7 × 38.4 | the D-pad |
+
+- L and R tilt 10°, falling away from the middle.
+- The round key's touch area ends where the D-pad's begins, so it sits above the D-pad and never beside it.
+- A and B split halfway between them. Within 9 points of the split, one thumb presses both.
+- The camera is the desktop's, 20 units back and tilted 0.4, so a key and its touch area line up.
+- Other screens follow the same rules at their own size. All 19 sizes checked, from 375 × 553 to 956 × 440, keep every touch area at 44 points or more with none overlapping.
+- Turning the phone releases every key.
 
 ## Controls
 

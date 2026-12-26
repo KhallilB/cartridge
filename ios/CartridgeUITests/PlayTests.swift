@@ -16,6 +16,26 @@ final class PlayTests: XCTestCase {
     app.launch()
   }
 
+  @MainActor func testTheGameIsOnTheScreen() {
+    open()
+    waitUntilPlaying()
+    wait("the white dot can be seen") { self.seesWhite(self.app.images["Game"].screenshot().image) }
+  }
+
+  /// The made-up game has a white dot, and nothing else in the picture's place is white.
+  private func seesWhite(_ image: UIImage) -> Bool {
+    guard let shot = image.cgImage else { return false }
+    var pixels = [UInt8](repeating: 0, count: shot.width * shot.height * 4)
+    pixels.withUnsafeMutableBytes { bytes in
+      CGContext(
+        data: bytes.baseAddress, width: shot.width, height: shot.height, bitsPerComponent: 8,
+        bytesPerRow: shot.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?
+        .draw(shot, in: CGRect(x: 0, y: 0, width: shot.width, height: shot.height))
+    }
+    return stride(from: 0, to: pixels.count, by: 4).contains { pixels[$0..<$0 + 3].allSatisfy { $0 > 240 } }
+  }
+
   // MARK: What the app says
 
   @MainActor private func report(_ name: String) -> Int {

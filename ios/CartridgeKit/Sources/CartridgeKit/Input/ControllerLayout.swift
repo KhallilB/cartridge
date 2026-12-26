@@ -222,6 +222,8 @@ private struct Places {
   /// Half of the longest island, which is 125 points on an iPhone 16, and air. The iPhone Air's reaches in the
   /// furthest, and up needs that air beside it.
   private static let camera: CGFloat = 68
+  /// How far A's drawn top is above the D-pad's middle, sideways on the approved screen.
+  private static let topOfA: CGFloat = 44.45
 
   /// With `hasCamera`, no key is under it whichever way round the phone is held. A notch is longer than an island,
   /// and reaches A even at the approved size and place.
@@ -229,10 +231,10 @@ private struct Places {
     unit = size.height / 393
     isUpright = false
     traceRuns = (42.43, 5.486)
-    // A's drawn top is this far above the D-pad's middle, and that is this far above the lowest its edge can be.
-    let (top, bottom) = (44.45 * unit, size.height - 10 * unit)
+    let bottom = size.height - 10 * unit
     let cameraEnd = hasCamera ? size.height / 2 + Self.camera : 0
-    sizes = Self.sizes(half: 66.5 * unit, largest: (bottom - cameraEnd) / (66.5 * unit + top))
+    // The camera stops the keys from growing. It never makes them smaller than approved.
+    sizes = Self.sizes(half: 66.5 * unit, largest: max(1, (bottom - cameraEnd) / ((66.5 + Self.topOfA) * unit)))
     let thumb = unit * scale.clamped(to: sizes)
     let side = 138 * max(thumb, unit)
     let width = min((size.height - 9 * unit) * 1.5, size.width - 2 * side)
@@ -246,7 +248,7 @@ private struct Places {
     let lowBottom = 191.6 * unit + max(44, 44 * unit) / 2
     let half = 66.5 * thumb
     let lowest = bottom - half
-    let highest = min(lowest, max(lowBottom + half, cameraEnd + 44.45 * thumb))
+    let highest = min(lowest, max(lowBottom + half, cameraEnd + Self.topOfA * thumb))
     let y = place(lift, lowest: lowest, approved: lowest, highest: highest)
     dpad = Pad(centre: CGPoint(x: 5 * unit + half, y: y), radius: half)
     arrow = (42.6 * thumb, 41.7 * thumb)

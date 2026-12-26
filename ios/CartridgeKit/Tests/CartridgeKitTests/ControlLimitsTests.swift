@@ -10,8 +10,8 @@ import Testing
 
   @Test(arguments: Screen.all) func everyPartOfTheSizeControlChangesTheKeys(screen: Screen) {
     guard let sizes = screen.layout().sizes else {
-      // An iPhone SE that shows everything larger.
-      #expect(screen.size == CGSize(width: 320, height: 568))
+      // A small iPhone that shows everything larger.
+      #expect(min(screen.size.width, screen.size.height) == 320)
       return #expect(screen.layout(scale: 0).dpad == screen.layout(scale: 9).dpad)
     }
     let radii = steps(sizes).map { screen.layout(scale: $0).dpad.radius }
@@ -49,7 +49,16 @@ import Testing
   }
 
   @Test(arguments: Screen.sideways) func sidewaysTheHeightStartsAtItsLowest(screen: Screen) {
-    #expect(screen.layout().heights?.lowerBound == 0.5)
+    #expect(screen.layout().heights.map { $0.lowerBound == 0.5 } ?? (screen.size.width == 693))
+  }
+
+  /// The camera may stop the keys from growing. It never makes them smaller than approved.
+  @Test(arguments: Screen.sideways) func sidewaysSizeOneIsTheApprovedSize(screen: Screen) {
+    let layout = screen.layout()
+    let unit = screen.size.height / 393
+    #expect(abs(layout.dpad.radius - 66.5 * unit) < 0.001, "\(layout.dpad.radius)")
+    #expect(abs(layout.dpad.centre.y - (screen.size.height - 76.5 * unit)) < 0.001, "\(layout.dpad.centre)")
+    #expect(layout.sizes?.contains(1) ?? true)
   }
 
   @Test func theShortestIPhoneHasNoRoomForAHeight() {

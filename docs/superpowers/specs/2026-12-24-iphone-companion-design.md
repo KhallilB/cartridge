@@ -304,7 +304,7 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The two controls offer only what differs on this screen. A D-pad direction, a third of the pad, never gets under 44 points, or under its approved size where that is smaller. So sideways most phones can only grow. The height row stays while the size changes. When the size chosen leaves no room to move the keys, it is disabled and says "Smaller keys leave room to move them." Where no size leaves room, there is no height row.
 - Sideways, keys that are made larger or moved up stay clear of the Dynamic Island, whichever way round the phone is held. A notch is longer, and A is beside it even as approved.
 - They are set on the Controls screen, opened from the paused screen or by pressing the controller's tray button again there. It lies over the game's picture, so the keys stay in view, and takes the whole screen at accessibility text sizes. The game waits while it is open, and Done goes back to the paused screen. By controller: up and down move an outline, left and right change a value, A presses and B goes back.
-- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read is set aside under another name before the first change, never deleted.
+- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read, or couldn't read when the app opened, is set aside under another name before the first change, never deleted.
 
 ### Plug-in and Bluetooth controllers
 

@@ -28,6 +28,8 @@ struct Screen: CustomTestStringConvertible {
     Screen(812, 375, Insets(leading: 50, bottom: 21, trailing: 50)), approvedSideways,
     Screen(874, 402, Insets(leading: 62, bottom: 21, trailing: 62)),
     Screen(956, 440, Insets(leading: 62, bottom: 21, trailing: 62)),
+    // An iPhone 13 mini that shows everything larger.
+    Screen(693, 320, Insets(leading: 43, bottom: 18, trailing: 43)),
   ]
   static let all = upright + sideways
 }

@@ -1,53 +1,82 @@
 import Foundation
 import Observation
+import Synchronization
 
 /// The settings in use, written to the phone after every change without waiting for that.
 @MainActor @Observable public final class ControlsKeeper {
   public var settings: ControlSettings { didSet { if settings != oldValue { keep() } } }
   /// The last change couldn't be written, so it lasts only until the app closes.
   public private(set) var isNotKept = false
-  private let file: ControlsFile
-  private let queue = DispatchQueue(label: "Controls", qos: .utility)
+  /// The newest settings, until a write takes them. The ones before them are never written.
+  private let next = Mutex<ControlSettings?>(nil)
+  /// Only used on the queue, so nothing waits for it.
+  private let file: Mutex<ControlsFile>
+  private let queue: DispatchQueue
 
-  public init(folder: URL) {
-    file = ControlsFile(folder: folder)
+  public init(folder: URL, savesOn queue: DispatchQueue = DispatchQueue(label: "Controls", qos: .utility)) {
+    self.queue = queue
+    var file = ControlsFile(folder: folder)
     settings = file.read()
+    self.file = Mutex(file)
   }
 
-  /// Returns once every change is on the phone, or couldn't be.
-  public func finish() { queue.sync {} }
+  /// Returns once the last change is on the phone, or couldn't be. One that failed is tried once more.
+  public func finish() { queue.sync { write(file.withLock { $0.unwritten }) } }
 
   private func keep() {
-    queue.async { [file, settings, weak self] in
-      let isKept = (try? file.write(settings)) != nil
-      DispatchQueue.main.async { self?.isNotKept = !isKept }
-    }
+    next.withLock { $0 = settings }
+    queue.async { [self] in write(next.withLock { $0.take() }) }
+  }
+
+  private nonisolated func write(_ settings: ControlSettings?) {
+    guard let settings else { return }
+    let isKept = file.withLock { (try? $0.write(settings)) != nil }
+    DispatchQueue.main.async { self.isNotKept = !isKept }
   }
 }
 
 /// `controls.json`, written whole and swapped in.
-private struct ControlsFile: Sendable {
+private struct ControlsFile {
   let folder: URL
+  /// What the last write was given, if it failed.
+  private(set) var unwritten: ControlSettings?
+  /// It was there at launch and couldn't be read, so nothing in use came from it.
+  private var isUnread = false
   private var place: URL { folder.appending(path: "controls.json") }
 
-  func read() -> ControlSettings { (try? Data(contentsOf: place)).flatMap(Self.settings) ?? ControlSettings() }
+  init(folder: URL) { self.folder = folder }
 
-  func write(_ settings: ControlSettings) throws {
+  mutating func read() -> ControlSettings {
+    do {
+      return Self.settings(try Data(contentsOf: place)) ?? ControlSettings()
+    } catch {
+      isUnread = (error as? CocoaError)?.code != .fileReadNoSuchFile
+      return ControlSettings()
+    }
+  }
+
+  mutating func write(_ settings: ControlSettings) throws {
+    unwritten = settings
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let new = folder.appending(path: "controls.json.new")
     defer { unlink(new.path) }
     try Self.bytes(settings).write(to: new, options: .completeFileProtectionUntilFirstUserAuthentication)
+    try SaveFiles.sync(new)
     try setAsideWhatIsNotOurs()
     guard rename(new.path, place.path) == 0 else { throw SaveFiles.Failure.system(errno) }
+    try SaveFiles.sync(folder)
+    unwritten = nil
   }
 
-  /// A file that can't be read, or says something this version doesn't know, is kept under another name.
-  private func setAsideWhatIsNotOurs() throws {
-    guard FileManager.default.fileExists(atPath: place.path) else { return }
-    if let old = try? Data(contentsOf: place), Self.isUnderstood(old) { return }
-    let places = (1...).lazy.map { folder.appending(path: "controls.kept-\($0).json") }
-    guard let free = places.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) else { return }
-    try FileManager.default.moveItem(at: place, to: free)
+  /// Kept under another name: a file that can't be read, couldn't be at launch, or says what this version doesn't know.
+  private mutating func setAsideWhatIsNotOurs() throws {
+    if FileManager.default.fileExists(atPath: place.path) {
+      if !isUnread, let old = try? Data(contentsOf: place), Self.isUnderstood(old) { return }
+      let places = (1...).lazy.map { [folder] in folder.appending(path: "controls.kept-\($0).json") }
+      guard let free = places.first(where: { !FileManager.default.fileExists(atPath: $0.path) }) else { return }
+      try FileManager.default.moveItem(at: place, to: free)
+    }
+    isUnread = false
   }
 
   private static func settings(_ bytes: Data) -> ControlSettings? {

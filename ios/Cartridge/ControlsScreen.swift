@@ -22,7 +22,7 @@ struct ControlsScreen: View {
       .padding(.vertical, 4)
       ScrollViewReader { scroll in
         ScrollView {
-          VStack(alignment: .leading, spacing: 12) {
+          VStack(alignment: .leading, spacing: 8) {
             if controls.isNotKept { Text("Your changes couldn't be saved.") }
             ForEach(menu.rows.dropFirst(), id: \.self) { row($0) }
           }
@@ -59,6 +59,7 @@ struct ControlsScreen: View {
         .disabled(range == nil)
     }
     .frame(minHeight: 44)
+    .padding(.horizontal, 6)
   }
 
   /// The focus mark a controller moves: an outline, so it isn't colour alone.

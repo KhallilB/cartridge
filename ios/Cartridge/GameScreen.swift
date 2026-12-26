@@ -128,12 +128,13 @@ private struct OpenGame: View {
     .allowsHitTesting(false)
     // Under the words, which stay in the middle.
     .overlay(alignment: .bottom) {
-      if player.canOpenControls {
-        Button("Controls") { player.menu.open() }
-          .buttonStyle(.bordered)
-          .controlSize(.large)
-          .alignmentGuide(.bottom) { $0[.top] }
+      // The guide is on a view that is always there: on the button alone it is lost.
+      VStack {
+        if player.canOpenControls {
+          Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large)
+        }
       }
+      .alignmentGuide(.bottom) { $0[.top] }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background { Color.black.opacity(0.7).allowsHitTesting(false) }

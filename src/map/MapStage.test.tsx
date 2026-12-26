@@ -49,6 +49,9 @@ let copies: Copy[] = [];
 let moved: [number, number] = [0, 0];
 let frames = 0;
 let rings = 0;
+/** How strong each dimming of the map was, and around what. */
+let dims: { by: number; rect: number[] }[] = [];
+let parts: number[][] = [];
 let waiting = new Map<number, FrameRequestCallback>();
 let resize: (() => void)[] = [];
 let now = 0;
@@ -73,6 +76,7 @@ function settle() {
 beforeEach(() => {
   [drawn, painted, waiting, resize, now] = [[], 0, new Map(), [], 0];
   [copies, frames, rings] = [[], 0, 0];
+  [dims, parts] = [[], []];
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   stubStageSize(320, 240);
   let id = 0;
@@ -112,6 +116,15 @@ beforeEach(() => {
       moved = [x, y];
     },
     strokeRect: () => rings++,
+    fillStyle: "",
+    beginPath: () => {
+      parts = [];
+    },
+    rect: (...rect: number[]) => parts.push(rect),
+    fill: (rule?: string) => {
+      const by = Number(/([\d.]+)\)$/.exec(drawing.fillStyle)?.[1]);
+      if (rule === "evenodd") dims.push({ by, rect: (parts[1] ?? []).map(Math.round) });
+    },
     drawImage: (from: HTMLCanvasElement, x: number, y: number, w: number, h: number) => {
       // No sprite in here is as wide as a map.
       if (from.width <= 16) return copies.push({ from, x: x + moved[0], y: y + moved[1], w, h });
@@ -1178,6 +1191,259 @@ describe("What the camera keeps", () => {
     media.dispatchEvent(new Event("change"));
     settle();
     expect([canvas.width, canvas.height]).toEqual([640, 480]);
+  });
+});
+
+describe("Following the change", () => {
+  /** 60 by 40 squares, so all of it fits at below half a step. They stand at 20 across, 20 down. */
+  const SIZE = [60, 40] as const;
+  const who: MapMark = { ...mark("1", 20), reach: { squares: 4, directions: ["down"] } };
+  const seesDown = (squares: number): MapMark["reach"] => ({ squares, directions: ["down"] });
+  const PICK = { mapId: "deck", key: "people#1" };
+  const at20 = (max: number) => ({ base: { kind: "u8", value: 20 } as const, min: 0, max });
+  const PLACE: Place = {
+    rev: 1,
+    ref: { schema_id: "people", id: "1" },
+    x: { field: "x", ...at20(SIZE[0] - 1) },
+    y: { field: "y", ...at20(SIZE[1] - 1) },
+    locked: false,
+  };
+  function follow({ isOn = true, ...options }: Options & { readonly isOn?: boolean } = {}) {
+    const store = options.store ?? createMapStore();
+    if (!options.store) store.dispatch({ type: "openMap", mapId: "deck" });
+    store.dispatch({ type: "pick", pick: PICK });
+    store.dispatch({ type: "place", key: PICK.key, place: PLACE });
+    const others = [mark("2", 1), mark("3", 58, 38)];
+    const start = { size: SIZE, marks: [who, ...others], pickedKey: PICK.key, canMove: () => true };
+    const stage = open({ ...start, picks: true, ...options, store });
+    /** Shows them moved, as the editor would once a value changed. */
+    const move = (after: Partial<MapMark>, showing: "now" | "after" = "after") => {
+      const sides = { now: who, after: { ...who, ...after } };
+      const look = lookOf(...SIZE, [sides[showing], ...others]);
+      act(() => stage.show({ look, sides, showing, pickedKey: PICK.key }));
+    };
+    const press = (on = true) => act(() => stage.stage().follow(on, "change"));
+    if (isOn) press();
+    settle();
+    return { ...stage, move, press, follows: () => store.getSnapshot().follow };
+  }
+  /** Whether these squares are on the stage where the camera rests, with their edges. */
+  const shows = (camera: Camera | null, clear: Rect, ...squares: { x: number; y: number }[]) =>
+    camera !== null &&
+    squares.every(({ x, y }) => {
+      const across = clear.w / 2 + (x * 16 - camera.cx) * camera.zoom;
+      const down = clear.h / 2 + (y * 16 - camera.cy) * camera.zoom;
+      const size = 16 * camera.zoom;
+      return across >= 0 && across + size <= clear.w && down >= 0 && down + size <= clear.h;
+    });
+
+  it("frames the old place, the new place and the sight line, and dims the rest", () => {
+    const { move, rest } = follow();
+    move({ x: 28 });
+    settle();
+    // Squares 20 to 28 across and 20 to 24 down, which are 144 by 80 of its own pixels.
+    expect(rest()).toEqual({ cx: 24.5 * 16, cy: 22.5 * 16, zoom: 2 });
+    // With room around it for the rings, at 2x around the middle of 320 by 240.
+    expect(dims.at(-1)?.rect).toEqual([16 - 8, 40 - 8, 288 + 16, 160 + 16]);
+    expect(dims.at(-1)?.by).toBeGreaterThan(0.4);
+    move({ x: 20, y: 10, reach: seesDown(1) });
+    settle();
+    expect(shows(rest(), ALL, { x: 20, y: 10 }, { x: 20, y: 24 })).toBe(true);
+    // Now is the same picture, so nobody is walked out of it and nothing moves.
+    const [camera, corner] = [rest(), at()];
+    move({ x: 20, y: 10, reach: seesDown(1) }, "now");
+    settle();
+    expect([rest(), at()]).toEqual([camera, corner]);
+  });
+
+  it("goes on with one movement as the values change", () => {
+    const { move } = follow();
+    let last = at();
+    const steps: number[] = [];
+    for (const x of [22, 24, 26, 28, 30]) {
+      move({ x });
+      for (let i = 0; i < 3; i++) {
+        frame();
+        steps.push(Math.hypot(at().x - last.x, at().y - last.y));
+        last = at();
+      }
+    }
+    settle();
+    expect(Math.max(...steps)).toBeLessThan(60);
+    expect(steps.filter((step) => step > 0).length).toBeGreaterThan(10);
+  });
+
+  it("does not move the map during a drag", () => {
+    const { canvas, store, move, rest } = follow();
+    const [camera, corner] = [rest(), at()];
+    const [startX, startY] = [at().x + 20.5 * 40, at().y + 20.5 * 40];
+    const send = (type: "pointerDown" | "pointerMove" | "pointerUp", x: number) =>
+      fireEvent[type](canvas, {
+        pointerId: 1,
+        buttons: type === "pointerUp" ? 0 : 1,
+        clientX: startX + x,
+        clientY: startY,
+      });
+    send("pointerDown", 0);
+    for (const x of [10, 60, 80]) {
+      send("pointerMove", x);
+      settle();
+      expect([rest(), at()]).toEqual([camera, corner]);
+    }
+    expect(store.getSnapshot().drag?.to).toEqual({ x: 22, y: 20 });
+    // Where they can be dropped isn't dimmed.
+    const before = dims.length;
+    for (const tell of resize) act(tell);
+    expect(dims.length).toBe(before);
+    // Neither a new version nor a sprite that is read moves it.
+    move({});
+    settle();
+    expect(at()).toEqual(corner);
+    send("pointerUp", 80);
+    move({ x: 22 });
+    settle();
+    expect(rest()).toEqual({ cx: 21.5 * 16, cy: 22.5 * 16, zoom: 2.5 });
+    expect(dims.length).toBeGreaterThan(before);
+  });
+
+  it("fits the picked person when nothing has changed, and is off with nobody picked", () => {
+    const { rest, follows, store, show, press } = follow();
+    // They see 4 down, which would fit at 2.5x.
+    expect(rest()).toEqual({ cx: 20.5 * 16, cy: 22.5 * 16, zoom: 2.5 });
+    expect([follows(), dims.at(-1)?.by]).toEqual(["change", expect.closeTo(0.5, 1)]);
+    const mine = rest();
+    act(() => store.dispatch({ type: "clearPick" }));
+    show({ pickedKey: null });
+    settle();
+    const before = dims.length;
+    for (const tell of resize) act(tell);
+    expect([rest(), follows(), dims.length]).toEqual([mine, "free", before]);
+    press();
+    expect([rest(), follows()]).toEqual([mine, "free"]);
+  });
+
+  it("comes no closer than 3x, or than the whole map does", () => {
+    const { rest, move } = follow({ marks: [{ ...who, reach: undefined }] });
+    expect(rest()).toEqual({ cx: 20.5 * 16, cy: 20.5 * 16, zoom: 3 });
+    move({ x: 21, reach: undefined });
+    expect(rest()?.zoom).toBeLessThanOrEqual(3);
+    cleanup();
+    const small = follow({ size: [4, 3], marks: [{ ...who, x: 1, y: 1, reach: undefined }] });
+    expect(small.rest()).toEqual({ cx: 32, cy: 24, zoom: 4.5 });
+  });
+
+  it("shows the whole map for a change that needs that much", () => {
+    const { rest, move, follows, press } = follow();
+    move({ x: 58, y: 38 });
+    settle();
+    const whole = { cx: 480, cy: 320, zoom: 1 / 3 };
+    expect([rest(), follows()]).toEqual([whole, "change"]);
+    // Nothing else rests that far out, so there is nothing to turn off.
+    press(false);
+    expect([rest(), follows()]).toEqual([whole, "change"]);
+    move({ x: 21 });
+    settle();
+    expect(rest()?.zoom).toBe(2.5);
+  });
+
+  it("is turned off by hand, and goes back when it is pressed again", () => {
+    const { rest, follows, wheel, press, move, canvas, zoom } = follow();
+    const framed = rest();
+    const ways = {
+      pan: () => wheel({ deltaX: 40 }),
+      pinch: () => wheel({ deltaY: -40, ctrlKey: true }),
+      button: () => zoom(0.5),
+      keys: () => fireEvent.keyDown(canvas, { key: "ArrowRight", shiftKey: true }),
+      again: () => press(false),
+    };
+    for (const [way, go] of Object.entries(ways)) {
+      go();
+      letGo();
+      const mine = rest();
+      expect([way, follows()]).toEqual([way, "free"]);
+      const before = dims.length;
+      move({ x: 23 });
+      settle();
+      expect([way, rest(), dims.length]).toEqual([way, mine, before]);
+      move({});
+      press();
+      settle();
+      expect([way, follows(), rest()]).toEqual([way, "change", framed]);
+    }
+  });
+
+  it("follows a new pick and a new version", () => {
+    const { rest, show, store } = follow();
+    const other = { ...mark("2", 6), reach: undefined };
+    act(() => store.dispatch({ type: "pick", pick: { mapId: "deck", key: "people#2" } }));
+    show({ look: lookOf(...SIZE, [who, other]), pickedKey: "people#2" });
+    settle();
+    expect(rest()).toMatchObject({ cx: 6.5 * 16, cy: 6.5 * 16 });
+    show({ look: lookOf(...SIZE, [who, { ...other, x: 30 }]), pickedKey: "people#2", rev: 2 });
+    settle();
+    expect(rest()).toMatchObject({ cx: 30.5 * 16, cy: 6.5 * 16 });
+    // Gone from it, so the map stays.
+    const mine = rest();
+    show({ look: lookOf(...SIZE, [who]), pickedKey: "people#2", rev: 3 });
+    settle();
+    expect(rest()).toEqual(mine);
+  });
+
+  it("uses the free part that shows the change largest, without a jump", () => {
+    stubStageSize(640, 480);
+    const wide = { x: 0, y: 0, w: 640, h: 130 };
+    const high = { x: 440, y: 0, w: 200, h: 480 };
+    const space = { current: { full: true, clear: [wide, high], covered: [] } };
+    const { move, rest, wheel, stage } = follow({ space });
+    const middle = () => {
+      const { cx = 0, cy = 0, zoom = 0 } = rest() ?? {};
+      return [Math.round(at().x + cx * zoom), Math.round(at().y + cy * zoom)];
+    };
+    // All they see is below them.
+    expect(middle()).toEqual([540, 240]);
+    const before = at();
+    move({ x: 34, reach: undefined });
+    frame();
+    expect(Math.hypot(at().x - before.x, at().y - before.y)).toBeLessThan(90);
+    settle();
+    expect(middle()).toEqual([320, 65]);
+    // Moved by hand it stays in that part, also when the window is measured again.
+    wheel({ deltaX: 20 });
+    letGo();
+    const mine = [rest(), at()];
+    act(() => stage().measure());
+    settle();
+    expect([rest(), at()]).toEqual(mine);
+    act(() => stage().follow(true));
+    settle();
+    expect(middle()).toEqual([540, 240]);
+  });
+
+  it("shows whatever gets focus, and stops following if it has to move for that", () => {
+    const { rest, follows } = follow({ marks: [who, mark("4", 21), mark("5", 50, 5)] });
+    const framed = rest();
+    const buttons = () => [...document.querySelectorAll<HTMLElement>(".crt-map-mark")];
+    const focus = (name: string) =>
+      act(() =>
+        buttons()
+          .find((one) => one.ariaLabel?.startsWith(name))
+          ?.focus(),
+      );
+    focus("Person 4");
+    expect([rest(), follows()]).toEqual([framed, "change"]);
+    focus("Person 5");
+    expect(follows()).toBe("free");
+    expect(shows(rest(), ALL, { x: 50, y: 5 })).toBe(true);
+  });
+
+  it("is there at once with reduced motion", () => {
+    document.documentElement.dataset.motion = "reduced";
+    const { move, rest } = follow();
+    move({ x: 28 });
+    frame();
+    expect(waiting.size).toBe(0);
+    expect(at().w).toBe(SIZE[0] * 16 * (rest()?.zoom ?? 0));
+    expect(dims.at(-1)?.by).toBeCloseTo(0.5, 1);
   });
 });
 

@@ -41,6 +41,11 @@ import "./map.css";
 const MAX_MAP_PAGES = 20;
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
 const EDITOR = ".crt-map-editor, .crt-map-foot > *";
+const OFF = {
+  "aria-disabled": true,
+  "aria-description": "Pick someone first",
+  "data-disabled": "",
+} as const;
 /** All the buttons on the map when `on` is one of those, or else the rows of the list. */
 const besides = (viewer: Element, on: HTMLElement) => [
   ...viewer.querySelectorAll<HTMLElement>(on.matches(MARK) ? MARK : ROW),
@@ -399,6 +404,20 @@ export function MapViewer({
           >
             Whole map
           </ToggleButton>
+          <ActionTooltip
+            label={picked ? "Show all that you change about them" : "Pick someone first"}
+          >
+            <ToggleButton
+              size="sm"
+              pressed={follow === "change" && picked !== undefined}
+              disabled={!camera}
+              // Still reached with Tab, so that it can say why it is off.
+              {...(picked ? {} : OFF)}
+              onPressedChange={(on) => picked && stage.current?.follow(on, "change")}
+            >
+              Follow change
+            </ToggleButton>
+          </ActionTooltip>
           <Button
             size="sm"
             variant="ghost"

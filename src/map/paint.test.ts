@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import type { Direction } from "../outcome/model";
+import type { Rect } from "./camera";
 import type { MapLook, MapMark, Square } from "./look";
 import {
   type Move,
@@ -46,6 +47,7 @@ interface Options {
   readonly move?: Move;
   readonly lag?: Square;
   readonly lit?: readonly Lit[];
+  readonly dim?: Readonly<{ rect: Rect; by: number }>;
 }
 type Call = readonly [what: string, args: readonly unknown[], style: Record<string, unknown>];
 
@@ -66,10 +68,40 @@ function draw(zoom: number, options: Options = {}) {
   vi.spyOn(canvas, "getContext").mockReturnValue(context as unknown as null);
   const scene = composeScene(ART, lookOf(marks), sprites, picked, focused, move);
   const clear = { x: 0, y: 0, w: 160 * zoom, h: 160 * zoom };
-  paintMap(canvas, scene, { ...camera, zoom }, clear, 1, lag, options.lit);
+  paintMap(canvas, scene, { ...camera, zoom }, clear, 1, {
+    lag,
+    lit: options.lit,
+    dim: options.dim,
+  });
   return (...names: string[]) => calls.filter(([name]) => names.includes(name));
 }
 const LEAD = "rgb(1, 2, 3)";
+
+it("dims the map around what is followed, under everything of whoever is picked", () => {
+  const [who, other] = [person(4, 4, { reach: { squares: 2, directions: ["right"] } }), door(8, 8)];
+  const move = { ghost: { ...who }, to: { x: 2, y: 4 } };
+  const picked = { ...who, x: 2 };
+  const rect = { x: 24, y: 40, w: 80, h: 200 };
+  const options = { marks: [picked, other], picked, move, focused: other };
+  const calls = draw(2, { ...options, dim: { rect, by: 0.5 } });
+  const all = calls("rect", "fill", "strokeRect", "stroke", "drawImage");
+  const at = all.findIndex(([name, [rule]]) => name === "fill" && rule === "evenodd");
+  // The map, less the part that is on it. Whatever is beside the map keeps its colour.
+  expect(all.slice(at - 2, at).map(([name, args]) => [name, ...args])).toEqual([
+    ["rect", 0, 0, 320, 320],
+    ["rect", 48, 80, 160, 240],
+  ]);
+  expect(all[at]?.[2].fillStyle).toMatch(/^rgba\(12, 14, 18, 0\.\d+\)$/);
+  // Before it the art and the door. After it the focus ring, the path and the pick.
+  const after = all.slice(at + 1);
+  expect(after.filter(([name]) => name === "strokeRect")).toHaveLength(4);
+  expect(after.some(([, , style]) => style.strokeStyle === LEAD)).toBe(true);
+  expect(all.slice(0, at).some(([, , style]) => style.strokeStyle === LEAD)).toBe(false);
+  // None of it when it covers all of the map, or once it has faded.
+  const dims = (dim: Options["dim"]) =>
+    draw(2, { ...options, dim })("fill").filter(([, [rule]]) => rule === "evenodd").length;
+  expect([dims(undefined), dims({ rect, by: 0 }), dims({ rect, by: 1 })]).toEqual([0, 0, 1]);
+});
 
 it("smooths the art and the sprites only below half a step", () => {
   const who = person(0, 0);

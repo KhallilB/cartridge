@@ -1,4 +1,5 @@
 import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
+import type { Square } from "./look";
 import { METATILE_PX } from "./mapModel";
 
 export type Rect = Readonly<Record<"x" | "y" | "w" | "h", number>>;
@@ -149,7 +150,7 @@ export function toSquare(camera: Camera, clear: Rect, px: number, py: number) {
 }
 
 /** One square of the map, in its own pixels. */
-export const squareRect = ({ x, y }: { readonly x: number; readonly y: number }): Rect => ({
+export const squareRect = ({ x, y }: Square): Rect => ({
   x: x * METATILE_PX,
   y: y * METATILE_PX,
   w: METATILE_PX,
@@ -159,6 +160,17 @@ export const squareRect = ({ x, y }: { readonly x: number; readonly y: number })
 export function around(a: Rect, b: Rect): Rect {
   const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)];
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+/** Both places of a change, and all that is seen from them. In map pixels, as squares are 16 wide. */
+export const changeRect = (from: Square, to: Square, reach: readonly Square[]): Rect =>
+  [to, ...reach].map(squareRect).reduce(around, squareRect(from));
+
+/** The part of `a` that is in `b`. */
+export function within(a: Rect, b: Rect): Rect {
+  const [x, y] = [Math.max(a.x, b.x), Math.max(a.y, b.y)];
+  const [right, bottom] = [Math.min(a.x + a.w, b.x + b.w), Math.min(a.y + a.h, b.y + b.h)];
+  return { x, y, w: Math.max(0, right - x), h: Math.max(0, bottom - y) };
 }
 
 export const grow = ({ x, y, w, h }: Rect, by: number): Rect => ({

@@ -3,6 +3,7 @@ import {
   type Camera,
   type Motion,
   type Rect,
+  changeRect,
   fit,
   fitWhole,
   hasRoom,
@@ -47,6 +48,16 @@ function run(from: Motion, to: Camera, reduced = false) {
 }
 
 describe("Where the camera rests", () => {
+  it("reaches around both places of a change, and all that is seen from them", () => {
+    const [from, to] = [
+      { x: 2, y: 3 },
+      { x: 5, y: 1 },
+    ];
+    expect(changeRect(from, from, [])).toEqual(rect(32, 48, 16, 16));
+    expect(changeRect(from, to, [])).toEqual(rect(32, 16, 64, 48));
+    expect(changeRect(to, from, [{ x: 9, y: 1 }])).toEqual(rect(32, 16, 128, 48));
+  });
+
   it("rests only at half steps", () => {
     expect([1.74, 0.2, 9, 2, 2.5].map(restZoom)).toEqual([1.5, 0.5, 6, 2, 2.5]);
   });

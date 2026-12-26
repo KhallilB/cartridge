@@ -55,6 +55,22 @@ impl std::error::Error for EmulatorError {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoreState(pub(super) Vec<u64>);
 
+impl CoreState {
+    /// As a [`Moment`](super::moment::Moment) keeps it. A part of a word is refused, not filled in.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, EmulatorError> {
+        let (words, []) = bytes.as_chunks() else {
+            return Err(EmulatorError::StateRejected);
+        };
+        Ok(Self(
+            words.iter().map(|word| u64::from_ne_bytes(*word)).collect(),
+        ))
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        self.0.iter().flat_map(|word| word.to_ne_bytes()).collect()
+    }
+}
+
 /// Swappable backend interface isolating C FFI (or an out-of-process worker) from the runtime.
 pub trait EmulatorCore: Send {
     fn load_rom(&mut self, rom_bytes: &[u8]) -> Result<(), EmulatorError>;

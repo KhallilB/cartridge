@@ -1,13 +1,16 @@
 pub mod audio;
 pub mod core;
 pub mod mgba_ffi;
+pub mod moment;
+#[cfg(test)]
+mod moment_tests;
 #[cfg(test)]
 mod play_test_game_tests;
 pub mod service;
 #[cfg(test)]
 mod sound_tests;
-#[cfg(test)]
-pub(crate) mod test_rom;
+#[cfg(any(test, feature = "made-up-games"))]
+pub mod test_rom;
 
 pub use core::{
     CoreState, EmulatorCore, EmulatorError, FRAME_PIXELS, FRAME_RGBA_BYTES, GBA_HEIGHT, GBA_KEY_A,

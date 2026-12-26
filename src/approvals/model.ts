@@ -6,6 +6,7 @@ import {
   parseWireField,
 } from "../inspector/model";
 import type { EntitySchema, ParseResult, ProposalSummary } from "../ipc/types";
+import type { Square } from "../map/look";
 import { formatVersionLabel, versionInWords } from "../ui/versionLabel";
 import { canBeSeen } from "./words";
 
@@ -13,6 +14,8 @@ export interface AgentFocus {
   readonly schemaId: string;
   readonly entityId: string;
   readonly summary: string;
+  /** The square of a map it means, if it named one. */
+  readonly square: Square | null;
   readonly seq: number;
   readonly timestampMs: number;
 }
@@ -305,12 +308,14 @@ export function parseAgentFocusPayload(
 ): ParseResult<AgentFocus> {
   if (!isObj(raw) || !isNonEmpty(raw.entity_type) || !isNonEmpty(raw.entity_id))
     return { ok: false, error: "invalid agent.focus payload" };
+  const { x, y } = raw;
   return {
     ok: true,
     value: {
       schemaId: raw.entity_type,
       entityId: raw.entity_id,
       summary: typeof raw.summary === "string" ? raw.summary : "",
+      square: isNonNegInt(x) && isNonNegInt(y) ? { x, y } : null,
       seq,
       timestampMs,
     },

@@ -315,6 +315,8 @@ struct FocusParams {
     entity_type: String,
     entity_id: String,
     summary: String,
+    x: Option<u16>,
+    y: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -441,6 +443,7 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
             to_json(&prop)
         },
     )?;
+    let square = |about: &str| json!({"type": "integer", "minimum": 0, "maximum": u16::MAX, "description": about});
     add(
         reg,
         "agent_focus",
@@ -454,7 +457,9 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
                 "project_id": {"type": "string", "minLength": 1},
                 "entity_type": {"type": "string", "minLength": 1, "description": KIND_OF_RECORD},
                 "entity_id": {"type": "string", "minLength": 1},
-                "summary": {"type": "string"}
+                "summary": {"type": "string"},
+                "x": square("Which square of the map you mean, counted from 0 at the left edge. Give x and y together, or neither."),
+                "y": square("Which square of the map you mean, counted from 0 at the top edge. Give x and y together, or neither.")
             }
         }),
         |p, c| async move {
@@ -462,11 +467,20 @@ fn register_core(reg: &mut CommandRegistry, games: Option<Games>) -> Result<(), 
             require_non_empty(&r.project_id, "project_id")?;
             require_non_empty(&r.entity_type, "entity_type")?;
             require_non_empty(&r.entity_id, "entity_id")?;
-            let body = json!({
+            let mut body = json!({
                 "entity_type": r.entity_type,
                 "entity_id": r.entity_id,
                 "summary": r.summary
             });
+            match (r.x, r.y) {
+                (Some(x), Some(y)) => (body["x"], body["y"]) = (json!(x), json!(y)),
+                (None, None) => {}
+                _ => {
+                    return Err(RuntimeError::InvalidParams(
+                        "x and y must be given together".into(),
+                    ))
+                }
+            }
             let ev = c
                 .events
                 .publish(r.project_id, StudioEventKind::AgentFocus, body);

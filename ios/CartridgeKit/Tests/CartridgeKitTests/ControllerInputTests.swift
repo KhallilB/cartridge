@@ -241,6 +241,15 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     #expect(log.timesLeft == 1)
   }
 
+  @Test func aControllerThatComesBackHoldsNothing() {
+    let pad = AttachedPad(id: 1, kind: "Xbox One")
+    pads.report(.arrived(pad))
+    pads.report(.changed(1, held(.east)))
+    pads.report(.left(1))
+    pads.report(.arrived(pad))
+    #expect(log.states.last == up)
+  }
+
   @Test func theOneBeforeTakesOver() {
     pads.report(.arrived(AttachedPad(id: 1, kind: "Xbox One")))
     pads.report(.arrived(AttachedPad(id: 2, kind: "DualSense")))

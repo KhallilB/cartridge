@@ -154,6 +154,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let halted: Camera | null = null;
   /** Where the camera rests in the end. Anything but a hand on the map starts from there. */
   const heading = () => halted ?? target;
+  /** Where the spring ends: on whole pixels, or it would step from one to the next at its end. */
+  const sharp = (camera: Camera) => snap(camera, clear, density);
   /** To be shown once the stage has a size, if they are still picked by then. */
   let wanted: MapMark | null = null;
   let motion: Motion | null = null;
@@ -263,7 +265,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const draw = () => {
     if (!scene || !motion) return;
-    shown = snap(seen(motion), clear, density);
+    shown = sharp(seen(motion));
     const { picked } = scene;
     const lag = walk && picked && { x: walk.x.value - picked.x, y: walk.y.value - picked.y };
     const [by = 0, x = 0, y = 0, w = 0, h = 0] = veil.map(({ value }) => value);
@@ -313,7 +315,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     raf = 0;
     if (!motion || !target) return;
     const dt = last === null ? 1 / 60 : (now - last) / 1000;
-    motion = stepCamera(motion, target, dt, prefersReducedMotion());
+    motion = stepCamera(motion, sharp(target), dt, prefersReducedMotion());
     const [walks, dims, fades] = [goOn(dt), dimBy(dt), letPast(dt)];
     draw();
     const goesOn = walks || dims || fades || motion.some((one) => !one.settled);
@@ -338,7 +340,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     turn(next);
     store.dispatch({ type: "rest", mapId, camera: next, least: least() });
     if (motion) return wake();
-    motion = restAt(next);
+    motion = restAt(sharp(next));
     draw();
   };
   const free = () => store.dispatch({ type: "follow", follow: "free" });
@@ -526,13 +528,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const halt = () => {
     letGo();
     if (!motion || !target) return;
-    const goal = restAt(target);
+    const goal = restAt(sharp(target));
     if (motion.every(({ value }, i) => value === goal[i]?.value)) return;
     halted = target;
     // A pan from here ends at a sharp zoom, around the middle.
     anchor = middle(clear);
     turn(seen(motion));
-    motion = restAt(target);
+    motion = restAt(sharp(target));
   };
   /** All of what changes about whoever is picked, on either side. Null while that isn't known. */
   const changed = () => {
@@ -618,7 +620,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // Whoever is being edited stays in view, unless you had moved the map off them.
     if (wasSeen) bring(picked);
     if (jumps && target) {
-      motion = restAt(target);
+      motion = restAt(sharp(target));
       draw();
     }
     came = turns && from && target ? { from, to: target } : null;

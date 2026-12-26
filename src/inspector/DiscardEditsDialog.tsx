@@ -51,6 +51,9 @@ export function DiscardEditsDialog({
   const discarded = useRef(false);
   const discards = lost.record || lost.leaving;
   const focusAfter = discards ? discardFocusRef : saveFocusRef;
+  /** The button that asked to save can go away meanwhile, so the focus can't go back to it. */
+  const isGone = () =>
+    !discards && openedBy?.target instanceof Node && !openedBy.target.isConnected;
   const close = (discard: boolean) => {
     discarded.current = discard;
     if (discard) onDiscard();
@@ -71,7 +74,7 @@ export function DiscardEditsDialog({
         description={inWords(lost)}
         data-theme="dark"
         className="crt-voice-reads"
-        finalFocus={() => (discarded.current && focusAfter?.current) || null}
+        finalFocus={() => ((discarded.current || isGone()) && focusAfter?.current) || null}
       >
         <Dialog.Actions>
           <Dialog.Close render={<Button variant="secondary" />}>Keep editing</Dialog.Close>

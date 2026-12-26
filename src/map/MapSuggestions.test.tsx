@@ -158,8 +158,8 @@ describe("What the agent suggests on the map", () => {
     fireEvent.change(card, { target: { value: "9" } });
     fireEvent.change(card, { target: { value: "7" } });
     await waitFor(() => expect(outlined().all).toEqual(["7,4"]));
-    // Once for the card and once for the map, and never for the 9 on the way there.
-    await waitFor(() => expect(asked(7)).toBe(2));
+    // Once for the card and the map together, and never for the 9 on the way there.
+    expect(asked(7)).toBe(1);
     expect(asked(9)).toBe(0);
     // A square that is refused leaves it where the card last could show it.
     fireEvent.change(card, { target: { value: "99" } });
@@ -272,15 +272,15 @@ describe("What the agent suggests on the map", () => {
     const own = () =>
       previews().filter(([, { edits }]) => JSON.stringify(edits).includes('"value":4')).length;
     await waitFor(() => expect(outlined().all).toEqual(["4,4"]));
-    // Once for the chat's card, and once for the map.
-    await waitFor(() => expect(own()).toBe(2));
+    // Once for the chat's card and the map together.
+    expect(own()).toBe(1);
     await suggest("lower:2", { x: 10 });
     await waitFor(() => expect(outlined().all).toHaveLength(2));
     // Everything is read again, and none of it is new.
     act(() => emit("project.updated", {}));
     fireEvent.click(mark("Sign"));
     await rest();
-    expect(own()).toBe(2);
+    expect(own()).toBe(1);
   });
 
   it("outlines someone who changes without moving", async () => {

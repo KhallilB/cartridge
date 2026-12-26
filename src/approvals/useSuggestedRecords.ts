@@ -22,6 +22,7 @@ import {
   useAdjustments,
 } from "./adjustments";
 import { type RecordEdit, isEditTo } from "./model";
+import { askAs } from "./suggestionPreviews";
 import { useEditedRecords } from "./useEditedRecords";
 
 type Fields = Readonly<Record<string, FieldValue>>;
@@ -69,6 +70,7 @@ export interface SuggestedRecords {
   readonly onSaved: () => void;
 }
 
+const [askInTurn, askFirst] = [askAs("card"), askAs("edited")];
 const NO_EDITS: readonly RecordEdit[] = [];
 const NO_NAMES: Names = new Map();
 /** What to call each record these edits change. One not read yet goes by its kind and number. */
@@ -138,7 +140,8 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
     schemaOf(edit)?.fields.find((f) => f.name === name)?.constraints.readonly === true;
 
   const asked = adjustedEdits(suggested, changes, schemas);
-  const preview = usePreview(client, projectId, rev, asked, undefined, schemas);
+  const ask = changes === NO_ADJUSTMENTS ? askInTurn : askFirst;
+  const preview = usePreview(client, projectId, rev, asked, undefined, schemas, ask);
   const lists = suggested.flatMap(
     (edit) => schemaOf(edit)?.fields.flatMap((f) => f.display?.names ?? []) ?? [],
   );

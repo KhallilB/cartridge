@@ -6,12 +6,13 @@ import {
   parseProposalPayload,
   recordEditsIn,
 } from "../approvals/model";
+import { askAs } from "../approvals/suggestionPreviews";
 import { useExpiry } from "../approvals/useExpiry";
 import { stagedByPlayer } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
 import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { PreviewRecord, RecordRef, RecordView } from "../outcome/model";
-import { keepLastGood, memberFields, previewEdits } from "../outcome/usePreview";
+import { keepLastGood, memberFields } from "../outcome/usePreview";
 import { type MapLook, type MapMark, type Square, isOn, markKey, refKey } from "./look";
 import { changedMark, inWords, sameSquare } from "./place";
 
@@ -86,8 +87,7 @@ export function suggestionsOn(
 const ASK_MS = 80;
 /** How long an answer waits for others to be drawn with, as each time draws the whole panel. */
 const TELL_MS = 100;
-/** How long one can take before the next is asked. Its answer still counts. */
-const LIMIT_MS = 30_000;
+const [askForMap, askFirst] = [askAs("map"), askAs("edited")];
 
 /** What a suggestion asks by now. */
 interface Asked {
@@ -99,16 +99,9 @@ interface Asked {
   timer?: ReturnType<typeof setTimeout>;
 }
 /** What came of a question. One that failed is asked again once the kinds of record are read again. */
-type Answer =
-  | "waits"
-  | { readonly found: Records }
-  | { readonly failedWith: readonly EntitySchema[] };
+type Answer = { readonly found: Records } | { readonly failedWith: readonly EntitySchema[] };
 
-/** The one on its way for each client, as each reads the whole game before your own next one. Also
- * a map that is closed, or of an older version, can still have one. */
-const onItsWay = new WeakMap<StudioClient, Promise<void>>();
-
-/** Works out what suggestions do in one version of the game, one at a time, each question once. */
+/** Works out what suggestions do in one version of the game, each question once. */
 function createReader(client: StudioClient, projectId: string, rev: number) {
   let records = NO_RECORDS;
   const answers = new Map<string, Answer>();
@@ -116,7 +109,8 @@ function createReader(client: StudioClient, projectId: string, rev: number) {
   const listeners = new Set<() => void>();
   let wanted: readonly string[] = [];
   let schemas: readonly EntitySchema[] = [];
-  let isGoing = false;
+  /** Only the last round still waits, as each puts them in order again. */
+  let round = 0;
   let telling: ReturnType<typeof setTimeout> | undefined;
   const tell = () => {
     clearTimeout(telling);
@@ -126,55 +120,35 @@ function createReader(client: StudioClient, projectId: string, rev: number) {
   /** Keeps what is known of one. A refused value leaves them where the card still shows them. */
   const keep = (id: string) => {
     const answer = answers.get(latest.get(id)?.question ?? "");
-    if (typeof answer !== "object" || !("found" in answer)) return;
+    if (!answer || !("found" in answer)) return;
     records = new Map(records).set(id, keepLastGood(answer.found, records.get(id) ?? []));
   };
-  const next = () => {
-    const isDue = ({ isReady, question }: Asked) => {
-      const answer = answers.get(question);
-      const hasFailed = typeof answer === "object" && "failedWith" in answer;
-      return isReady && (!answer || (hasFailed && answer.failedWith !== schemas));
-    };
-    const due = wanted.flatMap((id) => {
+  const isDue = (question: string) => {
+    const answer = answers.get(question);
+    return !answer || ("failedWith" in answer && answer.failedWith !== schemas);
+  };
+  const findDue = () =>
+    wanted.flatMap((id) => {
       const asked = latest.get(id);
-      return asked && isDue(asked) ? [{ id, ...asked }] : [];
+      return asked?.isReady && isDue(asked.question) ? [{ id, ...asked }] : [];
     });
-    return due.find(({ isAdjusted }) => isAdjusted) ?? due[0];
-  };
-  const ask = async (id: string, question: string, edits: readonly RecordEdit[]) => {
-    const askedWith = schemas;
-    answers.set(question, "waits");
-    try {
-      const found = await previewEdits(client, projectId, rev, edits, memberFields(askedWith));
-      answers.set(question, { found });
-      if (latest.get(id)?.question === question) keep(id);
-    } catch {
-      answers.set(question, { failedWith: askedWith });
+  const go = () => {
+    const [mine, askedWith] = [++round, schemas];
+    for (const { id, question, edits, isAdjusted } of findDue()) {
+      const settle = (answer: Answer) => {
+        // An earlier round can have waited for the same answer.
+        if (!isDue(question)) return;
+        answers.set(question, answer);
+        if (latest.get(id)?.question === question) keep(id);
+        if (findDue().length === 0) tell();
+        else telling ??= setTimeout(tell, TELL_MS);
+      };
+      const ask = isAdjusted ? askFirst : askForMap;
+      ask(client, projectId, rev, edits, memberFields(schemas), () => mine === round).then(
+        (found) => settle({ found }),
+        () => settle({ failedWith: askedWith }),
+      );
     }
-    if (!next()) tell();
-    else telling ??= setTimeout(tell, TELL_MS);
-  };
-  const go = async () => {
-    if (isGoing) return;
-    isGoing = true;
-    for (;;) {
-      // Another reader can have been let through first.
-      for (let other = onItsWay.get(client); other; other = onItsWay.get(client)) await other;
-      const due = next();
-      if (!due) break;
-      const turn = new Promise<void>((done) => {
-        const end = () => {
-          clearTimeout(limit);
-          if (onItsWay.get(client) === turn) onItsWay.delete(client);
-          done();
-        };
-        const limit = setTimeout(end, LIMIT_MS);
-        void ask(due.id, due.question, due.edits).then(end);
-      });
-      onItsWay.set(client, turn);
-      await turn;
-    }
-    isGoing = false;
   };
   return {
     get: () => records,
@@ -192,7 +166,7 @@ function createReader(client: StudioClient, projectId: string, rev: number) {
         if (last?.question === question) continue;
         clearTimeout(last?.timer);
         const isAdjusted = last !== undefined;
-        const isKnown = typeof answers.get(question) === "object";
+        const isKnown = answers.has(question);
         const asked: Asked = { question, edits, isAdjusted, isReady: isKnown || !isAdjusted };
         latest.set(id, asked);
         if (isKnown) {
@@ -201,10 +175,10 @@ function createReader(client: StudioClient, projectId: string, rev: number) {
         } else if (isAdjusted)
           asked.timer = setTimeout(() => {
             asked.isReady = true;
-            void go();
+            go();
           }, ASK_MS);
       }
-      void go();
+      go();
     },
   };
 }

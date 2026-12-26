@@ -18,14 +18,17 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
+import type { MapStore } from "../map/mapStore";
+import { isComposing, isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer } from "./Composer";
+import { MapChip, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { ToolStrip } from "./ToolStrip";
-import { splitPrompt, withContext } from "./context";
+import { type Attachment, attachmentKey, splitPrompt, withContext } from "./context";
 import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
 import {
   type ChatItem,
@@ -63,6 +66,8 @@ export interface AgentChatPaneProps {
   readonly agentStatus?: AgentStatus | null;
   /** The message being written, when it is held outside the chat. */
   readonly message?: DraftStore;
+  /** The map you look at, if any. What is picked on it goes with your message. */
+  readonly map?: MapStore;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
@@ -183,11 +188,34 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const draft = useSyncExternalStore(onDraft, getDraft);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  /** With the pick it is `about`, if any. It goes once you pick anything else. */
+  const [error, setError] = useState<{ text: string; about: string | null } | null>(null);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
   useEffect(() => setLive(true), []);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const picked = useMapPick(
+    { client, projectId, headRev, schemas },
+    isSetUp ? props.map : undefined,
+  );
+  const subject = useRef<string | null>(null);
+  subject.current = picked?.subject ?? null;
+  if (error && error.about !== null && error.about !== subject.current) setError(null);
+  /** Stops the check of what is picked, while that runs. */
+  const stopCheck = useRef<(() => void) | null>(null);
+  // Ahead of the map, where Escape would change who goes with the message.
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (!stopCheck.current || e.key !== "Escape" || e.repeat) return;
+      if (isComposing(e) || isPopupOpen()) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stopCheck.current();
+    };
+    window.addEventListener("keydown", onKey, { capture: true });
+    return () => window.removeEventListener("keydown", onKey, { capture: true });
+  }, []);
   /** The newest message that was recorded. A long turn pushes it out of `activity` again. */
   const lastPrompt = useRef(0);
   useLayoutEffect(() => {
@@ -198,7 +226,10 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   // Closing the project takes the Stop button away, so stop its turn and forget the chat too.
   useEffect(() => {
     if (!agent) return;
-    return () => void agent.newChat(projectId).catch(() => {});
+    return () => {
+      stopCheck.current?.();
+      void agent.newChat(projectId).catch(() => {});
+    };
   }, [agent, projectId]);
 
   const timeline = useMemo(() => buildChatTimeline(activity, proposals), [activity, proposals]);
@@ -231,7 +262,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await task();
       return true;
     } catch (err) {
-      setError(whyNotSaved(err));
+      setError({ text: whyNotSaved(err), about: null });
       return false;
     } finally {
       setBusy(false);
@@ -243,6 +274,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     if (!agent || !text || streaming) return;
     const sent = draft;
     const before = lastPrompt.current;
+    let isChecked = !picked?.attachment;
     setError(null);
     setDraft(EMPTY_DRAFT);
     setStreaming(true);
@@ -250,10 +282,19 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     // Send is replaced while streaming, which would drop focus and leave Esc unheard.
     inputRef.current?.focus();
     try {
-      await agent.sendMessage({
-        project_id: projectId,
-        prompt: withContext(text, sent.attachments),
-      });
+      let { attachments } = sent;
+      if (picked?.attachment) {
+        const stopped = new Promise<never>((_, reject) => {
+          stopCheck.current = () => reject({ code: TURN_CANCELLED, message: "Stopped" });
+        });
+        const about = await Promise.race([picked.check(), stopped]).finally(() => {
+          stopCheck.current = null;
+        });
+        const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
+        attachments = [about, ...attachments.filter(isOther)];
+        isChecked = true;
+      }
+      await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
     } catch (err) {
       setDraft((now) => {
         if (now.text.trim() === "" && now.attachments.length === 0) return sent;
@@ -261,13 +302,15 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         return lastPrompt.current > before ? now : joinDrafts(sent, now);
       });
       const { code, message } = parseErrorPayload(err);
-      if (code !== TURN_CANCELLED) setError(message);
+      if (code === TURN_CANCELLED) return;
+      setError({ text: message, about: isChecked ? null : subject.current });
     } finally {
       setStreaming(false);
     }
   };
   const stop = () => {
-    if (streaming) void agent?.cancelTurn();
+    if (stopCheck.current) stopCheck.current();
+    else if (streaming) void agent?.cancelTurn();
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.key !== "Escape" || e.repeat || !streaming || props.escapeCloses || e.defaultPrevented)
@@ -424,7 +467,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
   // Hidden once anything is typed, so a starter never replaces the user's words.
-  const showStarters = agent && agentStatus?.configured && !streaming && draft.text === "";
+  const showStarters = isSetUp && !streaming && draft.text === "";
   return (
     <main className="crt-chat-pane" aria-label="Agent chat" tabIndex={-1} onKeyDown={onKeyDown}>
       <div ref={scroller} className="crt-chat-scroll" onScroll={onScroll}>
@@ -509,7 +552,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
               </Button>
             }
           >
-            {error}
+            {error.text}
           </SlimAlert>
         )}
         <Composer
@@ -520,6 +563,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           draft={draft}
           onDraftChange={setDraft}
           inputRef={inputRef}
+          picked={picked && <MapChip pick={picked} onLeaveOut={() => inputRef.current?.focus()} />}
           streaming={streaming}
           onSend={() => void send()}
           onStop={stop}

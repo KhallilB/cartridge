@@ -1,6 +1,7 @@
 import { Button, Textarea } from "@kb.ui/react";
 import {
   type KeyboardEvent,
+  type ReactNode,
   type RefObject,
   useEffect,
   useId,
@@ -40,6 +41,8 @@ export interface ComposerProps {
   readonly onStop: () => void;
   readonly agentStatus: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
+  /** What goes with the message without being attached to it. */
+  readonly picked?: ReactNode;
   /** Absent while there is no conversation to clear. */
   readonly onNewChat?: () => void;
 }
@@ -187,6 +190,7 @@ export function Composer(props: ComposerProps) {
           <Glide to='[aria-selected="true"]' className="crt-mention-mark" />
         </div>
       )}
+      {props.picked}
       <Textarea
         ref={inputRef}
         label="Message"

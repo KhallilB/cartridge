@@ -18,7 +18,7 @@ const DIALOG =
   "dialog[open]:not([inert] *), [role='dialog']:not([class*='toast']), [role='alertdialog']";
 // A select that had focus keeps its closed list in the page, hidden.
 const POPUP = `${DIALOG}, :is([role='menu'], [role='listbox']):not([hidden] *, [inert] *)`;
-const isPopupOpen = () => document.querySelector(POPUP) !== null;
+export const isPopupOpen = () => document.querySelector(POPUP) !== null;
 export const isDialogOpen = () => document.querySelector(DIALOG) !== null;
 
 /** Where a plain letter means something else: typing, the game, or a choice in a list. */

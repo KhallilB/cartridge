@@ -330,6 +330,8 @@ export function App({
   const showLibrary = atLibrary || (canOpen && !ready && state.connection.status !== "loading");
   const isMapShown = can("map_view") && layout.drawerOpen && layout.tool === "map" && !showLibrary;
   isMapOpen.current = isMapShown;
+  // In a narrow window the panel lies over the chat, so closing it is the way to ask about the map.
+  const isAtMap = layout.tool === "map" && (layout.drawerOpen || !layout.wide);
   usePointerNear(heldMap.store, isMapShown);
   const recordToFollow = useAgentLook({
     client,
@@ -501,6 +503,7 @@ export function App({
                   proposals={ready.proposals}
                   agentStatus={agentStatus}
                   message={message}
+                  map={hasMaps && isAtMap ? heldMap.store : undefined}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}

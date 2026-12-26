@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 import type { PictureSource, Pictures } from "../outcome/usePictures";
-import { prefersReducedMotion, watchReducedMotion } from "../ui/motionPreference";
+import { prefersReducedMotion } from "../ui/motionPreference";
 import { fly } from "../ui/slide";
 import { SPRINGS, type SpringState, stepSpring } from "../ui/springs";
 import { MapMarks } from "./MapMarks";
@@ -107,6 +107,8 @@ type Shown = Pick<MapStageProps, "look" | "unread" | "pickedKey" | "sides" | "sh
 /** What is drawn of a change after its end. */
 interface Over {
   readonly move: Move | undefined;
+  /** Whoever it was before, whose look can be larger. */
+  readonly was: MapMark | undefined;
   readonly isSaved: boolean;
   readonly fill: SpringState;
   readonly left: SpringState;
@@ -129,6 +131,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let given: Shown | null = null;
   let scene: Scene | null = null;
   let area: Rect | null = null;
+  /** The same of who was just saved or discarded as they were, for as long as `past` is there. */
+  let pastArea: Rect | null = null;
   /** Marks or sprites are on their way, so there is more room for now. */
   let waits = false;
   let focusedKey: string | null = null;
@@ -148,6 +152,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let target: Camera | null = null;
   /** Where the camera was on its way to when someone was grabbed, as it holds still for that. */
   let halted: Camera | null = null;
+  /** Where the camera rests in the end. Anything but a hand on the map starts from there. */
+  const heading = () => halted ?? target;
   /** To be shown once the stage has a size, if they are still picked by then. */
   let wanted: MapMark | null = null;
   let motion: Motion | null = null;
@@ -174,8 +180,6 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let past: Over | null = null;
   /** Takes away the copy that is on its way to the editor, if there is one. */
   let land = () => {};
-  /** Does so once the name it flies to is somewhere else. */
-  let checkFlight = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
   let { lit, follow, saved, discards } = store.getSnapshot();
@@ -199,7 +203,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     if (isWhole() || zoom < ZOOM_MIN) return map;
     // While the marks aren't known, someone may stand at any edge.
     if (!given?.look && !given?.unread) return grow(map, SPRITE_ROOM);
-    return area ? around(map, grow(area, RINGS_PX / zoom)) : map;
+    const all = area && past && pastArea ? around(area, pastArea) : area;
+    return all ? around(map, grow(all, RINGS_PX / zoom)) : map;
   };
   const keep = (next: Camera) => keepOnMap(next, map, clear, room(next.zoom));
 
@@ -229,13 +234,18 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // The ghost comes first, as the sprite that is kept until the next is read is the last one.
     const all = drawn ? [drawn.ghost, ...marks] : marks;
     const known = sprites.of(all);
-    const isWaiting = (mark: MapMark) => !known.has(mark) && sprites.waits(mark);
     const picked = find(key);
-    // On Now nobody is at the new place, which needs the same room as on After.
-    const there = drawn && picked && { ...picked, ...drawn.to };
-    const sprite = picked && known.get(picked);
-    const sizes = there && sprite ? new Map(known).set(there, sprite) : known;
-    area = marksArea(there ? [...all, there] : all, sizes, isWaiting);
+    // Only one side is drawn, but Now and After need the same room.
+    const both = [now, after].filter((at) => at !== undefined);
+    const gone = past?.was ? [past.was] : [];
+    const sizes = new Map(known);
+    for (const at of [...both, ...gone]) {
+      const sprite = sprites.peek(at);
+      if (sprite) sizes.set(at, sprite);
+    }
+    const isWaiting = (mark: MapMark) => !sizes.has(mark) && sprites.waits(mark);
+    area = marksArea([...marks, ...both], sizes, isWaiting);
+    pastArea = marksArea(gone, sizes, isWaiting);
     waits = look ? all.some(isWaiting) : !unread;
     scene = composeScene(art, look && { ...look, marks }, known, picked, focused, move);
     if (!picked || !key) {
@@ -333,8 +343,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const free = () => store.dispatch({ type: "follow", follow: "free" });
   const zoomTo = (zoom: number, { x, y }: typeof anchor) => {
-    if (!target) return;
-    if (zoom >= ZOOM_MIN) return aim(keep(zoomAt(target, clear, x, y, zoom - target.zoom)));
+    const from = heading();
+    if (!from) return;
+    if (zoom >= ZOOM_MIN) return aim(keep(zoomAt(from, clear, x, y, zoom - from.zoom)));
     frame = null;
     seat();
     aim(whole());
@@ -356,6 +367,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   const hold = () => {
     clearTimeout(hand);
+    halted = null;
     loose = true;
     if (!pinching) hand = setTimeout(letGo, LET_GO_MS);
     free();
@@ -517,24 +529,30 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const goal = restAt(target);
     if (motion.every(({ value }, i) => value === goal[i]?.value)) return;
     halted = target;
+    // A pan from here ends at a sharp zoom, around the middle.
+    anchor = middle(clear);
     turn(seen(motion));
     motion = restAt(target);
   };
   /** All of what changes about whoever is picked, on either side. Null while that isn't known. */
   const changed = () => {
-    const { picked, sprites } = scene ?? {};
+    const { picked } = scene ?? {};
     const look = given?.look;
     if (!picked || !look || moving) return null;
     const { sides } = given ?? {};
     // Both sides, so that the map stays where it is between Now and After.
     const isOurs = sides && markKey(sides.now) === markKey(picked);
     const { now: old, after } = isOurs ? sides : { now: picked, after: picked };
-    const now = (past?.isSaved && past.move?.ghost) || old;
+    const now = (past?.isSaved && past.was) || old;
     const reach = [now, after].flatMap((at) => (at.reach ? reachSquares(look, at, at.reach) : []));
-    const squares = changeRect(now, after, reach);
-    const sprite = sprites?.get(picked);
-    if (!sprite) return squares;
-    return [now, after].map((at) => spriteRect(at, sprite)).reduce(around, squares);
+    // Each as they look on that side, which need not be equally large.
+    return [now, after].reduce(
+      (area, at) => {
+        const sprite = sprites.peek(at);
+        return sprite ? around(area, spriteRect(at, sprite)) : area;
+      },
+      changeRect(now, after, reach),
+    );
   };
   /** After a new size, version or change: keeps your view, or fits what is followed again. */
   const place = () => {
@@ -543,7 +561,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const next = isFollowing() ? changed() : null;
     if (next || isWhole()) frame = next;
     seat();
-    const held = halted ?? target ?? store.getSnapshot().camera;
+    const held = heading() ?? store.getSnapshot().camera;
     if (next || isWhole() || !held) {
       const view = viewIn(clear);
       aim(next && view.zoom >= ZOOM_MIN ? keep(view) : view);
@@ -572,7 +590,6 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       land();
       return press.cancel();
     }
-    checkFlight();
     const [best, turns] = [clearest(), (space?.current?.full ?? false) !== full];
     const isSame = sameRect(best, clear) && !turns;
     // In its panel the map keeps up with the panel's edges.
@@ -584,9 +601,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     // Only the canvas has another size, so nothing on it moves.
     if (isSame && density === (window.devicePixelRatio || 1)) return draw();
     const picked = given?.look?.marks.find((mark) => markKey(mark) === given?.pickedKey);
-    const wasSeen =
-      picked && target && sameCamera(target, reveal(target, squareRect(picked), clear));
-    const from = halted ?? target;
+    const from = heading();
+    const wasSeen = picked && from && sameCamera(from, reveal(from, squareRect(picked), clear));
     // Seen where it was, now around another middle, so it goes on from there.
     const [was, is] = [middle(clear), middle(best)];
     if (motion && !isDocked) motion = shift(motion, is.x - was.x, is.y - was.y);
@@ -594,7 +610,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       // Where it was going is somewhere else now.
       land();
       full = !full;
-      if (came && sameCamera(target, came.to)) target = came.from;
+      if (came && sameCamera(from, came.to)) [target, halted] = [came.from, null];
     }
     clear = best;
     density = window.devicePixelRatio || 1;
@@ -629,14 +645,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const bring = (mark: MapMark, sprites = scene?.sprites, isAsked = false) => {
     letGo();
     wanted = target ? null : mark;
-    if (!target || !sprites || (isFollowing() && !isAsked)) return;
+    const from = heading();
+    if (!from || !sprites || (isFollowing() && !isAsked)) return;
     // Everyone is already in view on the whole map, which must stay whole.
-    if (isWhole() || target.zoom < ZOOM_MIN) return;
-    const painted = grow(markRect(mark, sprites), RINGS_PX / target.zoom);
+    if (isWhole() || from.zoom < ZOOM_MIN) return;
+    const painted = grow(markRect(mark, sprites), RINGS_PX / from.zoom);
     // The square comes last, as it counts most when not all of it fits.
-    const next = reveal(reveal(target, painted, clear), squareRect(mark), clear);
+    const next = reveal(reveal(from, painted, clear), squareRect(mark), clear);
+    // A map that is held for a drag goes on by itself.
+    if (halted && sameCamera(next, from)) return;
     // Someone else can be out of the picture that is followed.
-    if (!sameCamera(next, target)) free();
+    if (!sameCamera(next, from)) free();
     aim(next);
   };
   /** Whoever is picked, where your changes put them. The map itself hears of those later. */
@@ -657,7 +676,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const { picked, move } = scene ?? {};
     const isSaved = next.saved !== saved && picked && next.saved?.key === markKey(picked);
     if (isSaved || (next.discards !== discards && move))
-      past = { move, isSaved: Boolean(isSaved), fill: still(0), left: still(1) };
+      past = {
+        move,
+        was: given?.sides?.now,
+        isSaved: Boolean(isSaved),
+        fill: still(0),
+        left: still(1),
+      };
     if (past || next.lit !== lit || next.follow !== follow) wake();
     ({ lit, follow, saved, discards } = next);
     if (drag === moving) return;
@@ -684,25 +709,27 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     follow(asked: boolean, what: "whole" | "change" = "whole") {
       letGo();
       // Off its place, it goes back there first.
-      const on = asked || (isWhole() && !sameCamera(target, whole()));
-      const off = target && target.zoom >= ZOOM_MIN ? "free" : "whole";
+      const from = heading();
+      const on = asked || (isWhole() && !sameCamera(from, whole()));
+      const off = from && from.zoom >= ZOOM_MIN ? "free" : "whole";
       const next = on ? what : off;
       store.dispatch({ type: "follow", follow: next });
       if (target && next !== "free") place();
     },
     zoom(by: 1 | -1) {
       letGo();
-      if (!target) return;
+      const from = heading();
+      if (!from) return;
       free();
-      const middle = { x: clear.x + clear.w / 2, y: clear.y + clear.h / 2 };
-      zoomTo(stepZoom(target.zoom, by, least()), middle);
+      zoomTo(stepZoom(from.zoom, by, least()), middle(clear));
     },
     /** A quarter of what is in view, each time. */
     nudge([across, down]: readonly [number, number]) {
       letGo();
-      if (!target) return;
+      const from = heading();
+      if (!from) return;
       const [dx, dy] = [(across * clear.w) / 4, (down * clear.h) / 4];
-      const next = pan(target, map, clear, dx, dy, room(target.zoom));
+      const next = pan(from, map, clear, dx, dy, room(from.zoom));
       if (!next) return;
       free();
       aim(next);
@@ -741,23 +768,19 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const [fromX, fromY] = [body.left + host.clientLeft, body.top + host.clientTop];
       const from = { x: stage.left - fromX + left, y: stage.top - fromY + top, width, height };
       const into = { x: name.left - fromX, y: name.top - fromY, width: 0, height: name.height };
-      const end = fly(copy, host, from, into);
-      const unwatch = watchReducedMotion(end);
-      const over = new AbortController();
-      land = () => {
-        end();
-        unwatch();
-        over.abort();
-      };
-      checkFlight = () => {
-        if (!copy.isConnected) return;
+      land = fly(copy, host, from, into);
+      const where = () => {
         const [on, at] = [host.getBoundingClientRect(), to.getBoundingClientRect()];
-        const isThere = at.left - on.left === name.left - body.left;
-        if (!isThere || at.top - on.top !== name.top - body.top) land();
+        return `${[at.left - on.left, at.top - on.top, on.width, on.height]}`;
       };
-      const { signal } = over;
-      document.addEventListener("scroll", checkFlight, { capture: true, signal });
-      window.addEventListener("resize", land, { signal });
+      const start = where();
+      /** The name can move in many ways, and the copy would then land beside it. */
+      const watch = () => {
+        if (!copy.isConnected) return;
+        if (prefersReducedMotion() || where() !== start) return copy.remove();
+        requestAnimationFrame(watch);
+      };
+      watch();
     },
     reveal: (mark: MapMark) => bring(mark),
     wasDrag: press.wasDrag,

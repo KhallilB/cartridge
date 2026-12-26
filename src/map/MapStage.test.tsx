@@ -1345,35 +1345,47 @@ describe("Following the change", () => {
     expect(dims.length).toBeGreaterThan(before);
   });
 
-  it.each(["change", "whole", "free"] as const)(
+  const GOALS = ["change", "whole", "free"] as const;
+  /** Takes them along by 1 square while the map is on its way to one of these. */
+  function grab(
+    what: (typeof GOALS)[number] | ((map: ReturnType<typeof follow>) => void),
+    options: Options = {},
+  ) {
+    const map = follow({ isOn: false, ...options });
+    if (typeof what === "function") what(map);
+    else if (what === "whole") {
+      map.press();
+      settle();
+      act(() => map.stage().follow(true));
+    } else if (what === "change") map.press();
+    else act(() => map.zoom(1.5));
+    const goal = map.rest();
+    for (let i = 0; i < 6; i++) frame();
+    const size = at().w / SIZE[0];
+    const [clientX, clientY] = [at().x + 20.5 * size, at().y + 20.5 * size];
+    const send = (type: "pointerDown" | "pointerMove" | "pointerUp", x: number) =>
+      fireEvent[type](map.canvas, {
+        pointerId: 1,
+        buttons: type === "pointerUp" ? 0 : 1,
+        clientX: clientX + x * size,
+        clientY,
+      });
+    send("pointerDown", 0);
+    send("pointerMove", 1);
+    const to = () => map.store.getSnapshot().drag?.to;
+    expect(to()).toEqual({ x: 21, y: 20 });
+    return { ...map, goal, send, to, pointer: { x: clientX + size, y: clientY } };
+  }
+
+  it.each(GOALS)(
     "holds a map still that was on its way when someone is grabbed, then goes on to %s",
     (what) => {
-      const { canvas, store, move, rest, press, stage, zoom, follows } = follow({ isOn: false });
-      if (what === "whole") {
-        press();
-        settle();
-        act(() => stage().follow(true));
-      } else if (what === "change") press();
-      else act(() => zoom(1.5));
-      const goal = rest();
-      for (let i = 0; i < 6; i++) frame();
-      const size = at().w / SIZE[0];
-      const [clientX, clientY] = [at().x + 20.5 * size, at().y + 20.5 * size];
-      const send = (type: "pointerDown" | "pointerMove" | "pointerUp", x: number) =>
-        fireEvent[type](canvas, {
-          pointerId: 1,
-          buttons: type === "pointerUp" ? 0 : 1,
-          clientX: clientX + x * size,
-          clientY,
-        });
-      send("pointerDown", 0);
-      send("pointerMove", 1);
+      const { move, rest, follows, goal, send, to } = grab(what);
       const held = at();
-      expect(store.getSnapshot().drag?.to).toEqual({ x: 21, y: 20 });
       settle();
       send("pointerMove", 2);
       settle();
-      expect([at(), store.getSnapshot().drag?.to]).toEqual([held, { x: 22, y: 20 }]);
+      expect([at(), to()]).toEqual([held, { x: 22, y: 20 }]);
       // The buttons are where the map is.
       const layer = document.querySelector<HTMLElement>(".crt-map-marks");
       const zoomed = Number(/scale\(([\d.]+)\)/.exec(layer?.style.transform ?? "")?.[1]);
@@ -1386,6 +1398,136 @@ describe("Following the change", () => {
       expect([follows(), rest()]).toEqual([what, what === "change" ? framed : goal]);
     },
   );
+
+  type Grabbed = ReturnType<typeof grab>;
+  const space: { current: MapSpace } = { current: { ...filled(ALL), full: false } };
+  const lay = ({ stage }: Grabbed, next: Partial<MapSpace>) => {
+    space.current = { ...space.current, ...next };
+    act(() => stage().measure());
+  };
+  const focusOn = (name: string) => {
+    const buttons = [...document.querySelectorAll<HTMLElement>(".crt-map-mark")];
+    act(() => buttons.find((one) => one.ariaLabel?.startsWith(name))?.focus());
+  };
+  const MEANWHILE: Record<string, (map: Grabbed) => void> = {
+    "Shift and an arrow": ({ canvas }) =>
+      fireEvent.keyDown(canvas, { key: "ArrowRight", shiftKey: true }),
+    "zooming in": ({ stage }) => act(() => stage().zoom(1)),
+    "zooming out": ({ stage }) => act(() => stage().zoom(-1)),
+    "focus on someone far away": () => focusOn("Person 3"),
+    "focus on whoever is dragged": () => focusOn("Person 1"),
+    "a wheel": ({ wheel }) => wheel({ deltaX: 30, deltaY: 10 }),
+    "two turns of a wheel": ({ wheel }) => {
+      wheel({ deltaX: 30 });
+      frame();
+      wheel({ deltaX: 30 });
+    },
+    "a pinch": ({ wheel }) => wheel({ deltaY: -7, ctrlKey: true, clientX: 90, clientY: 50 }),
+    "Whole map": ({ stage }) => act(() => stage().follow(true)),
+    "Whole map, off": ({ stage }) => act(() => stage().follow(false)),
+    "Follow change": ({ press }) => press(),
+    "Follow change, off": ({ press }) => press(false),
+    "a filled window": (map) => lay(map, { full: true, clear: [{ ...ALL, w: 250 }] }),
+    "a filled window and back": (map) => {
+      lay(map, { full: true, clear: [{ ...ALL, w: 250 }] });
+      frame();
+      lay(map, { full: false, clear: [ALL] });
+    },
+    "another size": (map) => lay(map, { clear: [{ ...ALL, h: 180 }] }),
+    "a new version": ({ show }) =>
+      show({ look: lookOf(...SIZE, [who, mark("3", 58, 38)]), pickedKey: PICK.key, rev: 2 }),
+    "a smaller map": ({ show }) =>
+      show({ look: lookOf(50, 30, [who]), image: art(50, 30), pickedKey: PICK.key, rev: 2 }),
+    nothing: () => {},
+  };
+  it.each(
+    Object.entries(MEANWHILE).flatMap(([name, go]) =>
+      GOALS.flatMap((goal) =>
+        (["later", "at once"] as const).map((when) => [name, goal, when, go] as const),
+      ),
+    ),
+  )(
+    "rests only on a sharp zoom after %s while it is held on its way to %s, let go %s",
+    (name, what, when, go) => {
+      space.current = { ...filled(ALL), full: false };
+      const map = grab(what, { space });
+      const { store, rest, follows, send, to, pointer, move } = map;
+      const rests: (Camera | null)[] = [];
+      const stop = store.subscribe(() => rests.push(rest()));
+      go(map);
+      if (when === "later") {
+        letGo();
+        // They are still where the pointer is.
+        const square = at().h / (name === "a smaller map" ? 30 : 40);
+        const across = Math.floor((pointer.x - at().x) / square);
+        expect(to()?.x).toBe(across);
+      }
+      send("pointerUp", 1);
+      move({ x: 21 });
+      letGo();
+      stop();
+      const between = rests.filter((one) => one && one.zoom >= 0.5 && one.zoom % 0.5 !== 0);
+      expect(between).toEqual([]);
+      const { zoom = 0 } = rest() ?? {};
+      expect(at().w / (SIZE[0] * 16)).toBeCloseTo(zoom, 5);
+      if (zoom < 0.5) expect(follows()).not.toBe("free");
+      expect(zoom >= 0.5 ? zoom % 0.5 : 0).toBe(0);
+    },
+  );
+
+  it("starts from where the map was going when it is moved while someone is held", () => {
+    const { goal, rest, canvas } = grab("free");
+    fireEvent.keyDown(canvas, { key: "ArrowRight", shiftKey: true });
+    expect(rest()).toEqual({ ...goal, cx: (goal?.cx ?? 0) + 320 / 4 / (goal?.zoom ?? 1) });
+    cleanup();
+    const closer = grab("free");
+    act(() => closer.stage().zoom(1));
+    expect(closer.rest()).toEqual({ ...closer.goal, zoom: (closer.goal?.zoom ?? 0) + 0.5 });
+    cleanup();
+    // Someone who will be in view anyway moves nothing now.
+    const { to } = grab("free", { marks: [who, mark("4", 30, 20)] });
+    const held = at();
+    focusOn("Person 4");
+    settle();
+    expect([at(), to()]).toEqual([held, { x: 21, y: 20 }]);
+    cleanup();
+    // A hand moves the map from where it is seen, and that stays in the middle.
+    const panned = grab("free");
+    panned.wheel({ deltaX: 90 });
+    frame();
+    const middle = () => (160 - at().x) / at().w;
+    const seen = middle();
+    letGo();
+    expect(middle()).toBeCloseTo(seen, 4);
+    expect(panned.rest()?.cx).not.toBeCloseTo(panned.goal?.cx ?? 0, 0);
+    cleanup();
+    // Pressed on its way there, Whole map is turned off, as it would be once it is there.
+    stubStageSize(960, 720);
+    const all = grab("whole");
+    act(() => all.stage().follow(false));
+    expect(all.follows()).toBe("free");
+  });
+
+  it("goes back to where the map was before the window was filled, also with someone held", () => {
+    space.current = { ...filled(ALL), full: false };
+    let before: Camera | null = null;
+    const map = grab(
+      (map) => {
+        map.press();
+        // By hand, and still in view, which a narrower part has to be moved for.
+        fireEvent.keyDown(map.canvas, { key: "ArrowRight", shiftKey: true });
+        settle();
+        before = map.rest();
+        lay(map as Grabbed, { full: true, clear: [{ x: 0, y: 0, w: 120, h: 240 }] });
+      },
+      { space },
+    );
+    expect(map.goal).not.toEqual(before);
+    lay(map, { full: false, clear: [ALL] });
+    map.send("pointerUp", 1);
+    settle();
+    expect(map.rest()).toEqual(before);
+  });
 
   it("fits the picked person when nothing has changed, and is off with nobody picked", () => {
     const { rest, follows, store, show, press } = follow();
@@ -2442,16 +2584,18 @@ describe("Moving someone on the stage", () => {
     to = { x: 23, y: 17 },
     other = mark("2", 5, 5),
     options: Options = {},
-    tall = 16,
+    { was = 16, is = 0, home = HOME, slow = 0, reads = Promise.resolve() } = {},
   ) {
-    // 16 wide, and as tall as their number says.
-    const pictures = async ({ ids }: { ids: readonly number[] }) =>
-      new Uint8Array(ids.flatMap((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]))
-        .buffer;
+    // 16 wide, and as tall as their number says. `slow` is only there after `reads`.
+    const pictures = async ({ ids }: { ids: readonly number[] }) => {
+      if (ids.includes(slow)) await reads;
+      const each = ids.map((id) => [16, 0, id, 0, ...new Array<number>(16 * id * 4).fill(9)]);
+      return new Uint8Array(each.flat()).buffer;
+    };
     const client = { ...pictureClient(() => 1).client, pictures };
-    const picture = { set: "crew", id: tall, label: "Porter", field: null };
-    const now = { ...mark("1", 20, 15), picture };
-    const sides = { now, after: { ...now, ...to } };
+    const picture = { set: "crew", id: was, label: "Porter", field: null };
+    const now = { ...mark("1", home.x, home.y), picture };
+    const sides = { now, after: { ...now, ...to, picture: { ...picture, id: is || was } } };
     const stage = ready({ marks: [now, other], client, ...options });
     /** The browser takes a frame between two changes, so that nothing is ever painted in between. */
     const show = (showing: "now" | "after", more: Partial<Sides> = {}, pickedKey = "people#1") => {
@@ -2461,6 +2605,7 @@ describe("Moving someone on the stage", () => {
     };
     await act(() => vi.advanceTimersByTimeAsync(20));
     show("after");
+    await act(() => vi.advanceTimersByTimeAsync(20));
     settle();
     /** Where a sprite is painted, in squares. The first is the ghost's, if there are two. */
     const squareOf = (copy: Copy | undefined) => {
@@ -2469,6 +2614,7 @@ describe("Moving someone on the stage", () => {
     };
     return {
       ...stage,
+      sides,
       show,
       stands: () => squareOf(copies.at(-1)),
       old: () => squareOf(copies[0]),
@@ -2515,7 +2661,7 @@ describe("Moving someone on the stage", () => {
   it("frames the new place with its sprite, also past an edge, alike on Now and After", async () => {
     // At 2x that is 320 of the map's own pixels down, and all of the change takes 304.
     stubStageSize(960, 640);
-    const { show, stage, rest } = await changed({ x: 21, y: 0 }, undefined, undefined, 64);
+    const { show, stage, rest } = await changed({ x: 21, y: 0 }, undefined, {}, { was: 64 });
     act(() => stage().follow(true, "change"));
     settle();
     const [camera, corner] = [rest(), at()];
@@ -2527,6 +2673,104 @@ describe("Moving someone on the stage", () => {
     show("after");
     settle();
     expect([rest(), at()]).toEqual([camera, corner]);
+  });
+
+  const LOOKS = [
+    ["taller", 16, 64],
+    ["shorter", 64, 16],
+  ] as const;
+  it.each(
+    LOOKS.flatMap(([look, was, is]) =>
+      [0, 15].flatMap((y) => [0, 2].map((by) => [look, y, by, was, is] as const)),
+    ),
+  )(
+    "frames both looks of someone who gets %s on row %i, moved by %i",
+    async (_look, y, by, was, is) => {
+      stubStageSize(960, 640);
+      const home = { x: 20, y };
+      const { show, stage, rest } = await changed(
+        { x: 20 + by, y },
+        undefined,
+        {},
+        { was, is, home },
+      );
+      act(() => stage().follow(true, "change"));
+      settle();
+      const [camera, corner] = [rest(), at()];
+      expect(camera?.zoom).toBeGreaterThan(2);
+      const tall: number[] = [];
+      for (const showing of ["now", "after"] as const) {
+        show(showing);
+        settle();
+        expect([rest(), at()]).toEqual([camera, corner]);
+        const [left = 0, top = 0, w = 0, h = 0] = dims.at(-1)?.rect ?? [];
+        for (const copy of copies.filter(
+          ({ x }) => Math.abs(x - at().x - 80 * (at().w / 640)) > 1,
+        )) {
+          tall.push(Math.round((copy.h * 640) / at().w));
+          // Above the map nothing is dimmed.
+          expect(Math.max(copy.y, at().y)).toBeGreaterThanOrEqual(top);
+          expect(copy.y + copy.h).toBeLessThanOrEqual(top + h);
+          expect(copy.x).toBeGreaterThanOrEqual(left);
+          expect(copy.x + copy.w).toBeLessThanOrEqual(left + w);
+          expect(copy.y).toBeGreaterThanOrEqual(0);
+        }
+      }
+      expect(new Set(tall)).toEqual(new Set([was, is]));
+    },
+  );
+
+  it.each([0, 2])(
+    "keeps an old, taller look in view after a save until it has left, moved by %i",
+    async (by) => {
+      stubStageSize(960, 640);
+      const to = { x: 20 + by, y: 0 };
+      const looks = { was: 64, is: 16, home: { x: 20, y: 0 } };
+      const { show, stage, rest, store, sides } = await changed(to, undefined, {}, looks);
+      act(() => stage().follow(true, "change"));
+      settle();
+      const both = rest();
+      act(() => store.dispatch({ type: "saved", edits: [], saved: SAVED }));
+      show("after", { now: sides.after });
+      const rests = new Set([rest()]);
+      const ghosts = new Set<number>();
+      for (let i = 0; waiting.size > 0 && i < 400; i++) {
+        frame();
+        rests.add(rest());
+        if (by && copies.length === 2) ghosts.add(Math.round(((copies[0]?.h ?? 0) * 640) / at().w));
+      }
+      // Once, and only when nothing is left of it. Its ghost looks as they did.
+      expect([[...rests][0], rests.size]).toEqual([both, 2]);
+      expect([...ghosts]).toEqual(by ? [64] : []);
+      expect(rest()?.cy).not.toBe(both?.cy);
+    },
+  );
+
+  it("moves the map once for another look, when that has been read", async () => {
+    stubStageSize(960, 640);
+    let arrive = () => {};
+    const reads = new Promise<void>((resolve) => {
+      arrive = resolve;
+    });
+    const { show, stage, rest, sides } = await changed(HOME, undefined, {}, { slow: 64, reads });
+    act(() => stage().follow(true, "change"));
+    settle();
+    const before = rest();
+    const { after } = sides;
+    const picture = { set: "crew", id: 64, label: "Guard", field: null };
+    for (const showing of ["after", "now", "after"] as const) {
+      show(showing, { after: { ...after, picture } });
+      settle();
+      expect(rest()).toEqual(before);
+    }
+    arrive();
+    await act(() => vi.advanceTimersByTimeAsync(20));
+    settle();
+    const framed = rest();
+    expect(framed?.cy).toBeLessThan(before?.cy ?? 0);
+    show("now", { after: { ...after, picture } });
+    settle();
+    expect(rest()).toEqual(framed);
   });
 
   /** Lets frames pass, and gives where they were painted. A long way takes 2.6 squares at most. */
@@ -2795,28 +3039,32 @@ describe("Moving someone on the stage", () => {
     expect(send()).toBe(0);
     space.current = { ...space.current, covered: [] };
     expect(send()).toBe(1);
-    // Wherever the name went, by a scroll or as a docked panel gets another size.
-    let top = 40;
-    const nameAt = () => new DOMRect(10, top, 60, 20);
-    vi.spyOn(name, "getBoundingClientRect").mockImplementation(nameAt);
-    const scroll = () => fireEvent.scroll(stage.canvas);
-    const ways = { scroll, measure: () => act(() => stage.stage().measure()) };
+    // Wherever the name went: by a scroll, or on the way to or from a filled window.
+    const places = { name: new DOMRect(10, 40, 60, 20), host: new DOMRect(0, 0, 400, 300) };
+    const host = stage.canvas.closest(".crt-map-stage")?.parentElement as HTMLElement;
+    vi.spyOn(name, "getBoundingClientRect").mockImplementation(() => places.name);
+    vi.spyOn(host, "getBoundingClientRect").mockImplementation(() => places.host);
+    const ways = {
+      moved: () => Object.assign(places, { name: new DOMRect(10, 45, 60, 20) }),
+      resized: () => Object.assign(places, { host: new DOMRect(0, 0, 500, 300) }),
+      reduced: () => Object.assign(document.documentElement.dataset, { motion: "reduced" }),
+    };
     for (const [way, go] of Object.entries(ways)) {
       send();
-      go();
+      for (let i = 0; i < 3; i++) frame();
       expect([way, flying()]).toEqual([way, 1]);
-      top += 5;
       go();
+      frame();
       expect([way, flying()]).toEqual([way, 0]);
     }
-    expect(send()).toBe(1);
-    fireEvent(window, new Event("resize"));
-    expect([flying(), send()]).toEqual([0, 1]);
-    // An observer hears of this a little later.
-    document.documentElement.dataset.motion = "reduced";
-    await act(async () => {});
-    expect(flying()).toBe(0);
     document.documentElement.removeAttribute("data-motion");
+    // Once it lands by itself nothing goes on looking.
+    send();
+    settle();
+    expect(waiting.size).toBe(1);
+    await act(async () => motion.running(document.querySelector(".crt-map-flying"))[0]?.finish());
+    frame();
+    expect([flying(), waiting.size]).toEqual([0, 0]);
     // Someone who is taken along by a finger isn't sent anywhere.
     act(() => stage.store.dispatch({ type: "dragStart", key: "people#1", from: HOME }));
     expect(send()).toBe(0);

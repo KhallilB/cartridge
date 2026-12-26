@@ -1,7 +1,6 @@
 import CartridgeKit
 import Testing
 
-
 /// What the Controls screen says and shows by itself.
 @MainActor @Suite struct ControlsNewsTests {
   private let a = ControllerMap.Job.key(.a), b = ControllerMap.Job.key(.b), r = ControllerMap.Job.key(.r)
@@ -90,7 +89,68 @@ import Testing
     #expect(desk.menu.isNewsInView)
     desk.menu.close()
     desk.menu.open()
-    #expect(desk.menu.swaps.isEmpty, "said once")
+    #expect(desk.menu.swaps.isEmpty && desk.menu.button(for: job) == free, "said once")
+    #expect(desk.map.button(for: job) == saved, "the choice made on the other one is kept")
+  }
+
+  @Test func theBorrowedButtonWorksFromTheStartAndGoesWithItsController() {
+    let desk = Desk()
+    desk.controls.settings["DualSense"].give(.l3, to: a)
+    let saved = desk.controls.settings
+    attach(1, to: desk, without: [])
+    #expect(desk.menu.map.button(for: a) == .l3)
+    attach(2, to: desk, without: [.l3])
+    #expect(desk.menu.map.button(for: a) == .east, "before Controls is ever opened")
+    desk.menu.open()
+    desk.menu.close()
+    desk.pads.report(.left(2))
+    #expect(desk.menu.map.button(for: a) == .l3)
+    desk.pads.report(.left(1))
+    #expect(desk.controls.settings == saved)
+  }
+
+  @Test func aChangeByHandSavesOnlyThatChange() {
+    let desk = desk(without: [.l3]) { $0.controls.settings["DualSense"].give(.l3, to: a) }
+    desk.menu.choose(r)
+    desk.tap(.west)
+    var expected = ControllerMap.nintendo
+    expected.give(.l3, to: a)
+    expected.give(.west, to: r)
+    #expect(desk.map == expected && desk.menu.button(for: a) == .east && desk.menu.swaps.isEmpty)
+    // The button that A borrows.
+    desk.menu.choose(r)
+    desk.tap(.east)
+    expected.give(.east, to: r)
+    #expect(desk.map == expected)
+    #expect(desk.menu.button(for: a) == .west)
+    #expect(desk.menu.sayings == ["R is now on East.", "East was A. A is now on West."])
+    desk.menu.choose(a)
+    desk.tap(.north)
+    expected.give(.north, to: a)
+    #expect(desk.map == expected && desk.menu.button(for: a) == .north, "A's own change is saved too")
+  }
+
+  @Test func aBorrowedButtonStaysPutWhenAnotherOneIsFreed() {
+    let desk = desk(without: [.l3]) {
+      $0.controls.settings["DualSense"].give(.l3, to: a)
+      $0.controls.settings["DualSense"].give(.east, to: r)
+    }
+    #expect(desk.menu.button(for: a) == .west)
+    desk.menu.choose(b)
+    desk.tap(.north)
+    #expect(desk.menu.button(for: a) == .west && desk.menu.swaps.isEmpty, "South is free now and comes first")
+    desk.menu.reset()
+    #expect(desk.map == .nintendo && desk.menu.button(for: a) == .east)
+  }
+
+  @Test func resetOnAControllerWithoutTheUsualButtonSaysWhatItBorrows() {
+    let desk = desk(without: [.east])
+    #expect(desk.menu.button(for: a) == .west && desk.menu.swaps.count == 1)
+    desk.menu.choose(a)
+    desk.tap(.north)
+    desk.menu.reset()
+    #expect(desk.map == .nintendo && desk.menu.button(for: a) == .west)
+    #expect(desk.menu.sayings == ["This controller has no button for A, so A is now on West."])
   }
 
   @Test func neverTheButtonThatTheOtherOneHas() {

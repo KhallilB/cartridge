@@ -49,6 +49,25 @@ import Testing
         == ["Paused. Your controller disconnected."])
   }
 
+  /// A more serious one takes the screen for a while.
+  @Test func aMessageThatComesBackIntoViewIsNotSaidAgain() {
+    #expect(
+      said(
+        { $0.messages = ["Damaged."] }, { ($0.messages, $0.hidden) = (["Not saved."], ["Damaged."]) },
+        { ($0.messages, $0.hidden) = (["Damaged."], []) }) == ["Damaged.", "Not saved.", nil])
+    #expect(
+      said({ ($0.messages, $0.hidden) = (["One."], ["Two."]) }, { ($0.messages, $0.hidden) = (["Two."], []) })
+        == ["One.", "Two."], "nobody has heard this one yet")
+    #expect(
+      said(
+        { $0.messages = ["1 left."] }, { ($0.messages, $0.hidden) = (["Not saved."], ["0 left."]) },
+        { ($0.messages, $0.hidden) = (["0 left."], []) }).last == "0 left.", "its words changed")
+    #expect(
+      said(
+        { $0.messages = ["One."] }, { ($0.messages, $0.hidden) = ([], ["One."]) }, { ($0.messages, $0.hidden) = ([], []) },
+        { $0.messages = ["One."] }).last == "One.", "it was gone, so this is a new one")
+  }
+
   @Test func eachMessageIsSaidOnceAsItAppearsAndTogetherWithTheRest() {
     #expect(
       said({ $0.messages = ["One."] }, { $0.messages = ["One.", "Two."] }, { $0.messages = ["Two."] }, { $0.messages = [] })

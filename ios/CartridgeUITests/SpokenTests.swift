@@ -78,27 +78,21 @@ extension PlayTests {
     XCTAssertEqual(spoken, words)
   }
 
-  @MainActor func testTheWaitForAButtonIsSaidAndHowItEnds() {
+  /// That it ends after five seconds, and what is said then, is tested in the package.
+  @MainActor func testTheWaitForAButtonIsSaidAndWhichOneItGot() {
     open("-pretend-controller")
     waitUntilPlaying()
     openControlsBesideAController()
     let before = ["Controller connected.", "Paused."]
     expect(before)
-    let row = app.buttons["A"], old = row.value as? String ?? ""
+    let row = app.buttons["A"], old = row.value as? String
     row.tap()
     expect(before + ["Press a button for A."])
-    // Nothing is pressed.
-    expect(before + ["Press a button for A.", "No button was pressed. A is still on \(old)."].map {
-      $0.replacingOccurrences(of: "on \(old).", with: "on \(old) Button.")
-    })
-    let start = spoken.count
-    wait("West is taken") {
-      if self.text("Press a button for").exists { self.app.buttons["West"].tap() } else if row.value as? String == old { row.tap() }
-      return row.exists && row.value as? String != old
-    }
-    let end = spoken[start...].last
-    XCTAssert(end?.hasPrefix("A is now on ") == true, end ?? "nothing")
-    XCTAssertEqual(spoken.filter { $0.hasPrefix("A is now on ") }.count, 1)
+    app.buttons["West"].tap()
+    wait("West is taken") { row.exists && row.value as? String != old }
+    let taken = row.value as? String ?? ""
+    wait("it says so") { self.spoken.count == before.count + 2 }
+    XCTAssert(spoken.last?.hasPrefix("A is now on \(taken)") == true, spoken.last ?? "nothing")
   }
 
   @MainActor func testAControllerWithoutAButtonForAGetsOneAndSaysSo() throws {
@@ -119,17 +113,23 @@ extension PlayTests {
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
     XCTAssertFalse(text(news).exists)
     XCTAssertEqual(spoken.filter { $0.hasPrefix(news) }.count, 1)
+    // The switch was saved, and with it the button chosen on the other controller.
+    let place = folder.appending(path: "controls.json")
+    let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: place)) as? [String: Any]
+    XCTAssertEqual(saved?["haptics"] as? Bool, false)
+    let kind = (saved?["controllers"] as? [String: Any])?["Touch Controller"] as? [String: Any]
+    XCTAssertEqual((kind?["keys"] as? [String: String])?["a"], "l3")
   }
 
   @MainActor func testAtTheLargestTextNewsComesIntoViewAndTheNextPushGoesBackToTheRow() {
-    app.launchArguments = ["-pretend-controller"] + largest
-    app.launchEnvironment["CARTRIDGE_SAVES"] = folder.path
-    app.launch()
+    open(["-pretend-controller"] + largest)
     waitUntilPlaying()
     openControlsBesideAController()
     let (list, row, news) = (app.scrollViews.firstMatch, app.buttons["R"], text("was A. A is now on"))
     // The outline of the marked row sticks out a little.
-    func isInView(_ thing: XCUIElement) -> Bool { thing.exists && list.frame.insetBy(dx: 0, dy: -3).contains(thing.frame) }
+    func isInView(_ thing: XCUIElement) -> Bool {
+      thing.exists && list.frame.insetBy(dx: 0, dy: -3).contains(thing.frame)
+    }
     wait("on R's row") {
       if !row.isSelected { self.app.buttons["Push down"].tap() }
       return row.isSelected

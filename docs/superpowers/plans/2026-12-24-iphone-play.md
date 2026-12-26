@@ -473,7 +473,7 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 - [x] **Step 1:** Failing UI tests: `performAccessibilityAudit()` passes on the game and controls screens, upright and sideways; every key is found by name and can be held; at the largest text size nothing is cut off; with Reduce Motion nothing moves between states.
 - [x] **Step 2:** Every key is a VoiceOver button that can be held, with direct touch on the D-pad. Words outside the keys follow the text size. Commit: `feat(ios): play with VoiceOver, large text and less motion`
-- [x] **Step 3:** Everything that happens is said once: a pause, a controller coming or going, a message, and the wait for a button with how it ended. VoiceOver goes to the title as Controls opens and back to its button as it closes. A controller that lacks the button saved for A or B gets a free one, and Controls says so. Commit: `feat(ios): say what happens once, and never lose A or B`
+- [x] **Step 3:** Everything that happens is said once: a pause, a controller coming or going, a message, and the wait for a button with how it ended. VoiceOver goes to the title as Controls opens and back to its button as it closes. A controller that lacks the button chosen for A or B borrows a free one, which is never saved, and Controls says so. Commit: `feat(ios): say what happens once, and never lose A or B`
 
 ### Task 20: Measure it on a real iPhone
 

@@ -213,7 +213,7 @@ import SwiftUI
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
       guard let self else { return }
-      let map = controls.settings[controllers.active?.kind ?? ""]
+      let map = menu.map
       // The press that pauses the game doesn't open the screen as well.
       let canOpen = canOpenControls
       press { $0.pad(pad, map: map) }
@@ -298,14 +298,15 @@ import SwiftUI
     var now = Sayings()
     if case .paused(let reason) = session.state { now.pause = reason }
     now.isAttached = controllers.active != nil
-    now.messages = session.notice.map { [$0.words] } ?? []
-    if menu.isOpen { now.messages += controls.messages + menu.sayings }
+    now.messages = session.notices.prefix(1).map(\.words)
+    now.hidden = session.notices.dropFirst().map(\.words)
+    if menu.isOpen { now.messages += controls.messages + menu.sayings } else { now.hidden += controls.messages }
     return now
   }
 
   /// Says once what is new.
   func tell() {
-    guard let now = sayings else { return }
+    guard var now = sayings else { return }
     let news = now.news(since: said)
     said = now
     guard let news else { return }

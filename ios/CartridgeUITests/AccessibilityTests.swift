@@ -189,11 +189,10 @@ extension PlayTests {
 
   // MARK: Apple's audit
 
-  /// The screens a player meets, each with how to get there. The wait for a button is short, so each look has its own.
+  /// The screens a player meets, each with how to get there.
   @MainActor private func eachScreen(
-    _ settings: [String] = [], isSideways: Bool = false, _ looks: (@MainActor (String) throws -> Void)...
+    _ settings: [String] = [], isSideways: Bool = false, _ look: @MainActor (String) throws -> Void
   ) throws {
-    func look(_ screen: String) throws { for look in looks { try look(screen) } }
     func start(_ arguments: String...) {
       XCUIDevice.shared.orientation = .portrait
       open(arguments + settings)
@@ -227,7 +226,7 @@ extension PlayTests {
     XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
     goToTheEnd(app.buttons["Reset"])
     try look("controls beside a controller")
-    for look in looks { try lookAtTheWait(look) }
+    try lookAtTheWait(look)
 
     app.terminate()
     try? FileManager.default.removeItem(at: folder)

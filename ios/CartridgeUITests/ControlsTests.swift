@@ -54,6 +54,22 @@ extension PlayTests {
     XCTAssertGreaterThanOrEqual(button.frame.height, 44)
   }
 
+  @MainActor func testAtTheLargestTextControlsIsInTheGamesAreaAndOpens() {
+    open("-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL")
+    waitUntilPlaying()
+    app.buttons["Pause"].tap()
+    let button = app.buttons["Controls"]
+    XCTAssert(button.waitForExistence(timeout: 60))
+    let game = app.images["Game"].frame
+    XCTAssert(game.insetBy(dx: -1, dy: -1).contains(button.frame), "\(button.frame) is not in \(game)")
+    XCTAssertGreaterThanOrEqual(button.frame.minY, text("Paused").frame.maxY, "over none of the words")
+    button.tap()
+    XCTAssert(app.buttons["Done"].waitForExistence(timeout: 60))
+    app.buttons["Done"].tap()
+    app.images["Game"].tap()
+    waitUntilPlaying()
+  }
+
   @MainActor func testSizeAndHapticsChangeInTheMiddleOfAGame() {
     open()
     waitUntilPlaying()

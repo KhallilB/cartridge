@@ -117,25 +117,24 @@ private struct OpenGame: View {
     #endif
   }
 
+  /// Large words shrink, so that Controls stays in the game's area.
   private func paused(_ reason: PauseReason) -> some View {
-    VStack(spacing: 8) {
-      Text(words(reason)).font(.title3.bold())
-      if !player.isAsking { Text(hint(reason)).font(.subheadline) }
-    }
-    .multilineTextAlignment(.center)
-    .padding()
-    .accessibilityElement(children: .combine)
-    .allowsHitTesting(false)
-    // Under the words, which stay in the middle.
-    .overlay(alignment: .bottom) {
-      // The guide is on a view that is always there: on the button alone it is lost.
-      VStack {
-        if player.canOpenControls {
-          Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large)
-        }
+    VStack(spacing: 4) {
+      VStack(spacing: 8) {
+        Text(words(reason)).font(.title3.bold())
+        if !player.isAsking { Text(hint(reason)).font(.subheadline) }
       }
-      .alignmentGuide(.bottom) { $0[.top] }
+      .multilineTextAlignment(.center)
+      .minimumScaleFactor(0.4)
+      .padding(.horizontal, 8)
+      .accessibilityElement(children: .combine)
+      .allowsHitTesting(false)
+      if player.canOpenControls {
+        Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large).tint(.lead)
+          .layoutPriority(1)
+      }
     }
+    .padding(8)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     .background { Color.black.opacity(0.7).allowsHitTesting(false) }
   }

@@ -944,11 +944,13 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       };
     if (past || next.lit !== lit || next.follow !== follow) wake();
     const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
-    const isOther = next.review?.proposalId !== review?.proposalId;
+    const isOther =
+      next.review?.proposalId !== review?.proposalId || next.review?.person !== review?.person;
     ({ lit, follow, saved, discards, agentLook, agentDue, review } = next);
     if (isOther) {
       press.cancel();
       refresh();
+      wake();
     }
     if (isAgent) {
       seek();

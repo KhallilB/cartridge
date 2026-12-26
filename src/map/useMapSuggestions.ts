@@ -56,14 +56,9 @@ const NO_SUGGESTIONS: readonly MapSuggestion[] = [];
 const personKey = (ref: RecordRef | undefined) =>
   ref ? recordKey({ schemaId: ref.schema_id, entityId: ref.id }) : "";
 
-/** Whom an open review is about on this map: whoever was chosen in it, or else the first. */
-export function reviewedIn<T extends MapSuggestion>(
-  all: readonly T[],
-  review: Review | null,
-): T | undefined {
-  const own = all.filter(({ proposalId }) => proposalId === review?.proposalId);
-  return review?.person ? own.find(({ person }) => person === review.person) : own[0];
-}
+/** Whoever an open review shows, if their outline is on this map. */
+export const reviewedIn = <T extends MapSuggestion>(all: readonly T[], review: Review | null) =>
+  all.find((each) => each.proposalId === review?.proposalId && each.person === review.person);
 
 /** Who on this map a suggestion changes, once it is known what comes of it. */
 export function suggestionsOn(

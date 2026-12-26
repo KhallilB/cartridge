@@ -6,8 +6,10 @@ import { type SuggestedPerson, byMap } from "./people";
 export interface PeopleSteps {
   /** The open map. */
   readonly mapId: string;
-  /** The key of whoever was chosen. */
+  /** The key of whoever is shown. */
   readonly person: string | undefined;
+  /** Gets whom it shows when nobody was chosen, or they are gone. */
+  readonly onStart: (person: string) => void;
   readonly onStep: (person: SuggestedPerson) => void;
 }
 

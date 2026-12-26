@@ -199,6 +199,69 @@
 .crt-map-review .crt-proposal-foot {
   bottom: calc(-1px - var(--crt-pane-pad));
 }
+/* Under the map there is little height, and whoever is shown needs it for their values. */
+[data-editor="under"] .crt-map-review:has(.crt-suggested-people) {
+  --crt-people-row: 24px;
+  position: relative;
+  margin-top: calc(-1 * var(--crt-space-2));
+  > div {
+    position: absolute;
+    top: var(--crt-space-1);
+    left: var(--crt-space-1);
+    z-index: 1;
+  }
+  .crt-proposal-card > .crt-inspector-bar {
+    min-height: var(--crt-people-row);
+    /* Beside Close review. */
+    padding-left: calc(8.5 * var(--crt-text-sm));
+  }
+  .crt-suggested-people {
+    flex-direction: row;
+    align-items: center;
+    white-space: nowrap;
+  }
+  /* One row, which scrolls. */
+  .crt-people-list {
+    flex: 1 1 0;
+    max-height: calc(var(--crt-people-row) + 6px);
+  }
+  /* No part of the next row shows. */
+  .crt-people-list > div {
+    gap: 6px;
+  }
+  .crt-people-list p {
+    flex: none;
+    align-self: center;
+  }
+  .crt-people-list :is(button, .kb-button-label) {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .crt-proposal-card,
+  .crt-suggested-record {
+    gap: var(--crt-space-1);
+    padding-top: var(--crt-space-1);
+  }
+}
+@media (pointer: coarse), (width <= 580px) {
+  [data-editor="under"] .crt-map-review:has(.crt-suggested-people) {
+    --crt-people-row: var(--kb-control-touch-min);
+    > div {
+      top: 0;
+    }
+    .crt-proposal-card,
+    .crt-suggested-people + .crt-suggested-record {
+      padding-top: 0;
+    }
+  }
+}
+@media (pointer: coarse), (width <= 580px), (height < 860px) {
+  /* It would cover them. */
+  [data-editor="under"] .crt-suggested-people ~ .crt-proposal-foot {
+    position: static;
+  }
+}
 .crt-map-waiting {
   display: flex;
   flex-wrap: wrap;

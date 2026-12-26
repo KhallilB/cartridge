@@ -30,6 +30,8 @@ export interface EditGuard {
 export interface MapGuard extends EditGuard {
   /** Asks before whoever is picked is left. `focusAfter` is as for a new version. */
   readonly onLeave: (run: () => void, focusAfter?: FocusTarget) => void;
+  /** The same for a review that goes to another map, which keeps all but half-typed text. */
+  readonly onStep: (run: () => void, focusAfter?: FocusTarget) => void;
   /** Whoever is picked was chosen again, so nothing waits to leave them any more. */
   readonly onStay: () => void;
   /** While its changes are being saved, leaving waits for the answer. */
@@ -155,6 +157,10 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       ...guard("map"),
       onLeave: (run, focusAfter) =>
         ask(run, { leaving: true, counts: isOnMap, focusAfter, fromMap: true }),
+      onStep: (run, focusAfter) => {
+        const counts = (part: Part) => isOnMap(part) && part.id === "typed";
+        ask(run, { leaving: true, counts, focusAfter, fromMap: true });
+      },
       onStay: dropPending,
       onSaving: (saving) => {
         isSaving.current = saving;

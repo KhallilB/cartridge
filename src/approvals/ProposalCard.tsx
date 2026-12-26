@@ -34,7 +34,7 @@ import {
   patchesToShow,
   recordEditsIn,
 } from "./model";
-import { approveWords, peopleIn, personAt } from "./people";
+import { approveWords, inWords, peopleIn, personAt } from "./people";
 import { usePointedCard } from "./pointedAt";
 import { ReviewedOnMap } from "./reviewedOnMap";
 import { SUBJECTS, severalRecords, summarize } from "./suggestionWords";
@@ -169,7 +169,9 @@ export function ProposalCard(p: ProposalCardProps) {
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
-  const named = known ?? records[0]?.label;
+  const people = peopleIn(records);
+  const own = records.length > 1 ? undefined : p.subject;
+  const named = people.length > 1 ? inWords(people) : (own ?? people[0]?.label);
   const unnamed = payload ? SUBJECTS[payload.kind] : "this game";
   const subject = named ?? unnamed;
   const words = description?.whatChanges;
@@ -358,10 +360,13 @@ export function ProposalCard(p: ProposalCardProps) {
         ? "nothing saved yet"
         : "not saved";
   const outOfDate = open && !busy && !eligibility.eligible;
-  const people = peopleIn(records);
   const onMap = people.find(({ place }) => place)?.place?.map.id;
   const steps = people.length > 1 ? p.steps : undefined;
-  const only = steps && personAt(people, steps);
+  const at = p.steps && !loading ? personAt(people, p.steps) : undefined;
+  const only = steps && at;
+  useEffect(() => {
+    if (at && at.key !== p.steps?.person) p.steps?.onStart(at.key);
+  });
   const { onShowOnMap } = p;
   const canShow = open && eligibility.eligible;
   const pointing = usePointedCard(card, proposal.id, isFolded);

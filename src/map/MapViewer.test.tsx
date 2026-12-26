@@ -50,6 +50,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual(), store = cr
         onSaving: () => {},
         onStay: () => {},
         onLeave,
+        onStep: (run) => run(),
         onBeforeCommit: (run) => run(),
         onUnsavedChange: () => {},
       }}

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { pointedAt } from "../approvals/pointedAt";
 import type { StudioClient } from "../ipc/client";
+import type { PreviewRecord } from "../outcome/model";
 import { stubStageSize } from "../testing/fakeStage";
 import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
@@ -71,7 +72,7 @@ type Params = Record<string, unknown>;
 type Answer = (name: string, params: Params, usual: () => Promise<unknown>) => unknown;
 type Fields = Record<string, number>;
 
-async function start(answer: Answer = (_n, _p, usual) => usual()) {
+async function start(answer: Answer = (_n, _p, usual) => usual(), atMap = true) {
   const capabilities = ["map_view", "entity_read", "entity_edit", "byte_diff"].map((kind) => ({
     kind,
     available: true,
@@ -85,9 +86,11 @@ async function start(answer: Answer = (_n, _p, usual) => usual()) {
   };
   render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
   await screen.findByRole("main", { name: "Agent chat" });
-  fireEvent.click(rail("Map"));
-  await onMap("Lower Stair");
-  await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+  if (atMap) {
+    fireEvent.click(rail("Map"));
+    await onMap("Lower Stair");
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+  }
   const suggest = async (id: string, fields: Fields, more: Params = {}) => {
     const values = Object.entries(fields).map(([name, value]) => [name, { kind: "u8", value }]);
     const edit = { schema_id: "people", entity_id: id, fields: Object.fromEntries(values) };
@@ -676,7 +679,8 @@ describe("Adjusting a suggestion on the map", () => {
     await isAt("4,4");
     press("pointerUp", [6, 6]);
     act(() => canvas().focus());
-    key("ArrowRight");
+    // Not taken, so the key isn't used up either.
+    expect(key("ArrowRight")).toBe(true);
     await isAt("4,4");
     await act(async () => save());
     await waitFor(() => expect(mark("MOSS WARDEN, 4 across, 4 down")).toBeTruthy());
@@ -766,6 +770,118 @@ describe("Adjusting a suggestion on the map", () => {
     await drag([10, 3], [9, 6]);
     key("ArrowRight");
     await isAt("10,6", "4,5");
+  });
+
+  /** Three in one suggestion, of whom two are on this map. */
+  const suggestThree = async (
+    { client }: Awaited<ReturnType<typeof start>>,
+    squares = ["10,3", "4,4"],
+  ) => {
+    const at = { "lower:1": 4, "lower:2": 10, "hold:1": 4 };
+    const edits = Object.entries(at).map(([entity_id, value]) => ({
+      ...{ schema_id: "people", entity_id },
+      fields: { x: { kind: "u8", value } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    // Nothing is drawn while the map is closed.
+    if (canvas()) await isAt(...squares);
+  };
+  const showOnMap = async (name: string | RegExp = "Show on map") => {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    await box();
+    await rest();
+  };
+  /** With the keyboard, as a pointer would draw the map again by itself. */
+  const goNext = async () => {
+    const next = (await inReview()).getByRole("button", { name: "Next" });
+    act(() => next.focus());
+    await rest();
+    fireEvent.click(next, { detail: 0 });
+    await rest();
+  };
+  const chosen = async () =>
+    (await inReview()).getByRole("button", { pressed: true, name: /^People/ }).textContent;
+
+  it("moves the wide outline along to whoever is shown next", async () => {
+    // All of the map is in view, as moving it would draw it again too.
+    stubStageSize(1200, 900);
+    await suggestThree(await start());
+    await showOnMap();
+    const before = view();
+    expect(wide()).toEqual(["4,4"]);
+    await goNext();
+    expect(view()).toBe(before);
+    expect([await chosen(), wide()]).toEqual(["People lower:2", ["10,3"]]);
+  });
+
+  it("moves nobody with the arrow keys while whoever is shown has no outline", async () => {
+    await suggestThree(await start(undefined, false));
+    // Refused, so it isn't known where that would be.
+    const [first] = await screen.findAllByRole("textbox", { name: "Across" });
+    fireEvent.change(first as HTMLElement, { target: { value: "99" } });
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    await showOnMap();
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    await isAt("10,3");
+    act(() => canvas().focus());
+    for (const _ of [1, 2]) key("ArrowDown");
+    await rest();
+    expect([await chosen(), wide()]).toEqual(["People lower:1", []]);
+    await isAt("10,3");
+    expect((await box()).value).toBe("99");
+  });
+
+  it("shows and moves the next one once the first has left the map", async () => {
+    await suggestThree(
+      await start(async (name, _params, usual) => {
+        const found = await usual();
+        if (name !== "change_preview") return found;
+        const { records } = found as { records: PreviewRecord[] };
+        const gone = records.map((record) =>
+          record.entity_id === "lower:1" && record.after?.outcome?.place
+            ? {
+                ...record,
+                after: {
+                  ...record.after,
+                  outcome: {
+                    ...record.after.outcome,
+                    place: {
+                      ...record.after.outcome.place,
+                      map: { schema_id: "maps", id: "hold" },
+                    },
+                  },
+                },
+              }
+            : record,
+        );
+        return { ...(found as object), records: gone };
+      }),
+      ["10,3", "2,4"],
+    );
+    await showOnMap(/lower:1 leaves/);
+    expect(await chosen()).toBe("People lower:2");
+    expect(wide()).toEqual(["10,3"]);
+    act(() => canvas().focus());
+    key("ArrowDown");
+    await isAt("10,4", "2,4");
+  });
+
+  it("puts a held outline back when the review goes on to someone else", async () => {
+    await suggestThree(await start());
+    await showOnMap();
+    await grab([4, 4], [6, 6]);
+    await isAt("10,3", "6,6");
+    await goNext();
+    await isAt("10,3", "4,4");
+    press("pointerMove", [7, 7]);
+    press("pointerUp", [7, 7]);
+    await rest();
+    expect(await chosen()).toBe("People lower:2");
+    await isAt("10,3", "4,4");
+    expect((await inReview()).queryByRole("button", { name: /with edits/ })).toBeNull();
   });
 
   it("opens the first of several with a double click, and stays there", async () => {

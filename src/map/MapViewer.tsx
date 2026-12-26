@@ -48,7 +48,12 @@ import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
-import { moveSuggested, reviewedIn, useMapSuggestions } from "./useMapSuggestions";
+import {
+  type MapSuggestion,
+  moveSuggested,
+  reviewedIn,
+  useMapSuggestions,
+} from "./useMapSuggestions";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
@@ -294,7 +299,7 @@ export function MapViewer({
     opener.current.focus({ preventScroll: true });
   }, [reviewedId]);
   /** It stays while it goes from map to map, also to one that can't be drawn, as it leads back. */
-  const isStepping = review?.person !== undefined && maps?.length !== 0;
+  const isStepping = review?.stepped === true && maps?.length !== 0;
   // Without a map there is no review beside it, and its other cards are needed.
   const isUndrawn = !isStepping && (maps?.length === 0 || art.status === "error");
   useLayoutEffect(() => {
@@ -413,8 +418,8 @@ export function MapViewer({
 
   const waitingFor = suggested.filter(({ key }) => key === pickedKey);
   const reviewed = reviewedIn(suggested, review);
-  const openReview = (proposalId: string) =>
-    store.dispatch({ type: "openReview", proposalId, bring: true });
+  const openReview = ({ proposalId, person }: MapSuggestion) =>
+    store.dispatch({ type: "openReview", proposalId, person, bring: true });
   useEffect(() => {
     if (!review?.bring || !reviewed) return;
     stage.current?.reveal(reviewed.mark);
@@ -722,11 +727,16 @@ export function MapViewer({
                   steps={{
                     mapId: mapId ?? "",
                     person: review.person,
+                    onStart: (person) => store.dispatch({ type: "reviewStarts", person }),
                     onStep: ({ key, mapIds: [own = "", ...others] }) => {
                       // It is the same people on every map that shares them.
                       const isHere = !own || [own, ...others].includes(mapId ?? "");
                       const to = isHere ? (mapId ?? "") : own;
-                      store.dispatch({ type: "reviewPerson", person: key, mapId: to });
+                      const go = () =>
+                        store.dispatch({ type: "reviewPerson", person: key, mapId: to });
+                      const from = document.activeElement as HTMLElement | null;
+                      if (to === mapId) go();
+                      else edits.onStep(go, { current: from });
                     },
                   }}
                   onClose={(why) => {

@@ -790,6 +790,100 @@ describe("A review of several people", () => {
     expect(screen.getByText("The suggestion was rejected.")).toBeTruthy();
   });
 
+  it("stays on the open map for someone who is on that one too", async () => {
+    const maps = ["hold", "lower"].map((id) => ({ schema_id: "maps", id }));
+    await suggestAll(
+      await start(async (name, _params, usual) => {
+        const found = (await usual()) as { records: { entity_id: string; after: object }[] };
+        if (name !== "change_preview") return found;
+        const share = (each: (typeof found.records)[number]) =>
+          each.entity_id === "hold:1"
+            ? { ...each, after: { ...each.after, shared: { text: "", records: maps } } }
+            : each;
+        return { ...found, records: found.records.map(share) };
+      }),
+    );
+    await open();
+    await choose(HOLD);
+    await rest(150);
+    await isOn("Lower Stair");
+    expect(chosen()).toBe(HOLD);
+  });
+
+  it("brings the name of whoever is chosen into view in the list", async () => {
+    const brought: (string | null)[] = [];
+    Element.prototype.scrollIntoView = function () {
+      brought.push(this.textContent);
+    };
+    try {
+      await suggestAll(await start());
+      await open();
+      brought.length = 0;
+      await choose("Next");
+      expect(brought).toEqual([KEEPER]);
+    } finally {
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+    }
+  });
+
+  it("counts in its title as on its button, and names someone it is all about", async () => {
+    const studio = await start();
+    await suggestAll(studio);
+    await chat().findByRole("button", { name: "Approve 3 people" });
+    // Four records, as one of them is behind two of these.
+    const card = chat().getByRole("article", { name: "Suggestion for 3 people" });
+    expect(within(card).getByRole("heading", { level: 4 }).textContent).toBe("3 people");
+    await suggestAll(studio, [THREE[0] as Edit, THREE[3] as Edit]);
+    expect(await chat().findByRole("article", { name: `Suggestion for ${MOSS}` })).toBeTruthy();
+    await suggestAll(studio, [...THREE.slice(0, 2), ["1", { level: 31 }, "enemies"]]);
+    const all = { name: "Suggestion for 2 people and 1 record" };
+    expect(await chat().findByRole("article", all)).toBeTruthy();
+    expect(chat().getByRole("button", { name: "Approve 2 people and 1 record" })).toBeTruthy();
+  });
+
+  it("asks before half-typed text of yours is lost on the way to another map", async () => {
+    await suggestAll(await start());
+    fireEvent.click(mark("MOSS WARDEN"));
+    const own = () => screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
+    const box = async (name: string) =>
+      within(await own()).findByRole<HTMLInputElement>("textbox", { name });
+    type(await box("Across"), "7");
+    const badge = await box("Badge");
+    const was = badge.value;
+    type(badge, "0");
+    await open();
+    // On this map it is only out of sight.
+    await choose(KEEPER);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    const ask = async (answer: string) => {
+      const next = who().getByRole("button", { name: "Next" });
+      act(() => next.focus());
+      await choose("Next");
+      const dialog = await screen.findByRole("dialog", { name: "Discard unsaved edits?" });
+      fireEvent.click(within(dialog).getByRole("button", { name: answer }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(next));
+    };
+    await ask("Keep editing");
+    await isOn("Lower Stair");
+    expect([chosen(), badge.isConnected, badge.value]).toEqual([KEEPER, true, "0"]);
+    await ask("Discard edits");
+    await isOn("Hold");
+    expect(chosen()).toBe(HOLD);
+    // Values of yours are no text, so they come along.
+    pressEscape();
+    await isOn("Lower Stair");
+    expect([(await box("Across")).value, (await box("Badge")).value]).toEqual(["7", was]);
+  });
+
+  it("shows whoever was picked when their suggestion is opened from there", async () => {
+    await suggestAll(await start());
+    fireEvent.click(mark("KEEPER"));
+    await press(screen, "Review it");
+    await inReview();
+    await waitFor(() => expect(chosen()).toBe(KEEPER));
+  });
+
   it("stays on the map it went to when you had nobody picked, and ends with another you choose", async () => {
     await suggestAll(await start());
     await open();

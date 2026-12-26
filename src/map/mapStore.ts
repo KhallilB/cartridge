@@ -29,8 +29,10 @@ export interface Drag {
 
 export interface Review {
   readonly proposalId: string;
-  /** Whose values it shows, by the key of their record. The first on this map until one is chosen. */
+  /** Whose values it shows, by the key of their record. Missing until its card has read them. */
   readonly person?: string | undefined;
+  /** Whether it went on from the first it showed, so it stays beside a map that can't be drawn. */
+  readonly stepped?: boolean | undefined;
   /** Until whom it is about is in view, when opened somewhere else than on the map. */
   readonly bring?: boolean | undefined;
   /** Your pick on the map it was opened from, for when it closes on another. */
@@ -144,7 +146,9 @@ export type MapAction =
   | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
   | { readonly type: "lookedAt" }
   /** On the open map. */
-  | ({ readonly type: "openReview" } & Omit<Review, "away">)
+  | ({ readonly type: "openReview" } & Omit<Review, "away" | "stepped">)
+  /** Its card says whom it starts with. */
+  | { readonly type: "reviewStarts"; readonly person: string }
   /** Goes on with someone else in it, on their map. */
   | { readonly type: "reviewPerson"; readonly person: string; readonly mapId: string }
   | { readonly type: "closeReview" }
@@ -363,10 +367,13 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       const away = state.review?.away;
       return { ...state, review: { proposalId, person, bring, away }, drag: null };
     }
+    case "reviewStarts":
+      if (!state.review) return state;
+      return { ...state, review: { ...state.review, person: action.person } };
     case "reviewPerson": {
       const { person, mapId } = action;
       if (!state.review) return state;
-      const review = { ...state.review, person, bring: true };
+      const review = { ...state.review, person, bring: true, stepped: true };
       if (mapId === state.mapId) return { ...state, review };
       const next = mapReducer(state, { type: "openMap", mapId });
       const mine = state.pick ?? review.away;

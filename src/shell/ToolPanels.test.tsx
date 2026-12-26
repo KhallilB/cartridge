@@ -76,6 +76,7 @@ function setup(options: {
               onSaving: () => {},
               onStay: () => {},
               onLeave: (run) => run(),
+              onStep: (run) => run(),
               onBeforeCommit: (run) => run(),
               onUnsavedChange: () => {},
             }}

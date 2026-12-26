@@ -49,9 +49,13 @@ private struct OpenGame: View {
         ControllerView(
           player: player, layout: layout, size: size, window: player.window, isAttached: isAttached,
           isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
-        TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
+        TouchPad(
+          player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
+          isCartridgeOut: player.cartridge.isOut)
         GameView(picture: picture, frame: frame, report: report)
         Group {
+          // As it comes out, the game's screen goes dark.
+          if player.cartridge.isUp { Color.black.opacity(0.9).allowsHitTesting(false).transition(.opacity) }
           if case .paused(let reason) = session.state { paused(reason) }
           if let notice = session.notice { news(notice).frame(maxHeight: .infinity, alignment: .top) }
         }
@@ -59,12 +63,15 @@ private struct OpenGame: View {
         .position(x: frame.midX, y: frame.midY)
       }
       .ignoresSafeArea()
+      .onChange(of: layout) { player.cartridge.cancelPull() }
     }
-    .onChange(of: isAttached) { player.cartridge.startAgain() }
+    .animation(.easeOut(duration: 0.2), value: player.cartridge.isUp)
+    .onChange(of: isAttached) { player.cartridge.controllerChanged() }
     .onChange(of: session.state, initial: true) {
       player.follow()
       if case .paused(let reason) = session.state, reason != .leftApp {
-        AccessibilityNotification.Announcement(words(reason)).post()
+        let words = reason == .out ? "\(words(reason)). \(hint(reason))" : words(reason)
+        AccessibilityNotification.Announcement(words).post()
       }
     }
     #if DEBUG
@@ -83,16 +90,20 @@ private struct OpenGame: View {
   private func paused(_ reason: PauseReason) -> some View {
     VStack(spacing: 8) {
       Text(words(reason)).font(.title3.bold())
-      // Beside a controller the first tap only brings the dock up.
-      Text(isAttached && !player.cartridge.isPeeking ? "Press A to play on." : "Tap the screen or press A to play on.")
-        .font(.subheadline)
+      Text(hint(reason)).font(.subheadline)
     }
     .multilineTextAlignment(.center)
     .padding()
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(.black.opacity(0.7))
+    .background(.black.opacity(0.7), ignoresSafeAreaEdges: [])
     .accessibilityElement(children: .combine)
     .allowsHitTesting(false)
+  }
+
+  private func hint(_ reason: PauseReason) -> String {
+    if reason == .out { return "Press the cartridge in." }
+    // Beside a controller the first tap only brings the dock up.
+    return isAttached && !player.cartridge.isPeeking ? "Press A to play on." : "Tap the screen or press A to play on."
   }
 
   private func words(_ reason: PauseReason) -> String {

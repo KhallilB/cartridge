@@ -54,6 +54,14 @@ import SwiftUI
     if case .open(let session, _) = state { session } else { nil }
   }
 
+  init() {
+    cartridge.onOut = { [weak self] in self?.pause(.out) }
+    cartridge.onSeat = { [weak self] in
+      self?.session?.putBack()
+      self?.playOn()
+    }
+  }
+
   func open() async {
     // Two sessions on one game's files would cost the player a save.
     guard session == nil, !isOpening else { return }
@@ -123,6 +131,7 @@ import SwiftUI
     controllers.onState = { [weak self] pad in
       let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
       self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
+      if self?.input.actions.contains(.loadVersion) == true { self?.cartridge.pressIn() }
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
@@ -171,7 +180,9 @@ import SwiftUI
 
   func left() {
     isInFront = false
+    cartridge.putHome()
     session?.leaveForeground()
+    session?.putBack()
     follow()
   }
 

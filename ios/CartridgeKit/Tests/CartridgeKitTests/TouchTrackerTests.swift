@@ -33,6 +33,13 @@ import Testing
     #expect(touches.keys == [.right, .up])
   }
 
+  @Test func theDpadAnswersInItsCorners() {
+    var touches = TouchTracker(layout: layout)
+    let (centre, out) = (layout.dpad.centre, layout.dpad.radius - 2)
+    touches.began(1, at: CGPoint(x: centre.x + out, y: centre.y - out))
+    #expect(touches.keys == [.right, .up])
+  }
+
   @Test func dpadFollowsAThumbThatLeavesIt() throws {
     var touches = TouchTracker(layout: layout)
     touches.began(1, at: onDpad(degrees: 180))

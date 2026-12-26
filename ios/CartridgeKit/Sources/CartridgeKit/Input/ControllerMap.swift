@@ -60,13 +60,13 @@ public struct ControllerMap: Codable, Equatable, Sendable {
     var saved: [(job: Job, button: PadButton?)] = KeySet.names.compactMap { name, key in
       keyTexts[name].map { (.key(key), $0.button) }
     }
-    keys = [:]
-    if let actionTexts {
-      saved += AppAction.allCases.compactMap { action in
-        actionTexts[action.rawValue].map { (.action(action), $0.button) }
-      }
-      actions = [:]
+    // Without a list of actions, each one counts as a button that can't be read.
+    saved += AppAction.allCases.compactMap { action in
+      guard let actionTexts else { return (.action(action), nil) }
+      return actionTexts[action.rawValue].map { (.action(action), $0.button) }
     }
+    keys = [:]
+    actions = [:]
     // The buttons that can be read first. Each does one job, whatever the file says.
     let known = saved.compactMap { job, button in button.map { (job, $0) } }
     let unknown = saved.compactMap { job, button in button == nil ? defaults.button(for: job).map { (job, $0) } : nil }

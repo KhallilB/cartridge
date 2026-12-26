@@ -62,6 +62,12 @@ private func held(_ buttons: PadButton..., stick: SIMD2<Float> = .zero) -> PadSt
     #expect(map.deadZone == 0.35)
   }
 
+  @Test func aChosenButtonWinsWhenNoActionsWereSaved() {
+    let map = ControllerMap.read(Data(#"{"keys": {"a": "r2"}}"#.utf8), orElse: .xbox)
+    #expect(map.keys == ["a": .r2])
+    #expect(map.actions == ["tray": .l2, "loadVersion": .r3], "Fast's own is taken")
+  }
+
   @Test func aSavedButtonNeverDoesTwoJobs() {
     let map = ControllerMap.read(
       Data(#"{"keys": {"a": "south", "b": "south"}, "actions": {"fast": "south", "tray": "x"}}"#.utf8), orElse: .xbox)

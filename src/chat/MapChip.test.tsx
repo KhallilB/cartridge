@@ -471,12 +471,16 @@ it("doesn't go back to an older version that answers late", async () => {
   expect(result.current?.attachment).toMatchObject({ entityId: "lower:1" });
 });
 
-it("refuses a check that answers about another map with the same name", async () => {
+type LookReply = { readonly look: { readonly map: Params } };
+const other = (look: LookReply["look"]) => ({ ...look, map: { ...look.map, id: "other" } });
+it.each([
+  ["another map with the same name", (reply: LookReply) => ({ ...reply, look: other(reply.look) })],
+  ["another project", (reply: LookReply) => ({ ...reply, project_id: "other" })],
+])("refuses a check that answers about %s", async (_what, swap) => {
   const { prompts } = await startOnMap({
     answer: async (name, params, usual) => {
-      const reply = (await usual()) as { look: { map: Params } };
-      if (!isCheck(name, params)) return reply;
-      return { ...reply, look: { ...reply.look, map: { ...reply.look.map, id: "other" } } };
+      const reply = (await usual()) as LookReply;
+      return isCheck(name, params) ? swap(reply) : reply;
     },
   });
   await shows("Lower Stair");
@@ -583,6 +587,20 @@ it.each([
   // The next one is for the map again.
   fireEvent.keyDown(document.body, { key: "Escape" });
   await shows("Lower Stair");
+});
+
+it.each([
+  ["held down", { repeat: true }],
+  ["that ends what is being composed", { isComposing: true }],
+  ["that WebKit sends once composing is over", { keyCode: 229 }],
+])("goes on with the check on an Escape %s", async (_how, how) => {
+  const { prompts, release } = await startSlow();
+  send("Make him tougher");
+  fireEvent.keyDown(box(), { key: "Escape", ...how });
+  await rest();
+  expect(box().value).toBe("");
+  await release();
+  await waitFor(() => expect(prompts).toHaveLength(1));
 });
 
 it("closes an open list on Escape before it stops the check", async () => {

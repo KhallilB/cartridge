@@ -240,16 +240,30 @@
   min-width: 0;
 }
 
-.crt-chat-picked > .crt-attachment > :not(.crt-chat-picked-words) {
+.crt-chat-picked > .crt-attachment > :not(.crt-chat-picked-words, .crt-chat-picked-changes) {
   flex: none;
 }
 
-/* The end goes first, so who it is stays longest. */
-.crt-chat-picked-words {
+/* The end goes first, so who it is stays longest, and that there are changes always. */
+.crt-chat-picked-words,
+.crt-chat-picked-changes {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.crt-chat-picked-changed,
+.crt-chat-picked-changes {
+  /* The space before each dot is its own, and not another gap. */
+  margin-left: calc(-1 * var(--crt-space-1));
+  white-space: pre;
+}
+
+/* Only takes what the rest leaves: shrinking both would cut a sliver, and so a word, off who it is. */
+.crt-chat-picked > .crt-attachment > .crt-chat-picked-changes {
+  flex: 1 1 0;
+  max-width: max-content;
 }
 
 .crt-chat-picked > [data-problem="true"] {

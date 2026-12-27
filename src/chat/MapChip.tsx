@@ -1,14 +1,28 @@
 import { Button } from "@kb.ui/react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
-import { type MapLook, markKey, parseMapLook } from "../map/look";
+import { type MapLook, type MapMark, markKey, parseMapLook } from "../map/look";
 import type { MapState, MapStore } from "../map/mapStore";
 import { inWords } from "../map/place";
 import { readLook } from "../map/useMapLook";
 import { Icon } from "../shell/icons";
-import { type Attachment, plainName } from "./context";
+import { type Attachment, type Changes, nameAt, plainName } from "./context";
+import {
+  AdjustedSuggestion,
+  type ChangesSource,
+  isOf,
+  isShared,
+  useMapChanges,
+} from "./mapChanges";
 
 /** What a map had in one version. `look` is null if that couldn't be read. */
 interface Read {
@@ -22,6 +36,10 @@ export interface MapPick {
   readonly subject: string | null;
   /** What goes with a message sent now. Null while there is nothing to send. */
   readonly attachment: Attachment | null;
+  /** Who or what is picked, unless that is nobody or left out. `mark` is missing until it is read. */
+  readonly picked: { readonly mark: MapMark | null } | null;
+  /** The map it is on, once that is read. */
+  readonly look: MapLook | null;
   /** Why the pick isn't sent. */
   readonly problem: string | null;
   /** Leaves it out until someone else is picked. Any map stays out until then. */
@@ -30,38 +48,45 @@ export interface MapPick {
   readonly check: () => Promise<Attachment>;
 }
 
-interface Source {
+export interface MapSource {
   readonly client: StudioClient;
   readonly projectId: string;
   readonly headRev: number;
   readonly schemas: readonly EntitySchema[];
 }
 
+const markIn = (look: MapLook | null | undefined, key: string) =>
+  look?.marks.find((mark) => markKey(mark) === key);
+
 /** Whoever has this key, a square for what has no record, or the map itself without a key. */
 function find(
-  { map, name: mapName, marks }: MapLook,
+  look: MapLook,
   key: string | null,
   schemas: readonly EntitySchema[],
 ): Attachment | null {
+  const { map, name: mapName } = look;
   if (key === null) return { kind: "map", mapId: map.id, mapName };
-  const mark = marks.find((mark) => markKey(mark) === key);
+  const mark = markIn(look, key);
   if (!mark) return null;
   const { record, name: label, x, y } = mark;
   if (!record) return { kind: "place", mapId: map.id, mapName, x, y };
   const { schema_id: schemaId, id: entityId } = record;
   const schemaLabel = schemas.find(({ id }) => id === schemaId)?.label ?? schemaId;
-  return { kind: "entity", schemaId, schemaLabel, entityId, label, at: { x, y, mapName } };
+  const at = { x, y, mapName };
+  const shared = isShared(look, mark);
+  return { kind: "entity", schemaId, schemaLabel, entityId, label, at, isShared: shared };
 }
 
 /** The words on the chip: who or where, and on which map. */
 function wordsOf(attachment: Attachment): readonly string[] {
   if (attachment.kind === "map") return [plainName(attachment.mapName)];
   if (attachment.kind === "place") return [inWords(attachment), plainName(attachment.mapName)];
-  if (attachment.kind === "bytes" || !attachment.at) return [];
-  return [plainName(attachment.label), plainName(attachment.at.mapName)];
+  if (attachment.kind !== "entity" || !attachment.at) return [];
+  const { label, at, isShared } = attachment;
+  return [nameAt(label, isShared ? at : undefined), plainName(at.mapName)];
 }
 
-async function readLatest({ client, projectId }: Source, mapId: string): Promise<MapLook> {
+async function readLatest({ client, projectId }: MapSource, mapId: string): Promise<MapLook> {
   const params = { project_id: projectId, map_id: mapId };
   const parsed = parseMapLook(await client.invokeCommand("map_look", params));
   if (!parsed.ok) throw new Error(parsed.error);
@@ -92,7 +117,7 @@ const useMapPart = <T,>(store: MapStore | undefined, part: (state: MapState) => 
   useSyncExternalStore(store?.subscribe ?? never, () => (store ? part(store.getSnapshot()) : null));
 
 /** What is picked on the map in `store`, or the map itself. Null while you look at no map. */
-export function useMapPick(source: Source, store: MapStore | undefined): MapPick | null {
+export function useMapPick(source: MapSource, store: MapStore | undefined): MapPick | null {
   const { client, projectId, headRev, schemas } = source;
   const mapId = useMapPart(store, (state) => state.mapId);
   const key = useMapPart(store, (state) => state.pick?.key ?? null);
@@ -128,6 +153,8 @@ export function useMapPick(source: Source, store: MapStore | undefined): MapPick
   return {
     subject: isLeftOut ? null : subject,
     attachment: found,
+    picked: key === null || isLeftOut ? null : { mark: (found && markIn(now?.look, key)) ?? null },
+    look: now?.look ?? null,
     problem: isMissing ? `Your pick ${why}, so it isn't sent` : null,
     leaveOut,
     check: async () => {
@@ -154,18 +181,51 @@ export function useMapPick(source: Source, store: MapStore | undefined): MapPick
   };
 }
 
-export interface MapChipProps {
+/** How many changes the chip names. The sent message has them all. */
+const NAMED = 2;
+/** The first changes, and how many more. Those of someone else say whose they are. */
+function changesInWords(changes: readonly Changes[], picked: MapMark | null): string {
+  const all = changes.flatMap((change) => {
+    const whose = isOf(change, picked) ? "" : `${nameAt(change.label, change.at)}: `;
+    const where = change.isAside ? "on a suggestion: " : "";
+    return change.words.map((words) => `${whose}${where}${words}`);
+  });
+  const more = all.length - NAMED;
+  // Those on a suggestion come last.
+  const aside = Math.min(more, changes.flatMap((c) => (c.isAside ? c.words : [])).length);
+  const where = aside > 0 ? `${aside < more ? `, ${aside}` : ""} on a suggestion` : "";
+  return `${all.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${more} more${where}` : ""}`;
+}
+
+export interface MapChipProps extends ChangesSource {
   readonly pick: MapPick;
+  /** Gets the changes that the chip shows, which are those to send. */
+  readonly shown: RefObject<readonly Changes[]>;
   readonly onLeaveOut: () => void;
 }
 
-/** What goes with your message from the map. Its row stays, so the message box never jumps. */
-export function MapChip({ pick, onLeaveOut }: MapChipProps) {
-  const { attachment, problem } = pick;
+const NO_CHANGES: readonly Changes[] = [];
+
+/** What goes with your message from the map. Its row stays, so the message box never jumps. Only
+ * this listens to what you change there, as a value typed must not draw the whole chat again. */
+export function MapChip({ pick, shown, onLeaveOut, ...source }: MapChipProps) {
+  const { attachment, problem, look, picked } = pick;
   const [name, map] = attachment ? wordsOf(attachment) : [];
+  const mark = picked?.mark ?? null;
+  const { changes: all, suggestions } = useMapChanges(source, look, mark);
+  const changes = attachment ? all : NO_CHANGES;
+  useLayoutEffect(() => {
+    shown.current = changes;
+    return () => {
+      shown.current = NO_CHANGES;
+    };
+  });
   return (
     <section className="crt-chat-picked" aria-label="Picked on the map">
       <output className="crt-sr-only">{problem}</output>
+      {suggestions.map((suggestion) => (
+        <AdjustedSuggestion key={suggestion.proposal.id} {...suggestion} />
+      ))}
       {(attachment || problem) && (
         <div className="crt-attachment crt-arrive" data-problem={problem !== null}>
           {problem ? <span aria-hidden="true">!</span> : <Icon name="map" size={12} />}
@@ -178,6 +238,15 @@ export function MapChip({ pick, onLeaveOut }: MapChipProps) {
               </>
             )}
           </span>
+          {changes.length > 0 && (
+            <>
+              <span className="crt-chat-picked-changed"> · with your changes</span>
+              <span className="crt-chat-picked-changes">
+                {" · "}
+                <bdi>{changesInWords(changes, mark)}</bdi>
+              </span>
+            </>
+          )}
           <Button
             type="button"
             variant="ghost"

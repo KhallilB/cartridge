@@ -91,6 +91,7 @@ import Testing
 
   /// An engine can take a while to start. What waited for it would be felt late, and all at once.
   @Test func aTapThatHadToWaitIsNotPlayedLate() {
+    #expect(Haptics.isStillFelt(asked: 0, now: 0.05))
     for wait in [0, 0.008, 0.049] { #expect(Haptics.isStillFelt(asked: 100, now: 100 + wait), "\(wait)") }
     for wait in [0.051, 0.2, 5] { #expect(!Haptics.isStillFelt(asked: 100, now: 100 + wait), "\(wait)") }
   }

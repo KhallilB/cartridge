@@ -64,6 +64,11 @@ export interface Decision {
   end(): void;
 }
 
+interface HalfTyped {
+  readonly id: string;
+  readonly errors: ByRecord<string>;
+}
+
 /** What a person changed in each suggestion, wherever it is shown. One per open project. */
 export interface AdjustmentStore {
   get(proposalId: string): Adjustments;
@@ -76,11 +81,16 @@ export interface AdjustmentStore {
   all(): ReadonlyMap<string, Adjusted>;
   /** Does nothing while it is being decided. Without `name`, it keeps the name it had. */
   set(proposalId: string, change: (old: Adjustments) => Adjustments, name?: string): void;
+  /** Text on any card that can't be read as a value, by suggestion. The adjustments lack it. */
+  halfTyped(): ReadonlyMap<object, HalfTyped>;
+  /** Null once the card is gone. */
+  setHalfTyped(card: object, typed: HalfTyped | null): void;
   subscribe(listener: () => void): () => void;
 }
 
 export function createAdjustmentStore(): AdjustmentStore {
   let all: ReadonlyMap<string, Adjusted> = new Map();
+  let typed: ReadonlyMap<object, HalfTyped> = new Map();
   const decisions = new Map<string, Decision>();
   const listeners = new Set<() => void>();
   const tell = () => {
@@ -121,6 +131,13 @@ export function createAdjustmentStore(): AdjustmentStore {
       if (kept.length === 0) next.delete(id);
       else next.set(id, { changes: Object.fromEntries(kept), name });
       all = next;
+      tell();
+    },
+    halfTyped: () => typed,
+    setHalfTyped(card, own) {
+      if (!own && !typed.has(card)) return;
+      const others = [...typed].filter(([other]) => other !== card);
+      typed = new Map(own ? [...others, [card, own]] : others);
       tell();
     },
     subscribe(listener) {

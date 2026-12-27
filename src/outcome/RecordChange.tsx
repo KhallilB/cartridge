@@ -11,10 +11,10 @@ import {
   type PreviewRecord,
   type Shared,
   isOnlyChoice,
-  isStillThere,
   memberName,
   withTitles,
 } from "./model";
+import { readShown, useTellShown } from "./shownRecords";
 import { type Highlight, useHighlight } from "./useHighlight";
 import { useSlow } from "./useSlow";
 
@@ -45,6 +45,8 @@ export interface RecordChangeProps
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
   readonly onChange: (field: string, value: FieldValue) => void;
+  /** A number box holds text that isn't a value yet, or null once none does. */
+  readonly onHalfTyped?: (field: string | null) => void;
   /** For an owner that shows the values somewhere else too. */
   readonly highlight?: Highlight;
   /** What to show under the number of others who change too. */
@@ -56,14 +58,6 @@ const MANY_MEMBERS = 3;
 /** What slides when a member joins, or a reason appears under a value. */
 const ROWS = ".crt-value-row:not(.crt-value-details *), .crt-value-heading, .crt-value-details";
 
-/** The runtime starts a reason with the value's name, which its row already shows. */
-function withoutLabel(reason: string, label: string): string {
-  const start = `${label}: `;
-  if (!reason.startsWith(start)) return reason;
-  const rest = reason.slice(start.length);
-  return rest.charAt(0).toUpperCase() + rest.slice(1);
-}
-
 /** The result on top, and the values that make it underneath. */
 export function RecordChange(p: RecordChangeProps) {
   const { schema, preview, failed, locked, only, updating = false, waiting = false } = p;
@@ -74,35 +68,9 @@ export function RecordChange(p: RecordChangeProps) {
   const slow = useSlow(updating, JSON.stringify(p.values));
   const [opening, setOpening] = useState<{ readonly field: string } | null>(null);
 
-  const base = before.record.fields;
-  const latest = (after ?? before).record.fields;
-  // A member that is removed takes its values with it.
-  const values = Object.fromEntries(
-    Object.entries(p.values).filter(([name]) => failed !== null || isStillThere(preview, name)),
-  );
-  const editable = schema.fields.filter(
-    ({ name, constraints }) =>
-      !constraints.readonly && Object.hasOwn(values, name) && (only?.has(name) ?? true),
-  );
+  const typing = useTellShown(p, p.onHalfTyped);
+  const { base, values, editable, errors, unplaced } = readShown(p);
   const changed = editable.some(({ name }) => !fieldValuesEqual(base[name], values[name]));
-
-  const asked = { ...base, ...preview.edits };
-  const changedSinceAfter = editable.filter(
-    ({ name }) => Object.hasOwn(latest, name) && !fieldValuesEqual(asked[name], latest[name]),
-  );
-  const refusedField =
-    editable.find(({ label }) => error?.startsWith(`${label}: `)) ??
-    (changedSinceAfter.length === 1 ? changedSinceAfter[0] : undefined);
-  const corrected =
-    updating &&
-    refusedField !== undefined &&
-    !fieldValuesEqual(asked[refusedField.name], values[refusedField.name]);
-  const errors =
-    refusedField && error !== null && !corrected
-      ? { [refusedField.name]: withoutLabel(error, refusedField.label), ...p.errors }
-      : p.errors;
-  // A value that already shows its own error explains this one too.
-  const unplaced = refusedField || Object.keys(p.errors).length > 0 ? null : error;
 
   const recordName = recordLabel(schema, before.record);
   const nameMember = (member: number) =>
@@ -150,6 +118,7 @@ export function RecordChange(p: RecordChangeProps) {
   return (
     <div
       ref={root}
+      {...typing}
       className="crt-record-change"
       data-result={now ? true : undefined}
       data-many={(pictured && members > MANY_MEMBERS) || undefined}

@@ -27,6 +27,8 @@ export interface MemberAccordionProps {
   readonly memberPieces?: readonly OutcomePiece[];
   /** True when memberTitles and memberPieces already reflect after order from change_preview. */
   readonly orderApplied?: boolean;
+  /** True when after.record.fields already reflects after order from change_preview. */
+  readonly afterReady?: boolean;
   readonly pictures?: PictureSource;
   readonly base: Readonly<Record<string, FieldValue>>;
   readonly values: Readonly<Record<string, FieldValue>>;
@@ -165,6 +167,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
     memberTitles,
     memberPieces,
     orderApplied = false,
+    afterReady = orderApplied,
     pictures,
     base,
     values,
@@ -251,7 +254,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
     const slotGroup = !orderDirty
       ? slotByIndex.get(sourceSlot)
       : isNew
-        ? orderApplied
+        ? afterReady
           ? slotByIndex.get(pos)
           : undefined
         : sourceSlot === pos
@@ -369,6 +372,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
             data-open={isOpen || undefined}
             data-invalid={hasError || undefined}
             data-pending={isNew || moved ? "true" : undefined}
+            data-source={isNew || moved ? source : undefined}
           >
             <div className="crt-member-header" onKeyDown={(e) => onHeaderKeyDown(pos, e)}>
               <button

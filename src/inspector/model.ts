@@ -156,10 +156,25 @@ export const updateDraftField = (
   d: InspectorDraft,
   name: string,
   val: FieldValue,
+  availability?: Readonly<Record<string, FieldAvailability>>,
 ): InspectorDraft => {
   const dirtyFields = new Set(d.dirtyFields);
+  const values: Record<string, FieldValue> = { ...d.values, [name]: val };
   fieldValuesEqual(d.baseline[name], val) ? dirtyFields.delete(name) : dirtyFields.add(name);
-  return { baseline: d.baseline, values: { ...d.values, [name]: val }, dirtyFields };
+  if (availability) {
+    for (const [depName, avail] of Object.entries(availability)) {
+      const action = avail.state === "can_be_stored" ? avail.enable_action : null;
+      if (
+        action?.field === name &&
+        !fieldValuesEqual(val, action.value) &&
+        !Object.hasOwn(d.baseline, depName)
+      ) {
+        delete values[depName];
+        dirtyFields.delete(depName);
+      }
+    }
+  }
+  return { baseline: d.baseline, values, dirtyFields };
 };
 
 export const discardDraft = (d: InspectorDraft): InspectorDraft => ({
@@ -363,12 +378,15 @@ function validateMemberOrder(
   }
 
   const { minCount, maxCount, sentinel, countLimit } = resolveMemberCapacity(members, limits);
+  const canAdd = Boolean(members.can_add);
+  const canRemove = Boolean(members.can_remove);
+  const canReorder = Boolean(members.can_reorder);
   const baseCount = baselineMemberCount(s, d);
   const len = value.value.length;
-  if (members.can_add === false && len > baseCount) {
+  if (!canAdd && len > baseCount) {
     return members.resize_reason ?? "Can't add members";
   }
-  if (members.can_remove === false && len < baseCount) {
+  if (!canRemove && len < baseCount) {
     return members.resize_reason ?? "Can't remove members";
   }
   if (len < minCount) {
@@ -381,12 +399,21 @@ function validateMemberOrder(
   }
 
   const seen = new Set<number>();
+  let prevExisting = -1;
   for (const item of value.value) {
     if (item.kind !== "u8" || !inRange(item.value, 255)) return "Must be a whole number";
-    if (item.value === sentinel) continue;
+    if (item.value === sentinel) {
+      if (!canAdd) return members.resize_reason ?? "Can't add members";
+      continue;
+    }
     if (item.value >= baseCount) return `Member slot ${item.value + 1} does not exist`;
     if (seen.has(item.value)) return "Member can't appear twice";
+    if (!canReorder && item.value < prevExisting) return "Can't reorder members";
     seen.add(item.value);
+    prevExisting = item.value;
+  }
+  if (!canRemove && seen.size < baseCount) {
+    return members.resize_reason ?? "Can't remove members";
   }
   return null;
 }

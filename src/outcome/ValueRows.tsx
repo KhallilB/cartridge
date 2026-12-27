@@ -1,8 +1,15 @@
-import { Disclosure } from "@kb.ui/react";
+import { Button, Disclosure } from "@kb.ui/react";
 import { useEffect, useId, useRef, useState } from "react";
-import { type FieldValue, type RecordDetail, formatBytes, withLimit } from "../inspector/model";
+import {
+  type FieldValue,
+  type RecordDetail,
+  fieldValuesEqual,
+  formatBytes,
+  withLimit,
+} from "../inspector/model";
 import type {
   DerivedValue,
+  EnableStorageAction,
   EntitySchema,
   FieldAvailability,
   FieldDescriptor,
@@ -39,6 +46,7 @@ export interface ValueRowsProps {
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
+  readonly beforeAvailability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
   readonly beforeDerived?: readonly DerivedValue[];
   readonly afterDerived?: readonly DerivedValue[] | null;
@@ -51,6 +59,8 @@ export interface ValueRowsProps {
   readonly memberPieces?: readonly OutcomePiece[];
   /** True when memberTitles and memberPieces already reflect after order from change_preview. */
   readonly memberOrderApplied?: boolean;
+  /** True when after.record.fields already reflects after order from change_preview. */
+  readonly memberAfterReady?: boolean;
   readonly notes: readonly OutcomeNote[];
   readonly errors: Readonly<Record<string, string>>;
   readonly source: ValueSource;
@@ -176,6 +186,7 @@ export function ValueRows(p: ValueRowsProps) {
   const focusField = p.onFocusField ?? ((field: string) => setLocalOpening({ field }));
   const [lastOpening, setLastOpening] = useState(opening);
   const availability = p.availability ?? NO_AVAILABILITY;
+  const beforeAvailability = p.beforeAvailability ?? NO_AVAILABILITY;
   const beforeDerived = p.beforeDerived ?? p.derived ?? NO_DERIVED;
   const afterDerived = p.afterDerived ?? null;
   const accordionDerived =
@@ -194,6 +205,35 @@ export function ValueRows(p: ValueRowsProps) {
   const namesOf = (field: FieldDescriptor) => namesFor(field, p.names, p.named ?? []);
 
   const readOnly = Boolean(p.saved) || (p.locked && !p.waiting) || !p.onChange;
+
+  const stagedUpgrades: {
+    readonly action: EnableStorageAction;
+    readonly revertValue: FieldValue;
+  }[] = [];
+  if (!readOnly) {
+    const seenActions = new Set<string>();
+    for (const [fieldName, beforeAvail] of Object.entries(beforeAvailability)) {
+      if (beforeAvail.state !== "can_be_stored" || !beforeAvail.enable_action) continue;
+      const action = beforeAvail.enable_action;
+      if (seenActions.has(action.field)) continue;
+      // Only show this bar once preview resolved and replaced AvailabilityRow with live ValueRows.
+      if (isUnavailable(availability[fieldName])) continue;
+      if (
+        !fieldValuesEqual(p.values[action.field], action.value) ||
+        fieldValuesEqual(p.base[action.field], action.value)
+      ) {
+        continue;
+      }
+      const revertValue =
+        p.base[action.field] ??
+        (action.value.kind === "bool"
+          ? ({ kind: "bool", value: !action.value.value } as FieldValue)
+          : undefined);
+      if (!revertValue) continue;
+      seenActions.add(action.field);
+      stagedUpgrades.push({ action, revertValue });
+    }
+  }
 
   const row = (field: FieldDescriptor) => {
     const avail = availability[field.name];
@@ -294,6 +334,7 @@ export function ValueRows(p: ValueRowsProps) {
         memberTitles={p.memberTitles}
         memberPieces={p.memberPieces}
         orderApplied={p.memberOrderApplied}
+        afterReady={p.memberAfterReady}
         pictures={p.pictures}
         base={p.base}
         values={p.values}
@@ -326,6 +367,24 @@ export function ValueRows(p: ValueRowsProps) {
   return (
     <div ref={root} className="crt-values">
       <Glide to="[data-glide]" />
+      {stagedUpgrades.map(({ action, revertValue }) => (
+        <div key={action.field} className="crt-storage-pending">
+          <span className="crt-value-pending crt-voice-names">Pending</span>
+          <span className="crt-storage-pending-label crt-voice-reads">
+            {action.impact || action.label}
+          </span>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={p.locked}
+            aria-label={`Undo ${action.label.toLowerCase()}`}
+            onClick={() => p.onChange?.(action.field, revertValue)}
+          >
+            Undo
+          </Button>
+        </div>
+      ))}
       {groups.map(({ key, title, fixed, fields }, i) => (
         <div
           key={key}

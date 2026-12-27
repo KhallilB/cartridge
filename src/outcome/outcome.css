@@ -473,6 +473,24 @@
   color: var(--kb-color-accent-ink);
   font-size: 12px;
 }
+.crt-storage-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-2);
+  margin-bottom: var(--crt-space-2);
+  padding: var(--crt-space-1) var(--crt-space-2);
+  background: var(--crt-stone-well);
+  border: 1px solid var(--crt-stone-border);
+  border-radius: var(--crt-radius-control);
+  min-width: 0;
+}
+.crt-storage-pending-label {
+  flex: 1 1 140px;
+  color: var(--kb-color-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 
 /* Out-of-scale ScaledInt raw display on matte stone. */
 .crt-scaled-raw-wrap {
@@ -597,11 +615,15 @@
   border-radius: var(--crt-radius-control);
   min-width: 0;
 }
+.crt-member-item[data-pending][data-source="you"] {
+  border-color: var(--kb-color-accent-ink);
+}
+.crt-member-item[data-pending][data-source="agent"] {
+  border-color: var(--crt-stone-border);
+  box-shadow: var(--crt-clear-cut);
+}
 .crt-member-item[data-invalid] {
   border-color: var(--kb-color-danger);
-}
-.crt-member-item[data-pending] {
-  border-color: var(--kb-color-accent-ink);
 }
 .crt-member-header {
   display: flex;

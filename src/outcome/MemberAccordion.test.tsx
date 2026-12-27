@@ -908,5 +908,112 @@ describe("MemberAccordion", () => {
     expect(screen.queryByRole("button", { name: /Remove/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Move .* up/i })).toBeNull();
     expect(screen.queryByRole("button", { name: "Enable gear" })).toBeNull();
+    // Agent suggestion pending member items tag data-source="agent" (never project lead color).
+    const pendingItems = document.querySelectorAll('.crt-member-item[data-pending="true"]');
+    expect(pendingItems.length).toBe(2);
+    for (const item of pendingItems) {
+      expect(item.getAttribute("data-source")).toBe("agent");
+    }
+  });
+
+  it("ignores stale after.outcome member order while preview is updating for a new reorder", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const reorderSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: false,
+        can_remove: false,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const baseFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: baseFields },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      // Stale after from an earlier edit (still in [0, 1] order) while user reordered to [1, 0].
+      after: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { ...baseFields, crew_0_lvl: { kind: "u8", value: 15 } },
+        },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      notes: [],
+      error: null,
+      edits: { crew_0_lvl: { kind: "u8", value: 15 } },
+    };
+
+    render(
+      <RecordChange
+        schema={reorderSchema}
+        preview={preview}
+        failed={null}
+        updating={true}
+        values={{
+          ...baseFields,
+          crew_0_lvl: { kind: "u8", value: 15 },
+          crew_order: orderList(1, 0),
+        }}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const triggers = screen
+      .getAllByRole("button")
+      .filter((btn) => btn.classList.contains("crt-member-trigger"));
+    expect(triggers[0]?.textContent).toContain("1. Navigator");
+    expect(triggers[1]?.textContent).toContain("2. Helmsman");
   });
 });

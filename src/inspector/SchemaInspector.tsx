@@ -156,15 +156,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   }
 
   const availability = p.availability ?? NO_AVAILABILITY;
-  const activeFields = p.schema.fields.filter(
-    (f) =>
-      Object.hasOwn(draft.baseline, f.name) ||
-      Object.hasOwn(draft.values, f.name) ||
-      Object.hasOwn(availability, f.name),
-  );
-  const activeSchema: EntitySchema = { ...p.schema, fields: activeFields };
   const editCap = resolveEditCapability(p.capabilities);
-  const changedFields = buildChangedFields(activeSchema, draft, availability);
+  const changedFields = buildChangedFields(p.schema, draft, availability);
   const schemas = useMemo(() => [p.schema], [p.schema]);
   const target = { schemaId: p.schema.id, entityId: p.record.id };
   const edited = { ...savedFields, ...changedFields };
@@ -198,12 +191,25 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     preview.status === "ready" && shown.after !== null
       ? (shown.after.availability ?? NO_AVAILABILITY)
       : (shown.before.availability ?? availability);
+  const afterFields =
+    preview.status === "ready" && shown.after !== null && shown.error === null
+      ? shown.after.record.fields
+      : null;
+  const shownFields = p.schema.fields.filter(
+    (f) =>
+      Object.hasOwn(draft.baseline, f.name) ||
+      Object.hasOwn(draft.values, f.name) ||
+      Object.hasOwn(availability, f.name) ||
+      Object.hasOwn(liveAvailability, f.name) ||
+      (afterFields !== null && Object.hasOwn(afterFields, f.name)),
+  );
+  const shownSchema: EntitySchema = { ...p.schema, fields: shownFields };
   const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
   const errors = Object.fromEntries(
     Object.entries({
-      ...validateDraft(activeSchema, draft, limits, liveAvailability),
+      ...validateDraft(shownSchema, draft, limits, liveAvailability),
       ...rawErrs,
     }).filter(([name]) => isKept(name)),
   );
@@ -223,7 +229,18 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
-    setDraft((prev) => updateDraftField(prev, name, next));
+    setDraft((prev) => updateDraftField(prev, name, next, availability));
+    setRawErrs((prev) => {
+      let cleaned: Record<string, string> | null = null;
+      for (const [depName, avail] of Object.entries(availability)) {
+        const action = avail.state === "can_be_stored" ? avail.enable_action : null;
+        if (action?.field === name && !fieldValuesEqual(next, action.value) && depName in prev) {
+          cleaned ??= { ...prev };
+          delete cleaned[depName];
+        }
+      }
+      return cleaned ?? prev;
+    });
   };
 
   const onRawError = (name: string, err: string | null) =>
@@ -412,7 +429,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         />
       ) : null}
       <RecordChange
-        schema={activeSchema}
+        schema={shownSchema}
         preview={shown}
         failed={preview.status === "failed" ? preview.message : null}
         updating={updating}

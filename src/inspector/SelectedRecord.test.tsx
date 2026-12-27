@@ -503,10 +503,27 @@ describe("SelectedRecord names", () => {
     // Click Enable gear -> change_preview returns after without can_be_stored -> Gear input appears.
     fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
     await act(() => vi.advanceTimersByTimeAsync(200));
-    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Gear" }).value).toBe("0");
+    const gearInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Gear" });
+    expect(gearInput.value).toBe("0");
 
-    // Click Add member -> appends 255 sentinel to crew_order, then Save stages both atomically.
+    // Edit newly enabled Gear, then click Undo for Enable gear -> reverts both with 0 changes left.
+    fireEvent.change(gearInput, { target: { value: "7" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Undo enable gear/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.getByRole("button", { name: "Enable gear" })).toBeTruthy();
+    expect(screen.getByText("No changes")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    // Re-enable gear, add member 3, expand member 3, and edit its Level before saving atomically.
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
     fireEvent.click(screen.getByRole("button", { name: /Add member/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /3\. New member/i }));
+    const newLevel = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    expect(newLevel.value).toBe("5");
+    fireEvent.change(newLevel, { target: { value: "25" } });
     await act(() => vi.advanceTimersByTimeAsync(200));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await act(() => vi.advanceTimersByTimeAsync(200));
@@ -515,6 +532,7 @@ describe("SelectedRecord names", () => {
       {
         has_gear: { kind: "bool", value: true },
         crew_order: orderList(0, 1, 255),
+        crew_2_lvl: { kind: "u8", value: 25 },
       },
     ]);
   });

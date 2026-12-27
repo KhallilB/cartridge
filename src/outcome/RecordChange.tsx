@@ -120,6 +120,17 @@ export function RecordChange(p: RecordChangeProps) {
   const root = useRef<HTMLDivElement>(null);
   useMakeRoom(root, ROWS);
 
+  const orderField = schema.members?.order_field ?? null;
+  const orderMatchesPreview =
+    orderField === null ||
+    fieldValuesEqual(preview.edits[orderField] ?? base[orderField], values[orderField]);
+  const memberOrderApplied = Boolean(
+    split && failed === null && next !== null && orderMatchesPreview,
+  );
+  const memberAfterReady = Boolean(
+    split && failed === null && after !== null && orderMatchesPreview,
+  );
+
   return (
     <div
       ref={root}
@@ -183,6 +194,7 @@ export function RecordChange(p: RecordChangeProps) {
         values={values}
         limits={before.limits}
         availability={live.availability ?? NO_AVAILABILITY}
+        beforeAvailability={before.availability ?? NO_AVAILABILITY}
         derived={live.derived ?? NO_DERIVED}
         beforeDerived={before.derived ?? NO_DERIVED}
         afterDerived={split && failed === null && after ? (after.derived ?? NO_DERIVED) : null}
@@ -193,7 +205,8 @@ export function RecordChange(p: RecordChangeProps) {
           isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
         memberPieces={namedAs}
-        memberOrderApplied={Boolean(split && failed === null && next !== null)}
+        memberOrderApplied={memberOrderApplied}
+        memberAfterReady={memberAfterReady}
         notes={preview.notes}
         errors={errors}
         source={p.source}

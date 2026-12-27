@@ -597,6 +597,38 @@ describe("inspector model", () => {
       "Fixed crew size",
     );
     expect(validateDraft(lockedGrowSchema, withOrder([0])).crew_order).toBe("Fixed crew size");
+
+    // Same-length swap [0, 255] refused when can_add: false OR can_remove: false.
+    const noAddOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: false, can_remove: true, can_reorder: true },
+    };
+    const noRemoveOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: false, can_reorder: true },
+    };
+    const noReorderOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: true, can_reorder: false },
+    };
+    const omittedCaps: EntitySchema = {
+      ...crewSchema,
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+      },
+    };
+    expect(validateDraft(noAddOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noRemoveOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noReorderOnly, withOrder([1, 0])).crew_order).toMatch(/reorder/i);
+    expect(validateDraft(noReorderOnly, withOrder([0, 1, 255]))).toEqual({});
+    expect(validateDraft(omittedCaps, withOrder([0, 1, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([0])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([1, 0])).crew_order).toBeTruthy();
   });
 
   it("allows editing a CanBeStored field in the same draft once its EnableStorageAction is staged", () => {
@@ -648,5 +680,16 @@ describe("inspector model", () => {
       has_gear: { kind: "bool", value: true },
       crew_0_gear: { kind: "u8", value: 4 },
     });
+
+    // Reverting has_gear back to baseline clears dependent crew_0_gear from values and dirtyFields.
+    const reverted = updateDraftField(
+      enabled,
+      "has_gear",
+      { kind: "bool", value: false },
+      availability,
+    );
+    expect(reverted.dirtyFields.size).toBe(0);
+    expect(reverted.values.crew_0_gear).toBeUndefined();
+    expect(validateDraft(schema, reverted, {}, availability)).toEqual({});
   });
 });

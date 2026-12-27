@@ -509,7 +509,7 @@ describe("SelectedRecord names", () => {
     // Edit newly enabled Gear, then click Undo for Enable gear -> reverts both with 0 changes left.
     fireEvent.change(gearInput, { target: { value: "7" } });
     await act(() => vi.advanceTimersByTimeAsync(200));
-    fireEvent.click(screen.getByRole("button", { name: /Undo enable gear/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Undo enabling gear/i }));
     await act(() => vi.advanceTimersByTimeAsync(200));
     expect(screen.getByRole("button", { name: "Enable gear" })).toBeTruthy();
     expect(screen.getByText("No changes")).toBeTruthy();
@@ -535,5 +535,210 @@ describe("SelectedRecord names", () => {
         crew_2_lvl: { kind: "u8", value: 25 },
       },
     ]);
+  });
+
+  it("clears moved/removed member edits and raw errors across reorder, add-edit-move, and remove-readd", async () => {
+    const orderList = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        groups: ["Basics"],
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: null,
+            names: null,
+            picture: null,
+            technical: true,
+          },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: null,
+            names: null,
+            picture: null,
+            technical: true,
+          },
+        },
+        ...[0, 1, 2].map((slot) => ({
+          name: `crew_${slot}_lvl`,
+          label: `Member ${slot + 1} level`,
+          field_type: { kind: "u8" as const },
+          constraints: { min: 1, max: 100, readonly: false },
+          display: {
+            short_label: "Level",
+            group: "Crew",
+            member: slot,
+            member_group: "Basics",
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        })),
+      ],
+    };
+    const baseFields = {
+      crew_size: { kind: "u8" as const, value: 2 },
+      crew_order: orderList(0, 1),
+      crew_0_lvl: { kind: "u8" as const, value: 12 },
+      crew_1_lvl: { kind: "u8" as const, value: 18 },
+    };
+    const proposed: Record<string, unknown>[] = [];
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
+        if (command === "entity_get") {
+          return {
+            project_id: params.project_id,
+            rev: params.rev,
+            record: { schema_id: "squads", id: "0", fields: baseFields },
+            names: {},
+            limits: { crew_size: { min: 1, max: 4, reason: null } },
+          };
+        }
+        if (command === "change_preview") {
+          const edits = (params.edits as { fields: Record<string, unknown> }[])[0]?.fields ?? {};
+          const nextOrder = edits.crew_order as { value?: { value: number }[] } | undefined;
+          const afterFields: Record<string, unknown> = {
+            ...baseFields,
+            ...edits,
+            ...(nextOrder?.value && nextOrder.value.length === 3
+              ? { crew_2_lvl: { kind: "u8", value: 5 } }
+              : {}),
+          };
+          return {
+            project_id: params.project_id,
+            rev: params.rev,
+            records: [
+              {
+                schema_id: "squads",
+                entity_id: "0",
+                before: {
+                  record: { schema_id: "squads", id: "0", fields: baseFields },
+                  names: {},
+                  limits: { crew_size: { min: 1, max: 4, reason: null } },
+                  outcome: null,
+                },
+                after: {
+                  record: { schema_id: "squads", id: "0", fields: afterFields },
+                  names: {},
+                  limits: { crew_size: { min: 1, max: 4, reason: null } },
+                  outcome: null,
+                },
+                notes: [
+                  {
+                    field: "crew_size",
+                    text: "Shared crew pointer will move on save.",
+                    offer: null,
+                  },
+                ],
+                error: null,
+              },
+            ],
+          };
+        }
+        if (command === "entity_propose") {
+          proposed.push(params.fields as Record<string, unknown>);
+          return { id: `prop-${proposed.length}` };
+        }
+        if (command === "changes_commit") return { rev: 3 };
+        return {};
+      },
+    };
+
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt("p-crew", 2), schemas: [crewSchema] }}
+        schema={crewSchema}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Deck Crew"
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    // (a) Edit slot 0 -> reorder [1, 0] -> crew_0_lvl edit is cleared (not written to member 2!).
+    const slot0Lvl = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    fireEvent.change(slot0Lvl, { target: { value: "99" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    // Shared-pointer note on technical crew_size surfaces outside collapsed Technical details.
+    expect(screen.getByText("Shared crew pointer will move on save.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Move .*position 2\) up/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(proposed[0]).toEqual({ crew_order: orderList(1, 0) });
+
+    // Discard & test (c) add -> edit new slot -> move new slot.
+    fireEvent.click(screen.getByRole("button", { name: /Undo .*order/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Add member/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /3\. New member/i }));
+    const newLvl = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    fireEvent.change(newLvl, { target: { value: "77" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Move .*position 3\) up/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(proposed[1]).toEqual({ crew_order: orderList(0, 255, 1) });
+
+    // (d) Undo order -> edit slot 1 -> remove slot 1 -> re-add -> stale slot 1 edit never resurrects.
+    fireEvent.click(screen.getByRole("button", { name: /Undo .*order/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /^Member 2$/ }));
+    const slot1Lvl = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    fireEvent.change(slot1Lvl, { target: { value: "88" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Remove .*position 2/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Add member/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(proposed[2]).toEqual({ crew_order: orderList(0, 255) });
   });
 });

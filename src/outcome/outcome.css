@@ -473,6 +473,11 @@
   color: var(--kb-color-accent-ink);
   font-size: 12px;
 }
+.crt-value-pending[data-source="agent"] {
+  border-color: var(--crt-stone-border);
+  color: var(--kb-color-fg);
+  box-shadow: var(--crt-clear-cut);
+}
 .crt-storage-pending {
   display: flex;
   flex-wrap: wrap;
@@ -615,15 +620,16 @@
   border-radius: var(--crt-radius-control);
   min-width: 0;
 }
-.crt-member-item[data-pending][data-source="you"] {
+.crt-member-item[data-pending][data-source="you"]:not([data-invalid]) {
   border-color: var(--kb-color-accent-ink);
 }
-.crt-member-item[data-pending][data-source="agent"] {
+.crt-member-item[data-pending][data-source="agent"]:not([data-invalid]) {
   border-color: var(--crt-stone-border);
   box-shadow: var(--crt-clear-cut);
 }
 .crt-member-item[data-invalid] {
   border-color: var(--kb-color-danger);
+  box-shadow: none;
 }
 .crt-member-header {
   display: flex;

@@ -95,6 +95,7 @@ export function SuggestedRecordList(p: SuggestedRecordListProps) {
               saved={saved}
               outdated={p.outdated}
               onChange={(field, value) => suggestion.onChange(record, field, value)}
+              onClearField={(field) => suggestion.onClearField(record, field)}
               onRawError={(field, error) => suggestion.onRawError(record, field, error)}
               onHalfTyped={(field) => suggestion.onHalfTyped(record, field)}
             />

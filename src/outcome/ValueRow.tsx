@@ -1,7 +1,7 @@
 import { Button, Select, type SurfaceState } from "@kb.ui/react";
 import { useMemo, useRef } from "react";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
-import { type FieldValue, fieldValuesEqual } from "../inspector/model";
+import { type FieldValue, fieldValuesEqual, isNumberKind } from "../inspector/model";
 import type { FieldAvailability, FieldDescriptor, RecordRef } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { MAX_GRID_PICTURES, PicturePicker } from "./PicturePicker";
@@ -187,7 +187,7 @@ export function ValueRow(p: ValueRowProps) {
           </button>
         </ActionTooltip>
       )}
-      {changed && base && (
+      {changed && base && !field.constraints.readonly && (
         <span className="crt-value-undo" data-value={shownValue(value, names, field)}>
           <ActionTooltip label={`Put back to ${old}`}>
             <button
@@ -233,15 +233,33 @@ export function SavedRow({ field, base, value, names }: SavedRowProps) {
   );
 }
 
+export function undoStorageLabel(label: string): string {
+  const lower = label.toLowerCase();
+  if (lower.startsWith("enable ")) return `Undo enabling ${lower.slice(7)}`;
+  if (lower.startsWith("store ")) return `Cancel ${lower.slice(6)}`;
+  return `Cancel ${lower}`;
+}
+
+export function fallbackRevertValue(value: FieldValue): FieldValue | null {
+  if (value.kind === "bool") return { kind: "bool", value: !value.value };
+  if (isNumberKind(value.kind) && typeof value.value === "number") {
+    return { kind: value.kind, value: value.value === 0 ? 1 : 0 };
+  }
+  if (value.kind === "text") return { kind: "text", value: value.value === "" ? " " : "" };
+  return null;
+}
+
 export interface AvailabilityRowProps {
   readonly field: FieldDescriptor;
   readonly availability: Exclude<FieldAvailability, { readonly state: "stored" }>;
   readonly value?: FieldValue;
   readonly names?: readonly NameEntry[];
+  readonly source?: ValueSource;
   readonly locked: boolean;
   readonly actionValue?: FieldValue;
   readonly actionBase?: FieldValue;
   readonly onEnable?: (field: string, value: FieldValue) => void;
+  readonly onClearField?: (field: string) => void;
 }
 
 /** Honest matte-stone row for values that can be stored later or are never stored directly. */
@@ -250,10 +268,12 @@ export function AvailabilityRow({
   availability,
   value,
   names,
+  source = "you",
   locked,
   actionValue,
   actionBase,
   onEnable,
+  onClearField,
 }: AvailabilityRowProps) {
   const action =
     availability.state === "can_be_stored" ? (availability.enable_action ?? null) : null;
@@ -261,13 +281,9 @@ export function AvailabilityRow({
     action !== null &&
     fieldValuesEqual(actionValue, action.value) &&
     !fieldValuesEqual(actionBase, action.value);
-  const revertValue =
-    action !== null
-      ? (actionBase ??
-        (action.value.kind === "bool"
-          ? ({ kind: "bool", value: !action.value.value } as FieldValue)
-          : undefined))
-      : undefined;
+  const revertValue = action !== null ? (actionBase ?? fallbackRevertValue(action.value)) : null;
+  const canUndo =
+    staged && (actionBase !== undefined || onClearField !== undefined || revertValue !== null);
 
   return (
     <div
@@ -289,15 +305,21 @@ export function AvailabilityRow({
           <div className="crt-value-enable">
             {staged ? (
               <>
-                <span className="crt-value-pending crt-voice-names">Pending</span>
-                {revertValue !== undefined && (
+                <span className="crt-value-pending crt-voice-names" data-source={source}>
+                  Pending
+                </span>
+                {canUndo && (
                   <Button
                     type="button"
                     variant="secondary"
                     size="sm"
                     disabled={locked}
-                    aria-label={`Undo ${action.label.toLowerCase()}`}
-                    onClick={() => onEnable(action.field, revertValue)}
+                    aria-label={undoStorageLabel(action.label)}
+                    onClick={() => {
+                      if (actionBase !== undefined) onEnable(action.field, actionBase);
+                      else if (onClearField) onClearField(action.field);
+                      else if (revertValue !== null) onEnable(action.field, revertValue);
+                    }}
                   >
                     Undo
                   </Button>

@@ -478,4 +478,47 @@ describe("OrderedListField", () => {
     fireEvent.change(input, { target: { value: "0x08000200" } });
     expect(onRawError).toHaveBeenLastCalledWith("addrs", null);
   });
+
+  it("preserves half-typed pointer input text and error when reordering list items", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onRawError = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>({
+        kind: "list",
+        value: [
+          { kind: "pointer", value: 0x08000100 },
+          { kind: "pointer", value: 0x08000200 },
+        ],
+      });
+      return (
+        <OrderedListField
+          field={ptrList}
+          value={val}
+          readOnly={false}
+          onChange={setVal}
+          onRawError={onRawError}
+        />
+      );
+    }
+    render(<Harness />);
+    const first = screen.getByLabelText<HTMLInputElement>("Addresses 1");
+    fireEvent.change(first, { target: { value: "0xZZZ" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+
+    // Move item 1 down to position 2: its half-typed text and raw error must travel with it.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 1 down" }));
+    expect(screen.getByLabelText<HTMLInputElement>("Addresses 2").value).toBe("0xZZZ");
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+  });
 });

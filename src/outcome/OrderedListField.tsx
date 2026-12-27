@@ -101,6 +101,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
   } = p;
   const listRef = useRef<HTMLOListElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
+  const nextRowKeyRef = useRef(0);
+  const rowKeysRef = useRef<number[]>([]);
   const itemErrsRef = useRef<Record<string, string>>({});
   const onRawErrorRef = useRef(onRawError);
   useEffect(() => {
@@ -137,6 +139,14 @@ export function OrderedListField(p: OrderedListFieldProps) {
     return <span className="crt-list-summary crt-voice-reads">{formatFieldValue(value)}</span>;
   }
 
+  while (rowKeysRef.current.length < items.length) {
+    rowKeysRef.current.push(nextRowKeyRef.current++);
+  }
+  if (rowKeysRef.current.length > items.length) {
+    rowKeysRef.current.length = items.length;
+  }
+  const rowKeys = rowKeysRef.current;
+
   const isReadOnly = readOnly || field.constraints.readonly;
   const empty = spec.empty_value ?? null;
   const isEmpty = (item: FieldValue) => empty !== null && fieldValuesEqual(item, empty);
@@ -172,6 +182,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
       return;
     }
     const movedLabel = shownValue(items[from], names);
+    rowKeysRef.current = [...moveItem(rowKeysRef.current, from, to)];
     const next = moveItem(items, from, to);
     emit(next);
     setAnnouncement(`Moved ${movedLabel} to position ${to + 1} of ${next.length}.`);
@@ -191,6 +202,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     if (!target) return;
     if (!isEmpty(target) && nonEmptyCount <= spec.min_len) return;
     const removedLabel = shownValue(target, names);
+    rowKeysRef.current = rowKeysRef.current.filter((_, i) => i !== index);
     const next = items.filter((_, i) => i !== index);
     emit(next);
     setAnnouncement(
@@ -345,8 +357,9 @@ export function OrderedListField(p: OrderedListFieldProps) {
       itemType.kind === "bytes" ||
       itemType.kind === "entity_ref"
     ) {
+      const rowKey = rowKeys[index] ?? index;
       const itemField: FieldDescriptor = {
-        name: `${field.name}_${index}`,
+        name: `${field.name}_${rowKey}`,
         label: itemLabel,
         field_type: itemType,
         constraints: {
@@ -393,8 +406,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
 
           return (
             <li
-              // biome-ignore lint/suspicious/noArrayIndexKey: ordered list slots are identified by position and may repeat values.
-              key={index}
+              key={rowKeys[index]}
               className="crt-ordered-item"
               data-dragging={dragFrom === index || undefined}
               data-drop-target={dropSide}

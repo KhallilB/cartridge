@@ -860,4 +860,46 @@ describe("Your own changes behind a suggestion", () => {
     await waitFor(() => expect([own("Across"), own("Sight")]).toEqual(["5", "6"]));
     expect(await screen.findByText("1 change, not saved", { selector: "output" })).toBeTruthy();
   });
+
+  it("rechecks lost map edits against the resolved preview when Approve is pressed while updating", async () => {
+    let release = () => {};
+    const slowRemoval: Answer = async (name, params, usual) => {
+      if (name === "entity_schemas") return members(name, params, usual);
+      if (name !== "change_preview") return usual();
+      const edits = params.edits as { fields: { x?: { value: number } } }[];
+      if (edits.some((edit) => edit.fields.x?.value === 6)) {
+        await new Promise<void>((done) => {
+          release = done;
+        });
+        return members(name, params, usual);
+      }
+      return usual();
+    };
+    const { suggest, headRev, sent } = await start(slowRemoval);
+    await pick();
+    await type("Sight", "6", editor());
+    await suggest(["lower:1", { x: 4 }]);
+    await open();
+    fireEvent.change(box("Across"), { target: { value: "6" } });
+    fireEvent.click(button("Approve with edits"));
+    await rest();
+    expect([sent, headRev(), question()]).toEqual([[], 0, null]);
+
+    await act(async () => release());
+    const asks = within(await screen.findByRole("dialog", { name: "Discard unsaved edits?" }));
+    expect(
+      asks.getByText(
+        "This removes Helper 2 Sight, so your unsaved change to it on the map will be lost.",
+      ),
+    ).toBeTruthy();
+    expect([sent, headRev()]).toEqual([[], 0]);
+    fireEvent.click(asks.getByRole("button", { name: "Keep editing" }));
+    await rest();
+    expect([sent, headRev(), button("Approve with edits").disabled]).toEqual([[], 0, false]);
+
+    await press("Approve with edits");
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(headRev()).toBe(1));
+    expect(question()).toBeNull();
+  });
 });

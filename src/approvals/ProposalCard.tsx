@@ -130,6 +130,22 @@ function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
   if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
 }
 
+/** Whether `resolved` drops any field still present in `checked`, so lost edits must be rechecked. */
+function mayLoseMore(
+  checked: readonly PreviewRecord[],
+  resolved: readonly PreviewRecord[],
+): boolean {
+  return resolved.some((record) => {
+    if (record.after === null || record.error !== null) return false;
+    const prev = checked.find(
+      (each) => each.schema_id === record.schema_id && each.entity_id === record.entity_id,
+    );
+    if (!prev?.after || prev.error !== null) return true;
+    const kept = record.after.record.fields;
+    return Object.keys(prev.after.record.fields).some((field) => !Object.hasOwn(kept, field));
+  });
+}
+
 /** One suggestion: clear until approved, then filled with the project's colour. */
 export function ProposalCard(p: ProposalCardProps) {
   const { proposal, projectId, headRev, romSize, schemas, openRecord, client, nowMs } = p;
@@ -251,6 +267,11 @@ export function ProposalCard(p: ProposalCardProps) {
 
   /** Set from the press until something is sent. */
   const pressed = useRef<Decision | null>(null);
+  /** The preview and replacement state last checked by `onBeforeApprove`. */
+  const checked = useRef<{
+    readonly after: readonly PreviewRecord[];
+    readonly newerAtClick: string | null;
+  } | null>(null);
   const closed = useRef(false);
   /** Read by a press that asked first, as the answer can come later. */
   const isBlocked = isFolded || Boolean(p.choice);
@@ -301,7 +322,11 @@ export function ProposalCard(p: ProposalCardProps) {
   };
 
   /** `asked` is true when it was pressed a while ago, and a question was answered since. */
-  const startApproving = (asked: boolean, newerAtClick: string | null) => {
+  const startApproving = (
+    asked: boolean,
+    newerAtClick: string | null,
+    after: readonly PreviewRecord[],
+  ) => {
     // Nothing would unlock it, as this card has already let go.
     if (closed.current || blocked.current) return;
     setError(null);
@@ -333,6 +358,7 @@ export function ProposalCard(p: ProposalCardProps) {
     }
     const decision = adjustments.decide(proposal.id, "approve");
     if (!decision) return;
+    checked.current = { after, newerAtClick };
     pressed.current = decision;
     decidedHere.current = true;
     setPhase("waiting");
@@ -343,6 +369,23 @@ export function ProposalCard(p: ProposalCardProps) {
     const decision = pressed.current;
     if (canSave && client && decision) {
       pressed.current = null;
+      const after = records.map(({ preview }) => preview);
+      const before = checked.current;
+      if (p.onBeforeApprove && before && mayLoseMore(before.after, after)) {
+        let asked = false;
+        let ran = false;
+        p.onBeforeApprove(() => {
+          ran = true;
+          if (!asked) void run(client, decision);
+          else startApproving(true, before.newerAtClick, after);
+        }, after);
+        asked = true;
+        if (!ran) {
+          decision.end();
+          setPhase("idle");
+        }
+        return;
+      }
       void run(client, decision);
     } else {
       decision?.end();
@@ -602,8 +645,8 @@ export function ProposalCard(p: ProposalCardProps) {
                 const newerAtClick = latestNewer.current;
                 const after = records.map(({ preview }) => preview);
                 if (p.onBeforeApprove)
-                  p.onBeforeApprove(() => startApproving(asked, newerAtClick), after);
-                else startApproving(asked, newerAtClick);
+                  p.onBeforeApprove(() => startApproving(asked, newerAtClick, after), after);
+                else startApproving(asked, newerAtClick, after);
                 asked = true;
               }}
             >

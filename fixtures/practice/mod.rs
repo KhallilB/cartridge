@@ -23,6 +23,34 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
         table.count = 3;
     }
     profile.name_lists.remove("map_areas");
+    profile.name_lists.remove("moves");
+    profile.name_lists.remove("abilities");
+    profile.name_lists.remove("natures");
+    profile.name_lists.remove("items");
+    profile.name_lists.remove("types");
+    profile.name_lists.remove("item_pockets");
+    if let Some(trainers) = profile.tables.records.get_mut("trainers") {
+        trainers.derived = None;
+        for f in &mut trainers.fields {
+            if f.names
+                .as_ref()
+                .is_some_and(|list| !profile.name_lists.contains_key(list))
+            {
+                f.names = None;
+            }
+        }
+        if let Some(members) = &mut trainers.members {
+            for mf in &mut members.fields {
+                if mf
+                    .names
+                    .as_ref()
+                    .is_some_and(|list| !profile.name_lists.contains_key(list))
+                {
+                    mf.names = None;
+                }
+            }
+        }
+    }
 }
 
 /// Both sets' tables, one after another, with three 8 by 8 pictures each.

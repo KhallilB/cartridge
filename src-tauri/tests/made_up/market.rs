@@ -52,6 +52,7 @@ impl MarketAdapter {
             ],
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 }
@@ -145,6 +146,8 @@ impl GameAdapter for MarketAdapter {
             limits: limits.into_iter().collect(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

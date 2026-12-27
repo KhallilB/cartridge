@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
-    CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
-    FieldValue, GameAdapter, Outcome, OutcomePart, PlatformAdapter, PlatformError, ProfileMatch,
-    RecordView, RomHeader, SchemaOperation, StagedEdit,
+    AdapterError, AuthoringDiagnostic, AuthoringMutation, BitFlagSpec, ByteDiffHunk, BytePatch,
+    CapabilityDescriptor, CapabilityKind, DerivedListItem, DerivedValue, DiagnosticSeverity,
+    EnableStorageAction, EntityId, EntityRecord, EntitySchema, EntitySummary, FieldAvailability,
+    FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType, FieldValue,
+    GameAdapter, IntStorage, ListFieldSpec, MemberSchema, NameEntry, Outcome, OutcomePart,
+    OutcomePiece, PlatformAdapter, PlatformError, ProfileMatch, RecordRef, RecordView, RomHeader,
+    ScaledIntSpec, ScaledIntValue, SchemaOperation, StagedEdit, ValueOrigin,
 };
 
 struct SyntheticPlatform;
@@ -102,6 +104,7 @@ impl SyntheticShipAdapter {
                 ],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }],
         }
     }
@@ -326,6 +329,7 @@ fn wire_contracts_round_trip_deterministically_as_json() {
         ],
         operations: Vec::new(),
         creation_template: None,
+        members: None,
     };
     let schema_json = serde_json::to_string(&schema).expect("serialize schema");
     let schema_back: EntitySchema = serde_json::from_str(&schema_json).expect("deserialize schema");
@@ -409,6 +413,7 @@ fn entity_schema_backwards_compat_and_entity_ref_round_trip() {
             SchemaOperation::Delete,
         ],
         creation_template: Some(template),
+        members: None,
     };
     let json = serde_json::to_string(&schema).expect("serialize schema");
     let back: EntitySchema = serde_json::from_str(&json).expect("deserialize schema");
@@ -697,4 +702,362 @@ fn outcomes_saved_before_map_look_still_open() {
     );
     let view: RecordView = serde_json::from_str(&old).expect("old view");
     assert_eq!(view.shared, None);
+}
+
+#[test]
+fn member_schema_and_field_display_serde_round_trip_and_backward_compat_defaults() {
+    let legacy_schema_json = r#"{
+        "id": "vessels",
+        "label": "Vessels",
+        "fields": [
+            {
+                "name": "crew_0_role",
+                "label": "Crew 1 role",
+                "field_type": { "kind": "u16" },
+                "constraints": { "min": 1, "max": 200, "readonly": false },
+                "display": { "short_label": "Role", "group": "Crew", "member": 0, "names": "roles", "picture": null, "technical": false }
+            }
+        ]
+    }"#;
+    let legacy: EntitySchema =
+        serde_json::from_str(legacy_schema_json).expect("deserialize legacy schema");
+    assert_eq!(legacy.members, None);
+    assert_eq!(legacy.fields[0].display.member_group, None);
+    assert_eq!(legacy.fields[0].display.link_schema, None);
+    let legacy_out = serde_json::to_string(&legacy).expect("serialize legacy schema");
+    assert!(!legacy_out.contains("members"));
+    assert!(!legacy_out.contains("member_group"));
+    assert!(!legacy_out.contains("link_schema"));
+
+    let minimal_members_json = r#"{
+        "label": "Crew",
+        "item_label": "Member",
+        "min_count": 1,
+        "max_count": 4
+    }"#;
+    let minimal: MemberSchema =
+        serde_json::from_str(minimal_members_json).expect("deserialize minimal member schema");
+    assert_eq!(
+        minimal,
+        MemberSchema {
+            label: "Crew".into(),
+            item_label: "Member".into(),
+            min_count: 1,
+            max_count: 4,
+            count_field: None,
+            order_field: None,
+            new_slot_sentinel: None,
+            groups: Vec::new(),
+            can_add: false,
+            can_remove: false,
+            can_reorder: false,
+            resize_reason: None,
+        }
+    );
+
+    let full = EntitySchema {
+        id: "vessels".into(),
+        label: "Vessels".into(),
+        fields: vec![FieldDescriptor {
+            name: "crew_0_role".into(),
+            label: "Crew 1 role".into(),
+            field_type: FieldType::U16,
+            constraints: FieldConstraints {
+                min: Some(1),
+                max: Some(200),
+                readonly: false,
+            },
+            display: FieldDisplay {
+                short_label: Some("Role".into()),
+                group: Some("Crew".into()),
+                member: Some(0),
+                member_group: Some("Basics".into()),
+                names: Some("roles".into()),
+                picture: None,
+                link_schema: Some("roles".into()),
+                technical: false,
+            },
+        }],
+        operations: Vec::new(),
+        creation_template: None,
+        members: Some(MemberSchema {
+            label: "Crew".into(),
+            item_label: "Crew member".into(),
+            min_count: 1,
+            max_count: 4,
+            count_field: Some("crew_size".into()),
+            order_field: Some("crew_order".into()),
+            new_slot_sentinel: Some(255),
+            groups: vec!["Basics".into(), "Gear".into()],
+            can_add: true,
+            can_remove: true,
+            can_reorder: true,
+            resize_reason: Some("Deck is full".into()),
+        }),
+    };
+    let full_json = serde_json::to_string(&full).expect("serialize full schema");
+    let full_back: EntitySchema =
+        serde_json::from_str(&full_json).expect("deserialize full schema");
+    assert_eq!(full_back, full);
+    assert!(full_json.contains(r#""member_group":"Basics""#));
+    assert!(full_json.contains(r#""link_schema":"roles""#));
+    assert!(full_json.contains(r#""count_field":"crew_size""#));
+    assert!(full_json.contains(r#""order_field":"crew_order""#));
+    assert!(full_json.contains(r#""new_slot_sentinel":255"#));
+}
+
+#[test]
+fn sdk_new_value_kinds_serde_round_trip_and_scaled_int_rejects_empty_or_unknown_fields() {
+    let field_types = [
+        (FieldType::I32, r#"{"kind":"i32"}"#),
+        (
+            FieldType::ScaledInt(ScaledIntSpec {
+                storage: IntStorage::U16,
+                raw_max: 255,
+                display_max: 31,
+            }),
+            r#"{"kind":"scaled_int","storage":"u16","raw_max":255,"display_max":31}"#,
+        ),
+        (
+            FieldType::Bitset {
+                bits: vec![
+                    BitFlagSpec {
+                        bit: 0,
+                        label: "Rigging".into(),
+                        description: Some("Handles sails".into()),
+                    },
+                    BitFlagSpec {
+                        bit: 3,
+                        label: "Signal".into(),
+                        description: None,
+                    },
+                ],
+                min_selected: Some(1),
+                max_selected: Some(2),
+            },
+            r#"{"kind":"bitset","bits":[{"bit":0,"label":"Rigging","description":"Handles sails"},{"bit":3,"label":"Signal"}],"min_selected":1,"max_selected":2}"#,
+        ),
+        (
+            FieldType::List(ListFieldSpec {
+                item_type: Box::new(FieldType::U16),
+                item_constraints: FieldConstraints {
+                    min: Some(1),
+                    max: Some(350),
+                    readonly: false,
+                },
+                min_len: 1,
+                max_len: 4,
+                empty_value: Some(Box::new(FieldValue::U16(0))),
+                gapless: true,
+                unique: false,
+            }),
+            r#"{"kind":"list","item_type":{"kind":"u16"},"item_constraints":{"min":1,"max":350,"readonly":false},"min_len":1,"max_len":4,"empty_value":{"kind":"u16","value":0},"gapless":true,"unique":false}"#,
+        ),
+    ];
+    for (ft, expected_json) in field_types {
+        let json = serde_json::to_string(&ft).expect("serialize field type");
+        assert_eq!(json, expected_json);
+        let back: FieldType = serde_json::from_str(&json).expect("deserialize field type");
+        assert_eq!(back, ft);
+    }
+
+    let values = [
+        (
+            FieldValue::I32(-120_000),
+            r#"{"kind":"i32","value":-120000}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: Some(15),
+                raw: None,
+            }),
+            r#"{"kind":"scaled_int","value":{"display":15}}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: None,
+                raw: Some(300),
+            }),
+            r#"{"kind":"scaled_int","value":{"raw":300}}"#,
+        ),
+        (
+            FieldValue::ScaledInt(ScaledIntValue {
+                display: Some(12),
+                raw: Some(100),
+            }),
+            r#"{"kind":"scaled_int","value":{"display":12,"raw":100}}"#,
+        ),
+        (FieldValue::Bitset(0b1001), r#"{"kind":"bitset","value":9}"#),
+        (
+            FieldValue::List(vec![FieldValue::U16(12), FieldValue::U16(34)]),
+            r#"{"kind":"list","value":[{"kind":"u16","value":12},{"kind":"u16","value":34}]}"#,
+        ),
+    ];
+    for (val, expected_json) in values {
+        let json = serde_json::to_string(&val).expect("serialize field value");
+        assert_eq!(json, expected_json);
+        let back: FieldValue = serde_json::from_str(&json).expect("deserialize field value");
+        assert_eq!(back, val);
+    }
+
+    // ScaledIntValue rejects {} and unknown keys.
+    assert!(serde_json::from_str::<ScaledIntValue>("{}").is_err());
+    assert!(serde_json::from_str::<FieldValue>(r#"{"kind":"scaled_int","value":{}}"#).is_err());
+    assert!(serde_json::from_str::<ScaledIntValue>(r#"{"display":10,"extra":1}"#).is_err());
+    assert!(serde_json::from_str::<FieldValue>(
+        r#"{"kind":"scaled_int","value":{"display":10,"extra":1}}"#
+    )
+    .is_err());
+
+    // NameEntry supports optional detail while preserving backward compatibility.
+    let old_entry: NameEntry =
+        serde_json::from_str(r#"{"value":4,"name":"Anchor"}"#).expect("old NameEntry");
+    assert_eq!(old_entry.detail, None);
+    let old_out = serde_json::to_string(&old_entry).expect("serialize old NameEntry");
+    assert!(!old_out.contains("detail"));
+
+    let detailed = NameEntry {
+        value: 4,
+        name: "Anchor".into(),
+        detail: Some("Heavy · 90".into()),
+    };
+    let det_json = serde_json::to_string(&detailed).expect("serialize detailed NameEntry");
+    assert_eq!(
+        det_json,
+        r#"{"value":4,"name":"Anchor","detail":"Heavy · 90"}"#
+    );
+    let det_back: NameEntry = serde_json::from_str(&det_json).expect("deserialize detailed");
+    assert_eq!(det_back, detailed);
+}
+
+#[test]
+fn sdk_view_availability_and_derived_serde_round_trip_and_defaults() {
+    let legacy_view_json = r#"{
+        "record": { "schema_id": "vessels", "id": "0", "fields": {} },
+        "names": {},
+        "limits": {},
+        "outcome": {
+            "main": { "picture": null, "title": { "text": "Scout", "field": null }, "details": [] },
+            "members": []
+        }
+    }"#;
+    let legacy: RecordView =
+        serde_json::from_str(legacy_view_json).expect("deserialize legacy view");
+    assert!(legacy.availability.is_empty());
+    assert!(legacy.derived.is_empty());
+    assert_eq!(legacy.outcome.as_ref().expect("outcome").main.summary, None);
+    let legacy_out = serde_json::to_string(&legacy).expect("serialize legacy view");
+    assert!(!legacy_out.contains("availability"));
+    assert!(!legacy_out.contains("derived"));
+    assert!(!legacy_out.contains("summary"));
+
+    let states = [
+        (FieldAvailability::Stored, r#"{"state":"stored"}"#),
+        (
+            FieldAvailability::CanBeStored {
+                reason: "This layout has no gear slot yet.".into(),
+                enable_action: None,
+            },
+            r#"{"state":"can_be_stored","reason":"This layout has no gear slot yet."}"#,
+        ),
+        (
+            FieldAvailability::CanBeStored {
+                reason: "Needs expanded layout.".into(),
+                enable_action: Some(EnableStorageAction {
+                    label: "Turn on gear".into(),
+                    impact: "Moves crew list into free space.".into(),
+                    field: "crew_has_gear".into(),
+                    value: FieldValue::Bool(true),
+                }),
+            },
+            r#"{"state":"can_be_stored","reason":"Needs expanded layout.","enable_action":{"label":"Turn on gear","impact":"Moves crew list into free space.","field":"crew_has_gear","value":{"kind":"bool","value":true}}}"#,
+        ),
+        (
+            FieldAvailability::NotStored {
+                reason: "Always 0 on standard crews.".into(),
+            },
+            r#"{"state":"not_stored","reason":"Always 0 on standard crews."}"#,
+        ),
+    ];
+    for (avail, expected) in states {
+        let json = serde_json::to_string(&avail).expect("serialize availability");
+        assert_eq!(json, expected);
+        let back: FieldAvailability =
+            serde_json::from_str(&json).expect("deserialize availability");
+        assert_eq!(back, avail);
+    }
+
+    let derived = DerivedValue {
+        id: "crew_0_balance".into(),
+        label: "Balance".into(),
+        value: "Steady".into(),
+        items: vec![DerivedListItem {
+            text: "Gust".into(),
+            detail: Some("Fast · 40".into()),
+            target: Some(RecordRef {
+                schema_id: "skills".into(),
+                id: "1".into(),
+            }),
+        }],
+        member: Some(0),
+        group: Some("Traits".into()),
+        reason: "Worked out from captain name and role.".into(),
+        decided_by: vec![
+            ValueOrigin::Field {
+                field: "captain".into(),
+                label: "Captain".into(),
+            },
+            ValueOrigin::Record {
+                record: RecordRef {
+                    schema_id: "roles".into(),
+                    id: "2".into(),
+                },
+                label: "Role".into(),
+            },
+        ],
+    };
+    let derived_json = serde_json::to_string(&derived).expect("serialize derived");
+    assert!(derived_json.contains(r#""kind":"field""#));
+    assert!(derived_json.contains(r#""kind":"record""#));
+    let derived_back: DerivedValue =
+        serde_json::from_str(&derived_json).expect("deserialize derived");
+    assert_eq!(derived_back, derived);
+
+    let full = RecordView {
+        record: EntityRecord {
+            schema_id: "vessels".into(),
+            id: "0".into(),
+            fields: BTreeMap::new(),
+        },
+        names: BTreeMap::new(),
+        limits: BTreeMap::new(),
+        outcome: Some(Outcome {
+            main: OutcomePiece {
+                picture: None,
+                title: OutcomePart {
+                    text: "Scout".into(),
+                    field: None,
+                    label: None,
+                },
+                details: Vec::new(),
+                summary: Some("2 gear".into()),
+            },
+            members: Vec::new(),
+            place: None,
+            linked: None,
+            link_problem: None,
+        }),
+        shared: None,
+        availability: BTreeMap::from([(
+            "crew_0_gear".into(),
+            FieldAvailability::CanBeStored {
+                reason: "No gear slot yet.".into(),
+                enable_action: None,
+            },
+        )]),
+        derived: vec![derived],
+    };
+    let full_json = serde_json::to_string(&full).expect("serialize full view");
+    let full_back: RecordView = serde_json::from_str(&full_json).expect("deserialize full view");
+    assert_eq!(full_back, full);
 }

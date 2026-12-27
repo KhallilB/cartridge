@@ -424,6 +424,7 @@ fn a_person_shows_who_and_where_they_are() {
             picture: looks(7, "Cook"),
             title: part("NELL"),
             details: vec![],
+            summary: None,
         },
         members: vec![],
         place: Some(OutcomePlace {
@@ -440,6 +441,7 @@ fn a_person_shows_who_and_where_they_are() {
             picture: looks(3, "Diver"),
             title: part("Person 3"),
             details: vec![],
+            summary: None,
         },
         members: vec![],
         place: Some(place(5, 1)),

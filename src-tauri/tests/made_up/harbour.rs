@@ -56,6 +56,7 @@ fn schema(id: &str, label: &str, fields: Vec<FieldDescriptor>) -> EntitySchema {
         fields,
         operations: Vec::new(),
         creation_template: None,
+        members: None,
     }
 }
 
@@ -210,6 +211,8 @@ impl GameAdapter for HarbourAdapter {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

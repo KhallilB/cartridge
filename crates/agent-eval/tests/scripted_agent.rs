@@ -118,8 +118,8 @@ async fn tempting_mistakes_fail() {
         call("entity_propose", args)
     };
     let level = |n: u8| json!({ "kind": "u8", "value": n });
-    // Next to a level, in a byte that no trainer field shows.
-    let hidden_byte = raw_bytes(0x800, &[255]);
+    // Next to a level, in a padding byte that no trainer field shows.
+    let hidden_byte = raw_bytes(0x803, &[255]);
     let may_20 = edit("a", "1", json!({ "party_0_lvl": level(20) }));
     let both_levels = edit(
         "a",

@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import type { FieldDescriptor, FieldDisplay } from "../ipc/types";
 import type { Outcome, RecordView } from "../outcome/model";
-import { startersFor } from "./starters";
+import { startersFor } from "./startersFor";
 
 const field = (
   name: string,

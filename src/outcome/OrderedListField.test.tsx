@@ -603,4 +603,46 @@ describe("OrderedListField", () => {
       ],
     });
   });
+
+  it("preserves half-typed pointer input across semantically equivalent baseline object refreshes", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const makeBase = (): FieldValue => ({
+      kind: "list",
+      value: [{ kind: "pointer", value: 0x08000100 }],
+    });
+    const { rerender } = render(
+      <OrderedListField
+        field={ptrList}
+        value={makeBase()}
+        base={makeBase()}
+        readOnly={false}
+        onChange={vi.fn()}
+      />,
+    );
+    const input = screen.getByLabelText<HTMLInputElement>("Addresses 1");
+    fireEvent.change(input, { target: { value: "0xZZZ" } });
+
+    // Re-render with a fresh but semantically equal base object (as usePreview produces).
+    rerender(
+      <OrderedListField
+        field={ptrList}
+        value={makeBase()}
+        base={makeBase()}
+        readOnly={false}
+        onChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText<HTMLInputElement>("Addresses 1").value).toBe("0xZZZ");
+  });
 });

@@ -141,7 +141,10 @@ export function OrderedListField(p: OrderedListFieldProps) {
   }
 
   const baseItems = base?.kind === "list" ? base.value : undefined;
-  if (prevBaseRef.current !== base) {
+  const sameBase =
+    (prevBaseRef.current === undefined && base === undefined) ||
+    fieldValuesEqual(prevBaseRef.current, base);
+  if (!sameBase) {
     prevBaseRef.current = base;
     rowMetaRef.current = items.map((_, i) => ({
       key: nextRowKeyRef.current++,

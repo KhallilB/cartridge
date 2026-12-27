@@ -7,6 +7,7 @@ import type { EntitySchema, FieldDescriptor, FieldDisplay } from "../ipc/types";
 import { RecordChange } from "./RecordChange";
 import { ValueRows } from "./ValueRows";
 import type { OutcomePiece, PreviewRecord } from "./model";
+import outcomeCss from "./outcome.css?raw";
 import { useHighlight } from "./useHighlight";
 
 afterEach(cleanup);
@@ -1015,5 +1016,317 @@ describe("MemberAccordion", () => {
       .filter((btn) => btn.classList.contains("crt-member-trigger"));
     expect(triggers[0]?.textContent).toContain("1. Navigator");
     expect(triggers[1]?.textContent).toContain("2. Helmsman");
+  });
+
+  it("ignores stale after when preview.error is non-null even if edits.order_field matches", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const reorderSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: false,
+        can_remove: false,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const baseFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    // Stale after still has [0, 1] order while preview.edits already has [1, 0] and error !== null.
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: baseFields },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      after: {
+        record: {
+          schema_id: "squads",
+          id: "0",
+          fields: { ...baseFields, crew_0_lvl: { kind: "u8", value: 15 } },
+        },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      notes: [],
+      error: "Not enough free space left in this game file",
+      edits: { crew_order: orderList(1, 0) },
+    };
+
+    render(
+      <RecordChange
+        schema={reorderSchema}
+        preview={preview}
+        failed={null}
+        values={{ ...baseFields, crew_order: orderList(1, 0) }}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const triggers = screen
+      .getAllByRole("button")
+      .filter((btn) => btn.classList.contains("crt-member-trigger"));
+    expect(triggers[0]?.textContent).toContain("1. Navigator");
+    expect(triggers[1]?.textContent).toContain("2. Helmsman");
+    // Moved member must not expose editable inputs from stale after.
+    expect(screen.queryByRole("textbox", { name: "Level" })).toBeNull();
+  });
+
+  it("uses min_count wording and keyboard-accessible reason when Remove is disabled at min_count", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const minSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        can_add: false,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+          display: { ...DISPLAY, group: "Crew", short_label: "Size", technical: false },
+        },
+        ...RICH_SCHEMA.fields.filter((f) => f.display?.member === 0),
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      crew_size: { kind: "u8", value: 1 },
+      crew_order: orderList(0),
+      crew_0_lvl: { kind: "u8", value: 12 },
+      crew_0_strength: { kind: "scaled_int", value: { display: 15, raw: 124 } },
+    };
+    function Harness() {
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={minSchema}
+          base={base}
+          values={base}
+          limits={{
+            crew_size: { min: 1, max: 1, reason: "Not enough free space left in this game file" },
+          }}
+          names={new Map()}
+          memberTitles={["1. Helmsman"]}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+        />
+      );
+    }
+
+    render(<Harness />);
+    const removeBtn = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Remove Helmsman \(position 1\)/i,
+    });
+    expect(removeBtn.disabled).toBe(true);
+    const describedId = removeBtn.getAttribute("aria-describedby");
+    expect(describedId).toBeTruthy();
+    const desc = document.getElementById(describedId ?? "");
+    expect(desc?.textContent).toBe("Needs at least 1 member");
+    expect(desc?.textContent).not.toContain("free space");
+  });
+
+  it("gives unique aria-labels to Move and Remove buttons when members share the same name", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const reorderSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        order_field: "crew_order",
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    function Harness() {
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={reorderSchema}
+          base={base}
+          values={base}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Scout", "2. Scout"]}
+          notes={[]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={vi.fn()}
+        />
+      );
+    }
+    render(<Harness />);
+    expect(screen.getByRole("button", { name: "Move Scout (position 1) up" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move Scout (position 2) up" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move Scout (position 1) down" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move Scout (position 2) down" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove Scout (position 1)" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Remove Scout (position 2)" })).toBeTruthy();
+  });
+
+  it("syncs displayed size_field count when order_field is dirty and shows order_field notes visibly", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const sizeSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+          display: { ...DISPLAY, group: "Crew", short_label: "Size", technical: false },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const base: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_size: { kind: "u8", value: 2 },
+      crew_order: orderList(0, 1),
+    };
+    function Harness() {
+      const [values, setValues] = useState(base);
+      const highlight = useHighlight();
+      return (
+        <ValueRows
+          schema={sizeSchema}
+          base={base}
+          values={values}
+          limits={{}}
+          names={new Map()}
+          memberTitles={["1. Helmsman", "2. Navigator"]}
+          notes={[
+            {
+              field: "crew_order",
+              text: "Shared crew pointer will move to free space on save.",
+              offer: null,
+            },
+          ]}
+          errors={{}}
+          source="you"
+          locked={false}
+          highlight={highlight}
+          onChange={(field, value) => setValues((prev) => ({ ...prev, [field]: value }))}
+        />
+      );
+    }
+
+    render(<Harness />);
+    // Shared-pointer note attached to order_field is visible outside Technical details.
+    expect(screen.getByText("Shared crew pointer will move to free space on save.")).toBeTruthy();
+
+    const sizeInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Size" });
+    expect(sizeInput.value).toBe("2");
+
+    fireEvent.click(screen.getByRole("button", { name: /Add member/i }));
+    // Synced size reflects live order length (3), is read-only with no Undo on Size.
+    expect(sizeInput.value).toBe("3");
+    expect(sizeInput.readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: /Put size back/i })).toBeNull();
+  });
+
+  it("styles invalid pending member rows with danger border and styles agent badges neutrally", () => {
+    expect(outcomeCss).toMatch(
+      /\.crt-member-item\[data-pending\]\[data-source="you"\]:not\(\[data-invalid\]\)/,
+    );
+    expect(outcomeCss).toMatch(
+      /\.crt-member-item\[data-pending\]\[data-source="agent"\]:not\(\[data-invalid\]\)/,
+    );
+    expect(outcomeCss).toMatch(/\.crt-member-item\[data-invalid\]\s*\{[^}]*box-shadow:\s*none;/);
+    expect(outcomeCss).toMatch(/\.crt-value-pending\[data-source="agent"\]/);
   });
 });

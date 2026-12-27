@@ -36,7 +36,10 @@ import {
   type FieldValue,
   type RecordDetail,
   buildChangedFields,
+  cleanMemberEditsOnOrderChange,
+  clearDraftField,
   createDraft,
+  dependentFieldsToClear,
   discardDraft,
   fieldValuesEqual,
   resolveEditCapability,
@@ -227,20 +230,43 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     return () => onUnsavedChange?.(DRAFT, false);
   }, [onUnsavedChange, unsaved]);
 
-  const onFieldChange = (name: string, next: FieldValue) => {
-    if (!editCap.editable || locked) return;
-    setDraft((prev) => updateDraftField(prev, name, next, availability));
+  const dropRawErrors = (fieldsToClear: readonly string[]) => {
+    if (fieldsToClear.length === 0) return;
     setRawErrs((prev) => {
       let cleaned: Record<string, string> | null = null;
-      for (const [depName, avail] of Object.entries(availability)) {
-        const action = avail.state === "can_be_stored" ? avail.enable_action : null;
-        if (action?.field === name && !fieldValuesEqual(next, action.value) && depName in prev) {
+      for (const depName of fieldsToClear) {
+        if (depName in prev) {
           cleaned ??= { ...prev };
           delete cleaned[depName];
         }
       }
       return cleaned ?? prev;
     });
+  };
+
+  const onFieldChange = (name: string, next: FieldValue) => {
+    if (!editCap.editable || locked) return;
+    const depClear = dependentFieldsToClear(availability, name, next, draft.baseline);
+    const memberClear = cleanMemberEditsOnOrderChange(p.schema, draft.values[name], next);
+    setDraft((prev) => updateDraftField(prev, name, next, availability, p.schema));
+    dropRawErrors([...depClear, ...memberClear]);
+  };
+
+  const onClearField = (name: string) => {
+    if (!editCap.editable || locked) return;
+    const depClear = dependentFieldsToClear(
+      availability,
+      name,
+      draft.baseline[name],
+      draft.baseline,
+    );
+    const memberClear = cleanMemberEditsOnOrderChange(
+      p.schema,
+      draft.values[name],
+      draft.baseline[name],
+    );
+    setDraft((prev) => clearDraftField(prev, name, availability, p.schema));
+    dropRawErrors([name, ...depClear, ...memberClear]);
   };
 
   const onRawError = (name: string, err: string | null) =>
@@ -443,6 +469,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         saved={false}
         savedAt={savedAt}
         onChange={onFieldChange}
+        onClearField={onClearField}
         onRawError={onRawError}
         onJump={handleJump}
         linkableSchemas={linkableSchemas}

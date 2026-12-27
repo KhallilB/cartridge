@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   type EntityRecord,
   type FieldValue,
+  cleanMemberEditsOnOrderChange,
+  dependentFieldsToClear,
   fieldValuesEqual,
   recordLabel,
   recordLabels,
@@ -20,6 +22,7 @@ import {
   NO_ADJUSTMENTS,
   adjustField,
   adjustedEdits,
+  clearAdjustmentField,
   recordKey,
   setField,
   useAdjustments,
@@ -65,6 +68,7 @@ export interface SuggestedRecords {
   /** What to save once it is edited: what After shows, or every edit if previewing failed. */
   readonly editsToSave: readonly RecordEdit[];
   readonly onChange: (record: SuggestedRecord, field: string, value: FieldValue) => void;
+  readonly onClearField: (record: SuggestedRecord, field: string) => void;
   readonly onRawError: (record: SuggestedRecord, field: string, error: string | null) => void;
   /** For what only the chat leaves out, as the box drops it once it is left. */
   readonly onHalfTyped: (record: SuggestedRecord, field: string | null) => void;
@@ -247,6 +251,22 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const alsoRefused = `${others} other ${others === 1 ? "record" : "records"} can't be saved either`;
   const refusal = [...reasons.slice(0, 1), ...(others > 0 ? [alsoRefused] : [])].join(". ");
 
+  const dropRawErrors = (key: string, fields: readonly string[]) => {
+    if (fields.length === 0) return;
+    let next = rawRef.current;
+    for (const f of fields) next = setField(next, key, f, undefined);
+    const typedField = typedRef.current[key];
+    const dropTyped = typedField !== undefined && fields.includes(typedField);
+    if (next === rawRef.current && !dropTyped) return;
+    if (dropTyped) {
+      const { [key]: _, ...rest } = typedRef.current;
+      typedRef.current = rest;
+    }
+    rawRef.current = next;
+    setRawErrors(next);
+    tellHalfTyped();
+  };
+
   return {
     records,
     names: names ?? NO_NAMES,
@@ -261,10 +281,42 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       ? asked
       : suggested.map((edit, i) => ({ ...edit, fields: shown[i]?.edits ?? {} }))
     ).filter(({ fields }) => Object.keys(fields).length > 0),
-    onChange: ({ edit, label, preview: { before } }, field, value) => {
+    onChange: ({ key, edit, label, schema, values, preview: { before } }, field, value) => {
       const old = before.record.fields[field];
       const name = suggestion.subject ?? label;
-      change(proposalId, (all) => adjustField(all, edit, field, value, old), name);
+      const clearFields = [
+        ...dependentFieldsToClear(before.availability, field, value, before.record.fields),
+        ...cleanMemberEditsOnOrderChange(schema, values[field], value),
+      ];
+      change(
+        proposalId,
+        (all) => {
+          let next = adjustField(all, edit, field, value, old);
+          for (const dep of clearFields) next = clearAdjustmentField(next, edit, dep);
+          return next;
+        },
+        name,
+      );
+      dropRawErrors(key, clearFields);
+    },
+    onClearField: ({ key, edit, label, schema, values, preview: { before } }, field) => {
+      const old = before.record.fields[field];
+      const name = suggestion.subject ?? label;
+      const clearFields = [
+        field,
+        ...dependentFieldsToClear(before.availability, field, old, before.record.fields),
+        ...cleanMemberEditsOnOrderChange(schema, values[field], old),
+      ];
+      change(
+        proposalId,
+        (all) => {
+          let next = all;
+          for (const dep of clearFields) next = clearAdjustmentField(next, edit, dep);
+          return next;
+        },
+        name,
+      );
+      dropRawErrors(key, clearFields);
     },
     onRawError: ({ key }, field, error) => {
       const next = setField(rawRef.current, key, field, error ?? undefined);

@@ -11,7 +11,14 @@ import type {
 import { ActionTooltip } from "../ui/ActionTooltip";
 import { Sprite } from "./Sprite";
 import type { ValueSource } from "./ValueRow";
-import { type OutcomePicture, type OutcomePiece, memberName, numberIn, partInWords } from "./model";
+import {
+  type OutcomeNote,
+  type OutcomePicture,
+  type OutcomePiece,
+  memberName,
+  numberIn,
+  partInWords,
+} from "./model";
 import { type PictureSource, usePictures } from "./usePictures";
 
 export interface MemberSlotGroup {
@@ -37,6 +44,9 @@ export interface MemberAccordionProps {
   readonly source: ValueSource;
   readonly locked?: boolean;
   readonly readOnly?: boolean;
+  readonly allowMutation?: boolean;
+  readonly slotsOnly?: boolean;
+  readonly orderNotes?: readonly OutcomeNote[];
   readonly opening?: { readonly field: string } | null;
   readonly onChange?: (field: string, value: FieldValue) => void;
   readonly renderRow: (field: FieldDescriptor) => ReactNode;
@@ -45,6 +55,7 @@ export interface MemberAccordionProps {
 
 const NO_ERRORS: Readonly<Record<string, string>> = {};
 const NO_LIMITS: Readonly<Record<string, FieldLimit>> = {};
+const NO_NOTES: readonly OutcomeNote[] = [];
 
 /** True when profile declares atomic member add, remove, or reorder via order_field. */
 export function hasMemberMutation(members: MemberSchema | null | undefined): boolean {
@@ -176,6 +187,9 @@ export function MemberAccordion(p: MemberAccordionProps) {
     source,
     locked = false,
     readOnly = false,
+    allowMutation = true,
+    slotsOnly = false,
+    orderNotes = NO_NOTES,
     opening,
     onChange,
   } = p;
@@ -209,7 +223,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
     orderField !== null &&
     (currentOrder.length !== baseOrder.length || currentOrder.some((v, i) => v !== baseOrder[i]));
 
-  const canMutate = !readOnly && orderField !== null && Boolean(onChange);
+  const canMutate = allowMutation && !readOnly && orderField !== null && Boolean(onChange);
   const canAdd = canMutate && Boolean(members.can_add);
   const canRemove = canMutate && Boolean(members.can_remove);
   const canReorder = canMutate && Boolean(members.can_reorder);
@@ -219,14 +233,15 @@ export function MemberAccordion(p: MemberAccordionProps) {
   const addDisabledReason = atMax
     ? (countLimit?.reason ?? members.resize_reason ?? "Maximum reached")
     : null;
+  const minLimitedByRecord = countLimit?.min != null && countLimit.min > members.min_count;
   const removeDisabledReason = atMin
-    ? (countLimit?.reason ??
-      members.resize_reason ??
-      `Needs at least ${minCount} ${minCount === 1 ? itemWord : `${itemWord}s`}`)
+    ? minLimitedByRecord && countLimit?.reason
+      ? countLimit.reason
+      : `Needs at least ${minCount} ${minCount === 1 ? itemWord : `${itemWord}s`}`
     : null;
 
   let newOrdinal = 0;
-  const entries = currentOrder.map((sourceSlot, pos) => {
+  const allEntries = currentOrder.map((sourceSlot, pos) => {
     const isNew = sourceSlot === sentinel;
     const key = isNew ? `new-${newOrdinal++}` : `slot-${sourceSlot}`;
     const piece = orderApplied
@@ -263,11 +278,13 @@ export function MemberAccordion(p: MemberAccordionProps) {
     const moved = orderDirty && !isNew && sourceSlot !== pos;
     return { key, pos, sourceSlot, isNew, moved, piece, title, cleanName, slotGroup };
   });
+  const entries = slotsOnly ? allEntries.filter((e) => e.slotGroup !== undefined) : allEntries;
 
   const activeKey = openKey !== null && entries.some((e) => e.key === openKey) ? openKey : null;
   const declaredGroups = members.groups ?? [];
   const orderError = orderField ? errors[orderField] : undefined;
   const addReasonId = `${id}-add-reason`;
+  const removeReasonId = `${id}-remove-reason`;
 
   const emitOrder = (next: readonly number[]) => {
     if (orderField && onChange) onChange(orderField, toOrderValue(next));
@@ -290,7 +307,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
 
   const moveMember = (from: number, to: number, focusTarget: "trigger" | "up" | "down") => {
     if (!canReorder || locked || from === to || to < 0 || to >= currentOrder.length) return;
-    const movedName = entries[from]?.cleanName ?? itemWord;
+    const movedName = allEntries[from]?.cleanName ?? itemWord;
     const next = moveEntry(currentOrder, from, to);
     emitOrder(next);
     setAnnouncement(`Moved ${movedName} to position ${to + 1} of ${next.length}.`);
@@ -301,7 +318,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
 
   const removeMember = (pos: number) => {
     if (!canRemove || locked || atMin) return;
-    const removedName = entries[pos]?.cleanName ?? itemWord;
+    const removedName = allEntries[pos]?.cleanName ?? itemWord;
     const next = currentOrder.filter((_, i) => i !== pos);
     emitOrder(next);
     setAnnouncement(
@@ -426,7 +443,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
                         <button
                           type="button"
                           className="crt-ordered-btn crt-member-move-up"
-                          aria-label={`Move ${cleanName} up`}
+                          aria-label={`Move ${cleanName} (position ${pos + 1}) up`}
                           disabled={locked || currentOrder.length <= 1 || pos === 0}
                           onClick={() => moveMember(pos, pos - 1, "up")}
                         >
@@ -437,7 +454,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
                         <button
                           type="button"
                           className="crt-ordered-btn crt-member-move-down"
-                          aria-label={`Move ${cleanName} down`}
+                          aria-label={`Move ${cleanName} (position ${pos + 1}) down`}
                           disabled={
                             locked || currentOrder.length <= 1 || pos === currentOrder.length - 1
                           }
@@ -453,7 +470,8 @@ export function MemberAccordion(p: MemberAccordionProps) {
                       <button
                         type="button"
                         className="crt-ordered-btn crt-ordered-remove"
-                        aria-label={`Remove ${cleanName}`}
+                        aria-label={`Remove ${cleanName} (position ${pos + 1})`}
+                        aria-describedby={removeDisabledReason ? removeReasonId : undefined}
                         disabled={locked || atMin}
                         onClick={() => removeMember(pos)}
                       >
@@ -510,7 +528,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
           </div>
         );
       })}
-      {(canAdd || (orderDirty && canMutate)) && (
+      {(canAdd || (canRemove && removeDisabledReason !== null) || (orderDirty && canMutate)) && (
         <div className="crt-member-foot">
           {canAdd && (
             <div className="crt-member-add-row">
@@ -536,9 +554,16 @@ export function MemberAccordion(p: MemberAccordionProps) {
               )}
             </div>
           )}
+          {canRemove && removeDisabledReason && (
+            <span id={removeReasonId} className="crt-member-limit-reason crt-voice-reads">
+              {removeDisabledReason}
+            </span>
+          )}
           {orderDirty && canMutate && (
             <div className="crt-member-order-undo">
-              <span className="crt-value-pending crt-voice-names">Order changed</span>
+              <span className="crt-value-pending crt-voice-names" data-source={source}>
+                Order changed
+              </span>
               <Button
                 type="button"
                 variant="secondary"
@@ -553,6 +578,16 @@ export function MemberAccordion(p: MemberAccordionProps) {
           )}
         </div>
       )}
+      {orderNotes.map(({ field, text, offer }) => (
+        <output key={`${field}:${text}`} className="crt-value-note">
+          {text}{" "}
+          {offer && onChange && (
+            <button type="button" disabled={locked} onClick={() => onChange(field, offer.value)}>
+              {offer.label}
+            </button>
+          )}
+        </output>
+      ))}
       {orderError && (
         <p className="crt-bitset-error crt-voice-reads" role="alert">
           {orderError}

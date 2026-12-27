@@ -4,7 +4,7 @@ import type { RecordEdit } from "../approvals/model";
 import type { FieldValue } from "../inspector/model";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
-import { mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
+import { dropFields, mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
 import type { Square } from "./look";
 import { type Lit, type Place, moveTo, nearest, sameSquare, standsAt } from "./place";
 
@@ -119,6 +119,12 @@ export type MapAction =
       readonly value: FieldValue;
       /** What the game has, which is no change. */
       readonly base: FieldValue | undefined;
+      readonly clearFields?: readonly string[];
+    }
+  | {
+      readonly type: "clearField";
+      readonly ref: RecordRef;
+      readonly fields: readonly string[];
     }
   | { readonly type: "discard" }
   | {
@@ -283,11 +289,15 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         drag: null,
         showing: "after",
       };
-    case "change":
+    case "change": {
+      const merged = mergeEdit(state.draft, action.ref, action.field, action.value, action.base);
       return withChange(
         state,
-        mergeEdit(state.draft, action.ref, action.field, action.value, action.base),
+        action.clearFields ? dropFields(merged, action.ref, action.clearFields) : merged,
       );
+    }
+    case "clearField":
+      return withChange(state, dropFields(state.draft, action.ref, action.fields));
     case "discard":
       return { ...state, draft: [], discards: state.discards + 1, drag: null, showing: "after" };
     case "saved":

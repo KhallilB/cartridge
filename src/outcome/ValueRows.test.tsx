@@ -452,4 +452,86 @@ describe("ValueRows", () => {
     expect(within(lockedRow).getByText("This layout does not store gear yet.")).toBeTruthy();
     expect(within(lockedRow).queryByRole("button")).toBeNull();
   });
+
+  it("shows Undo for non-bool EnableStorageAction even when action.field is absent from base, tags agent source, and uses clean aria-label", () => {
+    const modeField: FieldDescriptor = {
+      name: "layout_mode",
+      label: "Layout mode",
+      field_type: { kind: "u8" },
+      constraints: { min: 0, max: 3, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+    const moves = u8("custom_moves", "Custom moves", { short_label: "Moves", group: "Loadout" });
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const availability = {
+      custom_moves: {
+        state: "can_be_stored" as const,
+        reason: "Layout does not store custom moves.",
+        enable_action: {
+          label: "Store custom moves",
+          impact: "Upgrades layout to mode 2.",
+          field: "layout_mode",
+          value: { kind: "u8" as const, value: 2 },
+        },
+      },
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "No gear slot.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds gear slot.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const hasGear: FieldDescriptor = {
+      name: "has_gear",
+      label: "Has gear",
+      field_type: { kind: "bool" },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+
+    // Case 1: AvailabilityRow with non-bool EnableStorageAction missing from base, source="agent".
+    show(
+      [KIND, modeField, hasGear, moves, gear],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      {
+        availability,
+        source: "agent",
+        values: {
+          kind: num(1),
+          has_gear: { kind: "bool", value: false },
+          layout_mode: { kind: "u8", value: 2 },
+        },
+      },
+    );
+    const movesRow = document.querySelector('[data-field="custom_moves"]') as HTMLElement;
+    expect(movesRow.getAttribute("data-staged")).toBe("true");
+    const pendingBadge = within(movesRow).getByText("Pending");
+    expect(pendingBadge.getAttribute("data-source")).toBe("agent");
+    const undoMoves = within(movesRow).getByRole("button", { name: "Cancel custom moves" });
+    expect(undoMoves).toBeTruthy();
+
+    // Case 2: Resolved storage upgrade banner with non-bool action.field absent from base, source="agent".
+    cleanup();
+    show(
+      [KIND, modeField, moves],
+      { kind: num(1) },
+      {
+        beforeAvailability: { custom_moves: availability.custom_moves },
+        availability: {},
+        source: "agent",
+        values: {
+          kind: num(1),
+          layout_mode: { kind: "u8", value: 2 },
+          custom_moves: num(10),
+        },
+      },
+    );
+    const bannerPending = screen.getByText("Pending");
+    expect(bannerPending.getAttribute("data-source")).toBe("agent");
+    expect(screen.getByRole("button", { name: "Cancel custom moves" })).toBeTruthy();
+  });
 });

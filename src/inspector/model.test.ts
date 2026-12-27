@@ -4,7 +4,9 @@ import {
   type EntityRecord,
   buildChangedFields,
   buildEntityProposePayload,
+  cleanMemberEditsOnOrderChange,
   createDraft,
+  dependentFieldsToClear,
   fieldValuesEqual,
   parseEntityGetResponse,
   parseRecordDetail,
@@ -569,6 +571,24 @@ describe("inspector model", () => {
     const cappedErr = validateDraft(crewSchema, withOrder([0, 1, 255]), fullSpaceLimits).crew_order;
     expect(cappedErr).toContain("Free space is full");
 
+    // Below min_count uses min_count wording rather than free-space reason when min is not binding.
+    const minTwoSchema: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, min_count: 2 },
+    };
+    const belowMinErr = validateDraft(minTwoSchema, withOrder([0]), {
+      crew_size: { min: 2, max: 2, reason: "Free space is full" },
+    }).crew_order;
+    expect(belowMinErr).toBe("Needs at least 2 members");
+    expect(belowMinErr).not.toContain("Free space is full");
+
+    // When record countLimit.min is stricter than schema min_count, include its reason.
+    const strictMinErr = validateDraft(crewSchema, withOrder([0]), {
+      crew_size: { min: 2, max: 4, reason: "Scenario requires 2 members" },
+    }).crew_order;
+    expect(strictMinErr).toContain("Needs at least 2 members");
+    expect(strictMinErr).toContain("Scenario requires 2 members");
+
     // Duplicate existing source slot index refused.
     expect(validateDraft(crewSchema, withOrder([0, 0])).crew_order).toMatch(/twice|duplicate/i);
 
@@ -691,5 +711,139 @@ describe("inspector model", () => {
     expect(reverted.dirtyFields.size).toBe(0);
     expect(reverted.values.crew_0_gear).toBeUndefined();
     expect(validateDraft(schema, reverted, {}, availability)).toEqual({});
+    expect(
+      dependentFieldsToClear(availability, "has_gear", { kind: "bool", value: false }, base.fields),
+    ).toEqual(["crew_0_gear"]);
+  });
+
+  it("clears moved or removed member edits on order_field change while keeping unmoved slots", () => {
+    const u8List = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const field = (slot: number) => ({
+      name: `crew_${slot}_lvl`,
+      label: `Member ${slot + 1} level`,
+      field_type: { kind: "u8" as const },
+      constraints: { min: 1, max: 100, readonly: false },
+      display: {
+        short_label: "Level",
+        group: "Crew",
+        member: slot,
+        names: null,
+        picture: null,
+        technical: false,
+      },
+    });
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        field(0),
+        field(1),
+        field(2),
+      ],
+    };
+    const base: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1, 2),
+        crew_0_lvl: { kind: "u8", value: 10 },
+        crew_1_lvl: { kind: "u8", value: 20 },
+        crew_2_lvl: { kind: "u8", value: 30 },
+      },
+    };
+
+    // (a) Edit slot 0 then reorder [1, 0, 2] -> slot 0 & 1 cleared, slot 2 kept.
+    let d = updateDraftField(
+      createDraft(base),
+      "crew_0_lvl",
+      { kind: "u8", value: 99 },
+      {},
+      schema,
+    );
+    d = updateDraftField(d, "crew_2_lvl", { kind: "u8", value: 44 }, {}, schema);
+    d = updateDraftField(d, "crew_order", u8List(1, 0, 2), {}, schema);
+    expect(buildChangedFields(schema, d)).toEqual({
+      crew_order: u8List(1, 0, 2),
+      crew_2_lvl: { kind: "u8", value: 44 },
+    });
+
+    // (b) Edit slot 0 & middle slot 1 then remove middle slot [0, 1, 2] -> [0, 2] -> slot 0 kept, slot 1 & 2 cleared.
+    let b = updateDraftField(
+      createDraft(base),
+      "crew_0_lvl",
+      { kind: "u8", value: 15 },
+      {},
+      schema,
+    );
+    b = updateDraftField(b, "crew_1_lvl", { kind: "u8", value: 88 }, {}, schema);
+    b = updateDraftField(b, "crew_order", u8List(0, 2), {}, schema);
+    expect(buildChangedFields(schema, b)).toEqual({
+      crew_0_lvl: { kind: "u8", value: 15 },
+      crew_order: u8List(0, 2),
+    });
+
+    // (c) Add slot -> edit new slot 2 -> move new slot [0, 1, 255] -> [0, 255, 1] -> new slot edit cleared.
+    const twoBase: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1),
+        crew_0_lvl: { kind: "u8", value: 10 },
+        crew_1_lvl: { kind: "u8", value: 20 },
+      },
+    };
+    let c = updateDraftField(createDraft(twoBase), "crew_order", u8List(0, 1, 255), {}, schema);
+    c = updateDraftField(c, "crew_2_lvl", { kind: "u8", value: 77 }, {}, schema);
+    c = updateDraftField(c, "crew_order", u8List(0, 255, 1), {}, schema);
+    expect(c.values.crew_2_lvl).toBeUndefined();
+    expect(buildChangedFields(schema, c)).toEqual({
+      crew_order: u8List(0, 255, 1),
+    });
+
+    // (d) Edit slot 1 -> remove [0] -> re-add [0, 255] -> stale slot 1 edit never resurrects.
+    let r = updateDraftField(
+      createDraft(twoBase),
+      "crew_1_lvl",
+      { kind: "u8", value: 66 },
+      {},
+      schema,
+    );
+    r = updateDraftField(r, "crew_order", u8List(0), {}, schema);
+    r = updateDraftField(r, "crew_order", u8List(0, 255), {}, schema);
+    expect(buildChangedFields(schema, r)).toEqual({
+      crew_order: u8List(0, 255),
+    });
+
+    // Direct helper check on cleanMemberEditsOnOrderChange.
+    expect(cleanMemberEditsOnOrderChange(schema, u8List(0, 1, 2), u8List(0, 2))).toEqual([
+      "crew_1_lvl",
+      "crew_2_lvl",
+    ]);
   });
 });

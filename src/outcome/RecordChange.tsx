@@ -28,6 +28,7 @@ export interface RecordChangeProps
     | "source"
     | "only"
     | "locked"
+    | "onClearField"
     | "onRawError"
     | "epoch"
   > {
@@ -84,7 +85,18 @@ export function RecordChange(p: RecordChangeProps) {
     outcome ? withTitles(outcome, recordName, nameMember) : null;
   const now = titled(before.outcome);
   const next = failed === null ? titled(after?.outcome) : null;
-  const namedAs = ((changed ? next : null) ?? now)?.members ?? [];
+  const split = changed && (after !== null || failed !== null);
+  const orderField = schema.members?.order_field ?? null;
+  const orderMatchesPreview =
+    orderField === null ||
+    fieldValuesEqual(preview.edits[orderField] ?? base[orderField], values[orderField]);
+  const memberOrderApplied = Boolean(
+    split && failed === null && error === null && next !== null && orderMatchesPreview,
+  );
+  const memberAfterReady = Boolean(
+    split && failed === null && error === null && after !== null && orderMatchesPreview,
+  );
+  const namedAs = ((memberOrderApplied ? next : null) ?? now)?.members ?? [];
 
   const links: PartLinks = {
     highlight,
@@ -96,7 +108,6 @@ export function RecordChange(p: RecordChangeProps) {
       return field && !fixed ? field.label : null;
     },
   };
-  const split = changed && (after !== null || failed !== null);
   // What holds for the record is said once, as it will be when that can be shown.
   const live = split && failed === null && after ? after : before;
   // Who else changes is known without an outcome. A problem is only mended by one that lacks it.
@@ -119,17 +130,6 @@ export function RecordChange(p: RecordChangeProps) {
   if (changed && editedAt !== p.savedAt) setEditedAt(p.savedAt);
   const root = useRef<HTMLDivElement>(null);
   useMakeRoom(root, ROWS);
-
-  const orderField = schema.members?.order_field ?? null;
-  const orderMatchesPreview =
-    orderField === null ||
-    fieldValuesEqual(preview.edits[orderField] ?? base[orderField], values[orderField]);
-  const memberOrderApplied = Boolean(
-    split && failed === null && next !== null && orderMatchesPreview,
-  );
-  const memberAfterReady = Boolean(
-    split && failed === null && after !== null && orderMatchesPreview,
-  );
 
   return (
     <div
@@ -220,6 +220,7 @@ export function RecordChange(p: RecordChangeProps) {
         onJump={p.onJump}
         linkableSchemas={p.linkableSchemas}
         onChange={p.onChange}
+        onClearField={p.onClearField}
         onRawError={p.onRawError}
         epoch={p.epoch}
       />

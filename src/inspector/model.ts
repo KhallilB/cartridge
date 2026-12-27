@@ -296,6 +296,7 @@ export function validateFieldValue(
     for (let i = 0; i < v.value.length; i += 1) {
       const item = v.value[i];
       if (!ft.gapless && empty && fieldValuesEqual(item, empty)) continue;
+      if (baseItems?.some((b) => fieldValuesEqual(b, item))) continue;
       let itemBase = baseItems?.[i];
       if (ft.item_constraints.readonly && baseItems && !fieldValuesEqual(itemBase, item)) {
         const match = baseItems.find((b) => fieldValuesEqual(b, item));

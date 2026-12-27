@@ -643,4 +643,55 @@ describe("inspector model", () => {
       ),
     ).toContain("can't be changed");
   });
+
+  it("exempts unchanged loaded out-of-range list items when editing another item", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "moves",
+      label: "Moves",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "u16" },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 4,
+        empty_value: { kind: "u16", value: 0 },
+        gapless: true,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = {
+      kind: "list" as const,
+      value: [
+        { kind: "u16" as const, value: 999 },
+        { kind: "u16" as const, value: 1 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "u16", value: 999 },
+            { kind: "u16", value: 2 },
+          ],
+        },
+        base,
+      ),
+    ).toBeNull();
+    // Newly introduced out-of-range item is still refused.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "u16", value: 999 },
+            { kind: "u16", value: 500 },
+          ],
+        },
+        base,
+      ),
+    ).toContain("1 to 350");
+  });
 });

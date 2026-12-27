@@ -241,7 +241,7 @@ function applyFieldCleanups(
   }
 }
 
-function isReplacementMemberField(
+export function isReplacementMemberField(
   schema: EntitySchema | undefined,
   values: Readonly<Record<string, FieldValue>>,
   name: string,

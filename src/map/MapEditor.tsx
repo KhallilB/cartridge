@@ -9,6 +9,7 @@ import type { InspectorNotice } from "../inspector/SchemaInspector";
 import {
   cleanMemberEditsOnOrderChange,
   dependentFieldsToClear,
+  isReplacementMemberField,
   resolveEditCapability,
   validateDraft,
 } from "../inspector/model";
@@ -434,7 +435,9 @@ export function MapEditor(p: MapEditorProps) {
               if (!editCap.editable || locked) return;
               if (saveState.kind === "error") setSaveState({ kind: "idle" });
               const ref = refOf(answer);
-              const base = fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field];
+              const base = isReplacementMemberField(schema, values, field)
+                ? undefined
+                : (fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field]);
               const clearFields = [
                 ...dependentFieldsToClear(
                   answer.before.availability,

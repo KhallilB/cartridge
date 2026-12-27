@@ -5,6 +5,7 @@ import {
   cleanMemberEditsOnOrderChange,
   dependentFieldsToClear,
   fieldValuesEqual,
+  isReplacementMemberField,
   recordLabel,
   recordLabels,
   validateDraft,
@@ -288,7 +289,9 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       : suggested.map((edit, i) => ({ ...edit, fields: shown[i]?.edits ?? {} }))
     ).filter(({ fields }) => Object.keys(fields).length > 0),
     onChange: ({ key, edit, label, schema, values, preview: { before } }, field, value) => {
-      const old = before.record.fields[field];
+      const old = isReplacementMemberField(schema, values, field)
+        ? undefined
+        : before.record.fields[field];
       const name = suggestion.subject ?? label;
       const clearFields = [
         ...dependentFieldsToClear(before.availability, field, value, before.record.fields),

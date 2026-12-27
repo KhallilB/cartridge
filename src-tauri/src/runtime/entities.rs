@@ -246,6 +246,7 @@ struct EntityProposeParams {
     schema_id: String,
     entity_id: String,
     fields: BTreeMap<String, Value>,
+    replaces: Option<String>,
 }
 
 /// Values stay unread, so `read_values` can name a bad one.
@@ -264,6 +265,7 @@ struct EntityBatchProposeParams {
     request_id: String,
     expected_revision: i64,
     edits: Vec<EntityEditItem>,
+    replaces: Option<String>,
 }
 
 fn scalar_field_value_variants() -> Vec<Value> {
@@ -343,6 +345,13 @@ pub(super) fn fields_schema(at_least: usize) -> Value {
         "type": "object", "minProperties": at_least,
         "description": format!("Each value to change, by name. Send each value {VALUE_SHAPE}."),
         "additionalProperties": field_value_schema()
+    })
+}
+
+fn replaces_schema() -> Value {
+    json!({
+        "type": "string", "minLength": 1,
+        "description": "The id of a suggestion that is still waiting or has expired. This one takes its place, so the person sees only the newer one. Leave it out for a separate suggestion."
     })
 }
 
@@ -702,7 +711,8 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0}, "schema_id": {"type": "string", "minLength": 1},
-                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)
+                "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1),
+                "replaces": replaces_schema()
             }
         }),
         move |p, c| {
@@ -717,6 +727,7 @@ pub fn register_entity_commands(
                 ] {
                     require_non_empty(val, name)?;
                 }
+                r.replaces.iter().try_for_each(|id| require_non_empty(id, "replaces"))?;
                 validate_rev(Some(r.expected_revision))?;
                 if r.fields.is_empty() {
                     return Err(RuntimeError::InvalidParams(
@@ -754,6 +765,7 @@ pub fn register_entity_commands(
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
                         patch_json,
+                        replaces: r.replaces,
                     })
                     .await?;
                 to_json(&prop)
@@ -772,7 +784,8 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "minLength": 1},
                 "expected_revision": {"type": "integer", "minimum": 0},
-                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)}}}
+                "edits": {"type": "array", "minItems": 1, "maxItems": MAX_ENTITY_BATCH_EDITS, "items": {"type": "object", "additionalProperties": false, "required": ["schema_id", "entity_id", "fields"], "properties": {"schema_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "fields": fields_schema(1)}}},
+                "replaces": replaces_schema()
             }
         }),
         move |p, c| {
@@ -781,6 +794,7 @@ pub fn register_entity_commands(
                 let r: EntityBatchProposeParams = parse(p)?;
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.request_id, "request_id")?;
+                r.replaces.iter().try_for_each(|id| require_non_empty(id, "replaces"))?;
                 validate_rev(Some(r.expected_revision))?;
                 let asked = merge_edits(r.edits, false)?;
                 let version = (&*r.project_id, &*r.request_id, r.expected_revision);
@@ -810,6 +824,7 @@ pub fn register_entity_commands(
                         request_id: r.request_id,
                         expected_revision: r.expected_revision,
                         patch_json,
+                        replaces: r.replaces,
                     })
                     .await?;
                 to_json(&prop)

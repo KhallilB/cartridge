@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Profiler, StrictMode } from "react";
+import { Profiler, StrictMode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import type { EntityRecord } from "../inspector/model";
@@ -10,6 +10,8 @@ import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import { ProposalCard } from "./ProposalCard";
 import { ProposalReviewBar } from "./ProposalReviewBar";
 import { createAdjustmentStore } from "./adjustments";
+import { useHeldSuggestions } from "./useHeldSuggestions";
+import { type SuggestedRecords, useSuggestedRecords } from "./useSuggestedRecords";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -895,6 +897,55 @@ describe("the adjustment store", () => {
     expect(store.decision("p")?.kind).toBe("reject");
   });
 
+  const told = (suggestionId: string | null, ...names: string[]) => ({
+    ...{ suggestionId, schemaId: "lamps", entityId: "0" },
+    fields: names.map((name) => [name, value] as const),
+  });
+  const two = { kind: "u8", value: 2 } as const;
+
+  it("knows what a message told of a suggestion, and what changed since", () => {
+    const store = createAdjustmentStore();
+    expect(store.isUntold("p")).toBe(false);
+    store.set("p", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told(null, "glow")])(false);
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told("p", "glow")])(false);
+    expect(store.isUntold("p")).toBe(false);
+    // A later message about something else takes nothing back.
+    store.sending([])(false);
+    expect(store.isUntold("p")).toBe(false);
+    store.set("p", () => ({ "lamps:0": { glow: two } }));
+    expect(store.isUntold("p")).toBe(true);
+    store.set("p", () => ({ "lamps:0": { glow: value } }));
+    expect(store.isUntold("p")).toBe(false);
+    // Nor did it hear of a change that the message left out.
+    store.set("p", () => ({ "lamps:0": { wick: null, glow: value } }));
+    store.sending([told("p", "glow")])(false);
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told("p", "glow", "wick")])(false);
+    expect(store.isUntold("p")).toBe(false);
+    store.setHalfTyped({}, { id: "p", errors: {} });
+    expect(store.isUntold("p")).toBe(true);
+  });
+
+  it("puts the earlier copy back when a later message fails, unless it was let go of", () => {
+    const store = createAdjustmentStore();
+    const set = (to: typeof value | typeof two) =>
+      store.set("p", () => ({ "lamps:0": { glow: to } }), "EMBER");
+    set(value);
+    store.sending([told("p", "glow")])(false);
+    set(two);
+    store.sending([told("p", "glow")])(true);
+    expect(store.isUntold("p")).toBe(true);
+    set(value);
+    expect(store.isUntold("p")).toBe(false);
+    const answer = store.sending([told("p", "glow")]);
+    store.forget("p");
+    answer(true);
+    expect(store.isUntold("p")).toBe(false);
+  });
+
   it("redraws Records only for the suggestions in it", async () => {
     const { client } = makeStudio();
     const adjustments = createAdjustmentStore();
@@ -919,5 +970,151 @@ describe("the adjustment store", () => {
     expect(drawn).not.toHaveBeenCalled();
     act(() => adjustments.set("p-ember", () => ({ "lamps:0": { glow: value } }), "EMBER"));
     expect(drawn).toHaveBeenCalled();
+  });
+
+  it("notifies listeners when a failed send rolls back told", () => {
+    const store = createAdjustmentStore();
+    store.set("p", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    const answer = store.sending([told("p", "glow")]);
+    const heard = vi.fn();
+    store.subscribe(heard);
+    answer(true);
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(store.isUntold("p")).toBe(true);
+    // Rolling back again does nothing and does not notify.
+    heard.mockClear();
+    answer(true);
+    expect(heard).not.toHaveBeenCalled();
+  });
+
+  it("restores silently replaced adjustments and re-holds the suggestion when the send fails", () => {
+    const store = createAdjustmentStore();
+    store.set("p-old", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    const done = store.sending([told("p-old", "glow")]);
+    const proposals = [
+      suggest("p-old", "0", { status: "rejected", reject_reason: "replaced_by:p-new" }),
+      suggest("p-new", "0"),
+    ];
+    let shown: readonly ProposalSummary[] = [];
+    function Harness() {
+      shown = useHeldSuggestions(proposals, store, 0, {
+        id: null,
+        isChanging: () => false,
+        onNewer: () => {},
+      });
+      return null;
+    }
+    render(<Harness />);
+    // While the send is in flight, p-old is silently replaced and not listed as unsaved.
+    expect(shown.find((p) => p.id === "p-old")?.status).toBe("rejected");
+    expect(store.all().has("p-old")).toBe(false);
+
+    // When the send fails, p-old's adjustments are restored and p-old is held again.
+    act(() => done(true));
+    expect(store.all().has("p-old")).toBe(true);
+    expect(store.get("p-old")).toEqual({ "lamps:0": { glow: value } });
+    expect(store.isUntold("p-old")).toBe(true);
+    expect(shown.find((p) => p.id === "p-old")?.status).toBe("pending");
+
+    // Once a later send succeeds, the deferred snapshot is cleared and never restored.
+    const second = store.sending([told("p-old", "glow")]);
+    act(() => store.forgetReplaced("p-old"));
+    act(() => second(false));
+    act(() => second(true));
+    expect(store.all().has("p-old")).toBe(false);
+    expect(store.isUntold("p-old")).toBe(false);
+  });
+
+  it("forgets adjusted suggestions on silent replacement and notices decision end while another decides", () => {
+    const store = createAdjustmentStore();
+    store.set("p-a", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    store.sending([told("p-a", "glow")])(false);
+    const decA = store.decide("p-a", "approve");
+    const decB = store.decide("p-b", "approve");
+    expect(decA).not.toBeNull();
+    expect(decB).not.toBeNull();
+
+    const proposals = [
+      suggest("p-a", "0", { status: "rejected", reject_reason: "replaced_by:p-a2" }),
+      suggest("p-a2", "0"),
+      suggest("p-b", "1"),
+    ];
+    const onNewer = vi.fn();
+    let shown: readonly ProposalSummary[] = [];
+    function Harness() {
+      const [openId, setOpenId] = useState<string | null>("p-a");
+      shown = useHeldSuggestions(proposals, store, 0, {
+        id: openId,
+        isChanging: () => false,
+        onNewer: (next) => {
+          onNewer(next);
+          setOpenId(next);
+        },
+      });
+      return null;
+    }
+    render(<Harness />);
+    // While p-a is deciding, it stays held and is not forgotten yet.
+    expect(shown.find((p) => p.id === "p-a")?.status).toBe("pending");
+    expect(onNewer).not.toHaveBeenCalled();
+
+    // Ending p-a while p-b is STILL deciding must update useHeldSuggestions for p-a.
+    act(() => decA?.end());
+    expect(onNewer).toHaveBeenCalledWith("p-a2");
+    expect(store.all().has("p-a")).toBe(false);
+    expect(shown.find((p) => p.id === "p-a")?.status).toBe("rejected");
+    act(() => decB?.end());
+  });
+
+  it("keeps multi-record half-typed and same-tick raw errors apart in useSuggestedRecords", () => {
+    const store = createAdjustmentStore();
+    const { client } = makeStudio();
+    let api: SuggestedRecords | null = null;
+    const suggested = [
+      { schemaId: "lamps", entityId: "0", fields: { glow: value } },
+      { schemaId: "lamps", entityId: "1", fields: { glow: value } },
+    ];
+    function Harness() {
+      api = useSuggestedRecords({
+        client,
+        projectId: "one",
+        proposalId: "p-multi",
+        adjustments: store,
+        subject: "2 lamps",
+        rev: 0,
+        suggested,
+        schemas: [SCHEMA],
+        open: true,
+        asSuggested: false,
+      });
+      return null;
+    }
+    render(<Harness />);
+    const [r0, r1] = api!.records;
+    expect(r0).toBeDefined();
+    expect(r1).toBeDefined();
+
+    // Half-typed on record 0 must survive record 1 blurring (field === null).
+    act(() => api!.onHalfTyped(r0!, "glow"));
+    act(() => api!.onHalfTyped(r1!, null));
+    const entry = [...store.halfTyped().values()][0];
+    expect(entry?.errors["lamps:0"]?.glow).toBe("Half typed");
+
+    // Two same-tick onRawError calls on different records must both be kept.
+    act(() => {
+      api!.onRawError(r0!, "wick", "bad wick 0");
+      api!.onRawError(r1!, "wick", "bad wick 1");
+    });
+    const afterRaw = [...store.halfTyped().values()][0];
+    expect(afterRaw?.errors["lamps:0"]?.wick).toBe("bad wick 0");
+    expect(afterRaw?.errors["lamps:1"]?.wick).toBe("bad wick 1");
+    expect(afterRaw?.errors["lamps:0"]?.glow).toBe("Half typed");
+
+    // Clearing record 0's half-typed leaves raw errors intact.
+    act(() => api!.onHalfTyped(r0!, null));
+    const afterClear = [...store.halfTyped().values()][0];
+    expect(afterClear?.errors["lamps:0"]?.glow).toBeUndefined();
+    expect(afterClear?.errors["lamps:0"]?.wick).toBe("bad wick 0");
+    expect(afterClear?.errors["lamps:1"]?.wick).toBe("bad wick 1");
   });
 });

@@ -10,7 +10,11 @@ Check derived values in change_preview before suggesting, and mention worked-out
 Talk about what changes in the game, not bytes or addresses.
 For games without records: Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.
 Say in one sentence what will look different. Don't repeat the values on the card.
-If a note or limit applies, say so.";
+If a note or limit applies, say so.
+If the message or workspace_get has a point or a picked person, use exactly that. Don't search by name.
+Call map_look before choosing a square. Prefer open squares, and don't block a doorway.
+Put a person's place and their linked record's changes in one suggestion.
+To adjust a waiting suggestion, make a new one with replaces set to its id.";
 
 #[cfg(test)]
 mod tests {
@@ -33,7 +37,7 @@ mod tests {
 
         // Guidance stays concise and strictly game-agnostic.
         assert!(
-            GUIDANCE.lines().count() <= 12,
+            GUIDANCE.lines().count() <= 16,
             "guidance should stay concise ({} lines)",
             GUIDANCE.lines().count()
         );

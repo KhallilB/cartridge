@@ -3769,8 +3769,7 @@ names = "skills"
         rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
         rom[0xBD] = crate::homebrew_fixture::compute_header_checksum(&rom);
 
-        // Trainer 0: empty sentinel (matches signature check at 0x0400).
-        // Trainers 1..=4 cover party_flags 0, 1, 2, 3 at party offsets 0x0700, 0x0740, 0x0780, 0x07C0.
+        // Trainer 0 is the 0x0400 sentinel; trainers 1..=4 cover party_flags 0..=3 at 0x0700..=0x07C0.
         let names = ["REX", "VENA", "KORA", "NIRA"];
         for (idx, (flags, name)) in (0u8..4).zip(names).enumerate() {
             let tid = idx + 1;

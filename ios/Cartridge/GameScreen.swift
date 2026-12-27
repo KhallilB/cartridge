@@ -1,0 +1,107 @@
+import CartridgeKit
+import SwiftUI
+
+struct GameScreen: View {
+  let player: Player
+
+  var body: some View {
+    ZStack {
+      Color.black.ignoresSafeArea()
+      switch player.state {
+      case .opening: ProgressView()
+      case .noGames: Text("No games yet").font(.title2)
+      case .failed(let words):
+        VStack(spacing: 20) {
+          Text(words).multilineTextAlignment(.center)
+          Button("Try again") { Task { await player.open() } }.buttonStyle(.borderedProminent)
+        }
+        .padding(32)
+      case .open(let session, let picture): OpenGame(player: player, session: session, picture: picture)
+      }
+    }
+    .statusBarHidden()
+    // Hiding the bars as well would let one swipe leave the game.
+    .defersSystemGestures(on: .all)
+  }
+}
+
+private struct OpenGame: View {
+  let player: Player
+  let session: GameSession
+  let picture: GamePicture
+
+  var body: some View {
+    GeometryReader { room in
+      let safe = room.safeAreaInsets
+      let layout = ControllerLayout(
+        size: CGSize(
+          width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom),
+        safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
+      let isAttached = player.controllers.active != nil
+      let frame = isAttached ? layout.attachedGameFrame : layout.gameFrame
+      ZStack {
+        TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
+        GameView(picture: picture, frame: frame, report: report)
+        Group {
+          if case .paused(let reason) = session.state { paused(reason) }
+          if let notice = session.notice { news(notice).frame(maxHeight: .infinity, alignment: .top) }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .position(x: frame.midX, y: frame.midY)
+      }
+      .ignoresSafeArea()
+    }
+    .onChange(of: session.state, initial: true) {
+      player.follow()
+      if case .paused(let reason) = session.state, reason != .leftApp {
+        AccessibilityNotification.Announcement(words(reason)).post()
+      }
+    }
+    #if DEBUG
+      .overlay { PretendController() }
+    #endif
+  }
+
+  private var report: () -> String? {
+    #if DEBUG
+      { player.report }
+    #else
+      { nil }
+    #endif
+  }
+
+  private func paused(_ reason: PauseReason) -> some View {
+    VStack(spacing: 8) {
+      Text(words(reason)).font(.title3.bold())
+      Text("Tap the screen or press A to play on.").font(.subheadline)
+    }
+    .multilineTextAlignment(.center)
+    .padding()
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(.black.opacity(0.7))
+    .accessibilityElement(children: .combine)
+    .allowsHitTesting(false)
+  }
+
+  private func words(_ reason: PauseReason) -> String {
+    reason == .controllerLeft ? "Paused. Your controller disconnected." : "Paused"
+  }
+
+  private func news(_ notice: GameSession.Notice) -> some View {
+    HStack {
+      Text(words(notice)).font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
+      Button("OK") { session.dismiss(notice) }.buttonStyle(.borderedProminent)
+    }
+    .padding(12)
+    .background(.black.opacity(0.9), in: .rect(cornerRadius: 12))
+    .padding(8)
+  }
+
+  private func words(_ notice: GameSession.Notice) -> String {
+    switch notice {
+    case .saveSetAside: "Your save was damaged, so you may have lost some progress. The damaged file was kept."
+    case .momentSetAside: "The game couldn't go on from where you stopped, so it started from your last save."
+    case .notKept: "Your progress isn't being saved. This iPhone may be full."
+    }
+  }
+}

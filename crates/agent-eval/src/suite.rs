@@ -19,6 +19,7 @@ pub struct Suite {
 #[serde(rename_all = "snake_case")]
 pub enum Game {
     Practice,
+    PracticeMap,
     Homebrew,
 }
 
@@ -57,6 +58,10 @@ pub struct Task {
     #[serde(default)]
     pub setup: Vec<UserEdit>,
     pub during: Option<UserEdit>,
+    #[serde(default)]
+    pub waiting: Option<WaitingEdit>,
+    #[serde(default)]
+    pub workspace: Option<Value>,
     pub prompt: String,
     #[serde(default)]
     pub read: Vec<String>,
@@ -71,6 +76,21 @@ pub struct Task {
 #[serde(deny_unknown_fields)]
 pub struct UserEdit {
     pub trainer: String,
+    pub set: BTreeMap<String, Value>,
+}
+
+fn default_trainers() -> String {
+    "trainers".into()
+}
+
+/// A suggestion staged before the turn starts so the agent can adjust or replace it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WaitingEdit {
+    pub request_id: String,
+    #[serde(default = "default_trainers")]
+    pub schema: String,
+    pub entity: String,
     pub set: BTreeMap<String, Value>,
 }
 

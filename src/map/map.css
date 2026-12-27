@@ -72,6 +72,9 @@
   color: var(--kb-color-ring);
   cursor: pointer;
 }
+.crt-map-canvas[data-pointing="true"] {
+  cursor: crosshair;
+}
 /* Inside, as the stage would cut it off. */
 .crt-map-canvas:focus-visible {
   outline-offset: -2px;
@@ -124,6 +127,36 @@
   flex: none;
   pointer-events: auto;
 }
+/* Above the map, so it covers no square; wraps on narrow panels so notices and buttons stay visible. */
+.crt-map-points {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--crt-space-1);
+  font-size: var(--crt-text-sm);
+}
+.crt-map-points > * {
+  flex: none;
+}
+.crt-map-points > span {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.crt-map-points [data-point][data-lit] {
+  outline: 2px solid var(--kb-color-fg);
+  outline-offset: 2px;
+}
+.crt-map-menu-anchor {
+  position: fixed;
+  width: 0;
+  height: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
 .crt-map-skip {
   position: absolute;
   top: var(--crt-space-2);
@@ -164,6 +197,10 @@
 /* What gets the focus stays clear of the buttons at the end of a review. */
 .crt-map-scroll:has(.crt-map-review) {
   scroll-padding-bottom: 64px;
+}
+/* An alert or choice in the sticky footer makes it taller, so keep focused fields above it. */
+.crt-map-scroll:has(.crt-map-review .crt-proposal-foot > .crt-slim-alert) {
+  scroll-padding-bottom: 168px;
 }
 .crt-map-scroll[hidden],
 .crt-map-foot[hidden] {

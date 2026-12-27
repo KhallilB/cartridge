@@ -720,8 +720,7 @@ pub(crate) mod tests {
             &["NONE", "GUST", "SPARK", "PEBBLE", "DASH", "SHIELD", "BOLT"],
         );
 
-        // Species stats at SPECIES_STATS_AT (stride 28, count 3).
-        // Species 1 (FOXPUP): gender_ratio=127 (50/50), ability_1=1 (Swift), ability_2=2 (Guard).
+        // Species 1 (FOXPUP) at stride 28: 50/50 gender ratio, abilities Swift (1) and Guard (2).
         let sp1 = SPECIES_STATS_AT + 28;
         rom[sp1 + 16] = 127;
         rom[sp1 + 22] = 1;

@@ -370,8 +370,9 @@ Defaults: east A, south B, menu Start, options Select, l1 L, r1 R, r2 fast, l2 t
   public var speed: Int                           // 1, 2, 4
   public func leaveForeground()                   // returns after the files are written. Call it before opening the game again
   public nonisolated var framesPlayed: Int { get }
-  // From the drawing thread:
+  // From a thread that never draws:
   public nonisolated func screenRefreshed(at time: Double, interval: Double)       // wakes the game's thread
+  // From the drawing thread:
   public nonisolated func withNewestPicture(_ body: (UnsafeRawBufferPointer) -> Void)
   // From the audio thread:
   public nonisolated let sound: SoundRing }       // already stretched to the speaker's rate
@@ -400,9 +401,9 @@ Both files carry a number inside what the checksum covers, and the next one writ
 
 The first thing that can be held and played, with plain drawing.
 
-**Found:** B1 to B7. **Files:** Create `ios/Cartridge.xcodeproj` (file-system-synchronised groups), `ios/Info.plist`, `ios/Shared.xcconfig`, `ios/Cartridge/{CartridgeApp,GameScreen,GameView,TouchPad,SoundOutput}.swift`, `…/Look/{GameRenderer.swift,Game.metal.txt}`, `ios/CartridgeUITests/`, `ios/scripts/check-app.sh`.
+**Found:** B1 to B7. **Files:** Create `ios/Cartridge.xcodeproj` (file-system-synchronised groups), `ios/Info.plist`, `ios/Shared.xcconfig`, `ios/Cartridge/{CartridgeApp,GameScreen,GameView,TouchPad,SoundOutput}.swift`, `…/Look/{GameRenderer.swift,Game.metal.txt}`, `…/Pacing/ScreenWatch.swift`, `ios/CartridgeUITests/`, `ios/scripts/check-app.sh`.
 
-- [ ] **Step 1:** Create the project and app. Sharp whole-number scaling where it fits and nearest-neighbour otherwise. `AVAudioSourceNode` reads the ring. `CADisableMinimumFrameDurationOnPhone` on, system swipes deferred without hiding the overlays, screen kept awake while playing. Save when the app stops being active. Debug builds include the play-test game written by the probe, and fit its save chip and clock before loading it; release builds include none and say "No games yet".
+- [ ] **Step 1:** Create the project and app. Sharp whole-number scaling where it fits and nearest-neighbour otherwise. A plain `CADisplayLink`, on a thread that never draws, tells the session of each refresh with the link's own interval. A `CAMetalDisplayLink` on another thread only draws, so a busy graphics chip can't make the game or its sound late. `ScreenWatch` decides when both rest. `AVAudioSourceNode` reads the ring. `CADisableMinimumFrameDurationOnPhone` on, system swipes deferred without hiding the overlays, screen kept awake while playing. Save when the app stops being active. Debug builds include the play-test game written by the probe, and fit its save chip and clock before loading it; release builds include none and say "No games yet".
 - [ ] **Step 2:** UI tests on the iPhone 18 Pro simulator: holding Right moves the dot (read through a debug-only accessibility value); going to the Home screen and back continues; a pretend controller leaving pauses; a `GCVirtualController` and a typed key each move the dot. `check-app.sh` makes an unsigned release build and fails if it holds a game.
 - [ ] **Step 3:** Run `xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge -destination 'platform=iOS Simulator,name=iPhone 18 Pro'`. Expected: pass. Play it by hand in the simulator, upright and sideways.
 - [ ] **Step 4:** Commit: `feat(ios): play a game on iPhone`
@@ -474,7 +475,7 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 
 **Found:** A1, B7. **Files:** Create `ios/Cartridge/Debug/Meter.swift`, `ios/README.md`.
 
-- [ ] **Step 1:** A debug-only meter with signposts: press to picture in frames, frames repeated or skipped, ring lowest and highest, GPU time for the game and for the controller, and how long shaders take to compile at launch. It writes one summary line that can be copied. Its arithmetic is tested.
+- [ ] **Step 1:** A debug-only meter with signposts: press to picture in frames, frames repeated or skipped, the longest gap between the game's refreshes, controller frames a second beside how often sound ran dry, ring lowest and highest, GPU time for the game and for the controller, and how long shaders take to compile at launch. It writes one summary line that can be copied. Its arithmetic is tested.
 - [ ] **Step 2:** `ios/README.md`: how to build the core, run tests, add an Apple account in Xcode, set `Signing.local.xcconfig` and install on an iPhone, and what a free account limits.
 - [ ] **Step 3:** Full check: every command under "Verification" in `AGENTS.md`, `swift test`, `check-moments.sh`, and the UI tests. Record a short simulator clip of the play-test game for Khallil.
 - [ ] **Step 4: On Khallil's iPhone,** once an account is in Xcode: run `moment-probe play` in the app against a Mac's moment, then ten minutes each upright with touch and sideways with a real controller. Record the meter's line against the spec's targets, Low Power Mode, an incoming call, and pulling the controller out. Anything that misses a target is a new ticket with its number. Without an iPhone, report these as **not checked**, never as passed.

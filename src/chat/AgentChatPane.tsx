@@ -19,21 +19,22 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
-import { markKey } from "../map/look";
+import { type MapLook, markKey } from "../map/look";
 import type { MapStore } from "../map/mapStore";
+import { litPoint } from "../map/points";
 import type { ShownRecords } from "../outcome/shownRecords";
 import { isComposing, isPopupOpen } from "../shell/useShortcuts";
 import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
-import { Composer } from "./Composer";
-import { MapChip, useMapPick } from "./MapChip";
+import { Composer, type ComposerProps } from "./Composer";
+import { MapChip, inTime, readLatest, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
 import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
-import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
+import { type DraftStore, createDraftStore, joinDrafts, removePoints, tearOff } from "./draft";
 import {
   type ChatItem,
   type SuggestionPlaces,
@@ -42,6 +43,7 @@ import {
   placeSuggestions,
   withSuggestions,
 } from "./model";
+import { checkPoints, pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
@@ -74,6 +76,8 @@ export interface AgentChatPaneProps {
   readonly message?: DraftStore;
   /** The map you look at, if any. What is picked on it goes with your message. */
   readonly map?: MapStore;
+  /** Pointing on a map of this game, if it has any. */
+  readonly point?: ComposerProps["point"];
   /** What the editor on that map shows. */
   readonly onMap?: ShownRecords;
   /** Whether anything in this game can be changed. */
@@ -83,6 +87,8 @@ export interface AgentChatPaneProps {
   readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
   readonly adjustments?: AdjustmentStore;
+  /** Send was pressed, with these changes. Its answer hears whether the turn failed. */
+  readonly onSending?: (changes: readonly Changes[]) => (failed: boolean) => void;
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -194,17 +200,22 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
   const [own] = useState(createDraftStore);
-  const { get: getDraft, set: setDraft, subscribe: onDraft } = props.message ?? own;
+  const message = props.message ?? own;
+  const { get: getDraft, set: setDraft, subscribe: onDraft, box: inputRef } = message;
   const draft = useSyncExternalStore(onDraft, getDraft);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
   /** With the pick it is `about`, if any. It goes once you pick anything else. */
   const [error, setError] = useState<{ text: string; about: string | null } | null>(null);
+  const [pointWarnings, setPointWarnings] = useState<readonly string[]>([]);
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
   useEffect(() => setLive(true), []);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const points = message
+    .points()
+    .filter(({ isLoose }) => !isLoose)
+    .map((point) => pointToSend(point, schemas));
   const source = { client, projectId, headRev, schemas };
   const map = isSetUp ? props.map : undefined;
   const picked = useMapPick(source, map);
@@ -286,45 +297,80 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const send = async () => {
     const text = draft.text.trim();
     if (!agent || !text || streaming) return;
-    const sent = draft;
+    const activePoints = message.points().filter(({ isLoose }) => !isLoose);
+    const { sent, left } = tearOff(draft);
     const changed = changes.current;
     const before = lastPrompt.current;
     let isChecked = !picked?.attachment;
+    const onSent = props.onSending?.(isChecked ? [] : changed);
+    let failed = true;
     setError(null);
-    setDraft(EMPTY_DRAFT);
+    setPointWarnings([]);
+    litPoint.clearAll();
+    setDraft(left);
+    // The agent may move the map again, and a click there picks.
+    props.point?.onChange(false);
     setStreaming(true);
     toEnd();
     // Send is replaced while streaming, which would drop focus and leave Esc unheard.
     inputRef.current?.focus();
     try {
-      let { attachments } = sent;
-      if (picked?.attachment) {
+      const fetched = new Map<string, Promise<MapLook>>();
+      const readMap = (mapId: string) => {
+        const known = fetched.get(mapId);
+        if (known) return known;
+        const next = inTime(readLatest(source, mapId));
+        fetched.set(mapId, next);
+        return next;
+      };
+      const needsCheck = Boolean(picked?.attachment) || activePoints.length > 0;
+      const runChecks = async () => {
+        let about: Attachment | null = null;
+        if (picked?.attachment) {
+          about = await picked.check(readMap);
+          const { proposals, headRev } = latest.current;
+          const isWaiting = ({ suggestionId }: Changes) =>
+            suggestionId === null ||
+            proposals.some((p) => p.id === suggestionId && evaluateProposal(p, headRev).eligible);
+          if (!changed.every(isWaiting)) throw new Error(SETTLED);
+          isChecked = true;
+        }
+        const checked =
+          activePoints.length > 0
+            ? await checkPoints(activePoints, schemas, readMap)
+            : { attachments: [], warnings: [] };
+        return { about, checked };
+      };
+      let attachments = [...sent.attachments];
+      if (needsCheck) {
         const stopped = new Promise<never>((_, reject) => {
           stopCheck.current = () => reject({ code: TURN_CANCELLED, message: "Stopped" });
         });
-        const about = await Promise.race([picked.check(), stopped]).finally(() => {
+        const { about, checked } = await Promise.race([runChecks(), stopped]).finally(() => {
           stopCheck.current = null;
         });
-        const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
-        const { proposals, headRev } = latest.current;
-        const isWaiting = ({ suggestionId }: Changes) =>
-          suggestionId === null ||
-          proposals.some((p) => p.id === suggestionId && evaluateProposal(p, headRev).eligible);
-        if (!changed.every(isWaiting)) throw new Error(SETTLED);
-        attachments = [about, ...changed, ...attachments.filter(isOther)];
-        isChecked = true;
+        if (checked.warnings.length > 0) setPointWarnings(checked.warnings);
+        const rest = [...checked.attachments, ...sent.attachments];
+        if (about) {
+          const isOther = (item: Attachment) => attachmentKey(item) !== attachmentKey(about);
+          attachments = [about, ...changed, ...rest.filter(isOther)];
+        } else {
+          attachments = rest;
+        }
       }
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
+      failed = false;
     } catch (err) {
       setDraft((now) => {
-        if (now.text.trim() === "" && now.attachments.length === 0) return sent;
+        const isBlank = now.text.trim() === "" && now.attachments.length === 0;
         // Nothing else shows a message that was never recorded.
-        return lastPrompt.current > before ? now : joinDrafts(sent, now);
+        return !isBlank && lastPrompt.current > before ? now : joinDrafts(sent, now);
       });
       const { code, message } = parseErrorPayload(err);
       if (code === TURN_CANCELLED) return;
       setError({ text: message, about: isChecked ? null : subject.current });
     } finally {
+      onSent?.(failed);
       setStreaming(false);
     }
   };
@@ -429,6 +475,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             headRev={headRev}
             romSize={props.romSize}
             proposal={row.proposal}
+            proposals={proposals}
             schemas={schemas}
             checkpoints={saved.items}
             links={props.links}
@@ -560,6 +607,28 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             Go to latest
           </Button>
         )}
+        {pointWarnings.length > 0 && (
+          <SlimAlert
+            tone="warning"
+            title={
+              pointWarnings.length === 1 ? "A point wasn't sent." : "Some points weren't sent."
+            }
+            actions={
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setPointWarnings([]);
+                  inputRef.current?.focus();
+                }}
+              >
+                Dismiss
+              </Button>
+            }
+          >
+            {pointWarnings.join(" ")}
+          </SlimAlert>
+        )}
         {error && (
           <SlimAlert
             tone="danger"
@@ -589,6 +658,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           draft={draft}
           onDraftChange={setDraft}
           inputRef={inputRef}
+          point={isSetUp ? props.point : undefined}
+          points={points}
+          onRemovePoint={(n) => removePoints(message, [n])}
           picked={
             picked &&
             map &&
@@ -614,6 +686,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             agent && talked
               ? () =>
                   void attempt(async () => {
+                    setPointWarnings([]);
                     await agent.newChat(projectId);
                     inputRef.current?.focus();
                   })

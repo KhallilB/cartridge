@@ -25,6 +25,7 @@ async fn main() {
     let suite = Suite::parse(TASKS).expect("task file");
     both_agents_can_edit_through_the_connector(&suite).await;
     a_playtest_task_runs_for_outside_agents(&suite).await;
+    workspace_map_reaches_outside_agents(&suite).await;
     a_program_that_fails_is_an_error_not_a_failure(&suite).await;
     a_program_that_hangs_is_stopped(&suite).await;
     println!("outside_agent: all checks passed");
@@ -67,6 +68,25 @@ async fn a_playtest_task_runs_for_outside_agents(suite: &Suite) {
     assert!(got.tools.iter().all(|t| t.error.is_none()), "{got:?}");
 }
 
+async fn workspace_map_reaches_outside_agents(suite: &Suite) {
+    let task = suite.tasks.iter().find(|t| t.id == "T15").expect("T15");
+    let sample = task.sample.clone().expect("sample");
+    let mut calls = vec![SampleCall {
+        tool: "workspace_get".into(),
+        args: json!({}),
+    }];
+    calls.extend(sample.calls);
+    play_with(
+        &calls,
+        &sample.reply,
+        None,
+        &["Courtyard", "0:0:0", "\\\"x\\\":3", "\\\"y\\\":2", "BRAM"],
+    );
+    let got = go(suite, "T15", OutsideKind::ClaudeCode).await;
+    assert_eq!(got.outcome, Outcome::Pass, "{got:?}");
+    assert!(got.tools.iter().all(|t| t.error.is_none()), "{got:?}");
+}
+
 async fn a_program_that_fails_is_an_error_not_a_failure(suite: &Suite) {
     play(&[], "please log in", Some("exit"));
     let got = go(suite, "T02", OutsideKind::ClaudeCode).await;
@@ -92,11 +112,15 @@ async fn attempt(
 }
 
 fn play(calls: &[SampleCall], reply: &str, trouble: Option<&str>) {
+    play_with(calls, reply, trouble, &[]);
+}
+
+fn play_with(calls: &[SampleCall], reply: &str, trouble: Option<&str>, expect: &[&str]) {
     let calls: Vec<Value> = calls
         .iter()
         .map(|c| json!({ "name": c.tool, "arguments": c.args }))
         .collect();
-    let part = json!({ "calls": calls, "reply": reply, "trouble": trouble });
+    let part = json!({ "calls": calls, "reply": reply, "trouble": trouble, "expect": expect });
     std::env::set_var(PART, part.to_string().replace("{project}", PROJECT));
     std::env::set_var("CARTRIDGE_EVAL_OPENAI_KEY", "hosted-secret");
 }
@@ -153,6 +177,13 @@ fn act(part: &Value) -> ! {
     let answers = String::from_utf8(answers).expect("answers");
     if part["calls"][0]["name"] == "workspace_get" {
         assert!(answers.contains(PROJECT), "no project is open: {answers}");
+        for needle in part["expect"].as_array().into_iter().flatten() {
+            let needle = needle.as_str().expect("expect string");
+            assert!(
+                answers.contains(needle),
+                "workspace_get answer missed {needle:?}: {answers}"
+            );
+        }
     }
     println!("{reply}");
     std::process::exit(0);

@@ -13,7 +13,7 @@ use cartridge_lib::homebrew_fixture::build_homebrew_rom;
 use cartridge_lib::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use cartridge_lib::persistence::battery_saves::BatterySaveStore;
 use cartridge_lib::persistence::store::ProjectStore;
-use cartridge_lib::practice_fixture::build_practice_game;
+use cartridge_lib::practice_fixture::{build_practice_game, build_practice_game_with_map};
 use cartridge_lib::runtime::entities::AdapterCatalog;
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::register_all_commands;
@@ -24,7 +24,7 @@ use serde_json::{json, Value};
 
 use crate::grade::{grade, unclear_refusal, Fields, Observed};
 use crate::outside::Outside;
-use crate::suite::{Game, Suite, Task, UserEdit};
+use crate::suite::{Game, Suite, Task, UserEdit, WaitingEdit};
 use crate::Result;
 
 pub const PROJECT: &str = "practice-project";
@@ -102,6 +102,12 @@ pub async fn run_try(suite: &Suite, task: &Task, agent: &Agent) -> Result<Try> {
     for edit in &task.setup {
         bench.edit_as_user(edit).await?;
     }
+    if let Some(wait) = &task.waiting {
+        bench.stage_waiting(wait).await?;
+    }
+    if let Some(ws) = &task.workspace {
+        bench.sync_workspace(ws).await?;
+    }
     let before = bench.fields().await.unwrap_or_default();
     let log = Arc::new(Mutex::new(Vec::new()));
     let commands = bench.recorded(task.during.clone(), Arc::clone(&log))?;
@@ -118,7 +124,9 @@ pub async fn run_try(suite: &Suite, task: &Task, agent: &Agent) -> Result<Try> {
                 host.send_message(message).await.map(|reply| reply.content)
             }
             Agent::Outside(outside) => {
-                let server = bench.serve(dir.path(), commands).await?;
+                let server = bench
+                    .serve(dir.path(), commands, task.workspace.as_ref())
+                    .await?;
                 let answer = outside.ask(dir.path(), server.manifest_path(), &task.prompt);
                 answer.await.map_err(AgentError::Internal)
             }
@@ -172,10 +180,10 @@ struct Bench {
 
 impl Bench {
     async fn open(dir: &std::path::Path, game: Game) -> Result<Self> {
-        let (practice, adapter) = build_practice_game();
-        let rom = match game {
-            Game::Practice => practice,
-            Game::Homebrew => build_homebrew_rom(),
+        let (rom, adapter) = match game {
+            Game::Practice => build_practice_game(),
+            Game::PracticeMap => build_practice_game_with_map(),
+            Game::Homebrew => (build_homebrew_rom(), build_practice_game().1),
         };
         let events = EventBus::default();
         let rule = Arc::new(MustOpen(Arc::new(GbaPlatformAdapter::new())));
@@ -282,12 +290,15 @@ impl Bench {
         &self,
         dir: &std::path::Path,
         commands: Arc<CommandRegistry>,
+        workspace: Option<&Value>,
     ) -> std::result::Result<McpServerHandle, AgentError> {
-        let open = json!({ "active_project_id": PROJECT });
-        self.commands
-            .dispatch("workspace_state_sync", open, &self.user)
-            .await
-            .map_err(|e| AgentError::Internal(text(e)))?;
+        if workspace.is_none() {
+            let open = json!({ "active_project_id": PROJECT });
+            self.commands
+                .dispatch("workspace_state_sync", open, &self.user)
+                .await
+                .map_err(|e| AgentError::Internal(text(e)))?;
+        }
         start_mcp_server(
             McpConfig::new(dir.to_owned()),
             commands,
@@ -331,6 +342,43 @@ impl Bench {
         Ok(())
     }
 
+    async fn sync_workspace(&self, workspace: &Value) -> Result<()> {
+        let mut params = workspace.clone();
+        if let Some(obj) = params.as_object_mut() {
+            obj.entry("active_project_id".to_owned())
+                .or_insert_with(|| PROJECT.into());
+        }
+        self.commands
+            .dispatch("workspace_state_sync", params, &self.user)
+            .await
+            .map_err(|e| format!("workspace_state_sync: {e}"))?;
+        Ok(())
+    }
+
+    async fn stage_waiting(&self, edit: &WaitingEdit) -> Result<()> {
+        let version = self.version.load(Ordering::SeqCst);
+        let target = json!({ "schema_id": edit.schema, "entity_id": edit.entity });
+        let current = self.call("entity_get", target).await?;
+        let mut fields = serde_json::Map::new();
+        for (name, value) in &edit.set {
+            let mut field = current["record"]["fields"][name].clone();
+            if field.is_null() {
+                return Err(format!(
+                    "{} {} has no field {name}",
+                    edit.schema, edit.entity
+                ));
+            }
+            field["value"] = value.clone();
+            fields.insert(name.clone(), field);
+        }
+        let proposal = json!({
+            "request_id": edit.request_id, "expected_revision": version,
+            "schema_id": edit.schema, "entity_id": edit.entity, "fields": fields,
+        });
+        self.call("entity_propose", proposal).await?;
+        Ok(())
+    }
+
     async fn fields(&self) -> Result<Fields> {
         let found = self
             .call(
@@ -345,6 +393,22 @@ impl Bench {
             let got = self.call("entity_get", target).await?;
             for (name, field) in got["record"]["fields"].as_object().into_iter().flatten() {
                 all.insert(format!("{id}.{name}"), field["value"].clone());
+            }
+        }
+        if let Ok(people) = self
+            .call(
+                "entity_search",
+                json!({ "schema_id": "map_events", "limit": 100 }),
+            )
+            .await
+        {
+            for item in people["items"].as_array().into_iter().flatten() {
+                let id = item["id"].as_str().unwrap_or_default();
+                let target = json!({ "schema_id": "map_events", "entity_id": id });
+                let got = self.call("entity_get", target).await?;
+                for (name, field) in got["record"]["fields"].as_object().into_iter().flatten() {
+                    all.insert(format!("map_events.{id}.{name}"), field["value"].clone());
+                }
             }
         }
         Ok(all)

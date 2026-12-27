@@ -34,6 +34,10 @@
     }
 
     private func arrived(_ controller: GCController) {
+      #if targetEnvironment(simulator)
+        // The simulator always lists one, though nothing is plugged in.
+        if controller.vendorName == "Gamepad" { return }
+      #endif
       guard let gamepad = controller.extendedGamepad, seen[ObjectIdentifier(controller)] == nil else { return }
       let id = nextId
       nextId += 1

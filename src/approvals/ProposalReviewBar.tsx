@@ -25,7 +25,10 @@ export interface ProposalReviewBarProps extends CardProps {
   /** Every kind, to label a suggestion's other records. */
   readonly schemas?: readonly EntitySchema[];
   readonly proposals: readonly ProposalSummary[];
-  readonly onBeforeApprove?: (proposalId: string, run: () => void) => void;
+  readonly onBeforeApprove?: (
+    proposalId: string,
+    ...asks: Parameters<NonNullable<ProposalCardProps["onBeforeApprove"]>>
+  ) => void;
 }
 
 const editsOf = (patchJson: string) => recordEditsIn(parseProposalPayload(patchJson));
@@ -87,7 +90,7 @@ export function ProposalReviewBar(props: ProposalReviewBarProps) {
           schemas={known}
           openRecord={record}
           onInUse={onInUse}
-          onBeforeApprove={onBeforeApprove && ((run) => onBeforeApprove(proposal.id, run))}
+          onBeforeApprove={onBeforeApprove && ((...asks) => onBeforeApprove(proposal.id, ...asks))}
         />
       ))}
     </Waiting>

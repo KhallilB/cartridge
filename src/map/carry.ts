@@ -153,6 +153,10 @@ export function watchPress(
   window.addEventListener("blur", cancel);
   return {
     cancel,
+    /** The same, and a press that hasn't moved yet is no click any more. */
+    end: () => {
+      if (press) end();
+    },
     /** Whether the click that just came ends a drag, or began somewhere else. */
     wasDrag: (at: Point) => wasDrag || (began !== null && !isClick(began, at)),
     stop() {

@@ -65,3 +65,37 @@ jobs:
         run: swift test --package-path ios/CartridgeKit --sanitize=thread --filter 'Pacing|Session'
       - name: A running game moves between desktop and iPhone
         run: CARTRIDGE_PROBE_ALL=1 ios/scripts/check-moments.sh
+
+  app:
+    name: App Tests
+    # The only runners with Xcode 27 and its iPhones. They queue often, so a full run on a Mac here also counts.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    env:
+      SIMULATOR: ${{ vars.CARTRIDGE_SIMULATOR || 'iPhone 18 Pro' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install the Rust version in rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@v2
+      - name: Provision cmake & libclang
+        run: |
+          brew install cmake llvm
+          echo "LIBCLANG_PATH=$(brew --prefix llvm)/lib" >> "$GITHUB_ENV"
+      - name: Build the emulator
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          for t in cargo rustc rustup; do [ -x "$HOME/.cargo/bin/$t" ] || ln -sf "$(command -v "$t")" "$HOME/.cargo/bin/$t"; done
+          ios/scripts/build-core.sh
+      - name: Play it
+        run: |
+          xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge \
+            -destination "platform=iOS Simulator,name=$SIMULATOR" -derivedDataPath ios/build/app
+      - name: A release holds no game
+        run: |
+          ios/scripts/check-app.sh
+          said=$(ios/scripts/check-app.sh ios/build/app/Build/Products/Debug-iphonesimulator/Cartridge.app 2>&1) && exit 1
+          echo "$said"
+          grep -q "a game is in" <<<"$said"

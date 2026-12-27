@@ -542,6 +542,40 @@ describe("AgentChatPane", () => {
     expect(input.value).toBe("Keep this prompt");
   });
 
+  it("restores sent text cleanly via joinDrafts when sending fails with an empty box", async () => {
+    const fail = { reject: (_err: unknown) => {} };
+    const agent = makeAgent({
+      sendMessage: vi.fn(
+        () =>
+          new Promise<AgentTurnReply>((_resolve, reject) => {
+            fail.reject = reject;
+          }),
+      ),
+    });
+    const client = makeClient(agent);
+    const pane = (activity: readonly StudioEvent[]) => (
+      <AgentChatPane
+        client={client}
+        projectId="proj-1"
+        headRev={1}
+        activity={activity}
+        proposals={[]}
+      />
+    );
+    const { rerender } = render(pane([]));
+    const input = screen.getByLabelText("Message") as HTMLTextAreaElement;
+    fireEvent.change(input, { target: { value: "Keep this prompt" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    expect(input.value).toBe("");
+    // Even after the prompt event was recorded, an empty box gets the sent text back cleanly.
+    rerender(pane([ev(1, "agent.prompt", { turn_id: "t1", text: "Keep this prompt" })]));
+    await act(async () => {
+      fail.reject({ code: "NETWORK", message: "offline" });
+    });
+    expect(await screen.findByRole("alert")).toBeTruthy();
+    expect(input.value).toBe("Keep this prompt");
+  });
+
   it("offers starters in an empty chat, and puts the chosen one in the message box", () => {
     const agent = makeAgent();
     render(
@@ -709,6 +743,27 @@ describe("AgentChatPane", () => {
     );
     expect(await screen.findByText(/approved with your edits/)).toBeTruthy();
     expect(screen.getByRole("article", { name: /stats e1/ }).textContent).toContain("Approved");
+  });
+
+  it("folds a replaced suggestion to one line and keeps the newer one's card", async () => {
+    const old = makeProp("prop-1", "e1", 9);
+    render(
+      <AgentChatPane
+        client={makeClient(makeAgent())}
+        projectId="proj-1"
+        headRev={1}
+        activity={[
+          ev(1, "proposal.created", { proposal_id: "prop-1" }),
+          ev(2, "proposal.created", { proposal_id: "prop-2" }),
+        ]}
+        proposals={[
+          { ...old, status: "rejected", reject_reason: "replaced_by:prop-2" },
+          makeProp("prop-2", "e1", 12),
+        ]}
+      />,
+    );
+    expect(await screen.findByText("Replaced by a newer suggestion")).toBeTruthy();
+    expect(screen.getAllByRole("article")).toHaveLength(1);
   });
 
   const RECORD = makeProp("prop-1", "e1", 42);

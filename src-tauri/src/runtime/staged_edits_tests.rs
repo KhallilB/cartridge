@@ -190,6 +190,7 @@ async fn a_game_an_earlier_change_broke_points_an_agent_back_to_a_good_version()
         request_id: "breaks".into(),
         expected_revision: 0,
         patch_json: r#"{"kind":"byte_patches","patches":[{"offset":1,"bytes":[7]}]}"#.into(),
+        replaces: None,
     };
     let writer = &studio.ctx.writer;
     writer.propose(draft).await.expect("propose");

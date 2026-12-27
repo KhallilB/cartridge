@@ -13,10 +13,11 @@ import {
 import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { ReviewedOnMap } from "./approvals/reviewedOnMap";
+import { useHeldSuggestions } from "./approvals/useHeldSuggestions";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
-import { createDraftStore } from "./chat/draft";
+import { createDraftStore, mapPoints } from "./chat/draft";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
 import { recordsRead } from "./emulator/controller/agentWork";
@@ -30,13 +31,14 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import type { AgentStatus } from "./ipc/types";
+import type { AgentStatus, ProposalSummary, WorkspaceMap, WorkspacePoint } from "./ipc/types";
 import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer, type MapViewerProps } from "./map/MapViewer";
-import { type MapLook, refKey } from "./map/look";
+import { lostOnApprove } from "./map/draftEdits";
+import { type MapLook, markKey, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
 import { usePointerNear } from "./map/usePointerNear";
@@ -62,6 +64,8 @@ import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
 export const APP_TITLE = "Cartridge";
 
 type Overlay = "palette" | "open" | "new" | "agents" | "inside" | null;
+
+const NO_PROPOSALS: readonly ProposalSummary[] = [];
 
 export interface AppProps {
   readonly client?: StudioClient;
@@ -110,8 +114,9 @@ export function App({
   const message = useMemo(createDraftStore, [targetProjectId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
-  const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
-    unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits(
+    () => unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+    (after) => lostOnApprove(heldMap.store.getSnapshot().draft, after, ready?.schemas ?? []),
   );
   // Read through a ref, as a new `canFollow` would start the studio store again.
   const [shownOnMap] = useState(createShownRecords);
@@ -141,6 +146,7 @@ export function App({
       run();
     }, focusAfter);
   });
+  const { wide } = layout;
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
@@ -159,8 +165,8 @@ export function App({
     [],
   );
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
-  const project = ready?.project.project;
+  const connected = state.connection.status === "ready" ? state.connection : null;
+  const project = connected?.project.project;
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
   const [views, setViews] = useToolViews(projectId);
@@ -168,6 +174,13 @@ export function App({
   // Another project starts on its own first map.
   if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
   mapStore.current = heldMap.store;
+  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const proposals = useHeldSuggestions(connected?.proposals ?? NO_PROPOSALS, adjustments, headRev, {
+    id: reviewed,
+    isChanging: () => heldMap.store.getSnapshot().carried,
+    onNewer: (proposalId) => heldMap.store.dispatch({ type: "takeNewer", proposalId }),
+  });
+  const ready = useMemo(() => connected && { ...connected, proposals }, [connected, proposals]);
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -190,26 +203,83 @@ export function App({
 
   const { selection } = state;
   const activePane = atLibrary ? "library" : layout.drawerOpen ? PANE_NAMES[layout.tool] : "chat";
+  const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
+  const openMapId = useMapState(heldMap.store, (map) => map.mapId);
+  const mapPick = useMapState(heldMap.store, (map) => map.pick);
+  const isMapDragging = useMapState(heldMap.store, (map) => map.drag !== null || map.carried);
+  const activePoints = useSyncExternalStore(message.subscribe, message.points, message.points);
+  const [lastMapLook, setLastMapLook] = useState<{
+    readonly projectId: string | undefined;
+    readonly look: MapLook | null;
+  }>({ projectId: undefined, look: null });
+  const onMapLook = useCallback(
+    (look: MapLook) => {
+      setLastMapLook((prev) =>
+        prev.projectId === projectId && prev.look === look ? prev : { projectId, look },
+      );
+    },
+    [projectId],
+  );
+  const workspaceMap = useMemo<WorkspaceMap | null>(() => {
+    if (!hasMaps) return null;
+    const mapId = openMapId ?? activePoints[0]?.mapId ?? null;
+    if (mapId === null) return null;
+    const look =
+      lastMapLook.projectId === projectId && lastMapLook.look?.map.id === mapId
+        ? lastMapLook.look
+        : null;
+    const name =
+      look?.name.trim() || activePoints.find((p) => p.mapId === mapId)?.mapName.trim() || mapId;
+    const pickedMark =
+      mapPick && mapPick.mapId === mapId
+        ? look?.marks.find((mark) => markKey(mark) === mapPick.key)
+        : undefined;
+    const picked = pickedMark?.record
+      ? { schema_id: pickedMark.record.schema_id, entity_id: pickedMark.record.id }
+      : null;
+    const pts = activePoints.map(
+      (pt): WorkspacePoint => ({
+        n: pt.n,
+        map_id: pt.mapId,
+        x: pt.at.x,
+        y: pt.at.y,
+        ...(pt.to ? { to: [pt.to.x, pt.to.y] as const } : {}),
+        ...(pt.record
+          ? { entity: { schema_id: pt.record.schema_id, entity_id: pt.record.id } }
+          : {}),
+      }),
+    );
+    return { map_id: mapId, name, picked, points: pts };
+  }, [hasMaps, openMapId, activePoints, lastMapLook, projectId, mapPick]);
+  const lastSynced = useRef<{ readonly client: StudioClient; readonly json: string } | null>(null);
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
       if (client.mode !== "tauri") return;
-      const current = activeProjectId !== null && activeProjectId === projectId ? selection : null;
-      void syncWorkspaceState(client, {
+      const isCurrent = activeProjectId !== null && activeProjectId === projectId;
+      const current = isCurrent ? selection : null;
+      const payload = {
         active_project_id: activeProjectId,
         active_pane: activePane,
         selected_entity: current && { schema_id: current.schemaId, entity_id: current.entityId },
+        map: isCurrent ? workspaceMap : null,
         emulator_status: null,
         human_takeover: false,
-      }).catch(() => {});
+      };
+      const json = JSON.stringify(payload);
+      if (lastSynced.current?.client === client && lastSynced.current.json === json) return;
+      lastSynced.current = { client, json };
+      void syncWorkspaceState(client, payload).catch(() => {});
     },
-    [activePane, client, projectId, selection],
+    [activePane, client, projectId, selection, workspaceMap],
   );
   useEffect(() => {
-    if (targetProjectId) syncWorkspace(targetProjectId);
-  }, [syncWorkspace, targetProjectId]);
+    if (targetProjectId && !isMapDragging) syncWorkspace(targetProjectId);
+  }, [syncWorkspace, targetProjectId, isMapDragging]);
 
   const { agent } = client;
+  const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const points = useMemo(() => mapPoints(message, { isLoose: !isSetUp }), [message, isSetUp]);
   const isReady = ready !== null;
   useEffect(() => {
     if (!agent || !isReady) return;
@@ -263,7 +333,7 @@ export function App({
     pickDestination: pickPatchDestination,
   });
 
-  const { openTool, wide } = layout;
+  const { openTool } = layout;
   const { agentPane, agentWants } = state;
   const isPointed = useMapState(heldMap.store, (map) => map.near && agentWants !== null);
   const isOnMap = layout.drawerOpen && layout.tool === "map";
@@ -309,7 +379,6 @@ export function App({
     },
     [openTool, setViews],
   );
-  const hasMaps = ready?.project.capabilities.some((c) => c.kind === "map_view" && c.available);
   const goToMap = useCallback(
     (mapId: string, act: (map: MapStore) => void) => {
       const map = heldMap.store;
@@ -398,9 +467,50 @@ export function App({
   }, [canFill, heldMap]);
   // Nothing else could approve it while its other cards are folded.
   useLayoutEffect(() => {
-    if (!isMapShown) heldMap.store.dispatch({ type: "closeReview" });
+    if (isMapShown) return;
+    heldMap.store.dispatch({ type: "closeReview" });
+    heldMap.store.dispatch({ type: "stopPointing" });
   }, [isMapShown, heldMap]);
-  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const isPointing = useMapState(heldMap.store, (map) => map.pointing);
+  const mapOffReason = useMapState(heldMap.store, (map) => map.unpointableReason);
+  const isBoxShown = (wide || isFull) && !showLibrary;
+  const point = {
+    isOn: isPointing,
+    offReason: isMapShown ? (mapOffReason ?? undefined) : undefined,
+    onChange: (on: boolean) => {
+      const start = () => heldMap.store.dispatch({ type: "startPointing" });
+      if (on) openTool("map", { focus: true, onShow: start });
+      else heldMap.store.dispatch({ type: "stopPointing" });
+    },
+  };
+  const focusBoxWhenShown = useRef(false);
+  const isBoxVisible = (isBoxShown || !layout.drawerOpen) && !showLibrary;
+  useEffect(() => {
+    if (!focusBoxWhenShown.current) return;
+    if (isBoxVisible) {
+      focusBoxWhenShown.current = false;
+      message.box.current?.focus();
+    } else if (!discardQuestion.open) {
+      focusBoxWhenShown.current = false;
+    }
+  }, [isBoxVisible, discardQuestion.open, message]);
+  const toMessage = () => {
+    point.onChange(false);
+    // Closing the panel over the message gives it the keyboard, unless it has to ask first.
+    if (isBoxShown) message.box.current?.focus();
+    else {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
+  };
+  const revealMessageForMenu = () => {
+    point.onChange(false);
+    // When already in view, MapContextMenu's finalFocus focuses the box after the menu closes.
+    if (!isBoxShown) {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
+  };
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.
@@ -549,12 +659,14 @@ export function App({
                   agentStatus={agentStatus}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
+                  point={hasMaps ? point : undefined}
                   onMap={shownOnMap}
                   canEdit={can("entity_edit")}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}
                   adjustments={adjustments}
+                  onSending={adjustments.sending}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}
@@ -598,10 +710,22 @@ export function App({
                   onNotify={notify}
                   onSelectLinkedEntity={openEntity}
                   openLook={openLook}
+                  onMapLook={onMapLook}
                   isFollowed={state.followAgent}
                   activity={state.activity}
                   proposals={ready.proposals}
                   adjustments={adjustments}
+                  points={points}
+                  pointsBack={
+                    isSetUp
+                      ? { label: isBoxShown ? "Done" : "Back to message", run: toMessage }
+                      : undefined
+                  }
+                  askAbout={
+                    isSetUp
+                      ? { reveal: revealMessageForMenu, focusRef: message.box, isBoxShown }
+                      : undefined
+                  }
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

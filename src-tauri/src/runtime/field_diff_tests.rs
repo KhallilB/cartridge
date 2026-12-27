@@ -99,6 +99,7 @@ impl Studio {
             request_id: id.clone(),
             expected_revision: self.head,
             patch_json: payload.to_string(),
+            replaces: None,
         };
         let writer = &self.ctx.writer;
         let staged = writer.propose_patches(draft, patches).await;

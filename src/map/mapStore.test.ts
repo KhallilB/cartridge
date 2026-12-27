@@ -37,9 +37,13 @@ const open: MapState = {
   agentDue: true,
   agentAway: true,
   review: null,
+  pointing: false,
+  unpointableReason: null,
+  askSeq: 0,
   shows: null,
   over: true,
   near: true,
+  carried: false,
 };
 const whole = {
   follow: "whole",
@@ -48,6 +52,7 @@ const whole = {
   draft: [],
   discards: 0,
   saved: null,
+  carried: false,
   drag: null,
   full: false,
   showing: "after",
@@ -60,6 +65,9 @@ const whole = {
   agentDue: false,
   agentAway: false,
   review: null,
+  pointing: false,
+  unpointableReason: null,
+  askSeq: 0,
   shows: null,
   over: false,
   near: true,
@@ -376,6 +384,54 @@ describe("createMapStore", () => {
   });
 });
 
+describe("pointing", () => {
+  const drag = { key: bram.key, from: { x: 1, y: 1 }, to: { x: 2, y: 1 } };
+  const start = { type: "startPointing" } as const;
+
+  it("goes on in another map, and holds off the agent", () => {
+    const now = mapReducer(open, start);
+    expect([now.pointing, now.pick, now.agentDue, mapBusy(now)]).toEqual([true, bram, false, true]);
+    expect(mapReducer(now, { type: "openMap", mapId: "hold" }).pointing).toBe(true);
+    expect(mapReducer(now, start)).toBe(now);
+    const after = mapReducer(now, { type: "stopPointing" });
+    expect([after.pointing, mapBusy(after)]).toEqual([false, false]);
+    expect(mapReducer(after, { type: "stopPointing" })).toBe(after);
+  });
+
+  it("puts back who is dragged, but not who was dropped and is still being read", () => {
+    expect(mapReducer({ ...open, drag }, start).drag).toBeNull();
+    const dropped = { ...drag, dropped: true };
+    expect(mapReducer({ ...open, drag: dropped }, start).drag).toBe(dropped);
+  });
+
+  it("ends with Escape after a drag, and before a review, the full window and the pick", () => {
+    const steps = [];
+    let now: MapState = { ...open, drag, pointing: true, full: true, review: { proposalId: "a" } };
+    for (let step = escapeStep(now); step; step = escapeStep(now)) {
+      steps.push(step.type);
+      now = mapReducer(now, step);
+    }
+    expect(steps).toEqual(["dragCancel", "stopPointing", "closeReview", "fill", "clearPick"]);
+  });
+
+  it("exits pointing and blocks startPointing while the open map is unpointable", () => {
+    const on = mapReducer(open, start);
+    expect(on.pointing).toBe(true);
+    const reason = "What is on this map can't be read";
+    const off = mapReducer(on, { type: "setUnpointable", reason });
+    expect([off.pointing, off.unpointableReason, mapBusy(off)]).toEqual([false, reason, false]);
+    expect(mapReducer(off, { type: "setUnpointable", reason })).toBe(off);
+    expect(mapReducer(off, start)).toBe(off);
+    // Opening another map clears unpointableReason and keeps pointing off.
+    const nextMap = mapReducer(off, { type: "openMap", mapId: "hold" });
+    expect([nextMap.pointing, nextMap.unpointableReason]).toEqual([false, null]);
+    // Clearing unpointableReason allows startPointing again.
+    const ready = mapReducer(off, { type: "setUnpointable", reason: null });
+    expect([ready.pointing, ready.unpointableReason]).toEqual([false, null]);
+    expect(mapReducer(ready, start).pointing).toBe(true);
+  });
+});
+
 describe("full window", () => {
   const state = { ...open, full: true };
 
@@ -416,6 +472,23 @@ describe("a review", () => {
     return store;
   };
   const open = { type: "openReview", proposalId: "a" } as const;
+
+  it("goes on with a newer suggestion about the same person, and still leads back to your pick", () => {
+    const store = start();
+    const { pick } = store.getSnapshot();
+    const closed = store.getSnapshot();
+    store.dispatch({ type: "takeNewer", proposalId: "b" });
+    expect(store.getSnapshot()).toBe(closed);
+    store.dispatch(open);
+    store.dispatch({ type: "reviewPerson", person: "people:2", mapId: "cellar" });
+    store.dispatch({ type: "takeNewer", proposalId: "b" });
+    expect(store.getSnapshot()).toMatchObject({
+      mapId: "cellar",
+      review: { proposalId: "b", person: "people:2", stepped: true, isNewer: true, away: pick },
+    });
+    store.dispatch({ type: "closeReview" });
+    expect(store.getSnapshot()).toMatchObject({ mapId: "deck", pick: { key: pick?.key } });
+  });
 
   it("goes to someone on another map and back with your pick, your changes and Follow change", () => {
     const store = start();

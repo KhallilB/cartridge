@@ -9,6 +9,8 @@ import {
   createPreviewStudioClient,
 } from "./ipc/client";
 import type { ProjectSnapshot, ProposalSummary } from "./ipc/types";
+import { stubStageSize } from "./testing/fakeStage";
+import { FAKE_PROJECT_ID, createFakeStudio } from "./testing/fakeStudio";
 
 beforeEach(() => {
   window.innerWidth = 1440;
@@ -429,5 +431,239 @@ describe("the browser preview's suggestion", () => {
     // The card in Records is gone, so focus goes to what is left there.
     const status = within(screen.getByRole("form")).getByText("No changes");
     await waitFor(() => expect(document.activeElement).toBe(status));
+  });
+});
+
+describe("outside agent map state", () => {
+  function mapDesktopApp({ blankMapName = false } = {}) {
+    stubStageSize(400, 300);
+    const capabilities = (["map_view", "entity_read", "entity_edit"] as const).map((kind) => ({
+      kind,
+      available: true,
+      reason: null,
+    }));
+    const studio = createFakeStudio({ mode: "tauri", capabilities, configured: true });
+    const synced: Record<string, unknown>[] = [];
+    const invoke = studio.client.invokeCommand;
+    studio.client.invokeCommand = async (name, params) => {
+      if (name === "workspace_state_sync") {
+        synced.push(params);
+        return { ok: true };
+      }
+      if (name === "project_list") {
+        const snap = (await invoke("project_get", {})) as ProjectSnapshot;
+        const layer = { layer: 2, profile_id: null, profile_title: null, downgrade_reason: null };
+        const base = { ...snap.project, created_at: 1, header: snap.header, ...layer };
+        return { items: [base, { ...base, id: "other", title: "Other" }], next_offset: null };
+      }
+      if (name === "rom_library_list") return { items: [], next_offset: null };
+      if ((name === "project_open" || name === "project_get") && params.project_id === "other") {
+        const snap = (await invoke("project_get", {})) as ProjectSnapshot;
+        return { ...snap, project: { ...snap.project, id: "other", title: "Other" } };
+      }
+      const res = await invoke(name, params);
+      if (blankMapName && name === "map_look" && res && typeof res === "object" && "look" in res) {
+        const look = (res as { look: Record<string, unknown> }).look;
+        return { ...res, look: { ...look, name: "   " } };
+      }
+      return res;
+    };
+    return { client: studio.client, synced };
+  }
+
+  const mapCanvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+  const squarePos = (x: number, y: number) => {
+    const style = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
+    const [ox = 0, oy = 0, zoom = 1] = style.match(/-?[\d.]+/g)?.map(Number) ?? [];
+    const box = zoom * 16;
+    return { clientX: ox + (x + 0.5) * box, clientY: oy + (y + 0.5) * box };
+  };
+
+  it("sends the map to outside agents when a point changes", async () => {
+    const { client, synced } = mapDesktopApp();
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+
+    const tools = within(screen.getByRole("navigation", { name: "Tools" }));
+    fireEvent.click(tools.getByRole("button", { name: "Map" }));
+    await waitFor(() =>
+      expect(document.querySelector('.crt-map-mark[aria-label^="MOSS WARDEN"]')).toBeTruthy(),
+    );
+
+    // Picking a person reports map.picked without setting selected_entity.
+    fireEvent.click(
+      document.querySelector('.crt-map-mark[aria-label^="MOSS WARDEN"]') as HTMLElement,
+    );
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "Lower Stair",
+        picked: { schema_id: "people", entity_id: "lower:1" },
+        points: [],
+      }),
+    );
+    expect(synced.at(-1)?.selected_entity).toBeNull();
+
+    // Placing a point sends map.points to outside agents.
+    const bar = within(document.querySelector(".crt-map-viewer > .crt-map-toolbar") as HTMLElement);
+    fireEvent.click(bar.getByRole("button", { name: "Point" }));
+    const at = squarePos(4, 4);
+    fireEvent.pointerDown(mapCanvas(), { ...at, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerUp(mapCanvas(), { ...at, pointerId: 1, button: 0, buttons: 0 });
+    fireEvent.click(mapCanvas(), { ...at, detail: 1 });
+
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "Lower Stair",
+        picked: { schema_id: "people", entity_id: "lower:1" },
+        points: [{ n: 1, map_id: "lower", x: 4, y: 4 }],
+      }),
+    );
+
+    // Removing the point updates outside agents back to empty points.
+    const pointsBar = within(document.querySelector(".crt-map-points") as HTMLElement);
+    fireEvent.click(pointsBar.getByRole("button", { name: /^Remove ①/ }));
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "Lower Stair",
+        picked: { schema_id: "people", entity_id: "lower:1" },
+        points: [],
+      }),
+    );
+  });
+
+  it("sends nothing during a drag", async () => {
+    const { client, synced } = mapDesktopApp();
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+
+    const tools = within(screen.getByRole("navigation", { name: "Tools" }));
+    fireEvent.click(tools.getByRole("button", { name: "Map" }));
+    await waitFor(() =>
+      expect(document.querySelector('.crt-map-mark[aria-label^="MOSS WARDEN"]')).toBeTruthy(),
+    );
+
+    // Wait for initial map sync to settle before starting a drag on an unpicked person.
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "Lower Stair",
+        picked: null,
+        points: [],
+      }),
+    );
+    const beforeDrag = synced.length;
+
+    // Dragging an unpicked person picks at drag start, so nothing may sync while active.
+    const from = squarePos(2, 4);
+    const mid = squarePos(3, 4);
+    const to = squarePos(4, 4);
+    fireEvent.pointerDown(mapCanvas(), { ...from, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerMove(mapCanvas(), { ...mid, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerMove(mapCanvas(), { ...to, pointerId: 1, button: 0, buttons: 1 });
+    await act(async () => {});
+    expect(synced.length).toBe(beforeDrag);
+
+    // Dropping ends the drag and now reports the picked person.
+    fireEvent.pointerUp(mapCanvas(), { ...to, pointerId: 1, button: 0, buttons: 0 });
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "Lower Stair",
+        picked: { schema_id: "people", entity_id: "lower:1" },
+        points: [],
+      }),
+    );
+
+    // Camera zoom and pan never send workspace updates.
+    const beforeCamera = synced.length;
+    const bar = within(document.querySelector(".crt-map-viewer > .crt-map-toolbar") as HTMLElement);
+    fireEvent.click(bar.getByRole("button", { name: "Zoom in" }));
+    fireEvent.wheel(mapCanvas(), { deltaX: 24, deltaY: 16 });
+    await act(async () => {});
+    expect(synced.length).toBe(beforeCamera);
+  });
+
+  it("sends person points, area points after drag, trimmed names, and clears on project switch", async () => {
+    const { client, synced } = mapDesktopApp({ blankMapName: true });
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+
+    const tools = within(screen.getByRole("navigation", { name: "Tools" }));
+    fireEvent.click(tools.getByRole("button", { name: "Map" }));
+    await waitFor(() =>
+      expect(document.querySelector('.crt-map-mark[aria-label^="MOSS WARDEN"]')).toBeTruthy(),
+    );
+
+    // A blank map name falls back to the map id so workspace_state_sync never fails validation.
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "lower",
+        picked: null,
+        points: [],
+      }),
+    );
+
+    // Pointing at a person sends entity, and dragging an area stays silent until drop.
+    const bar = within(document.querySelector(".crt-map-viewer > .crt-map-toolbar") as HTMLElement);
+    fireEvent.click(bar.getByRole("button", { name: "Point" }));
+    const personAt = squarePos(2, 4);
+    fireEvent.pointerDown(mapCanvas(), { ...personAt, pointerId: 1, button: 0, buttons: 1 });
+    fireEvent.pointerUp(mapCanvas(), { ...personAt, pointerId: 1, button: 0, buttons: 0 });
+    fireEvent.click(mapCanvas(), { ...personAt, detail: 1 });
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "lower",
+        picked: null,
+        points: [
+          {
+            n: 1,
+            map_id: "lower",
+            x: 2,
+            y: 4,
+            entity: { schema_id: "people", entity_id: "lower:1" },
+          },
+        ],
+      }),
+    );
+
+    const beforeArea = synced.length;
+    const areaStart = squarePos(4, 3);
+    const areaEnd = squarePos(6, 5);
+    fireEvent.pointerDown(mapCanvas(), { ...areaStart, pointerId: 2, button: 0, buttons: 1 });
+    fireEvent.pointerMove(mapCanvas(), { ...areaEnd, pointerId: 2, button: 0, buttons: 1 });
+    await act(async () => {});
+    expect(synced.length).toBe(beforeArea);
+
+    fireEvent.pointerUp(mapCanvas(), { ...areaEnd, pointerId: 2, button: 0, buttons: 0 });
+    await waitFor(() =>
+      expect(synced.at(-1)?.map).toEqual({
+        map_id: "lower",
+        name: "lower",
+        picked: null,
+        points: [
+          {
+            n: 1,
+            map_id: "lower",
+            x: 2,
+            y: 4,
+            entity: { schema_id: "people", entity_id: "lower:1" },
+          },
+          { n: 2, map_id: "lower", x: 4, y: 3, to: [6, 5] },
+        ],
+      }),
+    );
+
+    // Switching projects clears the previous project's map state.
+    fireEvent.click(screen.getByRole("button", { name: "Project menu" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open another game…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Open Other" }));
+    await waitFor(() =>
+      expect(synced.filter((s) => s.active_project_id === "other").at(-1)?.map).toBeNull(),
+    );
   });
 });

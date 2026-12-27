@@ -27,3 +27,15 @@ it("cuts off what is wider than a panel on its way, so nothing scrolls sideways"
   const filled = shell.split(".ws-panes[data-filled] .ws-pane-body {")[1]?.split("}")[0];
   expect(filled).toMatch(/overflow-x: hidden;/);
 });
+
+it("gives extra scroll padding when the sticky review footer carries an alert", () => {
+  expect(rule(".crt-map-scroll:has(.crt-map-review .crt-proposal-foot > .crt-slim-alert)")).toMatch(
+    /scroll-padding-bottom:\s*168px;/,
+  );
+});
+
+it("wraps the points bar on narrow panels so notices and remove buttons stay visible", () => {
+  const bar = rule(".crt-map-points");
+  expect(bar).toMatch(/flex-wrap: wrap;/);
+  expect(bar).not.toMatch(/white-space: nowrap;/);
+});

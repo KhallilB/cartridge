@@ -2,6 +2,7 @@ import { formatOffset } from "../hex/hexModel";
 import type { FieldValue } from "../inspector/model";
 import type { Square } from "../map/look";
 import { inWords } from "../map/place";
+import { pointMark } from "../map/points";
 
 interface OnMap {
   readonly mapId: string;
@@ -26,9 +27,14 @@ export interface Changes {
   readonly fields: readonly (readonly [name: string, value: FieldValue | null])[];
 }
 
+interface Numbered {
+  /** Of a point on the map, which is also in the text. */
+  readonly n?: number;
+}
+
 /** Something the user pointed at with @ or picked on a map, sent along with their message. */
 export type Attachment =
-  | {
+  | (Numbered & {
       readonly kind: "entity";
       readonly schemaId: string;
       readonly schemaLabel: string;
@@ -38,9 +44,9 @@ export type Attachment =
       readonly at?: Square & Pick<OnMap, "mapName">;
       /** Someone else on the map has the same name. */
       readonly isShared?: boolean;
-    }
+    })
   | ({ readonly kind: "map" } & OnMap)
-  | ({ readonly kind: "place" } & OnMap & Square)
+  | ({ readonly kind: "place"; readonly to?: Square | null } & OnMap & Square & Numbered)
   | Changes
   | { readonly kind: "bytes"; readonly start: number; readonly end: number };
 
@@ -60,6 +66,8 @@ const UNSEEN = /[\p{Cc}\p{Zl}\p{Zp}\u2800\ufff9-\ufffb]|\p{Default_Ignorable_Cod
 export const plainText = (text: string): string =>
   text
     .replace(NOT_IN_NAMES, "")
+    // Only a point has one of these.
+    .replace(/[①-⑨]/g, (mark) => `${mark.charCodeAt(0) - 0x245f}`)
     .replace(/([\u200c\u200d])[\u200c\u200d]+/g, "$1")
     .replace(EDGE_JOINERS, "$1")
     .replace(/[\s\p{Cc}]+/gu, " ")
@@ -76,17 +84,23 @@ export function plainName(name: string): string {
 export const nameAt = (name: string, at: Square | undefined): string =>
   `${plainName(name)}${at ? ` (${at.x}, ${at.y})` : ""}`;
 
+const numberOf = ({ n }: Numbered) => (n === undefined ? "" : `${pointMark(n)} `);
+
 export function attachmentLabel(attachment: Attachment): string {
   switch (attachment.kind) {
     case "entity": {
       const { schemaLabel, label, at } = attachment;
       const where = at ? `, ${inWords(at)} on ${plainName(at.mapName)}` : "";
-      return `${plainName(schemaLabel)}: ${plainName(label)}${where}`;
+      return `${numberOf(attachment)}${plainName(schemaLabel)}: ${plainName(label)}${where}`;
     }
     case "map":
       return plainName(attachment.mapName);
-    case "place":
-      return `${inWords(attachment)} on ${plainName(attachment.mapName)}`;
+    case "place": {
+      const where = attachment.to
+        ? `${inWords(attachment)} to ${inWords(attachment.to)}`
+        : inWords(attachment);
+      return `${numberOf(attachment)}${where} on ${plainName(attachment.mapName)}`;
+    }
     case "changes":
       return `${nameAt(attachment.label, attachment.at)}, with your changes${attachment.isAside ? " to a suggestion" : ""}: ${attachment.words.join(", ")}`;
     case "bytes": {
@@ -114,8 +128,10 @@ function idsOf(attachment: Attachment): string {
       return `schema_id=${attachment.schemaId} entity_id=${attachment.entityId}`;
     case "map":
       return `map_id=${attachment.mapId}`;
-    case "place":
-      return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}`;
+    case "place": {
+      const end = attachment.to ? ` to_x=${attachment.to.x} to_y=${attachment.to.y}` : "";
+      return `map_id=${attachment.mapId} x=${attachment.x} y=${attachment.y}${end}`;
+    }
     case "changes": {
       const { suggestionId, schemaId, entityId, fields } = attachment;
       const of = suggestionId === null ? "you" : `suggestion suggestion_id=${suggestionId}`;
@@ -127,8 +143,10 @@ function idsOf(attachment: Attachment): string {
   }
 }
 
+/** Someone picked who is also a point is two things: "him" and "①". */
 export const attachmentKey = (attachment: Attachment): string =>
-  idsOf(attachment) || attachmentLabel(attachment);
+  ("n" in attachment ? numberOf(attachment) : "") +
+  (idsOf(attachment) || attachmentLabel(attachment));
 
 /** The agent command takes only a prompt, so attachments travel as a plain block at its end. */
 export function withContext(prompt: string, attachments: readonly Attachment[]): string {

@@ -191,10 +191,12 @@ it("sends the changes on the suggestion under review instead of your own", async
   const inReview = await review();
   // Yours are set aside, and what the agent suggests isn't your change.
   await shows("MOSS WARDEN · Lower Stair");
-  const [first, second] = inReview.getAllByRole("textbox", { name: "Across" });
-  fireEvent.change(first as HTMLElement, { target: { value: "5" } });
+  change(inReview, "Across", "5");
   await shows("MOSS WARDEN · Lower Stair · with your changes · Across 5");
-  fireEvent.change(second as HTMLElement, { target: { value: "8" } });
+  // It shows one of them at a time.
+  fireEvent.click(inReview.getByRole("button", { name: "Next" }));
+  await inReview.findByRole("heading", { name: "People lower:3" });
+  change(inReview, "Across", "8");
   // Back to what the game has, which isn't what was suggested.
   await shows("MOSS WARDEN · Lower Stair · with your changes · Across 5, Person 3: Across 8");
   send("Like this");
@@ -482,7 +484,10 @@ it("numbers a record that isn't on the map, but is called like someone who is", 
   const { suggest } = await start({ answer: onMap("lower:3", { name: "Clay Knight" }) });
   await pickWarden();
   await suggest(["people", "lower:1", { x: u8(4) }], ["enemies", "2", { level: u8(9) }]);
-  change(await review(), "Level", "10");
+  const card = await review();
+  fireEvent.click(card.getByRole("button", { name: "Next" }));
+  await card.findByRole("textbox", { name: "Level" });
+  change(card, "Level", "10");
   await shows(
     "MOSS WARDEN · Lower Stair · with your changes · Clay Knight (record 2 in Enemies): Level 10",
   );

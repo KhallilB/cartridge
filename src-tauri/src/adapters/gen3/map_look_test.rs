@@ -100,6 +100,8 @@ pub(crate) fn ship() -> (Vec<u8>, Gen3Adapter) {
         table: None,
         labels: Some(looks.map(String::from).to_vec()),
         title_case: false,
+        zero_name: None,
+        detail: None,
     };
     profile.name_lists.insert("crew_looks".into(), looks);
 

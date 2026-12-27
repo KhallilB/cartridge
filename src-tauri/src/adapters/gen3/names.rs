@@ -18,6 +18,12 @@ pub struct NameListConfig {
     pub labels: Option<Vec<String>>,
     #[serde(default)]
     pub title_case: bool,
+    /// Optional display override for entry 0 (e.g., `"None"`).
+    #[serde(default)]
+    pub zero_name: Option<String>,
+    /// Optional concise secondary choice metadata attached to `NameEntry.detail`.
+    #[serde(default)]
+    pub detail: Option<NameDetailConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -28,9 +34,57 @@ pub struct NameTable {
     pub count: usize,
     /// Where in an entry its text's address is. `None`: the entry is the text.
     pub pointer_at: Option<usize>,
+    /// Byte length of the inline name prefix inside each entry. Defaults to `stride`.
+    #[serde(default)]
+    pub text_len: Option<usize>,
+}
+
+fn default_detail_number_len() -> usize {
+    1
+}
+
+/// Concise secondary metadata for each choice in a name list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameDetailConfig {
+    pub labels: Option<Vec<String>>,
+    pub table: Option<NameDetailTable>,
+}
+
+/// ROM table providing secondary choice metadata per entry index.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameDetailTable {
+    pub offset: usize,
+    pub stride: usize,
+    pub count: usize,
+    /// Byte offset of a u8 index into `label_list`.
+    pub label_offset: Option<usize>,
+    /// Name list id resolving `label_offset` values.
+    pub label_list: Option<String>,
+    /// Byte offset of an unsigned 1- or 2-byte LE number.
+    pub number_offset: Option<usize>,
+    /// Byte width of the number at `number_offset` (1 or 2).
+    #[serde(default = "default_detail_number_len")]
+    pub number_length: usize,
+    /// Optional text shown when the number is 0 (omitted when `None`).
+    pub zero_label: Option<String>,
+    /// Optional prefix before non-zero numbers.
+    pub number_prefix: Option<String>,
+}
+
+impl NameDetailTable {
+    fn end(&self, rom_size: usize) -> Option<usize> {
+        let len = self.stride.checked_mul(self.count).filter(|&n| n > 0)?;
+        self.offset.checked_add(len).filter(|&end| end <= rom_size)
+    }
 }
 
 impl NameTable {
+    fn inline_len(&self) -> usize {
+        self.text_len.unwrap_or(self.stride)
+    }
+
     /// `None` when the table is empty or runs past `rom_size`.
     fn end(&self, rom_size: usize) -> Option<usize> {
         let len = self.stride.checked_mul(self.count).filter(|&n| n > 0)?;
@@ -59,7 +113,12 @@ impl NameTable {
                 ))
             };
         }
-        if !entries.all(|name| name.contains(&NAME_END)) {
+        let inline_len = self.inline_len();
+        if !entries.all(|entry| {
+            entry
+                .get(..inline_len)
+                .is_some_and(|s| s.contains(&NAME_END))
+        }) {
             return Err(AdapterError::CodecError(
                 "name table has a name that never ends".into(),
             ));
@@ -76,7 +135,7 @@ impl NameTable {
     /// The bytes of one entry's name. `None` when its address leads nowhere or to endless text.
     fn text<'a>(&self, rom: &'a [u8], entry: &'a [u8]) -> Option<&'a [u8]> {
         let Some(at) = self.pointer_at else {
-            return Some(entry);
+            return entry.get(..self.inline_len());
         };
         let start = gba_ptr_to_offset(u32_at(entry, at).ok()?, rom.len()).ok()?;
         let text = rom.get(start..)?;
@@ -96,7 +155,7 @@ pub(crate) fn validate_name_lists(
     rom_size: usize,
 ) -> Result<(), ProfileLoadError> {
     for (id, list) in lists {
-        match (&list.table, &list.labels) {
+        let entry_count = match (&list.table, &list.labels) {
             (Some(table), None) if table.end(rom_size).is_none() => {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' table is empty or exceeds rom_size {rom_size}"
@@ -107,12 +166,100 @@ pub(crate) fn validate_name_lists(
                     "name list '{id}' pointer_at doesn't leave 4 bytes in each entry"
                 )));
             }
-            (Some(_), None) | (None, Some(_)) => {}
+            (Some(table), None)
+                if table
+                    .text_len
+                    .is_some_and(|n| n == 0 || n > table.stride || table.pointer_at.is_some()) =>
+            {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' text_len must be 1..=stride on a direct table"
+                )));
+            }
+            (Some(table), None) => table.count,
+            (None, Some(labels)) => labels.len(),
             _ => {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' needs a table or labels, and not both"
                 )));
             }
+        };
+        if let Some(ref zero) = list.zero_name {
+            if zero.trim().is_empty() {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' zero_name must be non-empty"
+                )));
+            }
+        }
+        if let Some(ref detail) = list.detail {
+            validate_name_detail(id, detail, entry_count, lists, rom_size)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_name_detail(
+    id: &str,
+    detail: &NameDetailConfig,
+    entry_count: usize,
+    lists: &BTreeMap<String, NameListConfig>,
+    rom_size: usize,
+) -> Result<(), ProfileLoadError> {
+    match (&detail.table, &detail.labels) {
+        (None, Some(labels)) => {
+            if labels.len() != entry_count {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' detail labels length {} does not match {entry_count}",
+                    labels.len()
+                )));
+            }
+        }
+        (Some(dt), None) => {
+            if dt.end(rom_size).is_none() {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' detail table is empty or exceeds rom_size {rom_size}"
+                )));
+            }
+            if dt.label_offset.is_none() && dt.number_offset.is_none() {
+                return Err(ProfileLoadError(format!(
+                    "name list '{id}' detail table needs label_offset or number_offset"
+                )));
+            }
+            match (dt.label_offset, dt.label_list.as_deref()) {
+                (Some(off), Some(list_id)) => {
+                    if off >= dt.stride {
+                        return Err(ProfileLoadError(format!(
+                            "name list '{id}' detail label_offset exceeds stride"
+                        )));
+                    }
+                    if list_id == id || !lists.contains_key(list_id) {
+                        return Err(ProfileLoadError(format!(
+                            "name list '{id}' detail references invalid label_list '{list_id}'"
+                        )));
+                    }
+                }
+                (None, None) => {}
+                _ => {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' detail label_offset and label_list must be set together"
+                    )));
+                }
+            }
+            if let Some(off) = dt.number_offset {
+                if !matches!(dt.number_length, 1 | 2)
+                    || off
+                        .checked_add(dt.number_length)
+                        .is_none_or(|e| e > dt.stride)
+                {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' detail number_offset/number_length invalid"
+                    )));
+                }
+            }
+        }
+        _ => {
+            return Err(ProfileLoadError(format!(
+                "name list '{id}' detail needs a table or labels, and not both"
+            )));
         }
     }
     Ok(())
@@ -123,6 +270,7 @@ pub(crate) fn validate_name_lists(
 pub(crate) struct NameReader<'a> {
     source: NameSource<'a>,
     title_case: bool,
+    zero_name: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -148,6 +296,7 @@ impl<'a> NameReader<'a> {
         Ok(Self {
             source,
             title_case: cfg.title_case,
+            zero_name: cfg.zero_name.as_deref(),
         })
     }
 
@@ -166,6 +315,11 @@ impl<'a> NameReader<'a> {
 
     /// The name for screens and agents, in title case when the profile asks for it.
     pub(crate) fn shown(&self, value: u32) -> Option<String> {
+        if value == 0 {
+            if let Some(zero) = self.zero_name {
+                return Some(zero.to_owned());
+            }
+        }
         let name = self.raw(value)?;
         Some(if self.title_case {
             title_case(&name)
@@ -194,15 +348,110 @@ impl<'a> NameReader<'a> {
     }
 }
 
-/// Every readable name.
-pub(crate) fn list_names(rom: &[u8], cfg: &NameListConfig) -> Result<Vec<NameEntry>, AdapterError> {
+/// Optional per-entry choice metadata reader. Fails closed to `None` on shape mismatch.
+enum DetailReader<'a> {
+    Labels(&'a [String]),
+    Table {
+        bytes: &'a [u8],
+        cfg: &'a NameDetailTable,
+        labels: Option<NameReader<'a>>,
+    },
+}
+
+impl<'a> DetailReader<'a> {
+    fn open(
+        rom: &'a [u8],
+        detail: &'a NameDetailConfig,
+        lists: &'a BTreeMap<String, NameListConfig>,
+    ) -> Option<Self> {
+        if let Some(labels) = detail.labels.as_deref() {
+            return Some(Self::Labels(labels));
+        }
+        let cfg = detail.table.as_ref()?;
+        let end = cfg.end(rom.len())?;
+        let bytes = rom.get(cfg.offset..end)?;
+        let labels = match (cfg.label_offset, cfg.label_list.as_deref()) {
+            (Some(off), Some(list_id)) => {
+                let reader = NameReader::open(rom, lists.get(list_id)?).ok()?;
+                let limit = reader.count();
+                for entry in bytes.chunks_exact(cfg.stride) {
+                    let idx = *entry.get(off)?;
+                    if usize::from(idx) >= limit {
+                        return None;
+                    }
+                }
+                Some(reader)
+            }
+            _ => None,
+        };
+        Some(Self::Table { bytes, cfg, labels })
+    }
+
+    fn of(&self, value: u32) -> Option<String> {
+        let index = usize::try_from(value).ok()?;
+        match self {
+            Self::Labels(labels) => labels.get(index).filter(|s| !s.trim().is_empty()).cloned(),
+            Self::Table { bytes, cfg, labels } => {
+                let entry = bytes.chunks_exact(cfg.stride).nth(index)?;
+                let label_part = match (cfg.label_offset, labels) {
+                    (Some(off), Some(reader)) => {
+                        let id = *entry.get(off)?;
+                        reader.shown(u32::from(id))
+                    }
+                    _ => None,
+                };
+                let number_part = cfg.number_offset.and_then(|off| {
+                    let num = match cfg.number_length {
+                        1 => u16::from(*entry.get(off)?),
+                        2 => {
+                            let slice = entry.get(off..off.checked_add(2)?)?;
+                            u16::from_le_bytes([*slice.first()?, *slice.get(1)?])
+                        }
+                        _ => return None,
+                    };
+                    if num == 0 {
+                        cfg.zero_label.clone()
+                    } else {
+                        Some(match cfg.number_prefix.as_deref() {
+                            Some(prefix) => format!("{prefix}{num}"),
+                            None => num.to_string(),
+                        })
+                    }
+                });
+                match (label_part, number_part) {
+                    (Some(label), Some(num)) => Some(format!("{label} · {num}")),
+                    (Some(label), None) => Some(label),
+                    (None, Some(num)) => Some(num),
+                    (None, None) => None,
+                }
+            }
+        }
+    }
+}
+
+/// Every readable name, with optional choice metadata when its backing table passes shape checks.
+pub(crate) fn list_names(
+    rom: &[u8],
+    cfg: &NameListConfig,
+    lists: &BTreeMap<String, NameListConfig>,
+) -> Result<Vec<NameEntry>, AdapterError> {
     let names = NameReader::open(rom, cfg)?;
+    let detail = cfg
+        .detail
+        .as_ref()
+        .and_then(|d| DetailReader::open(rom, d, lists));
     let entries = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
         .filter_map(|value| {
-            names.shown(value).map(|name| NameEntry {
+            let name = names.shown(value)?;
+            let entry_detail = if value == 0 && cfg.zero_name.is_some() {
+                None
+            } else {
+                detail.as_ref().and_then(|d| d.of(value))
+            };
+            Some(NameEntry {
                 value,
                 name,
-                detail: None,
+                detail: entry_detail,
             })
         })
         .collect();
@@ -280,9 +529,12 @@ mod tests {
                 stride,
                 count,
                 pointer_at: None,
+                text_len: None,
             }),
             labels: None,
             title_case: false,
+            zero_name: None,
+            detail: None,
         }
     }
 
@@ -291,6 +543,8 @@ mod tests {
             table: None,
             labels: Some(names.iter().map(|&n| n.to_owned()).collect()),
             title_case: true,
+            zero_name: None,
+            detail: None,
         }
     }
 
@@ -376,12 +630,13 @@ mod tests {
     #[test]
     fn a_table_past_the_end_or_with_no_names_is_refused() {
         let (_, rom, _, _) = rom_with_classes(["SCOUT", "GUARD", "MEDIC"]);
+        let empty = BTreeMap::new();
         assert!(matches!(
-            list_names(&rom, &table(rom.len() - STRIDE, STRIDE, 2)),
+            list_names(&rom, &table(rom.len() - STRIDE, STRIDE, 2), &empty),
             Err(AdapterError::OutOfBounds { .. })
         ));
         assert!(matches!(
-            list_names(&[NAME_END; 3 * STRIDE], &table(0, STRIDE, 3)),
+            list_names(&[NAME_END; 3 * STRIDE], &table(0, STRIDE, 3), &empty),
             Err(AdapterError::CodecError(_))
         ));
     }
@@ -418,8 +673,9 @@ mod tests {
     fn a_table_of_addresses_loses_only_the_names_it_cannot_read() {
         let (quay, never_ends) = ([0xCB, 0xCF, 0xBB, 0xD3, 0xFF], [0xBB; 0x40]);
         let (mut rom, list) = pointer_table([&quay, &never_ends, &quay]);
+        let empty = BTreeMap::new();
         let read = |rom: &[u8]| {
-            let names = list_names(rom, &list).expect("list");
+            let names = list_names(rom, &list, &empty).expect("list");
             names
                 .iter()
                 .map(|e| (e.value, e.name.clone()))
@@ -433,7 +689,7 @@ mod tests {
         assert_eq!(read(&rom), [quay_at(2)]);
 
         rom[0xD4..0xD8].fill(0);
-        assert!(list_names(&rom, &list).is_err());
+        assert!(list_names(&rom, &list, &empty).is_err());
     }
 
     #[test]
@@ -488,5 +744,190 @@ mod tests {
         both.table = None;
         both.labels = None;
         assert!(set_list(both).is_err());
+    }
+
+    #[test]
+    fn gen3_move_name_list_populates_concise_detail_and_degrades_when_metadata_fails_shape_check() {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
+        rom[0xBD] = crate::homebrew_fixture::compute_header_checksum(&rom);
+
+        // Move names at 0x0200 (stride 13, count 4).
+        for (i, name) in ["-", "WHOOSH", "JOLT", "WARD"].into_iter().enumerate() {
+            let at = 0x0200 + i * 13;
+            rom[at..at + 13].copy_from_slice(&encode_gen3_text(name, 13).expect("move"));
+        }
+        // Type names at 0x0280 (stride 7, count 3).
+        for (i, name) in ["WIND", "VOLT", "IRON"].into_iter().enumerate() {
+            let at = 0x0280 + i * 7;
+            rom[at..at + 7].copy_from_slice(&encode_gen3_text(name, 7).expect("type"));
+        }
+        // Move metadata table at 0x0300 (stride 12, count 4: power at +1, type at +2).
+        for (i, (power, kind)) in [(0u8, 0u8), (40, 0), (65, 1), (0, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let at = 0x0300 + i * 12;
+            rom[at + 1] = power;
+            rom[at + 2] = kind;
+        }
+        // Item table at 0x0400 (stride 44, text_len 14, count 3: price u16 at +16, pocket u8 at +26).
+        for (i, (name, price, pocket)) in
+            [("????????", 0u16, 0u8), ("SALVE", 300, 1), ("SEED", 0, 2)]
+                .into_iter()
+                .enumerate()
+        {
+            let at = 0x0400 + i * 44;
+            rom[at..at + 14].copy_from_slice(&encode_gen3_text(name, 14).expect("item"));
+            rom[at + 16..at + 18].copy_from_slice(&price.to_le_bytes());
+            rom[at + 26] = pocket;
+        }
+
+        let sha = GbaPlatformAdapter::new()
+            .probe_header(&rom)
+            .expect("probe")
+            .sha256;
+        let toml = format!(
+            r#"
+id = "names-detail-test"
+title = "Names Detail Test"
+game_code = "BPEE"
+base_sha256 = "{sha}"
+
+[signatures]
+rom_size = 4096
+checks = [{{ name = "code", offset = 0xAC, expected_hex = "42504545" }}]
+
+[tables]
+
+[name_lists.types]
+table = {{ offset = 0x0280, stride = 7, count = 3 }}
+title_case = true
+
+[name_lists.moves]
+table = {{ offset = 0x0200, stride = 13, count = 4 }}
+title_case = true
+detail = {{ table = {{ offset = 0x0300, stride = 12, count = 4, label_offset = 2, label_list = "types", number_offset = 1, number_length = 1, zero_label = "Status" }} }}
+
+[name_lists.item_pockets]
+labels = ["", "Items", "Berries"]
+
+[name_lists.items]
+table = {{ offset = 0x0400, stride = 44, count = 3, text_len = 14 }}
+title_case = true
+zero_name = "None"
+detail = {{ table = {{ offset = 0x0400, stride = 44, count = 3, label_offset = 26, label_list = "item_pockets", number_offset = 16, number_length = 2 }} }}
+
+[name_lists.natures]
+labels = ["Steady", "Fierce"]
+detail = {{ labels = ["Neutral", "+Guard, -Power"] }}
+"#
+        );
+        let adapter = Gen3Adapter::from_toml(&toml).expect("load profile with details");
+
+        let moves = adapter.name_list(&rom, "moves").expect("moves");
+        assert_eq!(
+            moves,
+            vec![
+                NameEntry {
+                    value: 0,
+                    name: "-".into(),
+                    detail: Some("Wind · Status".into())
+                },
+                NameEntry {
+                    value: 1,
+                    name: "Whoosh".into(),
+                    detail: Some("Wind · 40".into())
+                },
+                NameEntry {
+                    value: 2,
+                    name: "Jolt".into(),
+                    detail: Some("Volt · 65".into())
+                },
+                NameEntry {
+                    value: 3,
+                    name: "Ward".into(),
+                    detail: Some("Iron · Status".into())
+                },
+            ]
+        );
+
+        let items = adapter.name_list(&rom, "items").expect("items");
+        assert_eq!(
+            items,
+            vec![
+                NameEntry {
+                    value: 0,
+                    name: "None".into(),
+                    detail: None
+                },
+                NameEntry {
+                    value: 1,
+                    name: "Salve".into(),
+                    detail: Some("Items · 300".into())
+                },
+                NameEntry {
+                    value: 2,
+                    name: "Seed".into(),
+                    detail: Some("Berries".into())
+                },
+            ]
+        );
+
+        let natures = adapter.name_list(&rom, "natures").expect("natures");
+        assert_eq!(
+            natures,
+            vec![
+                NameEntry {
+                    value: 0,
+                    name: "Steady".into(),
+                    detail: Some("Neutral".into())
+                },
+                NameEntry {
+                    value: 1,
+                    name: "Fierce".into(),
+                    detail: Some("+Guard, -Power".into())
+                },
+            ]
+        );
+
+        // Corrupt a move's type byte out of range -> move names still load cleanly, detail falls back to None.
+        let mut bad_meta = rom.clone();
+        bad_meta[0x0300 + 12 + 2] = 99;
+        let degraded = adapter
+            .name_list(&bad_meta, "moves")
+            .expect("degraded moves");
+        assert_eq!(shown(&degraded), ["-", "Whoosh", "Jolt", "Ward"]);
+        assert!(degraded.iter().all(|e| e.detail.is_none()));
+
+        // Corrupt type names table (missing 0xFF terminator) -> moves degrade to detail: None while names survive.
+        let mut bad_types = rom.clone();
+        bad_types[0x0280..0x0287].fill(0xBB);
+        let degraded_types = adapter
+            .name_list(&bad_types, "moves")
+            .expect("moves without types");
+        assert_eq!(shown(&degraded_types), ["-", "Whoosh", "Jolt", "Ward"]);
+        assert!(degraded_types.iter().all(|e| e.detail.is_none()));
+
+        // Corrupt an item pocket out of range -> item names still load, detail falls back to None.
+        let mut bad_item_meta = rom;
+        bad_item_meta[0x0400 + 44 + 26] = 99;
+        let degraded_items = adapter
+            .name_list(&bad_item_meta, "items")
+            .expect("degraded items");
+        assert_eq!(shown(&degraded_items), ["None", "Salve", "Seed"]);
+        assert!(degraded_items.iter().all(|e| e.detail.is_none()));
+
+        // Profile validation rejects invalid text_len, self-referential label_list, and mismatched detail labels.
+        assert!(Gen3Adapter::from_toml(&toml.replace("text_len = 14", "text_len = 45")).is_err());
+        assert!(Gen3Adapter::from_toml(
+            &toml.replace("label_list = \"types\"", "label_list = \"moves\"")
+        )
+        .is_err());
+        assert!(Gen3Adapter::from_toml(&toml.replace(
+            "detail = { labels = [\"Neutral\", \"+Guard, -Power\"] }",
+            "detail = { labels = [\"Neutral\"] }"
+        ))
+        .is_err());
     }
 }

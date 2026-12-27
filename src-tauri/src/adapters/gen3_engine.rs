@@ -6,7 +6,9 @@ use std::ops::Range;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::adapters::gen3::derived::{validate_derived, DerivedReader, TableDerivedConfig};
+use crate::adapters::gen3::derived::{
+    declared_name_count, validate_derived, DerivedReader, LearnsetsReader, TableDerivedConfig,
+};
 use crate::adapters::gen3::events::{
     list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
 };
@@ -499,7 +501,7 @@ impl GameAdapter for Gen3Adapter {
             .name_lists
             .get(list)
             .ok_or_else(|| AdapterError::UnknownNameList(list.to_owned()))?;
-        list_names(rom, cfg)
+        list_names(rom, cfg, &self.profile.name_lists)
     }
 
     fn picture(&self, rom: &[u8], set: &str, id: u32) -> Result<Picture, AdapterError> {
@@ -548,6 +550,8 @@ impl GameAdapter for Gen3Adapter {
         changes: &[(&EntityRecord, &EntityRecord)],
     ) -> Vec<Vec<OutcomeNote>> {
         let mut in_use: BTreeMap<&str, OnceCell<Vec<EntityRecord>>> = BTreeMap::new();
+        let mut learnsets_cache: BTreeMap<&str, OnceCell<Option<LearnsetsReader<'_>>>> =
+            BTreeMap::new();
         let mut people = None;
         let for_change = |&(before, after): &(&EntityRecord, &EntityRecord)| {
             let schema_id = &after.schema_id;
@@ -560,7 +564,20 @@ impl GameAdapter for Gen3Adapter {
             let read = |id: &EntityId| self.read_entity(rom, schema_id, id).ok();
             let records = || &records.get_or_init(|| records_in_use(table, read))[..];
             let lists = &self.profile.name_lists;
-            Some(notes(rom, table, lists, before, after, records))
+            let learnsets_cell = &*learnsets_cache.entry(schema_id).or_default();
+            let learnsets = || {
+                learnsets_cell
+                    .get_or_init(|| {
+                        let derived = table.derived.as_ref()?;
+                        LearnsetsReader::open(
+                            rom,
+                            &derived.learnsets,
+                            declared_name_count(lists, &derived.move_names),
+                        )
+                    })
+                    .as_ref()
+            };
+            Some(notes(rom, table, lists, before, after, records, learnsets))
         };
         let notes = changes.iter().map(for_change);
         notes.map(Option::unwrap_or_default).collect()
@@ -1657,15 +1674,25 @@ pub(crate) mod tests {
             "gender" => vec![(at + 2, 0x80)],
             "trainer_pic" => whole(at + 3, 1),
             "trainer_name" => whole(at + 4, 12),
+            "items" => whole(at + 16, 8),
             "double_battle" => whole(at + 24, 1),
+            "ai_flags" => whole(at + 28, 4),
             "party_size" => whole(at + 32, 1),
             member => {
                 let slot = usize::from(member.as_bytes()[6] - b'0');
-                let stride = if has_own_moves(trainer) { 16 } else { 8 };
+                let flags = stored_number(trainer, "party_flags");
+                let stride = if flags & 1 != 0 { 16 } else { 8 };
                 let party = stored_number(trainer, "party_ptr") - 0x0800_0000;
                 let entry = party + slot * stride;
-                if member.ends_with("_lvl") {
+                if member.ends_with("_iv") {
+                    whole(entry, 2)
+                } else if member.ends_with("_lvl") {
                     whole(entry + 2, 1)
+                } else if member.ends_with("_held_item") {
+                    whole(entry + 6, 2)
+                } else if member.ends_with("_moves") {
+                    let moves_off = if flags & 2 != 0 { 8 } else { 6 };
+                    whole(entry + moves_off, 8)
                 } else {
                     whole(entry + 4, 2)
                 }
@@ -2347,13 +2374,17 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 11);
+        assert_eq!(named.len(), 24);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
             let in_game = list.table.as_ref().map(|table| table.count);
             let count = in_game.or(list.labels.as_ref().map(Vec::len));
             let last = count.and_then(|count| i64::try_from(count - 1).ok());
-            assert_eq!(field.constraints.max, last, "{}", field.name);
+            let max = match &field.field_type {
+                crate::sdk::FieldType::List(spec) => spec.item_constraints.max,
+                _ => field.constraints.max,
+            };
+            assert_eq!(max, last, "{}", field.name);
         }
     }
 
@@ -2384,7 +2415,9 @@ pub(crate) mod tests {
                 ("trainer_name", None, battle, None),
                 ("trainer_class", None, battle, Some("trainer_classes")),
                 ("trainer_pic", None, battle, Some("trainer_pictures")),
+                ("items", Some("Bag items"), battle, Some("items")),
                 ("double_battle", None, battle, None),
+                ("ai_flags", Some("AI flags"), battle, None),
                 (
                     "encounter_music",
                     Some("Music"),
@@ -2395,6 +2428,14 @@ pub(crate) mod tests {
                 ("party_size", Some("Size"), "Party", None),
                 ("party_0_species", Some("Species"), "Party", Some("species")),
                 ("party_0_lvl", Some("Level"), "Party", None),
+                ("party_0_moves", Some("Moves"), "Party", Some("moves")),
+                (
+                    "party_0_held_item",
+                    Some("Held item"),
+                    "Party",
+                    Some("items")
+                ),
+                ("party_0_iv", Some("IVs, all stats"), "Party", None),
                 ("party_0_evs", Some("EVs"), "Party", None),
             ]
         );
@@ -2580,7 +2621,10 @@ pub(crate) mod tests {
         assert_eq!(member_schema.item_label, "Member");
         assert_eq!((member_schema.min_count, member_schema.max_count), (1, 6));
         assert_eq!(member_schema.count_field.as_deref(), Some("party_size"));
-        assert_eq!(member_schema.groups, ["Basics"]);
+        assert_eq!(
+            member_schema.groups,
+            ["Basics", "Moves", "Item", "Strength"]
+        );
 
         // Add a field stored only in layout 3 (trainer 2) and absent from layout 0 (trainer 1).
         let mut profile = base_adapter.profile().clone();
@@ -2626,13 +2670,13 @@ pub(crate) mod tests {
                 missing_state: None,
                 missing_reason: None,
             });
-        members
+        let layout_3 = members
             .layouts
             .iter_mut()
             .find(|l| l.flags_value == 3)
-            .expect("layout 3")
-            .fields
-            .insert("badge".into(), 6);
+            .expect("layout 3");
+        layout_3.fields.remove("held_item");
+        layout_3.fields.insert("badge".into(), 6);
         rom[0x0900 + 6..0x0900 + 8].copy_from_slice(&42u16.to_le_bytes());
         profile.base_sha256 = GbaPlatformAdapter::new()
             .probe_header(&rom)
@@ -3717,5 +3761,509 @@ names = "skills"
             Gen3Adapter::from_profile(p_bad_min).is_err(),
             "min on non-integer kind must be rejected"
         );
+    }
+
+    /// Clean-room 4-trainer fixture derived from the built-in profile covering layouts 0..=3.
+    fn four_layout_practice_fixture() -> (Vec<u8>, Gen3Adapter) {
+        let mut rom = vec![0u8; 0x1000];
+        rom[0xA0..0xB3].copy_from_slice(b"POKEMON EMERBPEE01\x96");
+        rom[0xBD] = crate::homebrew_fixture::compute_header_checksum(&rom);
+
+        // Trainer 0: empty sentinel (matches signature check at 0x0400).
+        // Trainers 1..=4 cover party_flags 0, 1, 2, 3 at party offsets 0x0700, 0x0740, 0x0780, 0x07C0.
+        let names = ["REX", "VENA", "KORA", "NIRA"];
+        for (idx, (flags, name)) in (0u8..4).zip(names).enumerate() {
+            let tid = idx + 1;
+            let t = 0x0400 + tid * 40;
+            let party_off = 0x0700 + idx * 0x40;
+            rom[t] = flags;
+            rom[t + 1] = 1;
+            rom[t + 4..t + 16].copy_from_slice(&encode_gen3_text(name, 12).expect("name"));
+            rom[t + 32] = 1;
+            rom[t + 36..t + 40]
+                .copy_from_slice(&(GBA_ROM_BASE_ADDR + party_off as u32).to_le_bytes());
+
+            // Common header across all 4 layouts: iv at +0, lvl at +2, species at +4.
+            let iv_raw: u16 = if flags == 0 { 100 } else { 300 };
+            rom[party_off..party_off + 2].copy_from_slice(&iv_raw.to_le_bytes());
+            rom[party_off + 2] = 15 + flags;
+            rom[party_off + 4..party_off + 6].copy_from_slice(&1u16.to_le_bytes());
+            match flags {
+                1 => {
+                    rom[party_off + 6..party_off + 8].copy_from_slice(&1u16.to_le_bytes());
+                    rom[party_off + 8..party_off + 10].copy_from_slice(&2u16.to_le_bytes());
+                }
+                2 => {
+                    rom[party_off + 6..party_off + 8].copy_from_slice(&13u16.to_le_bytes());
+                }
+                3 => {
+                    rom[party_off + 6..party_off + 8].copy_from_slice(&19u16.to_le_bytes());
+                    rom[party_off + 8..party_off + 10].copy_from_slice(&3u16.to_le_bytes());
+                    rom[party_off + 10..party_off + 12].copy_from_slice(&4u16.to_le_bytes());
+                }
+                _ => {}
+            }
+        }
+
+        for (i, name) in ["SCOUT", "GUARD", "MEDIC"].into_iter().enumerate() {
+            let at = CLASS_NAMES_AT + i * 13;
+            rom[at..at + 13].copy_from_slice(&encode_gen3_text(name, 13).expect("class"));
+        }
+        for (i, name) in ["NONE", "FOXPUP", "CRAB"].into_iter().enumerate() {
+            let at = SPECIES_NAMES_AT + i * 11;
+            rom[at..at + 11].copy_from_slice(&encode_gen3_text(name, 11).expect("species"));
+        }
+
+        let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+        let mut profile: Gen3Profile =
+            toml::from_str(EMERALD_EN_1_0_TOML).expect("parse emerald toml");
+        profile.id = "synthetic-four-layouts".into();
+        profile.base_sha256 = header.sha256;
+        profile.signatures.rom_size = rom.len();
+        profile.signatures.checks[2] = SignatureCheck {
+            name: "trainer_table_sentinel".into(),
+            offset: 0x0400,
+            expected_hex: "00000000".into(),
+        };
+        let trainers = profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers");
+        trainers.offset = 0x0400;
+        trainers.count = 5;
+        place_name_tables(&mut profile, CLASS_NAMES_AT, SPECIES_NAMES_AT);
+        place_picture_tables(&mut profile, PICTURE_TABLES_AT);
+        profile.tables.maps = None;
+        profile.tables.map_events = None;
+
+        let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+        (rom, adapter)
+    }
+
+    #[test]
+    fn gen3_reads_stages_and_locates_member_iv_moves_and_held_item_across_all_four_layouts() {
+        let (rom, adapter) = four_layout_practice_fixture();
+        let schema = adapter
+            .schemas()
+            .iter()
+            .find(|s| s.id == "trainers")
+            .expect("trainers schema");
+        let members = schema.members.as_ref().expect("member schema");
+        assert_eq!(members.groups, ["Basics", "Moves", "Item", "Strength"]);
+
+        let field = |name: &str| {
+            schema
+                .fields
+                .iter()
+                .find(|f| f.name == name)
+                .unwrap_or_else(|| panic!("missing field {name}"))
+        };
+        assert_eq!(
+            field("party_0_species").display.member_group.as_deref(),
+            Some("Basics")
+        );
+        assert_eq!(
+            field("party_0_lvl").display.member_group.as_deref(),
+            Some("Basics")
+        );
+        assert_eq!(
+            field("party_0_moves").display.member_group.as_deref(),
+            Some("Moves")
+        );
+        assert_eq!(
+            field("party_0_held_item").display.member_group.as_deref(),
+            Some("Item")
+        );
+        assert_eq!(
+            field("party_0_iv").display.member_group.as_deref(),
+            Some("Strength")
+        );
+        assert_eq!(
+            field("party_0_iv").display.short_label.as_deref(),
+            Some("IVs, all stats")
+        );
+        assert_eq!(
+            field("party_0_evs").display.member_group.as_deref(),
+            Some("Strength")
+        );
+
+        // Layout 0 (trainer 1): iv=100 (display 12), no moves, no held_item, evs NotStored.
+        let t1 = adapter
+            .view_entity(&rom, "trainers", &"1".into())
+            .expect("t1");
+        assert_eq!(
+            t1.record.fields.get("party_0_iv"),
+            Some(&FieldValue::ScaledInt(crate::sdk::ScaledIntValue {
+                display: Some(12),
+                raw: Some(100),
+            }))
+        );
+        assert!(matches!(
+            t1.availability.get("party_0_moves"),
+            Some(crate::sdk::FieldAvailability::CanBeStored { reason, .. }) if !reason.is_empty()
+        ));
+        assert!(matches!(
+            t1.availability.get("party_0_held_item"),
+            Some(crate::sdk::FieldAvailability::CanBeStored { reason, .. }) if !reason.is_empty()
+        ));
+        assert!(matches!(
+            t1.availability.get("party_0_evs"),
+            Some(crate::sdk::FieldAvailability::NotStored { reason }) if !reason.is_empty()
+        ));
+
+        // Unchanged scaled display value (12) must never rewrite raw 100.
+        let noop_patches = adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "1".into(),
+                    changes: BTreeMap::from([(
+                        "party_0_iv".into(),
+                        FieldValue::ScaledInt(crate::sdk::ScaledIntValue {
+                            display: Some(12),
+                            raw: None,
+                        }),
+                    )]),
+                },
+            )
+            .expect("noop iv");
+        assert!(noop_patches.is_empty());
+
+        // Changing display to 31 writes raw 255 at 0x0700..0x0702.
+        let iv_patches = adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "1".into(),
+                    changes: BTreeMap::from([(
+                        "party_0_iv".into(),
+                        FieldValue::ScaledInt(crate::sdk::ScaledIntValue {
+                            display: Some(31),
+                            raw: None,
+                        }),
+                    )]),
+                },
+            )
+            .expect("stage iv");
+        assert_eq!(
+            iv_patches,
+            vec![BytePatch {
+                offset: 0x0700,
+                bytes: 255u16.to_le_bytes().to_vec(),
+            }]
+        );
+
+        // Layout 1 (trainer 2): raw IV 300 > 255 shown raw without guessing; moves at +6..+14; held_item CanBeStored.
+        let t2 = adapter
+            .view_entity(&rom, "trainers", &"2".into())
+            .expect("t2");
+        assert_eq!(
+            t2.record.fields.get("party_0_iv"),
+            Some(&FieldValue::ScaledInt(crate::sdk::ScaledIntValue {
+                display: None,
+                raw: Some(300),
+            }))
+        );
+        assert_eq!(
+            t2.record.fields.get("party_0_moves"),
+            Some(&FieldValue::List(vec![
+                FieldValue::U16(1),
+                FieldValue::U16(2)
+            ]))
+        );
+        assert!(!t2.availability.contains_key("party_0_moves"));
+        assert!(matches!(
+            t2.availability.get("party_0_held_item"),
+            Some(crate::sdk::FieldAvailability::CanBeStored { .. })
+        ));
+        let l1_patches = adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "2".into(),
+                    changes: BTreeMap::from([(
+                        "party_0_moves".into(),
+                        FieldValue::List(vec![FieldValue::U16(5)]),
+                    )]),
+                },
+            )
+            .expect("stage layout 1 moves");
+        assert_eq!(l1_patches[0].offset, 0x0740 + 6);
+        assert_eq!(l1_patches[0].bytes, [5, 0, 0, 0, 0, 0, 0, 0]);
+
+        // Layout 2 (trainer 3): held_item at +6..+8; moves CanBeStored.
+        let t3 = adapter
+            .view_entity(&rom, "trainers", &"3".into())
+            .expect("t3");
+        assert_eq!(
+            t3.record.fields.get("party_0_held_item"),
+            Some(&FieldValue::U16(13))
+        );
+        assert!(!t3.availability.contains_key("party_0_held_item"));
+        assert!(matches!(
+            t3.availability.get("party_0_moves"),
+            Some(crate::sdk::FieldAvailability::CanBeStored { .. })
+        ));
+        let l2_patches = adapter
+            .apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "3".into(),
+                    changes: BTreeMap::from([("party_0_held_item".into(), FieldValue::U16(42))]),
+                },
+            )
+            .expect("stage layout 2 held_item");
+        assert_eq!(
+            l2_patches,
+            vec![BytePatch {
+                offset: 0x0780 + 6,
+                bytes: 42u16.to_le_bytes().to_vec(),
+            }]
+        );
+
+        // Layout 3 (trainer 4): held_item at +6..+8 AND moves at +8..+16.
+        let t4 = adapter
+            .view_entity(&rom, "trainers", &"4".into())
+            .expect("t4");
+        assert_eq!(
+            t4.record.fields.get("party_0_held_item"),
+            Some(&FieldValue::U16(19))
+        );
+        assert_eq!(
+            t4.record.fields.get("party_0_moves"),
+            Some(&FieldValue::List(vec![
+                FieldValue::U16(3),
+                FieldValue::U16(4)
+            ]))
+        );
+        assert!(!t4.availability.contains_key("party_0_held_item"));
+        assert!(!t4.availability.contains_key("party_0_moves"));
+
+        // locate_fields maps iv, held_item, and moves across layouts with exact byte spans.
+        let hits = adapter
+            .locate_fields(
+                &rom,
+                &[
+                    0x0700..0x0702,
+                    0x0746..0x074E,
+                    0x0786..0x0788,
+                    0x07C6..0x07C8,
+                    0x07C8..0x07D0,
+                ],
+            )
+            .expect("locate member fields");
+        let located: Vec<(&str, &str, Range<usize>)> = hits
+            .iter()
+            .map(|h| (h.id.as_str(), h.field.as_str(), h.bytes.clone()))
+            .collect();
+        assert_eq!(
+            located,
+            vec![
+                ("1", "party_0_iv", 0x0700..0x0702),
+                ("2", "party_0_moves", 0x0746..0x074E),
+                ("3", "party_0_held_item", 0x0786..0x0788),
+                ("4", "party_0_moves", 0x07C8..0x07D0),
+                ("4", "party_0_held_item", 0x07C6..0x07C8),
+            ]
+        );
+    }
+
+    #[test]
+    fn gen3_reads_stages_and_locates_trainer_bag_items_double_battle_and_ai_flags() {
+        let (rom, adapter) = four_layout_practice_fixture();
+        let before = adapter
+            .read_entity(&rom, "trainers", &"1".into())
+            .expect("read trainer 1");
+        assert_eq!(before.fields.get("items"), Some(&FieldValue::List(vec![])));
+        assert_eq!(
+            before.fields.get("double_battle"),
+            Some(&FieldValue::Bool(false))
+        );
+        assert_eq!(before.fields.get("ai_flags"), Some(&FieldValue::Bitset(0)));
+
+        let ai_mask = (1u32 << 0) | (1u32 << 2) | (1u32 << 7) | (1u32 << 29);
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: "1".into(),
+            changes: BTreeMap::from([
+                (
+                    "items".into(),
+                    FieldValue::List(vec![FieldValue::U16(13), FieldValue::U16(19)]),
+                ),
+                ("double_battle".into(), FieldValue::Bool(true)),
+                ("ai_flags".into(), FieldValue::Bitset(ai_mask)),
+            ]),
+        };
+        let patches = adapter.apply_stage(&rom, &edit).expect("stage top fields");
+        let t1 = 0x0400 + 40;
+        let mut modified = rom.clone();
+        for patch in &patches {
+            modified[patch.offset..patch.offset + patch.bytes.len()].copy_from_slice(&patch.bytes);
+        }
+        let after = adapter
+            .read_entity(&modified, "trainers", &"1".into())
+            .expect("read modified");
+        assert_eq!(
+            after.fields.get("items"),
+            Some(&FieldValue::List(vec![
+                FieldValue::U16(13),
+                FieldValue::U16(19)
+            ]))
+        );
+        assert_eq!(
+            after.fields.get("double_battle"),
+            Some(&FieldValue::Bool(true))
+        );
+        assert_eq!(
+            after.fields.get("ai_flags"),
+            Some(&FieldValue::Bitset(ai_mask))
+        );
+
+        let hits = adapter
+            .locate_fields(
+                &modified,
+                &[t1 + 16..t1 + 24, t1 + 24..t1 + 25, t1 + 28..t1 + 32],
+            )
+            .expect("locate top fields");
+        let located: Vec<(&str, Range<usize>)> = hits
+            .iter()
+            .map(|h| (h.field.as_str(), h.bytes.clone()))
+            .collect();
+        assert_eq!(
+            located,
+            vec![
+                ("items", t1 + 16..t1 + 24),
+                ("double_battle", t1 + 24..t1 + 25),
+                ("ai_flags", t1 + 28..t1 + 32),
+            ]
+        );
+
+        // Out-of-range item ID and undeclared AI bit are refused.
+        assert!(matches!(
+            adapter.apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "1".into(),
+                    changes: BTreeMap::from([(
+                        "items".into(),
+                        FieldValue::List(vec![FieldValue::U16(377)]),
+                    )]),
+                },
+            ),
+            Err(AdapterError::ConstraintViolation { .. })
+        ));
+        assert!(matches!(
+            adapter.apply_stage(
+                &rom,
+                &StagedEdit {
+                    schema_id: "trainers".into(),
+                    id: "1".into(),
+                    changes: BTreeMap::from([("ai_flags".into(), FieldValue::Bitset(1 << 15))]),
+                },
+            ),
+            Err(AdapterError::ConstraintViolation { .. })
+        ));
+    }
+
+    #[test]
+    #[ignore = "needs a local Emerald EN 1.0 ROM path in CARTRIDGE_EMERALD_ROM"]
+    fn emerald_rom_verifies_e4_trainer_member_fields_and_name_lists_without_printing_retail_data() {
+        let (rom, adapter) = retail_emerald();
+        let header = GbaPlatformAdapter::new().probe_header(&rom).expect("probe");
+        assert!(adapter.match_rom(&header, &rom).is_matched());
+
+        let ids: Vec<EntityId> = (0..855).map(|id: u32| id.to_string().into()).collect();
+        let mut layout_counts = [0usize; 4];
+        let (mut with_bag, mut doubles, mut with_ai) = (0usize, 0usize, 0usize);
+        for view in adapter.view_entities(&rom, "trainers", &ids) {
+            let view = view.expect("view trainer");
+            let Some(FieldValue::U8(size)) = view.record.fields.get("party_size") else {
+                panic!("missing party_size");
+            };
+            let Some(FieldValue::U8(flags)) = view.record.fields.get("party_flags") else {
+                panic!("missing party_flags");
+            };
+            let Some(FieldValue::List(bag)) = view.record.fields.get("items") else {
+                panic!("missing items");
+            };
+            assert!(bag.len() <= 4);
+            if !bag.is_empty() {
+                with_bag += 1;
+            }
+            if matches!(
+                view.record.fields.get("double_battle"),
+                Some(FieldValue::Bool(true))
+            ) {
+                doubles += 1;
+            }
+            if matches!(view.record.fields.get("ai_flags"), Some(FieldValue::Bitset(bits)) if *bits != 0)
+            {
+                with_ai += 1;
+            }
+            if *size > 0 {
+                layout_counts[usize::from(flags & 3)] += 1;
+            }
+            for slot in 0..*size {
+                let Some(FieldValue::ScaledInt(iv)) =
+                    view.record.fields.get(&format!("party_{slot}_iv"))
+                else {
+                    panic!("missing iv");
+                };
+                assert!(iv.raw.is_some_and(|r| r <= 255) && iv.display.is_some());
+                assert!(matches!(
+                    view.availability.get(&format!("party_{slot}_evs")),
+                    Some(crate::sdk::FieldAvailability::NotStored { .. })
+                ));
+                let moves_key = format!("party_{slot}_moves");
+                if flags & 1 != 0 {
+                    let Some(FieldValue::List(moves)) = view.record.fields.get(&moves_key) else {
+                        panic!("missing custom moves");
+                    };
+                    assert!((1..=4).contains(&moves.len()));
+                } else {
+                    assert!(matches!(
+                        view.availability.get(&moves_key),
+                        Some(crate::sdk::FieldAvailability::CanBeStored { .. })
+                    ));
+                }
+                let item_key = format!("party_{slot}_held_item");
+                if flags & 2 != 0 {
+                    assert!(matches!(
+                        view.record.fields.get(&item_key),
+                        Some(FieldValue::U16(id)) if *id <= 376
+                    ));
+                } else {
+                    assert!(matches!(
+                        view.availability.get(&item_key),
+                        Some(crate::sdk::FieldAvailability::CanBeStored { .. })
+                    ));
+                }
+            }
+        }
+        assert!(layout_counts.iter().all(|&n| n > 0));
+        assert!(with_bag > 0 && doubles > 0 && with_ai > 0);
+
+        let moves = adapter.name_list(&rom, "moves").expect("moves");
+        assert_eq!(moves.len(), 355);
+        assert!(moves.iter().skip(1).all(|e| e.detail.is_some()));
+
+        let items = adapter.name_list(&rom, "items").expect("items");
+        assert_eq!(items.len(), 377);
+        assert_eq!(items[0].name, "None");
+        assert_eq!(items[0].detail, None);
+        assert!(items.iter().skip(1).any(|e| e.detail.is_some()));
+
+        let natures = adapter.name_list(&rom, "natures").expect("natures");
+        assert_eq!(natures.len(), 25);
+        assert!(natures.iter().all(|e| e.detail.is_some()));
+
+        let types = adapter.name_list(&rom, "types").expect("types");
+        assert_eq!(types.len(), 18);
     }
 }

@@ -25,6 +25,9 @@ pub struct TableDerivedConfig {
     /// Bit in `members.flags_field` that indicates stored custom moves.
     #[serde(default)]
     pub custom_moves_bit: u8,
+    /// Optional member field name holding custom moves (used for unusual-choice notes).
+    #[serde(default)]
+    pub custom_moves_field: Option<String>,
     pub species_names: String,
     pub nature_names: String,
     pub ability_names: String,
@@ -105,6 +108,17 @@ pub(crate) fn validate_derived(
             "table '{tid}' derived custom_moves_bit {} out of range",
             cfg.custom_moves_bit
         )));
+    }
+    if let Some(ref field) = cfg.custom_moves_field {
+        if !members
+            .fields
+            .iter()
+            .any(|f| f.name == *field && f.kind == ProfileFieldKind::List)
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' derived custom_moves_field '{field}' must be a member list field"
+            )));
+        }
     }
     for (label, list_id) in [
         ("species_names", &cfg.species_names),
@@ -219,13 +233,17 @@ impl<'a> SpeciesStatsReader<'a> {
 }
 
 #[derive(Clone, Copy)]
-struct LearnsetsReader<'a> {
+pub(crate) struct LearnsetsReader<'a> {
     rom: &'a [u8],
     ptrs: &'a [u8],
 }
 
 impl<'a> LearnsetsReader<'a> {
-    fn open(rom: &'a [u8], cfg: &'a LearnsetsTable, max_moves: Option<usize>) -> Option<Self> {
+    pub(crate) fn open(
+        rom: &'a [u8],
+        cfg: &'a LearnsetsTable,
+        max_moves: Option<usize>,
+    ) -> Option<Self> {
         let limit = max_moves.filter(|&n| n > 0)?;
         let len = cfg.count.checked_mul(4).filter(|&n| n > 0)?;
         let end = cfg.offset.checked_add(len)?;
@@ -241,7 +259,7 @@ impl<'a> LearnsetsReader<'a> {
         Some(Self { rom, ptrs })
     }
 
-    fn entries(&self, species: u16) -> Option<Vec<(u8, u16)>> {
+    pub(crate) fn entries(&self, species: u16) -> Option<Vec<(u8, u16)>> {
         let &chunk = self.ptrs.as_chunks::<4>().0.get(usize::from(species))?;
         let ptr = u32::from_le_bytes(chunk);
         let off = gba_ptr_to_offset(ptr, self.rom.len()).ok()?;
@@ -285,7 +303,10 @@ fn scan_learnset_entries(
     None
 }
 
-fn declared_name_count(name_lists: &BTreeMap<String, NameListConfig>, id: &str) -> Option<usize> {
+pub(crate) fn declared_name_count(
+    name_lists: &BTreeMap<String, NameListConfig>,
+    id: &str,
+) -> Option<usize> {
     let cfg = name_lists.get(id)?;
     cfg.table
         .as_ref()
@@ -631,14 +652,11 @@ pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use crate::adapters::gba_platform::GbaPlatformAdapter;
-    use crate::adapters::gen3::members::{MemberField, MissingState};
     use crate::adapters::gen3::names::{NameListConfig, NameTable};
     use crate::adapters::gen3_engine::tests::{
         retail_emerald, synthetic_emerald_fixture, SPECIES_NAMES_AT,
     };
-    use crate::adapters::gen3_engine::{
-        encode_gen3_text, Gen3Adapter, ProfileFieldKind, GBA_ROM_BASE_ADDR,
-    };
+    use crate::adapters::gen3_engine::{encode_gen3_text, Gen3Adapter, GBA_ROM_BASE_ADDR};
     use crate::homebrew_fixture::compute_header_checksum;
     use crate::sdk::{
         AdapterError, DerivedValue, EntityId, FieldAvailability, FieldValue, GameAdapter,
@@ -761,9 +779,12 @@ pub(crate) mod tests {
                     stride: 13,
                     count: 4,
                     pointer_at: None,
+                    text_len: None,
                 }),
                 labels: None,
                 title_case: true,
+                zero_name: None,
+                detail: None,
             },
         );
         profile.name_lists.insert(
@@ -774,9 +795,12 @@ pub(crate) mod tests {
                     stride: 13,
                     count: 7,
                     pointer_at: None,
+                    text_len: None,
                 }),
                 labels: None,
                 title_case: true,
+                zero_name: None,
+                detail: None,
             },
         );
         profile.name_lists.insert(
@@ -785,6 +809,8 @@ pub(crate) mod tests {
                 table: None,
                 labels: Some((0..25).map(|n| format!("Style{n}")).collect()),
                 title_case: false,
+                zero_name: None,
+                detail: None,
             },
         );
 
@@ -793,45 +819,6 @@ pub(crate) mod tests {
             .records
             .get_mut("trainers")
             .expect("trainers");
-        let members = trainers.members.as_mut().expect("members");
-        // Add one layout-absent member field (present only in layouts 2 and 3) to prove CanBeStored.
-        members.fields.push(MemberField {
-            name: "held_item".into(),
-            label: "Party {slot} held item".into(),
-            kind: ProfileFieldKind::U16,
-            length: 2,
-            bits: None,
-            min: Some(0),
-            max: Some(300),
-            readonly: false,
-            short_label: Some("Held item".into()),
-            member_group: Some("Basics".into()),
-            names: None,
-            picture: None,
-            link_schema: None,
-            technical: false,
-            raw_max: None,
-            display_max: None,
-            flags: Vec::new(),
-            min_selected: None,
-            max_selected: None,
-            item_kind: None,
-            item_length: None,
-            min_len: None,
-            max_len: None,
-            item_min: None,
-            item_max: None,
-            empty_value: None,
-            gapless: false,
-            unique: false,
-            missing_state: Some(MissingState::CanBeStored),
-            missing_reason: Some("This layout does not store held items yet.".into()),
-        });
-        for layout in &mut members.layouts {
-            if layout.flags_value & 2 != 0 {
-                layout.fields.insert("held_item".into(), 6);
-            }
-        }
         trainers.derived = Some(TableDerivedConfig {
             trainer_name_field: "trainer_name".into(),
             gender_field: "gender".into(),
@@ -839,6 +826,7 @@ pub(crate) mod tests {
             species_field: "species".into(),
             level_field: "lvl".into(),
             custom_moves_bit: 0,
+            custom_moves_field: Some("moves".into()),
             species_names: "species".into(),
             nature_names: "natures".into(),
             ability_names: "abilities".into(),

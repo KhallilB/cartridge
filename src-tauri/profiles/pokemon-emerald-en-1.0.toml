@@ -24,7 +24,25 @@ fields = [
   { name = "trainer_name", label = "Name", kind = "gen3_text", offset = 4, length = 12, group = "In battle" },
   { name = "trainer_class", label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, max = 65, group = "In battle" },
   { name = "trainer_pic", label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, max = 92, group = "In battle" },
+  # struct Trainer.items[4] (+0x10..+0x18), doubleBattle (+0x18), aiFlags (+0x1C..+0x20)
+  { name = "items", label = "Bag items", short_label = "Bag items", kind = "list", offset = 16, item_kind = "u16", item_length = 2, min_len = 0, max_len = 4, item_min = 1, item_max = 376, empty_value = 0, names = "items", group = "In battle" },
   { name = "double_battle", label = "Double battle", kind = "bool", offset = 24, length = 1, group = "In battle" },
+  # include/constants/battle_ai.h (AI_SCRIPT_* bit indices)
+  { name = "ai_flags", label = "Battle AI", short_label = "AI flags", kind = "bitset", offset = 28, length = 4, group = "In battle", flags = [
+    { bit = 0, label = "Check bad move", description = "Avoids moves that fail or have no effect." },
+    { bit = 1, label = "Try to faint", description = "Prioritizes moves that can knock out the target." },
+    { bit = 2, label = "Check viability", description = "Scores moves by tactical utility and type matchups." },
+    { bit = 3, label = "Setup first turn", description = "Favors setup moves on a member's first turn out." },
+    { bit = 4, label = "Risky", description = "Takes higher-risk plays such as low-accuracy or volatile moves." },
+    { bit = 5, label = "Prefer strongest move", description = "Strongly favors the highest-power attack." },
+    { bit = 6, label = "Prefer Baton Pass", description = "Favors passing stat boosts with Baton Pass." },
+    { bit = 7, label = "Double battle", description = "Uses partner-aware scoring for double battles." },
+    { bit = 8, label = "HP aware", description = "Adjusts move choices based on remaining HP." },
+    { bit = 9, label = "Sunny Day start", description = "Encourages starting with Sunny Day (vanilla AI slot 9)." },
+    { bit = 29, label = "Roaming", description = "Roaming encounter flee logic." },
+    { bit = 30, label = "Safari", description = "Safari encounter logic." },
+    { bit = 31, label = "First battle", description = "Opening tutorial battle restrictions." },
+  ] },
   { name = "encounter_music_gender", label = "Music and gender", kind = "u8", offset = 2, length = 1, readonly = true, technical = true },
   { name = "encounter_music", label = "Encounter music", short_label = "Music", kind = "u8", offset = 2, length = 1, bits = [0, 7], max = 13, group = "When they spot you", names = "encounter_music" },
   { name = "gender", label = "Gender", kind = "u8", offset = 2, length = 1, bits = [7, 1], max = 1, group = "When they spot you", names = "gender" },
@@ -41,30 +59,34 @@ size_field = "party_size"
 flags_field = "party_flags"
 max_count = 6
 valid_flags_mask = 3
-groups = ["Basics"]
+groups = ["Basics", "Moves", "Item", "Strength"]
 outcome_title = "species"
 outcome_picture = "species"
 outcome_primary = { field = "lvl", format = "Lv {value}" }
 
+# include/data.h: TrainerMonNoItemDefaultMoves (8 bytes)
 [[tables.trainers.members.layouts]]
 flags_value = 0
 stride = 8
-fields = { lvl = 2, species = 4 }
+fields = { iv = 0, lvl = 2, species = 4 }
 
+# include/data.h: TrainerMonNoItemCustomMoves (16 bytes)
 [[tables.trainers.members.layouts]]
 flags_value = 1
 stride = 16
-fields = { lvl = 2, species = 4 }
+fields = { iv = 0, lvl = 2, species = 4, moves = 6 }
 
+# include/data.h: TrainerMonItemDefaultMoves (8 bytes)
 [[tables.trainers.members.layouts]]
 flags_value = 2
 stride = 8
-fields = { lvl = 2, species = 4 }
+fields = { iv = 0, lvl = 2, species = 4, held_item = 6 }
 
+# include/data.h: TrainerMonItemCustomMoves (16 bytes)
 [[tables.trainers.members.layouts]]
 flags_value = 3
 stride = 16
-fields = { lvl = 2, species = 4 }
+fields = { iv = 0, lvl = 2, species = 4, held_item = 6, moves = 8 }
 
 [[tables.trainers.members.fields]]
 name = "species"
@@ -89,10 +111,51 @@ min = 1
 max = 100
 
 [[tables.trainers.members.fields]]
+name = "moves"
+label = "Party {slot} moves"
+short_label = "Moves"
+member_group = "Moves"
+kind = "list"
+item_kind = "u16"
+item_length = 2
+min_len = 1
+max_len = 4
+item_min = 1
+item_max = 354
+empty_value = 0
+gapless = true
+names = "moves"
+missing_state = "can_be_stored"
+missing_reason = "This layout uses default level-up moves; storing custom moves needs the custom-moves layout."
+
+[[tables.trainers.members.fields]]
+name = "held_item"
+label = "Party {slot} item"
+short_label = "Held item"
+member_group = "Item"
+kind = "u16"
+length = 2
+min = 0
+max = 376
+names = "items"
+missing_state = "can_be_stored"
+missing_reason = "This layout does not store held items yet."
+
+[[tables.trainers.members.fields]]
+name = "iv"
+label = "Party {slot} IVs"
+short_label = "IVs, all stats"
+member_group = "Strength"
+kind = "scaled_int"
+length = 2
+raw_max = 255
+display_max = 31
+
+[[tables.trainers.members.fields]]
 name = "evs"
 label = "Party {slot} EVs"
 short_label = "EVs"
-member_group = "Basics"
+member_group = "Strength"
 kind = "u8"
 length = 1
 readonly = true
@@ -106,6 +169,7 @@ double_battle_field = "double_battle"
 species_field = "species"
 level_field = "lvl"
 custom_moves_bit = 0
+custom_moves_field = "moves"
 species_names = "species"
 nature_names = "natures"
 ability_names = "abilities"
@@ -179,9 +243,27 @@ title_case = true
 table = { offset = 0x3185C8, stride = 11, count = 412 }
 title_case = true
 
+# gTypeNames (src/battle_main.c, 18 x 7 bytes)
+[name_lists.types]
+table = { offset = 0x31AE38, stride = 7, count = 18 }
+title_case = true
+
+# gMoveNames (0x31977C) with gBattleMoves (0x31C898, 355 x 12 bytes: power +1, type +2)
 [name_lists.moves]
 table = { offset = 0x31977C, stride = 13, count = 355 }
 title_case = true
+detail = { table = { offset = 0x31C898, stride = 12, count = 355, label_offset = 2, label_list = "types", number_offset = 1, number_length = 1, zero_label = "Status" } }
+
+# include/constants/items.h POCKET_* indices (0 = none, 1..=5 = pockets)
+[name_lists.item_pockets]
+labels = ["", "Items", "Poké Balls", "TMs & HMs", "Berries", "Key Items"]
+
+# gItems (src/data/items.h, 0x5839A0, 377 x 44 bytes: name[14] +0, price u16 +16, pocket u8 +26)
+[name_lists.items]
+table = { offset = 0x5839A0, stride = 44, count = 377, text_len = 14 }
+title_case = true
+zero_name = "None"
+detail = { table = { offset = 0x5839A0, stride = 44, count = 377, label_offset = 26, label_list = "item_pockets", number_offset = 16, number_length = 2 } }
 
 [name_lists.abilities]
 table = { offset = 0x31B6DB, stride = 13, count = 78 }
@@ -195,6 +277,13 @@ labels = [
   "Modest", "Mild", "Quiet", "Bashful", "Rash",
   "Calm", "Gentle", "Sassy", "Careful", "Quirky",
 ]
+detail = { labels = [
+  "Neutral", "+Atk, -Def", "+Atk, -Spd", "+Atk, -SpA", "+Atk, -SpD",
+  "+Def, -Atk", "Neutral", "+Def, -Spd", "+Def, -SpA", "+Def, -SpD",
+  "+Spd, -Atk", "+Spd, -Def", "Neutral", "+Spd, -SpA", "+Spd, -SpD",
+  "+SpA, -Atk", "+SpA, -Def", "+SpA, -Spd", "Neutral", "+SpA, -SpD",
+  "+SpD, -Atk", "+SpD, -Def", "+SpD, -Spd", "+SpD, -SpA", "Neutral",
+] }
 
 # Each entry holds the address of its text.
 [name_lists.map_areas]

@@ -200,7 +200,7 @@ async fn bytes_that_change_no_editable_value_can_be_suggested() {
     let studio = Studio::open("bytes-allowed").await;
     for (id, patch) in [
         ("loose", part("Door timer", LOOSE_AT, &[7])),
-        ("same-value", part("Level", MAY_PARTY_AT + 1, &[9, 15, 9])),
+        ("same-value", part("Level", MAY_PARTY_AT + 2, &[15, 9])),
     ] {
         let suggested = studio.suggest(id, json!({"patches": [patch]})).await;
         assert_eq!(suggested.expect(id)["status"], "pending");

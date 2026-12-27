@@ -1,6 +1,7 @@
 import type { RecordEdit } from "../approvals/model";
 import { type FieldValue, fieldValuesEqual } from "../inspector/model";
-import type { PreviewRecord, RecordRef } from "../outcome/model";
+import type { EntitySchema } from "../ipc/types";
+import { type PreviewRecord, type RecordRef, isStillThere, memberName } from "../outcome/model";
 
 type Edits = readonly RecordEdit[];
 type Fields = RecordEdit["fields"];
@@ -51,3 +52,27 @@ export const withoutSaved = (edits: Edits, saved: Edits): Edits =>
   without(edits, ({ schemaId, entityId }) =>
     fieldsFor(saved, { schema_id: schemaId, id: entityId }),
   );
+
+/**
+ * What approving would lose of `yours`, by name: changes to a value that is gone `after` it. Any
+ * other change stays unsaved, on top of the new version.
+ */
+export const lostOnApprove = (
+  yours: Edits,
+  after: readonly PreviewRecord[],
+  schemas: readonly EntitySchema[],
+): readonly string[] =>
+  after.flatMap((record) => {
+    const gone = Object.keys(
+      fieldsFor(yours, { schema_id: record.schema_id, id: record.entity_id }),
+    );
+    const known = schemas.find(({ id }) => id === record.schema_id)?.fields;
+    return gone
+      .filter((name) => !isStillThere(record, name))
+      .map((name) => {
+        const field = known?.find((each) => each.name === name);
+        const { member = null, group } = field?.display ?? {};
+        const label = field?.label ?? name;
+        return member === null ? label : `${memberName(group, member)} ${label}`;
+      });
+  });

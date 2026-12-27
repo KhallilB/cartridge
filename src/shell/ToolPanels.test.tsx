@@ -74,6 +74,7 @@ function setup(options: {
             capabilities={[]}
             edits={{
               onSaving: () => {},
+              hasOwn: () => false,
               onStay: () => {},
               onLeave: (run) => run(),
               onStep: (run) => run(),

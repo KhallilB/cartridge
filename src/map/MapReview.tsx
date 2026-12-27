@@ -1,5 +1,12 @@
 import { Button } from "@kb.ui/react";
-import { type RefObject, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import {
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { ProposalCard, type ProposalCardProps } from "../approvals/ProposalCard";
 import type { AdjustmentStore } from "../approvals/adjustments";
 import { evaluateProposal, heldOver } from "../approvals/model";
@@ -62,6 +69,8 @@ export interface MapReviewProps
   readonly closeRef: RefObject<HTMLButtonElement | null>;
   /** When it was opened somewhere else than on the map. */
   readonly takesFocus: boolean;
+  /** Whether whoever is picked has changes of yours that wait behind it. */
+  readonly setsAside: () => boolean;
   /** It took the place of the one that was open here. */
   readonly isNewer: boolean;
   readonly onTakeNewer: (id: string) => void;
@@ -71,7 +80,10 @@ export interface MapReviewProps
 
 /** A suggestion in the editor's place, which is the only one with its buttons while it is here. */
 export function MapReview(props: MapReviewProps) {
-  const { proposal, closeRef, takesFocus, isNewer, onTakeNewer, onClose, ...card } = props;
+  const { proposal, closeRef, takesFocus, isNewer, onTakeNewer, onClose, setsAside, ...card } =
+    props;
+  // Nothing here changes them.
+  const [hasOwn] = useState(setsAside);
   const { adjustments, headRev, onCommitted, onRejected } = card;
   useExpiry(proposal?.status === "pending" ? proposal.expires_at : null);
   const id = proposal?.id ?? "";
@@ -134,6 +146,11 @@ export function MapReview(props: MapReviewProps) {
         <SlimAlert tone="info" title="This is a newer suggestion.">
           It replaced the one you were looking at.
         </SlimAlert>
+      )}
+      {hasOwn && (
+        <p className="crt-proposal-away">
+          Your changes are set aside. They come back when this closes.
+        </p>
       )}
       {proposal && (
         <ReviewedOnMap.Provider value={null}>

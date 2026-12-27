@@ -331,7 +331,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
           client={p.client}
           nowMs={p.nowMs}
           onCommitted={p.onCommitted}
-          onBeforeApprove={(id, run) => onBeforeCommit(run, id, statusRef)}
+          onBeforeApprove={(id, run, after) => onBeforeCommit(run, id, statusRef, after)}
           onUnsavedChange={onUnsavedChange}
           focusAfter={statusRef}
           onRejected={() => p.onReload?.()}

@@ -1,5 +1,6 @@
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import type { UnsavedAdjustment } from "../approvals/adjustments";
+import type { PreviewRecord } from "../outcome/model";
 
 /** The open record with its suggestions, the suggestions in the chat, or whoever is picked on the map. */
 type Place = "record" | "chat" | "map";
@@ -17,6 +18,8 @@ export interface LostEdits {
   readonly typed?: boolean;
   /** Whether the changes on the map are on their way, so they may not be lost. */
   readonly saving?: boolean;
+  /** Values you changed on the map that the new version no longer has. */
+  readonly gone?: readonly string[];
 }
 
 export interface EditGuard {
@@ -25,8 +28,14 @@ export interface EditGuard {
   /**
    * Asks before a new version if it would lose edits, except those of the part it saves.
    * `focusAfter` takes keyboard focus on a yes, as the pressed button can be gone by then.
+   * `after` is what the new version has, if that is known.
    */
-  readonly onBeforeCommit: (run: () => void, saves?: string, focusAfter?: FocusTarget) => void;
+  readonly onBeforeCommit: (
+    run: () => void,
+    saves?: string,
+    focusAfter?: FocusTarget,
+    after?: readonly PreviewRecord[],
+  ) => void;
 }
 
 export interface MapGuard extends EditGuard {
@@ -34,6 +43,8 @@ export interface MapGuard extends EditGuard {
   readonly onLeave: (run: () => void, focusAfter?: FocusTarget) => void;
   /** The same for a review that goes to another map, which keeps all but half-typed text. */
   readonly onStep: (run: () => void, focusAfter?: FocusTarget) => void;
+  /** Whether whoever is picked has unsaved changes or half-typed text of yours. */
+  readonly hasOwn: () => boolean;
   /** Whoever is picked was chosen again, so nothing waits to leave them any more. */
   readonly onStay: () => void;
   /** While its changes are being saved, leaving waits for the answer. */
@@ -62,6 +73,7 @@ interface Reason {
   readonly counts: (part: Part) => boolean;
   readonly focusAfter?: FocusTarget | undefined;
   readonly typed?: boolean;
+  readonly gone?: readonly string[];
   /** Whether `focusAfter` takes the focus also after a discard. */
   readonly fromMap?: boolean;
 }
@@ -78,13 +90,19 @@ interface Held {
 /**
  * Knows what holds unsaved edits, and asks before something loses them. `findAdjusted` gives the
  * suggestions with changes that can still be saved, and is asked each time, as they can expire.
+ * `findGone` names your changes on the map to what a new version no longer has.
  */
-export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]) {
+export function useUnsavedEdits(
+  findAdjusted: () => readonly UnsavedAdjustment[],
+  findGone: (after: readonly PreviewRecord[]) => readonly string[] = () => [],
+) {
   const parts = useRef(new Map<string, Part>());
   const latestFind = useRef(findAdjusted);
+  const latestGone = useRef(findGone);
   useEffect(() => {
     latestFind.current = findAdjusted;
-  }, [findAdjusted]);
+    latestGone.current = findGone;
+  }, [findAdjusted, findGone]);
   /** Kept while the question fades out, so its words don't change. */
   const [held, setHeld] = useState<Held | null>(null);
   const [asking, setAsking] = useState(false);
@@ -100,7 +118,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       pending.current = null;
     };
     const ask = (run: () => void, reason: Reason, late = false) => {
-      const { leaving, counts, focusAfter, typed = false, fromMap = false } = reason;
+      const { leaving, counts, focusAfter, typed = false, gone = [], fromMap = false } = reason;
       const adjusted = latestFind
         .current()
         .map(({ id, name }): Part => ({ id, name, place: null }));
@@ -108,10 +126,11 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       const by = window.event;
       // Escape held down after it closed the question would only open it again.
       const isHeld = by instanceof KeyboardEvent && by.key === "Escape" && by.repeat;
-      if (lost.length > 0 && isHeld) return;
+      const isFree = lost.length === 0 && gone.length === 0;
+      if (!isFree && isHeld) return;
       // The last choice of where to go is the one that counts.
       if (leaving) dropPending();
-      if (lost.length === 0) return run();
+      if (isFree) return run();
       const map = lost.some(isOwnOnMap);
       const saving = map && isSaving.current;
       if (saving && !late) {
@@ -135,7 +154,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
       );
       const record = lost.some((part) => part.name === undefined && !isOnMap(part));
       const suggestions = [...names.values()];
-      const loses = { record, map, suggestions, leaving, typed, saving };
+      const loses = { record, map, suggestions, leaving, typed, saving, gone };
       setHeld({ run: go, lost: loses, focusAfter, fromMap, by });
       setAsking(true);
       isAsking.current = true;
@@ -145,13 +164,14 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
         if (unsaved) parts.current.set(`${place}:${part}`, { place, id: part, name });
         else parts.current.delete(`${place}:${part}`);
       },
-      onBeforeCommit: (run, saves, focusAfter) => {
+      onBeforeCommit: (run, saves, focusAfter, after = []) => {
         // Its changes are saved from any card, but half-typed text on another card is lost.
         const isSaved = (part: Part) =>
           part.id === saves && (part.place === null || part.place === place);
         // Your own changes on the map outlast a new version. A review doesn't.
         const counts = (part: Part) => !isSaved(part) && !isOwnOnMap(part);
-        ask(run, { leaving: false, counts, focusAfter, fromMap: place === "map" });
+        const gone = latestGone.current(after);
+        ask(run, { leaving: false, counts, focusAfter, gone, fromMap: place === "map" });
       },
     });
     const isInRecord = ({ place }: Part) => place === "record";
@@ -164,6 +184,7 @@ export function useUnsavedEdits(findAdjusted: () => readonly UnsavedAdjustment[]
         const counts = (part: Part) => isOnMap(part) && part.id === "typed";
         ask(run, { leaving: true, typed: true, counts, focusAfter, fromMap: true });
       },
+      hasOwn: () => [...parts.current.values()].some(isOwnOnMap),
       onStay: dropPending,
       onSaving: (saving) => {
         isSaving.current = saving;

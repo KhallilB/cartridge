@@ -658,3 +658,154 @@ describe("A suggestion that is replaced while you review it", () => {
     await isAt("4,1");
   });
 });
+
+describe("Your own changes behind a suggestion", () => {
+  const editor = () => within(document.querySelector(".crt-map-viewer") as HTMLElement);
+  const own = (name: string) => box(name, editor()).value;
+  const pick = async () => {
+    fireEvent.click(mark("MOSS WARDEN"));
+    await waitFor(() => box("Across", editor()));
+  };
+  const setAside = () => review() && inReview().queryByText(/^Your changes are set aside\./);
+  const question = () => screen.queryByRole("dialog", { name: /\?$/ });
+  /** Badge and Sight belong to a member of a group, whom a change to Across removes. */
+  const members: Answer = async (name, params, usual) => {
+    const reply = structuredClone(await usual()) as never;
+    if (name === "entity_schemas") {
+      const { schemas, ...rest } = reply as { schemas: { fields: { name: string }[] }[] };
+      const display = { group: "Helper", member: 1, short_label: null, names: null };
+      const isTheirs = (field: string) => ["badge", "sight"].includes(field);
+      return {
+        ...rest,
+        schemas: schemas.map((schema) => ({
+          ...schema,
+          fields: schema.fields.map((field) =>
+            isTheirs(field.name)
+              ? { ...field, display: { ...display, picture: null, technical: false } }
+              : field,
+          ),
+        })),
+      };
+    }
+    if (name !== "change_preview") return reply;
+    const { records, ...rest } = reply as {
+      records: { after: { record: { fields: Record<string, unknown> } } | null }[];
+    };
+    const moves = (at: number) => "x" in (params.edits as { fields: object }[])[at]!.fields;
+    records.forEach(({ after }, at) => {
+      if (!after || !moves(at)) return;
+      const { badge: _, sight: __, ...left } = after.record.fields;
+      after.record.fields = left;
+    });
+    return { ...rest, records };
+  };
+
+  it("sets your changes aside while a suggestion for the same person is open, and brings them back", async () => {
+    const { suggest, headRev, sent } = await start();
+    await suggest(["lower:1", { x: 4 }]);
+    await open();
+    expect(setAside()).toBeNull();
+    await press("‹ Close review");
+    await pick();
+    await type("Across", "7", editor());
+    await type("Badge", "0", editor());
+    await open();
+    expect(setAside()).toBeTruthy();
+    expect(box("Across").value).toBe("4");
+    await press("‹ Close review");
+    expect([own("Across"), own("Badge")]).toEqual(["7", "0"]);
+    await open();
+    await press("Reject");
+    await waitFor(() => expect(review()).toBeNull());
+    expect([own("Across"), own("Badge"), headRev()]).toEqual(["7", "0", 0]);
+    expect(sent.map(([name]) => name)).toEqual(["changes_reject"]);
+  });
+
+  it("asks before approving only when a change of yours would be lost, and names it", async () => {
+    const { suggest, headRev, sent } = await start(members);
+    await pick();
+    await type("Sight", "6", editor());
+    await suggest(["lower:1", { x: 4 }], ["lower:2", { x: 10 }]);
+    await open();
+    await press("Approve 2 people");
+    const asks = within(await screen.findByRole("dialog", { name: "Discard unsaved edits?" }));
+    expect(
+      asks.getByText(
+        "This removes Helper 2 Sight, so your unsaved change to it on the map will be lost.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(asks.getByRole("button", { name: "Keep editing" }));
+    await rest();
+    expect([sent, headRev(), button("Approve 2 people").disabled]).toEqual([[], 0, false]);
+    // The chat asks the same, and only once.
+    await press("‹ Close review");
+    await press("Approve 2 people", chat());
+    fireEvent.click(await screen.findByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(headRev()).toBe(1));
+    expect(question()).toBeNull();
+  });
+
+  it("asks one question when a half-typed value would go too", async () => {
+    const { suggest, headRev } = await start(members);
+    await suggest(["lower:2", { badge: [3, 4] }]);
+    await type("Badge", "0", chat());
+    await pick();
+    await type("Sight", "6", editor());
+    await suggest(["lower:1", { x: 4 }]);
+    const cards = chat().getAllByRole("article");
+    await press("Show on map", within(cards[1] as HTMLElement));
+    await waitFor(() => expect(box("Across").value).toBe("4"));
+    await press("Approve");
+    const asks = await screen.findAllByRole("dialog", { name: /\?$/ });
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.textContent).toMatch(
+      /This removes Helper 2 Sight, .* It also makes your edits on the suggestion for .* out of date\./,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Discard edits" }));
+    await waitFor(() => expect(headRev()).toBe(1));
+    expect(question()).toBeNull();
+  });
+
+  it("does not ask when the suggestion already has the same values", async () => {
+    const { suggest, headRev } = await start();
+    await pick();
+    await type("Across", "4", editor());
+    await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await press("Approve");
+    expect(question()).toBeNull();
+    await waitFor(() => expect(headRev()).toBe(1));
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across")).toBeTruthy());
+    expect(screen.queryByText(/changes?, not saved/)).toBeNull();
+  });
+
+  it("does not ask about a different value either, as it is still yours after", async () => {
+    const { suggest, headRev } = await start();
+    await pick();
+    await type("Across", "7", editor());
+    await type("Sight", "6", editor());
+    await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await press("Approve");
+    expect(question()).toBeNull();
+    await waitFor(() => expect(headRev()).toBe(1));
+    await waitFor(() => expect([own("Across"), own("Sight")]).toEqual(["7", "6"]));
+    expect(screen.getByText("2 changes, not saved", { selector: "output" })).toBeTruthy();
+  });
+
+  it("keeps set-aside changes when a newer version arrives", async () => {
+    const { suggest, replace, settle } = await start();
+    await pick();
+    await type("Sight", "6", editor());
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    const newer = await replace(older, ["lower:1", { x: 5 }]);
+    await waitFor(() => expect(box("Across").value).toBe("5"));
+    expect(setAside()).toBeTruthy();
+    // Saved from somewhere else.
+    await settle("commit", newer);
+    await waitFor(() => expect(review()).toBeNull());
+    await waitFor(() => expect([own("Across"), own("Sight")]).toEqual(["5", "6"]));
+    expect(screen.getByText("1 change, not saved", { selector: "output" })).toBeTruthy();
+  });
+});

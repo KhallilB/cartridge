@@ -13,6 +13,7 @@ import {
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
+import type { PreviewRecord } from "../outcome/model";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { ignoreHeld } from "../ui/ignoreHeld";
@@ -83,7 +84,8 @@ export interface ProposalCardProps {
   /** Shows several people one at a time, with a way from one to the next. */
   readonly steps?: PeopleSteps;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeApprove?: (run: () => void) => void;
+  /** `after` is what each record will be. */
+  readonly onBeforeApprove?: (run: () => void, after: readonly PreviewRecord[]) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports half-typed text, which goes away with the card. `adjustments` keeps the rest. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
@@ -578,7 +580,8 @@ export function ProposalCard(p: ProposalCardProps) {
               loading={saving}
               onClick={() => {
                 let asked = false;
-                if (p.onBeforeApprove) p.onBeforeApprove(() => startApproving(asked));
+                const after = records.map(({ preview }) => preview);
+                if (p.onBeforeApprove) p.onBeforeApprove(() => startApproving(asked), after);
                 else startApproving(asked);
                 asked = true;
               }}

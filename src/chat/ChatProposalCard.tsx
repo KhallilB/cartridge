@@ -169,7 +169,7 @@ function Suggestion(
       onCommitted={onCommitted}
       onBeforeApprove={
         makesVersion && onBeforeCommit
-          ? (run) => onBeforeCommit(run, proposal.id, afterSave)
+          ? (run, after) => onBeforeCommit(run, proposal.id, afterSave, after)
           : undefined
       }
       onRejected={() => onCommitted?.(headRev)}

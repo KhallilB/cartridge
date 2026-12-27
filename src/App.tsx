@@ -37,6 +37,7 @@ import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer, type MapViewerProps } from "./map/MapViewer";
+import { lostOnApprove } from "./map/draftEdits";
 import { type MapLook, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
@@ -113,8 +114,9 @@ export function App({
   const message = useMemo(createDraftStore, [targetProjectId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
-  const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
-    unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits(
+    () => unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+    (after) => lostOnApprove(heldMap.store.getSnapshot().draft, after, ready?.schemas ?? []),
   );
   // Read through a ref, as a new `canFollow` would start the studio store again.
   const [shownOnMap] = useState(createShownRecords);

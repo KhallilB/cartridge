@@ -724,6 +724,7 @@ export function MapViewer({
                   adjustments={adjustments}
                   closeRef={closeReview}
                   takesFocus={review.bring === true}
+                  setsAside={edits.hasOwn}
                   isNewer={review.isNewer === true}
                   onTakeNewer={(proposalId) => store.dispatch({ type: "takeNewer", proposalId })}
                   steps={{
@@ -753,10 +754,10 @@ export function MapViewer({
                   onOpenRecord={({ edit, name }) =>
                     openRecord({ schema_id: edit.schemaId, id: edit.entityId }, name)
                   }
-                  onBeforeApprove={(run) => {
+                  onBeforeApprove={(run, after) => {
                     // The card doesn't say what is held, so that goes back and nothing is saved.
                     if (stage.current?.putBack()) return;
-                    edits.onBeforeCommit(run, review.proposalId, afterQuestion);
+                    edits.onBeforeCommit(run, review.proposalId, afterQuestion, after);
                   }}
                   onUnsavedChange={onUnsavedChange}
                   onCommitted={async (rev) => {

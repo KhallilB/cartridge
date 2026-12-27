@@ -48,6 +48,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual(), store = cr
       capabilities={[]}
       edits={{
         onSaving: () => {},
+        hasOwn: () => false,
         onStay: () => {},
         onLeave,
         onStep: (run) => run(),

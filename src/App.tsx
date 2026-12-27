@@ -13,6 +13,7 @@ import {
 import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { ReviewedOnMap } from "./approvals/reviewedOnMap";
+import { useHeldSuggestions } from "./approvals/useHeldSuggestions";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
@@ -30,7 +31,7 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import type { AgentStatus } from "./ipc/types";
+import type { AgentStatus, ProposalSummary } from "./ipc/types";
 import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
@@ -62,6 +63,8 @@ import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
 export const APP_TITLE = "Cartridge";
 
 type Overlay = "palette" | "open" | "new" | "agents" | "inside" | null;
+
+const NO_PROPOSALS: readonly ProposalSummary[] = [];
 
 export interface AppProps {
   readonly client?: StudioClient;
@@ -159,7 +162,13 @@ export function App({
     [],
   );
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
+  const connected = state.connection.status === "ready" ? state.connection : null;
+  const proposals = useHeldSuggestions(
+    connected?.proposals ?? NO_PROPOSALS,
+    adjustments,
+    connected?.project.project.head_rev ?? 0,
+  );
+  const ready = useMemo(() => connected && { ...connected, proposals }, [connected, proposals]);
   const project = ready?.project.project;
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
@@ -555,6 +564,7 @@ export function App({
                   escapeCloses={escapeCloses}
                   links={links}
                   adjustments={adjustments}
+                  onSending={adjustments.sending}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}

@@ -1,6 +1,6 @@
 import type { StatusTone } from "@kb.ui/react";
 import type { ReactNode } from "react";
-import { wasReplaced } from "../approvals/model";
+import { OLDER_APPROVED, wasReplaced } from "../approvals/model";
 import { SUBJECTS, summarize, useSuggestionWords } from "../approvals/suggestionWords";
 import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
@@ -94,6 +94,7 @@ function nameOf(
     if (replaced) return "Replaced";
     if (isOwn) return "Not saved";
     if (suggestion?.reject_reason === APPROVED_WITH_EDITS) return "Approved with your edits";
+    if (suggestion?.reject_reason?.startsWith(OLDER_APPROVED)) return "Not used";
   }
   if (kind === "revision.committed" && isRecord(payload) && typeof payload.rev === "number") {
     const version = formatVersionLabel(payload.rev);

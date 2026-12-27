@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it } from "vitest";
+import { OLDER_APPROVED } from "../approvals/model";
 import {
   APPROVED_WITH_EDITS,
   commitStaged,
@@ -100,6 +101,20 @@ it("calls a person's own edits saved, and a suggestion they edited approved with
   await rows([
     "Approved with your editsClay Knight: Level",
     "Saved as v1Clay Knight: Level",
+    "SuggestionClay Knight: Level",
+  ]);
+});
+
+it("says a newer suggestion wasn't used when the person kept the older one", async () => {
+  const { client, suggest, rows } = await openActivity();
+  const older = await suggest("agent-1", 0, level(12));
+  const newer = await suggest("agent-2", 0, level(13));
+  await reject(client, older, `replaced_by:${newer}`);
+  await reject(client, newer, `${OLDER_APPROVED}${older}`);
+  await rows([
+    "Not usedClay Knight: Level",
+    "ReplacedClay Knight: Level",
+    "SuggestionClay Knight: Level",
     "SuggestionClay Knight: Level",
   ]);
 });

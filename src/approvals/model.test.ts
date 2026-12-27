@@ -3,6 +3,9 @@ import type { ProposalSummary } from "../ipc/types";
 import {
   buildRevertProposePayload,
   evaluateProposal,
+  heldOver,
+  holdOn,
+  newestOf,
   parseAgentFocusPayload,
   parseProposalPayload,
 } from "./model";
@@ -332,5 +335,26 @@ describe("buildRevertProposePayload", () => {
       target_revision: 2,
       expected_revision: 5,
     });
+  });
+});
+
+describe("newestOf", () => {
+  const replaced = (id: string, by: string) =>
+    baseProposal({ id, status: "rejected", reject_reason: `replaced_by:${by}` });
+
+  it("follows each replacement to the last one", () => {
+    const all = [replaced("a", "b"), replaced("b", "c"), baseProposal({ id: "c" })];
+    expect(["a", "b", "c", "gone"].map((id) => newestOf(id, all))).toEqual(["c", "c", "c", "gone"]);
+  });
+
+  it("stops at one it doesn't know, and at one it has passed", () => {
+    expect(newestOf("a", [replaced("a", "b")])).toBe("a");
+    expect(newestOf("a", [replaced("a", "b"), replaced("b", "a")])).toBe("b");
+  });
+
+  it("says which newer one waits beside a suggestion someone holds on to", () => {
+    const older = replaced("a", "b");
+    expect(evaluateProposal(holdOn(older, "c"), 3, 1_900_000).eligible).toBe(true);
+    expect([older, holdOn(older, "c"), holdOn(older, null)].map(heldOver)).toEqual([null, "c", ""]);
   });
 });

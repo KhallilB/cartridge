@@ -895,6 +895,55 @@ describe("the adjustment store", () => {
     expect(store.decision("p")?.kind).toBe("reject");
   });
 
+  const told = (suggestionId: string | null, ...names: string[]) => ({
+    ...{ suggestionId, schemaId: "lamps", entityId: "0" },
+    fields: names.map((name) => [name, value] as const),
+  });
+  const two = { kind: "u8", value: 2 } as const;
+
+  it("knows what a message told of a suggestion, and what changed since", () => {
+    const store = createAdjustmentStore();
+    expect(store.isUntold("p")).toBe(false);
+    store.set("p", () => ({ "lamps:0": { glow: value } }), "EMBER");
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told(null, "glow")])(false);
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told("p", "glow")])(false);
+    expect(store.isUntold("p")).toBe(false);
+    // A later message about something else takes nothing back.
+    store.sending([])(false);
+    expect(store.isUntold("p")).toBe(false);
+    store.set("p", () => ({ "lamps:0": { glow: two } }));
+    expect(store.isUntold("p")).toBe(true);
+    store.set("p", () => ({ "lamps:0": { glow: value } }));
+    expect(store.isUntold("p")).toBe(false);
+    // Nor did it hear of a change that the message left out.
+    store.set("p", () => ({ "lamps:0": { wick: null, glow: value } }));
+    store.sending([told("p", "glow")])(false);
+    expect(store.isUntold("p")).toBe(true);
+    store.sending([told("p", "glow", "wick")])(false);
+    expect(store.isUntold("p")).toBe(false);
+    store.setHalfTyped({}, { id: "p", errors: {} });
+    expect(store.isUntold("p")).toBe(true);
+  });
+
+  it("puts the earlier copy back when a later message fails, unless it was let go of", () => {
+    const store = createAdjustmentStore();
+    const set = (to: typeof value | typeof two) =>
+      store.set("p", () => ({ "lamps:0": { glow: to } }), "EMBER");
+    set(value);
+    store.sending([told("p", "glow")])(false);
+    set(two);
+    store.sending([told("p", "glow")])(true);
+    expect(store.isUntold("p")).toBe(true);
+    set(value);
+    expect(store.isUntold("p")).toBe(false);
+    const answer = store.sending([told("p", "glow")]);
+    store.forget("p");
+    answer(true);
+    expect(store.isUntold("p")).toBe(false);
+  });
+
   it("redraws Records only for the suggestions in it", async () => {
     const { client } = makeStudio();
     const adjustments = createAdjustmentStore();

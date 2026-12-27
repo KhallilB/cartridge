@@ -26,9 +26,11 @@ import { isOutside } from "./bytePlaces";
 import {
   type BytePatch,
   type Description,
+  OLDER_APPROVED,
   type RecordEdit,
   count,
   evaluateProposal,
+  heldOver,
   isEditTo,
   parseProposalPayload,
   patchesToShow,
@@ -169,6 +171,13 @@ export function ProposalCard(p: ProposalCardProps) {
     asSuggested: proposal.status === "committed",
   });
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
+  /** What took its place, when the person holds on to this one. */
+  const newer = heldOver(proposal);
+  /** It can also be replaced while it is being saved. */
+  const latestNewer = useRef(newer);
+  useLayoutEffect(() => {
+    latestNewer.current = newer;
+  }, [newer]);
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
   const people = peopleIn(records);
@@ -196,7 +205,7 @@ export function ProposalCard(p: ProposalCardProps) {
     !loading &&
     refused === null &&
     (records.length === 0 || changes > 0) &&
-    (!edited || editsToSave.length > 0) &&
+    (!(edited || newer !== null) || editsToSave.length > 0) &&
     (payload?.kind !== "replace_rom" || acked);
 
   const { onUnsavedChange } = p;
@@ -215,18 +224,22 @@ export function ProposalCard(p: ProposalCardProps) {
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
   const approve = async (client: StudioClient, decision: Decision) => {
-    if (!edited) return client.invokeCommand("changes_commit", target);
+    if (!edited && latestNewer.current === null)
+      return client.invokeCommand("changes_commit", target);
     const several = records.length > 1;
     const staged = await stageEdits(client, projectId, headRev, editsToSave, several);
     const answer = await commitEdit(client, projectId, staged);
     suggestion.onSaved();
     decision.saved();
     // The edit is already saved; a leftover original only shows as out of date.
-    await reject(client, APPROVED_WITH_EDITS).catch(() => {});
+    const settled = latestNewer.current
+      ? reject(client, `${OLDER_APPROVED}${proposal.id}`, latestNewer.current)
+      : reject(client, APPROVED_WITH_EDITS);
+    await settled.catch(() => {});
     return answer;
   };
-  const reject = (client: StudioClient, reason: string) =>
-    client.invokeCommand("changes_reject", { ...target, reason });
+  const reject = (client: StudioClient, reason: string, proposal_id = proposal.id) =>
+    client.invokeCommand("changes_reject", { ...target, proposal_id, reason });
 
   /** Set from the press until something is sent. */
   const pressed = useRef<Decision | null>(null);
@@ -256,7 +269,9 @@ export function ProposalCard(p: ProposalCardProps) {
         setPhase("approved");
         await p.onCommitted?.(rev);
       } else {
-        await reject(client, "Rejected by user");
+        // The runtime has closed one that was replaced, so only this app still has to let go of it.
+        if (latestNewer.current === null) await reject(client, "Rejected by user");
+        else decision.saved();
         setPhase("idle");
         await p.onRejected?.(proposal.id);
       }
@@ -476,6 +491,11 @@ export function ProposalCard(p: ProposalCardProps) {
         {open && eligibility.eligible && refused !== null && (failed || records.length > 1) && (
           <SlimAlert tone="warning" title="Can't be approved.">
             {sentence(refused)}
+          </SlimAlert>
+        )}
+        {newer && open && !busy && (
+          <SlimAlert tone="info" title="A newer suggestion is ready.">
+            Approving this one rejects it.
           </SlimAlert>
         )}
         {error && (

@@ -65,6 +65,23 @@ export interface Decision {
   end(): void;
 }
 
+/** What a message says that the person changed in one record of a suggestion. */
+export interface Told {
+  /** Null when it is no suggestion. */
+  readonly suggestionId: string | null;
+  readonly schemaId: string;
+  readonly entityId: string;
+  readonly fields: readonly (readonly [name: string, ...rest: unknown[]])[];
+}
+
+/** Why a replaced suggestion is held on to. */
+export interface Held {
+  /** The newest one when that was last looked at. */
+  readonly newer: string;
+  /** Whether the person chose to keep the older one over that. */
+  readonly isChosen: boolean;
+}
+
 interface HalfTyped {
   readonly id: string;
   readonly errors: ByRecord<string>;
@@ -82,6 +99,15 @@ export interface AdjustmentStore {
   all(): ReadonlyMap<string, Adjusted>;
   /** Does nothing while it is being decided. Without `name`, it keeps the name it had. */
   set(proposalId: string, change: (old: Adjustments) => Adjustments, name?: string): void;
+  /** Copies the changes that a message tells of. Its answer puts the earlier copy back on a failure. */
+  sending(told: readonly Told[]): (failed: boolean) => void;
+  /** Whether it has changes, or half-typed text, that no message told of. */
+  isUntold(proposalId: string): boolean;
+  /** The replaced ones to hold on to. */
+  held(): ReadonlyMap<string, Held>;
+  hold(proposalId: string, held: Held): void;
+  /** Lets go of a suggestion, and of what was changed in it. */
+  forget(proposalId: string): void;
   /** Text on any card that can't be read as a value, by suggestion. The adjustments lack it. */
   halfTyped(): ReadonlyMap<object, HalfTyped>;
   /** Null once the card is gone. */
@@ -89,8 +115,23 @@ export interface AdjustmentStore {
   subscribe(listener: () => void): () => void;
 }
 
+const without = <T>(all: ReadonlyMap<string, T>, id: string): ReadonlyMap<string, T> =>
+  all.has(id) ? new Map([...all].filter(([other]) => other !== id)) : all;
+
+/** In any order, as a change that was undone and made again goes last. */
+const isSame = (a: Adjustments, b: Adjustments): boolean => {
+  const inOrder = (all: Adjustments) =>
+    Object.entries(all).flatMap(([key, own]) =>
+      Object.entries(own).map(([name, value]) => JSON.stringify([key, name, value])),
+    );
+  return `${inOrder(a).sort()}` === `${inOrder(b).sort()}`;
+};
+
 export function createAdjustmentStore(): AdjustmentStore {
   let all: ReadonlyMap<string, Adjusted> = new Map();
+  /** What messages told of each. */
+  let told: ReadonlyMap<string, Adjustments> = new Map();
+  let held: ReadonlyMap<string, Held> = new Map();
   let typed: ReadonlyMap<object, HalfTyped> = new Map();
   const decisions = new Map<string, Decision>();
   const listeners = new Set<() => void>();
@@ -98,23 +139,62 @@ export function createAdjustmentStore(): AdjustmentStore {
     for (const listener of listeners) listener();
   };
   const get = (id: string) => decisions.get(id)?.changes ?? all.get(id)?.changes ?? NO_ADJUSTMENTS;
+  const forget = (id: string) => {
+    [all, told, held] = [without(all, id), without(told, id), without(held, id)];
+    typed = new Map([...typed].filter(([, each]) => each.id !== id));
+    tell();
+  };
   return {
     get,
+    forget,
+    held: () => held,
+    hold(id, how) {
+      held = new Map(held).set(id, how);
+      tell();
+    },
+    isUntold: (id) =>
+      !isSame(get(id), told.get(id) ?? NO_ADJUSTMENTS) ||
+      [...typed.values()].some((each) => each.id === id),
+    sending(message) {
+      const copies = new Map<string, Adjustments>();
+      for (const { suggestionId: id, fields, ...record } of message) {
+        if (id === null) continue;
+        const key = recordKey(record);
+        const names = new Set(fields.map(([name]) => name));
+        const own = Object.entries(get(id)[key] ?? {}).filter(([name]) => names.has(name));
+        copies.set(id, { ...copies.get(id), [key]: Object.fromEntries(own) });
+      }
+      const earlier = told;
+      told = new Map([...told, ...copies]);
+      return (failed) => {
+        if (!failed) return;
+        // One that was let go of meanwhile stays that way.
+        for (const [id, copy] of copies) {
+          if (told.get(id) !== copy) continue;
+          const before = earlier.get(id);
+          told = before ? new Map(told).set(id, before) : without(told, id);
+        }
+      };
+    },
     decision: (id) => decisions.get(id),
     deciding: () => decisions.size > 0,
     decide(id, kind) {
       if (decisions.has(id)) return null;
+      let isSaved = false;
       const decision: Decision = {
         kind,
         changes: get(id),
         saved() {
-          all = new Map([...all].filter(([other]) => other !== id));
+          isSaved = true;
+          all = without(all, id);
           tell();
         },
         end() {
           if (decisions.get(id) !== decision) return;
           decisions.delete(id);
-          tell();
+          // Not before, as until the project is read again the card would be gone too soon.
+          if (isSaved) forget(id);
+          else tell();
         },
       };
       decisions.set(id, decision);

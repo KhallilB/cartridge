@@ -316,6 +316,39 @@ export function wasReplaced(
   return known.some(({ id }) => id === newer);
 }
 
+/** The last of those that took a suggestion's place one after another, or itself when none did. */
+export function newestOf(id: string, proposals: readonly ProposalSummary[]): string {
+  const known = new Map(proposals.map((proposal) => [proposal.id, proposal]));
+  const passed = new Set([id]);
+  for (let at = known.get(id); at; ) {
+    const newer = known.get(replacedBy(at) ?? "");
+    if (!newer || passed.has(newer.id)) return at.id;
+    passed.add(newer.id);
+    at = newer;
+  }
+  return id;
+}
+
+/** A replaced suggestion that waits again, as the person holds on to it. `newer` waits as well. */
+export const holdOn = (proposal: ProposalSummary, newer: string | null): ProposalSummary => ({
+  ...proposal,
+  status: "pending",
+  reject_reason: `${REPLACED_BY}${newer ?? ""}`,
+});
+
+/** Null unless the person holds on to it. Empty when nothing newer waits. */
+export const heldOver = ({ status, reject_reason }: ProposalSummary): string | null =>
+  status === "pending" && reject_reason?.startsWith(REPLACED_BY)
+    ? reject_reason.slice(REPLACED_BY.length)
+    : null;
+
+/** Stored with the newer suggestion, before the older one's id. Agents read it too. */
+export const OLDER_APPROVED = "The older suggestion was approved with edits instead: ";
+
+/** Whether this was approved, and not the newer one that had taken its place. */
+export const wasHeld = ({ id }: ProposalSummary, known: readonly ProposalSummary[] = []) =>
+  known.some(({ reject_reason }) => reject_reason === `${OLDER_APPROVED}${id}`);
+
 /** How many suggestions a person can still approve. */
 export const countWaiting = (proposals: readonly ProposalSummary[], headRev: number): number =>
   proposals.filter((p) => evaluateProposal(p, headRev).eligible).length;

@@ -83,6 +83,8 @@ export interface AgentChatPaneProps {
   readonly escapeCloses?: boolean;
   readonly links?: ChatLinks;
   readonly adjustments?: AdjustmentStore;
+  /** Send was pressed, with these changes. Its answer hears whether the turn failed. */
+  readonly onSending?: (changes: readonly Changes[]) => (failed: boolean) => void;
   /** Loads the latest version into the emulator; absent where the game can't be played. */
   readonly onLoadLatest?: () => Promise<void> | void;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
@@ -290,6 +292,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
     const changed = changes.current;
     const before = lastPrompt.current;
     let isChecked = !picked?.attachment;
+    const onSent = props.onSending?.(isChecked ? [] : changed);
+    let failed = true;
     setError(null);
     setDraft(EMPTY_DRAFT);
     setStreaming(true);
@@ -315,6 +319,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         isChecked = true;
       }
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
+      failed = false;
     } catch (err) {
       setDraft((now) => {
         if (now.text.trim() === "" && now.attachments.length === 0) return sent;
@@ -325,6 +330,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       if (code === TURN_CANCELLED) return;
       setError({ text: message, about: isChecked ? null : subject.current });
     } finally {
+      onSent?.(failed);
       setStreaming(false);
     }
   };

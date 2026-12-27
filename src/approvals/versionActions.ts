@@ -2,7 +2,7 @@ import { buildEntityProposePayload } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { ProposalSummary } from "../ipc/types";
-import { type RecordEdit, buildRevertProposePayload } from "./model";
+import { KEPT_OLDER, type RecordEdit, buildRevertProposePayload } from "./model";
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
 
@@ -25,7 +25,8 @@ let requestSeq = 1;
 export const newRequestId = (prefix: "edit" | "undo") => `${prefix}-${Date.now()}-${requestSeq++}`;
 
 /** The player's own edits and undos are staged too, a moment before they are saved. */
-export const stagedByPlayer = (p: ProposalSummary) => /^(edit|undo)-\d+-\d+$/.test(p.request_id);
+export const stagedByPlayer = (p: ProposalSummary) =>
+  /^(edit|undo)-\d+-\d+(?::kept:.+)?$/.test(p.request_id);
 
 /** Stored with the original suggestion once an edited version of it was approved instead. */
 export const APPROVED_WITH_EDITS = "Approved with edits";
@@ -51,10 +52,12 @@ export async function stageEdits(
   edits: readonly RecordEdit[],
   /** Fewer can be left of a suggestion for several, which stays one for several. */
   several = edits.length > 1,
+  /** The held older suggestion this saves, recorded on the request id. */
+  keptId?: string,
 ): Promise<unknown> {
   const [first] = edits;
   if (!first) throw { code: "INVALID_PARAMS", message: "There is nothing to save" };
-  const requestId = newRequestId("edit");
+  const requestId = keptId ? `${newRequestId("edit")}${KEPT_OLDER}${keptId}` : newRequestId("edit");
   const { schemaId, entityId, fields } = first;
   if (!several)
     return client.invokeCommand(

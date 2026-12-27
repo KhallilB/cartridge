@@ -634,6 +634,7 @@ async fn store_suggestion(ctx: &CommandContext, id: &str, rev: i64, patch_json: 
         request_id: id.into(),
         expected_revision: rev,
         patch_json: patch_json.into(),
+        replaces: None,
     };
     ctx.writer.propose(draft).await.expect("store");
 }

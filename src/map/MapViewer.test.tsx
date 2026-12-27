@@ -48,6 +48,7 @@ function openMap(answer: Answer = (_name, _params, usual) => usual(), store = cr
       capabilities={[]}
       edits={{
         onSaving: () => {},
+        hasOwn: () => false,
         onStay: () => {},
         onLeave,
         onStep: (run) => run(),
@@ -1263,6 +1264,7 @@ describe("When maps can't be read", () => {
         schemas={[]}
         capabilities={[]}
         edits={{
+          hasOwn: () => false,
           onSaving: () => {},
           onStay: () => {},
           onLeave: (run) => run(),

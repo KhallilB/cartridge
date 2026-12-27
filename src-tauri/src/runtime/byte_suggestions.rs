@@ -134,6 +134,7 @@ pub(super) fn register_byte_suggestions(
                     request_id: r.request_id,
                     expected_revision: r.expected_revision,
                     patch_json,
+                    replaces: None,
                 };
                 to_json(&c.writer.propose_patches(draft, patches).await?)
             }

@@ -18,15 +18,23 @@ export interface DiscardEditsDialogProps {
 
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
 
-function inWords({ record, map = false, suggestions, leaving, typed, saving }: LostEdits): string {
+function inWords(lost: LostEdits): string {
+  const { record, map = false, suggestions, leaving, typed, saving, gone = [] } = lost;
   if (typed) return "What you were typing isn't a value yet, and going to another map loses it.";
   const [name, ...others] = suggestions;
   const on = others.length > 0 ? `${suggestions.length} suggestions` : `the suggestion for ${name}`;
   if (!leaving) {
     const outdates = `makes your edits on ${on} out of date.`;
-    if (!record) return `This ${outdates}`;
-    const loses = "Your changes to this record haven't been saved, and this loses them.";
-    return name === undefined ? loses : `${loses} It also ${outdates}`;
+    const values = new Intl.ListFormat("en-GB").format(gone);
+    const change = gone.length > 1 ? "changes to them" : "change to it";
+    const loses = [
+      ...(record ? ["Your changes to this record haven't been saved, and this loses them."] : []),
+      ...(values
+        ? [`This removes ${values}, so your unsaved ${change} on the map will be lost.`]
+        : []),
+    ];
+    if (loses.length === 0) return `This ${outdates}`;
+    return [...loses, ...(name === undefined ? [] : [`It also ${outdates}`])].join(" ");
   }
   const edits = [
     ...(record ? ["changes to this record"] : []),
@@ -50,7 +58,7 @@ export function DiscardEditsDialog({
   openedBy,
 }: DiscardEditsDialogProps) {
   const discarded = useRef(false);
-  const discards = lost.record || lost.leaving;
+  const discards = lost.record || lost.leaving || Boolean(lost.gone?.length);
   const focusAfter = discards ? discardFocusRef : saveFocusRef;
   /** The button that asked to save can go away meanwhile, so the focus can't go back to it. */
   const isGone = () =>

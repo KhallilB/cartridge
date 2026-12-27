@@ -4,10 +4,13 @@ import { ProposalCard } from "../approvals/ProposalCard";
 import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustments";
 import { isOutside, placesIn } from "../approvals/bytePlaces";
 import {
+  OLDER_APPROVED,
   type RecordEdit,
   firstPatchOffset,
   parseProposalPayload,
   patchesToShow,
+  wasHeld,
+  wasReplaced,
 } from "../approvals/model";
 import { nameOf, peopleIn } from "../approvals/people";
 import { useSuggestionWords } from "../approvals/suggestionWords";
@@ -38,6 +41,8 @@ export interface ChatProposalCardProps {
   /** Undefined when the game's size isn't known. */
   readonly romSize: number | undefined;
   readonly proposal: ProposalSummary;
+  /** Every suggestion, to know the one that replaced this. */
+  readonly proposals?: readonly ProposalSummary[];
   readonly schemas: readonly EntitySchema[];
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly links?: ChatLinks;
@@ -66,6 +71,13 @@ function ClosedSuggestion(
     asSuggested: true,
   });
   const subject = nameOf(peopleIn(records)) ?? one.subject;
+  const isApproved = reject_reason === APPROVED_WITH_EDITS || wasHeld(proposal, p.proposals);
+  if (wasReplaced(proposal, p.proposals) && !isApproved)
+    return (
+      <p ref={line} tabIndex={-1} className="crt-chat-aside">
+        Replaced by a newer suggestion
+      </p>
+    );
   if (stagedByPlayer(proposal))
     return (
       <p ref={line} tabIndex={-1} className="crt-chat-aside">
@@ -81,7 +93,11 @@ function ClosedSuggestion(
   return (
     <p ref={line} tabIndex={-1} className="crt-chat-aside">
       Suggestion{subject ? ` for ${subject}` : ""}{" "}
-      {reject_reason === APPROVED_WITH_EDITS ? "approved with your edits" : status}
+      {isApproved
+        ? "approved with your edits"
+        : reject_reason?.startsWith(OLDER_APPROVED)
+          ? "not used, as you kept the older one"
+          : status}
     </p>
   );
 }
@@ -153,7 +169,7 @@ function Suggestion(
       onCommitted={onCommitted}
       onBeforeApprove={
         makesVersion && onBeforeCommit
-          ? (run) => onBeforeCommit(run, proposal.id, afterSave)
+          ? (run, after) => onBeforeCommit(run, proposal.id, afterSave, after)
           : undefined
       }
       onRejected={() => onCommitted?.(headRev)}

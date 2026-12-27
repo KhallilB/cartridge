@@ -1,5 +1,6 @@
 import type { StatusTone } from "@kb.ui/react";
 import type { ReactNode } from "react";
+import { OLDER_APPROVED, wasReplaced } from "../approvals/model";
 import { SUBJECTS, summarize, useSuggestionWords } from "../approvals/suggestionWords";
 import { APPROVED_WITH_EDITS, stagedByPlayer } from "../approvals/versionActions";
 import type { StudioClient } from "../ipc/client";
@@ -83,11 +84,17 @@ const suggestionsIn = (activity: readonly StudioEvent[]): readonly ProposalSumma
     return parsed?.ok ? parsed.value : [];
   });
 
-function nameOf({ kind, payload }: StudioEvent, suggestion: ProposalSummary | undefined): string {
+function nameOf(
+  { kind, payload }: StudioEvent,
+  suggestion: ProposalSummary | undefined,
+  replaced: boolean,
+): string {
   const isOwn = suggestion !== undefined && stagedByPlayer(suggestion);
   if (kind === "proposal.rejected") {
+    if (replaced) return "Replaced";
     if (isOwn) return "Not saved";
     if (suggestion?.reject_reason === APPROVED_WITH_EDITS) return "Approved with your edits";
+    if (suggestion?.reject_reason?.startsWith(OLDER_APPROVED)) return "Not used";
   }
   if (kind === "revision.committed" && isRecord(payload) && typeof payload.rev === "number") {
     const version = formatVersionLabel(payload.rev);
@@ -152,7 +159,11 @@ export function activityRows(state: StudioState) {
   const known = [...suggestionsIn(state.activity), ...loadedIn(state).proposals];
   const suggestions = new Map(known.map((suggestion) => [suggestion.id, suggestion]));
   return state.activity
-    .map((event) => ({ event, suggestion: suggestions.get(suggestionIdOf(event) ?? "") }))
+    .map((event) => {
+      const suggestion = suggestions.get(suggestionIdOf(event) ?? "");
+      const replaced = suggestion !== undefined && wasReplaced(suggestion, known);
+      return { event, suggestion, replaced };
+    })
     .filter(
       ({ event, suggestion }) =>
         !(event.kind === "proposal.created" && suggestion && stagedByPlayer(suggestion)),
@@ -170,7 +181,7 @@ export function ActivityStrip({ client, state }: ActivityStripProps) {
         <p className="wb-empty wb-empty--padded">Nothing has happened yet.</p>
       ) : (
         <ol className="wb-activity-list" aria-label="Activity, newest first">
-          {rows.map(({ event, suggestion }) => {
+          {rows.map(({ event, suggestion, replaced }) => {
             const words = suggestion ? (
               <SuggestionWords client={client} suggestion={suggestion} schemas={schemas} />
             ) : (
@@ -179,7 +190,9 @@ export function ActivityStrip({ client, state }: ActivityStripProps) {
             return (
               <li key={event.seq} className="wb-activity-item">
                 <span className="wb-seq crt-voice-counts">{formatSeq(event.seq)}</span>
-                <span className="wb-kind crt-voice-counts">{nameOf(event, suggestion)}</span>
+                <span className="wb-kind crt-voice-counts">
+                  {nameOf(event, suggestion, replaced)}
+                </span>
                 {words && (
                   <bdi className={`wb-summary${suggestion ? " crt-one-line" : ""}`}>{words}</bdi>
                 )}

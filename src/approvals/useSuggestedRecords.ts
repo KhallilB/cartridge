@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   type EntityRecord,
   type FieldValue,
@@ -131,8 +131,14 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
   const [shared, change] = useAdjustments(adjustments, proposalId);
   const [savedChanges, setSavedChanges] = useState<Adjustments | null>(null);
   const [ownErrors, setRawErrors] = useState<ByRecord<string>>({});
+  const rawRef = useRef<ByRecord<string>>({});
+  const typedRef = useRef<Readonly<Record<string, string>>>({});
   const [card] = useState(() => ({}));
-  const tellHalfTyped = (errors: ByRecord<string>) => {
+  const tellHalfTyped = () => {
+    let errors = rawRef.current;
+    for (const [key, field] of Object.entries(typedRef.current)) {
+      if (!errors[key]?.[field]) errors = setField(errors, key, field, "Half typed");
+    }
     const isAny = Object.values(errors).some((own) => Object.keys(own).length > 0);
     adjustments.setHalfTyped(card, isAny ? { id: proposalId, errors } : null);
   };
@@ -249,11 +255,16 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       change(proposalId, (all) => adjustField(all, edit, field, value, old), name);
     },
     onRawError: ({ key }, field, error) => {
-      setRawErrors((all) => setField(all, key, field, error ?? undefined));
-      tellHalfTyped(setField(ownErrors, key, field, error ?? undefined));
+      const next = setField(rawRef.current, key, field, error ?? undefined);
+      rawRef.current = next;
+      setRawErrors(next);
+      tellHalfTyped();
     },
-    onHalfTyped: ({ key }, field) =>
-      tellHalfTyped(field === null ? ownErrors : setField(ownErrors, key, field, "Half typed")),
+    onHalfTyped: ({ key }, field) => {
+      const { [key]: _, ...rest } = typedRef.current;
+      typedRef.current = field === null ? rest : { ...rest, [key]: field };
+      tellHalfTyped();
+    },
     changes,
     onSaved: () => setSavedChanges(changes),
   };

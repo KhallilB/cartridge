@@ -43,6 +43,7 @@ const open: MapState = {
   shows: null,
   over: true,
   near: true,
+  carried: false,
 };
 const whole = {
   follow: "whole",
@@ -51,6 +52,7 @@ const whole = {
   draft: [],
   discards: 0,
   saved: null,
+  carried: false,
   drag: null,
   full: false,
   showing: "after",
@@ -470,6 +472,23 @@ describe("a review", () => {
     return store;
   };
   const open = { type: "openReview", proposalId: "a" } as const;
+
+  it("goes on with a newer suggestion about the same person, and still leads back to your pick", () => {
+    const store = start();
+    const { pick } = store.getSnapshot();
+    const closed = store.getSnapshot();
+    store.dispatch({ type: "takeNewer", proposalId: "b" });
+    expect(store.getSnapshot()).toBe(closed);
+    store.dispatch(open);
+    store.dispatch({ type: "reviewPerson", person: "people:2", mapId: "cellar" });
+    store.dispatch({ type: "takeNewer", proposalId: "b" });
+    expect(store.getSnapshot()).toMatchObject({
+      mapId: "cellar",
+      review: { proposalId: "b", person: "people:2", stepped: true, isNewer: true, away: pick },
+    });
+    store.dispatch({ type: "closeReview" });
+    expect(store.getSnapshot()).toMatchObject({ mapId: "deck", pick: { key: pick?.key } });
+  });
 
   it("goes to someone on another map and back with your pick, your changes and Follow change", () => {
     const store = start();

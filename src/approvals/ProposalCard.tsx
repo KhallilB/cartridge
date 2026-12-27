@@ -13,6 +13,7 @@ import {
 import type { EntityRecord } from "../inspector/model";
 import type { StudioClient } from "../ipc/client";
 import type { CheckpointRecord, EntitySchema, ProposalSummary } from "../ipc/types";
+import type { PreviewRecord } from "../outcome/model";
 import { capabilityCopy } from "../shell/capabilityCopy";
 import { SlimAlert } from "../ui/SlimAlert";
 import { ignoreHeld } from "../ui/ignoreHeld";
@@ -26,9 +27,11 @@ import { isOutside } from "./bytePlaces";
 import {
   type BytePatch,
   type Description,
+  OLDER_APPROVED,
   type RecordEdit,
   count,
   evaluateProposal,
+  heldOver,
   isEditTo,
   parseProposalPayload,
   patchesToShow,
@@ -70,6 +73,8 @@ export interface ProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
   readonly links?: ReactNode;
+  /** What to choose first. It takes the place of Reject and Approve. */
+  readonly choice?: ReactNode;
   /** Takes keyboard focus if the card goes away with it, or by a decision made here. */
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
@@ -79,7 +84,8 @@ export interface ProposalCardProps {
   /** Shows several people one at a time, with a way from one to the next. */
   readonly steps?: PeopleSteps;
   readonly onCommitted?: (rev: number) => void | Promise<void>;
-  readonly onBeforeApprove?: (run: () => void) => void;
+  /** `after` is what each record will be. */
+  readonly onBeforeApprove?: (run: () => void, after: readonly PreviewRecord[]) => void;
   readonly onRejected?: (proposalId: string) => void | Promise<void>;
   /** Reports half-typed text, which goes away with the card. `adjustments` keeps the rest. */
   readonly onUnsavedChange?: (proposalId: string, unsaved: boolean, subject: string) => void;
@@ -122,6 +128,22 @@ const sentence = (text: string) => (/[.!?]$/.test(text) ? text : `${text}.`);
 /** Moves keyboard focus here if it was lost, and leaves it alone if it is somewhere. */
 function keepFocus(place: RefObject<HTMLElement | null> | undefined) {
   if (document.activeElement === document.body) place?.current?.focus({ preventScroll: true });
+}
+
+/** Whether `resolved` drops any field still present in `checked`, so lost edits must be rechecked. */
+function mayLoseMore(
+  checked: readonly PreviewRecord[],
+  resolved: readonly PreviewRecord[],
+): boolean {
+  return resolved.some((record) => {
+    if (record.after === null || record.error !== null) return false;
+    const prev = checked.find(
+      (each) => each.schema_id === record.schema_id && each.entity_id === record.entity_id,
+    );
+    if (!prev?.after || prev.error !== null) return true;
+    const kept = record.after.record.fields;
+    return Object.keys(prev.after.record.fields).some((field) => !Object.hasOwn(kept, field));
+  });
 }
 
 /** One suggestion: clear until approved, then filled with the project's colour. */
@@ -169,6 +191,13 @@ export function ProposalCard(p: ProposalCardProps) {
     asSuggested: proposal.status === "committed",
   });
   const { records, loading, failed, refused, edited, editsToSave } = suggestion;
+  /** What took its place, when the person holds on to this one. */
+  const newer = heldOver(proposal);
+  /** It can also be replaced while it is being saved. */
+  const latestNewer = useRef(newer);
+  useLayoutEffect(() => {
+    latestNewer.current = newer;
+  }, [newer]);
   const inBytes = payload?.kind === "byte_patches" ? payload : null;
   const description = inBytes?.description ?? null;
   const people = peopleIn(records);
@@ -196,7 +225,7 @@ export function ProposalCard(p: ProposalCardProps) {
     !loading &&
     refused === null &&
     (records.length === 0 || changes > 0) &&
-    (!edited || editsToSave.length > 0) &&
+    (!(edited || newer !== null) || editsToSave.length > 0) &&
     (payload?.kind !== "replace_rom" || acked);
 
   const { onUnsavedChange } = p;
@@ -215,27 +244,41 @@ export function ProposalCard(p: ProposalCardProps) {
   const target = { project_id: projectId, proposal_id: proposal.id };
   /** The runtime only commits what it staged, so an edited suggestion is staged as its own. */
   const approve = async (client: StudioClient, decision: Decision) => {
-    if (!edited) return client.invokeCommand("changes_commit", target);
+    if (!edited && latestNewer.current === null)
+      return client.invokeCommand("changes_commit", target);
     const several = records.length > 1;
-    const staged = await stageEdits(client, projectId, headRev, editsToSave, several);
+    const staged = await stageEdits(client, projectId, headRev, editsToSave, several, proposal.id);
     const answer = await commitEdit(client, projectId, staged);
     suggestion.onSaved();
     decision.saved();
     // The edit is already saved; a leftover original only shows as out of date.
-    await reject(client, APPROVED_WITH_EDITS).catch(() => {});
+    const settleNewer = latestNewer.current;
+    const settled =
+      settleNewer !== null
+        ? settleNewer
+          ? reject(client, `${OLDER_APPROVED}${proposal.id}`, settleNewer)
+          : Promise.resolve()
+        : reject(client, APPROVED_WITH_EDITS);
+    await settled.catch(() => {});
     return answer;
   };
-  const reject = (client: StudioClient, reason: string) =>
-    client.invokeCommand("changes_reject", { ...target, reason });
+  const reject = (client: StudioClient, reason: string, proposal_id = proposal.id) =>
+    client.invokeCommand("changes_reject", { ...target, proposal_id, reason });
 
   /** Set from the press until something is sent. */
   const pressed = useRef<Decision | null>(null);
+  /** The preview and replacement state last checked by `onBeforeApprove`. */
+  const checked = useRef<{
+    readonly after: readonly PreviewRecord[];
+    readonly newerAtClick: string | null;
+  } | null>(null);
   const closed = useRef(false);
   /** Read by a press that asked first, as the answer can come later. */
-  const folded = useRef(isFolded);
+  const isBlocked = isFolded || Boolean(p.choice);
+  const blocked = useRef(isBlocked);
   useLayoutEffect(() => {
-    folded.current = isFolded;
-  }, [isFolded]);
+    blocked.current = isBlocked;
+  }, [isBlocked]);
   useEffect(() => {
     closed.current = false;
     return () => {
@@ -256,7 +299,9 @@ export function ProposalCard(p: ProposalCardProps) {
         setPhase("approved");
         await p.onCommitted?.(rev);
       } else {
-        await reject(client, "Rejected by user");
+        // The runtime has closed one that was replaced, so only this app still has to let go of it.
+        if (latestNewer.current === null) await reject(client, "Rejected by user");
+        else decision.saved();
         setPhase("idle");
         await p.onRejected?.(proposal.id);
       }
@@ -277,9 +322,13 @@ export function ProposalCard(p: ProposalCardProps) {
   };
 
   /** `asked` is true when it was pressed a while ago, and a question was answered since. */
-  const startApproving = (asked: boolean) => {
+  const startApproving = (
+    asked: boolean,
+    newerAtClick: string | null,
+    after: readonly PreviewRecord[],
+  ) => {
     // Nothing would unlock it, as this card has already let go.
-    if (closed.current || folded.current) return;
+    if (closed.current || blocked.current) return;
     setError(null);
     // It can have expired since the card was drawn, as after the computer slept.
     if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
@@ -290,6 +339,17 @@ export function ProposalCard(p: ProposalCardProps) {
     }
     // A second press can come before this one is drawn, or after it was saved.
     if (approvedHere.current) return;
+    // Never reject an unseen newer suggestion that arrived behind a confirmation dialog.
+    if (latestNewer.current !== newerAtClick) {
+      if (asked)
+        setError(
+          latestNewer.current
+            ? "Nothing was saved, because a newer suggestion arrived. Check it, then try again."
+            : "Nothing was saved, because the newer suggestion changed. Check it, then try again.",
+        );
+      setNotDone(asked);
+      return;
+    }
     // Nor is a newer value from another card saved before this one shows it.
     if (adjustments.get(proposal.id) !== suggestion.changes) {
       if (asked) setError("Nothing was saved, because a value changed. Check it, then try again.");
@@ -298,6 +358,7 @@ export function ProposalCard(p: ProposalCardProps) {
     }
     const decision = adjustments.decide(proposal.id, "approve");
     if (!decision) return;
+    checked.current = { after, newerAtClick };
     pressed.current = decision;
     decidedHere.current = true;
     setPhase("waiting");
@@ -308,6 +369,23 @@ export function ProposalCard(p: ProposalCardProps) {
     const decision = pressed.current;
     if (canSave && client && decision) {
       pressed.current = null;
+      const after = records.map(({ preview }) => preview);
+      const before = checked.current;
+      if (p.onBeforeApprove && before && mayLoseMore(before.after, after)) {
+        let asked = false;
+        let ran = false;
+        p.onBeforeApprove(() => {
+          ran = true;
+          if (!asked) void run(client, decision);
+          else startApproving(true, before.newerAtClick, after);
+        }, after);
+        asked = true;
+        if (!ran) {
+          decision.end();
+          setPhase("idle");
+        }
+        return;
+      }
       void run(client, decision);
     } else {
       decision?.end();
@@ -364,6 +442,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const onMap = people.find(({ place }) => place)?.place?.map.id;
   const steps = people.length > 1 ? p.steps : undefined;
   const at = p.steps && !loading ? personAt(people, p.steps) : undefined;
+  /** Whoever is shown isn't on the open map, as when a newer suggestion is about someone else. */
+  const isElsewhere = at && at.mapIds.length > 0 && !at.mapIds.includes(p.steps?.mapId ?? "");
   const only = steps && at;
   useEffect(() => {
     if (at && at.key !== p.steps?.person) p.steps?.onStart(at.key);
@@ -478,6 +558,11 @@ export function ProposalCard(p: ProposalCardProps) {
             {sentence(refused)}
           </SlimAlert>
         )}
+        {newer && open && !busy && !p.choice && (
+          <SlimAlert tone="info" title="A newer suggestion is ready.">
+            Approving this one rejects it.
+          </SlimAlert>
+        )}
         {error && (
           <SlimAlert tone="danger" title="That didn't work.">
             {error}
@@ -510,9 +595,25 @@ export function ProposalCard(p: ProposalCardProps) {
               Show on map
             </Button>
           )}
+          {!steps && at && isElsewhere && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onKeyDown={ignoreHeld}
+              onClick={() => {
+                // The pressed button goes away.
+                card.current?.focus({ preventScroll: true });
+                p.steps?.onStep(at);
+              }}
+            >
+              Show on map
+            </Button>
+          )}
           {p.links}
         </div>
-        {open && (
+        {open && p.choice}
+        {open && !p.choice && (
           <div className="crt-proposal-actions">
             <Button
               type="button"
@@ -541,8 +642,11 @@ export function ProposalCard(p: ProposalCardProps) {
               loading={saving}
               onClick={() => {
                 let asked = false;
-                if (p.onBeforeApprove) p.onBeforeApprove(() => startApproving(asked));
-                else startApproving(asked);
+                const newerAtClick = latestNewer.current;
+                const after = records.map(({ preview }) => preview);
+                if (p.onBeforeApprove)
+                  p.onBeforeApprove(() => startApproving(asked, newerAtClick, after), after);
+                else startApproving(asked, newerAtClick, after);
                 asked = true;
               }}
             >

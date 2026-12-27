@@ -35,6 +35,8 @@ export interface Review {
   readonly stepped?: boolean | undefined;
   /** Until whom it is about is in view, when opened somewhere else than on the map. */
   readonly bring?: boolean | undefined;
+  /** It took the place of the one that was open. */
+  readonly isNewer?: boolean | undefined;
   /** Your pick on the map it was opened from, for when it closes on another. */
   readonly away?: Pick | undefined;
 }
@@ -90,6 +92,8 @@ export interface MapState {
   readonly agentAway: boolean;
   /** The suggestion that is open in the editor's place. Your pick and changes wait behind it. */
   readonly review: Review | null;
+  /** Someone in a suggestion is held, and not dropped yet. */
+  readonly carried: boolean;
   /** Whether a click on the map points at what is there, and never picks or moves it. */
   readonly pointing: boolean;
   /** Why pointing is unavailable on the open map, or null while pointing is allowed. */
@@ -152,11 +156,14 @@ export type MapAction =
   | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
   | { readonly type: "lookedAt" }
   /** On the open map. */
-  | ({ readonly type: "openReview" } & Omit<Review, "away" | "stepped">)
+  | ({ readonly type: "openReview" } & Omit<Review, "away" | "stepped" | "isNewer">)
   /** Its card says whom it starts with. */
   | { readonly type: "reviewStarts"; readonly person: string }
   /** Goes on with someone else in it, on their map. */
   | { readonly type: "reviewPerson"; readonly person: string; readonly mapId: string }
+  /** Goes on with the suggestion that replaced the open one, about the same person if it can. */
+  | { readonly type: "takeNewer"; readonly proposalId: string }
+  | { readonly type: "carry"; readonly on: boolean }
   | { readonly type: "closeReview" }
   /** Whom it is about is in view now. */
   | { readonly type: "reviewShown" }
@@ -194,6 +201,7 @@ const CLOSED: MapState = {
   agentDue: false,
   agentAway: false,
   review: null,
+  carried: false,
   pointing: false,
   unpointableReason: null,
   askSeq: 0,
@@ -401,6 +409,14 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         review: { ...review, away: isBack ? undefined : mine },
       };
     }
+    case "takeNewer": {
+      const { proposalId } = action;
+      return state.review
+        ? { ...state, review: { ...state.review, proposalId, isNewer: true } }
+        : state;
+    }
+    case "carry":
+      return action.on === state.carried ? state : { ...state, carried: action.on };
     case "closeReview": {
       if (!state.review) return state;
       const { away } = state.review;

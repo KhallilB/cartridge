@@ -13,6 +13,7 @@ import {
 import { createAdjustmentStore, unsavedAdjustments } from "./approvals/adjustments";
 import { countWaiting } from "./approvals/model";
 import { ReviewedOnMap } from "./approvals/reviewedOnMap";
+import { useHeldSuggestions } from "./approvals/useHeldSuggestions";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
@@ -30,12 +31,13 @@ import {
   createPreviewStudioClient,
   createTauriStudioClient,
 } from "./ipc/client";
-import type { AgentStatus } from "./ipc/types";
+import type { AgentStatus, ProposalSummary } from "./ipc/types";
 import { LibraryHome } from "./library/LibraryHome";
 import { NewProjectDialog } from "./library/NewProjectFlow";
 import { ProjectLibraryDialog } from "./library/ProjectLibraryDialog";
 import { syncWorkspaceState } from "./library/libraryApi";
 import { MapViewer, type MapViewerProps } from "./map/MapViewer";
+import { lostOnApprove } from "./map/draftEdits";
 import { type MapLook, refKey } from "./map/look";
 import { type MapStore, createMapStore, mapBusy, useMapState } from "./map/mapStore";
 import { useAgentLook } from "./map/useAgentLook";
@@ -62,6 +64,8 @@ import { DEFAULT_SCHEME_ID, type SchemeId } from "./ui/schemes";
 export const APP_TITLE = "Cartridge";
 
 type Overlay = "palette" | "open" | "new" | "agents" | "inside" | null;
+
+const NO_PROPOSALS: readonly ProposalSummary[] = [];
 
 export interface AppProps {
   readonly client?: StudioClient;
@@ -110,8 +114,9 @@ export function App({
   const message = useMemo(createDraftStore, [targetProjectId]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
-  const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
-    unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+  const { guards: edits, question: discardQuestion } = useUnsavedEdits(
+    () => unsavedAdjustments(adjustments, ready?.proposals ?? [], headRev),
+    (after) => lostOnApprove(heldMap.store.getSnapshot().draft, after, ready?.schemas ?? []),
   );
   // Read through a ref, as a new `canFollow` would start the studio store again.
   const [shownOnMap] = useState(createShownRecords);
@@ -160,8 +165,8 @@ export function App({
     [],
   );
 
-  const ready = state.connection.status === "ready" ? state.connection : null;
-  const project = ready?.project.project;
+  const connected = state.connection.status === "ready" ? state.connection : null;
+  const project = connected?.project.project;
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
   const [views, setViews] = useToolViews(projectId);
@@ -169,6 +174,13 @@ export function App({
   // Another project starts on its own first map.
   if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
   mapStore.current = heldMap.store;
+  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const proposals = useHeldSuggestions(connected?.proposals ?? NO_PROPOSALS, adjustments, headRev, {
+    id: reviewed,
+    isChanging: () => heldMap.store.getSnapshot().carried,
+    onNewer: (proposalId) => heldMap.store.dispatch({ type: "takeNewer", proposalId }),
+  });
+  const ready = useMemo(() => connected && { ...connected, proposals }, [connected, proposals]);
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -405,7 +417,6 @@ export function App({
     heldMap.store.dispatch({ type: "closeReview" });
     heldMap.store.dispatch({ type: "stopPointing" });
   }, [isMapShown, heldMap]);
-  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const isPointing = useMapState(heldMap.store, (map) => map.pointing);
   const mapOffReason = useMapState(heldMap.store, (map) => map.unpointableReason);
   const isBoxShown = (wide || isFull) && !showLibrary;
@@ -601,6 +612,7 @@ export function App({
                   escapeCloses={escapeCloses}
                   links={links}
                   adjustments={adjustments}
+                  onSending={adjustments.sending}
                   onLoadLatest={canPlay ? loadLatest : undefined}
                   onUnsavedChange={edits.chat.onUnsavedChange}
                   {...commits}

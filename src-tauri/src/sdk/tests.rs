@@ -4,8 +4,8 @@ use super::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, ByteDiffHunk, BytePatch,
     CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
     EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
-    FieldValue, GameAdapter, Outcome, OutcomePart, PlatformAdapter, PlatformError, ProfileMatch,
-    RecordView, RomHeader, SchemaOperation, StagedEdit,
+    FieldValue, GameAdapter, MemberSchema, Outcome, OutcomePart, PlatformAdapter, PlatformError,
+    ProfileMatch, RecordView, RomHeader, SchemaOperation, StagedEdit,
 };
 
 struct SyntheticPlatform;
@@ -102,6 +102,7 @@ impl SyntheticShipAdapter {
                 ],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }],
         }
     }
@@ -326,6 +327,7 @@ fn wire_contracts_round_trip_deterministically_as_json() {
         ],
         operations: Vec::new(),
         creation_template: None,
+        members: None,
     };
     let schema_json = serde_json::to_string(&schema).expect("serialize schema");
     let schema_back: EntitySchema = serde_json::from_str(&schema_json).expect("deserialize schema");
@@ -409,6 +411,7 @@ fn entity_schema_backwards_compat_and_entity_ref_round_trip() {
             SchemaOperation::Delete,
         ],
         creation_template: Some(template),
+        members: None,
     };
     let json = serde_json::to_string(&schema).expect("serialize schema");
     let back: EntitySchema = serde_json::from_str(&json).expect("deserialize schema");
@@ -697,4 +700,106 @@ fn outcomes_saved_before_map_look_still_open() {
     );
     let view: RecordView = serde_json::from_str(&old).expect("old view");
     assert_eq!(view.shared, None);
+}
+
+#[test]
+fn member_schema_and_field_display_serde_round_trip_and_backward_compat_defaults() {
+    let legacy_schema_json = r#"{
+        "id": "vessels",
+        "label": "Vessels",
+        "fields": [
+            {
+                "name": "crew_0_role",
+                "label": "Crew 1 role",
+                "field_type": { "kind": "u16" },
+                "constraints": { "min": 1, "max": 200, "readonly": false },
+                "display": { "short_label": "Role", "group": "Crew", "member": 0, "names": "roles", "picture": null, "technical": false }
+            }
+        ]
+    }"#;
+    let legacy: EntitySchema =
+        serde_json::from_str(legacy_schema_json).expect("deserialize legacy schema");
+    assert_eq!(legacy.members, None);
+    assert_eq!(legacy.fields[0].display.member_group, None);
+    assert_eq!(legacy.fields[0].display.link_schema, None);
+    let legacy_out = serde_json::to_string(&legacy).expect("serialize legacy schema");
+    assert!(!legacy_out.contains("members"));
+    assert!(!legacy_out.contains("member_group"));
+    assert!(!legacy_out.contains("link_schema"));
+
+    let minimal_members_json = r#"{
+        "label": "Crew",
+        "item_label": "Member",
+        "min_count": 1,
+        "max_count": 4
+    }"#;
+    let minimal: MemberSchema =
+        serde_json::from_str(minimal_members_json).expect("deserialize minimal member schema");
+    assert_eq!(
+        minimal,
+        MemberSchema {
+            label: "Crew".into(),
+            item_label: "Member".into(),
+            min_count: 1,
+            max_count: 4,
+            count_field: None,
+            order_field: None,
+            new_slot_sentinel: None,
+            groups: Vec::new(),
+            can_add: false,
+            can_remove: false,
+            can_reorder: false,
+            resize_reason: None,
+        }
+    );
+
+    let full = EntitySchema {
+        id: "vessels".into(),
+        label: "Vessels".into(),
+        fields: vec![FieldDescriptor {
+            name: "crew_0_role".into(),
+            label: "Crew 1 role".into(),
+            field_type: FieldType::U16,
+            constraints: FieldConstraints {
+                min: Some(1),
+                max: Some(200),
+                readonly: false,
+            },
+            display: FieldDisplay {
+                short_label: Some("Role".into()),
+                group: Some("Crew".into()),
+                member: Some(0),
+                member_group: Some("Basics".into()),
+                names: Some("roles".into()),
+                picture: None,
+                link_schema: Some("roles".into()),
+                technical: false,
+            },
+        }],
+        operations: Vec::new(),
+        creation_template: None,
+        members: Some(MemberSchema {
+            label: "Crew".into(),
+            item_label: "Crew member".into(),
+            min_count: 1,
+            max_count: 4,
+            count_field: Some("crew_size".into()),
+            order_field: Some("crew_order".into()),
+            new_slot_sentinel: Some(255),
+            groups: vec!["Basics".into(), "Gear".into()],
+            can_add: true,
+            can_remove: true,
+            can_reorder: true,
+            resize_reason: Some("Deck is full".into()),
+        }),
+    };
+    let full_json = serde_json::to_string(&full).expect("serialize full schema");
+    let full_back: EntitySchema =
+        serde_json::from_str(&full_json).expect("deserialize full schema");
+    assert_eq!(full_back, full);
+    assert!(full_json.contains(r#""member_group":"Basics""#));
+    assert!(full_json.contains(r#""link_schema":"roles""#));
+    assert!(full_json.contains(r#""count_field":"crew_size""#));
+    assert!(full_json.contains(r#""order_field":"crew_order""#));
+    assert!(full_json.contains(r#""new_slot_sentinel":255"#));
 }

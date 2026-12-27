@@ -95,6 +95,7 @@ impl GameAdapter for ShipAdapter {
                 }],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }]
         })
     }

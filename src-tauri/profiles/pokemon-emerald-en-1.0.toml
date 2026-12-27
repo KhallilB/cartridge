@@ -31,21 +31,61 @@ fields = [
   { name = "party_ptr", label = "Party pointer", kind = "gba_ptr", offset = 36, length = 4, readonly = true, technical = true },
 ]
 
-[tables.trainers.party]
+[tables.trainers.members]
+prefix = "party"
+label = "Party"
+item_label = "Member"
 ptr_field = "party_ptr"
 size_field = "party_size"
 flags_field = "party_flags"
-max_party_size = 6
-default_moves_stride = 8
-custom_moves_stride = 16
-custom_moves_flag = 1
+max_count = 6
 valid_flags_mask = 3
-lvl_offset = 2
-species_offset = 4
-max_species = 411
-group = "Party"
-species_names = "species"
-species_picture = "species"
+groups = ["Basics"]
+outcome_title = "species"
+outcome_picture = "species"
+outcome_primary = { field = "lvl", format = "Lv {value}" }
+
+[[tables.trainers.members.layouts]]
+flags_value = 0
+stride = 8
+fields = { lvl = 2, species = 4 }
+
+[[tables.trainers.members.layouts]]
+flags_value = 1
+stride = 16
+fields = { lvl = 2, species = 4 }
+
+[[tables.trainers.members.layouts]]
+flags_value = 2
+stride = 8
+fields = { lvl = 2, species = 4 }
+
+[[tables.trainers.members.layouts]]
+flags_value = 3
+stride = 16
+fields = { lvl = 2, species = 4 }
+
+[[tables.trainers.members.fields]]
+name = "species"
+label = "Party {slot} species"
+short_label = "Species"
+member_group = "Basics"
+kind = "u16"
+length = 2
+min = 1
+max = 411
+names = "species"
+picture = "species"
+
+[[tables.trainers.members.fields]]
+name = "lvl"
+label = "Party {slot} level"
+short_label = "Level"
+member_group = "Basics"
+kind = "u8"
+length = 1
+min = 1
+max = 100
 
 [tables.trainers.outcome]
 picture = "trainer_pic"

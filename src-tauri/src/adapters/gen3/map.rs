@@ -64,6 +64,7 @@ pub fn map_schema(cfg: &MapTableConfig) -> EntitySchema {
         ],
         operations: Vec::new(),
         creation_template: None,
+        members: None,
     }
 }
 

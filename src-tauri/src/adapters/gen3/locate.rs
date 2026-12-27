@@ -7,7 +7,8 @@ use crate::adapters::gen3::events::{
 };
 use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
 use crate::adapters::gen3::map_names::MapNames;
-use crate::adapters::gen3_engine::{record_label, record_span, resolve_party, TableDescriptor};
+use crate::adapters::gen3::members::resolve_members;
+use crate::adapters::gen3_engine::{record_label, record_span, TableDescriptor};
 use crate::sdk::{AdapterError, EntityId, FieldLocation};
 
 /// (field, offset, length) in a map header. Shared art and layouts are left unnamed.
@@ -104,19 +105,21 @@ pub(crate) fn locate_record_fields(
         for f in &table.fields {
             record.field(f.name.as_str(), start.saturating_add(f.offset), f.length);
         }
-        if let Some(party) = &table.party {
-            let members = resolve_party(rom, rec, table, party, start)?;
-            for slot in 0..usize::from(members.size) {
-                let member = members
+        if let Some(members) = &table.members {
+            let resolved = resolve_members(rom, rec, table, members, start)?;
+            for slot in 0..resolved.size {
+                let member = resolved
                     .offset
-                    .saturating_add(slot.saturating_mul(members.stride));
-                let (lvl, species) = (party.lvl_offset, party.species_offset);
-                record.field(format!("party_{slot}_lvl"), member.saturating_add(lvl), 1);
-                record.field(
-                    format!("party_{slot}_species"),
-                    member.saturating_add(species),
-                    2,
-                );
+                    .saturating_add(usize::from(slot).saturating_mul(resolved.layout.stride));
+                for mf in &members.fields {
+                    if let Some(&rel_off) = resolved.layout.fields.get(&mf.name) {
+                        record.field(
+                            members.field_name(slot, &mf.name),
+                            member.saturating_add(rel_off),
+                            mf.length,
+                        );
+                    }
+                }
             }
         }
         if !record.hits.is_empty() {

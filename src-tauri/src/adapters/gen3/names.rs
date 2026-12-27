@@ -449,7 +449,7 @@ mod tests {
         .is_err());
         assert!(load(&|p| {
             let trainers = p.tables.records.get_mut("trainers").expect("trainers");
-            trainers.party.as_mut().expect("party").species_names = Some("nope".into());
+            trainers.members.as_mut().expect("members").fields[0].names = Some("nope".into());
         })
         .is_err());
 

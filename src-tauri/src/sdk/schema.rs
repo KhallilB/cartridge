@@ -20,6 +20,42 @@ pub struct EntitySchema {
     pub operations: Vec<SchemaOperation>,
     #[serde(default)]
     pub creation_template: Option<BTreeMap<String, FieldValue>>,
+    /// Repeating member list metadata when this record owns structured members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<MemberSchema>,
+}
+
+/// Declares a repeating list of members owned by a record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberSchema {
+    /// Section heading (e.g., "Squad", "Crew").
+    pub label: String,
+    /// Singular label for one member (e.g., "Member", "Crew member").
+    pub item_label: String,
+    pub min_count: u8,
+    pub max_count: u8,
+    /// Field name holding the member count, when stored explicitly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_field: Option<String>,
+    /// Field name (`List<U8>` of 0-based source slot indices) for atomic add/remove/reorder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_field: Option<String>,
+    /// Sentinel value inside `order_field` meaning "insert a default-initialized new member".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_slot_sentinel: Option<u8>,
+    /// Ordered sub-group headings shown inside an expanded member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<String>,
+    /// Static profile capabilities for member mutation.
+    #[serde(default)]
+    pub can_add: bool,
+    #[serde(default)]
+    pub can_remove: bool,
+    #[serde(default)]
+    pub can_reorder: bool,
+    /// Plain reason shown when add/remove/reorder is unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,10 +77,16 @@ pub struct FieldDisplay {
     pub group: Option<String>,
     /// Which outcome member this value belongs to.
     pub member: Option<u8>,
+    /// Sub-group heading inside an expanded member (from `MemberSchema.groups`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_group: Option<String>,
     /// Name list id.
     pub names: Option<String>,
     /// Picture set id.
     pub picture: Option<String>,
+    /// Target schema id for cross-record jump when this field holds an ID into another table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_schema: Option<String>,
     pub technical: bool,
 }
 

@@ -56,6 +56,7 @@ impl BoatAdapter {
             fields,
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 

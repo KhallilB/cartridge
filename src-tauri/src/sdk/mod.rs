@@ -13,7 +13,7 @@ pub use map_look::{Direction, MapLook, MapMark, MarkKind, Reach, RecordRef};
 pub use platform::{BoundedDiff, ByteDiffHunk, PlatformAdapter, PlatformError, RomHeader};
 pub use schema::{
     CapabilityDescriptor, CapabilityKind, EntitySchema, FieldConstraints, FieldDescriptor,
-    FieldDisplay, FieldType, FieldValue, SchemaOperation,
+    FieldDisplay, FieldType, FieldValue, MemberSchema, SchemaOperation,
 };
 pub use view::{
     FieldLimit, FieldOffer, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture,

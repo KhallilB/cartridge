@@ -38,6 +38,7 @@ impl LampAdapter {
             }],
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 

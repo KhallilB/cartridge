@@ -354,6 +354,7 @@ impl GameAdapter for CrewAdapter {
                 ],
                 operations: Vec::new(),
                 creation_template: None,
+                members: None,
             }]
         })
     }

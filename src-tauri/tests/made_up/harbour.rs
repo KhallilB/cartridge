@@ -56,6 +56,7 @@ fn schema(id: &str, label: &str, fields: Vec<FieldDescriptor>) -> EntitySchema {
         fields,
         operations: Vec::new(),
         creation_template: None,
+        members: None,
     }
 }
 

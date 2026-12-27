@@ -52,6 +52,7 @@ impl MarketAdapter {
             ],
             operations: Vec::new(),
             creation_template: None,
+            members: None,
         }])
     }
 }

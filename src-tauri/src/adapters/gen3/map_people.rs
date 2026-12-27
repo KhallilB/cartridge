@@ -80,6 +80,7 @@ pub(crate) fn map_events_schema(
         fields,
         operations: vec![SchemaOperation::Update],
         creation_template: None,
+        members: None,
     }
 }
 

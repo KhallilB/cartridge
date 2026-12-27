@@ -2,9 +2,10 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
+use crate::adapters::gen3::members::MembersConfig;
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3::pictures::{PictureReader, PictureSetConfig};
-use crate::adapters::gen3_engine::{find_field, PartyLayout, ProfileLoadError, TableDescriptor};
+use crate::adapters::gen3_engine::{find_field, ProfileLoadError, TableDescriptor};
 use crate::sdk::{
     EntityId, EntityRecord, FieldDescriptor, FieldLimit, FieldOffer, FieldValue, Outcome,
     OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
@@ -212,41 +213,62 @@ pub(crate) fn outcome(
             details: Vec::new(),
         },
         members: table
-            .party
+            .members
             .as_ref()
-            .map_or_else(Vec::new, |party| members(party, names, pictures, record)),
+            .map_or_else(Vec::new, |cfg| members(cfg, names, pictures, record)),
         place: None,
         linked: None,
         link_problem: None,
     })
 }
 
+fn member_text(field: &str, value: &FieldValue, names: &FieldNames<'_>) -> Option<String> {
+    match value {
+        FieldValue::Text(text) => Some(text.clone()),
+        other => Some(names.shown_or_number(field, number(other)?)),
+    }
+}
+
 fn members(
-    party: &PartyLayout,
+    cfg: &MembersConfig,
     names: &FieldNames<'_>,
     pictures: &FieldPictures<'_>,
     record: &EntityRecord,
 ) -> Vec<OutcomePiece> {
+    let Some(title_field) = cfg.outcome_title.as_deref() else {
+        return Vec::new();
+    };
     let member = |slot: u8| {
-        let species = format!("party_{slot}_species");
-        let level = format!("party_{slot}_lvl");
-        let value = number(record.fields.get(&species)?)?;
-        let details = vec![OutcomePart {
-            text: format!("Lv {}", number(record.fields.get(&level)?)?),
-            field: Some(level),
-            label: None,
-        }];
+        let title_key = cfg.field_name(slot, title_field);
+        let title_text = member_text(&title_key, record.fields.get(&title_key)?, names)?;
+        let picture = cfg
+            .outcome_picture
+            .as_deref()
+            .and_then(|pf| pictures.of(&cfg.field_name(slot, pf), names, record));
+        let mut details = Vec::new();
+        if let Some(primary) = &cfg.outcome_primary {
+            let key = cfg.field_name(slot, &primary.field);
+            if let Some(val) = record.fields.get(&key) {
+                if let Some(shown) = member_text(&key, val, names) {
+                    details.push(OutcomePart {
+                        text: primary.format.replace("{value}", &shown),
+                        field: Some(key),
+                        label: None,
+                    });
+                }
+            }
+        }
         Some(OutcomePiece {
-            picture: pictures.of(&species, names, record),
+            picture,
             title: OutcomePart {
-                text: names.shown_or_number(&species, value),
-                field: Some(species),
+                text: title_text,
+                field: Some(title_key),
                 label: None,
             },
             details,
         })
     };
-    (0..party.max_party_size).map_while(member).collect()
+    (0..cfg.max_count).map_while(member).collect()
 }
 
 /// `in_use` gives the table's `records_in_use`, and is called only when an offer needs them.
@@ -329,33 +351,33 @@ fn most_used(
 
 /// True for a table whose records never have members.
 fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
-    table.party.as_ref().is_none_or(|party| {
-        let size = record.fields.get(&party.size_field).and_then(number);
+    table.members.as_ref().is_none_or(|members| {
+        let size = record.fields.get(&members.size_field).and_then(number);
         size.is_some_and(|size| size > 0)
     })
 }
 
-/// Growing a party means moving it, which edits can't do. A full party has only the schema's limit.
-pub(crate) fn party_limits(
-    party: &PartyLayout,
+/// Growing a member buffer means moving it, which edits can't do. A full set uses the schema limit.
+pub(crate) fn member_limits(
+    members: &MembersConfig,
     record: &EntityRecord,
 ) -> BTreeMap<String, FieldLimit> {
-    let Some(&FieldValue::U8(size)) = record.fields.get(&party.size_field) else {
+    let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
     };
-    if size >= party.max_party_size {
+    if size >= members.max_count {
         return BTreeMap::new();
     }
     let limit = FieldLimit {
-        min: Some(i64::from(size.min(1))),
+        min: Some(i64::from(size.min(members.min_count))),
         max: Some(i64::from(size)),
         reason: Some(match size {
-            0 => "No party".into(),
+            0 => format!("No {}", members.label.to_lowercase()),
             1 => "1 of 1, can't grow yet".into(),
             _ => format!("Can't grow past {size} yet"),
         }),
     };
-    BTreeMap::from([(party.size_field.clone(), limit)])
+    BTreeMap::from([(members.size_field.clone(), limit)])
 }
 
 #[cfg(test)]

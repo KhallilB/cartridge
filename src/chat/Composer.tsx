@@ -120,6 +120,11 @@ export function Composer(props: ComposerProps) {
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     // Enter also accepts a word in an input method, which must not send.
     if (e.nativeEvent.isComposing) return;
+    // Held since it chose a starter, or too long. Only a press sends or attaches.
+    if (e.key === "Enter" && e.repeat && !e.shiftKey) {
+      e.preventDefault();
+      return;
+    }
     if (mention && e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

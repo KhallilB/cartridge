@@ -15,3 +15,12 @@ it("lets a long notice scroll in half of the chat, with the message box in sight
   expect(rule(".crt-chat-foot > .crt-composer")).toMatch(/flex: none;/);
   expect(rule(".crt-chat-pane")).toMatch(/container-type: size;/);
 });
+
+it("keeps the starters in one row that scrolls, and cuts a long one short", () => {
+  const rule = (selector: string) => css.split(`\n${selector} {`)[1]?.split("}")[0] ?? "";
+  const row = rule(".crt-chat-starters");
+  expect(row).toMatch(/overflow-x: auto;/);
+  expect(row).not.toMatch(/flex-wrap/);
+  expect(rule(".crt-chat-starters > .kb-button")).toMatch(/flex: none;/);
+  expect(rule(".crt-chat-starters > .kb-button span")).toMatch(/white-space: nowrap;/);
+});

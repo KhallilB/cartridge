@@ -155,10 +155,35 @@
   margin: 0;
 }
 
+/* One row, as more would squeeze the conversation. The padding keeps a focus ring whole. */
 .crt-chat-starters {
   display: flex;
-  flex-wrap: wrap;
   gap: var(--crt-space-2);
+  box-sizing: border-box;
+  max-width: calc(100% + 2 * var(--crt-space-1));
+  margin: calc(-1 * var(--crt-space-1));
+  padding: var(--crt-space-1);
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+
+.crt-chat-foot > .crt-chat-starters {
+  flex: none;
+  margin-top: var(--crt-space-1);
+}
+
+.crt-chat-starters > .kb-button {
+  flex: none;
+  /* So that the next one shows. */
+  max-width: 85%;
+}
+
+.crt-chat-starters > .kb-button span {
+  /* Room for what hangs below the line. */
+  padding-block: 3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .crt-chat-empty h2 {

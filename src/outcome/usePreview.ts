@@ -86,6 +86,30 @@ async function askPreview(
   return answers;
 }
 
+/** How many answers about unchanged records are kept, the newest. */
+const KEPT = 20;
+/** How long one can take before it may be asked again. Until then its answer is waited for. */
+const RETRY_MS = 30_000;
+const unchanged = new WeakMap<StudioClient, Map<string, Promise<readonly PreviewRecord[]>>>();
+
+/** Asks once what unchanged records are like in a version, as the editor and the chat both do. */
+const askOnce: typeof askPreview = (client, projectId, rev, edits) => {
+  if (edits.some((edit) => countFields(edit) > 0)) return askPreview(client, projectId, rev, edits);
+  const answers = unchanged.get(client) ?? new Map<string, Promise<readonly PreviewRecord[]>>();
+  unchanged.set(client, answers);
+  const question = JSON.stringify([projectId, rev, edits]);
+  const known = answers.get(question);
+  if (known) return known;
+  const answer = askPreview(client, projectId, rev, edits);
+  answers.set(question, answer);
+  for (const old of [...answers.keys()].slice(0, -KEPT)) answers.delete(old);
+  // One that failed or never comes can be asked again.
+  const forget = () => answers.get(question) === answer && answers.delete(question);
+  const late = setTimeout(forget, RETRY_MS);
+  answer.catch(forget).finally(() => clearTimeout(late));
+  return answer;
+};
+
 /** By kind of record, the fields that belong to one member and can be removed with it. */
 type MemberFields = Readonly<Record<string, readonly string[]>>;
 
@@ -113,7 +137,7 @@ export async function previewEdits(
   edits: Edits,
   members: MemberFields = {},
 ): Promise<readonly PreviewRecord[]> {
-  const ask = (asked: Edits) => askPreview(client, projectId, rev, asked);
+  const ask = (asked: Edits) => askOnce(client, projectId, rev, asked);
   const records = await ask(edits);
   const real = edits.map((edit) => {
     const record = findRecord(records, edit);

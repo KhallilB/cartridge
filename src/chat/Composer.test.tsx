@@ -109,3 +109,16 @@ it("fits half-typed text again when the box gets narrower", () => {
   });
   expect(input.style.height).toBe("80px");
 });
+
+it("does nothing on an Enter that is held, but goes on with new lines", async () => {
+  render(<Host />);
+  const box = type("Hello");
+  fireEvent.keyDown(box, { key: "Enter", repeat: true });
+  expect(onSend).not.toHaveBeenCalled();
+  // `fireEvent` answers whether the browser goes on, which adds the line.
+  expect(fireEvent.keyDown(box, { key: "Enter", repeat: true, shiftKey: true })).toBe(true);
+  type("@0x100");
+  await screen.findByRole("option");
+  expect(fireEvent.keyDown(box, { key: "Enter", repeat: true })).toBe(false);
+  expect(screen.getByRole("list", { name: "Attached" }).children).toHaveLength(0);
+});

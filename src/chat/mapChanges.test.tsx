@@ -123,6 +123,11 @@ const send = (text: string) => {
 const canSend = () => waitFor(() => screen.getByRole("button", { name: "Send" }));
 const sentWith = () =>
   [...document.querySelectorAll(".crt-chat-prompt .crt-attachment")].map((li) => li.textContent);
+const starters = () => {
+  const group = screen.queryByRole("group", { name: "Ideas to start from" });
+  return group ? within(group).getAllByRole("button") : [];
+};
+const offers = () => starters().map((button) => button.textContent);
 
 const editor = () => screen.findByRole("form", { name: "Changes to MOSS WARDEN" });
 const change = (within: ReturnType<typeof inside>, label: string, value: string) =>
@@ -648,4 +653,180 @@ it("calls a value what the editor calls it", async () => {
   await waitFor(() => expect(chip()).toContain("Kind"));
   await rest(200);
   expect(chip()).toBe(`MOSS WARDEN · Lower Stair · with your changes · Kind ${kind().textContent}`);
+});
+
+it("offers Move, Change how … looks and Change …'s party, and only fills the box", async () => {
+  const { prompts } = await start({ schemas: withParts });
+  expect(offers()).toEqual(["Explore changes", "Show records", "Suggest a change"]);
+  fireEvent.click(listed("MOSS WARDEN"));
+  await waitFor(() =>
+    expect(offers()).toEqual([
+      "Move MOSS WARDEN…",
+      "Change how MOSS WARDEN looks…",
+      "Change MOSS WARDEN's party…",
+    ]),
+  );
+  fireEvent.click(starters()[2] as HTMLElement);
+  expect(box().value).toBe("Change MOSS WARDEN's party ");
+  expect(document.activeElement).toBe(box());
+  expect(starters()).toEqual([]);
+  await rest();
+  expect(prompts).toEqual([]);
+  write("");
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  // Also in a conversation, where the general ones aren't shown.
+  send("Hello");
+  await canSend();
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  fireEvent.click(screen.getByRole("button", { name: "‹ On this map" }));
+  await shows("Lower Stair");
+  expect(offers()).toEqual([]);
+});
+
+it("takes the starters away once anything is typed, and keeps what is attached", async () => {
+  await start({ schemas: withParts });
+  fireEvent.click(listed("MOSS WARDEN"));
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  write(" ");
+  expect(offers()).toEqual([]);
+  fireEvent.change(box(), { target: { value: "@0x10", selectionStart: 5 } });
+  await screen.findByRole("option");
+  fireEvent.keyDown(box(), { key: "Enter" });
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  fireEvent.click(starters()[0] as HTMLElement);
+  expect(box().value).toBe("Move MOSS WARDEN ");
+  expect(screen.getByRole("list", { name: "Attached" }).textContent).toContain("0x00000010");
+});
+
+it.each(["Move MOSS WARDEN…", "Explore changes"])(
+  "sends nothing while the Enter that chose %s is held",
+  async (label) => {
+    const { prompts } = await start({ schemas: withParts });
+    if (label.startsWith("Move")) fireEvent.click(listed("MOSS WARDEN"));
+    fireEvent.click(await screen.findByRole("button", { name: label }));
+    const text = box().value;
+    expect(document.activeElement).toBe(box());
+    // The key is still down, and the box has the focus by now.
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(box(), { key: "Enter", repeat: true });
+    await rest();
+    expect([box().value, prompts]).toEqual([text, []]);
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await waitFor(() => expect(prompts).toHaveLength(1));
+  },
+);
+
+it("keeps the room of the starters while something is typed, so nothing jumps", async () => {
+  await start({ schemas: withParts });
+  fireEvent.click(listed("MOSS WARDEN"));
+  send("Hello");
+  await canSend();
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  const row = document.querySelector<HTMLElement>(".crt-chat-foot .crt-chat-starters");
+  write("M");
+  // Out of reach, but still there.
+  expect(offers()).toEqual([]);
+  expect(document.querySelector(".crt-chat-foot .crt-chat-starters")).toBe(row);
+  expect(row?.style.visibility).toBe("hidden");
+  write("");
+  expect(offers()).toHaveLength(3);
+});
+
+/** Holds back what is there today, until it is let go. */
+function heldPreviews() {
+  const waiting: (() => void)[] = [];
+  let isHeld = false;
+  const answer: Answer = async (name, _params, usual) => {
+    if (name === "change_preview" && isHeld) await new Promise<void>((go) => waiting.push(go));
+    return usual();
+  };
+  const hold = () => {
+    isHeld = true;
+  };
+  return { answer, hold };
+}
+
+it("shows nobody's starters while those of the next one are read", async () => {
+  const { answer, hold } = heldPreviews();
+  await start({ answer, schemas: withParts });
+  fireEvent.click(listed("MOSS WARDEN"));
+  await waitFor(() => expect(offers()).toHaveLength(3));
+  hold();
+  fireEvent.click(screen.getByRole("button", { name: /^Person 3/ }));
+  await shows("Person 3 · Lower Stair");
+  expect(offers()).toEqual([]);
+});
+
+it("offers nothing when that can't be read, and nothing for a kind it doesn't know", async () => {
+  let isBroken = true;
+  const asked = vi.fn();
+  await start({
+    schemas: (all) => withParts(all).filter(({ id }) => id !== "enemies"),
+    answer: (name, _params, usual) => {
+      if (name !== "change_preview") return usual();
+      asked();
+      return isBroken ? Promise.reject({ code: "INTERNAL", message: "No" }) : usual();
+    },
+  });
+  fireEvent.click(listed("MOSS WARDEN"));
+  await rest(150);
+  expect(offers()).toEqual([]);
+  isBroken = false;
+  asked.mockClear();
+  fireEvent.click(screen.getByRole("button", { name: "‹ On this map" }));
+  fireEvent.click(listed("MOSS WARDEN"));
+  await waitFor(() => expect(offers()).toEqual(["Move MOSS WARDEN…"]));
+  await rest(150);
+  // The editor leaves that kind out as well, so it is one question.
+  expect(asked).toHaveBeenCalledTimes(1);
+});
+
+it("brings a starter into view when the keyboard reaches it", async () => {
+  const seen = vi.fn();
+  await start({ schemas: withParts });
+  const last = starters().at(-1) as HTMLElement;
+  last.scrollIntoView = seen;
+  act(() => last.focus());
+  expect(seen).toHaveBeenCalledWith({ block: "nearest", inline: "nearest" });
+});
+
+it("offers nothing for a door", async () => {
+  await start({ schemas: withParts });
+  fireEvent.click(listed("Door"));
+  await shows("5 across, 7 down · Lower Stair");
+  await rest(100);
+  expect(offers()).toEqual([]);
+});
+
+it("goes back to the general starters once the pick is left out", async () => {
+  await start({ schemas: withParts });
+  fireEvent.click(listed("Door"));
+  await shows("5 across, 7 down · Lower Stair");
+  fireEvent.click(within(row() as HTMLElement).getByRole("button", { name: /^Leave out/ }));
+  expect(offers()).toEqual(["Explore changes", "Show records", "Suggest a change"]);
+});
+
+it("leaves out a starter for what can't be changed", async () => {
+  const fixed = (schemas: Schemas) =>
+    withParts(schemas).map((schema) => ({
+      ...schema,
+      fields: schema.fields.map((field) =>
+        ["y", "kind"].includes(field.name)
+          ? { ...field, constraints: { ...field.constraints, readonly: true } }
+          : field,
+      ),
+    }));
+  await start({ schemas: fixed });
+  fireEvent.click(listed("MOSS WARDEN"));
+  await waitFor(() => expect(offers()).toEqual(["Change MOSS WARDEN's party…"]));
+});
+
+it.each([
+  ["nothing in the game can be changed", { editable: false }],
+  ["the built-in agent isn't set up", { configured: false }],
+])("offers nothing when %s", async (_why, options) => {
+  await start({ schemas: withParts, ...options });
+  fireEvent.click(listed("MOSS WARDEN"));
+  await editor();
+  await rest(100);
+  expect(offers()).toEqual([]);
 });

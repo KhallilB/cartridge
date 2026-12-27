@@ -43,11 +43,7 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
   }
 
   @concurrent private static func renderer(for device: any MTLDevice) async throws -> sending ControllerRenderer {
-    #if DEBUG || METER
-      let start = CACurrentMediaTime()
-      defer { Meter.shared?.count { $0.compiled("controller", CACurrentMediaTime() - start) } }
-    #endif
-    return try ControllerRenderer(device: device)
+    try ControllerRenderer(device: device)
   }
 
   @MainActor private init(
@@ -154,14 +150,6 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
       return finish(step, seconds: nil)
     }
     isDrawing.store(true, ordering: .relaxed)
-    #if DEBUG || METER
-      if let meter = Meter.shared {
-        let handed = CACurrentMediaTime()
-        commands.addCompletedHandler { done in
-          meter.count { $0.controller(step, at: handed, seconds: done.gpuEndTime - done.gpuStartTime) }
-        }
-      }
-    #endif
     commands.addCompletedHandler { [self] done in
       finish(step, seconds: done.error == nil ? done.gpuEndTime - done.gpuStartTime : nil)
       isDrawing.store(false, ordering: .releasing)

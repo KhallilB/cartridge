@@ -80,7 +80,7 @@ async fn workspace_map_reaches_outside_agents(suite: &Suite) {
         &calls,
         &sample.reply,
         None,
-        &["Courtyard", "0:0:0", "\\\"x\\\":3", "\\\"y\\\":2"],
+        &["Courtyard", "0:0:0", "\\\"x\\\":3", "\\\"y\\\":2", "BRAM"],
     );
     let got = go(suite, "T15", OutsideKind::ClaudeCode).await;
     assert_eq!(got.outcome, Outcome::Pass, "{got:?}");

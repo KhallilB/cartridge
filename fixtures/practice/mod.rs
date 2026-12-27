@@ -117,12 +117,21 @@ fn write_ptr(rom: &mut [u8], off: usize, target_off: usize) {
     rom[off..off + 4].copy_from_slice(&ptr.to_le_bytes());
 }
 
-/// Extends `build_practice_game` with a clean-room 6 by 4 map (`0:0`, "Courtyard").
+/// Extends `build_practice_game` with original character names and a clean-room 6 by 4 map (`0:0`, "Courtyard").
 pub fn build_practice_game_with_map() -> (Vec<u8>, Gen3Adapter) {
     let (mut rom, base_adapter) = build_practice_game();
     let mut profile = base_adapter.profile().clone();
     let emerald: Gen3Profile = toml::from_str(EMERALD_EN_1_0_TOML).expect("parse emerald toml");
     rom.resize(0x2000, 0);
+
+    // Replace trainer names and species slots with clean-room originals.
+    for (slot, name) in [(0x0400 + 40, "BRAM"), (0x0400 + 80, "TESSA")] {
+        let encoded = encode_gen3_text(name, 12).expect("encode trainer");
+        rom[slot + 4..slot + 16].copy_from_slice(&encoded);
+    }
+    rom[0x0800 + 4..0x0800 + 6].copy_from_slice(&0u16.to_le_bytes());
+    rom[0x0808 + 4..0x0808 + 6].copy_from_slice(&1u16.to_le_bytes());
+    rom[0x0900 + 4..0x0900 + 6].copy_from_slice(&2u16.to_le_bytes());
 
     // Map bank 0, map 0:0 header, 6x4 layout, and events header.
     write_ptr(&mut rom, 0x1000, 0x1010);

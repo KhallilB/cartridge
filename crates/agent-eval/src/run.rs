@@ -13,7 +13,7 @@ use cartridge_lib::homebrew_fixture::build_homebrew_rom;
 use cartridge_lib::mcp::{start_mcp_server, McpConfig, McpServerHandle};
 use cartridge_lib::persistence::battery_saves::BatterySaveStore;
 use cartridge_lib::persistence::store::ProjectStore;
-use cartridge_lib::practice_fixture::build_practice_game_with_map;
+use cartridge_lib::practice_fixture::{build_practice_game, build_practice_game_with_map};
 use cartridge_lib::runtime::entities::AdapterCatalog;
 use cartridge_lib::runtime::events::EventBus;
 use cartridge_lib::runtime::register_all_commands;
@@ -180,10 +180,10 @@ struct Bench {
 
 impl Bench {
     async fn open(dir: &std::path::Path, game: Game) -> Result<Self> {
-        let (practice, adapter) = build_practice_game_with_map();
-        let rom = match game {
-            Game::Practice => practice,
-            Game::Homebrew => build_homebrew_rom(),
+        let (rom, adapter) = match game {
+            Game::Practice => build_practice_game(),
+            Game::PracticeMap => build_practice_game_with_map(),
+            Game::Homebrew => (build_homebrew_rom(), build_practice_game().1),
         };
         let events = EventBus::default();
         let rule = Arc::new(MustOpen(Arc::new(GbaPlatformAdapter::new())));

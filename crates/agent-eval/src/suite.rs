@@ -19,6 +19,7 @@ pub struct Suite {
 #[serde(rename_all = "snake_case")]
 pub enum Game {
     Practice,
+    PracticeMap,
     Homebrew,
 }
 

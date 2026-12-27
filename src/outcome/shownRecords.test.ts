@@ -11,6 +11,7 @@ import {
   ShownRecordsContext,
   changesIn,
   createShownRecords,
+  readShown,
 } from "./shownRecords";
 
 afterEach(cleanup);
@@ -129,4 +130,24 @@ it("tells what is on screen, without what is half typed, until it is gone", () =
 
   unmount();
   expect(now()).toEqual([]);
+});
+
+it("treats omitted after.availability as empty in readShown instead of keeping stale before", () => {
+  const baseShown = shownWith({ sails: num(5), crew: num(6) });
+  const upgraded: ShownRecord = {
+    ...baseShown,
+    preview: {
+      ...baseShown.preview,
+      before: {
+        ...baseShown.preview.before,
+        availability: { crew: { state: "can_be_stored", reason: "Needs upgrade." } },
+      },
+      // Omitted availability on after means every field is now stored.
+      after: {
+        ...baseShown.preview.before,
+        record: { ...baseShown.preview.before.record, fields: { sails: num(5), crew: num(6) } },
+      },
+    },
+  };
+  expect(readShown(upgraded).editable.map((f) => f.name)).toContain("crew");
 });

@@ -320,4 +320,72 @@ describe("ValueRows", () => {
     expect(levelIn("Moss Guard")).toBe("3");
     expect(levelIn("Pack 2")).toBe("4");
   });
+
+  it("renders CanBeStored and NotStored fields absent from values on matte stone, never clear glass", () => {
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const trait: FieldDescriptor = {
+      ...u8("trait", "Innate trait", { short_label: "Trait", group: "Loadout" }),
+      constraints: { min: null, max: null, readonly: true },
+    };
+    const onChange = show(
+      [KIND, gear, trait],
+      { kind: num(1) },
+      {
+        availability: {
+          gear: {
+            state: "can_be_stored",
+            reason: "This layout does not store gear yet.",
+            enable_action: {
+              label: "Enable gear",
+              impact: "Adds a gear slot to every member.",
+              field: "has_gear",
+              value: { kind: "bool", value: true },
+            },
+          },
+          trait: {
+            state: "not_stored",
+            reason: "Always worked out from name and kind.",
+          },
+        },
+      },
+    );
+
+    expect(screen.getByText("This layout does not store gear yet.")).toBeTruthy();
+    expect(screen.getByText("Always worked out from name and kind.")).toBeTruthy();
+
+    const gearRow = document.querySelector('[data-field="gear"]');
+    const traitRow = document.querySelector('[data-field="trait"]');
+    expect(gearRow?.getAttribute("data-availability")).toBe("can_be_stored");
+    expect(traitRow?.getAttribute("data-availability")).toBe("not_stored");
+    expect(gearRow?.getAttribute("data-state")).not.toBe("proposed");
+    expect(traitRow?.getAttribute("data-state")).not.toBe("proposed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    expect(onChange).toHaveBeenCalledWith("has_gear", { kind: "bool", value: true });
+  });
+
+  it("keeps edited BitsetField readable on matte stone with undo button below without overlap", () => {
+    const certs: FieldDescriptor = {
+      name: "certs",
+      label: "Certifications",
+      field_type: {
+        kind: "bitset",
+        bits: [
+          { bit: 0, label: "Helm" },
+          { bit: 1, label: "Engine" },
+        ],
+        min_selected: 1,
+      },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, group: "Skills" },
+    };
+    show([certs], { certs: { kind: "bitset", value: 0b01 } });
+    fireEvent.click(screen.getByRole("switch", { name: "Engine" }));
+
+    const row = document.querySelector('[data-field="certs"]');
+    expect(row?.getAttribute("data-state")).toBe("committed");
+    expect(row?.getAttribute("data-multiline")).toBe("true");
+    const undo = screen.getByRole("button", { name: "Put certifications back to Helm" });
+    expect(undo).toBeTruthy();
+  });
 });

@@ -327,6 +327,15 @@ export function formatFieldValue(v?: FieldValue): string {
   if (v.kind === "pointer") return formatPointer(v.value);
   if (v.kind === "bytes") return formatBytes(v.value);
   if (v.kind === "bool") return v.value ? "On" : "Off";
+  if (v.kind === "scaled_int") {
+    if (v.value.display != null) return String(v.value.display);
+    if (v.value.raw != null) return `${v.value.raw} (raw)`;
+    return "—";
+  }
+  if (v.kind === "bitset") return `0x${(v.value >>> 0).toString(16).toUpperCase()}`;
+  if (v.kind === "list") {
+    return v.value.length === 0 ? "None" : v.value.map((item) => formatFieldValue(item)).join(", ");
+  }
   return String(v.value);
 }
 

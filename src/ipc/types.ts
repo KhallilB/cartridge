@@ -137,7 +137,61 @@ export interface ExportedPatch {
   readonly size: number;
 }
 
-export type NumberKind = "u8" | "u16" | "u32" | "i8" | "i16";
+export type NumberKind = "u8" | "u16" | "u32" | "i8" | "i16" | "i32";
+export type IntStorage = "u8" | "u16" | "u32";
+
+export interface RecordRef {
+  readonly schema_id: string;
+  readonly id: string;
+}
+
+export interface FieldLimit {
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly reason: string | null;
+}
+
+export interface ScaledIntSpec {
+  readonly storage: IntStorage;
+  readonly raw_max: number;
+  readonly display_max: number;
+}
+
+export interface BitFlagSpec {
+  readonly bit: number;
+  readonly label: string;
+  readonly description?: string | null;
+}
+
+export interface ScaledIntValue {
+  readonly display?: number | null;
+  readonly raw?: number | null;
+}
+
+export type FieldValue =
+  | { readonly kind: NumberKind | "pointer"; readonly value: number }
+  | { readonly kind: "bool"; readonly value: boolean }
+  | { readonly kind: "text" | "enum" | "entity_ref"; readonly value: string }
+  | { readonly kind: "bytes"; readonly value: readonly number[] }
+  | { readonly kind: "scaled_int"; readonly value: ScaledIntValue }
+  | { readonly kind: "bitset"; readonly value: number }
+  | { readonly kind: "list"; readonly value: readonly FieldValue[] };
+
+export interface FieldConstraints {
+  readonly min: number | null;
+  readonly max: number | null;
+  readonly readonly: boolean;
+}
+
+export interface ListFieldSpec {
+  readonly item_type: FieldType;
+  readonly item_constraints: FieldConstraints;
+  readonly min_len: number;
+  readonly max_len: number;
+  readonly empty_value?: FieldValue | null;
+  readonly gapless?: boolean;
+  readonly unique?: boolean;
+}
 
 export type FieldType =
   | { readonly kind: NumberKind }
@@ -146,21 +200,25 @@ export type FieldType =
   | { readonly kind: "pointer" }
   | { readonly kind: "enum"; readonly variants: readonly string[] }
   | { readonly kind: "bytes"; readonly len: number }
-  | { readonly kind: "entity_ref"; readonly target_schema: string };
-
-export interface FieldConstraints {
-  readonly min: number | null;
-  readonly max: number | null;
-  readonly readonly: boolean;
-}
+  | { readonly kind: "entity_ref"; readonly target_schema: string }
+  | ({ readonly kind: "scaled_int" } & ScaledIntSpec)
+  | {
+      readonly kind: "bitset";
+      readonly bits: readonly BitFlagSpec[];
+      readonly min_selected?: number | null;
+      readonly max_selected?: number | null;
+    }
+  | ({ readonly kind: "list" } & ListFieldSpec);
 
 /** How a value is shown. Ids and groups come from the game's profile. */
 export interface FieldDisplay {
   readonly short_label: string | null;
   readonly group: string | null;
   readonly member: number | null;
+  readonly member_group?: string | null;
   readonly names: string | null;
   readonly picture: string | null;
+  readonly link_schema?: string | null;
   readonly technical: boolean;
 }
 
@@ -172,10 +230,66 @@ export interface FieldDescriptor {
   readonly display?: FieldDisplay;
 }
 
+export interface MemberSchema {
+  readonly label: string;
+  readonly item_label: string;
+  readonly min_count: number;
+  readonly max_count: number;
+  readonly count_field?: string | null;
+  readonly order_field?: string | null;
+  readonly new_slot_sentinel?: number | null;
+  readonly groups?: readonly string[];
+  readonly can_add?: boolean;
+  readonly can_remove?: boolean;
+  readonly can_reorder?: boolean;
+  readonly resize_reason?: string | null;
+}
+
 export interface EntitySchema {
   readonly id: string;
   readonly label: string;
   readonly fields: readonly FieldDescriptor[];
+  readonly members?: MemberSchema | null;
+}
+
+export interface EnableStorageAction {
+  readonly label: string;
+  readonly impact: string;
+  readonly field: string;
+  readonly value: FieldValue;
+}
+
+export type FieldAvailability =
+  | { readonly state: "stored" }
+  | {
+      readonly state: "can_be_stored";
+      readonly reason: string;
+      readonly enable_action?: EnableStorageAction | null;
+    }
+  | {
+      readonly state: "not_stored";
+      readonly reason: string;
+    };
+
+export interface DerivedListItem {
+  readonly text: string;
+  readonly detail?: string | null;
+  readonly target?: RecordRef | null;
+}
+
+export type ValueOrigin =
+  | { readonly kind: "field"; readonly field: string; readonly label: string }
+  | { readonly kind: "record"; readonly record: RecordRef; readonly label: string };
+
+export interface DerivedValue {
+  readonly id: string;
+  readonly label: string;
+  readonly value: string;
+  readonly items?: readonly DerivedListItem[];
+  readonly member?: number | null;
+  readonly group?: string | null;
+  readonly reason: string;
+  readonly decided_by?: readonly ValueOrigin[];
 }
 
 export interface EntitySchemasResponse {

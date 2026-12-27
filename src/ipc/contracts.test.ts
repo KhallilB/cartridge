@@ -233,6 +233,140 @@ describe("IPC boundary parsers (fail-closed)", () => {
     expect(parse({ field_type: { kind: "entity_ref" } })).toBe("invalid entity_ref FieldType");
   });
 
+  it("parses I32, ScaledInt, Bitset, List (depth cap 1), FieldDisplay extensions, and MemberSchema", () => {
+    const parseSchemas = (schemas: unknown[]) =>
+      parseEntitySchemasResponse({ project_id: "p1", rev: 0, profile_id: "crew", schemas });
+
+    const field = (name: string, field_type: unknown, display?: unknown) => ({
+      name,
+      label: name,
+      field_type,
+      constraints: { min: null, max: null, readonly: false },
+      ...(display ? { display } : {}),
+    });
+
+    const valid = parseSchemas([
+      {
+        id: "squads",
+        label: "Squads",
+        members: {
+          label: "Crew",
+          item_label: "Member",
+          min_count: 1,
+          max_count: 4,
+          count_field: "crew_size",
+          order_field: "crew_order",
+          new_slot_sentinel: 255,
+          groups: ["Basics", "Skills", "Strength"],
+          can_add: false,
+          can_remove: false,
+          can_reorder: false,
+          resize_reason: "Fixed crew size in this layout.",
+        },
+        fields: [
+          field("balance", { kind: "i32" }),
+          field(
+            "strength",
+            { kind: "scaled_int", storage: "u16", raw_max: 255, display_max: 31 },
+            {
+              short_label: "Strength",
+              group: "Crew",
+              member: 0,
+              member_group: "Strength",
+              names: null,
+              picture: null,
+              link_schema: null,
+              technical: false,
+            },
+          ),
+          field("certs", {
+            kind: "bitset",
+            bits: [
+              { bit: 0, label: "Helm", description: "Can steer" },
+              { bit: 1, label: "Engine" },
+            ],
+            min_selected: 1,
+            max_selected: 2,
+          }),
+          field(
+            "skills",
+            {
+              kind: "list",
+              item_type: { kind: "u16" },
+              item_constraints: { min: 1, max: 350, readonly: false },
+              min_len: 1,
+              max_len: 4,
+              empty_value: { kind: "u16", value: 0 },
+              gapless: true,
+              unique: false,
+            },
+            {
+              short_label: "Skills",
+              group: "Crew",
+              member: 0,
+              member_group: "Skills",
+              names: "skills",
+              picture: null,
+              link_schema: "skills",
+              technical: false,
+            },
+          ),
+        ],
+      },
+    ]);
+    expect(valid.ok).toBe(true);
+    if (valid.ok) {
+      const schema = valid.value.schemas[0];
+      expect(schema?.members?.groups).toEqual(["Basics", "Skills", "Strength"]);
+      expect(schema?.fields[1]?.display?.member_group).toBe("Strength");
+      expect(schema?.fields[3]?.display?.link_schema).toBe("skills");
+    }
+
+    // Reject nested list > depth 1.
+    const nested = parseSchemas([
+      {
+        id: "bad",
+        label: "Bad",
+        fields: [
+          field("nested", {
+            kind: "list",
+            item_type: {
+              kind: "list",
+              item_type: { kind: "u8" },
+              item_constraints: { min: 0, max: 10, readonly: false },
+              min_len: 0,
+              max_len: 2,
+            },
+            item_constraints: { min: null, max: null, readonly: false },
+            min_len: 0,
+            max_len: 2,
+          }),
+        ],
+      },
+    ]);
+    expect(nested.ok).toBe(false);
+
+    // Reject invalid scaled_int (display_max > raw_max) and bitset (bit > 31).
+    expect(
+      parseSchemas([
+        {
+          id: "bad-scaled",
+          label: "Bad",
+          fields: [field("s", { kind: "scaled_int", storage: "u8", raw_max: 10, display_max: 20 })],
+        },
+      ]).ok,
+    ).toBe(false);
+    expect(
+      parseSchemas([
+        {
+          id: "bad-bit",
+          label: "Bad",
+          fields: [field("b", { kind: "bitset", bits: [{ bit: 32, label: "Too high" }] })],
+        },
+      ]).ok,
+    ).toBe(false);
+  });
+
   it("reads a record view and refuses a malformed part of it", () => {
     const view = {
       record: {

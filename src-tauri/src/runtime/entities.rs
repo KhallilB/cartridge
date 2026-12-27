@@ -16,13 +16,15 @@ use crate::runtime::registry::{
 use crate::runtime::staged_edits::{check_for_suggesting, read_for_suggesting};
 use crate::runtime::writer::{proposal_id, ProjectWriter, ProposalDraft, ProposalPayload};
 use crate::sdk::{
-    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId,
-    EntityRecord, EntitySchema, EntitySummary, FieldLimit, GameAdapter, NameEntry, PlatformAdapter,
-    ProfileMatch, RomHeader, UNKNOWN_GAME,
+    AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, DerivedValue,
+    EntityId, EntityRecord, EntitySchema, EntitySummary, FieldAvailability, FieldLimit,
+    GameAdapter, NameEntry, PlatformAdapter, ProfileMatch, RomHeader, UNKNOWN_GAME,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
 pub const MAX_ENTITY_SEARCH_LIMIT: usize = 100;
+pub const DEFAULT_ENTITY_NAMES_LIMIT: usize = 50;
+pub const MAX_ENTITY_NAMES_LIMIT: usize = 200;
 /// Matches the search page size, so one page of ids fits one batch.
 pub const MAX_ENTITY_BATCH_IDS: usize = MAX_ENTITY_SEARCH_LIMIT;
 pub const MAX_ENTITY_BATCH_EDITS: usize = 100;
@@ -156,6 +158,12 @@ pub struct EntityGetResponse {
     pub names: BTreeMap<String, String>,
     /// Only limits this record adds to its schema's.
     pub limits: BTreeMap<String, FieldLimit>,
+    /// Availability state for fields that aren't stored on this record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub availability: BTreeMap<String, FieldAvailability>,
+    /// Worked-out values derived from other fields or records.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub derived: Vec<DerivedValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +183,11 @@ pub struct EntityNamesResponse {
     pub rev: i64,
     pub list: String,
     pub names: Vec<NameEntry>,
+    pub total: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub truncated: bool,
+    pub next_offset: Option<usize>,
 }
 
 #[derive(Deserialize)]
@@ -218,6 +231,9 @@ struct EntityGetBatchParams {
 struct EntityNamesParams {
     project_id: String,
     list: String,
+    query: Option<String>,
+    offset: Option<usize>,
+    limit: Option<usize>,
     rev: Option<i64>,
 }
 
@@ -250,15 +266,83 @@ struct EntityBatchProposeParams {
     edits: Vec<EntityEditItem>,
 }
 
+fn scalar_field_value_variants() -> Vec<Value> {
+    let tagged = |kind: &str, value: Value| {
+        json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "value"],
+            "properties": {
+                "kind": {"type": "string", "enum": [kind]},
+                "value": value
+            }
+        })
+    };
+    let int_range = |min: i64, max: i64| json!({"type": "integer", "minimum": min, "maximum": max});
+    vec![
+        tagged("u8", int_range(0, i64::from(u8::MAX))),
+        tagged("u16", int_range(0, i64::from(u16::MAX))),
+        tagged("u32", int_range(0, i64::from(u32::MAX))),
+        tagged("i8", int_range(i64::from(i8::MIN), i64::from(i8::MAX))),
+        tagged("i16", int_range(i64::from(i16::MIN), i64::from(i16::MAX))),
+        tagged("i32", int_range(i64::from(i32::MIN), i64::from(i32::MAX))),
+        tagged("bool", json!({"type": "boolean"})),
+        tagged("text", json!({"type": "string"})),
+        tagged("pointer", int_range(0, i64::from(u32::MAX))),
+        tagged("enum", json!({"type": "string"})),
+        tagged(
+            "bytes",
+            json!({"type": "array", "items": int_range(0, i64::from(u8::MAX))}),
+        ),
+        tagged("entity_ref", json!({"type": "string"})),
+        tagged(
+            "scaled_int",
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "minProperties": 1,
+                "properties": {
+                    "display": int_range(0, i64::from(u32::MAX)),
+                    "raw": int_range(0, i64::from(u32::MAX))
+                }
+            }),
+        ),
+        tagged("bitset", int_range(0, i64::from(u32::MAX))),
+    ]
+}
+
+fn field_value_schema() -> Value {
+    let scalar = scalar_field_value_variants();
+    let mut variants = scalar.clone();
+    variants.push(json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "value"],
+        "properties": {
+            "kind": {"type": "string", "enum": ["list"]},
+            "value": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "required": ["kind", "value"],
+                    "anyOf": scalar
+                }
+            }
+        }
+    }));
+    json!({
+        "type": "object",
+        "required": ["kind", "value"],
+        "anyOf": variants
+    })
+}
+
 /// Tells agents the shape of `fields`, since `kind` depends on the game's own schema.
 pub(super) fn fields_schema(at_least: usize) -> Value {
     json!({
         "type": "object", "minProperties": at_least,
         "description": format!("Each value to change, by name. Send each value {VALUE_SHAPE}."),
-        "additionalProperties": {
-            "type": "object", "additionalProperties": false, "required": ["kind", "value"],
-            "properties": {"kind": {"type": "string"}, "value": {}}
-        }
+        "additionalProperties": field_value_schema()
     })
 }
 
@@ -392,7 +476,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_get",
-        "Read one record: its values, the names behind its numbers, and any limits it adds.",
+        "Read one record: its values, the names behind its numbers, any limits or availability states, and worked-out values.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -428,6 +512,8 @@ pub fn register_entity_commands(
                     record: view.record,
                     names: view.names,
                     limits: view.limits,
+                    availability: view.availability,
+                    derived: view.derived,
                 })
             }
         },
@@ -497,7 +583,7 @@ pub fn register_entity_commands(
     add(
         reg,
         "entity_names",
-        "List the names behind a value's numbers. Use the list id that entity_schemas gives in display.names.",
+        "List or search the names behind a value's numbers. Use the list id that entity_schemas gives in display.names, and pass query to narrow long lists.",
         RiskLevel::ReadOnly,
         json!({
             "type": "object",
@@ -506,6 +592,9 @@ pub fn register_entity_commands(
             "properties": {
                 "project_id": {"type": "string", "minLength": 1},
                 "list": {"type": "string", "minLength": 1},
+                "query": {"type": "string"},
+                "offset": {"type": "integer", "minimum": 0},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_ENTITY_NAMES_LIMIT},
                 "rev": {"type": "integer", "minimum": 0}
             }
         }),
@@ -517,6 +606,14 @@ pub fn register_entity_commands(
                 require_non_empty(&r.project_id, "project_id")?;
                 require_non_empty(&r.list, "list")?;
                 validate_rev(r.rev)?;
+                let paged = r.query.is_some() || r.offset.is_some() || r.limit.is_some();
+                let requested_limit = if paged {
+                    let limit = r.limit.unwrap_or(DEFAULT_ENTITY_NAMES_LIMIT);
+                    require_between(limit, (1, MAX_ENTITY_NAMES_LIMIT), "limit")?;
+                    Some(limit)
+                } else {
+                    None
+                };
                 let game = read_matched_revision(
                     &c.writer,
                     &*platform,
@@ -525,16 +622,66 @@ pub fn register_entity_commands(
                     r.rev,
                 )
                 .await?;
-                let names = name_list(&*game.adapter, &game.rom, &r.list)
+                let all = name_list(&*game.adapter, &game.rom, &r.list)
                     .map_err(map_adapter_error)?;
-                let names = collect_within_budget(names.into_iter().map(Ok), || {
-                    format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")
-                })?;
+                let (names, total, offset, limit, truncated, next_offset) =
+                    if let Some(limit) = requested_limit {
+                        let offset = r.offset.unwrap_or(0);
+                        let needle = r
+                            .query
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|q| !q.is_empty())
+                            .map(str::to_lowercase);
+                        let mut total = 0usize;
+                        let mut page = Vec::with_capacity(limit.min(all.len()));
+                        let mut truncated = false;
+                        for entry in all {
+                            if let Some(ref q) = needle {
+                                let matches = entry.name.to_lowercase().contains(q)
+                                    || entry
+                                        .detail
+                                        .as_deref()
+                                        .is_some_and(|d| d.to_lowercase().contains(q));
+                                if !matches {
+                                    continue;
+                                }
+                            }
+                            if total >= offset {
+                                if page.len() < limit {
+                                    page.push(entry);
+                                } else {
+                                    truncated = true;
+                                }
+                            }
+                            total = total.saturating_add(1);
+                        }
+                        let names = collect_within_budget(page.into_iter().map(Ok), || {
+                            format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")
+                        })?;
+                        let next_offset = if truncated {
+                            offset.checked_add(names.len())
+                        } else {
+                            None
+                        };
+                        (names, total, offset, limit, truncated, next_offset)
+                    } else {
+                        let names = collect_within_budget(all.into_iter().map(Ok), || {
+                            format!("name list exceeds {MAX_ENTITY_BATCH_RESPONSE_BYTES} bytes")
+                        })?;
+                        let total = names.len();
+                        (names, total, 0, total, false, None)
+                    };
                 to_json(&EntityNamesResponse {
                     project_id: r.project_id,
                     rev: game.rev,
                     list: r.list,
                     names,
+                    total,
+                    offset,
+                    limit,
+                    truncated,
+                    next_offset,
                 })
             }
         },
@@ -1262,6 +1409,487 @@ pub(crate) mod tests {
             after.record.fields.get("party_0_lvl"),
             Some(&FieldValue::U8(40))
         );
+    }
+
+    struct NamesFixtureAdapter {
+        schemas: Vec<EntitySchema>,
+        entries: Vec<NameEntry>,
+    }
+
+    impl NamesFixtureAdapter {
+        fn new() -> Self {
+            use crate::sdk::{FieldConstraints, FieldDescriptor, FieldDisplay, FieldType};
+
+            let mut entries = vec![
+                NameEntry {
+                    value: 0,
+                    name: "Iron Blade".into(),
+                    detail: Some("Light · 40".into()),
+                },
+                NameEntry {
+                    value: 1,
+                    name: "Frost Lance".into(),
+                    detail: Some("Heavy · 90".into()),
+                },
+                NameEntry {
+                    value: 2,
+                    name: "Storm Hammer".into(),
+                    detail: Some("Heavy · 110".into()),
+                },
+                NameEntry {
+                    value: 3,
+                    name: "Amber Staff".into(),
+                    detail: Some("Arcane · 65".into()),
+                },
+                NameEntry {
+                    value: 4,
+                    name: "Éclair Staff".into(),
+                    detail: Some("Über · 75".into()),
+                },
+            ];
+            for idx in 5..210u32 {
+                entries.push(NameEntry {
+                    value: idx,
+                    name: format!("Gear {idx}"),
+                    detail: Some(format!("Tier {}", idx % 5)),
+                });
+            }
+            Self {
+                schemas: vec![EntitySchema {
+                    id: "items".into(),
+                    label: "Items".into(),
+                    fields: vec![FieldDescriptor {
+                        name: "tier".into(),
+                        label: "Tier".into(),
+                        field_type: FieldType::U8,
+                        constraints: FieldConstraints::default(),
+                        display: FieldDisplay::default(),
+                    }],
+                    operations: Vec::new(),
+                    creation_template: None,
+                    members: None,
+                }],
+                entries,
+            }
+        }
+    }
+
+    impl GameAdapter for NamesFixtureAdapter {
+        fn match_rom(&self, _header: &RomHeader, _rom: &[u8]) -> ProfileMatch {
+            ProfileMatch::Matched {
+                profile_id: "names-fixture".into(),
+                title: "Names Fixture".into(),
+                capabilities: vec![CapabilityDescriptor {
+                    kind: CapabilityKind::EntityRead,
+                    available: true,
+                    reason: None,
+                }],
+            }
+        }
+
+        fn schemas(&self) -> &[EntitySchema] {
+            &self.schemas
+        }
+
+        fn list_entities(
+            &self,
+            _rom: &[u8],
+            schema_id: &str,
+        ) -> Result<Vec<EntitySummary>, AdapterError> {
+            if schema_id == "items" {
+                Ok(vec![EntitySummary {
+                    id: "0".into(),
+                    label: "Iron Blade".into(),
+                }])
+            } else {
+                Err(AdapterError::UnknownSchema(schema_id.into()))
+            }
+        }
+
+        fn read_entity(
+            &self,
+            _rom: &[u8],
+            schema_id: &str,
+            id: &EntityId,
+        ) -> Result<EntityRecord, AdapterError> {
+            if schema_id == "items" && id.as_str() == "0" {
+                Ok(EntityRecord {
+                    schema_id: "items".into(),
+                    id: "0".into(),
+                    fields: BTreeMap::from([("tier".into(), FieldValue::U8(1))]),
+                })
+            } else {
+                Err(AdapterError::UnknownEntity {
+                    schema_id: schema_id.into(),
+                    id: id.clone(),
+                })
+            }
+        }
+
+        fn stage_edit(
+            &self,
+            _rom: &[u8],
+            edit: &crate::sdk::StagedEdit,
+        ) -> Result<Vec<BytePatch>, AdapterError> {
+            Err(AdapterError::UnknownSchema(edit.schema_id.clone()))
+        }
+
+        fn name_list(&self, _rom: &[u8], list: &str) -> Result<Vec<NameEntry>, AdapterError> {
+            if list == "gear" {
+                Ok(self.entries.clone())
+            } else {
+                Err(AdapterError::UnknownNameList(list.into()))
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn entity_get_omits_empty_availability_and_derived_keys() {
+        let dir = TempDir::new("get-omits-empty");
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(NamesFixtureAdapter::new()));
+        ctx.writer
+            .create_project("p1", "Names", &rom)
+            .await
+            .expect("create project");
+
+        let raw = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "items", "entity_id": "0"}),
+                &ctx,
+            )
+            .await
+            .expect("entity_get");
+        let obj = raw.as_object().expect("entity_get JSON object");
+        assert!(
+            !obj.contains_key("availability"),
+            "empty availability must be omitted from JSON: {raw}"
+        );
+        assert!(
+            !obj.contains_key("derived"),
+            "empty derived must be omitted from JSON: {raw}"
+        );
+        let parsed: EntityGetResponse = serde_json::from_value(raw).expect("parse entity_get");
+        assert!(parsed.availability.is_empty());
+        assert!(parsed.derived.is_empty());
+    }
+
+    #[tokio::test]
+    async fn entity_get_and_change_preview_return_identical_availability_and_derived() {
+        use crate::adapters::gen3::derived::tests::derived_practice_fixture;
+        use crate::sdk::{FieldAvailability, RecordView};
+
+        let dir = TempDir::new("get-preview-parity");
+        let (rom, adapter) = derived_practice_fixture();
+        let (reg, ui_ctx) = build_runtime(&dir.0, Arc::new(adapter));
+        ui_ctx
+            .writer
+            .create_project("p1", "Derived Practice", &rom)
+            .await
+            .expect("create project");
+
+        let embedded_ctx = CommandContext {
+            caller: CallerKind::EmbeddedAgent {
+                provider: "anthropic".into(),
+            },
+            ..ui_ctx.clone()
+        };
+        let mcp_ctx = CommandContext {
+            caller: CallerKind::McpAgent {
+                client_id: "test-client".into(),
+            },
+            ..ui_ctx.clone()
+        };
+
+        for (label, ctx) in [
+            ("ui", &ui_ctx),
+            ("embedded", &embedded_ctx),
+            ("mcp", &mcp_ctx),
+        ] {
+            let get_val = reg
+                .dispatch(
+                    "entity_get",
+                    json!({"project_id": "p1", "schema_id": "trainers", "entity_id": "1"}),
+                    ctx,
+                )
+                .await
+                .expect("entity_get");
+            let got: EntityGetResponse = serde_json::from_value(get_val).expect("parse entity_get");
+
+            let preview_val = reg
+                .dispatch(
+                    "change_preview",
+                    json!({
+                        "project_id": "p1",
+                        "edits": [{"schema_id": "trainers", "entity_id": "1", "fields": {}}]
+                    }),
+                    ctx,
+                )
+                .await
+                .expect("change_preview");
+            let before: RecordView =
+                serde_json::from_value(preview_val["records"][0]["before"].clone())
+                    .expect("parse preview before");
+
+            assert!(
+                !got.availability.is_empty(),
+                "{label}: missing availability"
+            );
+            assert!(!got.derived.is_empty(), "{label}: missing derived");
+            assert!(
+                got.availability
+                    .values()
+                    .any(|a| matches!(a, FieldAvailability::CanBeStored { .. })),
+                "{label}: expected CanBeStored"
+            );
+            assert!(
+                got.availability
+                    .values()
+                    .any(|a| matches!(a, FieldAvailability::NotStored { .. })),
+                "{label}: expected NotStored"
+            );
+            assert_eq!(
+                got.availability, before.availability,
+                "{label} availability"
+            );
+            assert_eq!(got.derived, before.derived, "{label} derived");
+        }
+    }
+
+    #[tokio::test]
+    async fn entity_names_omitting_params_returns_full_list_with_details() {
+        let dir = TempDir::new("names-full");
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(NamesFixtureAdapter::new()));
+        ctx.writer
+            .create_project("p1", "Names", &rom)
+            .await
+            .expect("create project");
+
+        let resp: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear"}),
+                &ctx,
+            )
+            .await
+            .expect("entity_names"),
+        )
+        .expect("parse entity_names");
+
+        assert_eq!(resp.names.len(), 210);
+        assert_eq!(resp.total, 210);
+        assert_eq!(resp.offset, 0);
+        assert_eq!(resp.limit, 210);
+        assert!(!resp.truncated);
+        assert_eq!(resp.next_offset, None);
+        assert_eq!(resp.names[1].name, "Frost Lance");
+        assert_eq!(resp.names[1].detail.as_deref(), Some("Heavy · 90"));
+    }
+
+    #[tokio::test]
+    async fn entity_names_filters_by_query_against_name_and_detail_and_paginates() {
+        let dir = TempDir::new("names-filter");
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(NamesFixtureAdapter::new()));
+        ctx.writer
+            .create_project("p1", "Names", &rom)
+            .await
+            .expect("create project");
+
+        // Substring match against name (case-insensitive).
+        let by_name: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "LANCE"}),
+                &ctx,
+            )
+            .await
+            .expect("by name"),
+        )
+        .expect("parse by name");
+        assert_eq!(by_name.total, 1);
+        assert_eq!(by_name.offset, 0);
+        assert_eq!(by_name.limit, DEFAULT_ENTITY_NAMES_LIMIT);
+        assert!(!by_name.truncated);
+        assert_eq!(by_name.next_offset, None);
+        assert_eq!(by_name.names[0].name, "Frost Lance");
+        assert_eq!(by_name.names[0].detail.as_deref(), Some("Heavy · 90"));
+
+        // Trimmed whitespace query and Unicode case folding against name and detail.
+        let trimmed: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "  heavy  "}),
+                &ctx,
+            )
+            .await
+            .expect("trimmed"),
+        )
+        .expect("parse trimmed");
+        assert_eq!(trimmed.total, 2);
+
+        for unicode_q in ["éclair", "ÉCLAIR", "über", "ÜBER"] {
+            let folded: EntityNamesResponse = serde_json::from_value(
+                reg.dispatch(
+                    "entity_names",
+                    json!({"project_id": "p1", "list": "gear", "query": unicode_q}),
+                    &ctx,
+                )
+                .await
+                .expect("unicode query"),
+            )
+            .expect("parse unicode query");
+            assert_eq!(folded.total, 1, "query {unicode_q}");
+            assert_eq!(folded.names[0].name, "Éclair Staff", "query {unicode_q}");
+        }
+
+        // Whitespace-only query falls back to matching all entries with DEFAULT_ENTITY_NAMES_LIMIT.
+        let blank: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "   "}),
+                &ctx,
+            )
+            .await
+            .expect("blank query"),
+        )
+        .expect("parse blank query");
+        assert_eq!(blank.total, 210);
+        assert_eq!(blank.limit, DEFAULT_ENTITY_NAMES_LIMIT);
+        assert_eq!(blank.names.len(), DEFAULT_ENTITY_NAMES_LIMIT);
+        assert!(blank.truncated);
+        assert_eq!(blank.next_offset, Some(DEFAULT_ENTITY_NAMES_LIMIT));
+
+        // Substring match against detail (case-insensitive) + pagination.
+        let page1: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "heavy", "offset": 0, "limit": 1}),
+                &ctx,
+            )
+            .await
+            .expect("page 1"),
+        )
+        .expect("parse page 1");
+        assert_eq!(page1.total, 2);
+        assert_eq!(page1.offset, 0);
+        assert_eq!(page1.limit, 1);
+        assert!(page1.truncated);
+        assert_eq!(page1.next_offset, Some(1));
+        assert_eq!(page1.names.len(), 1);
+        assert_eq!(page1.names[0].name, "Frost Lance");
+
+        let page2: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "heavy", "offset": 1, "limit": 1}),
+                &ctx,
+            )
+            .await
+            .expect("page 2"),
+        )
+        .expect("parse page 2");
+        assert_eq!(page2.total, 2);
+        assert_eq!(page2.offset, 1);
+        assert_eq!(page2.limit, 1);
+        assert!(!page2.truncated);
+        assert_eq!(page2.next_offset, None);
+        assert_eq!(page2.names.len(), 1);
+        assert_eq!(page2.names[0].name, "Storm Hammer");
+
+        // Providing offset alone uses DEFAULT_ENTITY_NAMES_LIMIT (50).
+        let default_page: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "offset": 0}),
+                &ctx,
+            )
+            .await
+            .expect("default page"),
+        )
+        .expect("parse default page");
+        assert_eq!(default_page.total, 210);
+        assert_eq!(default_page.limit, DEFAULT_ENTITY_NAMES_LIMIT);
+        assert_eq!(default_page.names.len(), DEFAULT_ENTITY_NAMES_LIMIT);
+        assert!(default_page.truncated);
+        assert_eq!(default_page.next_offset, Some(DEFAULT_ENTITY_NAMES_LIMIT));
+
+        // Exact boundary limit == MAX_ENTITY_NAMES_LIMIT (200) succeeds.
+        let max_page: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "limit": MAX_ENTITY_NAMES_LIMIT}),
+                &ctx,
+            )
+            .await
+            .expect("max limit page"),
+        )
+        .expect("parse max limit page");
+        assert_eq!(max_page.total, 210);
+        assert_eq!(max_page.limit, MAX_ENTITY_NAMES_LIMIT);
+        assert_eq!(max_page.names.len(), MAX_ENTITY_NAMES_LIMIT);
+        assert!(max_page.truncated);
+        assert_eq!(max_page.next_offset, Some(MAX_ENTITY_NAMES_LIMIT));
+
+        // Exact offset == total and offset > total return empty slices cleanly without panicking.
+        for offset in [210usize, 999] {
+            let past_end: EntityNamesResponse = serde_json::from_value(
+                reg.dispatch(
+                    "entity_names",
+                    json!({"project_id": "p1", "list": "gear", "offset": offset, "limit": 10}),
+                    &ctx,
+                )
+                .await
+                .expect("past end"),
+            )
+            .expect("parse past end");
+            assert_eq!(past_end.total, 210, "offset {offset}");
+            assert_eq!(past_end.offset, offset);
+            assert_eq!(past_end.limit, 10);
+            assert!(past_end.names.is_empty(), "offset {offset}");
+            assert!(!past_end.truncated, "offset {offset}");
+            assert_eq!(past_end.next_offset, None, "offset {offset}");
+        }
+    }
+
+    #[tokio::test]
+    async fn entity_names_rejects_zero_or_over_max_limit_and_unknown_params() {
+        let dir = TempDir::new("names-invalid");
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(NamesFixtureAdapter::new()));
+        ctx.writer
+            .create_project("p1", "Names", &rom)
+            .await
+            .expect("create project");
+
+        for bad_limit in [0usize, MAX_ENTITY_NAMES_LIMIT + 1] {
+            let err = reg
+                .dispatch(
+                    "entity_names",
+                    json!({"project_id": "p1", "list": "gear", "limit": bad_limit}),
+                    &ctx,
+                )
+                .await
+                .expect_err("bad limit must fail");
+            assert_eq!(err.code(), "INVALID_PARAMS");
+            assert_eq!(
+                err.to_string(),
+                format!("limit must be 1 to {MAX_ENTITY_NAMES_LIMIT}")
+            );
+        }
+
+        let err = reg
+            .dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "unknown_flag": true}),
+                &ctx,
+            )
+            .await
+            .expect_err("unknown param must fail");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+        assert!(err.to_string().contains("unknown_flag"));
     }
 }
 

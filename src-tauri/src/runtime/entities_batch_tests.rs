@@ -560,7 +560,8 @@ async fn entity_names_lists_a_version_as_it_was() {
                     {"value": 0, "name": "Scout"},
                     {"value": 1, "name": class_1},
                     {"value": 2, "name": "Medic"}
-                ]
+                ],
+                "total": 3, "offset": 0, "limit": 3, "truncated": false, "next_offset": null
             })
         );
     }

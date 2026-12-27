@@ -64,6 +64,8 @@ interface Part {
 const isOnMap = ({ place }: Part) => place === "map";
 /** Whoever is picked, and not half-typed text on a suggestion beside the map. */
 const isOwnOnMap = (part: Part) => isOnMap(part) && part.name === undefined;
+/** Return-stack parent drafts preserved and rebased across child commits. */
+const isStashed = (part: Part) => part.place === "record" && part.id === "stashed";
 
 /** How long leaving waits for a save, before it asks anyway. */
 const SAVE_WAIT_MS = 2000;
@@ -168,8 +170,8 @@ export function useUnsavedEdits(
         // Its changes are saved from any card, but half-typed text on another card is lost.
         const isSaved = (part: Part) =>
           part.id === saves && (part.place === null || part.place === place);
-        // Your own changes on the map outlast a new version. A review doesn't.
-        const counts = (part: Part) => !isSaved(part) && !isOwnOnMap(part);
+        // Map edits and stashed return-stack drafts rebase onto the new version cleanly.
+        const counts = (part: Part) => !isSaved(part) && !isOwnOnMap(part) && !isStashed(part);
         const gone = latestGone.current(after);
         ask(run, { leaving: false, counts, focusAfter, gone, fromMap: place === "map" });
       },
@@ -198,6 +200,13 @@ export function useUnsavedEdits(
       isAsking: () => isAsking.current,
       hasPanelEdits: () => [...parts.current.values()].some(isInPanel),
       leaveRecord: (run: () => void) => ask(run, { leaving: true, counts: isInRecord }),
+      /** Checks only the currently open child record, leaving stashed parent drafts intact. */
+      leaveCurrentRecord: (run: () => void, focusAfter?: FocusTarget) =>
+        ask(run, {
+          leaving: true,
+          counts: (part) => isInRecord(part) && !isStashed(part),
+          focusAfter,
+        }),
       /** Opening a record leaves the one that is open, and the map if that is on show. */
       openRecord: (run: () => void) => ask(run, { leaving: true, counts: isInPanel }),
       leaveProject: (run: () => void) => ask(run, { leaving: true, counts: () => true }),

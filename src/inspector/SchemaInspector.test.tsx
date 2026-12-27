@@ -1179,4 +1179,59 @@ describe("SchemaInspector", () => {
     expect(pane.scrollTop).toBe(28);
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
+
+  it("keeps CanBeStored and NotStored fields visible even when absent from record.fields", () => {
+    const schemaWithUnavailable: EntitySchema = {
+      ...TRAINER_LIKE_SCHEMA,
+      fields: [
+        ...TRAINER_LIKE_SCHEMA.fields,
+        {
+          name: "gear",
+          label: "Gear",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 200, readonly: false },
+          display: {
+            short_label: "Gear",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+        {
+          name: "unstored_stat",
+          label: "Unstored stat",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 255, readonly: true },
+          display: {
+            short_label: "Unstored stat",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+      ],
+    };
+    render(
+      <SchemaInspector
+        projectId="proj-1"
+        rev={1}
+        schema={schemaWithUnavailable}
+        record={TRAINER_LIKE_RECORD}
+        availability={{
+          gear: { state: "can_be_stored", reason: "No room in this layout yet." },
+          unstored_stat: { state: "not_stored", reason: "Cannot be stored in this format." },
+        }}
+        capabilities={EDITABLE_CAPS}
+      />,
+    );
+    expect(screen.getByText("No room in this layout yet.")).toBeTruthy();
+    expect(screen.getByText("Cannot be stored in this format.")).toBeTruthy();
+    expect(document.querySelector('[data-field="gear"]')?.getAttribute("data-state")).not.toBe(
+      "proposed",
+    );
+  });
 });

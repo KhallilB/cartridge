@@ -251,13 +251,18 @@ export function App({
     );
     return { map_id: mapId, name, picked, points: pts };
   }, [hasMaps, openMapId, activePoints, lastMapLook, projectId, mapPick]);
+  const [jumpedRecord, setJumpedRecord] = useState<RecordRef | null>(null);
   const lastSynced = useRef<{ readonly client: StudioClient; readonly json: string } | null>(null);
   /** Tells MCP clients what is open here. */
   const syncWorkspace = useCallback(
     (activeProjectId: string | null) => {
       if (client.mode !== "tauri") return;
       const isCurrent = activeProjectId !== null && activeProjectId === projectId;
-      const current = isCurrent ? selection : null;
+      const current = isCurrent
+        ? jumpedRecord
+          ? { schemaId: jumpedRecord.schema_id, entityId: jumpedRecord.id }
+          : selection
+        : null;
       const payload = {
         active_project_id: activeProjectId,
         active_pane: activePane,
@@ -271,7 +276,7 @@ export function App({
       lastSynced.current = { client, json };
       void syncWorkspaceState(client, payload).catch(() => {});
     },
-    [activePane, client, projectId, selection, workspaceMap],
+    [activePane, client, jumpedRecord, projectId, selection, workspaceMap],
   );
   useEffect(() => {
     if (targetProjectId && !isMapDragging) syncWorkspace(targetProjectId);
@@ -352,14 +357,25 @@ export function App({
     openTool(agentPane.tool);
   }, [agentPane, agentWants, isPointed, isOnMap, heldMap, wide, openTool, canFollow]);
 
+  const isJumpedRef = useRef(false);
+  const [jumpReset, setJumpReset] = useState(0);
+  const handleJumpedChange = useCallback((target: RecordRef | null) => {
+    isJumpedRef.current = target !== null;
+    setJumpedRecord(target);
+  }, []);
+
   const openEntity = useCallback(
     (selection: EntitySelection, onShow?: () => void) => {
       const show = () => {
         store.selectEntity(selection);
+        if (isJumpedRef.current) setJumpReset((n) => n + 1);
         openTool("entities", { focus: true, onShow });
       };
       const { selection: now } = store.getSnapshot();
-      const same = now?.schemaId === selection.schemaId && now.entityId === selection.entityId;
+      const same =
+        now?.schemaId === selection.schemaId &&
+        now.entityId === selection.entityId &&
+        !isJumpedRef.current;
       if (same) show();
       else edits.openRecord(show);
     },
@@ -585,6 +601,9 @@ export function App({
         client={client}
         onReload={() => store.refresh()}
         {...edits.record}
+        onLeaveCurrent={edits.leaveCurrentRecord}
+        onJumpedChange={handleJumpedChange}
+        resetToken={jumpReset}
         adjustments={adjustments}
         onNotify={notify}
         agentFocus={state.agentFocus}

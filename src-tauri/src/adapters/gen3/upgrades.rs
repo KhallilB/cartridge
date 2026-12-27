@@ -642,6 +642,84 @@ fn write_list_items(
     Ok(())
 }
 
+fn non_list_needs_default(mf: &MemberField) -> bool {
+    if mf.readonly || mf.kind == ProfileFieldKind::List {
+        return false;
+    }
+    match mf.kind {
+        ProfileFieldKind::U8
+        | ProfileFieldKind::U16
+        | ProfileFieldKind::U32
+        | ProfileFieldKind::I8
+        | ProfileFieldKind::I16
+        | ProfileFieldKind::I32 => mf.min.is_some_and(|m| m > 0) || mf.max.is_some_and(|m| m < 0),
+        ProfileFieldKind::Bitset => mf.min_selected.unwrap_or(0) > 0,
+        _ => false,
+    }
+}
+
+fn write_non_list_default(
+    mf: &MemberField,
+    buf: &mut [u8],
+    base_off: usize,
+) -> Result<(), AdapterError> {
+    let val = match mf.kind {
+        ProfileFieldKind::U8 => FieldValue::U8(mf.min.unwrap_or(0) as u8),
+        ProfileFieldKind::U16 => FieldValue::U16(mf.min.unwrap_or(0) as u16),
+        ProfileFieldKind::U32 => FieldValue::U32(mf.min.unwrap_or(0) as u32),
+        ProfileFieldKind::I8 => FieldValue::I8(mf.min.or(mf.max).unwrap_or(0) as i8),
+        ProfileFieldKind::I16 => FieldValue::I16(mf.min.or(mf.max).unwrap_or(0) as i16),
+        ProfileFieldKind::I32 => FieldValue::I32(mf.min.or(mf.max).unwrap_or(0) as i32),
+        ProfileFieldKind::Bitset => {
+            let need = usize::from(mf.min_selected.unwrap_or(0));
+            if mf.flags.len() < need {
+                return Err(AdapterError::ConstraintViolation {
+                    field: mf.name.clone(),
+                    message: "not enough flags to satisfy min_selected".into(),
+                });
+            }
+            let mask = mf
+                .flags
+                .iter()
+                .take(need)
+                .fold(0u32, |acc, f| acc | (1u32 << f.bit));
+            FieldValue::Bitset(mask)
+        }
+        _ => return Ok(()),
+    };
+    let spec = mf.spec();
+    if spec.uses_packed_word() {
+        let mut packed = BTreeMap::new();
+        spec.stage_packed(&mf.name, base_off, &val, buf, &mut packed)?;
+        for (off, (_, byte)) in packed {
+            if let Some(slot) = buf.get_mut(off) {
+                *slot = byte;
+            }
+        }
+        return Ok(());
+    }
+    let Some(bytes) = spec.stage_direct(&mf.name, base_off, &val, buf)? else {
+        return Ok(());
+    };
+    let buf_len = buf.len();
+    let end = base_off
+        .checked_add(bytes.len())
+        .ok_or(AdapterError::OutOfBounds {
+            offset: base_off,
+            len: bytes.len(),
+            rom_len: buf_len,
+        })?;
+    let dst = buf
+        .get_mut(base_off..end)
+        .ok_or(AdapterError::OutOfBounds {
+            offset: base_off,
+            len: bytes.len(),
+            rom_len: buf_len,
+        })?;
+    dst.copy_from_slice(&bytes);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fill_member_defaults(
     rom: &[u8],
@@ -659,8 +737,10 @@ fn fill_member_defaults(
             || u.enables.iter().any(|name| {
                 members.fields.iter().any(|mf| {
                     mf.name == *name
-                        && mf.kind == ProfileFieldKind::List
-                        && (mf.min_len.unwrap_or(0) > 0 || mf.empty_value.is_some_and(|e| e != 0))
+                        && ((mf.kind == ProfileFieldKind::List
+                            && (mf.min_len.unwrap_or(0) > 0
+                                || mf.empty_value.is_some_and(|e| e != 0)))
+                            || non_list_needs_default(mf))
                 })
             })
     });
@@ -787,12 +867,16 @@ fn fill_member_defaults(
                 let Some(mf) = members.fields.iter().find(|f| f.name == *enabled_name) else {
                     continue;
                 };
-                if mf.kind != ProfileFieldKind::List {
-                    continue;
-                }
                 let Some(&rel_off) = new_layout.fields.get(enabled_name) else {
                     continue;
                 };
+                if mf.kind != ProfileFieldKind::List {
+                    if non_list_needs_default(mf) {
+                        let base_off = entry_start.saturating_add(rel_off);
+                        write_non_list_default(mf, new_buf, base_off)?;
+                    }
+                    continue;
+                }
                 let max_len = mf.max_len.unwrap_or(0);
                 if max_len == 0 {
                     continue;

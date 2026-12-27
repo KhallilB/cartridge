@@ -9,13 +9,20 @@ export interface PointNoteProps {
   readonly pointing: boolean;
   readonly points: readonly MapPoint[];
   readonly onRemove: (...numbers: readonly number[]) => void;
+  /** The way back to the message, where there is one. */
+  readonly back?: { readonly label: string; readonly run: () => void } | undefined;
 }
 
 /** Says above the map what a click does, and has a button to take each point away. */
-export function PointNote({ pointing, points, onRemove }: PointNoteProps) {
+export function PointNote({ pointing, points, onRemove, back }: PointNoteProps) {
   if (!pointing && points.length === 0) return null;
   return (
     <div className="crt-map-points crt-arrive">
+      {pointing && back && (
+        <Button size="sm" variant="secondary" onClick={back.run}>
+          {back.label}
+        </Button>
+      )}
       {points.length > 0 && (
         <Button size="sm" variant="secondary" onClick={() => onRemove(...points.map(({ n }) => n))}>
           Clear points

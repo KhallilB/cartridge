@@ -41,7 +41,7 @@ import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
-import { PointNote, PointStatus } from "./PointNote";
+import { PointNote, type PointNoteProps, PointStatus } from "./PointNote";
 import { lastReadOn } from "./agentReads";
 import { type Rect, ZOOM_MAX } from "./camera";
 import {
@@ -176,6 +176,7 @@ export interface MapViewerProps {
   readonly adjustments?: AdjustmentStore;
   /** Where what you point at goes. Without it there is no Point. */
   readonly points?: MapPoints;
+  readonly pointsBack?: PointNoteProps["back"];
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
   /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
@@ -202,6 +203,7 @@ export function MapViewer({
   proposals = NO_PROPOSALS,
   adjustments: shared,
   points,
+  pointsBack,
   agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
@@ -703,7 +705,14 @@ export function MapViewer({
       <AgentStatus {...agent} />
       <SuggestedStatus suggested={suggested} />
       {points && <PointStatus pointing={pointing} points={allPoints} last={lastPoint?.n ?? null} />}
-      {points && <PointNote pointing={pointing} points={allPoints} onRemove={points.remove} />}
+      {points && (
+        <PointNote
+          pointing={pointing}
+          points={allPoints}
+          onRemove={points.remove}
+          back={pointsBack}
+        />
+      )}
       {listError ? (
         <p className="wb-empty" role="alert">
           The map list can't be loaded: {listError}

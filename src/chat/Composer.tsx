@@ -1,8 +1,10 @@
-import { Button, Textarea } from "@kb.ui/react";
+import { Button, Textarea, ToggleButton } from "@kb.ui/react";
 import {
+  type Dispatch,
   type KeyboardEvent,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
   useEffect,
   useId,
   useLayoutEffect,
@@ -21,7 +23,10 @@ import {
   attachmentLabel,
   parseByteRange,
 } from "./context";
+import { typeOver } from "./points";
 
+/** Leads to the map instead of attaching anything. */
+const POINT = "Point on the map" as const;
 const HITS_PER_KIND = 5;
 
 export interface Draft {
@@ -37,13 +42,18 @@ export interface ComposerProps {
   readonly romSize: number;
   readonly schemas: readonly EntitySchema[];
   readonly draft: Draft;
-  readonly onDraftChange: (draft: Draft) => void;
+  readonly onDraftChange: Dispatch<SetStateAction<Draft>>;
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly streaming: boolean;
   readonly onSend: () => void;
   readonly onStop: () => void;
   readonly agentStatus: AgentStatus | null;
   readonly onSetUpAgent?: () => void;
+  /** Pointing on the map, where there is one. */
+  readonly point?: { readonly isOn: boolean; readonly onChange: (on: boolean) => void };
+  /** What was pointed at and is in the text, each with its number. */
+  readonly points?: readonly Attachment[];
+  readonly onRemovePoint?: (n: number) => void;
   /** What goes with the message without being attached to it. */
   readonly picked?: ReactNode;
   /** Absent while there is no conversation to clear. */
@@ -58,7 +68,7 @@ function fitText(input: HTMLTextAreaElement | null) {
 
 export function Composer(props: ComposerProps) {
   const { client, projectId, romSize, schemas, draft, onDraftChange, inputRef } = props;
-  const { streaming, onSend, onStop, agentStatus } = props;
+  const { streaming, onSend, onStop, agentStatus, point, points = [] } = props;
   const [mention, setMention] = useState<Mention | null>(null);
   const [active, setActive] = useState(0);
   const listId = useId();
@@ -72,8 +82,11 @@ export function Composer(props: ComposerProps) {
     query: mention?.query ?? "",
     limit: HITS_PER_KIND,
   });
-  const options: readonly Attachment[] = mention
+  const offersPoint =
+    point && mention && POINT.toLowerCase().startsWith(mention.query.toLowerCase());
+  const options: readonly (Attachment | typeof POINT)[] = mention
     ? [
+        ...(offersPoint ? ([POINT] as const) : []),
         ...(range ? [range] : []),
         ...(search.status === "ready"
           ? search.hits.map((hit) => ({ kind: "entity" as const, ...hit }))
@@ -105,12 +118,24 @@ export function Composer(props: ComposerProps) {
     setActive(0);
   };
 
-  const attach = (item: Attachment) => {
+  const startPointing = () => {
+    // From here it opens the map, so this is where the keyboard comes back to.
+    inputRef.current?.focus();
+    point?.onChange(true);
+  };
+  const attach = (item: Attachment | typeof POINT) => {
     if (!mention) return;
+    if (item === POINT) {
+      const { start, query } = mention;
+      if (inputRef.current) typeOver(inputRef.current, "", start, start + 1 + query.length);
+      setMention(null);
+      return startPointing();
+    }
     const { text, attachments } = draft;
     const before = text.slice(0, mention.start);
     const after = text.slice(mention.start + 1 + mention.query.length);
     onDraftChange({
+      ...draft,
       text: before + after.trimStart(),
       attachments: attachments.some((p) => attachmentKey(p) === attachmentKey(item))
         ? attachments
@@ -175,7 +200,7 @@ export function Composer(props: ComposerProps) {
         >
           {options.map((item, i) => (
             <div
-              key={attachmentKey(item)}
+              key={item === POINT ? item : attachmentKey(item)}
               id={optionId(i)}
               // biome-ignore lint/a11y/useSemanticElements: an option needs a select around it.
               role="option"
@@ -188,10 +213,16 @@ export function Composer(props: ComposerProps) {
                 attach(item);
               }}
             >
-              <span>{item.kind === "entity" ? item.label : attachmentLabel(item)}</span>
-              <span className="wb-palette-meta">
-                {item.kind === "entity" ? item.schemaLabel : "Bytes"}
-              </span>
+              {item === POINT ? (
+                <span>{item}</span>
+              ) : (
+                <>
+                  <span>{item.kind === "entity" ? item.label : attachmentLabel(item)}</span>
+                  <span className="wb-palette-meta">
+                    {item.kind === "entity" ? item.schemaLabel : "Bytes"}
+                  </span>
+                </>
+              )}
             </div>
           ))}
           {options.length === 0 && <p className="wb-palette-meta">Searching…</p>}
@@ -215,7 +246,8 @@ export function Composer(props: ComposerProps) {
         aria-controls={showList ? listId : undefined}
         aria-activedescendant={showList && picked ? optionId(options.indexOf(picked)) : undefined}
         onChange={(e) => {
-          onDraftChange({ ...draft, text: e.target.value });
+          const text = e.target.value;
+          onDraftChange((now) => ({ ...now, text }));
           readMention(e.target.value, e.target.selectionStart);
         }}
         onSelect={(e) => {
@@ -228,7 +260,7 @@ export function Composer(props: ComposerProps) {
         onBlur={() => setMention(null)}
         onKeyDown={onKeyDown}
       />
-      <div className="crt-composer-bar">
+      <div className="crt-composer-bar" data-points={points.length > 0}>
         {props.onSetUpAgent && (
           <Button
             type="button"
@@ -240,8 +272,17 @@ export function Composer(props: ComposerProps) {
             <span className="crt-voice-counts">{agentStatus?.model ?? "Set up an agent"}</span>
           </Button>
         )}
+        {point && (
+          <ToggleButton
+            size="sm"
+            pressed={point.isOn}
+            onPressedChange={(on) => (on ? startPointing() : point.onChange(false))}
+          >
+            Point
+          </ToggleButton>
+        )}
         <ul className="crt-attachments" aria-label="Attached">
-          {draft.attachments.map((item) => (
+          {[...points, ...draft.attachments].map((item) => (
             <li key={attachmentKey(item)} className="crt-attachment crt-arrive">
               <span>{attachmentLabel(item)}</span>
               <Button
@@ -251,7 +292,8 @@ export function Composer(props: ComposerProps) {
                 aria-label={`Remove ${attachmentLabel(item)}`}
                 onClick={() => {
                   const attachments = draft.attachments.filter((p) => p !== item);
-                  onDraftChange({ ...draft, attachments });
+                  if ("n" in item && item.n) props.onRemovePoint?.(item.n);
+                  else onDraftChange({ ...draft, attachments });
                   inputRef.current?.focus();
                 }}
               >

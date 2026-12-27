@@ -24,7 +24,7 @@ const lookOf = (id: string, marks: readonly MapMark[]): MapLook => ({
 const DECK = lookOf("deck", [ANN, BOB, DOOR]);
 
 function start() {
-  const points = mapPoints(createDraftStore());
+  const points = mapPoints(createDraftStore(), { isLoose: true, takesFocus: false });
   let last: LastPoint | null = null;
   return {
     points,

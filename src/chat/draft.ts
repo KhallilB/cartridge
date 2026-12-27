@@ -1,17 +1,28 @@
-import type { SetStateAction } from "react";
+import type { RefObject, SetStateAction } from "react";
 import { refKey } from "../map/look";
-import { MOST_POINTS, type MapPoint, type MapPoints, type Spot } from "../map/points";
+import { type MapPoint, type MapPoints, pointMark } from "../map/points";
 import type { Draft } from "./Composer";
 import { attachmentKey } from "./context";
+import { eraseNumber, freeNumber, pointsInText, renumber, typeNumber } from "./points";
 
 const NO_POINTS: readonly MapPoint[] = [];
 export const EMPTY_DRAFT: Draft = { text: "", attachments: [] };
 
-/** One message out of two, with what both have attached only once. */
+/** What goes when it is sent, and what stays: the points that are only on the map. */
+export function tearOff({ points = NO_POINTS, ...draft }: Draft) {
+  const [sent, left] = [false, true].map((is) => points.filter((p) => Boolean(p.isLoose) === is));
+  return { sent: { ...draft, points: sent }, left: { ...EMPTY_DRAFT, points: left } };
+}
+
+/** One message out of two, with what both have attached only once. The second one's points get
+ * other numbers where both have the same. */
 export const joinDrafts = (first: Draft, then: Draft): Draft => {
   const had = new Set(first.attachments.map(attachmentKey));
+  const next = renumber(first.text, then.text, then.points ?? NO_POINTS);
+  const isFree = ({ n }: MapPoint) => !next.points.some((point) => point.n === n);
   return {
-    text: `${first.text}\n${then.text}`,
+    text: next.text.trim() === "" ? first.text : `${first.text}\n${next.text}`,
+    points: [...(first.points ?? NO_POINTS).filter(isFree), ...next.points],
     attachments: [
       ...first.attachments,
       ...then.attachments.filter((item) => !had.has(attachmentKey(item))),
@@ -26,8 +37,13 @@ export interface DraftStore {
   set(next: SetStateAction<Draft>): void;
   /** The points there are, and the same list until one of them changes. */
   points(): readonly MapPoint[];
+  /** Where it is written, which knows where the caret is. */
+  readonly box: RefObject<HTMLTextAreaElement | null>;
   subscribe(listener: () => void): () => void;
 }
+
+const tied = (point: MapPoint, text: string): MapPoint =>
+  text.includes(pointMark(point.n)) ? { ...point, isLoose: false } : point;
 
 export function createDraftStore(): DraftStore {
   let draft = EMPTY_DRAFT;
@@ -37,11 +53,16 @@ export function createDraftStore(): DraftStore {
     get: () => draft,
     set(next) {
       draft = typeof next === "function" ? next(draft) : next;
-      const now = [...(draft.points ?? NO_POINTS)].sort((a, b) => a.n - b.n);
+      const { text, points: known = NO_POINTS } = draft;
+      // Written into the message, a point is a part of it.
+      if (known.some((point) => point.isLoose && text.includes(pointMark(point.n))))
+        draft = { ...draft, points: known.map((point) => tied(point, text)) };
+      const now = pointsInText(text, draft.points ?? NO_POINTS);
       if (now.length !== points.length || now.some((point, i) => point !== points[i])) points = now;
       for (const listener of listeners) listener();
     },
     points: () => points,
+    box: { current: null },
     subscribe(listener) {
       listeners.add(listener);
       return () => {
@@ -51,23 +72,49 @@ export function createDraftStore(): DraftStore {
   };
 }
 
+/** Takes points away, and their numbers out of the text. */
+export function removePoints(store: DraftStore, numbers: readonly number[]) {
+  const isGone = ({ n, isLoose }: MapPoint) => isLoose && numbers.includes(n);
+  store.set((now) => ({ ...now, points: now.points?.filter((point) => !isGone(point)) }));
+  for (const n of numbers) {
+    if (!store.get().text.includes(pointMark(n))) continue;
+    if (store.box.current) eraseNumber(store.box.current, n);
+    else store.set((now) => ({ ...now, text: now.text.replaceAll(pointMark(n), "") }));
+  }
+}
+
+export interface PlacesPoints {
+  /** They stay on the map alone, as there is no agent to write to. */
+  readonly isLoose: boolean;
+  /** The message box is in sight, so it gets the keyboard after a click on the map. */
+  readonly takesFocus: boolean;
+}
+
 /** The points of the message in `store`, for the map. */
-export function mapPoints(store: DraftStore): MapPoints {
+export function mapPoints(store: DraftStore, { isLoose, takesFocus }: PlacesPoints): MapPoints {
   const update = (change: (points: readonly MapPoint[]) => readonly MapPoint[]) =>
     store.set((now) => ({ ...now, points: change(now.points ?? NO_POINTS) }));
   return {
     get: store.points,
     subscribe: store.subscribe,
-    place(spot: Spot) {
-      const taken = new Set(store.points().map(({ n }) => n));
-      const n = Array.from({ length: MOST_POINTS }, (_, i) => i + 1).find((n) => !taken.has(n));
-      if (n === undefined) return null;
-      update((points) => [...points, { ...spot, n, isLoose: true }]);
+    place(spot, byPointer) {
+      const { text, points = NO_POINTS } = store.get();
+      const n = freeNumber(text, points);
+      if (n === null) return null;
+      // Known before its number is written, which is what makes it count.
+      update((points) => [...points.filter((point) => point.n !== n), { ...spot, n, isLoose }]);
+      const box = store.box.current;
+      if (isLoose) return n;
+      if (!box) store.set((now) => ({ ...now, text: `${now.text} ${pointMark(n)}`.trimStart() }));
+      else {
+        if (byPointer && takesFocus) box.focus({ preventScroll: true });
+        typeNumber(box, n);
+      }
       return n;
     },
     change: (n, spot) =>
       update((points) => points.map((point) => (point.n === n ? { ...point, ...spot } : point))),
-    remove: (...numbers) => update((points) => points.filter(({ n }) => !numbers.includes(n))),
+    remove: (...numbers) => removePoints(store, numbers),
     follow({ map, marks }) {
       const latest = (point: MapPoint) => {
         const { mapId, at, name, record } = point;

@@ -3,6 +3,7 @@ import {
   type Attachment,
   type Changes,
   activeMention,
+  attachmentKey,
   parseByteRange,
   splitPrompt,
   withContext,
@@ -177,4 +178,19 @@ describe("prompt context", () => {
       attachments: ["Bram, with your changes: W"],
     });
   });
+});
+
+it("puts the number of a point first, which no name can pass for", () => {
+  const place = { kind: "place", mapId: "a", mapName: "Deck", x: 1, y: 2 } as const;
+  const map = { kind: "map", mapId: "b", mapName: "② Hold" } as const;
+  const sent = withContext("Go to ①", [map, { ...place, n: 1 }]);
+  expect(splitPrompt(sent).attachments).toEqual(["2 Hold", "① 1 across, 2 down on Deck"]);
+  expect(sent.endsWith("- ① 1 across, 2 down on Deck [map_id=a x=1 y=2]")).toBe(true);
+  expect(attachmentKey({ ...place, n: 1 })).not.toBe(attachmentKey(place));
+});
+
+it("takes no number in an old message for a point", () => {
+  const old = "Rule ③ says no\n\nAttached records and bytes:\n- Bytes 0x00000010";
+  expect(splitPrompt(old)).toEqual({ text: "Rule ③ says no", attachments: ["Bytes 0x00000010"] });
+  expect(splitPrompt("Swap ① and ②")).toEqual({ text: "Swap ① and ②", attachments: [] });
 });

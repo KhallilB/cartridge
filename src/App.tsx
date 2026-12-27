@@ -108,7 +108,6 @@ export function App({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const message = useMemo(createDraftStore, [targetProjectId]);
-  const points = useMemo(() => mapPoints(message), [message]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
   const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
@@ -142,6 +141,7 @@ export function App({
       run();
     }, focusAfter);
   });
+  const { wide } = layout;
   const [overlay, setOverlay] = useState<Overlay>(null);
   const [atLibrary, setAtLibrary] = useState(false);
   const [loadedRev, setLoadedRev] = useState<number | null>(null);
@@ -211,6 +211,11 @@ export function App({
   }, [syncWorkspace, targetProjectId]);
 
   const { agent } = client;
+  const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const points = useMemo(
+    () => mapPoints(message, { isLoose: !isSetUp, takesFocus: wide }),
+    [message, isSetUp, wide],
+  );
   const isReady = ready !== null;
   useEffect(() => {
     if (!agent || !isReady) return;
@@ -264,7 +269,7 @@ export function App({
     pickDestination: pickPatchDestination,
   });
 
-  const { openTool, wide } = layout;
+  const { openTool } = layout;
   const { agentPane, agentWants } = state;
   const isPointed = useMapState(heldMap.store, (map) => map.near && agentWants !== null);
   const isOnMap = layout.drawerOpen && layout.tool === "map";
@@ -404,6 +409,21 @@ export function App({
     heldMap.store.dispatch({ type: "stopPointing" });
   }, [isMapShown, heldMap]);
   const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const isPointing = useMapState(heldMap.store, (map) => map.pointing);
+  const point = {
+    isOn: isPointing,
+    onChange: (on: boolean) => {
+      const start = () => heldMap.store.dispatch({ type: "startPointing" });
+      if (on) openTool("map", { focus: true, onShow: start });
+      else heldMap.store.dispatch({ type: "stopPointing" });
+    },
+  };
+  const toMessage = () => {
+    point.onChange(false);
+    // Closing the panel over the message gives it the keyboard, unless it has to ask first.
+    if (wide) message.box.current?.focus();
+    else layout.closeDrawer();
+  };
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.
@@ -552,6 +572,7 @@ export function App({
                   agentStatus={agentStatus}
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
+                  point={hasMaps ? point : undefined}
                   onMap={shownOnMap}
                   canEdit={can("entity_edit")}
                   onSetUpAgent={openAgents}
@@ -606,6 +627,11 @@ export function App({
                   proposals={ready.proposals}
                   adjustments={adjustments}
                   points={points}
+                  pointsBack={
+                    isSetUp
+                      ? { label: wide ? "Done" : "Back to message", run: toMessage }
+                      : undefined
+                  }
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

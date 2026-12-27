@@ -27,13 +27,13 @@ import { SlimAlert } from "../ui/SlimAlert";
 import { formatVersionLabel } from "../ui/versionLabel";
 import { ChatMarkdown } from "./ChatMarkdown";
 import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
-import { Composer } from "./Composer";
+import { Composer, type ComposerProps } from "./Composer";
 import { MapChip, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
 import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
 import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
-import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
+import { type DraftStore, createDraftStore, joinDrafts, removePoints, tearOff } from "./draft";
 import {
   type ChatItem,
   type SuggestionPlaces,
@@ -42,6 +42,7 @@ import {
   placeSuggestions,
   withSuggestions,
 } from "./model";
+import { pointToSend } from "./points";
 import type { ToolItem } from "./toolSummary";
 import "./chat.css";
 
@@ -74,6 +75,8 @@ export interface AgentChatPaneProps {
   readonly message?: DraftStore;
   /** The map you look at, if any. What is picked on it goes with your message. */
   readonly map?: MapStore;
+  /** Pointing on a map of this game, if it has any. */
+  readonly point?: ComposerProps["point"];
   /** What the editor on that map shows. */
   readonly onMap?: ShownRecords;
   /** Whether anything in this game can be changed. */
@@ -194,7 +197,8 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const { onBeforeCommit = (run: () => void) => run() } = props;
   const agent = client.agent;
   const [own] = useState(createDraftStore);
-  const { get: getDraft, set: setDraft, subscribe: onDraft } = props.message ?? own;
+  const message = props.message ?? own;
+  const { get: getDraft, set: setDraft, subscribe: onDraft, box: inputRef } = message;
   const draft = useSyncExternalStore(onDraft, getDraft);
   const [streaming, setStreaming] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -203,8 +207,11 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   // Off for the first paint, so an earlier conversation is simply there and only news moves.
   const [live, setLive] = useState(false);
   useEffect(() => setLive(true), []);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
   const isSetUp = agent !== undefined && agentStatus?.configured === true;
+  const points = message
+    .points()
+    .filter(({ isLoose }) => !isLoose)
+    .map((point) => pointToSend(point, schemas));
   const source = { client, projectId, headRev, schemas };
   const map = isSetUp ? props.map : undefined;
   const picked = useMapPick(source, map);
@@ -286,18 +293,20 @@ export function AgentChatPane(props: AgentChatPaneProps) {
   const send = async () => {
     const text = draft.text.trim();
     if (!agent || !text || streaming) return;
-    const sent = draft;
+    const { sent, left } = tearOff(draft);
     const changed = changes.current;
     const before = lastPrompt.current;
     let isChecked = !picked?.attachment;
     setError(null);
-    setDraft(EMPTY_DRAFT);
+    setDraft(left);
+    // The agent may move the map again, and a click there picks.
+    props.point?.onChange(false);
     setStreaming(true);
     toEnd();
     // Send is replaced while streaming, which would drop focus and leave Esc unheard.
     inputRef.current?.focus();
     try {
-      let { attachments } = sent;
+      let attachments = [...points, ...sent.attachments];
       if (picked?.attachment) {
         const stopped = new Promise<never>((_, reject) => {
           stopCheck.current = () => reject({ code: TURN_CANCELLED, message: "Stopped" });
@@ -317,9 +326,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
       await agent.sendMessage({ project_id: projectId, prompt: withContext(text, attachments) });
     } catch (err) {
       setDraft((now) => {
-        if (now.text.trim() === "" && now.attachments.length === 0) return sent;
+        const isBlank = now.text.trim() === "" && now.attachments.length === 0;
         // Nothing else shows a message that was never recorded.
-        return lastPrompt.current > before ? now : joinDrafts(sent, now);
+        return !isBlank && lastPrompt.current > before ? now : joinDrafts(sent, now);
       });
       const { code, message } = parseErrorPayload(err);
       if (code === TURN_CANCELLED) return;
@@ -589,6 +598,9 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           draft={draft}
           onDraftChange={setDraft}
           inputRef={inputRef}
+          point={isSetUp ? props.point : undefined}
+          points={points}
+          onRemovePoint={(n) => removePoints(message, [n])}
           picked={
             picked &&
             map &&

@@ -72,6 +72,9 @@
   color: var(--kb-color-ring);
   cursor: pointer;
 }
+.crt-map-canvas[data-pointing="true"] {
+  cursor: crosshair;
+}
 /* Inside, as the stage would cut it off. */
 .crt-map-canvas:focus-visible {
   outline-offset: -2px;
@@ -123,6 +126,19 @@
 .crt-map-agent-note > .kb-button {
   flex: none;
   pointer-events: auto;
+}
+/* Above the map, so it covers no square, and one line, so the map stays put as points come. */
+.crt-map-points {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--crt-space-1);
+  overflow-x: auto;
+  font-size: var(--crt-text-sm);
+  white-space: nowrap;
+}
+.crt-map-points > * {
+  flex: none;
 }
 .crt-map-skip {
   position: absolute;

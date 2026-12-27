@@ -157,6 +157,19 @@ const [OUTLINE_PX, APART_PX] = [3, 5];
 /** As many boxes go around each other on one square. Two say that there are several. */
 const MOST_NESTED = 2;
 
+/** A numbered point, and what it is on in the map's own pixels. */
+export interface PaintedPoint {
+  readonly n: number;
+  readonly rect: Rect;
+  /** It is over the head of someone, and not in the middle of a square. */
+  readonly isSomeone: boolean;
+  /** Which of how many on one square it is. */
+  readonly nth: number;
+  readonly of: number;
+}
+/** How large the disc of a point is, how long its tip is, and how far that stays off a head. */
+const [DISC_PX, STEM_PX, OFF_PX] = [10, 7, 3];
+
 interface Painted {
   /** How far from their square whoever is picked still is, in squares. */
   readonly lag?: Square | undefined;
@@ -172,6 +185,8 @@ interface Painted {
   readonly read?: Readonly<{ at: MapMark | Square; by: number }> | undefined;
   /** What waits for an answer. */
   readonly suggested?: readonly Suggested[] | undefined;
+  /** What you point at for your message. */
+  readonly points?: readonly PaintedPoint[] | undefined;
   /** Points to what the agent means, while that is out of view. */
   readonly arrow?: EdgeArrow | undefined;
 }
@@ -227,6 +242,7 @@ export function paintMap(
     arrow,
     read,
     suggested = [],
+    points = [],
   }: Painted = {},
 ): void {
   const [width, height] = [size.w * density, size.h * density].map(Math.round);
@@ -503,6 +519,33 @@ export function paintMap(
     ctx.setLineDash([]);
     ctx.globalAlpha = 1;
   };
+  /** A white disc with a dark edge, which shows on any art, and a tip that says what it is on. */
+  const paintPoint = ({ n, rect, isSomeone, nth, of }: PaintedPoint) => {
+    const [x, y, w, h] = onCanvas(rect);
+    if (x + w <= 0 || y + h <= 0 || x >= size.w || y >= size.h) return;
+    const inside = (at: number, end: number) =>
+      Math.min(end - DISC_PX - 1, Math.max(DISC_PX + 1, at));
+    const far = STEM_PX + DISC_PX;
+    const [over, under] = isSomeone ? [y - OFF_PX, y + h + OFF_PX] : [y + h / 2, y + h / 2];
+    // Below them where there is no room above.
+    const isUnder = over - far < DISC_PX + 1;
+    const tip = { x: x + w / 2, y: isUnder ? under : over };
+    const atX = inside(tip.x + (nth - (of - 1) / 2) * (2 * DISC_PX + 2), size.w);
+    const atY = inside(tip.y + (isUnder ? far : -far), size.h);
+    const side = Math.atan2(tip.y - atY, tip.x - atX);
+    ctx.beginPath();
+    ctx.arc(atX, atY, DISC_PX, side + Math.PI / 5, side - Math.PI / 5);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.closePath();
+    edged(ctx, "rgb(12, 14, 18)", 2, () => ctx.stroke());
+    ctx.fillStyle = "white";
+    ctx.fill();
+    ctx.font = "600 13px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgb(12, 14, 18)";
+    ctx.fillText(`${n}`, atX, atY + 0.5);
+  };
   // Smaller squares have no room for a number that can be read.
   const crowds = zoom < ZOOM_MIN ? [] : scene.crowds;
 
@@ -538,6 +581,7 @@ export function paintMap(
     strokeOwn("place", 2, () => ctx.strokeRect(...onCanvas(squareRect(square))));
   for (const crowd of crowds) if (isOn(crowd, picked)) paintCount(crowd);
   if (read) paintRead(read.at, read.by);
+  for (const point of points) paintPoint(point);
   if (arrow) paintArrow(ctx, arrow);
 }
 

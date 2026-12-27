@@ -16,7 +16,7 @@ import { ReviewedOnMap } from "./approvals/reviewedOnMap";
 import { AgentChatPane } from "./chat/AgentChatPane";
 import { AgentsDialog } from "./chat/AgentsDialog";
 import type { ChatLinks } from "./chat/ChatProposalCard";
-import { createDraftStore } from "./chat/draft";
+import { createDraftStore, mapPoints } from "./chat/draft";
 import { EmulatorPane } from "./emulator/EmulatorPane";
 import { LookInside } from "./emulator/LookInside";
 import { recordsRead } from "./emulator/controller/agentWork";
@@ -108,6 +108,7 @@ export function App({
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const message = useMemo(createDraftStore, [targetProjectId]);
+  const points = useMemo(() => mapPoints(message), [message]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another project starts empty.
   const adjustments = useMemo(createAdjustmentStore, [targetProjectId]);
   const { guards: edits, question: discardQuestion } = useUnsavedEdits(() =>
@@ -398,7 +399,9 @@ export function App({
   }, [canFill, heldMap]);
   // Nothing else could approve it while its other cards are folded.
   useLayoutEffect(() => {
-    if (!isMapShown) heldMap.store.dispatch({ type: "closeReview" });
+    if (isMapShown) return;
+    heldMap.store.dispatch({ type: "closeReview" });
+    heldMap.store.dispatch({ type: "stopPointing" });
   }, [isMapShown, heldMap]);
   const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const showGame = () => {
@@ -602,6 +605,7 @@ export function App({
                   activity={state.activity}
                   proposals={ready.proposals}
                   adjustments={adjustments}
+                  points={points}
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

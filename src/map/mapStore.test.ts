@@ -37,6 +37,7 @@ const open: MapState = {
   agentDue: true,
   agentAway: true,
   review: null,
+  pointing: false,
   shows: null,
   over: true,
   near: true,
@@ -60,6 +61,7 @@ const whole = {
   agentDue: false,
   agentAway: false,
   review: null,
+  pointing: false,
   shows: null,
   over: false,
   near: true,
@@ -373,6 +375,37 @@ describe("createMapStore", () => {
     store.dispatch({ type: "pick", pick: bram });
     expect(store.getSnapshot().pick).toEqual(bram);
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pointing", () => {
+  const drag = { key: bram.key, from: { x: 1, y: 1 }, to: { x: 2, y: 1 } };
+  const start = { type: "startPointing" } as const;
+
+  it("goes on in another map, and holds off the agent", () => {
+    const now = mapReducer(open, start);
+    expect([now.pointing, now.pick, now.agentDue, mapBusy(now)]).toEqual([true, bram, false, true]);
+    expect(mapReducer(now, { type: "openMap", mapId: "hold" }).pointing).toBe(true);
+    expect(mapReducer(now, start)).toBe(now);
+    const after = mapReducer(now, { type: "stopPointing" });
+    expect([after.pointing, mapBusy(after)]).toEqual([false, false]);
+    expect(mapReducer(after, { type: "stopPointing" })).toBe(after);
+  });
+
+  it("puts back who is dragged, but not who was dropped and is still being read", () => {
+    expect(mapReducer({ ...open, drag }, start).drag).toBeNull();
+    const dropped = { ...drag, dropped: true };
+    expect(mapReducer({ ...open, drag: dropped }, start).drag).toBe(dropped);
+  });
+
+  it("ends with Escape after a drag, and before a review, the full window and the pick", () => {
+    const steps = [];
+    let now: MapState = { ...open, drag, pointing: true, full: true, review: { proposalId: "a" } };
+    for (let step = escapeStep(now); step; step = escapeStep(now)) {
+      steps.push(step.type);
+      now = mapReducer(now, step);
+    }
+    expect(steps).toEqual(["dragCancel", "stopPointing", "closeReview", "fill", "clearPick"]);
   });
 });
 

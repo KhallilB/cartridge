@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { StudioClient } from "../ipc/client";
 import type { AgentStatus, EntitySchema } from "../ipc/types";
+import type { MapPoint } from "../map/points";
 import { useEntitySearch } from "../shell/useEntitySearch";
 import { Glide } from "../ui/Glide";
 import {
@@ -26,6 +27,8 @@ const HITS_PER_KIND = 5;
 export interface Draft {
   readonly text: string;
   readonly attachments: readonly Attachment[];
+  /** What was pointed at on the map. */
+  readonly points?: readonly MapPoint[];
 }
 
 export interface ComposerProps {

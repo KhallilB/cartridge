@@ -53,7 +53,7 @@ import {
 import { type Carry, watchPress } from "./carry";
 import { watchHand } from "./hand";
 import { SPRITE_ROOM, isIn, markRect, marksArea, marksUnder, spriteRect, withSprite } from "./hit";
-import { type MapLook, type MapMark, type Square, markKey, reachSquares } from "./look";
+import { type MapLook, type MapMark, type Square, markKey, reachSquares, refKey } from "./look";
 import { type DecodedMapImage, METATILE_PX } from "./mapModel";
 import {
   type AgentLook,
@@ -76,6 +76,7 @@ import {
   watchDensity,
 } from "./paint";
 import { type Sides, nearest, sameSquare, standsAt } from "./place";
+import type { MapPoint } from "./points";
 import { SpriteSets, type Sprites, createSprites } from "./sprites";
 import { type MapSuggestion, inSentences, reviewedIn, suggestedInWords } from "./useMapSuggestions";
 import { type Path, type Walk, isOnPath, samePath, standStill, stepWalk, takePath } from "./walk";
@@ -97,6 +98,7 @@ const UNSEEN = 0.004;
 const FAINT = 0.45;
 const NO_MARKS: readonly MapMark[] = [];
 const NO_SUGGESTIONS: readonly MapSuggestion[] = [];
+const NO_POINTS: readonly MapPoint[] = [];
 /** All there is to know of a square that is shown like someone. */
 const A_SQUARE = { kind: "sign", name: "", leads_to: null, note: null } as const;
 const wayOf = ({ ghost, to }: Move): Path => ({ from: ghost, to });
@@ -219,7 +221,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let land = () => {};
   /** Where a pointer is over the map, which also counts while it rests and they walk. */
   let pointer: { readonly x: number; readonly y: number } | null = null;
-  let { lit, follow, saved, discards, agentLook, agentDue, review } = store.getSnapshot();
+  let { lit, follow, saved, discards, agentLook, agentDue, review, pointing } = store.getSnapshot();
+  let points: readonly MapPoint[] = [];
   /** What the agent read last. It stays while its ring fades. */
   let read: MapStageProps["read"] = null;
   let ring = still(0);
@@ -360,6 +363,19 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       proposalId === each.proposalId && person === each.person;
     return isShown || fromCard.some(isPointed);
   };
+  /** Someone's point goes where they are seen, or stays where they were once they are gone. */
+  const pinned = () => {
+    const all = points.map(({ n, at, record }) => {
+      const mark = record && scene?.marks.find((mark) => markKey(mark) === refKey(record));
+      const is = mark ? { ...mark, ...paintedAt(mark) } : null;
+      const rect = is ? withSprite(is, mark ? sprites.peek(mark) : undefined) : squareRect(at);
+      return { n, rect, isSomeone: is !== null, on: mark ?? at };
+    });
+    return all.map((each, i) => {
+      const isHere = ({ on }: typeof each) => sameSquare(on, each.on);
+      return { ...each, nth: all.slice(0, i).filter(isHere).length, of: all.filter(isHere).length };
+    });
+  };
   const draw = () => {
     if (!scene || !motion) return;
     shown = sharp(seen(motion));
@@ -381,7 +397,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
         isLit: isMeant(each),
       })),
     };
-    paintMap(canvas, scene, shown, clear, density, { ...more, ...agent });
+    paintMap(canvas, scene, shown, clear, density, { ...more, ...agent, points: pinned() });
   };
   /** One step of dimming what isn't followed. Not in a drag, which can end anywhere. */
   const dimBy = (dt: number) => {
@@ -630,8 +646,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   };
   /** Another finger can still be on the map. The last one to lift lets go. */
   const onLift = ({ targetTouches: [stays] }: TouchEvent) => (stays ? onPoint(stays) : leave());
-  const points = new AbortController();
-  const heard = { passive: true, signal: points.signal };
+  const hears = new AbortController();
+  const heard = { passive: true, signal: hears.signal };
   canvas.addEventListener("pointermove", onPoint, heard);
   canvas.addEventListener("pointerdown", onPoint, heard);
   canvas.addEventListener("pointerleave", (e) => e.pointerType !== "touch" && leave(), heard);
@@ -722,6 +738,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   const press = watchPress(
     canvas,
     ({ clientX: x, clientY: y }) => {
+      if (pointing) return () => carryMap(x, y);
       const { pick, place } = store.getSnapshot();
       // Nobody is where the ghost is, so only someone else there can be taken along.
       const under = marksAt(x, y).filter((mark) => mark !== scene?.move?.ghost);
@@ -946,7 +963,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
     const isOther =
       next.review?.proposalId !== review?.proposalId || next.review?.person !== review?.person;
-    ({ lit, follow, saved, discards, agentLook, agentDue, review } = next);
+    // A press belongs to what it began as.
+    if (next.pointing !== pointing) press.end();
+    ({ lit, follow, saved, discards, agentLook, agentDue, review, pointing } = next);
     if (isOther) {
       press.cancel();
       refresh();
@@ -1009,6 +1028,10 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       refresh(resized);
     },
     suggest,
+    mark(all: readonly MapPoint[]) {
+      points = all;
+      wake();
+    },
     /** Keeps this in view, or stops doing so. Below half a step only the whole map can rest. */
     follow(asked: boolean, what: "whole" | "change" = "whole") {
       letGo();
@@ -1040,6 +1063,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     },
     /** Moves whoever is picked by a square. Says whether they can be moved at all. */
     step([dx, dy]: readonly [number, number]) {
+      if (pointing) return true;
       if (review) {
         const each = reviewedIn(reviewed(), review);
         if (!each?.room || !each.to || !canTake(each)) return false;
@@ -1122,7 +1146,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       unsubscribe();
       ignoreCards();
       pointedAt.set("map", []);
-      points.abort();
+      hears.abort();
       store.dispatch({ type: "pointAt", on: false });
       store.dispatch({ type: "over", on: false });
       letGo();
@@ -1166,6 +1190,8 @@ export interface MapStageProps {
   readonly onMoveSuggested?: (each: MapSuggestion, to: Square) => void;
   /** Clicked: the square, and who is painted there, the top one first. */
   readonly onSquare: (x: number, y: number, under: readonly MapMark[]) => void;
+  /** Your points on this map. */
+  readonly points?: readonly MapPoint[];
   /** Clicked twice in a row on ground where nobody and nothing is. */
   readonly onEmptyTwice?: () => void;
   /** What the agent read last in its turn. A new one each time that changes. */
@@ -1179,7 +1205,7 @@ export interface MapStageProps {
 /** One canvas the size of its space, and one camera over the map. Give each map its own `key`. */
 export function MapStage(p: MapStageProps) {
   const { ref, mapId, name, image, look, unread, source, pickedKey, store, onPick } = p;
-  const { sides, showing, space, read, suggested = NO_SUGGESTIONS } = p;
+  const { sides, showing, space, read, suggested = NO_SUGGESTIONS, points = NO_POINTS } = p;
   const box = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const layer = useRef<HTMLDivElement>(null);
@@ -1193,9 +1219,11 @@ export function MapStage(p: MapStageProps) {
   const owner = useRef(p);
   const picked = marks.find((mark) => markKey(mark) === pickedKey);
   const review = useMapState(store, ({ review }) => review);
-  const moves = review
+  const pointing = useMapState(store, ({ pointing }) => pointing);
+  const canMove = review
     ? Boolean(reviewedIn(suggested, review)?.room)
     : picked !== undefined && p.canMove(picked);
+  const moves = canMove && !pointing;
 
   useLayoutEffect(() => {
     owner.current = p;
@@ -1213,6 +1241,7 @@ export function MapStage(p: MapStageProps) {
     [art, look, unread, pickedKey, sides, showing, read],
   );
   useLayoutEffect(() => stage.current?.suggest(suggested), [suggested]);
+  useLayoutEffect(() => stage.current?.mark(points), [points]);
   const words = useMemo(() => {
     const all = new Map<string, string[]>();
     for (const each of suggested)
@@ -1230,9 +1259,11 @@ export function MapStage(p: MapStageProps) {
   const onClick = (e: MouseEvent) => {
     const isDrag = stage.current?.wasDrag(e) ?? false;
     const under = stage.current?.marksAt(e.clientX, e.clientY) ?? [];
-    const outlined = stage.current?.outlinesAt(e.clientX, e.clientY) ?? [];
+    const { pointing } = store.getSnapshot();
+    // A point there is on the ground, as nothing is decided.
+    const outlined = (!pointing && stage.current?.outlinesAt(e.clientX, e.clientY)) || [];
     // The first of the two can have landed on someone, or ended a pan.
-    const isEmpty = under.length === 0 && outlined.length === 0;
+    const isEmpty = !pointing && under.length === 0 && outlined.length === 0;
     onEmpty.current = !isDrag && isEmpty && (e.detail < 2 || onEmpty.current);
     const at = stage.current?.squareAt(e.clientX, e.clientY);
     if (!at || isDrag) return;
@@ -1252,7 +1283,8 @@ export function MapStage(p: MapStageProps) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       // Escape goes back one level: clear the pick first, close the panel next time.
-      if (e.repeat || !picked || store.getSnapshot().full) return;
+      const { full, pointing } = store.getSnapshot();
+      if (e.repeat || !picked || full || pointing) return;
       e.preventDefault();
       return onPick(null);
     }
@@ -1277,6 +1309,7 @@ export function MapStage(p: MapStageProps) {
         ref={canvas}
         tabIndex={0}
         className="crt-map-canvas"
+        data-pointing={pointing}
         aria-label={`Map of ${name}, ${image.widthPx / METATILE_PX} by ${image.heightPx / METATILE_PX} squares`}
         aria-keyshortcuts={[...(moves ? KEYS : []), ...KEYS.map((key) => `Shift+${key}`)].join(" ")}
         onClick={onClick}

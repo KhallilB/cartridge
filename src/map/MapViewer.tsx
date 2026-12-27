@@ -9,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { type AdjustmentStore, useAdjustmentStore } from "../approvals/adjustments";
 import { SaveFooter } from "../inspector/SaveFooter";
@@ -40,13 +41,23 @@ import { HeldNotice, MapEditor, countFields } from "./MapEditor";
 import { MapPeople, PickedMark } from "./MapPeople";
 import { MapReview, WaitingFor } from "./MapReview";
 import { type MapSpace, MapStage, type MapStageHandle } from "./MapStage";
+import { PointNote, PointStatus } from "./PointNote";
 import { lastReadOn } from "./agentReads";
 import { type Rect, ZOOM_MAX } from "./camera";
-import { MAX_LOOK_SIDE, type MapLook, type MapMark, markKey, nextMark, refKey } from "./look";
+import {
+  MAX_LOOK_SIDE,
+  type MapLook,
+  type MapMark,
+  type Square,
+  markKey,
+  nextMark,
+  refKey,
+} from "./look";
 import { mapLayout } from "./mapLayout";
 import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
+import { type LastPoint, type MapPoint, type MapPoints, pointAt } from "./points";
 import { useMapView } from "./useMapLook";
 import {
   type MapSuggestion,
@@ -59,6 +70,8 @@ import "./map.css";
 const MAX_MAP_PAGES = 20;
 const NO_ACTIVITY: readonly StudioEvent[] = [];
 const NO_PROPOSALS: readonly ProposalSummary[] = [];
+const NO_POINTS: readonly MapPoint[] = [];
+const never = () => () => {};
 const [ROW, MARK] = [".crt-map-event-item", ".crt-map-mark"];
 const EDITOR = ".crt-map-editor, .crt-map-review, .crt-map-foot > *";
 const OFF = {
@@ -161,6 +174,8 @@ export interface MapViewerProps {
   /** Every suggestion of the project, and what the person changed in each. */
   readonly proposals?: readonly ProposalSummary[];
   readonly adjustments?: AdjustmentStore;
+  /** Where what you point at goes. Without it there is no Point. */
+  readonly points?: MapPoints;
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
   /** Opens that, or what it points to off the map. `onShow` runs once nothing is in the way. */
@@ -186,6 +201,7 @@ export function MapViewer({
   activity = NO_ACTIVITY,
   proposals = NO_PROPOSALS,
   adjustments: shared,
+  points,
   agentWants = null,
   onBackElsewhere,
 }: MapViewerProps) {
@@ -202,6 +218,12 @@ export function MapViewer({
   const showing = useMapState(store, (state) => state.showing);
   const full = useMapState(store, (state) => state.full);
   const review = useMapState(store, (state) => state.review);
+  const pointing = useMapState(store, (state) => state.pointing);
+  const allPoints = useSyncExternalStore(
+    points?.subscribe ?? never,
+    points?.get ?? (() => NO_POINTS),
+  );
+  const [lastPoint, setLastPoint] = useState<LastPoint | null>(null);
   const reviewedId = review?.proposalId ?? null;
   /** Why the last review ended by itself, for as long as who was picked then still is. */
   const [ended, setEnded] = useState<{ readonly why: string; readonly at: string } | null>(null);
@@ -330,6 +352,13 @@ export function MapViewer({
       openLook.current = null;
     };
   }, [openLook, current]);
+  useLayoutEffect(() => {
+    if (current) points?.follow(current);
+  }, [points, current]);
+  const pointsHere = useMemo(
+    () => allPoints.filter((point) => point.mapId === mapId),
+    [allPoints, mapId],
+  );
   const adjustments = useAdjustmentStore(shared);
   const project = { client, projectId, headRev, schemas };
   const suggested = useMapSuggestions({
@@ -374,7 +403,15 @@ export function MapViewer({
       then?.();
     });
   const goTo = (pick: Pick) => leave(() => store.dispatch({ type: "pick", pick }));
+  /** Points at someone there, or at the square. The map has them where your changes put them. */
+  const onPoint = (at: Square, under: readonly MapMark[], byPointer: boolean) => {
+    if (!points || !read) return;
+    const keys = under.map(markKey);
+    const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
+    setLastPoint(pointAt(points, read, at, known, lastPoint, byPointer));
+  };
   const onPick = (mark: MapMark, bring = false) => {
+    if (pointing) return onPoint(mark, [mark], false);
     const key = markKey(mark);
     if (key === pickedKey) {
       edits.onStay();
@@ -584,6 +621,18 @@ export function MapViewer({
             {formatVersionLabel(rev)}
             {camera && ` · ${Number(camera.zoom.toFixed(2))}x`}
           </span>
+          {points && (
+            <ToggleButton
+              size="sm"
+              pressed={pointing}
+              disabled={!camera}
+              onPressedChange={(on) =>
+                store.dispatch({ type: on ? "startPointing" : "stopPointing" })
+              }
+            >
+              Point
+            </ToggleButton>
+          )}
           <ToggleButton
             size="sm"
             pressed={follow === "whole"}
@@ -653,6 +702,8 @@ export function MapViewer({
 
       <AgentStatus {...agent} />
       <SuggestedStatus suggested={suggested} />
+      {points && <PointStatus pointing={pointing} points={allPoints} last={lastPoint?.n ?? null} />}
+      {points && <PointNote pointing={pointing} points={allPoints} onRemove={points.remove} />}
       {listError ? (
         <p className="wb-empty" role="alert">
           The map list can't be loaded: {listError}
@@ -693,6 +744,7 @@ export function MapViewer({
               space={space}
               read={reading}
               suggested={suggested}
+              points={pointsHere}
               note={<AgentNote {...agent} onBack={backToAgent} />}
               onEmptyTwice={hasRoom ? onFill : undefined}
               canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
@@ -702,7 +754,8 @@ export function MapViewer({
                 const proposal = proposals.find(({ id }) => id === each.proposalId);
                 moveSuggested(adjustments, proposal, each, to);
               }}
-              onSquare={(_x, _y, under) => {
+              onSquare={(x, y, under) => {
+                if (pointing) return onPoint({ x, y }, under, true);
                 // Empty ground keeps the pick, so a double click there can mean something else.
                 const mark = nextMark(under, pickedKey);
                 if (mark) onPick(mark);

@@ -8,11 +8,12 @@ struct TouchPad: UIViewRepresentable {
   /// With a real controller attached, only the round key is left.
   let isAttached: Bool
   let isPlaying: Bool
+  let isCartridgeOut: Bool
 
   func makeUIView(context: Context) -> TouchPadView { TouchPadView(player: player) }
 
   func updateUIView(_ view: TouchPadView, context: Context) {
-    view.show(layout, isAttached: isAttached, isPlaying: isPlaying)
+    view.show(layout, isAttached: isAttached, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
   }
 }
 
@@ -25,7 +26,7 @@ final class TouchPadView: UIView {
   private var tracker: TouchTracker?
   /// Fingers that came down while the game was paused.
   private var taps: Set<UITouch> = []
-  private var roundKeyTouch: UITouch?
+  private var roundKeyTouch, cartridgeTouch: UITouch?
 
   init(player: Player) {
     self.player = player
@@ -35,24 +36,32 @@ final class TouchPadView: UIView {
 
   required init?(coder: NSCoder) { nil }
 
-  func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool) {
+  func show(_ layout: ControllerLayout, isAttached: Bool, isPlaying: Bool, isCartridgeOut: Bool) {
     if layout != self.layout || isAttached != self.isAttached {
       (self.layout, self.isAttached, tracker) = (layout, isAttached, TouchTracker(layout: layout))
       send()
     }
-    accessibilityElements = buttons(layout, isPlaying: isPlaying)
+    accessibilityElements = buttons(layout, isPlaying: isPlaying, isCartridgeOut: isCartridgeOut)
   }
 
   // MARK: Fingers
 
   override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if isAttached, !player.cartridge.touch() { return }
+    if cartridgeTouch == nil, let touch = touches.first(where: { cartridge.contains($0.location(in: self)) }) {
+      cartridgeTouch = touch
+      player.cartridge.grab(at: touch.location(in: self).y, points: layout?.liftPoints(isAttached: isAttached) ?? 0)
+    }
     let onRoundKey = touches.first { roundKey.contains($0.location(in: self)) }
-    if let onRoundKey { (roundKeyTouch, player.isRoundKeyHeld) = (onRoundKey, true) }
+    if let onRoundKey {
+      (roundKeyTouch, player.isRoundKeyHeld) = (onRoundKey, true)
+      player.cartridge.holdRoundKey(true)
+    }
     if player.isPlaying, onRoundKey != nil {
       // Fingers that land with this one must not play on again.
       return player.pause(.person)
     }
-    if !player.isPlaying { taps.formUnion(touches) }
+    if !player.isPlaying { taps.formUnion(touches.filter { $0 != cartridgeTouch }) }
     if !isAttached {
       for touch in touches { tracker?.began(touch.hash, at: touch.location(in: self)) }
     }
@@ -60,19 +69,28 @@ final class TouchPadView: UIView {
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+    if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.pull(to: touch.location(in: self).y) }
     for touch in touches { tracker?.moved(touch.hash, to: touch.location(in: self)) }
     send()
   }
 
   override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
     let isTap = !taps.isDisjoint(with: touches)
+    if let touch = cartridgeTouch, touches.contains(touch) { player.cartridge.letGo() }
     touchesCancelled(touches, with: event)
     if isTap { player.playOn() }
   }
 
   override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
     taps.subtract(touches)
-    if let touch = roundKeyTouch, touches.contains(touch) { (roundKeyTouch, player.isRoundKeyHeld) = (nil, false) }
+    if let touch = roundKeyTouch, touches.contains(touch) {
+      (roundKeyTouch, player.isRoundKeyHeld) = (nil, false)
+      player.cartridge.holdRoundKey(false)
+    }
+    if let touch = cartridgeTouch, touches.contains(touch) {
+      cartridgeTouch = nil
+      player.cartridge.cancelPull()
+    }
     for touch in touches { tracker?.ended(touch.hash) }
     send()
   }
@@ -85,12 +103,18 @@ final class TouchPadView: UIView {
   }
 
   private var roundKey: CGRect { (isAttached ? layout?.attachedRoundKey : layout?.roundKey) ?? .null }
+  private var cartridge: CGRect { (isAttached ? layout?.attachedCartridge : layout?.cartridge) ?? .null }
 
   // MARK: Accessibility
 
-  private func buttons(_ layout: ControllerLayout, isPlaying: Bool) -> [UIAccessibilityElement] {
+  private func buttons(_ layout: ControllerLayout, isPlaying: Bool, isCartridgeOut: Bool) -> [TouchPadButton] {
     let round = button(isPlaying ? "Pause" : "Play on", roundKey)
-    if isAttached { return [round] }
+    // VoiceOver can always reach these two, also while nobody sees them.
+    round.activate = { [player] in player.isPlaying ? player.pause(.person) : player.playOn() }
+    let cartridge = button("Cartridge", cartridge)
+    cartridge.accessibilityValue = isCartridgeOut ? "Out" : "In its dock"
+    cartridge.activate = { [player] in player.cartridge.activate() }
+    if isAttached { return [cartridge, round] }
     let third = layout.dpad.radius * 2 / 3
     let arrows = zip(4..<8, [(1, 0), (-1, 0), (0, -1), (0, 1)] as [(CGFloat, CGFloat)]).map { index, out in
       let centre = CGPoint(x: layout.dpad.centre.x + out.0 * third, y: layout.dpad.centre.y + out.1 * third)
@@ -100,14 +124,24 @@ final class TouchPadView: UIView {
     let others = layout.keys.map { area in
       button(Self.names[KeySet.names.firstIndex { $0.key == area.key }!], area.touch)
     }
-    return arrows + others + [round]
+    return arrows + others + [cartridge, round]
   }
 
-  private func button(_ name: String, _ frame: CGRect) -> UIAccessibilityElement {
-    let button = UIAccessibilityElement(accessibilityContainer: self)
+  private func button(_ name: String, _ frame: CGRect) -> TouchPadButton {
+    let button = TouchPadButton(accessibilityContainer: self)
     button.accessibilityLabel = name
     button.accessibilityTraits = .button
     button.accessibilityFrameInContainerSpace = frame
     return button
+  }
+}
+
+private final class TouchPadButton: UIAccessibilityElement {
+  /// Without this, VoiceOver taps it as a finger would.
+  var activate: (() -> Void)?
+
+  override func accessibilityActivate() -> Bool {
+    activate?()
+    return activate != nil
   }
 }

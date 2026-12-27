@@ -2,8 +2,20 @@
   import GameController
   import SwiftUI
 
+  /// What still runs without a game, for the tests.
+  struct RunningLinks: View {
+    let player: Player
+
+    var body: some View {
+      if CommandLine.arguments.contains("-pretend-controller") {
+        TimelineView(.periodic(from: .now, by: 0.2)) { _ in Text("asks=\(player.asks) links=\(player.links)") }
+      }
+    }
+  }
+
   /// A controller for the tests, who can't plug one in: it holds Right, and it can leave.
   struct PretendController: View {
+    let player: Player
     @State private var controller: GCVirtualController?
     @State private var leavesWhenAway = false
     @State private var comesBack = false
@@ -23,6 +35,7 @@
           Button("Detach") { controller?.disconnect() }
           Button("Detach when away") { leavesWhenAway = true }
           Button("Come back too") { comesBack = true }
+          Button("Start again") { player.startAgain() }
         }
         .onChange(of: phase) {
           guard leavesWhenAway, phase == .background else { return }

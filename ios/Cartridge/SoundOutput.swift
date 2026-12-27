@@ -1,5 +1,6 @@
 import AVFAudio
 import CartridgeKit
+import Synchronization
 
 /// Plays the game's sound. Starting can take a while, so all but the speaker's own thread runs on `queue`.
 nonisolated final class SoundOutput: @unchecked Sendable {
@@ -7,9 +8,19 @@ nonisolated final class SoundOutput: @unchecked Sendable {
   private let queue = DispatchQueue(label: "Sound", qos: .userInitiated)
   private var engine: AVAudioEngine?
   private var plan = SoundPlan()
+  /// Set as it is made.
+  private var observers: [any NSObjectProtocol] = []
+
+  #if DEBUG
+    /// For the tests.
+    static let alive = Atomic(0)
+  #endif
 
   init(ring: SoundRing) {
     speaker = Speaker(ring: ring)
+    #if DEBUG
+      Self.alive.add(1, ordering: .relaxed)
+    #endif
     listen(.AVAudioEngineConfigurationChange) { output, _ in
       // An engine that still runs has already followed the change.
       output.engine?.isRunning == false ? output.plan.engineBroke() : nil
@@ -18,6 +29,13 @@ nonisolated final class SoundOutput: @unchecked Sendable {
       type == .began ? output.plan.lost() : output.plan.engineBroke()
     }
     listen(AVAudioSession.mediaServicesWereResetNotification) { output, _ in output.plan.engineBroke() }
+  }
+
+  deinit {
+    observers.forEach(NotificationCenter.default.removeObserver)
+    #if DEBUG
+      Self.alive.subtract(1, ordering: .relaxed)
+    #endif
   }
 
   func play(_ isOn: Bool) {
@@ -31,13 +49,15 @@ nonisolated final class SoundOutput: @unchecked Sendable {
     _ name: Notification.Name,
     _ next: @escaping @Sendable (SoundOutput, AVAudioSession.InterruptionType?) -> SoundPlan.Step?
   ) {
-    _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+    let centre = NotificationCenter.default
+    let observer = centre.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
       let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
         .flatMap(AVAudioSession.InterruptionType.init)
       self?.queue.async { [weak self] in
         if let self { follow(next(self, type)) }
       }
     }
+    observers.append(observer)
   }
 
   private func follow(_ step: SoundPlan.Step?) {

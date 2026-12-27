@@ -15,8 +15,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private var clock: CADisplayLink?
   private var link: CAMetalDisplayLink?
   private var drawn = (frames: -1, width: 0)
-  /// Set before either thread starts.
-  private var session: GameSession?
+  private let session = Mutex<GameSession?>(nil)
 
   /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
   @MainActor static func make() async throws -> GamePicture {
@@ -35,10 +34,19 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
     layer.pixelFormat = GameRenderer.pixelFormat
     layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
     layer.isOpaque = true
+    start()
   }
 
-  func start(_ session: GameSession) {
-    self.session = session
+  /// Another game, or none. The threads stay.
+  func show(_ session: GameSession?) {
+    self.session.withLock { $0 = session }
+    #if DEBUG
+      seenBlocks.store(0, ordering: .relaxed)
+    #endif
+    change { $0.wake() }
+  }
+
+  private func start() {
     let rates = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
     run("Clock") { [self] in
       let clock = CADisplayLink(target: self, selector: #selector(refreshed))
@@ -100,7 +108,14 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private func tellThreads() {
     threads.withLock { threads in
       for (loop, follow) in threads {
-        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in follow(watch.withLock { $0.isOn }) }
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in
+          let isOn = watch.withLock { $0.isOn }
+          follow(isOn)
+          #if DEBUG
+            following.withLock { $0[ObjectIdentifier(loop)] = isOn }
+            askCount.add(1, ordering: .releasing)
+          #endif
+        }
         CFRunLoopWakeUp(loop)
       }
     }
@@ -108,6 +123,7 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
 
   /// The link's own two times, since a refresh that was missed doesn't make the screen slower.
   @objc private func refreshed(_ clock: CADisplayLink) {
+    let session = session.withLock { $0 }
     session?.screenRefreshed(at: clock.targetTimestamp, interval: clock.targetTimestamp - clock.timestamp)
   }
 
@@ -117,9 +133,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   private func draw(_ update: CAMetalDisplayLink.Update) {
-    guard let session else { return }
-    let now = (frames: session.framesPlayed, width: update.drawable.texture.width)
-    guard now != drawn else {
+    let session = session.withLock { $0 }
+    let now = (frames: session?.framesPlayed ?? -1, width: update.drawable.texture.width)
+    guard let session, now != drawn else {
       let isOn = watch.withLock { watch in
         watch.refreshed(drew: false)
         return watch.isOn
@@ -140,12 +156,27 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   }
 
   #if DEBUG
-    private let place = Atomic(0)
+    private let following = Mutex<[ObjectIdentifier: Bool]>([:])
+
+    /// How many of its threads follow the screen now.
+    var links: Int { following.withLock { $0.values.count { $0 } } }
+
+    private let askCount = Atomic(0)
+
+    /// How often one of them has asked whether to.
+    var asks: Int { askCount.load(ordering: .acquiring) }
+
+    private let place = Atomic(0), seenBlocks = Atomic(0)
+
+    /// The number the made-up game has saved. It shows that many blocks while Select is held.
+    var blocks: Int { seenBlocks.load(ordering: .relaxed) }
 
     /// Where the made-up game's white dot is, for the tests.
     var dot: String { "x=\(place.load(ordering: .relaxed) >> 8) y=\(place.load(ordering: .relaxed) & 255)" }
 
     private func findDot(in picture: UnsafeRawBufferPointer) {
+      let count = stride(from: 1, to: 240, by: 4).count { picture[(138 * 240 + $0) * 4 + 1] > 200 }
+      if count > 0 { seenBlocks.store(count, ordering: .relaxed) }
       func isWhite(_ x: Int, _ y: Int) -> Bool { picture[(y * 240 + x) * 4..<(y * 240 + x) * 4 + 3].allSatisfy { $0 == 255 } }
       // It is four pixels wide, so one of every four finds it.
       for y in stride(from: 8, to: 92, by: 4) {

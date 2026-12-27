@@ -29,7 +29,7 @@ public struct ControllerLayout: Equatable, Sendable {
   /// With a real controller attached, the keys are gone and these take over.
   public let attachedGameFrame, attachedDockFrame, attachedRoundKey: CGRect
   /// A finger here moves the cartridge.
-  public let cartridge: CGRect
+  public let cartridge, attachedCartridge: CGRect
   public let dpad: Pad
   /// A, B, Select, Start, R and L.
   public let keys: [KeyArea]
@@ -39,6 +39,11 @@ public struct ControllerLayout: Equatable, Sendable {
   /// The part of the screen the controller is drawn in.
   public let sceneFrame: CGRect
   public let scene: ControllerScene
+
+  /// `attachedRoundKey` in the scene, at the height of its top there.
+  var loneKey: SIMD2<Float> {
+    ControllerScene.onTable(attachedRoundKey.centre, height: 0.19, in: sceneFrame, halfWidth: scene.halfWidth)
+  }
 
   /// `scale` runs from 0.85 to 1.2 and stops growing when the keys no longer fit. `lift` is 0 for the
   /// lowest the thumbs' keys can go, 0.5 for the approved place and 1 for the highest.
@@ -54,10 +59,7 @@ public struct ControllerLayout: Equatable, Sendable {
     isSideways = size.width > size.height
     gameFrame = places.game
     dockFrame = Self.stage(at: places.dock, scale: places.dockScale)
-    let reach = max(44, 98 * places.dockScale)
-    cartridge = CGRect(
-      x: places.dock.x - reach, y: places.dock.y - 120 * places.dockScale, width: 2 * reach,
-      height: 124 * places.dockScale)
+    cartridge = Self.cartridge(in: dockFrame)
     dpad = places.dpad
     keys = places.keys
     roundKey = places.roundKey.touch
@@ -85,6 +87,18 @@ public struct ControllerLayout: Equatable, Sendable {
       attachedRoundKey = CGRect(
         centre: CGPoint(x: size.width / 2 + 96 * unit, y: below + 70.8 * unit), size: roundKey.size)
     }
+    attachedCartridge = Self.cartridge(in: attachedDockFrame)
+  }
+
+  /// How far the cartridge rises in one lift.
+  public func liftPoints(isAttached: Bool) -> CGFloat {
+    17 / 260 * (isAttached ? attachedDockFrame : dockFrame).width
+  }
+
+  private static func cartridge(in stage: CGRect) -> CGRect {
+    let scale = stage.width / 260, reach = max(44, 98 * scale)
+    return CGRect(
+      x: stage.midX - reach, y: stage.minY + 28 * scale, width: 2 * reach, height: max(46, 124 * scale))
   }
 
   private static func stage(at floor: CGPoint, scale: CGFloat) -> CGRect {
@@ -125,7 +139,7 @@ private struct Places {
 
   init(upright size: CGSize, safeArea: Insets, scale: CGFloat, lift: CGFloat) {
     unit = size.width / 393
-    traceRuns = (39.75, 3.25)
+    traceRuns = (39.75, 4)
     level = 56 * unit
     game = CGRect(x: 0, y: safeArea.top, width: size.width, height: size.width / 1.5)
     let edge = 14 * unit
@@ -135,7 +149,7 @@ private struct Places {
 
     /// `squeeze` goes from 0 to 1 on a short screen: first the dock gives way, and with it the top row.
     func rows(_ squeeze: CGFloat) -> (dockScale: CGFloat, top: CGFloat, row: CGFloat, thumbs: CGFloat) {
-      let dockScale = 0.8 * unit * (1 - squeeze / 2)
+      let dockScale = unit * (0.65 - 0.25 * squeeze)
       let row = unit * (1 - squeeze / 4)
       let top = game.maxY + 199.25 * dockScale
       return (dockScale, top, row, top + 70.2 * row + max(44, 52 * row) / 2)

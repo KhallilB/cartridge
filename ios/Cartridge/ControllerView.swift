@@ -16,12 +16,12 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
   private let isOver = Atomic(false)
   /// Frames that reached the screen, for the tests.
   let drawn = Atomic(0)
-  /// Called when `isReady` or `areKeysDown` changes.
+  /// Called when `isReady` or `areKeysDown` changes, and when the cartridge comes home.
   @MainActor var onChange: () -> Void = {}
 
   // Only the drawing thread uses these.
   private var link: CAMetalDisplayLink?
-  private var wereKeysDown = false
+  private var wereKeysDown = false, wasHome = true
 
   /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
   @MainActor static func make(_ stage: ControllerFrames.Stage) async throws -> ControllerPicture {
@@ -73,6 +73,7 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
 
   var isReady: Bool { frames.withLock { $0.isReady } }
   var areKeysDown: Bool { frames.withLock { $0.areKeysDown } }
+  var cartridge: CartridgeSeat { frames.withLock { $0.cartridge } }
 
   @MainActor func show(_ stage: ControllerFrames.Stage) {
     place(stage)
@@ -99,6 +100,12 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
     onThread { $0.link?.isPaused = false }
   }
 
+  func move(_ move: CartridgeMove) {
+    change { $0.move(move) }
+    // It may be home again before the next picture, and that must be told too.
+    onThread { $0.wasHome = false }
+  }
+
   private func onThread(_ work: @escaping @Sendable (ControllerPicture) -> Void) {
     loop.withLock { loop in
       guard let loop else { return }
@@ -116,14 +123,15 @@ nonisolated final class ControllerPicture: NSObject, CAMetalDisplayLinkDelegate,
     guard isShown.load(ordering: .relaxed) else { return link.isPaused = true }
     guard !isDrawing.load(ordering: .acquiring) else { return }
     let texture = update.drawable.texture
-    let (fits, ratio, next, areKeysDown) = frames.withLock { frames in
+    let (fits, ratio, next, areKeysDown, isHome) = frames.withLock { frames in
       // After a turn of the phone, a drawable of the old size can still come.
       let fits = texture.width == Int(frames.stage.pixels.width)
-      return (fits, frames.stage.ratio, fits ? frames.next(at: update.targetTimestamp) : nil, frames.areKeysDown)
+      let next = fits ? frames.next(at: update.targetTimestamp) : nil
+      return (fits, frames.stage.ratio, next, frames.areKeysDown, frames.cartridge.isHome)
     }
     guard fits else { return }
-    if areKeysDown != wereKeysDown { tell() }
-    wereKeysDown = areKeysDown
+    if areKeysDown != wereKeysDown || isHome && !wasHome { tell() }
+    (wereKeysDown, wasHome) = (areKeysDown, isHome)
     guard let (picture, step) = next else { return link.isPaused = true }
     guard let commands = renderer.draw(picture, step, ratio: ratio, on: texture) else {
       return finish(step, seconds: nil)
@@ -156,7 +164,9 @@ struct ControllerView: UIViewRepresentable {
   let player: Player
   let layout: ControllerLayout
   let size: CGSize
-  let isAttached: Bool
+  /// The picture in the cartridge's window.
+  let window: WindowPicture?
+  let isAttached, isDockShown: Bool
   /// The keys are all the way down, or no longer are.
   @Binding var areKeysDown: Bool
 
@@ -169,9 +179,11 @@ struct ControllerView: UIViewRepresentable {
   }
 
   private func stage(_ context: Context) -> ControllerFrames.Stage {
-    .init(
+    var stage = ControllerFrames.Stage(
       layout: layout, size: size, ratio: context.environment.displayScale, scheme: Scheme.all[0], isAttached: isAttached,
-      isCalm: context.environment.accessibilityReduceMotion)
+      isCalm: context.environment.accessibilityReduceMotion, window: window)
+    stage.isDockShown = isDockShown
+    return stage
   }
 }
 
@@ -192,9 +204,12 @@ final class ControllerBackdrop: UIView {
     isUserInteractionEnabled = false
     addSubview(flat)
     player.onKeys = { [weak self] in self?.light() }
+    player.cartridge.onMove = { [weak self] in self?.move($0) }
+    player.cartridge.liftShown = { [weak self] in self?.cartridge.lift ?? 0 }
     let centre = NotificationCenter.default
     centre.addObserver(self, selector: #selector(left), name: UIApplication.didEnterBackgroundNotification, object: nil)
     centre.addObserver(self, selector: #selector(cameBack), name: UIApplication.willEnterForegroundNotification, object: nil)
+    centre.addObserver(self, selector: #selector(isActive), name: UIApplication.didBecomeActiveNotification, object: nil)
     Task { await finish() }
   }
 
@@ -208,6 +223,7 @@ final class ControllerBackdrop: UIView {
     self.picture = picture
     picture.onChange = { [weak self] in self?.follow() }
     layer.insertSublayer(picture.layer, at: 0)
+    picture.change { [seat = player.cartridge.seat] in $0.cartridge = seat }
     picture.start()
     show(stage, isPlain: isPlain)
     #if DEBUG
@@ -226,6 +242,16 @@ final class ControllerBackdrop: UIView {
     follow()
   }
 
+  private func move(_ move: CartridgeMove) {
+    picture?.move(move)
+    if !flat.isHidden { flat.setNeedsDisplay() }
+    follow()
+  }
+
+  private var isFinished: Bool { !isPlain && picture?.isReady == true }
+  /// The one on the screen.
+  private var cartridge: CartridgeSeat { isFinished ? picture?.cartridge ?? .init() : player.cartridge.seat }
+
   private func light() {
     let (input, roundKey) = (player.input, player.isRoundKeyHeld)
     picture?.change { $0.hold(input, roundKey: roundKey, at: CACurrentMediaTime()) }
@@ -234,14 +260,17 @@ final class ControllerBackdrop: UIView {
 
   /// The flat one stays in front until the finished one is on the screen, and comes back if that can't be drawn.
   private func follow() {
-    let isFinished = !isPlain && picture?.isReady == true
+    let isFinished = isFinished
     if flat.isHidden != isFinished {
       flat.isHidden = isFinished
-      flat.light()
+      flat.setNeedsDisplay()
     }
     let areDown = isFinished ? picture?.areKeysDown ?? false : stage.isAttached
     // SwiftUI may be in the middle of an update.
-    DispatchQueue.main.async { self.onKeysDown(areDown) }
+    DispatchQueue.main.async {
+      self.onKeysDown(areDown)
+      if self.cartridge.isHome { self.player.cartridge.landed() }
+    }
   }
 
   @objc private func left() {
@@ -251,7 +280,14 @@ final class ControllerBackdrop: UIView {
 
   @objc private func cameBack() {
     isAway = false
+    // Nobody saw it go home.
+    picture?.change { [seat = player.cartridge.seat] in $0.cartridge = seat }
     picture?.setShown(!isPlain)
+  }
+
+  /// The phone can still refuse to draw as the app comes back, but not now.
+  @objc private func isActive() {
+    if picture?.isReady == false { picture?.change { $0.drawAgain() } }
   }
 }
 
@@ -271,7 +307,8 @@ private final class FlatControllerView: UIView {
   override func draw(_ rect: CGRect) {
     guard let context = UIGraphicsGetCurrentContext() else { return }
     drawn = (player.heldKeys, player.isRoundKeyHeld)
-    FlatController.draw(stage, held: drawn.held, roundKey: drawn.roundKey, in: context)
+    FlatController.draw(
+      stage, held: drawn.held, roundKey: drawn.roundKey, seat: Float(2 - player.cartridge.seat.lift), in: context)
   }
 
   func light() {

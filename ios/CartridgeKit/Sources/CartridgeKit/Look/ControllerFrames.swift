@@ -10,10 +10,17 @@ public struct ControllerFrames: Sendable {
     public var ratio: CGFloat
     public var scheme: Scheme
     public var isAttached, isCalm: Bool
+    /// Beside a real controller, the dock and the round key show too.
+    public var isDockShown = false
+    /// The picture in the cartridge's window.
+    public var window: WindowPicture?
 
-    public init(layout: ControllerLayout, size: CGSize, ratio: CGFloat, scheme: Scheme, isAttached: Bool, isCalm: Bool) {
+    public init(
+      layout: ControllerLayout, size: CGSize, ratio: CGFloat, scheme: Scheme, isAttached: Bool, isCalm: Bool,
+      window: WindowPicture? = nil
+    ) {
       (self.layout, self.size, self.ratio) = (layout, size, ratio)
-      (self.scheme, self.isAttached, self.isCalm) = (scheme, isAttached, isCalm)
+      (self.scheme, self.isAttached, self.isCalm, self.window) = (scheme, isAttached, isCalm, window)
     }
 
     public var pixels: CGSize { CGSize(width: (size.width * ratio).rounded(), height: (size.height * ratio).rounded()) }
@@ -60,6 +67,7 @@ public struct ControllerFrames: Sendable {
     areKeysDown = stage.isAttached
     motion = ControllerMotion(scene: stage.layout.scene)
     motion.setAttached(stage.isAttached)
+    motion.showDock(stage.isDockShown)
     // With a controller here from the start, nobody sees the keys go down.
     _ = motion.advance(0, reduced: true)
   }
@@ -67,9 +75,14 @@ public struct ControllerFrames: Sendable {
   public mutating func show(_ stage: Stage) {
     guard stage != self.stage else { return }
     tryAgain()
-    if stage.isAttached != self.stage.isAttached { motion.setAttached(stage.isAttached) }
+    if (stage.isAttached, stage.isDockShown) != (self.stage.isAttached, self.stage.isDockShown) {
+      motion.setAttached(stage.isAttached)
+      motion.showDock(stage.isDockShown)
+      // Behind the flat one, nobody sees the keys go down.
+      if !isReady { _ = motion.advance(0, reduced: true) }
+    }
     var before = self.stage
-    before.isAttached = stage.isAttached
+    (before.isAttached, before.isDockShown) = (stage.isAttached, stage.isDockShown)
     if stage != before { isStale = true }
     motion.scene = stage.layout.scene
     self.stage = stage
@@ -81,6 +94,17 @@ public struct ControllerFrames: Sendable {
     let held = self.input.keys(at: time)
     if before != (held, roundKey) { tryAgain() }
     unseen.formUnion(held)
+  }
+
+  public mutating func move(_ move: CartridgeMove) {
+    motion.move(move)
+    tryAgain()
+  }
+
+  /// The one that is drawn.
+  public var cartridge: CartridgeSeat {
+    get { motion.cartridge }
+    set { (motion.cartridge, isStale) = (newValue, true) }
   }
 
   /// The screen may have lost its picture.
@@ -128,16 +152,17 @@ public struct ControllerFrames: Sendable {
       lastTime = nil
       return nil
     }
-    motion.hold(stage.isAttached ? [] : input.keys(at: time).union(unseen), roundKey: isRoundKeyHeld && !stage.isAttached)
+    motion.hold(
+      stage.isAttached ? [] : input.keys(at: time).union(unseen),
+      roundKey: isRoundKeyHeld && (stage.isDockShown || !stage.isAttached))
     unseen = []
     // This goes on for longer than the shortest tap, so the tap's end is always seen.
     let isMoving = motion.advance(time - (lastTime ?? time - 1.0 / 60), reduced: stage.isCalm)
     lastTime = time
 
     let pose = motion.pose
-    let areDown = stage.isAttached && pose.lift <= ControllerScene.hiddenLift
     // The game jumps to its new place, and so must its shadow.
-    if areDown != areKeysDown { (areKeysDown, isStale) = (areDown, true) }
+    if motion.areKeysDown != areKeysDown { (areKeysDown, isStale) = (motion.areKeysDown, true) }
 
     // With Reduce Motion the last change was mixed with the picture before it.
     let step: ControllerRenderer.Step
@@ -184,6 +209,17 @@ public struct ControllerFrames: Sendable {
     let game = areKeysDown ? stage.layout.attachedGameFrame : stage.layout.gameFrame
     let hole = GameRenderer.pixels(in: game, scale: stage.ratio)
       .applying(CGAffineTransform(scaleX: 1 / stage.ratio, y: 1 / stage.ratio))
-    return .init(layout: stage.layout, size: stage.size, hole: hole, pose: pose, scheme: stage.scheme, isCalm: stage.isCalm)
+    var picture = ControllerRenderer.Picture(
+      layout: stage.layout, size: stage.size, hole: hole, pose: pose, scheme: stage.scheme, isCalm: stage.isCalm)
+    picture.dock = Self.dock(pose, in: stage, isMoved: areKeysDown)
+    return picture
+  }
+
+  static func dock(_ pose: ControllerPose, in stage: Stage, isMoved: Bool) -> DockRenderer.Picture {
+    let layout = stage.layout
+    let unit = layout.sceneFrame.width / CGFloat(2 * layout.scene.halfWidth)
+    return .init(
+      frame: isMoved ? layout.attachedDockFrame : layout.dockFrame, seat: pose.seat, dip: CGFloat(pose.dockDip) * unit,
+      fade: pose.dockShown, scheme: stage.scheme, window: stage.window)
   }
 }

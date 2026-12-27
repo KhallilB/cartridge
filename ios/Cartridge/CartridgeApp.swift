@@ -30,37 +30,95 @@ import SwiftUI
 
   private(set) var state = State.opening
   let controllers = ControllerWatcher(source: SystemPads())
+  let cartridge: CartridgeControl
+  /// The cartridge is back in, and the player is asked whether to start again.
+  private(set) var isAsking = false
+  /// What that would start from. Otherwise it is the game's beginning.
+  private(set) var hasSave = false
+  /// False while the game may be in the middle of saving.
+  private(set) var isSaveWhole = true
   /// The keys held may have changed.
   @ObservationIgnored var onKeys: () -> Void = {}
   @ObservationIgnored var isRoundKeyHeld = false { didSet { onKeys() } }
   @ObservationIgnored private var sound: SoundOutput?
   @ObservationIgnored private var isInFront = false
   @ObservationIgnored private var isOpening = false
+  @ObservationIgnored private var isWatching = false
+  /// Kept while games come and go, so its threads and textures are made once.
+  @ObservationIgnored private var picture: GamePicture?
+  /// The next game to open starts from its save. This stays when opening fails, for "Try again".
+  @ObservationIgnored private var startsAgain = false
+  /// News from the game before it, which stays until it is dismissed.
+  @ObservationIgnored private var undismissed: [GameSession.Notice] = []
+  /// False when the game before it may have been left in the middle of saving.
+  @ObservationIgnored private var wasSaveWhole = true
   /// The controller in use went while the app was away.
   @ObservationIgnored private var leftWhileAway = false
+
+  /// The picture in the cartridge's window. A game that started again has none of its own.
+  private(set) var window: WindowPicture?
 
   private var session: GameSession? {
     if case .open(let session, _) = state { session } else { nil }
   }
 
+  init() {
+    cartridge = CartridgeControl(now: CACurrentMediaTime) {
+      try? await Task.sleep(for: .seconds($0 - CACurrentMediaTime()))
+    }
+    cartridge.onOut = { [weak self] in self?.pause(.out) }
+    cartridge.onAsk = { [weak self] in self?.ask() }
+    cartridge.isAsking = { [weak self] in self?.isAsking ?? false }
+  }
+
   func open() async {
     // Two sessions on one game's files would cost the player a save.
     guard session == nil, !isOpening else { return }
-    guard let place = Bundle.main.url(forResource: "play-test", withExtension: nil) else { return state = .noGames }
+    guard Self.game != nil else { return state = .noGames }
     (state, isOpening) = (.opening, true)
     defer { isOpening = false }
     do {
-      let picture = try await GamePicture.make()
-      guard let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
-      let session = try GameSession(game: game, files: SaveFiles(folder: Self.folder))
-      picture.start(session)
-      sound = SoundOutput(ring: session.sound)
-      state = .open(session, picture)
-      watchControllers()
-      if isInFront { playOn() }
+      let picture = if let picture { picture } else { try await GamePicture.make() }
+      self.picture = picture
+      try openSession(on: picture)
     } catch {
       state = .failed(Self.words(for: error))
     }
+  }
+
+  /// Starts the game from its newest save. Nothing changes if the game as it is now can't be kept first.
+  func startAgain() {
+    isAsking = false
+    guard case .open(let session, let picture) = state, session.leaveForeground() else { return }
+    (startsAgain, undismissed, wasSaveWhole) = (true, session.notices, session.isSaveWhole)
+    sound?.play(false)
+    do {
+      try openSession(on: picture)
+      // What is held now presses nothing in the new game until it is let go.
+      self.session?.input = session.input
+    } catch {
+      picture.show(nil)
+      sound = nil
+      state = .failed(Self.words(for: error))
+      follow()
+    }
+  }
+
+  private static let game = Bundle.main.url(forResource: "play-test", withExtension: nil)
+
+  private func openSession(on picture: GamePicture) throws {
+    guard let place = Self.game, let game = try? Data(contentsOf: place) else { throw GameCoreError.notAGame }
+    let session = try GameSession(
+      game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
+      wasSaveWhole: wasSaveWhole)
+    startsAgain = false
+    window = session.window ?? window
+    picture.show(session)
+    sound = SoundOutput(ring: session.sound)
+    state = .open(session, picture)
+    if !isWatching { watchControllers() }
+    if isInFront { playOn() }
+    follow()
   }
 
   private static var folder: URL {
@@ -80,14 +138,32 @@ import SwiftUI
     return isSave ? "Your save can't be read right now. The game won't start without it." : "The game couldn't start."
   }
 
+  /// Asks whether to start again. The game waits for the answer.
+  func ask() {
+    guard let session else { return }
+    session.pause(.person)
+    session.putBack()
+    session.input.holdUntilReleased()
+    (isAsking, hasSave, isSaveWhole) = (true, session.hasSave, session.isSaveWhole)
+  }
+
+  /// The question is closed, and the game goes on where it was.
+  func keepPlaying() {
+    guard isAsking else { return }
+    isAsking = false
+    playOn()
+  }
+
   private func watchControllers() {
     controllers.onState = { [weak self] pad in
       let isXbox = self?.controllers.active?.kind.contains("Xbox") ?? false
       self?.press { $0.pad(pad, map: isXbox ? .xbox : .nintendo) }
+      if let self { cartridge.obey(input.actions) }
     }
     controllers.onTyped = { [weak self] keys in self?.press { $0.keyboard(keys) } }
     controllers.onLeft = { [weak self] in self?.controllerLeft() }
     controllers.start()
+    isWatching = true
   }
 
   private func controllerLeft() {
@@ -98,7 +174,10 @@ import SwiftUI
   func press(_ change: (inout InputMixer) -> Void) {
     guard let session else { return }
     change(&session.input)
-    if !isPlaying, session.input.isPressed(at: CACurrentMediaTime()) { playOn() }
+    if isAsking {
+      // A controller can't reach the question's buttons, so A and B choose the first.
+      if !heldKeys.isDisjoint(with: [.a, .b]) { keepPlaying() }
+    } else if !isPlaying, session.input.isPressed(at: CACurrentMediaTime()) { playOn() }
     onKeys()
   }
 
@@ -115,7 +194,7 @@ import SwiftUI
   func pause(_ reason: PauseReason) { session?.pause(reason) }
 
   func playOn() {
-    guard isInFront else { return }
+    guard isInFront, !isAsking else { return }
     session?.resume()
   }
 
@@ -131,15 +210,17 @@ import SwiftUI
 
   func left() {
     isInFront = false
+    cartridge.putHome()
     session?.leaveForeground()
+    session?.putBack()
     follow()
   }
 
   /// Sound, drawing and the screen's own sleep go with the game, whatever stopped or started it.
   func follow() {
-    guard case .open(let session, let picture) = state else { return }
-    let isPlaying = session.state == .playing
-    picture.follow(isPlaying: isPlaying, isInFront: isInFront)
+    let isPlaying = isPlaying
+    // Without a game there is nothing to draw, so the links stay off.
+    picture?.follow(isPlaying: isPlaying, isInFront: isInFront && session != nil)
     sound?.play(isPlaying)
     UIApplication.shared.isIdleTimerDisabled = isPlaying
     // A pause lets go of every key.
@@ -149,12 +230,20 @@ import SwiftUI
   #if DEBUG
     @ObservationIgnored weak var controllerPicture: ControllerPicture?
 
+    /// How many threads still follow the screen, for the tests.
+    var links: Int { picture?.links ?? 0 }
+
+    /// How often one has asked whether to.
+    var asks: Int { picture?.asks ?? 0 }
+
     /// What the tests read.
     var report: String {
       guard case .open(let session, let picture) = state else { return "" }
       let drawn = controllerPicture?.drawn.load(ordering: .relaxed) ?? 0
       return "\(picture.dot) frames=\(session.framesPlayed) dry=\(sound?.timesDry ?? 0) helpings=\(sound?.helpings ?? 0)"
-        + " drawn=\(drawn)"
+        + " blocks=\(picture.blocks) drawn=\(drawn) peeks=\(cartridge.timesShown)"
+        + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
+        + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }
   #endif
 }

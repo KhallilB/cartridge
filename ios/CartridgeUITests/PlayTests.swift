@@ -39,8 +39,17 @@ final class PlayTests: XCTestCase {
   // MARK: What the app says
 
   @MainActor private func report(_ name: String) -> Int {
-    let words = (app.images["Game"].value as? String ?? "").split(separator: " ")
-    return words.first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
+    number(name, in: app.images["Game"].value as? String ?? "")
+  }
+
+  /// What still runs without a game, when nothing but its news is on the screen.
+  @MainActor private func reportWithoutAGame(_ name: String) -> Int {
+    let line = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'asks='")).firstMatch
+    return line.exists ? number(name, in: line.label) : -1
+  }
+
+  private func number(_ name: String, in line: String) -> Int {
+    line.split(separator: " ").first { $0.hasPrefix("\(name)=") }.flatMap { Int($0.dropFirst(name.count + 1)) } ?? -1
   }
 
   @MainActor private func wait(_ what: String, _ isSo: @escaping @MainActor () -> Bool) {
@@ -50,6 +59,7 @@ final class PlayTests: XCTestCase {
   }
 
   @MainActor private func waitUntilPlaying() {
+    XCTAssert(app.images["Game"].waitForExistence(timeout: 60))
     let before = report("frames")
     wait("the game goes on") { self.report("frames") > max(before, 0) + 10 }
   }
@@ -150,6 +160,23 @@ final class PlayTests: XCTestCase {
     waitUntilPlaying()
     XCTAssertEqual(report("x"), end, "nothing is still held")
     XCTAssert(app.buttons["Right"].exists)
+  }
+
+  @MainActor func testBesideAControllerTheFirstTouchOnlyShowsTheDock() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    XCTAssertEqual(report("peeks"), 0)
+    app.buttons["Pause"].tap()
+    wait("the dock comes up") { self.report("peeks") == 1 }
+    waitUntilPlaying()
+    // It goes again after three seconds, so a slow machine may need more than two taps.
+    wait("the round key pauses") {
+      if !self.text("Paused").exists { self.app.buttons["Pause"].tap() }
+      return self.text("Paused").exists
+    }
+    expectStandingStill()
   }
 
   @MainActor func testTheSpeakerIsGivenTheGamesSound() {
@@ -278,15 +305,286 @@ final class PlayTests: XCTestCase {
     XCTAssertFalse(app.buttons["Right"].exists, "the controller is back")
   }
 
+  // MARK: The cartridge
+
+  /// Pulls the cartridge up by as many points, or down when it is less than 0.
+  @MainActor private func pull(_ points: CGFloat) {
+    let start = app.buttons["Cartridge"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6))
+    start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -points)))
+  }
+
+  @MainActor private func pullOut() {
+    pull(60)
+    XCTAssert(text("Press the cartridge in").waitForExistence(timeout: 60))
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "Out")
+  }
+
+  @MainActor func testAShortPullSpringsBackAndTheGameGoesOn() {
+    open()
+    waitUntilPlaying()
+    let drawn = report("drawn")
+    // Less than 5 is a tap. From 10 on it stays out, or 9 on the smallest iPhone.
+    pull(7)
+    wait("the cartridge moves") { self.report("drawn") > drawn }
+    waitUntilPlaying()
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+    XCTAssertFalse(text("Paused").exists || app.alerts.firstMatch.exists)
+  }
+
+  @MainActor func testPullingTheCartridgeOutPausesAndKeepPlayingGoesOn() {
+    open()
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+    let place = restingX()
+    pullOut()
+    app.images["Game"].tap()
+    app.buttons["A"].tap()
+    app.buttons["Play on"].tap()
+    expectStandingStill()
+    XCTAssert(text("Press the cartridge in").exists, "nothing plays on while it is out")
+
+    app.buttons["Cartridge"].tap()
+    let question = app.alerts.firstMatch
+    XCTAssert(question.waitForExistence(timeout: 60))
+    expectStandingStill()
+    question.buttons["Keep playing"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), place)
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+  }
+
+  @MainActor func testStartAgainStartsFromTheSave() {
+    /// Holds Select, which shows the number the game has saved.
+    func saved() -> Int {
+      app.buttons["Select"].press(forDuration: 0.5)
+      return report("blocks")
+    }
+    open()
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Start"].press(forDuration: 0.2)
+    app.buttons["Start"].press(forDuration: 0.2)
+    wait("the game saves") { saved() == 2 }
+    // While the game plays, only a save that is surely whole is written.
+    wait("the save is whole") { self.numberOnDisk == 2 }
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+
+    pullOut()
+    pull(-60)
+    let question = app.alerts["Start again from your last save?"]
+    XCTAssert(question.waitForExistence(timeout: 60))
+    XCTAssert(question.staticTexts["Anything since that save is lost."].exists)
+    question.buttons["Start again"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), middle, "it has started again")
+    wait("the save is there") { saved() == 2 }
+  }
+
+  /// The number the made-up game has saved, in the file. It is the first byte after the file's own 48.
+  private var numberOnDisk: UInt8? {
+    (try? Data(contentsOf: folder.appending(path: "save"))).flatMap { $0.count > 48 ? $0[48] : nil }
+  }
+
+  @MainActor func testASaveThatMayBeHalfMadeIsNotPromised() throws {
+    open()
+    waitUntilPlaying()
+    app.buttons["Start"].press(forDuration: 0.2)
+    wait("the save is written") { self.numberOnDisk == 1 }
+    app.terminate()
+    // Left like this, nothing can tell whether the newer one was finished.
+    let save = folder.appending(path: "save"), moment = folder.appending(path: "moment")
+    try FileManager.default.copyItem(at: save, to: folder.appending(path: "save.before"))
+    if FileManager.default.fileExists(atPath: moment.path) { try FileManager.default.removeItem(at: moment) }
+    app.launch()
+    waitUntilPlaying()
+    expectTheQuestionToPromiseNothing()
+
+    // Nothing on disk says so now, so only the game before can tell the new one, even after a start that fails.
+    try FileManager.default.removeItem(at: folder.appending(path: "save.before"))
+    let aside = folder.appending(path: "aside")
+    try FileManager.default.moveItem(at: save, to: aside)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
+    app.alerts.firstMatch.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.moveItem(at: aside, to: save)
+    app.buttons["Try again"].tap()
+    waitUntilPlaying()
+    expectTheQuestionToPromiseNothing()
+  }
+
+  @MainActor private func expectTheQuestionToPromiseNothing() {
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    let question = app.alerts["Start again from your last save?"]
+    XCTAssert(question.waitForExistence(timeout: 60))
+    XCTAssert(
+      question.staticTexts[
+        "The game may still be saving, and that save could be lost. Keep playing for a few seconds first."
+      ].exists)
+    XCTAssertEqual(question.buttons.allElementsBoundByIndex.map(\.label), ["Keep playing", "Start again"])
+  }
+
+  @MainActor func testLeavingDuringTheQuestionKeepsItAndTheGameWaits() {
+    open()
+    waitUntilPlaying()
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    let question = app.alerts.firstMatch
+    XCTAssert(question.waitForExistence(timeout: 60))
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(question.waitForExistence(timeout: 60))
+    expectStandingStill()
+    question.buttons["Keep playing"].tap()
+    waitUntilPlaying()
+    XCTAssertFalse(app.alerts.firstMatch.exists, "it asks once")
+  }
+
+  @MainActor func testWithoutASaveItStartsAgainFromTheBeginning() {
+    open()
+    waitUntilPlaying()
+    pullOut()
+    app.buttons["Cartridge"].tap()
+    XCTAssert(app.alerts["Start again from the beginning?"].waitForExistence(timeout: 60))
+  }
+
+  @MainActor func testLeavingWhileTheCartridgeIsOutPutsItHomeAndStaysPaused() {
+    open()
+    waitUntilPlaying()
+    pullOut()
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    XCTAssert(text("press A to play on").waitForExistence(timeout: 60))
+    XCTAssertEqual(app.buttons["Cartridge"].value as? String, "In its dock")
+    XCTAssertFalse(app.alerts.firstMatch.exists)
+    expectStandingStill()
+    app.images["Game"].tap()
+    waitUntilPlaying()
+  }
+
+  @MainActor func testBesideAControllerTheCartridgeStaysUpWhileItIsOut() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    app.buttons["Attach"].tap()
+    wait("the keys make room") { !self.app.buttons["Right"].exists }
+    // The first pull may only bring the dock up.
+    wait("the cartridge comes out") {
+      if !self.text("Press the cartridge in").exists { self.pull(60) }
+      return self.text("Press the cartridge in").exists
+    }
+    app.buttons["Hold Right"].tap()
+    expectStandingStill()
+    Thread.sleep(forTimeInterval: 4)  // longer than the dock stays up by itself
+    app.buttons["Cartridge"].tap()
+    XCTAssert(app.alerts.firstMatch.waitForExistence(timeout: 60), "the first touch reached it")
+  }
+
+  // MARK: Starting again
+
+  @MainActor func testStartingAgainTenTimesLeavesNothingBehind() {
+    open("-pretend-controller")
+    waitUntilPlaying()
+    wait("the controller is drawn") { self.report("drawn") > 0 }
+    let (threads, middle) = (report("threads"), report("x"))
+    XCTAssertGreaterThan(threads, 0)
+    for _ in 0..<10 {
+      app.buttons["Right"].press(forDuration: 0.3)
+      wait("the dot moves right") { self.report("x") > middle }
+      app.buttons["Start again"].tap()
+      wait("the game starts from its beginning") { self.report("x") == middle }
+    }
+    waitUntilHeard()
+    wait("the earlier games' threads end") { self.report("threads") == threads }
+    wait("the earlier games' sound ends") { self.report("speakers") == 1 }
+  }
+
+  /// Holds Right until the dot has moved, and pauses.
+  @MainActor private func moveAndPause() -> Int {
+    waitUntilPlaying()
+    let middle = report("x")
+    app.buttons["Right"].press(forDuration: 0.3)
+    wait("the dot moves right") { self.report("x") > middle }
+    app.buttons["Pause"].tap()
+    XCTAssert(text("Paused").waitForExistence(timeout: 60))
+    return middle
+  }
+
+  @MainActor func testAGameThatCantBeKeptNeverStartsAgain() throws {
+    open("-pretend-controller")
+    _ = moveAndPause()
+    let place = report("x")
+    let inTheWay = folder.appending(path: "moment.new")
+    try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your progress isn't being saved").waitForExistence(timeout: 60))
+    app.buttons["Play on"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), place, "the same game goes on")
+  }
+
+  @MainActor func testStartingAgainThatFailsCanBeTriedAgain() throws {
+    open("-pretend-controller")
+    let middle = moveAndPause()
+    // A folder where the save should be can be opened but not read.
+    let save = folder.appending(path: "save"), aside = folder.appending(path: "aside")
+    wait("the pause is kept") { FileManager.default.fileExists(atPath: save.path) }
+    try FileManager.default.moveItem(at: save, to: aside)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.moveItem(at: aside, to: save)
+    app.buttons["Try again"].tap()
+    waitUntilPlaying()
+    XCTAssertEqual(report("x"), middle, "from its beginning, not from where it was")
+  }
+
+  @MainActor func testAfterAFailedStartNothingFollowsTheScreen() throws {
+    open("-pretend-controller")
+    _ = moveAndPause()
+    // A folder where the save should be can be opened but not read.
+    let save = folder.appending(path: "save")
+    wait("the pause is kept") { FileManager.default.fileExists(atPath: save.path) }
+    app.buttons["Play on"].tap()
+    waitUntilPlaying()
+    try FileManager.default.removeItem(at: save)
+    try FileManager.default.createDirectory(at: save, withIntermediateDirectories: true)
+    app.buttons["Start again"].tap()
+    XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
+    wait("nothing follows the screen") { self.reportWithoutAGame("links") == 0 }
+    leaveAndSeeThatNothingFollowsTheScreen()
+    try FileManager.default.removeItem(at: save)
+    app.buttons["Try again"].tap()
+    waitUntilPlaying()
+  }
+
+  /// Leaving and coming back each make both threads ask, so the app must have dealt with both.
+  @MainActor private func leaveAndSeeThatNothingFollowsTheScreen() {
+    let before = reportWithoutAGame("asks")
+    XCUIDevice.shared.press(.home)
+    XCTAssert(app.wait(for: .runningBackground, timeout: 60) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    wait("both threads have asked twice") { self.reportWithoutAGame("asks") >= before + 4 }
+    wait("nothing follows the screen after coming back") { self.reportWithoutAGame("links") == 0 }
+  }
+
   // MARK: When a file is wrong
 
   @MainActor func testASaveThatCantBeReadIsSaidAndTriedAgain() throws {
     // A folder where the save should be can be opened but not read.
     let inTheWay = folder.appending(path: "save")
     try FileManager.default.createDirectory(at: inTheWay, withIntermediateDirectories: true)
-    open()
+    open("-pretend-controller")
     XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
     XCTAssertFalse(app.images["Game"].exists, "never without its save")
+    wait("both threads have started") { self.reportWithoutAGame("asks") >= 3 }
+    leaveAndSeeThatNothingFollowsTheScreen()
     app.buttons["Try again"].tap()
     XCTAssert(text("Your save can't be read").waitForExistence(timeout: 60))
     try FileManager.default.removeItem(at: inTheWay)
@@ -297,8 +595,12 @@ final class PlayTests: XCTestCase {
   @MainActor func testADamagedSaveIsSaidUntilDismissed() throws {
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     try Data("not a save".utf8).write(to: folder.appending(path: "save"))
-    open()
+    open("-pretend-controller")
     XCTAssert(text("Your save was damaged").waitForExistence(timeout: 60))
+    let middle = moveAndPause()
+    app.buttons["Start again"].tap()
+    wait("the game starts from its beginning") { self.report("x") == middle }
+    XCTAssert(text("Your save was damaged").exists)
     app.buttons["OK"].tap()
     XCTAssert(text("Your save was damaged").waitForNonExistence(timeout: 60))
     waitUntilPlaying()

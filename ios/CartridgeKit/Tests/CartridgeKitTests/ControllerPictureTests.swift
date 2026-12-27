@@ -25,6 +25,14 @@ struct Drawing {
     try #require(page()).draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
   }
 
+  /// What was drawn on `target`, which holds blue first.
+  init(_ target: any MTLTexture) {
+    self.init(width: target.width, height: target.height)
+    target.getBytes(
+      &bytes, bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+    for pixel in stride(from: 0, to: bytes.count, by: 4) { bytes.swapAt(pixel, pixel + 2) }
+  }
+
   mutating func page() -> CGContext? {
     CGContext(
       data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
@@ -123,6 +131,11 @@ final class Easel {
     #expect(commands.error == nil)
   }
 
+  /// Whether there is no room for it. Like the app, it then shows nothing.
+  func refuses(_ picture: ControllerRenderer.Picture) -> Bool {
+    renderer.draw(picture, .fresh(), ratio: ratio, on: target) == nil
+  }
+
   /// The picture as it is when drawing stops.
   func rest(_ picture: ControllerRenderer.Picture) throws -> Drawing {
     try draw(picture, .fresh())
@@ -130,14 +143,7 @@ final class Easel {
     return drawing()
   }
 
-  func drawing() -> Drawing {
-    var drawing = Drawing(width: target.width, height: target.height)
-    target.getBytes(
-      &drawing.bytes, bytesPerRow: target.width * 4, from: MTLRegionMake2D(0, 0, target.width, target.height),
-      mipmapLevel: 0)
-    for pixel in stride(from: 0, to: drawing.bytes.count, by: 4) { drawing.bytes.swapAt(pixel, pixel + 2) }
-    return drawing
-  }
+  func drawing() -> Drawing { Drawing(target) }
 }
 
 @Suite(.enabled(if: canDraw, "this machine has no graphics")) struct LookControllerPictureTests {
@@ -175,6 +181,23 @@ final class Easel {
     }
     let coloured = try draw(look) { $0.scheme = Scheme.all.first { $0.id == "aurora" }! }
     #expect(!coloured.looksLike(approved))
+  }
+
+  @Test func theDockIsDrawnOverTheFinishedController() throws {
+    let bare = Look.all[0].picture(), layout = Look.all[0].screen.layout()
+    var docked = bare
+    docked.dock = .init(frame: layout.dockFrame, seat: 2, dip: 0, fade: 1, scheme: bare.scheme, window: .madeUp)
+    let easel = try Easel(size: bare.size, ratio: 1)
+    let (before, after) = try (easel.rest(bare), easel.rest(docked))
+    var changed = CGRect.null
+    for y in 0..<before.height {
+      for x in 0..<before.width where before.bytes[(y * before.width + x) * 4] != after.bytes[(y * before.width + x) * 4] {
+        changed = changed.union(CGRect(x: x, y: y, width: 1, height: 1))
+      }
+    }
+    #expect(layout.dockFrame.insetBy(dx: -1, dy: -1).contains(changed) && changed.width > layout.dockFrame.width * 0.9)
+    docked.dock = nil
+    #expect(try easel.rest(docked).bytes == before.bytes, "nothing of it is left")
   }
 
   // MARK: From one frame to the next

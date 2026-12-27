@@ -187,6 +187,7 @@ impl<'a> SpeciesStatsReader<'a> {
         cfg: &'a SpeciesStatsTable,
         max_abilities: Option<usize>,
     ) -> Option<Self> {
+        let limit = max_abilities.filter(|&n| n > 0)?;
         let len = cfg.stride.checked_mul(cfg.count).filter(|&n| n > 0)?;
         let end = cfg.offset.checked_add(len)?;
         let bytes = rom.get(cfg.offset..end)?;
@@ -197,10 +198,8 @@ impl<'a> SpeciesStatsReader<'a> {
             if a1 != 0 {
                 any_ability = true;
             }
-            if let Some(limit) = max_abilities {
-                if usize::from(a1) >= limit || usize::from(a2) >= limit {
-                    return None;
-                }
+            if usize::from(a1) >= limit || usize::from(a2) >= limit {
+                return None;
             }
         }
         any_ability.then_some(Self { bytes, cfg })
@@ -227,6 +226,7 @@ struct LearnsetsReader<'a> {
 
 impl<'a> LearnsetsReader<'a> {
     fn open(rom: &'a [u8], cfg: &'a LearnsetsTable, max_moves: Option<usize>) -> Option<Self> {
+        let limit = max_moves.filter(|&n| n > 0)?;
         let len = cfg.count.checked_mul(4).filter(|&n| n > 0)?;
         let end = cfg.offset.checked_add(len)?;
         let ptrs = rom.get(cfg.offset..end)?;
@@ -236,7 +236,7 @@ impl<'a> LearnsetsReader<'a> {
             if !off.is_multiple_of(2) {
                 return None;
             }
-            scan_learnset_entries(rom, off, max_moves)?;
+            scan_learnset_entries(rom, off, Some(limit), None)?;
         }
         Some(Self { rom, ptrs })
     }
@@ -245,7 +245,9 @@ impl<'a> LearnsetsReader<'a> {
         let &chunk = self.ptrs.as_chunks::<4>().0.get(usize::from(species))?;
         let ptr = u32::from_le_bytes(chunk);
         let off = gba_ptr_to_offset(ptr, self.rom.len()).ok()?;
-        scan_learnset_entries(self.rom, off, None)
+        let mut out = Vec::new();
+        scan_learnset_entries(self.rom, off, None, Some(&mut out))?;
+        Some(out)
     }
 }
 
@@ -253,15 +255,15 @@ fn scan_learnset_entries(
     rom: &[u8],
     start: usize,
     max_moves: Option<usize>,
-) -> Option<Vec<(u8, u16)>> {
-    let mut out = Vec::new();
+    mut out: Option<&mut Vec<(u8, u16)>>,
+) -> Option<()> {
     for idx in 0..=MAX_LEARNSET_ENTRIES {
         let pos = start.checked_add(idx.checked_mul(2)?)?;
         let end = pos.checked_add(2)?;
         let bytes = rom.get(pos..end)?;
         let raw = u16::from_le_bytes([*bytes.first()?, *bytes.get(1)?]);
         if raw == LEARNSET_END {
-            return Some(out);
+            return Some(());
         }
         if idx == MAX_LEARNSET_ENTRIES {
             return None;
@@ -276,9 +278,19 @@ fn scan_learnset_entries(
                 return None;
             }
         }
-        out.push((level, move_id));
+        if let Some(buf) = out.as_deref_mut() {
+            buf.push((level, move_id));
+        }
     }
     None
+}
+
+fn declared_name_count(name_lists: &BTreeMap<String, NameListConfig>, id: &str) -> Option<usize> {
+    let cfg = name_lists.get(id)?;
+    cfg.table
+        .as_ref()
+        .map(|t| t.count)
+        .or_else(|| cfg.labels.as_ref().map(Vec::len))
 }
 
 /// Vanilla Gen 3 low-byte personality salt for trainer party generation.
@@ -345,9 +357,16 @@ impl<'a> DerivedReader<'a> {
         let nature_names = open_list(&cfg.nature_names);
         let ability_names = open_list(&cfg.ability_names);
         let move_names = open_list(&cfg.move_names);
-        let species_stats =
-            SpeciesStatsReader::open(rom, &cfg.species_stats, ability_names.map(|r| r.count()));
-        let learnsets = LearnsetsReader::open(rom, &cfg.learnsets, move_names.map(|r| r.count()));
+        let species_stats = SpeciesStatsReader::open(
+            rom,
+            &cfg.species_stats,
+            declared_name_count(name_lists, &cfg.ability_names),
+        );
+        let learnsets = LearnsetsReader::open(
+            rom,
+            &cfg.learnsets,
+            declared_name_count(name_lists, &cfg.move_names),
+        );
         Self {
             table,
             members,
@@ -465,19 +484,10 @@ impl<'a> DerivedReader<'a> {
                     };
                     if ability_id != 0 {
                         if let Some(ability_name) = abilities.shown(u32::from(ability_id)) {
-                            let decided_by = if ability_2 == 0 {
-                                vec![species_origin.clone()]
-                            } else {
-                                vec![
-                                    gender_origin.clone(),
-                                    double_origin.clone(),
-                                    species_origin.clone(),
-                                ]
-                            };
                             let reason = if ability_2 == 0 {
                                 "Fixed by this species's only ability."
                             } else {
-                                "Worked out in battle from the species's abilities and generated personality."
+                                "Normal trainers always use this species's first ability slot in vanilla battles."
                             };
                             out.push(DerivedValue {
                                 id: self.members.field_name(slot, "ability"),
@@ -487,7 +497,7 @@ impl<'a> DerivedReader<'a> {
                                 member: Some(slot),
                                 group: Some("Traits".into()),
                                 reason: reason.into(),
-                                decided_by,
+                                decided_by: vec![species_origin.clone()],
                             });
                         }
                     }
@@ -986,6 +996,13 @@ pub(crate) mod tests {
         let a0 = find_derived(&t1.derived, "party_0_ability");
         assert_eq!(a0.value, "Swift");
         assert_eq!(a0.member, Some(0));
+        assert_eq!(
+            a0.decided_by,
+            vec![ValueOrigin::Field {
+                field: "party_0_species".into(),
+                label: "Party 1 species".into(),
+            }]
+        );
 
         let g0 = find_derived(&t1.derived, "party_0_gender");
         assert_eq!(g0.value, "Male");
@@ -1040,6 +1057,18 @@ pub(crate) mod tests {
         assert!(view.derived.iter().all(|d| d.id != "party_0_ability"));
         assert!(view.derived.iter().all(|d| d.id != "party_0_gender"));
 
+        // Corrupt both ability_names and species_stats -> must still fail closed and omit gender too.
+        let mut bad_both = base_rom.clone();
+        bad_both[ABILITY_NAMES_AT..ABILITY_NAMES_AT + 13].fill(0xBB);
+        bad_both[SPECIES_STATS_AT + 28 + 22] = 0xFE;
+        let view = adapter
+            .view_entity(&bad_both, "trainers", &EntityId::from("1"))
+            .expect("view still succeeds when both ability_names and species_stats fail");
+        assert!(view.derived.iter().any(|d| d.id == "party_0_nature"));
+        assert!(view.derived.iter().any(|d| d.id == "party_0_default_moves"));
+        assert!(view.derived.iter().all(|d| d.id != "party_0_ability"));
+        assert!(view.derived.iter().all(|d| d.id != "party_0_gender"));
+
         // Corrupt learnset pointer -> omits default moves, keeps nature, ability, and gender.
         let mut bad_learnsets = base_rom.clone();
         bad_learnsets[LEARNSETS_PTR_AT..LEARNSETS_PTR_AT + 4].fill(0x00);
@@ -1066,6 +1095,11 @@ pub(crate) mod tests {
     fn emerald_rom_verifies_derived_traits_and_default_moves_without_printing_retail_data() {
         let (rom, adapter) = retail_emerald();
         let ids: Vec<EntityId> = (0..855).map(|id: u32| id.to_string().into()).collect();
+        fn find_id<'a>(list: &'a [DerivedValue], id: &str) -> &'a DerivedValue {
+            list.iter()
+                .find(|d| d.id == id)
+                .unwrap_or_else(|| panic!("missing derived '{id}' (count={})", list.len()))
+        }
         let (mut checked_members, mut default_move_members, mut custom_move_members) = (0, 0, 0);
         for view in adapter.view_entities(&rom, "trainers", &ids) {
             let view = view.expect("view");
@@ -1082,11 +1116,11 @@ pub(crate) mod tests {
                     view.availability.get(&ev_key),
                     Some(FieldAvailability::NotStored { .. })
                 ));
-                let nature = find_derived(&view.derived, &format!("party_{slot}_nature"));
+                let nature = find_id(&view.derived, &format!("party_{slot}_nature"));
                 assert!(!nature.value.is_empty() && !nature.decided_by.is_empty());
-                let ability = find_derived(&view.derived, &format!("party_{slot}_ability"));
+                let ability = find_id(&view.derived, &format!("party_{slot}_ability"));
                 assert!(!ability.value.is_empty());
-                let gender = find_derived(&view.derived, &format!("party_{slot}_gender"));
+                let gender = find_id(&view.derived, &format!("party_{slot}_gender"));
                 assert!(matches!(
                     gender.value.as_str(),
                     "Male" | "Female" | "Genderless"
@@ -1094,7 +1128,7 @@ pub(crate) mod tests {
                 let moves_id = format!("party_{slot}_default_moves");
                 if flags & 1 == 0 {
                     default_move_members += 1;
-                    let moves = find_derived(&view.derived, &moves_id);
+                    let moves = find_id(&view.derived, &moves_id);
                     assert!(!moves.items.is_empty() && moves.items.len() <= 4);
                     assert!(!moves.decided_by.is_empty());
                 } else {

@@ -15,6 +15,7 @@ import type {
   FieldDescriptor,
   FieldLimit,
   FieldValue,
+  MemberCapabilities,
   MemberSchema,
   ParseResult,
   ScaledIntSpec,
@@ -489,10 +490,21 @@ function baselineMemberCount(s: EntitySchema, d: InspectorDraft): number {
   return maxSlot + 1;
 }
 
+/** Effective member mutation capabilities combining schema defaults with per-record overrides. */
+export function resolveMemberCapabilities(members: MemberSchema, override?: MemberCapabilities) {
+  return {
+    canAdd: override ? override.can_add : Boolean(members.can_add),
+    canRemove: override ? override.can_remove : Boolean(members.can_remove),
+    canReorder: override ? override.can_reorder : Boolean(members.can_reorder),
+    resizeReason: override?.resize_reason ?? members.resize_reason ?? null,
+  };
+}
+
 function validateMemberOrder(
   s: EntitySchema,
   d: InspectorDraft,
   limits: Readonly<Record<string, FieldLimit>>,
+  memberCapabilities?: MemberCapabilities,
 ): string | null {
   const members = s.members;
   const orderField = members?.order_field;
@@ -512,16 +524,17 @@ function validateMemberOrder(
   }
 
   const { minCount, maxCount, sentinel, countLimit } = resolveMemberCapacity(members, limits);
-  const canAdd = Boolean(members.can_add);
-  const canRemove = Boolean(members.can_remove);
-  const canReorder = Boolean(members.can_reorder);
+  const { canAdd, canRemove, canReorder, resizeReason } = resolveMemberCapabilities(
+    members,
+    memberCapabilities,
+  );
   const baseCount = baselineMemberCount(s, d);
   const len = value.value.length;
   if (!canAdd && len > baseCount) {
-    return members.resize_reason ?? "Can't add members";
+    return resizeReason ?? "Can't add members";
   }
   if (!canRemove && len < baseCount) {
-    return members.resize_reason ?? "Can't remove members";
+    return resizeReason ?? "Can't remove members";
   }
   const minLimitedByRecord = countLimit?.min != null && countLimit.min > members.min_count;
   if (len < minCount) {
@@ -538,17 +551,17 @@ function validateMemberOrder(
   for (const item of value.value) {
     if (item.kind !== "u8" || !inRange(item.value, 255)) return "Must be a whole number";
     if (item.value === sentinel) {
-      if (!canAdd) return members.resize_reason ?? "Can't add members";
+      if (!canAdd) return resizeReason ?? "Can't add members";
       continue;
     }
     if (item.value >= baseCount) return `Member slot ${item.value + 1} does not exist`;
     if (seen.has(item.value)) return "Member can't appear twice";
-    if (!canReorder && item.value < prevExisting) return "Can't reorder members";
+    if (!canReorder && item.value < prevExisting) return resizeReason ?? "Can't reorder members";
     seen.add(item.value);
     prevExisting = item.value;
   }
   if (!canRemove && seen.size < baseCount) {
-    return members.resize_reason ?? "Can't remove members";
+    return resizeReason ?? "Can't remove members";
   }
   return null;
 }
@@ -559,6 +572,7 @@ export function validateDraft(
   d: InspectorDraft,
   limits: Readonly<Record<string, FieldLimit>> = {},
   availability: Readonly<Record<string, FieldAvailability>> = {},
+  memberCapabilities?: MemberCapabilities,
 ): Readonly<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const f of s.fields) {
@@ -575,7 +589,7 @@ export function validateDraft(
   }
   const orderField = s.members?.order_field;
   if (orderField && !out[orderField]) {
-    const orderErr = validateMemberOrder(s, d, limits);
+    const orderErr = validateMemberOrder(s, d, limits, memberCapabilities);
     if (orderErr) out[orderField] = orderErr;
   }
   return out;

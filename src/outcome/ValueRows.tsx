@@ -14,6 +14,7 @@ import type {
   EntitySchema,
   FieldAvailability,
   FieldDescriptor,
+  MemberCapabilities,
   RecordRef,
 } from "../ipc/types";
 import { Glide } from "../ui/Glide";
@@ -54,6 +55,7 @@ export interface ValueRowsProps {
   readonly base: Readonly<Record<string, FieldValue>>;
   readonly values: Readonly<Record<string, FieldValue>>;
   readonly limits: Readonly<Record<string, FieldLimit>>;
+  readonly memberCapabilities?: MemberCapabilities;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
   readonly beforeAvailability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
@@ -379,6 +381,7 @@ export function ValueRows(p: ValueRowsProps) {
     useAccordion && p.schema.members ? (
       <MemberAccordion
         members={p.schema.members}
+        memberCapabilities={p.memberCapabilities}
         slots={memberSlots}
         memberTitles={p.memberTitles}
         memberPieces={p.memberPieces}

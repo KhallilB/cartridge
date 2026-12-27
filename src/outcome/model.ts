@@ -14,7 +14,14 @@ import {
   parseWireField,
   withListedName,
 } from "../inspector/model";
-import type { FieldDescriptor, FieldLimit, ParseResult, RecordRef } from "../ipc/types";
+import { parseMemberCapabilities } from "../ipc/contracts";
+import type {
+  FieldDescriptor,
+  FieldLimit,
+  MemberCapabilities,
+  ParseResult,
+  RecordRef,
+} from "../ipc/types";
 
 export type {
   DerivedListItem,
@@ -102,6 +109,7 @@ export interface OutcomeNote {
 export interface RecordView extends RecordDetail {
   readonly outcome: Outcome | null;
   readonly shared?: Shared;
+  readonly member_capabilities?: MemberCapabilities;
 }
 
 export interface PreviewRecord {
@@ -338,7 +346,21 @@ export function parseRecordView(raw: unknown): ParseResult<RecordView> {
   if (rawOutcome !== null && !outcome) return { ok: false, error: "invalid outcome" };
   const shared = optional(isObj(raw) ? raw.shared : null, readShared);
   if (shared === null) return { ok: false, error: "invalid shared list" };
-  return { ok: true, value: { ...detail.value, outcome, ...(shared && { shared }) } };
+  let member_capabilities: MemberCapabilities | undefined;
+  if (isObj(raw) && raw.member_capabilities !== undefined && raw.member_capabilities !== null) {
+    const caps = parseMemberCapabilities(raw.member_capabilities);
+    if (!caps.ok) return caps;
+    member_capabilities = caps.value;
+  }
+  return {
+    ok: true,
+    value: {
+      ...detail.value,
+      outcome,
+      ...(shared && { shared }),
+      ...(member_capabilities !== undefined && { member_capabilities }),
+    },
+  };
 }
 
 function readNote(raw: unknown): OutcomeNote | null {

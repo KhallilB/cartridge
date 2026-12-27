@@ -1,11 +1,17 @@
 import { Button } from "@kb.ui/react";
 import { type KeyboardEvent, type ReactNode, useId, useRef, useState } from "react";
-import { type FieldValue, fieldValuesEqual, resolveMemberCapacity } from "../inspector/model";
+import {
+  type FieldValue,
+  fieldValuesEqual,
+  resolveMemberCapabilities,
+  resolveMemberCapacity,
+} from "../inspector/model";
 import type {
   DerivedValue,
   FieldAvailability,
   FieldDescriptor,
   FieldLimit,
+  MemberCapabilities,
   MemberSchema,
 } from "../ipc/types";
 import { ActionTooltip } from "../ui/ActionTooltip";
@@ -29,6 +35,7 @@ export interface MemberSlotGroup {
 
 export interface MemberAccordionProps {
   readonly members: MemberSchema;
+  readonly memberCapabilities?: MemberCapabilities;
   readonly slots: readonly MemberSlotGroup[];
   readonly memberTitles: readonly string[];
   readonly memberPieces?: readonly OutcomePiece[];
@@ -174,6 +181,7 @@ function orderMemberGroups(
 export function MemberAccordion(p: MemberAccordionProps) {
   const {
     members,
+    memberCapabilities,
     slots,
     memberTitles,
     memberPieces,
@@ -223,21 +231,34 @@ export function MemberAccordion(p: MemberAccordionProps) {
     orderField !== null &&
     (currentOrder.length !== baseOrder.length || currentOrder.some((v, i) => v !== baseOrder[i]));
 
+  const effectiveCaps = resolveMemberCapabilities(members, memberCapabilities);
   const canMutate = allowMutation && !readOnly && orderField !== null && Boolean(onChange);
-  const canAdd = canMutate && Boolean(members.can_add);
-  const canRemove = canMutate && Boolean(members.can_remove);
-  const canReorder = canMutate && Boolean(members.can_reorder);
+  const showAdd = canMutate && (Boolean(members.can_add) || Boolean(memberCapabilities?.can_add));
+  const showRemove =
+    canMutate && (Boolean(members.can_remove) || Boolean(memberCapabilities?.can_remove));
+  const showReorder =
+    canMutate && (Boolean(members.can_reorder) || Boolean(memberCapabilities?.can_reorder));
+  const canAdd = canMutate && effectiveCaps.canAdd;
+  const canRemove = canMutate && effectiveCaps.canRemove;
+  const canReorder = canMutate && effectiveCaps.canReorder;
   const atMax = currentOrder.length >= maxCount;
   const atMin = currentOrder.length <= minCount;
   const itemWord = members.item_label.toLowerCase();
-  const addDisabledReason = atMax
-    ? (countLimit?.reason ?? members.resize_reason ?? "Maximum reached")
-    : null;
+  const addDisabledReason = !canAdd
+    ? (effectiveCaps.resizeReason ?? "Can't add members")
+    : atMax
+      ? (countLimit?.reason ?? effectiveCaps.resizeReason ?? "Maximum reached")
+      : null;
   const minLimitedByRecord = countLimit?.min != null && countLimit.min > members.min_count;
-  const removeDisabledReason = atMin
-    ? minLimitedByRecord && countLimit?.reason
-      ? countLimit.reason
-      : `Needs at least ${minCount} ${minCount === 1 ? itemWord : `${itemWord}s`}`
+  const removeDisabledReason = !canRemove
+    ? (effectiveCaps.resizeReason ?? "Can't remove members")
+    : atMin
+      ? minLimitedByRecord && countLimit?.reason
+        ? countLimit.reason
+        : `Needs at least ${minCount} ${minCount === 1 ? itemWord : `${itemWord}s`}`
+      : null;
+  const reorderDisabledReason = !canReorder
+    ? (effectiveCaps.resizeReason ?? "Can't reorder members")
     : null;
 
   let newOrdinal = 0;
@@ -285,6 +306,21 @@ export function MemberAccordion(p: MemberAccordionProps) {
   const orderError = orderField ? errors[orderField] : undefined;
   const addReasonId = `${id}-add-reason`;
   const removeReasonId = `${id}-remove-reason`;
+  const reorderReasonId = `${id}-reorder-reason`;
+  const sharedRemoveWithAdd =
+    showAdd && removeDisabledReason !== null && removeDisabledReason === addDisabledReason;
+  const removeDescribedBy = removeDisabledReason
+    ? sharedRemoveWithAdd
+      ? addReasonId
+      : removeReasonId
+    : undefined;
+  const reorderDescribedBy = reorderDisabledReason
+    ? showAdd && reorderDisabledReason === addDisabledReason
+      ? addReasonId
+      : showRemove && reorderDisabledReason === removeDisabledReason
+        ? removeReasonId
+        : reorderReasonId
+    : undefined;
 
   const emitOrder = (next: readonly number[]) => {
     if (orderField && onChange) onChange(orderField, toOrderValue(next));
@@ -374,7 +410,7 @@ export function MemberAccordion(p: MemberAccordionProps) {
         const errorCount = fields.filter((f) => Boolean(errors[f.name])).length;
         const hasError = errorCount > 0;
         const subGroups = orderMemberGroups(fields, declaredGroups);
-        const showRowActions = canReorder || canRemove;
+        const showRowActions = showReorder || showRemove;
         const derivedSlot = slotGroup ? slotGroup.slot : null;
 
         return (
@@ -437,26 +473,37 @@ export function MemberAccordion(p: MemberAccordionProps) {
               </button>
               {showRowActions && (
                 <div className="crt-member-actions">
-                  {canReorder && (
+                  {showReorder && (
                     <>
-                      <ActionTooltip label="Move up" shortcut="Alt+↑">
+                      <ActionTooltip
+                        label={reorderDisabledReason ?? "Move up"}
+                        shortcut={reorderDisabledReason ? undefined : "Alt+↑"}
+                      >
                         <button
                           type="button"
                           className="crt-ordered-btn crt-member-move-up"
                           aria-label={`Move ${cleanName} (position ${pos + 1}) up`}
-                          disabled={locked || currentOrder.length <= 1 || pos === 0}
+                          aria-describedby={reorderDescribedBy}
+                          disabled={locked || !canReorder || currentOrder.length <= 1 || pos === 0}
                           onClick={() => moveMember(pos, pos - 1, "up")}
                         >
                           <span aria-hidden="true">↑</span>
                         </button>
                       </ActionTooltip>
-                      <ActionTooltip label="Move down" shortcut="Alt+↓">
+                      <ActionTooltip
+                        label={reorderDisabledReason ?? "Move down"}
+                        shortcut={reorderDisabledReason ? undefined : "Alt+↓"}
+                      >
                         <button
                           type="button"
                           className="crt-ordered-btn crt-member-move-down"
                           aria-label={`Move ${cleanName} (position ${pos + 1}) down`}
+                          aria-describedby={reorderDescribedBy}
                           disabled={
-                            locked || currentOrder.length <= 1 || pos === currentOrder.length - 1
+                            locked ||
+                            !canReorder ||
+                            currentOrder.length <= 1 ||
+                            pos === currentOrder.length - 1
                           }
                           onClick={() => moveMember(pos, pos + 1, "down")}
                         >
@@ -465,14 +512,14 @@ export function MemberAccordion(p: MemberAccordionProps) {
                       </ActionTooltip>
                     </>
                   )}
-                  {canRemove && (
+                  {showRemove && (
                     <ActionTooltip label={removeDisabledReason ?? `Remove ${itemWord}`}>
                       <button
                         type="button"
                         className="crt-ordered-btn crt-ordered-remove"
                         aria-label={`Remove ${cleanName} (position ${pos + 1})`}
-                        aria-describedby={removeDisabledReason ? removeReasonId : undefined}
-                        disabled={locked || atMin}
+                        aria-describedby={removeDescribedBy}
+                        disabled={locked || atMin || !canRemove}
                         onClick={() => removeMember(pos)}
                       >
                         <span aria-hidden="true">×</span>
@@ -524,16 +571,19 @@ export function MemberAccordion(p: MemberAccordionProps) {
           </div>
         );
       })}
-      {(canAdd || (canRemove && removeDisabledReason !== null) || (orderDirty && canMutate)) && (
+      {(showAdd ||
+        (showRemove && removeDisabledReason !== null) ||
+        (showReorder && reorderDisabledReason !== null) ||
+        (orderDirty && canMutate)) && (
         <div className="crt-member-foot">
-          {canAdd && (
+          {showAdd && (
             <div className="crt-member-add-row">
               <Button
                 ref={addBtnRef}
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={locked || atMax}
+                disabled={locked || atMax || !canAdd}
                 aria-describedby={addDisabledReason ? addReasonId : undefined}
                 onClick={addMember}
               >
@@ -550,9 +600,14 @@ export function MemberAccordion(p: MemberAccordionProps) {
               )}
             </div>
           )}
-          {canRemove && removeDisabledReason && (
+          {showRemove && removeDisabledReason && !sharedRemoveWithAdd && (
             <span id={removeReasonId} className="crt-member-limit-reason crt-voice-reads">
               {removeDisabledReason}
+            </span>
+          )}
+          {showReorder && reorderDisabledReason && reorderDescribedBy === reorderReasonId && (
+            <span id={reorderReasonId} className="crt-member-limit-reason crt-voice-reads">
+              {reorderDisabledReason}
             </span>
           )}
           {orderDirty && canMutate && (

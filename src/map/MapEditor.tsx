@@ -256,7 +256,13 @@ export function MapEditor(p: MapEditorProps) {
     );
     const typed = rawErrors[key] ?? {};
     const baseline = { baseline: record.fields, values, dirtyFields: new Set<string>() };
-    const invalid = validateDraft({ ...schema, fields }, baseline, limits, liveAvailability);
+    const invalid = validateDraft(
+      { ...schema, fields },
+      baseline,
+      limits,
+      liveAvailability,
+      answer.before.member_capabilities,
+    );
     const errors = Object.entries({ ...invalid, ...typed }).filter(([name]) => isKept(name));
     const changed = new Set([
       ...Object.keys(fieldsFor(draft, refOf(answer))),

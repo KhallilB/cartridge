@@ -298,6 +298,7 @@ export function SelectedRecord({
         derived={shown.record.derived}
         outcome={shown.record.outcome}
         shared={shown.record.shared}
+        memberCapabilities={shown.record.member_capabilities}
         names={shown.names}
         ownNames={shown.record.names}
         title={listedName ?? activeTitle ?? recordLabel(activeSchema, shown.record.record)}

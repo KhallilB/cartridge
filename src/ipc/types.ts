@@ -247,6 +247,13 @@ export interface FieldDescriptor {
   readonly display?: FieldDisplay;
 }
 
+export interface MemberCapabilities {
+  readonly can_add: boolean;
+  readonly can_remove: boolean;
+  readonly can_reorder: boolean;
+  readonly resize_reason?: string | null;
+}
+
 export interface MemberSchema {
   readonly label: string;
   readonly item_label: string;

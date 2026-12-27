@@ -649,6 +649,23 @@ describe("inspector model", () => {
     expect(validateDraft(omittedCaps, withOrder([0, 1, 255])).crew_order).toBeTruthy();
     expect(validateDraft(omittedCaps, withOrder([0])).crew_order).toBeTruthy();
     expect(validateDraft(omittedCaps, withOrder([1, 0])).crew_order).toBeTruthy();
+
+    // Per-record member_capabilities overrides permissive schema defaults with its resize_reason.
+    const lockedByRecord = {
+      can_add: false,
+      can_remove: false,
+      can_reorder: false,
+      resize_reason: "Shared crew cannot be copied when free space is full",
+    };
+    expect(
+      validateDraft(crewSchema, withOrder([0, 1, 255]), {}, {}, lockedByRecord).crew_order,
+    ).toBe("Shared crew cannot be copied when free space is full");
+    expect(validateDraft(crewSchema, withOrder([0]), {}, {}, lockedByRecord).crew_order).toBe(
+      "Shared crew cannot be copied when free space is full",
+    );
+    expect(validateDraft(crewSchema, withOrder([1, 0]), {}, {}, lockedByRecord).crew_order).toBe(
+      "Shared crew cannot be copied when free space is full",
+    );
   });
 
   it("allows editing a CanBeStored field in the same draft once its EnableStorageAction is staged", () => {

@@ -30,6 +30,7 @@ import type {
   LayerSummary,
   LocalModel,
   McpConnection,
+  MemberCapabilities,
   MemberSchema,
   NumberKind,
   OutsideAgent,
@@ -638,6 +639,24 @@ function parseField(raw: unknown): ParseResult<FieldDescriptor> {
     field_type: ft.value,
     constraints: constraints.value,
     display: display.value,
+  });
+}
+
+export function parseMemberCapabilities(raw: unknown): ParseResult<MemberCapabilities> {
+  if (
+    !isRecord(raw) ||
+    typeof raw.can_add !== "boolean" ||
+    typeof raw.can_remove !== "boolean" ||
+    typeof raw.can_reorder !== "boolean" ||
+    (raw.resize_reason !== undefined && !isNullableStr(raw.resize_reason))
+  ) {
+    return fail("invalid MemberCapabilities");
+  }
+  return ok({
+    can_add: raw.can_add,
+    can_remove: raw.can_remove,
+    can_reorder: raw.can_reorder,
+    ...(raw.resize_reason !== undefined ? { resize_reason: raw.resize_reason } : {}),
   });
 }
 

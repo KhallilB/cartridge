@@ -218,7 +218,13 @@ export function useSuggestedRecords(suggestion: Suggestion): SuggestedRecords {
       ) ?? [];
     const draft = { baseline: record.fields, values, dirtyFields: listed };
     const invalid = schema
-      ? validateDraft({ ...schema, fields }, draft, limits, liveAvailability)
+      ? validateDraft(
+          { ...schema, fields },
+          draft,
+          limits,
+          liveAvailability,
+          now.before.member_capabilities,
+        )
       : {};
     const errors = Object.entries({ ...invalid, ...rawErrors[key] }).filter(([n]) => isKept(n));
     const changed = [...listed].filter((name) => isKept(name) && differs(name, values[name]));

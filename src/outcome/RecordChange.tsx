@@ -193,6 +193,7 @@ export function RecordChange(p: RecordChangeProps) {
         base={base}
         values={values}
         limits={before.limits}
+        memberCapabilities={before.member_capabilities}
         availability={live.availability ?? NO_AVAILABILITY}
         beforeAvailability={before.availability ?? NO_AVAILABILITY}
         derived={live.derived ?? NO_DERIVED}

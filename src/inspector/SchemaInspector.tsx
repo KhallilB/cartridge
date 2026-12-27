@@ -77,6 +77,7 @@ export interface SchemaInspectorProps {
   readonly outcome?: Outcome | null;
   /** Other records that change along with this one. */
   readonly shared?: RecordView["shared"];
+  readonly memberCapabilities?: RecordView["member_capabilities"];
   /** The record's own name; its kind is shown when this is missing. */
   readonly title?: string;
   readonly capabilities: readonly CapabilityDescriptor[];
@@ -193,6 +194,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       ...(p.derived !== undefined ? { derived: p.derived } : {}),
       outcome: p.outcome ?? null,
       shared: p.shared,
+      ...(p.memberCapabilities !== undefined ? { member_capabilities: p.memberCapabilities } : {}),
     },
     after: null,
     notes: [],
@@ -219,9 +221,10 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const updating = p.client !== undefined && (preview.status === "loading" || preview.updating);
   const refused = preview.status === "ready" && shown.error !== null;
   const isKept = (name: string) => preview.status === "failed" || isStillThere(shown, name);
+  const liveMemberCapabilities = shown.before.member_capabilities ?? p.memberCapabilities;
   const errors = Object.fromEntries(
     Object.entries({
-      ...validateDraft(shownSchema, draft, limits, liveAvailability),
+      ...validateDraft(shownSchema, draft, limits, liveAvailability, liveMemberCapabilities),
       ...rawErrs,
     }).filter(([name]) => isKept(name)),
   );

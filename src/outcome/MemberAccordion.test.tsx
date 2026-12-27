@@ -1388,4 +1388,117 @@ describe("MemberAccordion", () => {
     fireEvent.click(firstTrigger);
     expect(screen.getByLabelText<HTMLInputElement>("Address").value).toBe("0xZZZ");
   });
+
+  it("disables ↑, ↓, ×, and Add with resize_reason before preview when member_capabilities locks mutations", () => {
+    const orderList = (...nums: number[]): FieldValue => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const mutableSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        min_count: 1,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const baseFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    const reason = "Shared crew cannot be copied when free space is full.";
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: baseFields },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+        member_capabilities: {
+          can_add: false,
+          can_remove: false,
+          can_reorder: false,
+          resize_reason: reason,
+        },
+      },
+      after: null,
+      notes: [],
+      error: null,
+      edits: {},
+    };
+    const onChange = vi.fn();
+    render(
+      <RecordChange
+        schema={mutableSchema}
+        preview={preview}
+        failed={null}
+        values={baseFields}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={onChange}
+      />,
+    );
+
+    const addBtn = screen.getByRole<HTMLButtonElement>("button", { name: /Add member/i });
+    const moveUp = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*Navigator.* up/i,
+    });
+    const moveDown = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*Helmsman.* down/i,
+    });
+    const removeBtn = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Remove .*Helmsman/i,
+    });
+    expect(addBtn.disabled).toBe(true);
+    expect(moveUp.disabled).toBe(true);
+    expect(moveDown.disabled).toBe(true);
+    expect(removeBtn.disabled).toBe(true);
+
+    // Reason is shown once visibly and linked via aria-describedby.
+    expect(screen.getAllByText(reason)).toHaveLength(1);
+    for (const btn of [addBtn, moveUp, moveDown, removeBtn]) {
+      const descId = btn.getAttribute("aria-describedby");
+      expect(descId).toBeTruthy();
+      expect(document.getElementById(descId ?? "")?.textContent).toBe(reason);
+    }
+
+    // Alt+ArrowUp must not emit an order change when can_reorder is false.
+    fireEvent.keyDown(screen.getByRole("button", { name: /2\. Navigator/ }), {
+      key: "ArrowUp",
+      altKey: true,
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

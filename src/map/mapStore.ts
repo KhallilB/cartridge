@@ -94,6 +94,12 @@ export interface MapState {
   readonly review: Review | null;
   /** Someone in a suggestion is held, and not dropped yet. */
   readonly carried: boolean;
+  /** Whether a click on the map points at what is there, and never picks or moves it. */
+  readonly pointing: boolean;
+  /** Why pointing is unavailable on the open map, or null while pointing is allowed. */
+  readonly unpointableReason: string | null;
+  /** Bumped when "Ask about this" explicitly re-includes the picked chip in chat. */
+  readonly askSeq: number;
   /** Who on this map gets the keyboard, once they are there. It isn't a pick. */
   readonly shows: string | null;
   /** Whether a pointer rests on the map. */
@@ -161,6 +167,10 @@ export type MapAction =
   | { readonly type: "closeReview" }
   /** Whom it is about is in view now. */
   | { readonly type: "reviewShown" }
+  | { readonly type: "startPointing" }
+  | { readonly type: "stopPointing" }
+  | { readonly type: "setUnpointable"; readonly reason: string | null }
+  | { readonly type: "includePick" }
   | { readonly type: "over"; readonly on: boolean }
   | { readonly type: "near"; readonly on: boolean };
 
@@ -192,6 +202,9 @@ const CLOSED: MapState = {
   agentAway: false,
   review: null,
   carried: false,
+  pointing: false,
+  unpointableReason: null,
+  askSeq: 0,
   shows: null,
   over: false,
   near: false,
@@ -210,9 +223,10 @@ const withDrag = (state: MapState, drag: Drag | null): MapState =>
 /** The place of whoever is picked, while they can be moved. */
 export const freePlace = ({ place }: MapState) => (place && !place.locked ? place : null);
 
-/** Whether an agent must leave the map as it is: with unsaved changes, in a drag or a review. */
-export const mapBusy = ({ draft, drag, review }: MapState) =>
-  draft.length > 0 || drag !== null || review !== null;
+/** Whether an agent must leave the map as it is: with unsaved changes, in a drag or a review, or
+ * while you point. */
+export const mapBusy = ({ draft, drag, review, pointing }: MapState) =>
+  draft.length > 0 || drag !== null || review !== null || pointing;
 
 /** Writes the drag into the draft, once it is known which values that takes. */
 function finish(state: MapState): MapState {
@@ -245,6 +259,8 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         drag: null,
         showing: "after",
         review: null,
+        pointing: state.pointing,
+        askSeq: state.askSeq,
         full: state.full && action.mapId !== null,
         agentLook: state.agentLook,
         agentRecord: state.agentRecord,
@@ -412,6 +428,22 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
       if (!state.review?.bring) return state;
       return { ...state, review: { ...state.review, bring: undefined } };
     }
+    case "startPointing": {
+      if (state.pointing || state.unpointableReason !== null) return state;
+      // Someone who was dropped is only still being read.
+      const drag = state.drag?.dropped ? state.drag : null;
+      return { ...state, pointing: true, drag, agentDue: false };
+    }
+    case "stopPointing":
+      return state.pointing ? { ...state, pointing: false } : state;
+    case "setUnpointable": {
+      const pointing = action.reason !== null ? false : state.pointing;
+      return action.reason === state.unpointableReason && pointing === state.pointing
+        ? state
+        : { ...state, unpointableReason: action.reason, pointing };
+    }
+    case "includePick":
+      return { ...state, askSeq: state.askSeq + 1 };
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
     case "near":
@@ -421,8 +453,10 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
 }
 
 /** What Escape does next, one step for each press. Null when the panel is all that is left. */
-export function escapeStep({ drag, review, full, pick }: MapState): MapAction | null {
+export function escapeStep(state: MapState): MapAction | null {
+  const { drag, pointing, review, full, pick } = state;
   if (drag) return { type: "dragCancel" };
+  if (pointing) return { type: "stopPointing" };
   if (review) return { type: "closeReview" };
   if (full) return { type: "fill", full: false };
   return pick && { type: "clearPick" };

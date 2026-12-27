@@ -12,13 +12,15 @@ export interface MapMarksProps {
   readonly onPick: (mark: MapMark) => void;
   readonly onFocus: (mark: MapMark | null) => void;
   readonly onKeyDown: (e: KeyboardEvent) => void;
+  readonly onMenu?: (mark: MapMark, x: number, y: number, opener: HTMLElement) => void;
 }
 
 const describe = (words: string | undefined) => (words ? { "aria-description": words } : {});
+const isMenuKey = (e: KeyboardEvent) => e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 
 /** A button over each mark, for the keyboard and screen readers. The canvas draws what is seen. */
 export function MapMarks({ ref, marks, pickedKey, suggested, ...on }: MapMarksProps) {
-  const { onPick, onFocus, onKeyDown } = on;
+  const { onPick, onFocus, onKeyDown, onMenu } = on;
   const ordered = useMemo(() => inReadingOrder(marks), [marks]);
   return (
     <div ref={ref} className="crt-map-marks" onKeyDown={onKeyDown}>
@@ -33,6 +35,18 @@ export function MapMarks({ ref, marks, pickedKey, suggested, ...on }: MapMarksPr
           {...describe(suggested.get(markKey(mark)))}
           aria-pressed={markKey(mark) === pickedKey}
           onClick={() => onPick(mark)}
+          onContextMenu={(e) => {
+            if (!onMenu) return;
+            e.preventDefault();
+            onMenu(mark, e.clientX, e.clientY, e.currentTarget);
+          }}
+          onKeyDown={(e) => {
+            if (!onMenu || !isMenuKey(e)) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = e.currentTarget.getBoundingClientRect();
+            onMenu(mark, rect.left + rect.width / 2, rect.bottom, e.currentTarget);
+          }}
           onFocus={() => onFocus(mark)}
           onBlur={({ target }) => {
             // Leaving the window also blurs, but the focus is still here for when you come back.

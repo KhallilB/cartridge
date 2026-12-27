@@ -33,3 +33,9 @@ it("gives extra scroll padding when the sticky review footer carries an alert", 
     /scroll-padding-bottom:\s*168px;/,
   );
 });
+
+it("wraps the points bar on narrow panels so notices and remove buttons stay visible", () => {
+  const bar = rule(".crt-map-points");
+  expect(bar).toMatch(/flex-wrap: wrap;/);
+  expect(bar).not.toMatch(/white-space: nowrap;/);
+});

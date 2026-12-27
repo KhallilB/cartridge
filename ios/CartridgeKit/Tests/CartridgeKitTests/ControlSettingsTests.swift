@@ -91,6 +91,11 @@ private func settings(_ json: String) throws -> ControlSettings {
     let xbox = settings["Xbox One"]
     #expect(xbox.keys == ControllerMap.xbox.keys && xbox.actions == ControllerMap.xbox.actions)
   }
+
+  @Test func anOutOfRangeDeadZoneFallsBackToDefault() throws {
+    let settings = try settings(#"{"controllers": {"DualSense": {"deadZone": 1.5}, "Xbox One": {"deadZone": -0.2}}}"#)
+    #expect(settings["DualSense"].deadZone == 0.35 && settings["Xbox One"].deadZone == 0.35)
+  }
 }
 
 @MainActor @Suite struct ControlsKeeperTests {

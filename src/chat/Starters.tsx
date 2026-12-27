@@ -4,7 +4,7 @@ import type { MapMark } from "../map/look";
 import type { RecordRef } from "../outcome/model";
 import { previewEdits } from "../outcome/usePreview";
 import type { MapSource } from "./MapChip";
-import { startersFor } from "./starters";
+import { startersFor } from "./startersFor";
 
 const MOST = 3;
 

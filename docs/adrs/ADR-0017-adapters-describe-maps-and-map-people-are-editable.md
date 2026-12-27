@@ -44,7 +44,7 @@ Where the editor sits is a screen choice, not part of this commitment. The desig
 - Editing in place rules out adding or removing people.
 - `map_look` covers at most 128 by 128 squares a call, so a larger map is read in windows.
 - A replaced suggestion is stored as rejected, with the newer one's id in its reason. That text must stay readable.
-- Until [CRT-108](../../.waveboard/tasks/CRT-108.md), a replacement closes the old card even if the person had adjusted it. Those adjustments aren't offered back.
+- The runtime closes a replaced suggestion even if the person had adjusted it. If no message told the agent of that, the app keeps it waiting. Approving it then stages what is shown as a new proposal and rejects the newer one. This is kept in memory, so a restart loses the adjustments as it does any others.
 
 ## Soundness boundary
 - A square is only open or solid. Grass, water and other ground are not described.
@@ -66,7 +66,7 @@ Defends against the agent guessing who or where was meant after a pointed messag
 A supported game's maps are not a grid of squares, its people are not fixed-size entries that can be overwritten in place, or dragging, switching to full window or following on its largest map misses 95 in 100 frames under 16.7 ms.
 
 ## Adoption
-Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. The steps through CRT-103 are built, and so are the full window and Follow change of CRT-104, whose frames are still to be measured. So is CRT-105: a newer suggestion can replace an older one. So is CRT-106, which shows what the agent looks at and what it suggests, except that nobody can point yet. So is CRT-109: the chip, which sends who is picked and your changes on the map with a message, and the starters. The rest is not. It lands in this order, each step waiting on the one before, except that replacing a suggestion (5) waits only on CRT-099:
+Owned by `src-tauri/src/sdk/`, `src-tauri/src/runtime/`, `src-tauri/src/adapters/gen3/`, `src-tauri/profiles/` and `src/map/`. The steps through CRT-103 are built, and so are the full window and Follow change of CRT-104, whose frames are still to be measured. So is CRT-105: a newer suggestion can replace an older one. So is CRT-106, which shows what the agent looks at and what it suggests, except that nobody can point yet. So is CRT-109: the chip, which sends who is picked and your changes on the map with a message, and the starters. So is CRT-108: your changes and a suggestion no longer overwrite each other. The rest is not. It lands in this order, each step waiting on the one before, except that replacing a suggestion (5) waits only on CRT-099:
 
 1. Read a map: `map_look` ([CRT-097](../../.waveboard/tasks/CRT-097.md)), then names in Gen 3 ([CRT-112](../../.waveboard/tasks/CRT-112.md)), then its squares and marks ([CRT-113](../../.waveboard/tasks/CRT-113.md)), then sprites ([CRT-098](../../.waveboard/tasks/CRT-098.md)).
 2. Editable map people ([CRT-099](../../.waveboard/tasks/CRT-099.md)), then what a change to one reaches ([CRT-114](../../.waveboard/tasks/CRT-114.md)), then show it in the result ([CRT-120](../../.waveboard/tasks/CRT-120.md)).

@@ -94,6 +94,8 @@ export interface MapState {
   readonly pointing: boolean;
   /** Why pointing is unavailable on the open map, or null while pointing is allowed. */
   readonly unpointableReason: string | null;
+  /** Bumped when "Ask about this" explicitly re-includes the picked chip in chat. */
+  readonly askSeq: number;
   /** Who on this map gets the keyboard, once they are there. It isn't a pick. */
   readonly shows: string | null;
   /** Whether a pointer rests on the map. */
@@ -161,6 +163,7 @@ export type MapAction =
   | { readonly type: "startPointing" }
   | { readonly type: "stopPointing" }
   | { readonly type: "setUnpointable"; readonly reason: string | null }
+  | { readonly type: "includePick" }
   | { readonly type: "over"; readonly on: boolean }
   | { readonly type: "near"; readonly on: boolean };
 
@@ -193,6 +196,7 @@ const CLOSED: MapState = {
   review: null,
   pointing: false,
   unpointableReason: null,
+  askSeq: 0,
   shows: null,
   over: false,
   near: false,
@@ -248,6 +252,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         showing: "after",
         review: null,
         pointing: state.pointing,
+        askSeq: state.askSeq,
         full: state.full && action.mapId !== null,
         agentLook: state.agentLook,
         agentRecord: state.agentRecord,
@@ -421,6 +426,8 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         ? state
         : { ...state, unpointableReason: action.reason, pointing };
     }
+    case "includePick":
+      return { ...state, askSeq: state.askSeq + 1 };
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };
     case "near":

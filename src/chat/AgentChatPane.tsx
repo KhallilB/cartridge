@@ -334,7 +334,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
         const checked =
           activePoints.length > 0
             ? await checkPoints(activePoints, schemas, readMap)
-            : { attachments: [], refreshed: [], warnings: [] };
+            : { attachments: [], warnings: [] };
         return { about, checked };
       };
       let attachments = [...sent.attachments];

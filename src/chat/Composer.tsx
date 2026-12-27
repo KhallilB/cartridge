@@ -96,6 +96,11 @@ export function Composer(props: ComposerProps) {
     };
   }, []);
 
+  useEffect(() => {
+    const activeNums = new Set(points.flatMap((p) => ("n" in p && p.n ? [p.n] : [])));
+    litPoint.prune(activeNums);
+  }, [points]);
+
   const syncTextPoint = (text: string, caret: number | null) => {
     if (caret === null) return litPoint.set("text", null);
     const activeNums = new Set(points.flatMap((p) => ("n" in p && p.n ? [p.n] : [])));
@@ -284,7 +289,8 @@ export function Composer(props: ComposerProps) {
         onChange={(e) => {
           const text = e.target.value;
           onDraftChange((now) => ({ ...now, text }));
-          readMention(e.target.value, e.target.selectionStart);
+          readMention(text, e.target.selectionStart);
+          syncTextPoint(text, e.target.selectionStart);
         }}
         onSelect={(e) => {
           const { value, selectionStart } = e.currentTarget;

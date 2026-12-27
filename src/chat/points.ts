@@ -1,3 +1,4 @@
+import { parseErrorPayload } from "../ipc/contracts";
 import type { EntitySchema } from "../ipc/types";
 import { type MapLook, isOn, refKey } from "../map/look";
 import { MOST_POINTS, type MapPoint, pointMark, spotInWords } from "../map/points";
@@ -33,7 +34,6 @@ export function pointToSend(point: MapPoint, schemas: readonly EntitySchema[]): 
 
 export interface CheckedPoints {
   readonly attachments: readonly Attachment[];
-  readonly refreshed: readonly MapPoint[];
   readonly warnings: readonly string[];
 }
 
@@ -44,25 +44,28 @@ export async function checkPoints(
   readMap: (mapId: string) => Promise<MapLook>,
 ): Promise<CheckedPoints> {
   const attachments: Attachment[] = [];
-  const refreshed: MapPoint[] = [];
   const warnings: string[] = [];
-  const looks = new Map<string, MapLook | null>();
+  const looks = new Map<string, { readonly look: MapLook | null; readonly missing: boolean }>();
   const mapIds = [...new Set(points.map(({ mapId }) => mapId))];
   await Promise.all(
     mapIds.map(async (mapId) => {
       try {
-        looks.set(mapId, await readMap(mapId));
-      } catch {
-        looks.set(mapId, null);
+        looks.set(mapId, { look: await readMap(mapId), missing: false });
+      } catch (err) {
+        const missing = parseErrorPayload(err).code === "NOT_FOUND";
+        looks.set(mapId, { look: null, missing });
       }
     }),
   );
   for (const point of points) {
-    const look = looks.get(point.mapId) ?? null;
+    const entry = looks.get(point.mapId) ?? { look: null, missing: true };
+    const { look, missing } = entry;
     const label = point.name !== null ? plainName(point.name) : spotInWords(point);
     if (!look) {
       warnings.push(
-        `${pointMark(point.n)} ${label} on ${plainName(point.mapName)} wasn't sent because that map is gone.`,
+        missing
+          ? `${pointMark(point.n)} ${label} on ${plainName(point.mapName)} wasn't sent because that map is gone.`
+          : `${pointMark(point.n)} ${label} on ${plainName(point.mapName)} couldn't be checked, so it wasn't sent.`,
       );
       continue;
     }
@@ -81,7 +84,6 @@ export async function checkPoints(
         at: { x: found.x, y: found.y },
         name: found.name,
       };
-      refreshed.push(fresh);
       attachments.push(pointToSend(fresh, schemas));
       continue;
     }
@@ -91,11 +93,9 @@ export async function checkPoints(
       );
       continue;
     }
-    const fresh: MapPoint = { ...point, mapName: look.name };
-    refreshed.push(fresh);
-    attachments.push(pointToSend(fresh, schemas));
+    attachments.push(pointToSend({ ...point, mapName: look.name }, schemas));
   }
-  return { attachments, refreshed, warnings };
+  return { attachments, warnings };
 }
 
 /** The points of a second message under numbers that the first one doesn't have, and its text with

@@ -193,6 +193,16 @@ function createLitPoint() {
       now[source] = n;
       emit();
     },
+    prune(active: ReadonlySet<number>) {
+      let changed = false;
+      for (const source of ["uiHover", "uiFocus", "map", "text"] as const) {
+        if (now[source] !== null && !active.has(now[source])) {
+          now[source] = null;
+          changed = true;
+        }
+      }
+      if (changed) emit();
+    },
     clearAll() {
       if (now.uiHover === null && now.uiFocus === null && now.map === null && now.text === null)
         return;

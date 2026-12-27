@@ -1105,6 +1105,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isOther =
       next.review?.proposalId !== review?.proposalId || next.review?.person !== review?.person;
     // A press belongs to what it began as.
+    const stoppedPointing = next.pointing !== pointing && !next.pointing;
     if (next.pointing !== pointing) {
       press.end();
       if (!next.pointing) {
@@ -1115,7 +1116,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       }
     }
     ({ lit, follow, saved, discards, agentLook, agentDue, review, pointing } = next);
-    if (!pointing && cursor === null && areaDrag === null) draw();
+    if (stoppedPointing) draw();
     if (isOther) {
       press.cancel();
       refresh();
@@ -1304,9 +1305,9 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     },
     moveCursor([dx, dy]: readonly [number, number], extend: boolean) {
       if (!pointing) return false;
-      // Keep focus on the canvas so Enter commits at the cursor rather than an old mark button.
-      if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
+      // Read starting square before focusing canvas, which blurs any focused mark button.
       const base = initCursor();
+      if (document.activeElement !== canvas) canvas.focus({ preventScroll: true });
       if (extend) areaAnchor ??= base;
       else areaAnchor = null;
       cursor = clampSquare(mapSize(), { x: base.x + dx, y: base.y + dy });

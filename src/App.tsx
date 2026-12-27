@@ -421,15 +421,27 @@ export function App({
   const focusBoxWhenShown = useRef(false);
   const isBoxVisible = (isBoxShown || !layout.drawerOpen) && !showLibrary;
   useEffect(() => {
-    if (!isBoxVisible || !focusBoxWhenShown.current) return;
-    focusBoxWhenShown.current = false;
-    message.box.current?.focus();
-  }, [isBoxVisible, message]);
+    if (!focusBoxWhenShown.current) return;
+    if (isBoxVisible) {
+      focusBoxWhenShown.current = false;
+      message.box.current?.focus();
+    } else if (!discardQuestion.open) {
+      focusBoxWhenShown.current = false;
+    }
+  }, [isBoxVisible, discardQuestion.open, message]);
   const toMessage = () => {
     point.onChange(false);
     // Closing the panel over the message gives it the keyboard, unless it has to ask first.
     if (isBoxShown) message.box.current?.focus();
     else {
+      focusBoxWhenShown.current = true;
+      layout.closeDrawer();
+    }
+  };
+  const revealMessageForMenu = () => {
+    point.onChange(false);
+    // When already in view, MapContextMenu's finalFocus focuses the box after the menu closes.
+    if (!isBoxShown) {
       focusBoxWhenShown.current = true;
       layout.closeDrawer();
     }
@@ -642,7 +654,11 @@ export function App({
                       ? { label: isBoxShown ? "Done" : "Back to message", run: toMessage }
                       : undefined
                   }
-                  askAbout={isSetUp ? { run: toMessage, focusRef: message.box } : undefined}
+                  askAbout={
+                    isSetUp
+                      ? { reveal: revealMessageForMenu, focusRef: message.box, isBoxShown }
+                      : undefined
+                  }
                   agentWants={state.agentWants}
                   onBackElsewhere={openForAgent}
                   onLoadLatest={

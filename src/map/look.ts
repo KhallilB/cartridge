@@ -49,7 +49,8 @@ export interface MapLook {
 export type MapSize = Pick<MapLook, "width" | "height">;
 
 /** Whether a map has this square. */
-export const isOn = ({ width, height }: MapLook, { x, y }: Square) => x < width && y < height;
+export const isOn = ({ width, height }: MapLook, { x, y }: Square) =>
+  x >= 0 && y >= 0 && x < width && y < height;
 
 export const refKey = ({ schema_id, id }: RecordRef): string => `${schema_id}#${id}`;
 

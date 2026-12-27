@@ -850,10 +850,18 @@ describe("Areas, keyboard pointing, freshness, lighting, and Ask about this", ()
     box().setSelectionRange(5, 5);
     fireEvent.select(box());
     expect(barOne.hasAttribute("data-lit")).toBe(true);
+    // Deleting ① from the text while hovering chip ① clears stale lighting.
+    fireEvent.pointerEnter(chipOne);
+    fireEvent.change(box(), { target: { value: "Swap  and ②", selectionStart: 5 } });
+    expect(within(chat()).queryByRole("button", { name: /^Remove ①/ })).toBeNull();
+    // Bringing ① back (caret at end, away from ①) must not inherit stale lit state.
+    fireEvent.change(box(), { target: { value: "Swap ① and ②", selectionStart: 12 } });
+    const barReadded = button(/^Remove ①/, map());
+    expect(barReadded.hasAttribute("data-lit")).toBe(false);
   });
 
   it("asks about someone from the menu and moves to the message box", async () => {
-    await start();
+    const { prompts } = await start();
     const view = (document.querySelector(".crt-map-marks") as HTMLElement).style.transform;
     const [left = 0, top = 0, zoom = 1] = view.match(/-?[\d.]+/g)?.map(Number) ?? [];
     const onWarden = { clientX: left + 2.5 * zoom * 16, clientY: top + 4.5 * zoom * 16 };
@@ -866,6 +874,8 @@ describe("Areas, keyboard pointing, freshness, lighting, and Ask about this", ()
     // Right-click on MOSS WARDEN opens kbui Menu with "Ask about this".
     fireEvent.contextMenu(canvas(), onWarden);
     const askItem = await screen.findByRole("menuitem", { name: "Ask about this" });
+    // Let Base UI's rAF initialFocus move focus into the open menu before clicking.
+    await rest();
     fireEvent.click(askItem);
     await waitFor(() =>
       expect(document.querySelector(".crt-chat-picked-words")?.textContent).toBe(
@@ -873,24 +883,46 @@ describe("Areas, keyboard pointing, freshness, lighting, and Ask about this", ()
       ),
     );
     await waitFor(() => expect(document.activeElement).toBe(box()));
-    // Make an unsaved edit on MOSS WARDEN, then open menu on Person 3 via keyboard menu key.
+    // Dismissing the chip with × and choosing "Ask about this" on the same person restores the chip.
+    fireEvent.click(within(chat()).getByRole("button", { name: "Leave out MOSS WARDEN" }));
+    expect(document.querySelector(".crt-chat-picked-words")).toBeNull();
+    fireEvent.contextMenu(canvas(), onWarden);
+    const askAgain = await screen.findByRole("menuitem", { name: "Ask about this" });
+    await rest();
+    fireEvent.click(askAgain);
+    await waitFor(() =>
+      expect(document.querySelector(".crt-chat-picked-words")?.textContent).toBe(
+        "MOSS WARDEN · Lower Stair",
+      ),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(box()));
+    type("Check him");
+    send();
+    await waitFor(() => expect(prompts[0]).toContain(WARDEN));
+    await canSend();
+    // Make an unsaved edit on MOSS WARDEN, turn on Point, then open menu on Person 3 via menu key.
     await screen.findByRole("textbox", { name: "Across" });
     fireEvent.keyDown(canvas(), { key: "ArrowRight" });
     await screen.findByText("1 change, not saved", { selector: "output" });
+    point();
     const third = mark("Person 3");
     third.focus();
     fireEvent.keyDown(third, { key: "ContextMenu" });
     const askThird = await screen.findByRole("menuitem", { name: "Ask about this" });
+    await rest();
     fireEvent.click(askThird);
-    // Must ask about unsaved map changes first!
+    // Must ask about unsaved map changes first; Keep editing preserves both pick and pointing!
     const dialog = await screen.findByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Keep editing" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(document.querySelector(".crt-map-picked h3")?.textContent).toBe("MOSS WARDEN");
-    // Open again with Shift+F10 and discard edits: picks Person 3 and focuses message box.
+    expect(isPointing()).toBe(true);
+    // Open again with Shift+F10 and discard edits: picks Person 3, stops pointing, and focuses box.
     third.focus();
     fireEvent.keyDown(third, { key: "F10", shiftKey: true });
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Ask about this" }));
+    const askDiscard = await screen.findByRole("menuitem", { name: "Ask about this" });
+    await rest();
+    fireEvent.click(askDiscard);
     const confirmDialog = await screen.findByRole("dialog");
     fireEvent.click(within(confirmDialog).getByRole("button", { name: "Discard edits" }));
     await waitFor(() =>
@@ -899,6 +931,7 @@ describe("Areas, keyboard pointing, freshness, lighting, and Ask about this", ()
       ),
     );
     await waitFor(() => expect(document.activeElement).toBe(box()));
+    expect(isPointing()).toBe(false);
     // When built-in agent is not set up, "Ask about this" is not shown.
     cleanup();
     await start({ configured: false });

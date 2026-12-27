@@ -124,6 +124,7 @@ export function useMapPick(source: MapSource, store: MapStore | undefined): MapP
   const { client, projectId, headRev, schemas } = source;
   const mapId = useMapPart(store, (state) => state.mapId);
   const key = useMapPart(store, (state) => state.pick?.key ?? null);
+  const askSeq = useMapPart(store, (state) => state.askSeq);
   const [read, setRead] = useState<Read | null>(null);
   useEffect(() => {
     if (mapId === null) return;
@@ -138,11 +139,14 @@ export function useMapPick(source: MapSource, store: MapStore | undefined): MapP
   const subject = `${mapId} ${key}`;
   /** With nobody picked it is any map, as the agent can open another. */
   const toLeave = key === null ? "map" : subject;
-  const [leftOut, setLeftOut] = useState<string | null>(null);
-  const isLeftOut = leftOut === toLeave;
+  const [leftOut, setLeftOut] = useState<{
+    readonly of: string;
+    readonly at: number | null;
+  } | null>(null);
+  const isLeftOut = leftOut !== null && leftOut.of === toLeave && leftOut.at === askSeq;
   // Not while the map is closed, as nothing else is picked then.
   if (store && leftOut !== null && !isLeftOut) setLeftOut(null);
-  const leaveOut = useCallback(() => setLeftOut(toLeave), [toLeave]);
+  const leaveOut = useCallback(() => setLeftOut({ of: toLeave, at: askSeq }), [toLeave, askSeq]);
   /** Who was missing from a newer version than was read here. */
   const [gone, setGone] = useState<{ readonly read: Read; readonly subject: string } | null>(null);
   if (!store) return null;

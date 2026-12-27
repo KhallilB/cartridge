@@ -8,9 +8,11 @@ import { FAKE_PROJECT_ID, createFakeStudio } from "../testing/fakeStudio";
 
 /** The number on each marker of the last frame, and the square it is over. */
 let drawn: { n: string; x: number; y: number }[] = [];
+let clearCount = 0;
 
 beforeEach(() => {
   drawn = [];
+  clearCount = 0;
   window.innerWidth = 1440;
   vi.stubGlobal("localStorage", window.sessionStorage);
   localStorage.clear();
@@ -18,6 +20,7 @@ beforeEach(() => {
   stubStageSize(400, 300);
   const known: Record<string | symbol, unknown> = {
     clearRect: () => {
+      clearCount += 1;
       drawn = [];
     },
     // The number of how many share a square is smaller.
@@ -535,5 +538,34 @@ describe("Pointing on the map", () => {
     // Escape exits pointing.
     pressEscape();
     expect(isPointing()).toBe(false);
+  });
+
+  it("ignores clicks on the off-map canvas margin while pointing", async () => {
+    await start();
+    fireEvent.click(pointButton());
+    click(-2, 2);
+    click(14, 2);
+    click(2, -2);
+    click(2, 10);
+    expect(pointed()).toEqual([]);
+  });
+
+  it("starts keyboard pointing from a focused mark button rather than map center", async () => {
+    await start();
+    fireEvent.click(pointButton());
+    const warden = mark("MOSS WARDEN");
+    warden.focus();
+    fireEvent.keyDown(warden, { key: "ArrowRight" });
+    fireEvent.keyDown(canvas(), { key: "Enter" });
+    expect(pointed()).toEqual(["Remove ① 3 across, 4 down, Lower Stair"]);
+  });
+
+  it("does not repaint synchronously on unrelated mapStore dispatches when pointing is off", async () => {
+    await start();
+    await rest();
+    const before = clearCount;
+    fireEvent.pointerMove(canvas(), middleOf(6, 6));
+    fireEvent.pointerLeave(canvas());
+    expect(clearCount).toBe(before);
   });
 });

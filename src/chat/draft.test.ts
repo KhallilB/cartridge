@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import type { MapPoint } from "../map/points";
 import type { Attachment } from "./context";
 import { createDraftStore, isBoxInView, joinDrafts, mapPoints } from "./draft";
+import { checkPoints } from "./points";
 
 const bytes: Attachment = { kind: "bytes", start: 1, end: 2 };
 const draft = (text: string) => ({ text, attachments: [bytes] });
@@ -113,4 +114,21 @@ it("treats the message box as hidden while narrow full-window entrance keeps cen
   centre.style.zIndex = "";
   expect(isBoxInView(box)).toBe(true);
   document.body.innerHTML = "";
+});
+
+it("distinguishes a missing map from a failed map read in checkPoints warnings", async () => {
+  const missing = await checkPoints([at(1, 2)], [], async () => {
+    throw { code: "NOT_FOUND", message: "no such map" };
+  });
+  expect(missing.attachments).toEqual([]);
+  expect(missing.warnings).toEqual([
+    "① 2 across, 0 down on Deck wasn't sent because that map is gone.",
+  ]);
+  const busy = await checkPoints([at(2, 3)], [], async () => {
+    throw new Error("it took too long");
+  });
+  expect(busy.attachments).toEqual([]);
+  expect(busy.warnings).toEqual([
+    "② 3 across, 0 down on Deck couldn't be checked, so it wasn't sent.",
+  ]);
 });

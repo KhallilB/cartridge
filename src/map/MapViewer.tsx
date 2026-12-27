@@ -50,6 +50,7 @@ import {
   type MapLook,
   type MapMark,
   type Square,
+  isOn,
   markKey,
   nextMark,
   refKey,
@@ -180,8 +181,10 @@ export interface MapViewerProps {
   readonly pointsBack?: PointNoteProps["back"];
   /** Moves focus to the chat message box after picking from "Ask about this"; absent without built-in agent. */
   readonly askAbout?: {
-    readonly run: () => void;
+    /** Brings the chat box into view if covered; leaves focusing to the menu or dialog when already visible. */
+    readonly reveal: () => void;
     readonly focusRef: RefObject<HTMLTextAreaElement | null>;
+    readonly isBoxShown: boolean;
   };
   /** The pane the agent asked for after what it points to. */
   readonly agentWants?: AgentPane | null;
@@ -438,6 +441,8 @@ export function MapViewer({
     if (!points || !read) return;
     const keys = under.map(markKey);
     const known = keys.flatMap((key) => read.marks.find((mark) => markKey(mark) === key) ?? []);
+    // Ignore clicks on the off-map stage margin, while still allowing tall sprites above y = 0.
+    if (known.length === 0 && !isOn(read, at)) return;
     setLastPoint(pointAt(points, read, at, known, lastPoint, byPointer));
   };
   /** Marks a normalized area, or falls back to a single point when start and end match. */
@@ -454,18 +459,21 @@ export function MapViewer({
     : undefined;
   const onAskAbout = (mark: MapMark) => {
     if (!askAbout || mapId === null) return;
-    store.dispatch({ type: "stopPointing" });
     const key = markKey(mark);
     if (key === pickedKey) {
       edits.onStay();
+      store.dispatch({ type: "stopPointing" });
+      store.dispatch({ type: "includePick" });
       if (isReviewing) store.dispatch({ type: "closeReview" });
-      askAbout.run();
+      askAbout.reveal();
       return;
     }
     edits.onLeave(() => {
       store.dispatch({ type: "discard" });
+      store.dispatch({ type: "stopPointing" });
       store.dispatch({ type: "pick", pick: { mapId, key } });
-      askAbout.run();
+      store.dispatch({ type: "includePick" });
+      askAbout.reveal();
     }, askAbout.focusRef);
   };
   const onPick = (mark: MapMark, bring = false) => {
@@ -999,7 +1007,7 @@ export function MapViewer({
           target={menuTarget}
           onClose={() => setMenuTarget(null)}
           onAskAbout={onAskAbout}
-          focusTarget={askAbout.focusRef}
+          focusTarget={askAbout.isBoxShown ? askAbout.focusRef : undefined}
         />
       )}
     </section>

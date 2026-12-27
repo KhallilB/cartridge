@@ -509,7 +509,7 @@ fn map_free_space_error(field: &str, err: FreeSpaceError) -> AdapterError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
 
     use crate::adapters::gba_platform::{
@@ -524,10 +524,10 @@ mod tests {
         FieldValue, GameAdapter, PlatformAdapter, ScaledIntValue, StagedEdit,
     };
 
-    const FREE_START: usize = 0x1000;
-    const FREE_END: usize = 0x1400;
+    pub(crate) const FREE_START: usize = 0x1000;
+    pub(crate) const FREE_END: usize = 0x1400;
 
-    fn apply_patches(rom: &[u8], patches: &[BytePatch]) -> Vec<u8> {
+    pub(crate) fn apply_patches(rom: &[u8], patches: &[BytePatch]) -> Vec<u8> {
         let mut out = rom.to_vec();
         for patch in patches {
             out[patch.offset..patch.offset + patch.bytes.len()].copy_from_slice(&patch.bytes);
@@ -563,7 +563,9 @@ mod tests {
     /// Clean-room 6-trainer ROM with learnsets and optional `[[free_space]]` at `0x1000..0x1400`.
     /// T0: sentinel, T1: flags=0 (2 slots, 0x0800), T2: flags=3 (1 slot, 0x0900),
     /// T3: flags=1 (2 slots, 0x0940), T4: flags=0 (2 slots, 0x0980), T5: flags=2 (2 slots, 0x09A0).
-    fn upgrade_fixture(free_space: Vec<FreeSpaceRange>) -> (Vec<u8>, String, Gen3Adapter) {
+    pub(crate) fn upgrade_fixture(
+        free_space: Vec<FreeSpaceRange>,
+    ) -> (Vec<u8>, String, Gen3Adapter) {
         let (mut rom, base_adapter) = derived_practice_fixture();
         let mut profile = base_adapter.profile().clone();
         rom.resize(FREE_END, 0xFF);
@@ -641,7 +643,7 @@ mod tests {
         (rom, header.sha256, adapter)
     }
 
-    fn default_free_space() -> Vec<FreeSpaceRange> {
+    pub(crate) fn default_free_space() -> Vec<FreeSpaceRange> {
         vec![FreeSpaceRange {
             start: FREE_START,
             end: FREE_END,
@@ -1303,5 +1305,78 @@ mod tests {
             r4.fields.get("party_1_held_item"),
             Some(&FieldValue::U16(0))
         );
+    }
+
+    #[test]
+    fn shared_pointer_with_missing_or_full_free_space_omits_enable_action_and_refuses_in_place_mutation(
+    ) {
+        let cases: [(&str, Vec<FreeSpaceRange>); 2] = [
+            ("missing", Vec::new()),
+            (
+                "full",
+                vec![FreeSpaceRange {
+                    start: FREE_START,
+                    end: FREE_START + 32,
+                    fill_byte: 0xFF,
+                    guard_bytes: DEFAULT_FREE_SPACE_GUARD_BYTES,
+                }],
+            ),
+        ];
+
+        for (label, free_space) in cases {
+            let (mut rom, _sha, adapter) = upgrade_fixture(free_space);
+            let mut profile = adapter.profile().clone();
+            let t4 = 0x0400 + 4 * 40;
+            let shared_ptr = GBA_ROM_BASE_ADDR + 0x0800;
+            rom[t4 + 36..t4 + 40].copy_from_slice(&shared_ptr.to_le_bytes());
+            rom[0xBD] = compute_header_checksum(&rom);
+            let sha = GbaPlatformAdapter::new()
+                .probe_header(&rom)
+                .expect("probe")
+                .sha256;
+            profile.base_sha256 = sha.clone();
+            let adapter = Gen3Adapter::from_profile(profile).expect("rebuild shared adapter");
+            let base = base_prov(&rom, &sha);
+
+            let view = adapter
+                .view_entity_with_base(&rom, "trainers", &EntityId::from("1"), Some(base))
+                .expect("view shared trainer 1");
+            for field in ["party_0_held_item", "party_0_moves"] {
+                assert!(
+                    matches!(
+                        view.availability.get(field),
+                        Some(FieldAvailability::CanBeStored {
+                            enable_action: None,
+                            ..
+                        })
+                    ),
+                    "{label}: expected enable_action=None on shared {field}, got {:?}",
+                    view.availability.get(field)
+                );
+            }
+
+            let orig_shared_bytes = rom[0x0800..0x0810].to_vec();
+            for upgrade_field in ["party_has_items", "party_has_moves"] {
+                let err = adapter
+                    .stage_edit_with_base(
+                        &rom,
+                        &StagedEdit {
+                            schema_id: "trainers".into(),
+                            id: EntityId::from("1"),
+                            changes: BTreeMap::from([(
+                                upgrade_field.into(),
+                                FieldValue::Bool(true),
+                            )]),
+                        },
+                        Some(base),
+                    )
+                    .expect_err("shared upgrade without free space must refuse");
+                assert!(
+                    matches!(err, AdapterError::ConstraintViolation { .. }),
+                    "{label}: expected ConstraintViolation for {upgrade_field}, got {err:?}"
+                );
+            }
+            assert_eq!(&rom[0x0800..0x0810], orig_shared_bytes.as_slice());
+        }
     }
 }

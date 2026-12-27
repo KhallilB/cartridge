@@ -51,25 +51,27 @@ export function MapReview({ proposal, closeRef, takesFocus, onClose, ...card }: 
     const later = setTimeout(() => closeRef.current?.focus());
     return () => clearTimeout(later);
   }, [closeRef]);
+  const close = (
+    <Button
+      ref={closeRef}
+      size="sm"
+      variant="ghost"
+      onKeyDown={ignoreHeld}
+      onClick={() => onClose(null)}
+    >
+      ‹ Close review
+    </Button>
+  );
   return (
     <section className="crt-map-review" aria-label="Review">
-      <div>
-        <Button
-          ref={closeRef}
-          size="sm"
-          variant="ghost"
-          onKeyDown={ignoreHeld}
-          onClick={() => onClose(null)}
-        >
-          ‹ Close review
-        </Button>
-      </div>
+      {!proposal && close}
       {proposal && (
         <ReviewedOnMap.Provider value={null}>
           <ProposalCard
             {...card}
             key={id}
             proposal={proposal}
+            lead={close}
             onCommitted={(rev) => {
               wasDecidedHere.current = true;
               return onCommitted?.(rev);

@@ -477,7 +477,7 @@ describe("Adjusting a suggestion on the map", () => {
     await isAt("4,4", "9,6");
     const before = studio.calls.length;
     const approve = await (await inReview()).findByRole<HTMLButtonElement>("button", {
-      name: "Approve with edits",
+      name: "Approve 2 people with edits",
     });
     await waitFor(() => expect(approve.disabled).toBe(false));
     fireEvent.click(approve);
@@ -587,6 +587,33 @@ describe("Adjusting a suggestion on the map", () => {
     expect(screen.getByText("The review closed.")).toBeTruthy();
     expect(screen.queryByText(/not saved/)).toBeNull();
     expect(mark("MOSS WARDEN, 2 across, 4 down")).toBeTruthy();
+  });
+
+  it("leaves an outline where it is while it is being saved", async () => {
+    let save = () => {};
+    const { suggest } = await start(async (name, _params, usual) => {
+      if (name === "changes_commit")
+        await new Promise<void>((done) => {
+          save = done;
+        });
+      return usual();
+    });
+    await suggest("lower:1", { x: 4 });
+    await isAt("4,4");
+    await click(4, 4);
+    const approve = (await inReview()).getByRole<HTMLButtonElement>("button", { name: "Approve" });
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
+    await rest();
+    await grab([4, 4], [6, 6]);
+    await isAt("4,4");
+    press("pointerUp", [6, 6]);
+    act(() => canvas().focus());
+    // Not taken, so the key isn't used up either.
+    expect(key("ArrowRight")).toBe(true);
+    await isAt("4,4");
+    await act(async () => save());
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across, 4 down")).toBeTruthy());
   });
 
   it("lets go of a drag when another review opens meanwhile", async () => {

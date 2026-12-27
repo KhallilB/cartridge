@@ -550,3 +550,64 @@ describe("A review on the map", () => {
     expect(screen.queryByText("Reviewing on the map")).toBeNull();
   });
 });
+
+describe("A suggestion for several people", () => {
+  type Edit = readonly [id: string, fields: Fields, schema?: string];
+  /** Three on two maps, of whom two have the same fight, which changes too. */
+  const THREE: readonly Edit[] = [
+    ["lower:1", { x: 4 }],
+    ["lower:2", { x: 10 }],
+    ["hold:1", { x: 4 }],
+    ["0", { level: 30 }, "enemies"],
+  ];
+  const suggestAll = ({ outside }: Awaited<ReturnType<typeof start>>, edits = THREE) =>
+    outside("entity_batch_propose", {
+      edits: edits.map(([entity_id, fields, schema_id = "people"]) => ({
+        schema_id,
+        entity_id,
+        fields: Object.fromEntries(
+          Object.entries(fields).map(([name, value]) => [name, { kind: "u8", value }]),
+        ),
+      })),
+    });
+  const [MOSS] = ["People lower:1"];
+
+  it("folds after three people", async () => {
+    // The fight is theirs, so it isn't a fourth.
+    const studio = await start();
+    await suggestAll(studio);
+    const names = () => chat().queryAllByRole("heading", { level: 5 });
+    await waitFor(() => expect(names()).toHaveLength(4));
+    expect(chat().queryByRole("button", { name: /^Show \d/ })).toBeNull();
+    await suggestAll(studio, [...THREE, ["lower:3", { x: 9 }]]);
+    const more = await chat().findByRole("button", { name: "Show 1 more person" });
+    expect(names()).toHaveLength(8);
+    fireEvent.click(more);
+    expect(names()).toHaveLength(9);
+    expect(more.textContent).toBe("Show fewer people");
+    expect(chat().getByRole("button", { name: "Approve 4 people" })).toBeTruthy();
+  });
+
+  it("counts in its title as on its button, and names someone it is all about", async () => {
+    const studio = await start();
+    await suggestAll(studio);
+    await chat().findByRole("button", { name: "Approve 3 people" });
+    // Four records, as one of them is behind two of these.
+    const card = chat().getByRole("article", { name: "Suggestion for 3 people" });
+    expect(within(card).getByRole("heading", { level: 4 }).textContent).toBe("3 people");
+    await suggestAll(studio, [THREE[0] as Edit, THREE[3] as Edit]);
+    expect(await chat().findByRole("article", { name: `Suggestion for ${MOSS}` })).toBeTruthy();
+    await suggestAll(studio, [...THREE.slice(0, 2), ["1", { level: 31 }, "enemies"]]);
+    const all = { name: "Suggestion for 2 people and 1 record" };
+    expect(await chat().findByRole("article", all)).toBeTruthy();
+    expect(chat().getByRole("button", { name: "Approve 2 people and 1 record" })).toBeTruthy();
+  });
+
+  it("calls a closed suggestion what its card called it", async () => {
+    const studio = await start();
+    const id = await suggestAll(studio);
+    await chat().findByRole("article", { name: "Suggestion for 3 people" });
+    await studio.settle("reject", id);
+    expect(await chat().findByText("Suggestion for 3 people rejected")).toBeTruthy();
+  });
+});

@@ -793,4 +793,66 @@ describe("Cross-record jump with return stack", () => {
     expect(rebased.values.gear).toEqual({ kind: "u16", value: 42 });
     expect([...rebased.dirtyFields].sort()).toEqual(["gear", "has_gear"]);
   });
+
+  it("reports the active jumped RecordRef via onJumpedChange on jump and null on return", async () => {
+    const onJumpedChange = vi.fn();
+    const selfSchema: EntitySchema = {
+      id: "nodes",
+      label: "Nodes",
+      fields: [
+        {
+          name: "next",
+          label: "Next",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 10, readonly: false },
+          display: { ...BASE_DISPLAY, link_schema: "nodes" },
+        },
+      ],
+    };
+    const selfClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, entity_id } = params as Record<string, unknown>;
+        if (command === "change_preview" || command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        return {
+          project_id,
+          rev,
+          record: {
+            schema_id: "nodes",
+            id: String(entity_id),
+            fields: { next: { kind: "u16", value: 1 } },
+          },
+          names: {},
+          limits: {},
+        };
+      },
+    };
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt(1), schemas: [selfSchema] }}
+        schema={selfSchema}
+        entityId="0"
+        client={selfClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onJumpedChange={onJumpedChange}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Node 0"
+      />,
+    );
+    await settle();
+    fireEvent.click(screen.getByRole("button", { name: "Open 1" }));
+    await settle();
+    expect(onJumpedChange).toHaveBeenLastCalledWith({ schema_id: "nodes", id: "1" });
+    fireEvent.click(screen.getByRole("button", { name: /Back to Node 0/ }));
+    await settle();
+    expect(onJumpedChange).toHaveBeenLastCalledWith(null);
+  });
 });

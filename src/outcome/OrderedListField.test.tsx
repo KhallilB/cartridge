@@ -416,4 +416,36 @@ describe("OrderedListField", () => {
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add" }));
     });
   });
+
+  it("renders editable controls for scaled_int and pointer list items", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u8", raw_max: 255, display_max: 31 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={scaledList}
+        value={{ kind: "list", value: [{ kind: "scaled_int", value: { display: 10, raw: 83 } }] }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const box = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    expect(box.value).toBe("10");
+    fireEvent.change(box, { target: { value: "20" } });
+    fireEvent.blur(box);
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [{ kind: "scaled_int", value: { display: 20 } }],
+    });
+  });
 });

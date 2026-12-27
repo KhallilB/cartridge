@@ -1,6 +1,7 @@
 import { Button, Input, NumberField, Select, Switch } from "@kb.ui/react";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { formatFieldValue } from "../approvals/model";
+import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import {
   type FieldValue,
   NUMBER_RANGE,
@@ -310,6 +311,33 @@ export function OrderedListField(p: OrderedListFieldProps) {
           readOnly={isReadOnly}
           disabled={isReadOnly}
           onCheckedChange={(v) => replaceAt(index, { kind: "bool", value: v })}
+        />
+      );
+    }
+    if (
+      itemType.kind === "scaled_int" ||
+      itemType.kind === "bitset" ||
+      itemType.kind === "pointer" ||
+      itemType.kind === "bytes" ||
+      itemType.kind === "entity_ref"
+    ) {
+      const itemField: FieldDescriptor = {
+        name: `${field.name}_${index}`,
+        label: itemLabel,
+        field_type: itemType,
+        constraints: {
+          min: spec.item_constraints?.min ?? null,
+          max: spec.item_constraints?.max ?? null,
+          readonly: isReadOnly,
+        },
+      };
+      const Renderer = FIELD_RENDERERS[itemType.kind];
+      return (
+        <Renderer
+          field={itemField}
+          value={item}
+          readOnly={isReadOnly}
+          onChange={(nextVal) => replaceAt(index, nextVal)}
         />
       );
     }

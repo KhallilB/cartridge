@@ -59,7 +59,7 @@ export function SelectedRecord({
   readonly onBeforeCommit: EditGuard["onBeforeCommit"];
   /** Guards returning from a jumped child record when that child has unsaved edits. */
   readonly onLeaveCurrent?: (run: () => void) => void;
-  readonly onJumpedChange?: (jumped: boolean) => void;
+  readonly onJumpedChange?: (target: RecordRef | null) => void;
   /** Incremented by the host when re-selecting the root record to clear any jump stack. */
   readonly resetToken?: number;
   readonly onNotify: (notice: InspectorNotice) => void;
@@ -104,11 +104,16 @@ export function SelectedRecord({
   const activeTitle = jumpedTarget ? jumpedTarget.title : title;
   const entityKey = `${projectId}:${activeSchema.id}:${activeEntityId}`;
 
-  const isJumped = jumpedTarget !== null;
+  const jumpedSchemaId = jumpedTarget?.schemaId ?? null;
+  const jumpedEntityId = jumpedTarget?.entityId ?? null;
   useEffect(() => {
-    onJumpedChange?.(isJumped);
-    return () => onJumpedChange?.(false);
-  }, [onJumpedChange, isJumped]);
+    onJumpedChange?.(
+      jumpedSchemaId !== null && jumpedEntityId !== null
+        ? { schema_id: jumpedSchemaId, id: jumpedEntityId }
+        : null,
+    );
+    return () => onJumpedChange?.(null);
+  }, [onJumpedChange, jumpedSchemaId, jumpedEntityId]);
 
   const hasStashedDirty = jumpStack.some((frame) => frame.draft.dirtyFields.size > 0);
   useEffect(() => {

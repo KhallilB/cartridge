@@ -513,6 +513,50 @@ fn copy_packed_bits(mf: &MemberField, src: &[u8], dst: &mut [u8]) {
     dst[..n].copy_from_slice(&merged.to_le_bytes()[..n]);
 }
 
+fn build_default_list_items(
+    mf: &MemberField,
+    learned: Option<&[u16]>,
+    min_len: usize,
+    max_len: usize,
+) -> Result<Vec<u32>, AdapterError> {
+    let target_min = min_len.min(max_len);
+    let mut items: Vec<u32> = learned
+        .map(|ms| {
+            let mut out = Vec::new();
+            for &m in ms {
+                let v = u32::from(m);
+                if mf.empty_value == Some(i64::from(v)) {
+                    continue;
+                }
+                if mf.unique && out.contains(&v) {
+                    continue;
+                }
+                out.push(v);
+                if out.len() == max_len {
+                    break;
+                }
+            }
+            out
+        })
+        .unwrap_or_default();
+    if items.len() < target_min {
+        let needed = if mf.unique {
+            target_min.saturating_add(items.len())
+        } else {
+            target_min
+        };
+        for val in fallback_list_items(mf, needed)? {
+            if items.len() >= target_min {
+                break;
+            }
+            if !mf.unique || !items.contains(&val) {
+                items.push(val);
+            }
+        }
+    }
+    Ok(items)
+}
+
 fn write_list_items(
     buf: &mut [u8],
     base_off: usize,
@@ -729,16 +773,13 @@ fn fill_member_defaults(
                     .as_ref()
                     .and_then(|d| d.custom_moves_field.as_deref())
                     == Some(field_name.as_str());
-                if is_moves_field {
-                    if let Some(moves) = default_moves.as_ref().filter(|m| !m.is_empty()) {
-                        let items: Vec<u32> =
-                            moves.iter().take(max_len).map(|&m| u32::from(m)).collect();
-                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
-                        continue;
-                    }
-                }
-                let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                write_list_items(new_buf, base_off, item_len, max_len, empty_val, &fallback)?;
+                let learned = if is_moves_field {
+                    default_moves.as_deref()
+                } else {
+                    None
+                };
+                let items = build_default_list_items(mf, learned, min_len, max_len)?;
+                write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
             }
             continue;
         }
@@ -767,23 +808,11 @@ fn fill_member_defaults(
                     }
                     continue;
                 }
-                if let Some(move_ids) = default_moves.as_ref().filter(|m| !m.is_empty()) {
-                    let items: Vec<u32> = move_ids
-                        .iter()
-                        .take(max_len)
-                        .map(|&m| u32::from(m))
-                        .collect();
+                let min_len = mf.min_len.unwrap_or(0);
+                let items =
+                    build_default_list_items(mf, default_moves.as_deref(), min_len, max_len)?;
+                if !items.is_empty() || empty_val != 0 {
                     write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
-                } else {
-                    let min_len = mf.min_len.unwrap_or(0);
-                    if min_len > 0 {
-                        let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                        write_list_items(
-                            new_buf, base_off, item_len, max_len, empty_val, &fallback,
-                        )?;
-                    } else if empty_val != 0 {
-                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
-                    }
                 }
             }
         }
@@ -3023,5 +3052,28 @@ pub(crate) mod tests {
         let mut buf = [0u8; 2];
         super::write_list_items(&mut buf, 0, 1, 2, 0, &items).expect("write signed defaults");
         assert_eq!(buf, [(-4i8) as u8, (-3i8) as u8]);
+    }
+
+    #[test]
+    fn build_default_list_items_supplements_short_learned_moves_to_min_len() {
+        let mf: super::MemberField = toml::from_str(
+            r#"
+            name = "moves"
+            label = "Moves"
+            kind = "list"
+            length = 8
+            item_kind = "u16"
+            item_length = 2
+            item_min = 1
+            item_max = 10
+            min_len = 2
+            max_len = 4
+            empty_value = 0
+            unique = true
+            "#,
+        )
+        .expect("parse moves field");
+        let items = super::build_default_list_items(&mf, Some(&[1]), 2, 4).expect("supplement");
+        assert_eq!(items, vec![1, 2]);
     }
 }

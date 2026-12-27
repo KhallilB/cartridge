@@ -1330,3 +1330,72 @@ impl GameAdapter for DungeonAdapter {
         Ok(patches)
     }
 }
+
+#[tokio::test]
+async fn preview_reverse_usage_stays_within_budget_and_degrades_on_broken_table() {
+    use std::time::Instant;
+
+    use crate::adapters::gba_platform::GbaPlatformAdapter;
+    use crate::adapters::gen3::reverse_usage::tests::build_large_usage_fixture;
+    use crate::adapters::gen3_engine::Gen3Adapter;
+    use crate::sdk::PlatformAdapter;
+
+    let (rom, adapter, facility_at) = build_large_usage_fixture();
+    let studio = Studio::open("preview-reverse-usage", &rom, Arc::new(adapter)).await;
+
+    let start = Instant::now();
+    let res = studio
+        .preview(json!([u8_edit("species", "1", "base_hp", 99)]))
+        .await;
+    let elapsed = start.elapsed();
+
+    let rec = &res["records"][0];
+    assert_eq!(
+        rec["before"]["shared"]["text"],
+        "Used by 214 trainers, 177 facility sets"
+    );
+    assert_eq!(
+        rec["after"]["shared"]["text"],
+        "Used by 214 trainers, 177 facility sets"
+    );
+    assert_eq!(
+        rec["before"]["shared"]["records"]
+            .as_array()
+            .expect("records")
+            .len(),
+        391
+    );
+    assert!(
+        elapsed.as_millis() < 150,
+        "change_preview with reverse usage took {} ms (budget 150 ms)",
+        elapsed.as_millis()
+    );
+
+    // Corrupt facility_sets on a fresh ROM so its shape_check fails; preview still works and omits it.
+    let (mut broken_rom, base_adapter, _) = build_large_usage_fixture();
+    broken_rom[facility_at..facility_at + 2].copy_from_slice(&999u16.to_le_bytes());
+    let mut profile = base_adapter.profile().clone();
+    profile.base_sha256 = GbaPlatformAdapter
+        .probe_header(&broken_rom)
+        .expect("header")
+        .sha256;
+    let broken_adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+    let broken_studio = Studio::open(
+        "preview-reverse-usage-degraded",
+        &broken_rom,
+        Arc::new(broken_adapter),
+    )
+    .await;
+
+    let degraded = broken_studio
+        .preview(json!([u8_edit("species", "1", "base_hp", 99)]))
+        .await;
+    assert_eq!(
+        degraded["records"][0]["before"]["shared"]["text"],
+        "Used by 214 trainers"
+    );
+    assert_eq!(
+        degraded["records"][0]["after"]["shared"]["text"],
+        "Used by 214 trainers"
+    );
+}

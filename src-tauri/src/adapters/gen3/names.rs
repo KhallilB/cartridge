@@ -61,6 +61,14 @@ impl NameLookupTable {
         }
     }
 
+    /// Resolves one 0-based index to its target ID in the ROM, or `None` if out of bounds.
+    pub(crate) fn lookup_id(&self, rom: &[u8], index: u32) -> Option<u32> {
+        let idx = usize::try_from(index).ok().filter(|&i| i < self.count)?;
+        let start = self.offset.checked_add(idx.checked_mul(self.stride)?)?;
+        let end = start.checked_add(self.id_length)?;
+        self.read_target_id(rom.get(start..end)?)
+    }
+
     fn checked<'a>(&self, rom: &'a [u8], target_count: usize) -> Result<&'a [u8], AdapterError> {
         let bytes = self
             .end(rom.len())

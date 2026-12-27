@@ -7,7 +7,9 @@ use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3_engine::{
     gba_ptr_to_offset, ProfileFieldKind, ProfileLoadError, TableDescriptor,
 };
-use crate::sdk::{DerivedListItem, DerivedValue, EntityRecord, FieldValue, ValueOrigin};
+use crate::sdk::{
+    DerivedListItem, DerivedValue, EntityId, EntityRecord, FieldValue, RecordRef, ValueOrigin,
+};
 
 /// Derives a per-selected-bit integer share computed as `total / popcount`.
 #[derive(Debug, Clone, Deserialize)]
@@ -139,6 +141,13 @@ pub struct TableDerivedConfig {
     pub move_names: String,
     pub species_stats: SpeciesStatsTable,
     pub learnsets: LearnsetsTable,
+    /// Optional schema IDs for clickable cross-record links on derived traits and default moves.
+    #[serde(default)]
+    pub species_schema: Option<String>,
+    #[serde(default)]
+    pub learnsets_schema: Option<String>,
+    #[serde(default)]
+    pub moves_schema: Option<String>,
 }
 
 /// Read-only species stats table metadata used for ability and gender derivation.
@@ -165,6 +174,7 @@ pub(crate) fn validate_derived(
     tid: &str,
     table: &TableDescriptor,
     cfg: &TableDerivedConfig,
+    all_tables: &BTreeMap<String, TableDescriptor>,
     name_lists: &BTreeMap<String, NameListConfig>,
     rom_size: usize,
 ) -> Result<(), ProfileLoadError> {
@@ -278,6 +288,19 @@ pub(crate) fn validate_derived(
             "table '{tid}' derived learnsets table exceeds rom_size {rom_size}"
         )));
     }
+    for (label, schema_id) in [
+        ("species_schema", cfg.species_schema.as_deref()),
+        ("learnsets_schema", cfg.learnsets_schema.as_deref()),
+        ("moves_schema", cfg.moves_schema.as_deref()),
+    ] {
+        if let Some(id) = schema_id {
+            if !all_tables.contains_key(id) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' derived {label} uses unknown table '{id}'"
+                )));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -292,6 +315,9 @@ pub(crate) struct DerivedReader<'a> {
     move_names: Option<NameReader<'a>>,
     species_stats: Option<SpeciesStatsReader<'a>>,
     learnsets: Option<LearnsetsReader<'a>>,
+    species_schema: Option<&'a str>,
+    learnsets_schema: Option<&'a str>,
+    moves_schema: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -478,6 +504,7 @@ impl<'a> DerivedReader<'a> {
         members: &'a MembersConfig,
         cfg: &'a TableDerivedConfig,
         name_lists: &'a BTreeMap<String, NameListConfig>,
+        table_enabled: impl Fn(&str) -> bool,
     ) -> Self {
         let open_list = |id: &str| NameReader::open(rom, name_lists.get(id)?).ok();
         let species_names = open_list(&cfg.species_names);
@@ -494,6 +521,8 @@ impl<'a> DerivedReader<'a> {
             &cfg.learnsets,
             declared_name_count(name_lists, &cfg.move_names),
         );
+        let enabled_schema =
+            |opt: &'a Option<String>| opt.as_deref().filter(|id| table_enabled(id));
         Self {
             table,
             members,
@@ -504,6 +533,9 @@ impl<'a> DerivedReader<'a> {
             move_names,
             species_stats,
             learnsets,
+            species_schema: enabled_schema(&cfg.species_schema),
+            learnsets_schema: enabled_schema(&cfg.learnsets_schema),
+            moves_schema: enabled_schema(&cfg.moves_schema),
         }
     }
 
@@ -599,6 +631,20 @@ impl<'a> DerivedReader<'a> {
                 }
             }
 
+            let species_record_origin = self.species_schema.map(|schema_id| {
+                let label = self
+                    .species_names
+                    .and_then(|n| n.shown(u32::from(species)))
+                    .unwrap_or_else(|| format!("#{species}"));
+                ValueOrigin::Record {
+                    record: RecordRef {
+                        schema_id: schema_id.to_owned(),
+                        id: EntityId::from(species.to_string()),
+                    },
+                    label,
+                }
+            });
+
             if let Some((gender_ratio, ability_1, ability_2)) =
                 self.species_stats.and_then(|stats| stats.entry(species))
             {
@@ -616,6 +662,10 @@ impl<'a> DerivedReader<'a> {
                             } else {
                                 "Normal trainers always use this species's first ability slot in vanilla battles."
                             };
+                            let mut decided_by = vec![species_origin.clone()];
+                            if let Some(origin) = species_record_origin.clone() {
+                                decided_by.push(origin);
+                            }
                             out.push(DerivedValue {
                                 id: self.members.field_name(slot, "ability"),
                                 label: "Ability".into(),
@@ -624,14 +674,14 @@ impl<'a> DerivedReader<'a> {
                                 member: Some(slot),
                                 group: Some("Traits".into()),
                                 reason: reason.into(),
-                                decided_by: vec![species_origin.clone()],
+                                decided_by,
                             });
                         }
                     }
                 }
 
                 let fixed_gender = matches!(gender_ratio, 0 | 254 | 255);
-                let gender_decided_by = if fixed_gender {
+                let mut gender_decided_by = if fixed_gender {
                     vec![species_origin.clone()]
                 } else {
                     vec![
@@ -640,6 +690,9 @@ impl<'a> DerivedReader<'a> {
                         species_origin.clone(),
                     ]
                 };
+                if let Some(origin) = species_record_origin {
+                    gender_decided_by.push(origin);
+                }
                 let gender_reason = if fixed_gender {
                     "Fixed by the species's gender ratio."
                 } else {
@@ -671,7 +724,10 @@ impl<'a> DerivedReader<'a> {
                                 Some(DerivedListItem {
                                     text: moves_reader.shown(u32::from(id))?,
                                     detail: None,
-                                    target: None,
+                                    target: self.moves_schema.map(|schema_id| RecordRef {
+                                        schema_id: schema_id.to_owned(),
+                                        id: EntityId::from(id.to_string()),
+                                    }),
                                 })
                             })
                             .collect();
@@ -686,6 +742,23 @@ impl<'a> DerivedReader<'a> {
                                     .join(", ")
                             };
                             let level_origin = self.member_origin(slot, &self.cfg.level_field);
+                            let mut decided_by = vec![species_origin, level_origin];
+                            if let Some(schema_id) = self.learnsets_schema {
+                                let label = self
+                                    .species_names
+                                    .and_then(|n| n.shown(u32::from(species)))
+                                    .map_or_else(
+                                        || format!("#{species} learnset"),
+                                        |name| format!("{name} learnset"),
+                                    );
+                                decided_by.push(ValueOrigin::Record {
+                                    record: RecordRef {
+                                        schema_id: schema_id.to_owned(),
+                                        id: EntityId::from(species.to_string()),
+                                    },
+                                    label,
+                                });
+                            }
                             out.push(DerivedValue {
                                 id: self.members.field_name(slot, "default_moves"),
                                 label: "Default moves".into(),
@@ -694,7 +767,7 @@ impl<'a> DerivedReader<'a> {
                                 member: Some(slot),
                                 group: Some("Moves".into()),
                                 reason: "Uses the last 4 level-up moves up to this level because this layout does not store custom moves.".into(),
-                                decided_by: vec![species_origin, level_origin],
+                                decided_by,
                             });
                         }
                     }
@@ -951,6 +1024,9 @@ pub(crate) mod tests {
                 offset: LEARNSETS_PTR_AT,
                 count: 3,
             },
+            species_schema: None,
+            learnsets_schema: None,
+            moves_schema: None,
         });
 
         let adapter = Gen3Adapter::from_profile(profile).expect("build derived adapter");

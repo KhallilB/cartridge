@@ -31,7 +31,7 @@ fields = [
   { name = "trainer_class", label = "Class", names = "trainer_classes", kind = "u8", offset = 1, length = 1, max = 65, group = "In battle" },
   { name = "trainer_pic", label = "Picture", names = "trainer_pictures", picture = "trainers", kind = "u8", offset = 3, length = 1, max = 92, group = "In battle" },
   # struct Trainer.items[4] (+0x10..+0x18), doubleBattle (+0x18), aiFlags (+0x1C..+0x20)
-  { name = "items", label = "Bag items", short_label = "Bag items", kind = "list", offset = 16, item_kind = "u16", item_length = 2, min_len = 0, max_len = 4, item_min = 1, item_max = 376, empty_value = 0, names = "items", group = "In battle" },
+  { name = "items", label = "Bag items", short_label = "Bag items", kind = "list", offset = 16, item_kind = "u16", item_length = 2, min_len = 0, max_len = 4, item_min = 1, item_max = 376, empty_value = 0, names = "items", link_schema = "items", group = "In battle" },
   { name = "double_battle", label = "Double battle", kind = "bool", offset = 24, length = 1, group = "In battle" },
   # include/constants/battle_ai.h (AI_SCRIPT_* bit indices)
   { name = "ai_flags", label = "Battle AI", short_label = "AI flags", kind = "bitset", offset = 28, length = 4, group = "In battle", flags = [
@@ -105,6 +105,7 @@ min = 1
 max = 411
 names = "species"
 picture = "species"
+link_schema = "species"
 
 [[tables.trainers.members.fields]]
 name = "lvl"
@@ -131,6 +132,7 @@ item_max = 354
 empty_value = 0
 gapless = true
 names = "moves"
+link_schema = "moves"
 missing_state = "can_be_stored"
 missing_reason = "This layout uses default level-up moves; storing custom moves needs the custom-moves layout."
 
@@ -144,6 +146,7 @@ length = 2
 min = 0
 max = 376
 names = "items"
+link_schema = "items"
 missing_state = "can_be_stored"
 missing_reason = "This layout does not store held items yet."
 
@@ -198,6 +201,9 @@ ability_names = "abilities"
 move_names = "moves"
 species_stats = { offset = 0x3203CC, stride = 28, count = 412, gender_ratio_offset = 16, ability_1_offset = 22, ability_2_offset = 23 }
 learnsets = { offset = 0x32937C, count = 412 }
+species_schema = "species"
+learnsets_schema = "learnsets"
+moves_schema = "moves"
 
 [tables.trainers.outcome]
 picture = "trainer_pic"
@@ -217,8 +223,8 @@ offset = 0x5D97BC
 record_size = 14
 count = 882
 fields = [
-  { name = "species", label = "Species", short_label = "Species", kind = "u16", offset = 0, length = 2, min = 1, max = 411, names = "species", picture = "species", group = "Set" },
-  { name = "moves", label = "Moves", short_label = "Moves", kind = "list", offset = 2, item_kind = "u16", item_length = 2, min_len = 1, max_len = 4, item_min = 1, item_max = 354, empty_value = 0, gapless = true, names = "moves", group = "Set" },
+  { name = "species", label = "Species", short_label = "Species", kind = "u16", offset = 0, length = 2, min = 1, max = 411, names = "species", picture = "species", link_schema = "species", group = "Set" },
+  { name = "moves", label = "Moves", short_label = "Moves", kind = "list", offset = 2, item_kind = "u16", item_length = 2, min_len = 1, max_len = 4, item_min = 1, item_max = 354, empty_value = 0, gapless = true, names = "moves", link_schema = "moves", group = "Set" },
   { name = "held_item", label = "Held item", short_label = "Held item", kind = "u8", offset = 10, length = 1, min = 0, max = 62, names = "frontier_items", group = "Set" },
   { name = "ev_spread", label = "EV spread", short_label = "EV spread", kind = "bitset", offset = 11, length = 1, min_selected = 1, group = "EV spread", flags = [
     { bit = 0, label = "HP" },
@@ -272,8 +278,8 @@ fields = [
   { name = "ev_spd", label = "EV Speed", short_label = "Speed", kind = "u8", offset = 10, length = 2, bits = [6, 2], max = 3, group = "EV yield" },
   { name = "ev_spa", label = "EV Sp. Atk", short_label = "Sp. Atk", kind = "u8", offset = 10, length = 2, bits = [8, 2], max = 3, group = "EV yield" },
   { name = "ev_spdef", label = "EV Sp. Def", short_label = "Sp. Def", kind = "u8", offset = 10, length = 2, bits = [10, 2], max = 3, group = "EV yield" },
-  { name = "item_common", label = "Common item", short_label = "Common", kind = "u16", offset = 12, length = 2, max = 376, names = "items", group = "Wild items" },
-  { name = "item_rare", label = "Rare item", short_label = "Rare", kind = "u16", offset = 14, length = 2, max = 376, names = "items", group = "Wild items" },
+  { name = "item_common", label = "Common item", short_label = "Common", kind = "u16", offset = 12, length = 2, max = 376, names = "items", link_schema = "items", group = "Wild items" },
+  { name = "item_rare", label = "Rare item", short_label = "Rare", kind = "u16", offset = 14, length = 2, max = 376, names = "items", link_schema = "items", group = "Wild items" },
   { name = "gender_ratio", label = "Gender ratio", short_label = "Gender ratio", kind = "u8", offset = 16, length = 1, group = "Traits" },
   { name = "growth_rate", label = "Growth rate", short_label = "Growth rate", kind = "u8", offset = 19, length = 1, max = 5, names = "growth_rates", group = "Traits" },
   { name = "ability_1", label = "Ability 1", short_label = "Ability 1", kind = "u8", offset = 22, length = 1, max = 77, names = "abilities", group = "Traits" },
@@ -283,6 +289,26 @@ fields = [
 [tables.species.shape_check]
 check_fields = true
 required_name_lists = ["species", "types", "items", "abilities"]
+
+[[tables.species.related_records]]
+id = "learnset"
+label = "Level-up learnset"
+target_schema = "learnsets"
+link_label = "Edit learnset"
+group = "Traits"
+reason = "Stored in a separate learnset table using the same species ID."
+
+[[tables.species.used_by]]
+table = "trainers"
+member_fields = ["species"]
+label_one = "trainer"
+label_many = "trainers"
+
+[[tables.species.used_by]]
+table = "facility_sets"
+fields = ["species"]
+label_one = "facility set"
+label_many = "facility sets"
 
 # gBattleMoves (include/pokemon.h, 355 x 12 bytes)
 [tables.moves]
@@ -322,6 +348,24 @@ fields = [
 check_fields = true
 required_name_lists = ["moves", "types"]
 
+[[tables.moves.used_by]]
+table = "trainers"
+member_fields = ["moves"]
+label_one = "trainer"
+label_many = "trainers"
+
+[[tables.moves.used_by]]
+table = "facility_sets"
+fields = ["moves"]
+label_one = "facility set"
+label_many = "facility sets"
+
+[[tables.moves.used_by]]
+table = "learnsets"
+member_fields = ["move"]
+label_one = "learnset"
+label_many = "learnsets"
+
 # gItems (include/item.h, 377 x 44 bytes)
 [tables.items]
 label = "Items"
@@ -343,6 +387,26 @@ fields = [
 [tables.items.shape_check]
 check_fields = true
 required_name_lists = ["items", "item_pockets"]
+
+[[tables.items.used_by]]
+table = "trainers"
+fields = ["items"]
+member_fields = ["held_item"]
+label_one = "trainer"
+label_many = "trainers"
+
+[[tables.items.used_by]]
+table = "facility_sets"
+fields = ["held_item"]
+lookup_list = "frontier_items"
+label_one = "facility set"
+label_many = "facility sets"
+
+[[tables.items.used_by]]
+table = "species"
+fields = ["item_common", "item_rare"]
+label_one = "species"
+label_many = "species"
 
 # gLevelUpLearnsets (include/constants/pokemon.h: MAX_LEVEL_UP_MOVES = 20, LEVEL_UP_END = 0xFFFF)
 [tables.learnsets]
@@ -366,13 +430,20 @@ max_count = 20
 groups = ["Move"]
 layouts = [{ flags_value = 0, stride = 2, fields = { move = 0, level = 0 } }]
 fields = [
-  { name = "move", label = "Entry {slot} move", short_label = "Move", member_group = "Move", kind = "u16", length = 2, bits = [0, 9], min = 1, max = 354, names = "moves" },
+  { name = "move", label = "Entry {slot} move", short_label = "Move", member_group = "Move", kind = "u16", length = 2, bits = [0, 9], min = 1, max = 354, names = "moves", link_schema = "moves" },
   { name = "level", label = "Entry {slot} level", short_label = "Level", member_group = "Move", kind = "u8", length = 2, bits = [9, 7], min = 1, max = 100 },
 ]
 
 [tables.learnsets.shape_check]
 check_fields = true
 required_name_lists = ["species", "moves"]
+
+[[tables.learnsets.related_records]]
+id = "species"
+label = "Species"
+target_schema = "species"
+link_label = "Edit species"
+reason = "Stored in the species table using the same species ID."
 
 [tables.maps]
 label = "Maps"

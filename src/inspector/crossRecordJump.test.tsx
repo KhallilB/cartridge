@@ -855,4 +855,220 @@ describe("Cross-record jump with return stack", () => {
     await settle();
     expect(onJumpedChange).toHaveBeenLastCalledWith(null);
   });
+
+  it("opens a referencing record from RecordView.shared and returns without losing unsaved edits", async () => {
+    const sharedClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, list, edits } = params as Record<string, unknown>;
+        if (command === "entity_search") {
+          throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        }
+        if (command === "entity_names") {
+          const names =
+            list === "roles"
+              ? [{ value: 1, name: "Helmsman", detail: "Bridge" }]
+              : [{ value: 2, name: "Bolt", detail: "Spark · 90" }];
+          return { project_id, rev, list, names };
+        }
+        if (command === "change_preview") {
+          const [edit] = edits as readonly { schema_id: string; entity_id: string }[];
+          if (edit?.schema_id === "roles") {
+            const view = {
+              record: {
+                schema_id: "roles",
+                id: edit.entity_id,
+                fields: {
+                  name: { kind: "text", value: "Helmsman" },
+                  power: { kind: "u8", value: 80 },
+                  signature: { kind: "u16", value: 2 },
+                },
+              },
+              names: { signature: "Bolt" },
+              limits: {},
+              outcome: null,
+              shared: {
+                text: "Used by 1 squad",
+                records: [
+                  { schema_id: "squads", id: "0" },
+                  { schema_id: "disabled_table", id: "9" },
+                ],
+              },
+            };
+            return {
+              project_id,
+              rev,
+              records: [
+                {
+                  schema_id: "roles",
+                  entity_id: edit.entity_id,
+                  label: "Helmsman",
+                  before: view,
+                  after: view,
+                  notes: [],
+                  error: null,
+                },
+              ],
+            };
+          }
+          if (edit?.schema_id === "squads") {
+            const view = {
+              record: {
+                schema_id: "squads",
+                id: edit.entity_id,
+                fields: {
+                  title: { kind: "text", value: "Harbor Crew" },
+                  role: { kind: "u16", value: 1 },
+                  skills: { kind: "list", value: [{ kind: "u16", value: 2 }] },
+                },
+              },
+              names: { role: "Helmsman", skills: "Bolt" },
+              limits: {},
+              outcome: null,
+            };
+            return {
+              project_id,
+              rev,
+              records: [
+                {
+                  schema_id: "squads",
+                  entity_id: edit.entity_id,
+                  label: "Harbor Crew",
+                  before: view,
+                  after: view,
+                  notes: [],
+                  error: null,
+                },
+              ],
+            };
+          }
+        }
+        throw { code: "UNKNOWN_COMMAND", message: `unexpected ${command}` };
+      },
+    };
+
+    render(
+      <SelectedRecord
+        ready={readyAt(1)}
+        schema={ROLES_SCHEMA}
+        entityId="1"
+        client={sharedClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Helmsman"
+      />,
+    );
+    await settle();
+
+    // Edit the Role without saving.
+    const roleName = screen.getByRole<HTMLInputElement>("textbox", { name: "Role name" });
+    fireEvent.change(roleName, { target: { value: "Captain" } });
+    expect(roleName.value).toBe("Captain");
+
+    // Shared reach count and clickable referencing record appear in the existing .crt-result-said block.
+    expect(screen.getByText("Used by 1 squad")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /disabled_table/ })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Squads 0" }));
+    await settle();
+
+    // Opened the referencing Squad record.
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Title" }).value).toBe(
+      "Harbor Crew",
+    );
+
+    // Return to Role without losing the unsaved edit.
+    fireEvent.click(screen.getByRole("button", { name: /Back to Helmsman/ }));
+    await settle();
+    expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Role name" }).value).toBe(
+      "Captain",
+    );
+  });
+
+  it("surfaces a +N more note when RecordView.shared exceeds 24 referencing links", async () => {
+    const manyRefs = Array.from({ length: 27 }, (_, i) => ({
+      schema_id: "squads",
+      id: String(i),
+    }));
+    const manyClient: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        const { project_id, rev, list, edits } = params as Record<string, unknown>;
+        if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "unused" };
+        if (command === "entity_names") {
+          const names =
+            list === "roles"
+              ? [{ value: 1, name: "Helmsman", detail: "Bridge" }]
+              : [{ value: 2, name: "Bolt", detail: "Spark · 90" }];
+          return { project_id, rev, list, names };
+        }
+        if (command === "change_preview") {
+          const [edit] = edits as readonly { schema_id: string; entity_id: string }[];
+          const view = {
+            record: {
+              schema_id: "roles",
+              id: edit?.entity_id ?? "1",
+              fields: {
+                name: { kind: "text", value: "Helmsman" },
+                power: { kind: "u8", value: 80 },
+                signature: { kind: "u16", value: 2 },
+              },
+            },
+            names: { signature: "Bolt" },
+            limits: {},
+            outcome: null,
+            shared: {
+              text: "Used by 27 squads",
+              records: manyRefs,
+            },
+          };
+          return {
+            project_id,
+            rev,
+            records: [
+              {
+                schema_id: "roles",
+                entity_id: edit?.entity_id ?? "1",
+                label: "Helmsman",
+                before: view,
+                after: view,
+                notes: [],
+                error: null,
+              },
+            ],
+          };
+        }
+        throw { code: "UNKNOWN_COMMAND", message: `unexpected ${command}` };
+      },
+    };
+
+    render(
+      <SelectedRecord
+        ready={readyAt(1)}
+        schema={ROLES_SCHEMA}
+        entityId="1"
+        client={manyClient}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Helmsman"
+      />,
+    );
+    await settle();
+
+    expect(screen.getByText("Used by 27 squads")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Squads 23" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Squads 24" })).toBeNull();
+    expect(screen.getByText("+3 more")).toBeTruthy();
+  });
 });

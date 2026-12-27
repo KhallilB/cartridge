@@ -38,6 +38,10 @@ use crate::adapters::gen3::outcome::{
     NoteConfig, OutcomeConfig,
 };
 use crate::adapters::gen3::pictures::{validate_picture_sets, PictureReader, PictureSetConfig};
+use crate::adapters::gen3::reverse_usage::{
+    derive_related_records, validate_related_records, validate_used_by, RelatedRecordConfig,
+    ReverseUsageReader, UsedByConfig,
+};
 use crate::adapters::gen3::shape_check::{
     check_table_shape, validate_shape_check, TableShapeCheck,
 };
@@ -125,6 +129,10 @@ pub struct TableDescriptor {
     pub outcome: Option<OutcomeConfig>,
     #[serde(default)]
     pub notes: Vec<NoteConfig>,
+    #[serde(default)]
+    pub used_by: Vec<UsedByConfig>,
+    #[serde(default)]
+    pub related_records: Vec<RelatedRecordConfig>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -821,6 +829,8 @@ struct Links<'a> {
     people: Option<MapPeople<'a>>,
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
+    reverse_usage: Option<ReverseUsageReader<'a>>,
+    related_targets: BTreeSet<&'a str>,
     derived: Option<DerivedReader<'a>>,
     alloc_session: Option<AllocationSession<'a>>,
     ptr_counts: BTreeMap<u32, usize>,
@@ -830,6 +840,9 @@ impl Gen3Adapter {
     fn live_repointed_spans(&self, base_rom: &[u8], rom: &[u8]) -> Vec<Range<usize>> {
         let mut spans = Vec::new();
         for (schema_id, table) in &self.profile.tables.records {
+            if !self.table_enabled(rom, schema_id) {
+                continue;
+            }
             let Some(members) = table.members.as_ref() else {
                 continue;
             };
@@ -872,6 +885,9 @@ impl Gen3Adapter {
     fn member_ptr_counts(&self, rom: &[u8]) -> BTreeMap<u32, usize> {
         let mut counts = BTreeMap::new();
         for (schema_id, table) in &self.profile.tables.records {
+            if !self.table_enabled(rom, schema_id) {
+                continue;
+            }
             if let Some(members) = &table.members {
                 count_member_ptrs(rom, schema_id, table, members, &mut counts);
             }
@@ -897,8 +913,31 @@ impl Gen3Adapter {
                 members,
                 cfg,
                 &self.profile.name_lists,
+                |id| self.table_enabled(rom, id),
             ))
         });
+        let reverse_usage = self.profile.tables.records.get(schema_id).and_then(|t| {
+            ReverseUsageReader::open(
+                rom,
+                t,
+                &self.profile.tables.records,
+                &self.profile.name_lists,
+                |id| self.table_enabled(rom, id),
+            )
+        });
+        let related_targets: BTreeSet<&'a str> = self
+            .profile
+            .tables
+            .records
+            .get(schema_id)
+            .map(|t| {
+                t.related_records
+                    .iter()
+                    .map(|rel| rel.target_schema.as_str())
+                    .filter(|target| self.table_enabled(rom, target))
+                    .collect()
+            })
+            .unwrap_or_default();
         let has_members = self
             .profile
             .tables
@@ -920,6 +959,8 @@ impl Gen3Adapter {
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
+            reverse_usage,
+            related_targets,
             derived,
             alloc_session,
             ptr_counts,
@@ -1079,6 +1120,12 @@ impl Gen3Adapter {
                 .as_ref()
                 .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
             derived.extend(derive_bitset_divisions(table, &record));
+            derived.extend(derive_related_records(
+                table,
+                &record,
+                &self.profile.tables.records,
+                |id| links.related_targets.contains(id),
+            ));
             (limits, availability, derived, member_caps)
         } else {
             (BTreeMap::new(), BTreeMap::new(), Vec::new(), None)
@@ -1087,7 +1134,11 @@ impl Gen3Adapter {
             Some(people) => (people.outcome(&record), people.shared(&record)),
             None => (
                 table.and_then(|t| outcome(t, &links.names, &links.pictures, &record)),
-                links.fighters.as_ref().and_then(|f| f.shared(&record)),
+                links
+                    .fighters
+                    .as_ref()
+                    .and_then(|f| f.shared(&record))
+                    .or_else(|| links.reverse_usage.as_ref().and_then(|u| u.shared(&record))),
             ),
         };
         Ok(RecordView {
@@ -1672,9 +1723,18 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             )?;
         }
         if let Some(derived) = &t.derived {
-            validate_derived(tid, t, derived, &profile.name_lists, rom_size)?;
+            validate_derived(
+                tid,
+                t,
+                derived,
+                &profile.tables.records,
+                &profile.name_lists,
+                rom_size,
+            )?;
         }
         validate_bitset_divisions(tid, t)?;
+        validate_used_by(tid, t, &profile.tables.records, &profile.name_lists)?;
+        validate_related_records(tid, t, &profile.tables.records)?;
         if let Some(shape_check) = &t.shape_check {
             validate_shape_check(tid, t, shape_check, &profile.name_lists, rom_size)?;
         }

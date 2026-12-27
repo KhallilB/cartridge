@@ -14,5 +14,6 @@ pub mod outcome;
 pub mod pictures;
 #[cfg(test)]
 mod records_test;
+pub mod reverse_usage;
 pub mod shape_check;
 pub(crate) mod upgrades;

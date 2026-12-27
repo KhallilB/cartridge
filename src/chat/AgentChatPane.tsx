@@ -19,6 +19,7 @@ import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
 import type { AgentStatus, EntitySchema, ProposalSummary, StudioEvent } from "../ipc/types";
 import { LookedAt } from "../map/LookedAt";
+import { markKey } from "../map/look";
 import type { MapStore } from "../map/mapStore";
 import type { ShownRecords } from "../outcome/shownRecords";
 import { isComposing, isPopupOpen } from "../shell/useShortcuts";
@@ -29,6 +30,7 @@ import { type ChatLinks, ChatProposalCard } from "./ChatProposalCard";
 import { Composer } from "./Composer";
 import { MapChip, useMapPick } from "./MapChip";
 import { Milestone } from "./Milestone";
+import { PickStarters, Starters } from "./Starters";
 import { ToolStrip } from "./ToolStrip";
 import { type Attachment, type Changes, attachmentKey, splitPrompt, withContext } from "./context";
 import { type DraftStore, EMPTY_DRAFT, createDraftStore, joinDrafts } from "./draft";
@@ -74,6 +76,8 @@ export interface AgentChatPaneProps {
   readonly map?: MapStore;
   /** What the editor on that map shows. */
   readonly onMap?: ShownRecords;
+  /** Whether anything in this game can be changed. */
+  readonly canEdit?: boolean;
   readonly onSetUpAgent?: () => void;
   /** Escape has a panel to close first, so it shouldn't stop the reply yet. */
   readonly escapeCloses?: boolean;
@@ -484,7 +488,27 @@ export function AgentChatPane(props: AgentChatPaneProps) {
 
   const setUp = agent && agentStatus?.configured === false ? props.onSetUpAgent : undefined;
   // Hidden once anything is typed, so a starter never replaces the user's words.
-  const showStarters = isSetUp && !streaming && draft.text === "";
+  const isHidden = streaming || draft.text !== "";
+  const isEmpty = rows.length === 0;
+  const choose = (text: string) => {
+    setDraft((now) => ({ ...now, text }));
+    inputRef.current?.focus();
+  };
+  const mark = picked?.picked?.mark;
+  const starters =
+    isSetUp &&
+    (picked?.picked
+      ? props.canEdit &&
+        mark && (
+          <PickStarters
+            key={markKey(mark)}
+            {...source}
+            mark={mark}
+            isHidden={isHidden}
+            onChoose={choose}
+          />
+        )
+      : isEmpty && <Starters starters={STARTERS} isHidden={isHidden} onChoose={choose} />);
   return (
     <main className="crt-chat-pane" aria-label="Agent chat" tabIndex={-1} onKeyDown={onKeyDown}>
       <div ref={scroller} className="crt-chat-scroll" onScroll={onScroll}>
@@ -495,7 +519,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
           role="log"
           aria-label="Conversation"
         >
-          {rows.length === 0 && (
+          {isEmpty && (
             <div className="crt-chat-empty">
               <h2 className="crt-voice-names">
                 {props.projectTitle
@@ -512,23 +536,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
                   Set up an agent
                 </Button>
               )}
-              {showStarters && (
-                <div className="crt-chat-starters">
-                  {STARTERS.map(({ label, text }) => (
-                    <Button
-                      key={label}
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        setDraft((now) => ({ ...now, text }));
-                        inputRef.current?.focus();
-                      }}
-                    >
-                      {label}
-                    </Button>
-                  ))}
-                </div>
-              )}
+              {starters}
             </div>
           )}
           {rows.map((row, i) => (
@@ -572,6 +580,7 @@ export function AgentChatPane(props: AgentChatPaneProps) {
             {error.text}
           </SlimAlert>
         )}
+        {!isEmpty && starters}
         <Composer
           client={client}
           projectId={projectId}

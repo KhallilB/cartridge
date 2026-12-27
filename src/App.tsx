@@ -550,6 +550,7 @@ export function App({
                   message={message}
                   map={hasMaps && isAtMap ? heldMap.store : undefined}
                   onMap={shownOnMap}
+                  canEdit={can("entity_edit")}
                   onSetUpAgent={openAgents}
                   escapeCloses={escapeCloses}
                   links={links}

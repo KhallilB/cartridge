@@ -7,7 +7,13 @@ import SwiftUI
 
   var body: some Scene {
     WindowGroup {
-      GameScreen(player: player).task { await player.open() }
+      GameScreen(player: player).task {
+        #if DEBUG
+          // As if "Try again" was tapped twice at once.
+          if CommandLine.arguments.contains("-open-twice") { Task { await player.open() } }
+        #endif
+        await player.open()
+      }
     }
     .onChange(of: phase, initial: true) { old, new in
       if new == .active {
@@ -115,14 +121,15 @@ import SwiftUI
   }
 
   func open() async {
-    // Two sessions on one game's files would cost the player a save.
+    // Two sessions on one game's files would cost the player a save. So nothing may wait between these two lines.
     guard session == nil, !isOpening else { return }
+    isOpening = true
+    defer { isOpening = false }
     #if DEBUG || METER
       if let answer = await momentAnswer() { return state = .failed(answer) }
     #endif
     guard Self.game != nil else { return state = .noGames }
-    (state, isOpening) = (.opening, true)
-    defer { isOpening = false }
+    state = .opening
     do {
       let picture = if let picture { picture } else { try await GamePicture.make() }
       self.picture = picture
@@ -159,6 +166,9 @@ import SwiftUI
       game: game, files: SaveFiles(folder: Self.folder), startsAgain: startsAgain, undismissed: undismissed,
       wasSaveWhole: wasSaveWhole)
     session.onInput = { [haptics] in haptics.hold($0.fingers) }
+    #if DEBUG
+      opened += 1
+    #endif
     startsAgain = false
     window = session.window ?? window
     picture.show(session)
@@ -341,6 +351,8 @@ import SwiftUI
     @ObservationIgnored var controllerReport: () -> String = { "" }
     /// How often the screens over the game were told to animate.
     @ObservationIgnored var fades = 0
+    /// How many sessions were ever made.
+    @ObservationIgnored private var opened = 0
 
     @ObservationIgnored private var spoken = ""
     @ObservationIgnored private var felt: [Haptics.Tap: Int] = [:]
@@ -358,7 +370,7 @@ import SwiftUI
         + " blocks=\(picture.blocks) \(controllerReport()) fades=\(fades) peeks=\(cartridge.timesShown)"
         + " presses=\(felt[.press] ?? 0) releases=\(felt[.release] ?? 0) knocks=\(felt[.knock] ?? 0)"
         + " speakers=\(SoundOutput.alive.load(ordering: .relaxed))"
-        + " threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
+        + " opened=\(opened) threads=\(threadCount(named: ["Game", "Clock", "Picture", "Controller"]))"
     }
   #endif
 }

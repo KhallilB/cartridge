@@ -111,6 +111,13 @@ final class PlayTests: XCTestCase {
     wait("the dot moves right") { self.report("x") > start }
   }
 
+  /// Two sessions on one game's files would cost the player a save.
+  @MainActor func testOpeningTwiceAtOnceMakesOneSession() {
+    open("-open-twice")
+    waitUntilPlaying()
+    XCTAssertEqual(report("opened"), 1)
+  }
+
   @MainActor func testTheKeysFollowThePhoneWhenItTurns() {
     open()
     waitUntilPlaying()

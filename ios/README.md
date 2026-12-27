@@ -140,26 +140,35 @@ Do it once upright by touch, and once sideways with a controller. The line keeps
 
 A debug build has the meter only when started with `-measure`. Its numbers are slower than a release's.
 
+At 60 Hz every fault shows as a repeat. So also do ten minutes with **Settings > Accessibility > Motion > Limit Frame Rate** on, and turn it off again after.
+
 ### Read the line
 
 | In the line | What it is | Target |
 | --- | --- | --- |
 | `press to picture 1.6 frames, worst 2.4, of 25` | From your press to handing its picture to the screen. The first number is the middle one of 25 presses. A frame is 1/60 second | 2 or fewer, worst 3 or fewer |
-| `pictures 36000, repeated 10, skipped 10` | Pictures that stayed too long, and frames that never showed | Together fewer than 1 in 1,000 pictures |
-| `0.0 s at other rates` | Time iOS gave neither 60 nor 120 Hz, as in Low Power Mode. Repeats and skips aren't counted then | None |
+| `pictures 36000`, then `repeated 10, skipped 10` | Pictures shown, whole frames they stayed too long, and frames that never showed | Repeated and skipped together, fewer than 1 in 1,000 pictures |
 | `sound dry 0` | Times the speaker ran out of sound | 0 |
-| `graphics game 0.15 ms`, then `controller 0.20 ms` | Graphics time for one picture of each while keys move | Together under 4 ms |
+| `graphics game 0.15 ms`, then `controller 0.20 ms` | Graphics time for one picture of each while keys move | Under 4 ms when you add the two |
 
-These have no target of their own, but explain a miss:
+These have no target of their own, but say why playing feels as it does:
 
+- `uneven 40`: pictures that stayed any other time than the one refresh they are due at 60 Hz, or two at 120. At 120 Hz a picture can be held three refreshes and the next only one. That isn't a repeat, but many of them look like judder.
+- `asked to draw 72000 times, 3 found nothing new`: how often the screen asked for a picture, and how often a frame was due and wasn't ready. It should ask about 60 times a second at 60 Hz and 120 at 120. Far fewer means the screen asked too seldom. Many that found nothing mean the frame came just too late.
+- `60 Hz 0.0 s, 120 Hz 600.0 s, other rates 0.0 s`: what iOS gave. At other rates the pictures aren't judged.
 - `longest gap`: the longest time between two of the game's refreshes.
 - `controller 45.5 pictures a second while moving`: read it beside `sound dry`. Fewer pictures are fine if they keep the sound going.
 - `sound waiting 32 to 65 ms`: the least and the most sound held ready.
 - `at 0.50 size`: how small the moving controller was drawn to keep up. `at rest` is one full, sharp picture of it.
-- `Shaders`: how long the drawing code took to get ready at launch.
+- `Shaders`: how long the drawing code took to get ready at launch. iOS keeps a copy, so only the first start after an install shows the full time. Copy the line then, as the next pause writes over the file.
 - `heat` and `Low Power Mode`, at the end: noted at the second they changed.
 
-`of 0` after playing with a controller means that controller doesn't say when a button was pressed, so its delay can't be measured.
+What the line can't tell you:
+
+- **With a controller, the delay is longer than it says.** It starts when the iPhone hears of the press, so the time through the air is missing. `of 0` means that controller doesn't say when a button was pressed.
+- **`sound dry` isn't all sound that is lost.** Sound is also dropped when too much is waiting, which `sound waiting` shows as a most of about 134 ms. The silence while iOS starts the sound again, as after a call, isn't counted.
+- **`pictures 0` is no pass.** It means iOS never said when a picture came on the screen.
+- The two worst graphics times may come from different moments, so don't add those.
 
 ## Check a running game on an iPhone
 
@@ -173,16 +182,25 @@ probe games "$made"
 cp "$made/play-test" "$made/moment-check/game"
 probe write "$made/play-test" "$made/moment-check/moment"
 probe play "$made/play-test" "$made/moment-check/moment" > "$made/moment-check/played"
+echo waiting > "$made/moment-check/answer"
 
 xcrun devicectl device copy to --device "$PHONE" --domain-type appDataContainer \
   --domain-identifier "$APP" --source "$made/moment-check" --destination Documents/moment-check
 xcrun devicectl device process launch --device "$PHONE" --terminate-existing "$APP" -- -check-moment
 ```
 
-The iPhone shows `same` or `different`, with its own four sums below. It also saves them:
+The iPhone shows `same` or `different`, with its own four sums below. It writes them over the word `waiting`, so this waits for a new answer and then compares it on the Mac as well:
 
 ```bash
-xcrun devicectl device copy from --device "$PHONE" --domain-type appDataContainer \
-  --domain-identifier "$APP" --source Documents/moment-check/answer --destination "$made/answer"
+for try in {1..30}; do
+  rm -f "$made/answer"
+  xcrun devicectl device copy from --quiet --device "$PHONE" --domain-type appDataContainer \
+    --domain-identifier "$APP" --source Documents/moment-check/answer --destination "$made/answer" || true
+  [ -s "$made/answer" ] && ! grep -qx waiting "$made/answer" && break
+  sleep 2
+done
 cat "$made/answer"
+sed 1d "$made/answer" | cmp - "$made/moment-check/played" && echo "The Mac agrees"
 ```
+
+It passes only if the first line is `same` and the Mac agrees. `not saved` on the iPhone, or `waiting` here, is no answer: start it again.

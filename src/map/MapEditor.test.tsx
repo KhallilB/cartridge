@@ -2174,7 +2174,11 @@ describe("Moving whoever is picked", () => {
     const context = new Proxy(drawing as object, {
       get: (known, name) => Reflect.get(known, name) ?? (() => {}),
     });
-    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as null);
+    // A suggestion's small picture in the chat has everyone's sight too.
+    const contextOf = function (this: HTMLCanvasElement) {
+      return this.matches(".crt-map-canvas") ? context : null;
+    };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(contextOf as never);
     document.documentElement.dataset.motion = "reduced";
     return () => lines.at(-1);
   }

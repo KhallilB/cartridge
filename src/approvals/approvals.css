@@ -39,15 +39,16 @@
   padding-top: var(--crt-space-3);
   border-top: 1px solid var(--crt-stone-border);
 }
+.crt-suggested-maps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--crt-space-2);
+}
 .crt-suggested-people,
 .crt-people-list {
   display: flex;
   flex-direction: column;
   gap: var(--crt-space-2);
-}
-.crt-suggested-people {
-  padding-bottom: var(--crt-space-2);
-  border-bottom: 1px solid var(--crt-stone-border);
 }
 /* A few rows, so that whoever is chosen stays in view under a long list. */
 .crt-people-list {
@@ -67,6 +68,10 @@
   font-size: 12px;
   font-weight: var(--crt-weight-semibold);
   color: var(--kb-color-muted);
+}
+.crt-suggested-people + .crt-suggested-record {
+  padding-top: var(--crt-space-3);
+  border-top: 1px solid var(--crt-stone-border);
 }
 .crt-people-steps {
   display: flex;

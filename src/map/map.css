@@ -167,6 +167,31 @@
 .crt-map-foot[hidden] {
   display: none;
 }
+.crt-map-still > button,
+.crt-map-still > [role="img"],
+.crt-map-still .kb-button-label {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--crt-space-1);
+  width: 160px;
+  height: auto;
+  padding: 0;
+}
+.crt-map-still canvas {
+  display: block;
+  width: 160px;
+  height: 96px;
+  border-radius: 4px;
+  background: var(--crt-stone-border);
+}
+.crt-map-still-name {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .crt-map-review {
   display: flex;
   flex-direction: column;

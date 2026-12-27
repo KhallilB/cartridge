@@ -8,6 +8,9 @@ export interface SuggestedPerson {
   readonly label: string;
   /** Where the suggestion has them. Missing for a record that isn't someone on a map. */
   readonly place: OutcomePlace | undefined;
+  /** Where they are now, and where they would be as far as that is known. */
+  readonly before: OutcomePlace | undefined;
+  readonly after: OutcomePlace | undefined;
   /** Every map that shows them there. */
   readonly mapIds: readonly string[];
   /** What is listed with them. A record that two people share is only with the first. */
@@ -53,11 +56,19 @@ export function peopleIn(records: readonly SuggestedRecord[]): readonly Suggeste
       key: owner.key,
       label: owner.label,
       place: placeOf(owner),
+      before: owner.preview.before.outcome?.place,
+      after: owner.preview.after?.outcome?.place,
       mapIds: mapsOf(owner),
       records: own,
       isChanged: [...own, ...(shared ? [shared] : [])].some(({ changeCount }) => changeCount > 0),
     };
   });
+}
+
+/** Every map that someone stands on or goes to, each once. */
+export function mapsIn(all: readonly SuggestedPerson[]): readonly OutcomePlace[] {
+  const places = all.flatMap(({ before, after }) => [after, before].flatMap((at) => at ?? []));
+  return places.filter(({ map }, i) => places.findIndex((at) => at.map.id === map.id) === i);
 }
 
 /** "2 people and 1 record". */

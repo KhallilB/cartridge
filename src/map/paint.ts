@@ -28,9 +28,19 @@ export function paintPicture(image: ImageData): HTMLCanvasElement {
   return picture;
 }
 
-export function paintArt({ widthPx, heightPx, pixels }: DecodedMapImage): HTMLCanvasElement {
-  if (typeof ImageData === "undefined") return canvasOf(widthPx, heightPx);
-  return paintPicture(new ImageData(new Uint8ClampedArray(pixels), widthPx, heightPx));
+const arts = new WeakMap<DecodedMapImage, HTMLCanvasElement>();
+/** Painted once, for the map and every small picture of it. */
+export function paintArt(image: DecodedMapImage): HTMLCanvasElement {
+  const known = arts.get(image);
+  if (known) return known;
+  const { widthPx, heightPx, pixels } = image;
+  const art = canvasOf(widthPx, heightPx);
+  if (typeof ImageData !== "undefined")
+    art
+      .getContext("2d")
+      ?.putImageData(new ImageData(new Uint8ClampedArray(pixels), widthPx, heightPx), 0, 0);
+  arts.set(image, art);
+  return art;
 }
 
 type SightLine = Readonly<{ from: MapMark; to: Square }>;

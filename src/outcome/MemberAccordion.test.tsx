@@ -1501,4 +1501,101 @@ describe("MemberAccordion", () => {
     });
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("disables reordering between adjacent unsaved new members until saved", () => {
+    const orderList = (...xs: number[]): FieldValue => ({
+      kind: "list",
+      value: xs.map((v) => ({ kind: "u8", value: v })),
+    });
+    const mutableSchema: EntitySchema = {
+      ...RICH_SCHEMA,
+      members: {
+        ...RICH_SCHEMA.members!,
+        max_count: 4,
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: { ...DISPLAY, group: null, technical: true },
+        },
+        ...RICH_SCHEMA.fields,
+      ],
+    };
+    const baseFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1),
+    };
+    const editedFields: Readonly<Record<string, FieldValue>> = {
+      ...RICH_BASE,
+      crew_order: orderList(0, 1, 255, 255),
+    };
+    const preview: PreviewRecord = {
+      schema_id: "squads",
+      entity_id: "0",
+      before: {
+        record: { schema_id: "squads", id: "0", fields: baseFields },
+        names: {},
+        limits: {},
+        outcome: {
+          main: {
+            picture: null,
+            title: { text: "Deck Crew", field: null, label: null },
+            details: [],
+          },
+          members: MEMBER_PIECES,
+        },
+      },
+      after: null,
+      notes: [],
+      error: null,
+      edits: { crew_order: orderList(0, 1, 255, 255) },
+    };
+    const onChange = vi.fn();
+    render(
+      <RecordChange
+        schema={mutableSchema}
+        preview={preview}
+        failed={null}
+        values={editedFields}
+        names={new Map()}
+        errors={{}}
+        source="you"
+        locked={false}
+        saved={false}
+        onChange={onChange}
+      />,
+    );
+    const pos3Down = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*position 3.* down/i,
+    });
+    const pos4Up = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*position 4.* up/i,
+    });
+    const pos3Up = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Move .*position 3.* up/i,
+    });
+    expect(pos3Down.disabled).toBe(true);
+    expect(pos4Up.disabled).toBe(true);
+    // Moving a new member past an existing member remains enabled.
+    expect(pos3Up.disabled).toBe(false);
+    fireEvent.keyDown(screen.getByRole("button", { name: /4\. New member/i }), {
+      key: "ArrowUp",
+      altKey: true,
+    });
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

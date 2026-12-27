@@ -90,10 +90,11 @@ jobs:
         run: |
           xcodebuild test -project ios/Cartridge.xcodeproj -scheme Cartridge \
             -destination "platform=iOS Simulator,name=$SIMULATOR" -derivedDataPath ios/build/app
-      - name: A release holds no game
+      - name: A release holds no game, meter or moment check
         run: |
           ios/scripts/check-app.sh
           said=$(ios/scripts/check-app.sh ios/build/app/Build/Products/Debug-iphonesimulator/Cartridge.app 2>&1) && exit 1
           echo "$said"
           grep -q "a game is in" <<<"$said"
           grep -q "the meter is in" <<<"$said"
+          grep -q "the moment check is in" <<<"$said"

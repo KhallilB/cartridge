@@ -92,28 +92,32 @@
       }
     }
 
-    /// One way of holding the phone. Presses are in frames of 1/60 second.
+    /// One way of holding the phone. Presses are in frames of 1/60 second, and the graphics in milliseconds.
     struct Side: Sendable {
       var seconds = 0.0, at60 = 0.0, at120 = 0.0, otherRates = 0.0, longestGap = 0.0
       var presses = Tally(step: 0.1)
+      var game = Tally(step: 0.05), moving = Tally(step: 0.05), resting = Tally(step: 0.05)
       var pictures = 0, uneven = 0, repeated = 0, skipped = 0
       /// How often the drawing link asked, and how often a frame was due and there was none.
       var asked = 0, empty = 0
+      var movingPictures = 0, movingSeconds = 0.0, scale = 1.0
       var dry = 0
       var lowest, highest: Int?
+      var movingRate: Double { movingSeconds > 0 ? Double(movingPictures) / movingSeconds : 0 }
     }
 
     private static let signs = OSSignposter(subsystem: "dev.cartridge.phone", category: .pointsOfInterest)
 
     private var sides = [Side(), Side()]
     private var isSideways = false
+    private var shaders: [String] = []
     private var notes: [(seconds: Double, words: String)] = []
     private(set) var isPlaying = false
     /// When iOS says the event it now tells of happened.
     var event: Double?
     /// Played, but not on the screen yet.
     private(set) var waiting: [(press: Double, frame: Int)] = []
-    private var lastRefresh: Double?
+    private var lastRefresh, lastMoving: Double?
     private var refresh = (interval: 0.0, perFrame: Double?.none)
     private var lastPicture: (frame: Int, time: Double)?
     private var lastNew: Double?
@@ -129,7 +133,7 @@
     mutating func start() {
       guard !isPlaying else { return }
       isPlaying = true
-      (waiting, lastRefresh, lastPicture, lastNew, late) = ([], nil, nil, nil, 0)
+      (waiting, lastRefresh, lastMoving, lastPicture, lastNew, late) = ([], nil, nil, nil, nil, 0)
     }
 
     mutating func stop() { isPlaying = false }
@@ -138,6 +142,12 @@
       guard isSideways != self.isSideways else { return }
       self.isSideways = isSideways
       if exchange(&isPlaying, with: false) { start() }
+    }
+
+    /// The launch happened once, and the phone is as warm as it was.
+    public mutating func reset() {
+      sides = [Side(), Side()]
+      notes = notes.suffix(1).map { (0, $0.words) }
     }
 
     public var seconds: Double { sides.map(\.seconds).reduce(0, +) }
@@ -204,10 +214,34 @@
       }
     }
 
+    public mutating func game(_ seconds: Double) {
+      if isPlaying { side.game.add(seconds * 1000) }
+    }
+
+    /// The graphics chip drew the controller, in a picture that was given to the screen at `time`.
+    public mutating func controller(_ step: ControllerRenderer.Step, at time: Double, seconds: Double) {
+      guard isPlaying else { return }
+      let before = exchange(&lastMoving, with: nil)
+      switch step {
+      case .moving(let scale):
+        side.moving.add(seconds * 1000)
+        side.scale = min(side.scale, scale)
+        if let before { (side.movingPictures, side.movingSeconds) = (side.movingPictures + 1, side.movingSeconds + time - before) }
+        lastMoving = time
+      case .resting(_, let scale, _, let strips):
+        side.resting.add(seconds * 1000 * Double(strips) / (scale * scale))
+      case .fresh: break
+      }
+    }
+
     mutating func hear(dry: Int, lowest: Int, highest: Int) {
       guard highest >= 0 else { return }
       side.dry += dry
       (side.lowest, side.highest) = (min(side.lowest ?? lowest, lowest), max(side.highest ?? highest, highest))
+    }
+
+    public mutating func compiled(_ name: String, _ seconds: Double) {
+      shaders.append("\(name) \(Self.text(seconds * 1000, 0)) ms")
     }
 
     mutating func note(_ words: String) {
@@ -217,7 +251,7 @@
     private static func text(_ number: Double, _ places: Int) -> String { String(format: "%.\(places)f", number) }
 
     public var line: String {
-      "Cartridge meter. UPRIGHT \(Self.words(sides[0])). "
+      "Cartridge meter. Shaders: \(shaders.joined(separator: ", ")). UPRIGHT \(Self.words(sides[0])). "
         + "SIDEWAYS \(Self.words(sides[1])). "
         + notes.map { "\(Self.text($0.seconds, 0)) s: \($0.words)" }.joined(separator: "; ")
         + (notes.count == 20 ? "; later ones not kept." : ".")
@@ -236,7 +270,9 @@
         "asked to draw \(side.asked) times, \(side.empty) found nothing new",
         "60 Hz \(text(side.at60, 1)) s, 120 Hz \(text(side.at120, 1)) s, other rates \(text(side.otherRates, 1)) s",
         "longest gap \(text(side.longestGap * 1000, 1)) ms",
-        "sound dry \(side.dry), sound waiting \(sound[0]) to \(sound[1]) ms",
+        "controller \(text(side.movingRate, 1)) pictures a second while moving, sound dry \(side.dry)",
+        "sound waiting \(sound[0]) to \(sound[1]) ms", "graphics game \(tally(side.game, "ms", 2))",
+        "controller \(tally(side.moving, "ms", 2)), at \(text(side.scale, 2)) size, at rest \(tally(side.resting, "ms", 2))",
       ].joined(separator: "; ")
     }
   }

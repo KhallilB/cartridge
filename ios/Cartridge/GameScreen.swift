@@ -141,6 +141,9 @@ private struct OpenGame: View {
           .layoutPriority(1)
           .accessibilityFocused($isAtControls)
       }
+      #if DEBUG || METER
+        MeterButtons()
+      #endif
     }
     .padding(8)
     .frame(maxWidth: .infinity, maxHeight: .infinity)

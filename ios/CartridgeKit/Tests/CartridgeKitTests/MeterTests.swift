@@ -204,6 +204,8 @@ import Testing
     counts.stop()
     counts.refreshed(at: 40, interval: 1 / 60)
     counts.shown(2, at: 40)
+    counts.game(0.004)
+    counts.controller(.moving(scale: 1), at: 40, seconds: 0.004)
     counts.start()
     counts.refreshed(at: 100, interval: 1 / 60)
     counts.shown(2, at: 100)
@@ -211,6 +213,7 @@ import Testing
     #expect(abs(counts.side.seconds - 1.02) < 1e-9)
     #expect(abs(counts.side.longestGap - 0.02) < 1e-9)
     #expect(faults() == [3, 0, 0])
+    #expect(counts.side.game.count == 0 && counts.side.moving.count == 0)
   }
 
   @Test mutating func uprightAndSidewaysAreCountedApart() {
@@ -223,7 +226,20 @@ import Testing
     #expect(abs(counts.side.seconds - 1) < 1e-9)
   }
 
-  // MARK: The sound
+  // MARK: The controller and the graphics
+
+  @Test mutating func controllerPicturesASecondAreOnlyOfOneThatMoves() {
+    counts.start()
+    for index in 0...30 { counts.controller(.moving(scale: 0.5), at: 10 + Double(index) / 30, seconds: 0.002) }
+    counts.controller(.resting(1, strip: 0, of: 4), at: 11.1, seconds: 0.003)
+    for index in 0...30 { counts.controller(.moving(scale: 0.25), at: 50 + Double(index) / 30, seconds: 0.001) }
+    #expect(abs(counts.side.movingRate - 30) < 1e-6)
+    #expect(abs(counts.side.moving.worst - 2) < 1e-9)
+    #expect(abs(counts.side.resting.worst - 12) < 1e-9, "a whole picture is four strips")
+    counts.controller(.resting(1, scale: 0.5, strip: 0, of: 4), at: 52, seconds: 0.003)
+    #expect(abs(counts.side.resting.worst - 48) < 1e-9, "and a half-size one is a quarter of it")
+    #expect(counts.side.scale == 0.25)
+  }
 
   @Test mutating func theLeastAndTheMostSoundAreKept() {
     counts.start()
@@ -234,6 +250,8 @@ import Testing
   // MARK: The line
 
   @Test mutating func theLineSaysItAll() {
+    counts.compiled("game", 0.012)
+    counts.compiled("controller", 0.24)
     counts.note("heat normal, Low Power Mode off")
     counts.start()
     counts.refreshed(at: 10, interval: 1 / 60)
@@ -244,15 +262,29 @@ import Testing
     counts.shown(1, at: 10.03)
     counts.asked(at: 10, isNew: true)
     counts.asked(at: 10.02, isNew: false)
+    counts.game(0.0003)
+    counts.controller(.moving(scale: 0.5), at: 10, seconds: 0.002)
+    counts.controller(.moving(scale: 0.5), at: 10.02, seconds: 0.0031)
     counts.hear(dry: 2, lowest: 480, highest: 2400)
     let line = counts.line
     #expect(!line.contains("\n"))
     #expect(
-      line == "Cartridge meter. "
+      line == "Cartridge meter. Shaders: game 12 ms, controller 240 ms. "
         + "UPRIGHT 0.5 s: press to picture 1.2 frames, worst 1.2, of 1; pictures 1, uneven 0, repeated 0, skipped 0; "
-        + "asked to draw 2 times, 1 found nothing new; 60 Hz 0.5 s, 120 Hz 0.0 s, other rates 0.0 s; longest gap 500.0 ms; "
-        + "sound dry 2, sound waiting 10 to 50 ms. SIDEWAYS not played. "
+        + "asked to draw 2 times, 1 found nothing new; 60 Hz 0.5 s, 120 Hz 0.0 s, other rates 0.0 s; longest gap 500.0 ms; controller 50.0 pictures a second while moving, sound dry 2; "
+        + "sound waiting 10 to 50 ms; graphics game 0.30 ms, worst 0.30; controller 2.00 ms, worst 3.10, "
+        + "at 0.50 size, at rest none. SIDEWAYS not played. "
         + "0 s: heat normal, Low Power Mode off; 0 s: heat fair, Low Power Mode off.")
+  }
+
+  @Test mutating func startingToMeasureForgetsAllButTheLaunch() {
+    counts.compiled("game", 0.012)
+    counts.note("heat fair, Low Power Mode off")
+    play(at: 60, seconds: 1)
+    counts.reset()
+    #expect(
+      counts.line == "Cartridge meter. Shaders: game 12 ms. UPRIGHT not played. SIDEWAYS not played. "
+        + "0 s: heat fair, Low Power Mode off.")
   }
 
   @Test mutating func theLineSaysWhenItStoppedKeepingNotes() {

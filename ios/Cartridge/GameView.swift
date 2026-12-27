@@ -1,0 +1,195 @@
+import CartridgeKit
+import SwiftUI
+import Synchronization
+
+/// Tells the game about every refresh of the screen, and puts its newest picture there. Each has a thread of its own,
+/// so a drawing that waits for the graphics chip never makes the game or its sound late. It lasts as long as the app.
+nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unchecked Sendable {
+  let layer = CAMetalLayer()
+  private let renderer: GameRenderer
+  /// Decides for both threads when they follow the screen.
+  private let watch = Mutex(ScreenWatch())
+  private let threads = Mutex<[(loop: CFRunLoop, follow: @Sendable (Bool) -> Void)]>([])
+
+  // Only the clock's thread uses this one, and only the drawing thread the next two.
+  private var clock: CADisplayLink?
+  private var link: CAMetalDisplayLink?
+  private var drawn = (frames: -1, width: 0)
+  /// Set before either thread starts.
+  private var session: GameSession?
+
+  /// Compiling the shader takes a while, so that part leaves the main thread. The layer must be made on it.
+  @MainActor static func make() async throws -> GamePicture {
+    guard let device = MTLCreateSystemDefaultDevice() else { throw GameCoreError.noMemory }
+    return GamePicture(device: device, renderer: try await renderer(for: device))
+  }
+
+  @concurrent private static func renderer(for device: any MTLDevice) async throws -> sending GameRenderer {
+    try GameRenderer(device: device)
+  }
+
+  @MainActor private init(device: any MTLDevice, renderer: sending GameRenderer) {
+    self.renderer = renderer
+    super.init()
+    layer.device = device
+    layer.pixelFormat = GameRenderer.pixelFormat
+    layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+    layer.isOpaque = true
+  }
+
+  func start(_ session: GameSession) {
+    self.session = session
+    let rates = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+    run("Clock") { [self] in
+      let clock = CADisplayLink(target: self, selector: #selector(refreshed))
+      clock.preferredFrameRateRange = rates
+      clock.add(to: .current, forMode: .common)
+      self.clock = clock
+    } follow: { [self] isOn in
+      clock?.isPaused = !isOn
+    }
+    run("Picture") { [self] in
+      let link = CAMetalDisplayLink(metalLayer: layer)
+      link.delegate = self
+      link.preferredFrameLatency = 1
+      link.preferredFrameRateRange = rates
+      link.add(to: .current, forMode: .common)
+      self.link = link
+    } follow: { [self] isOn in
+      if isOn { drawn.frames = -1 }
+      link?.isPaused = !isOn
+    }
+  }
+
+  private func run(
+    _ name: String, _ begin: @escaping @Sendable () -> Void, follow: @escaping @Sendable (Bool) -> Void
+  ) {
+    let thread = Thread { [self] in
+      begin()
+      threads.withLock { $0.append((CFRunLoopGetCurrent(), follow)) }
+      tellThreads()
+      CFRunLoopRun()
+    }
+    thread.name = name
+    thread.qualityOfService = .userInteractive
+    thread.start()
+  }
+
+  func follow(isPlaying: Bool, isInFront: Bool) {
+    change { ($0.isPlaying, $0.isInFront) = (isPlaying, isInFront) }
+  }
+
+  /// Puts the picture in `frame`, on whole pixels.
+  @MainActor func move(to frame: CGRect, scale: CGFloat) {
+    let pixels = GameRenderer.pixels(in: frame, scale: scale)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    layer.contentsScale = scale
+    layer.frame = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+    layer.drawableSize = pixels.size
+    CATransaction.commit()
+    change { $0.wake() }
+  }
+
+  private func change(_ change: (inout ScreenWatch) -> Void) {
+    watch.withLock { change(&$0) }
+    tellThreads()
+  }
+
+  /// Each asks the watch once it gets there, so the last change always wins.
+  private func tellThreads() {
+    threads.withLock { threads in
+      for (loop, follow) in threads {
+        CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { [self] in follow(watch.withLock { $0.isOn }) }
+        CFRunLoopWakeUp(loop)
+      }
+    }
+  }
+
+  /// The link's own two times, since a refresh that was missed doesn't make the screen slower.
+  @objc private func refreshed(_ clock: CADisplayLink) {
+    session?.screenRefreshed(at: clock.targetTimestamp, interval: clock.targetTimestamp - clock.timestamp)
+  }
+
+  func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
+    // This thread has no pool of its own, and the drawables must be given back.
+    autoreleasepool { draw(update) }
+  }
+
+  private func draw(_ update: CAMetalDisplayLink.Update) {
+    guard let session else { return }
+    let now = (frames: session.framesPlayed, width: update.drawable.texture.width)
+    guard now != drawn else {
+      let isOn = watch.withLock { watch in
+        watch.refreshed(drew: false)
+        return watch.isOn
+      }
+      if !isOn { tellThreads() }
+      return
+    }
+    session.withNewestPicture { picture in
+      guard let commands = renderer.draw(picture, on: update.drawable.texture) else { return }
+      commands.present(update.drawable)
+      commands.commit()
+      drawn = now
+      watch.withLock { $0.refreshed(drew: true) }
+      #if DEBUG
+        findDot(in: picture)
+      #endif
+    }
+  }
+
+  #if DEBUG
+    private let place = Atomic(0)
+
+    /// Where the made-up game's white dot is, for the tests.
+    var dot: String { "x=\(place.load(ordering: .relaxed) >> 8) y=\(place.load(ordering: .relaxed) & 255)" }
+
+    private func findDot(in picture: UnsafeRawBufferPointer) {
+      func isWhite(_ x: Int, _ y: Int) -> Bool { picture[(y * 240 + x) * 4..<(y * 240 + x) * 4 + 3].allSatisfy { $0 == 255 } }
+      // It is four pixels wide, so one of every four finds it.
+      for y in stride(from: 8, to: 92, by: 4) {
+        for x in stride(from: 76, to: 164, by: 4) where isWhite(x, y) {
+          let left = (0..<4).last { isWhite(x - $0, y) } ?? 0, up = (0..<4).last { isWhite(x, y - $0) } ?? 0
+          return place.store((x - left) << 8 | (y - up), ordering: .relaxed)
+        }
+      }
+    }
+  #endif
+}
+
+/// Covers the screen, with the picture in `frame`.
+struct GameView: UIViewRepresentable {
+  let picture: GamePicture
+  let frame: CGRect
+  /// For the tests. Nil in a release.
+  let report: () -> String?
+
+  final class View: UIView {
+    var frameOfGame = CGRect.zero
+    var report: () -> String? = { nil }
+    override var accessibilityFrame: CGRect {
+      get { UIAccessibility.convertToScreenCoordinates(frameOfGame, in: self) }
+      set {}
+    }
+    override var accessibilityValue: String? {
+      get { report() }
+      set {}
+    }
+  }
+
+  func makeUIView(context: Context) -> View {
+    let view = View()
+    view.isUserInteractionEnabled = false
+    view.layer.addSublayer(picture.layer)
+    view.isAccessibilityElement = true
+    view.accessibilityLabel = "Game"
+    view.accessibilityTraits = .image
+    return view
+  }
+
+  func updateUIView(_ view: View, context: Context) {
+    (view.frameOfGame, view.report) = (frame, report)
+    picture.move(to: frame, scale: context.environment.displayScale)
+  }
+}

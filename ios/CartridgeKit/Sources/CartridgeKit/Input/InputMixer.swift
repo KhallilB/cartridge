@@ -12,7 +12,7 @@ public struct InputMixer: Sendable {
   /// These must let go of everything before they count again.
   private var waiting: Set<Source> = []
 
-  private enum Source { case screen, pad, keyboard }
+  private enum Source { case screen, pad, stick, keyboard }
 
   public init() {}
 
@@ -35,7 +35,8 @@ public struct InputMixer: Sendable {
   public mutating func pad(_ state: PadState?, map: ControllerMap) {
     padState = state ?? PadState()
     self.map = map
-    if padState.pressed.isEmpty && stickKeys.isEmpty { waiting.remove(.pad) }
+    if padState.pressed.isEmpty { waiting.remove(.pad) }
+    if stickKeys.isEmpty { waiting.remove(.stick) }
   }
 
   /// The keys a keyboard holds now.
@@ -45,10 +46,10 @@ public struct InputMixer: Sendable {
   }
 
   /// What is held now presses nothing until it is let go. Used when the game stops or something opens over it.
-  /// Each source waits for itself, so a worn stick can't silence the screen.
+  /// Each source waits for itself, so a worn stick can't silence the rest.
   public mutating func holdUntilReleased() {
     earliestRelease = [:]
-    waiting = [.screen, .pad, .keyboard]
+    waiting = [.screen, .pad, .stick, .keyboard]
     touch(touched, at: 0)
     pad(padState, map: map)
     keyboard(typed)
@@ -59,8 +60,16 @@ public struct InputMixer: Sendable {
     var keys = earliestRelease.keys.reduce(KeySet()) { $0.union($1) }
     if !waiting.contains(.screen) { keys.formUnion(touched) }
     if !waiting.contains(.pad) { keys.formUnion(padKeys) }
+    if !waiting.contains(.stick) { keys.formUnion(stickKeys) }
     if !waiting.contains(.keyboard) { keys.formUnion(typed) }
     return keys
+  }
+
+  /// Whether a key is held on purpose. A worn stick can waver by itself, so sticks don't count.
+  public func isPressed(at time: Double) -> Bool {
+    var input = self
+    input.padState.stick = .zero
+    return !input.keys(at: time).isEmpty
   }
 
   public var actions: Set<AppAction> {
@@ -69,7 +78,7 @@ public struct InputMixer: Sendable {
   }
 
   private var padKeys: KeySet {
-    var keys = stickKeys
+    var keys: KeySet = []
     for (name, key) in KeySet.names {
       if let button = map.keys[name], padState.pressed.contains(button) { keys.insert(key) }
     }

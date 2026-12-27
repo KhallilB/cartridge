@@ -29,8 +29,14 @@ export interface Drag {
 
 export interface Review {
   readonly proposalId: string;
+  /** Whose values it shows, by the key of their record. Missing until its card has read them. */
+  readonly person?: string | undefined;
+  /** Whether it went on from the first it showed, so it stays beside a map that can't be drawn. */
+  readonly stepped?: boolean | undefined;
   /** Until whom it is about is in view, when opened somewhere else than on the map. */
-  readonly bring?: boolean;
+  readonly bring?: boolean | undefined;
+  /** Your pick on the map it was opened from, for when it closes on another. */
+  readonly away?: Pick | undefined;
 }
 
 /** What the agent points to: someone, a square, or with neither the whole map. */
@@ -140,7 +146,11 @@ export type MapAction =
   | { readonly type: "lookAt"; readonly mapId: string; readonly key: string }
   | { readonly type: "lookedAt" }
   /** On the open map. */
-  | ({ readonly type: "openReview" } & Review)
+  | ({ readonly type: "openReview" } & Omit<Review, "away" | "stepped">)
+  /** Its card says whom it starts with. */
+  | { readonly type: "reviewStarts"; readonly person: string }
+  /** Goes on with someone else in it, on their map. */
+  | { readonly type: "reviewPerson"; readonly person: string; readonly mapId: string }
   | { readonly type: "closeReview" }
   /** Whom it is about is in view now. */
   | { readonly type: "reviewShown" }
@@ -352,16 +362,39 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
     case "lookedAt":
       return state.shows === null ? state : { ...state, shows: null };
     case "openReview": {
-      const { proposalId, bring } = action;
+      const { proposalId, person, bring } = action;
       if (state.mapId === null) return state;
-      return { ...state, review: { proposalId, bring }, drag: null };
+      const away = state.review?.away;
+      return { ...state, review: { proposalId, person, bring, away }, drag: null };
     }
-    case "closeReview":
+    case "reviewStarts":
       if (!state.review) return state;
-      return { ...state, review: null, follow: state.pick ? state.follow : unfollowed(state) };
+      return { ...state, review: { ...state.review, person: action.person } };
+    case "reviewPerson": {
+      const { person, mapId } = action;
+      if (!state.review) return state;
+      const review = { ...state.review, person, bring: true, stepped: true };
+      if (mapId === state.mapId) return { ...state, review };
+      const next = mapReducer(state, { type: "openMap", mapId });
+      const mine = state.pick ?? review.away;
+      const isBack = mine?.mapId === mapId;
+      return {
+        ...next,
+        pick: isBack ? mine : null,
+        follow: state.follow === "change" ? "change" : next.follow,
+        review: { ...review, away: isBack ? undefined : mine },
+      };
+    }
+    case "closeReview": {
+      if (!state.review) return state;
+      const { away } = state.review;
+      const follow = state.pick ? state.follow : unfollowed(state);
+      const next = { ...state, review: null, follow };
+      return away ? mapReducer(next, { type: "pick", pick: { ...away, bring: true } }) : next;
+    }
     case "reviewShown": {
       if (!state.review?.bring) return state;
-      return { ...state, review: { proposalId: state.review.proposalId } };
+      return { ...state, review: { ...state.review, bring: undefined } };
     }
     case "over":
       return action.on === state.over ? state : { ...state, over: action.on };

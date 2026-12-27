@@ -10,6 +10,7 @@ interface Dashed {
   readonly x: number;
   readonly y: number;
   readonly by: number;
+  readonly width: number;
 }
 /** Every dashed box in the last frame, on the canvas, and how strong. */
 let boxes: Dashed[] = [];
@@ -39,15 +40,25 @@ beforeEach(() => {
     strokeRect: (x: number, y: number, w: number, h: number) => {
       // Each is stroked twice, dark and then light.
       if (dash.length === 0 || !light) return;
-      boxes.push({ x: x + w / 2, y: y + h / 2, by: Number(known.globalAlpha) });
+      boxes.push({
+        x: x + w / 2,
+        y: y + h / 2,
+        by: Number(known.globalAlpha),
+        width: Number(known.lineWidth),
+      });
       everBoxed++;
     },
   };
   const drawing = new Proxy(known, {
     get: (kept, name) => kept[name] ?? (() => ({ addColorStop: () => {} })),
   });
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(((kind: string) =>
-    kind === "2d" ? drawing : null) as never);
+  // The small pictures in the chat are drawn too, and are no part of the map.
+  const other = new Proxy({}, { get: () => () => ({ addColorStop: () => {} }) });
+  const contextOf = function (this: HTMLCanvasElement, kind: string) {
+    if (kind !== "2d") return null;
+    return this.matches(".crt-map-canvas") ? drawing : other;
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(contextOf as never);
 });
 afterEach(() => {
   cleanup();
@@ -59,7 +70,7 @@ type Params = Record<string, unknown>;
 type Answer = (name: string, params: Params, usual: () => Promise<unknown>) => unknown;
 type Fields = Record<string, number>;
 
-async function start(answer: Answer = (_n, _p, usual) => usual()) {
+async function start(answer: Answer = (_n, _p, usual) => usual(), atMap = true) {
   const capabilities = ["map_view", "entity_read", "entity_edit", "byte_diff"].map((kind) => ({
     kind,
     available: true,
@@ -73,9 +84,11 @@ async function start(answer: Answer = (_n, _p, usual) => usual()) {
   };
   render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
   await screen.findByRole("main", { name: "Agent chat" });
-  fireEvent.click(rail("Map"));
-  await onMap("Lower Stair");
-  await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+  if (atMap) {
+    fireEvent.click(rail("Map"));
+    await onMap("Lower Stair");
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+  }
   const suggest = async (id: string, fields: Fields, more: Params = {}) => {
     const values = Object.entries(fields).map(([name, value]) => [name, { kind: "u8", value }]);
     const edit = { schema_id: "people", entity_id: id, fields: Object.fromEntries(values) };
@@ -120,15 +133,18 @@ const middleOf = (x: number, y: number) => {
   return { clientX: at.x + (x + 0.5) * at.box, clientY: at.y + (y + 0.5) * at.box };
 };
 /** The squares with an outline, and those that are bright. */
-const outlined = () => {
+const square = (at: Dashed) => {
   const { x, y, box } = seen();
-  const square = (at: Dashed) =>
-    `${Math.round((at.x - x) / box - 0.5)},${Math.round((at.y - y) / box - 0.5)}`;
+  return `${Math.round((at.x - x) / box - 0.5)},${Math.round((at.y - y) / box - 0.5)}`;
+};
+const outlined = () => {
   return {
     all: boxes.map(square).sort(),
     bright: boxes.filter(({ by }) => by === 1).map(square),
   };
 };
+/** Those that stand out among the bright ones. */
+const wide = () => boxes.filter(({ width }) => width > 3).map(square);
 const point = (x: number, y: number) => act(() => fireEvent.pointerMove(canvas(), middleOf(x, y)));
 const said = () =>
   [...document.querySelectorAll(".crt-map-viewer > output")].map((el) => el.textContent).join("");
@@ -659,6 +675,28 @@ describe("Adjusting a suggestion on the map", () => {
     expect([saved(), calls.filter(([name]) => name === "entity_propose").length]).toEqual([1, 1]);
   });
 
+  it("shows which of several is open, and drags that one where two are on one square", async () => {
+    const { client } = await start();
+    const edits = ["lower:1", "lower:2"].map((entity_id) => ({
+      ...{ schema_id: "people", entity_id },
+      fields: { x: { kind: "u8", value: 6 }, y: { kind: "u8", value: 6 } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    await isAt("6,6", "6,6");
+    fireEvent.click(await screen.findByRole("button", { name: "Show on map" }));
+    const second = await (await inReview()).findByRole("button", { name: /lower:2/ });
+    fireEvent.click(second);
+    await rest();
+    expect(wide()).toEqual(["6,6"]);
+    await drag([6, 6], [9, 6]);
+    expect(second.getAttribute("aria-pressed")).toBe("true");
+    await isAt("6,6", "9,6");
+    expect(wide()).toEqual(["9,6"]);
+  });
+
   it("moves whoever was dragged last with the arrow keys", async () => {
     const { client } = await start();
     const edits = ["lower:1", "lower:2"].map((entity_id, i) => ({
@@ -678,6 +716,83 @@ describe("Adjusting a suggestion on the map", () => {
     await drag([10, 3], [9, 6]);
     key("ArrowRight");
     await isAt("10,6", "4,5");
+  });
+
+  /** Three in one suggestion, of whom two are on this map. */
+  const suggestThree = async (
+    { client }: Awaited<ReturnType<typeof start>>,
+    squares = ["10,3", "4,4"],
+  ) => {
+    const at = { "lower:1": 4, "lower:2": 10, "hold:1": 4 };
+    const edits = Object.entries(at).map(([entity_id, value]) => ({
+      ...{ schema_id: "people", entity_id },
+      fields: { x: { kind: "u8", value } },
+    }));
+    await act(async () => {
+      const asked = { project_id: FAKE_PROJECT_ID, expected_revision: 0, edits };
+      await client.invokeCommand("entity_batch_propose", asked);
+    });
+    // Nothing is drawn while the map is closed.
+    if (canvas()) await isAt(...squares);
+  };
+  const showOnMap = async (name: string | RegExp = "Show on map") => {
+    fireEvent.click(await screen.findByRole("button", { name }));
+    await box();
+    await rest();
+  };
+  /** With the keyboard, as a pointer would draw the map again by itself. */
+  const goNext = async () => {
+    const next = (await inReview()).getByRole("button", { name: "Next" });
+    act(() => next.focus());
+    await rest();
+    fireEvent.click(next, { detail: 0 });
+    await rest();
+  };
+  const chosen = async () =>
+    (await inReview()).getByRole("button", { pressed: true, name: /^People/ }).textContent;
+
+  it("moves the wide outline along to whoever is shown next", async () => {
+    // All of the map is in view, as moving it would draw it again too.
+    stubStageSize(1200, 900);
+    await suggestThree(await start());
+    await showOnMap();
+    const before = view();
+    expect(wide()).toEqual(["4,4"]);
+    await goNext();
+    expect(view()).toBe(before);
+    expect([await chosen(), wide()]).toEqual(["People lower:2", ["10,3"]]);
+  });
+
+  it("moves nobody with the arrow keys while whoever is shown has no outline", async () => {
+    await suggestThree(await start(undefined, false));
+    // Refused, so it isn't known where that would be.
+    const [first] = await screen.findAllByRole("textbox", { name: "Across" });
+    fireEvent.change(first as HTMLElement, { target: { value: "99" } });
+    await act(() => new Promise((done) => setTimeout(done, 150)));
+    await showOnMap();
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    await isAt("10,3");
+    act(() => canvas().focus());
+    for (const _ of [1, 2]) key("ArrowDown");
+    await rest();
+    expect([await chosen(), wide()]).toEqual(["People lower:1", []]);
+    await isAt("10,3");
+    expect((await box()).value).toBe("99");
+  });
+
+  it("puts a held outline back when the review goes on to someone else", async () => {
+    await suggestThree(await start());
+    await showOnMap();
+    await grab([4, 4], [6, 6]);
+    await isAt("10,3", "6,6");
+    await goNext();
+    await isAt("10,3", "4,4");
+    press("pointerMove", [7, 7]);
+    press("pointerUp", [7, 7]);
+    await rest();
+    expect(await chosen()).toBe("People lower:2");
+    await isAt("10,3", "4,4");
+    expect((await inReview()).queryByRole("button", { name: /with edits/ })).toBeNull();
   });
 
   it("opens the first of several with a double click, and stays there", async () => {

@@ -48,7 +48,12 @@ import { METATILE_PX } from "./mapModel";
 import { type MapStore, type Pick, escapeStep, useMapState } from "./mapStore";
 import { isDrawnAlike, sidesOf } from "./place";
 import { useMapView } from "./useMapLook";
-import { moveSuggested, useMapSuggestions } from "./useMapSuggestions";
+import {
+  type MapSuggestion,
+  moveSuggested,
+  reviewedIn,
+  useMapSuggestions,
+} from "./useMapSuggestions";
 import "./map.css";
 
 const MAX_MAP_PAGES = 20;
@@ -293,8 +298,10 @@ export function MapViewer({
     focused.current = null;
     opener.current.focus({ preventScroll: true });
   }, [reviewedId]);
+  /** It stays while it goes from map to map, also to one that can't be drawn, as it leads back. */
+  const isStepping = review?.stepped === true && maps?.length !== 0;
   // Without a map there is no review beside it, and its other cards are needed.
-  const isUndrawn = art.status === "error" || maps?.length === 0;
+  const isUndrawn = !isStepping && (maps?.length === 0 || art.status === "error");
   useLayoutEffect(() => {
     if (isUndrawn && reviewedId !== null) store.dispatch({ type: "closeReview" });
   }, [isUndrawn, reviewedId, store]);
@@ -410,9 +417,9 @@ export function MapViewer({
   const { editable } = resolveEditCapability(capabilities);
 
   const waitingFor = suggested.filter(({ key }) => key === pickedKey);
-  const reviewed = suggested.find(({ proposalId }) => proposalId === reviewedId);
-  const openReview = (proposalId: string) =>
-    store.dispatch({ type: "openReview", proposalId, bring: true });
+  const reviewed = reviewedIn(suggested, review);
+  const openReview = ({ proposalId, person }: MapSuggestion) =>
+    store.dispatch({ type: "openReview", proposalId, person, bring: true });
   useEffect(() => {
     if (!review?.bring || !reviewed) return;
     stage.current?.reveal(reviewed.mark);
@@ -457,8 +464,8 @@ export function MapViewer({
     return { key: readKey, square };
   }, [readKey, readX, readY]);
 
-  /** Changes to someone the map no longer shows. */
-  const held = canShow || look.status === "loading" ? 0 : countFields(draft);
+  /** Changes to someone the map no longer shows. In a review on another map they only wait. */
+  const held = canShow || review?.away || look.status === "loading" ? 0 : countFields(draft);
 
   /** The map can have hundreds of marks to tab through. */
   const skipMap = () =>
@@ -507,13 +514,27 @@ export function MapViewer({
       return [closeReview.current, back.current, viewer.current].find((el) => el) ?? null;
     },
   };
-  const reviewHere = `${mapId} ${pickedKey}`;
+  const whoIsPicked = () => {
+    const { mapId, pick } = store.getSnapshot();
+    return `${mapId} ${pick?.key}`;
+  };
   const isPickShown = picked !== undefined && !isReviewing;
-  const canFollowChange = isReviewing ? reviewed !== undefined : picked !== undefined;
+  const canFollowChange = isReviewing
+    ? suggested.some(({ proposalId }) => proposalId === reviewedId)
+    : picked !== undefined;
 
   const isTooLarge =
     art.status === "ready" &&
     Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
+
+  const noArt =
+    art.status === "error" ? (
+      <p className="wb-empty" role="alert">
+        This map can't be loaded: {art.message}
+      </p>
+    ) : (
+      <p className="wb-empty">Loading map…</p>
+    );
 
   return (
     <section
@@ -640,12 +661,8 @@ export function MapViewer({
 
       {listError && !mapId ? null : maps?.length === 0 ? (
         <p className="wb-empty">This version has no maps.</p>
-      ) : art.status === "error" ? (
-        <p className="wb-empty" role="alert">
-          This map can't be loaded: {art.message}
-        </p>
-      ) : art.status === "loading" ? (
-        <p className="wb-empty">Loading map…</p>
+      ) : art.status !== "ready" && !isStepping ? (
+        noArt
       ) : (
         <div ref={bodyRef} className="crt-map-body">
           {hasMarks && (
@@ -657,37 +674,41 @@ export function MapViewer({
                   : "Skip to the list"}
             </Button>
           )}
-          <MapStage
-            key={mapId}
-            ref={stage}
-            mapId={mapId ?? ""}
-            name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
-            image={art.value}
-            look={shown}
-            unread={look.status === "error"}
-            source={{ client, projectId, rev }}
-            pickedKey={isReviewing ? null : pickedKey}
-            sides={isReviewing ? null : sides}
-            showing={showing}
-            store={store}
-            space={space}
-            read={reading}
-            suggested={suggested}
-            note={<AgentNote {...agent} onBack={backToAgent} />}
-            onEmptyTwice={hasRoom ? onFill : undefined}
-            canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
-            onPick={(mark) => (mark ? onPick(mark) : goBack())}
-            canMoveSuggested={({ proposalId }) => !adjustments.decision(proposalId)}
-            onMoveSuggested={(each, to) => {
-              const proposal = proposals.find(({ id }) => id === each.proposalId);
-              moveSuggested(adjustments, proposal, each, to);
-            }}
-            onSquare={(_x, _y, under) => {
-              // Empty ground keeps the pick, so a double click there can mean something else.
-              const mark = nextMark(under, pickedKey);
-              if (mark) onPick(mark);
-            }}
-          />
+          {art.status !== "ready" ? (
+            <div className="crt-map-stage">{noArt}</div>
+          ) : (
+            <MapStage
+              key={mapId}
+              ref={stage}
+              mapId={mapId ?? ""}
+              name={mapNames.get(mapId ?? "") ?? shown?.name ?? "this place"}
+              image={art.value}
+              look={shown}
+              unread={look.status === "error"}
+              source={{ client, projectId, rev }}
+              pickedKey={isReviewing ? null : pickedKey}
+              sides={isReviewing ? null : sides}
+              showing={showing}
+              store={store}
+              space={space}
+              read={reading}
+              suggested={suggested}
+              note={<AgentNote {...agent} onBack={backToAgent} />}
+              onEmptyTwice={hasRoom ? onFill : undefined}
+              canMove={(mark) => editable && mark.kind === "person" && hasSchema(mark)}
+              onPick={(mark) => (mark ? onPick(mark) : goBack())}
+              canMoveSuggested={({ proposalId }) => !adjustments.decision(proposalId)}
+              onMoveSuggested={(each, to) => {
+                const proposal = proposals.find(({ id }) => id === each.proposalId);
+                moveSuggested(adjustments, proposal, each, to);
+              }}
+              onSquare={(_x, _y, under) => {
+                // Empty ground keeps the pick, so a double click there can mean something else.
+                const mark = nextMark(under, pickedKey);
+                if (mark) onPick(mark);
+              }}
+            />
+          )}
           {hasMarks && (
             <Button {...skip} onClick={skipBack}>
               Skip to the map
@@ -703,9 +724,29 @@ export function MapViewer({
                   adjustments={adjustments}
                   closeRef={closeReview}
                   takesFocus={review.bring === true}
+                  steps={{
+                    mapId: mapId ?? "",
+                    person: review.person,
+                    onStart: (person) => store.dispatch({ type: "reviewStarts", person }),
+                    onStep: ({ key, mapIds: [own = "", ...others] }) => {
+                      // It is the same people on every map that shares them.
+                      const isHere = !own || [own, ...others].includes(mapId ?? "");
+                      const to = isHere ? (mapId ?? "") : own;
+                      const go = () =>
+                        store.dispatch({ type: "reviewPerson", person: key, mapId: to });
+                      const from = document.activeElement as HTMLElement | null;
+                      if (to === mapId) go();
+                      else
+                        edits.onStep(go, {
+                          get current() {
+                            return from?.isConnected ? from : afterQuestion.current;
+                          },
+                        });
+                    },
+                  }}
                   onClose={(why) => {
                     store.dispatch({ type: "closeReview" });
-                    setEnded(why === null ? null : { why, at: reviewHere });
+                    setEnded(why === null ? null : { why, at: whoIsPicked() });
                   }}
                   onOpenRecord={({ edit, name }) =>
                     openRecord({ schema_id: edit.schemaId, id: edit.entityId }, name)
@@ -727,7 +768,7 @@ export function MapViewer({
             )}
             {/* Kept as it is during a review, with half-typed text and all. */}
             <div ref={scroller} className="crt-map-scroll" hidden={isReviewing}>
-              {ended?.at === reviewHere && !isReviewing && (
+              {ended?.at === whoIsPicked() && !isReviewing && (
                 <SlimAlert tone="info" title="The review closed.">
                   {ended.why}
                 </SlimAlert>

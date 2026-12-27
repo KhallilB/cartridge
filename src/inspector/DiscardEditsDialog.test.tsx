@@ -69,6 +69,11 @@ it.each([
     "Your changes on the map and your edits on the suggestion for MARA haven't been saved. Leaving now loses them.",
   ],
   [
+    { record: false, map: true, typed: true, suggestions: [], leaving: true },
+    DISCARD,
+    "What you were typing isn't a value yet, and going to another map loses it.",
+  ],
+  [
     { record: true, map: true, saving: true, suggestions: [], leaving: true },
     DISCARD,
     "Your changes to this record haven't been saved. Leaving now loses them. Your changes on the map are still being saved. If that fails, leaving now loses them.",

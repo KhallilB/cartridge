@@ -212,13 +212,7 @@ export function ValueRows(p: ValueRowsProps) {
       names: namesOf(field),
     };
     if (p.saved) return <SavedRow key={field.name} {...shared} />;
-    const keepsText =
-      value.kind === "pointer" ||
-      value.kind === "bytes" ||
-      (value.kind === "list" &&
-        field.field_type.kind === "list" &&
-        (field.field_type.item_type.kind === "pointer" ||
-          field.field_type.item_type.kind === "bytes"));
+    const keepsText = value.kind === "pointer" || value.kind === "bytes" || value.kind === "list";
     return (
       <ValueRow
         key={keepsText ? `${field.name}:${p.epoch ?? 0}` : field.name}

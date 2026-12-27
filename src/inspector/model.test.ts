@@ -593,4 +593,54 @@ describe("inspector model", () => {
       ),
     ).toBeNull();
   });
+
+  it("allows reordering read-only list items against baseline while still rejecting edited values", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "tags",
+      label: "Tags",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "text", max_len: 12 },
+        item_constraints: { min: null, max: null, readonly: true },
+        min_len: 1,
+        max_len: 3,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = {
+      kind: "list" as const,
+      value: [
+        { kind: "text" as const, value: "Alpha" },
+        { kind: "text" as const, value: "Beta" },
+      ],
+    };
+    // Reordering unchanged read-only items is allowed.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "text", value: "Beta" },
+            { kind: "text", value: "Alpha" },
+          ],
+        },
+        base,
+      ),
+    ).toBeNull();
+    // Introducing an edited item value is still refused.
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "text", value: "Gamma" },
+            { kind: "text", value: "Beta" },
+          ],
+        },
+        base,
+      ),
+    ).toContain("can't be changed");
+  });
 });

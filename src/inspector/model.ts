@@ -297,6 +297,10 @@ export function validateFieldValue(
       const item = v.value[i];
       if (!ft.gapless && empty && fieldValuesEqual(item, empty)) continue;
       let itemBase = baseItems?.[i];
+      if (ft.item_constraints.readonly && baseItems && !fieldValuesEqual(itemBase, item)) {
+        const match = baseItems.find((b) => fieldValuesEqual(b, item));
+        if (match) itemBase = match;
+      }
       if (bitsetMask !== undefined && item?.kind === "bitset" && baseItems) {
         const itemUndec = (item.value & ~bitsetMask) >>> 0;
         const baseUndec =

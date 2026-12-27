@@ -36,4 +36,26 @@ import Testing
     let nothing = MomentProbe.answer(in: folder.url.appending(path: "nowhere"))
     #expect(nothing.hasPrefix("different\n") && nothing.count > 12)
   }
+
+  @Test func anOldAnswerIsGoneBeforeTheMomentIsPlayed() throws {
+    _ = try answer()
+    let place = folder.url.appending(path: "answer")
+    try Data("same\n".utf8).write(to: place)
+    let said = MomentProbe.leaveAnswer(in: folder.url) { _ in
+      #expect(!FileManager.default.fileExists(atPath: place.path))
+      return "different\n"
+    }
+    #expect(said == "different\n")
+    #expect(try Data(contentsOf: place) == Data("different\n".utf8))
+  }
+
+  @Test func anAnswerThatCantBeSavedOrReplacedSaysSo() throws {
+    #expect(MomentProbe.leaveAnswer(in: folder.url.appending(path: "nowhere")) { _ in "same\n" }.hasPrefix("not saved\n"))
+    _ = try answer()
+    try Data("same\n".utf8).write(to: folder.url.appending(path: "answer"))
+    let files = FileManager.default
+    try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: folder.url.path)
+    defer { try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder.url.path) }
+    #expect(MomentProbe.leaveAnswer(in: folder.url) { _ in "same\n" }.hasPrefix("not saved\n"))
+  }
 }

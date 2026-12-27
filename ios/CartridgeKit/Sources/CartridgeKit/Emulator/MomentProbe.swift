@@ -48,6 +48,19 @@ import Foundation
       return hashes.map { name, hash in "\(name) \(hash.map { String(format: "%02x", $0) }.joined())\n" }.joined()
     }
 
+    /// Plays the moment in `folder` and leaves the answer there. An old one goes first, so it can't pass for a new one.
+    public static func leaveAnswer(in folder: URL, _ play: (URL) -> String = answer) -> String {
+      let place = folder.appending(path: "answer")
+      do {
+        if FileManager.default.fileExists(atPath: place.path) { try FileManager.default.removeItem(at: place) }
+        let answer = play(folder)
+        try Data(answer.utf8).write(to: place, options: .atomic)
+        return answer
+      } catch {
+        return "not saved\n\(error)\n"
+      }
+    }
+
     /// Whether `moment` plays on as `played` says a Mac did, and this phone's own hashes.
     public static func answer(in folder: URL) -> String {
       func file(_ name: String) throws -> Data { try Data(contentsOf: folder.appending(path: name)) }

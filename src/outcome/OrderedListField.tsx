@@ -162,6 +162,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
   const rowMeta = rowMetaRef.current;
 
   const isReadOnly = readOnly || field.constraints.readonly;
+  const itemReadOnly = isReadOnly || spec.item_constraints.readonly;
   const empty = spec.empty_value ?? null;
   const isEmpty = (item: FieldValue) => empty !== null && fieldValuesEqual(item, empty);
   const nonEmptyCount = items.filter((item) => !isEmpty(item)).length;
@@ -204,7 +205,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
   };
 
   const replaceAt = (index: number, nextItem: FieldValue) => {
-    if (isReadOnly) return;
+    if (itemReadOnly) return;
     const next = [...items];
     next[index] = nextItem;
     emit(next);
@@ -295,7 +296,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           options={options}
           value={String(num)}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onPick={(nextStr) => replaceAt(index, { kind: numKind, value: Number(nextStr) })}
         />
       );
@@ -313,7 +314,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           value={num}
           min={min}
           max={max}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onValueChange={(n) => n !== null && replaceAt(index, { kind: numKind, value: n })}
         />
       );
@@ -335,8 +336,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
             label: v,
             ...(usedElsewhere?.has(v) ? { disabled: true } : {}),
           }))}
-          readOnly={isReadOnly}
-          disabled={isReadOnly}
+          readOnly={itemReadOnly}
+          disabled={itemReadOnly}
           container={document.body}
           onValueChange={(v) => v !== null && replaceAt(index, { kind: "enum", value: v })}
         />
@@ -348,7 +349,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           size="sm"
           value={item.kind === "text" ? item.value : ""}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onChange={(e) => replaceAt(index, { kind: "text", value: e.currentTarget.value })}
         />
       );
@@ -359,8 +360,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           size="sm"
           checked={item.kind === "bool" && item.value}
-          readOnly={isReadOnly}
-          disabled={isReadOnly}
+          readOnly={itemReadOnly}
+          disabled={itemReadOnly}
           onCheckedChange={(v) => replaceAt(index, { kind: "bool", value: v })}
         />
       );
@@ -371,7 +372,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           label={itemLabel}
           size="sm"
           value={item.kind === "entity_ref" ? item.value : ""}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onChange={(e) => replaceAt(index, { kind: "entity_ref", value: e.currentTarget.value })}
         />
       );
@@ -391,7 +392,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
         constraints: {
           min: spec.item_constraints?.min ?? null,
           max: spec.item_constraints?.max ?? null,
-          readonly: isReadOnly,
+          readonly: itemReadOnly,
         },
       };
       const Renderer = FIELD_RENDERERS[itemType.kind];
@@ -400,7 +401,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
           field={itemField}
           value={item}
           base={meta?.base}
-          readOnly={isReadOnly}
+          readOnly={itemReadOnly}
           onChange={(nextVal) => replaceAt(index, nextVal)}
           onRawError={handleItemRawError}
         />

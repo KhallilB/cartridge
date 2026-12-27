@@ -645,4 +645,47 @@ describe("OrderedListField", () => {
     );
     expect(screen.getByLabelText<HTMLInputElement>("Addresses 1").value).toBe("0xZZZ");
   });
+
+  it("keeps item editors read-only when item_constraints.readonly is true while list remains reorderable", () => {
+    const lockedItems: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "tags",
+      label: "Tags",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "text", max_len: 12 },
+        item_constraints: { min: null, max: null, readonly: true },
+        min_len: 1,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={lockedItems}
+        value={{
+          kind: "list",
+          value: [
+            { kind: "text", value: "Alpha" },
+            { kind: "text", value: "Beta" },
+          ],
+        }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    const input = screen.getByLabelText<HTMLInputElement>("Tags 1");
+    expect(input.readOnly).toBe(true);
+    fireEvent.change(input, { target: { value: "Gamma" } });
+    expect(onChange).not.toHaveBeenCalled();
+    // Structural reorder remains enabled on the writable parent list.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 1 down" }));
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [
+        { kind: "text", value: "Beta" },
+        { kind: "text", value: "Alpha" },
+      ],
+    });
+  });
 });

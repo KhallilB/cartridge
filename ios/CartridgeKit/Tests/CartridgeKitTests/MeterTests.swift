@@ -237,7 +237,7 @@ import Testing
     #expect(abs(counts.side.moving.worst - 2) < 1e-9)
     #expect(abs(counts.side.resting.worst - 12) < 1e-9, "a whole picture is four strips")
     counts.controller(.resting(1, scale: 0.5, strip: 0, of: 4), at: 52, seconds: 0.003)
-    #expect(abs(counts.side.resting.worst - 48) < 1e-9, "and a half-size one is a quarter of it")
+    #expect(abs(counts.side.resting.worst - 48) < 1e-9, "and a half-size strip scales up by four")
     #expect(counts.side.scale == 0.25)
   }
 

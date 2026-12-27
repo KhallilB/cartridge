@@ -161,6 +161,10 @@
   padding: var(--crt-pane-pad);
   overflow-y: auto;
 }
+/* What gets the focus stays clear of the buttons at the end of a review. */
+.crt-map-scroll:has(.crt-map-review) {
+  scroll-padding-bottom: 64px;
+}
 .crt-map-scroll[hidden],
 .crt-map-foot[hidden] {
   display: none;
@@ -176,6 +180,54 @@
 }
 .crt-map-review .crt-proposal-card > .crt-inspector-bar > .crt-proposal-title {
   flex: 1 1 0;
+}
+/* Under the map there is little height, and whoever is shown needs it for their values. */
+[data-editor="under"] .crt-map-review:has(.crt-suggested-people) {
+  margin-top: calc(-1 * var(--crt-space-2));
+  .crt-suggested-people {
+    flex-direction: row;
+    align-items: center;
+    white-space: nowrap;
+  }
+  /* One row, which scrolls sideways. Part of what comes next shows. */
+  .crt-people-list {
+    flex: 1 1 0;
+    flex-direction: row;
+    container-type: inline-size;
+    scroll-padding-right: 20px;
+    scrollbar-width: none;
+  }
+  .crt-people-list > div {
+    flex: none;
+    flex-wrap: nowrap;
+    align-items: center;
+  }
+  .crt-people-list :is(p, button) {
+    flex: none;
+    max-width: calc(100cqw - 32px);
+    overflow: hidden;
+  }
+  .crt-proposal-card,
+  .crt-suggested-record {
+    gap: var(--crt-space-1);
+    padding-top: var(--crt-space-1);
+  }
+}
+@media (pointer: coarse), (width <= 580px), (height < 860px) {
+  /* Only the buttons stay in view, as all of it would cover them. What went wrong stays too. */
+  [data-editor="under"] .crt-suggested-people ~ .crt-proposal-foot:not(:has(> .crt-slim-alert)) {
+    display: contents;
+    > .crt-proposal-actions {
+      position: sticky;
+      bottom: calc(-1px - var(--crt-pane-pad));
+      z-index: 2;
+      flex-wrap: nowrap;
+      margin: 0 calc(-1 * var(--crt-card-pad)) calc(-1 * var(--crt-card-pad));
+      padding: var(--crt-space-1) var(--crt-card-pad);
+      background: var(--crt-slab);
+      border-top: 1px solid var(--crt-stone-border);
+    }
+  }
 }
 .crt-map-waiting {
   display: flex;

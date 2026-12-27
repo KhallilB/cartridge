@@ -417,6 +417,35 @@ describe("a review", () => {
   };
   const open = { type: "openReview", proposalId: "a" } as const;
 
+  it("goes to someone on another map and back with your pick, your changes and Follow change", () => {
+    const store = start();
+    store.dispatch({ type: "follow", follow: "change" });
+    const { pick, draft } = store.getSnapshot();
+    const go = (mapId: string) => {
+      store.dispatch({ type: "reviewPerson", person: "people:2", mapId });
+      return store.getSnapshot();
+    };
+    // Without a review there is nobody to go on with.
+    expect(go("cellar").mapId).toBe("deck");
+    store.dispatch(open);
+    expect(go("cellar")).toMatchObject({
+      ...{ mapId: "cellar", pick: null, follow: "change", draft },
+      review: { proposalId: "a", person: "people:2" },
+    });
+    expect(go("attic")).toMatchObject({ mapId: "attic", pick: null, draft });
+    expect(go("deck")).toMatchObject({ mapId: "deck", pick, draft });
+    go("cellar");
+    // Another outline there is still about the same review.
+    store.dispatch({ ...open, person: "people:3" });
+    store.dispatch({ type: "closeReview" });
+    expect(store.getSnapshot()).toMatchObject({ mapId: "deck", pick, draft, review: null });
+    // A map chosen by hand ends it for good.
+    store.dispatch(open);
+    go("cellar");
+    store.dispatch({ type: "openMap", mapId: "attic" });
+    expect(store.getSnapshot()).toMatchObject({ mapId: "attic", pick: null, review: null });
+  });
+
   it("keeps your pick and your changes, and holds the agent off", () => {
     const store = start();
     store.dispatch({ type: "discard" });

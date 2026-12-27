@@ -11,6 +11,8 @@ export interface SuggestedRecordListProps {
   readonly suggestion: SuggestedRecords;
   /** The same records, by whom they are about. */
   readonly people: readonly SuggestedPerson[];
+  /** Shows only this one, where something else leads to the others. */
+  readonly only?: SuggestedPerson | undefined;
   readonly locked: boolean;
   /** True when `locked` only lasts until a save finishes. */
   readonly waiting: boolean;
@@ -22,18 +24,23 @@ export interface SuggestedRecordListProps {
 
 /** Each record of a suggestion before and after. Several get their names above them. */
 export function SuggestedRecordList(p: SuggestedRecordListProps) {
-  const { suggestion, people, saved, onOpenRecord } = p;
+  const { suggestion, people, only, saved, onOpenRecord } = p;
   const { records, names, failed, updating, edited } = suggestion;
   const id = useId();
   const [showAll, setShowAll] = useState(false);
   const [everShown, setEverShown] = useState(false);
+  /** Who was shown alone so far. */
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  if (only && !seen.has(only.key)) setSeen(new Set([...seen, only.key]));
   const several = records.length > 1;
-  const more = people.slice(SHOWN_AT_FIRST);
-  const isShown = (i: number) => showAll || i < SHOWN_AT_FIRST;
+  const more = only ? [] : people.slice(SHOWN_AT_FIRST);
+  const isShown = ({ key }: SuggestedPerson, i: number) =>
+    only ? key === only.key : showAll || i < SHOWN_AT_FIRST;
   const listed = people.flatMap((person, i) => {
-    const hidden = !isShown(i);
+    const hidden = !isShown(person, i);
     // Folding them again only hides them, so half-typed text isn't lost.
-    return hidden && !everShown ? [] : person.records.map((record) => ({ record, hidden }));
+    const isKept = only ? seen.has(person.key) : everShown;
+    return hidden && !isKept ? [] : person.records.map((record) => ({ record, hidden }));
   });
   return (
     <>

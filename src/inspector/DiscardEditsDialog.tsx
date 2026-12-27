@@ -18,7 +18,8 @@ export interface DiscardEditsDialogProps {
 
 const ONLY_RECORD: LostEdits = { record: true, suggestions: [], leaving: true };
 
-function inWords({ record, map = false, suggestions, leaving, saving }: LostEdits): string {
+function inWords({ record, map = false, suggestions, leaving, typed, saving }: LostEdits): string {
+  if (typed) return "What you were typing isn't a value yet, and going to another map loses it.";
   const [name, ...others] = suggestions;
   const on = others.length > 0 ? `${suggestions.length} suggestions` : `the suggestion for ${name}`;
   if (!leaving) {

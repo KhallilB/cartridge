@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useSyncExternalStore } from "react";
-import { type AdjustmentStore, adjustField, adjustedEdits } from "../approvals/adjustments";
+import {
+  type AdjustmentStore,
+  adjustField,
+  adjustedEdits,
+  recordKey,
+} from "../approvals/adjustments";
 import {
   type RecordEdit,
   evaluateProposal,
@@ -15,6 +20,7 @@ import type { EntitySchema, ProposalSummary } from "../ipc/types";
 import type { PreviewRecord, RecordRef, RecordView } from "../outcome/model";
 import { keepLastGood, memberFields } from "../outcome/usePreview";
 import { type MapLook, type MapMark, type Square, isOn, markKey, refKey } from "./look";
+import type { Review } from "./mapStore";
 import {
   type Room,
   changedMark,
@@ -30,6 +36,8 @@ import {
 export interface MapSuggestion {
   readonly proposalId: string;
   readonly key: string;
+  /** Whom its card lists this under, by the key of their record. */
+  readonly person: string;
   /** Where they stand and where it puts them. Null when that isn't on this map. */
   readonly from: Square | null;
   readonly to: Square | null;
@@ -44,6 +52,13 @@ export interface MapSuggestion {
 type Records = readonly PreviewRecord[];
 const NO_RECORDS: ReadonlyMap<string, Records> = new Map();
 const NO_SUGGESTIONS: readonly MapSuggestion[] = [];
+
+const personKey = (ref: RecordRef | undefined) =>
+  ref ? recordKey({ schemaId: ref.schema_id, entityId: ref.id }) : "";
+
+/** Whoever an open review shows, if their outline is on this map. */
+export const reviewedIn = <T extends MapSuggestion>(all: readonly T[], review: Review | null) =>
+  all.find((each) => each.proposalId === review?.proposalId && each.person === review.person);
 
 /** Who on this map a suggestion changes, once it is known what comes of it. */
 export function suggestionsOn(
@@ -86,6 +101,7 @@ export function suggestionsOn(
       {
         proposalId,
         key,
+        person: personKey(ref),
         from,
         to,
         mark: known ?? { ...other, name: title.text, ...at, ...looks },
@@ -105,6 +121,7 @@ export function suggestionsOn(
   const behind = look.marks.filter(isBehind).map((mark) => ({
     proposalId,
     key: markKey(mark),
+    person: personKey(mark.linked),
     from: mark,
     to: mark,
     mark,

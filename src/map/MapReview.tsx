@@ -90,7 +90,7 @@ export function MapReview({ proposal, closeRef, takesFocus, onClose, ...card }: 
 export interface WaitingForProps {
   /** Those for whoever is picked. */
   readonly suggested: readonly MapSuggestion[];
-  readonly onReview: (proposalId: string) => void;
+  readonly onReview: (suggestion: MapSuggestion) => void;
 }
 
 /** Says that someone who is shown as they are has a suggestion too, and leads to it. */
@@ -99,12 +99,7 @@ export const WaitingFor = ({ suggested, onReview }: WaitingForProps) =>
     <div key={each.proposalId} className="crt-map-waiting">
       <p>A suggestion is waiting. {suggestedInWords(each)}.</p>
       {each.isTheirs && (
-        <Button
-          size="sm"
-          variant="secondary"
-          onKeyDown={ignoreHeld}
-          onClick={() => onReview(each.proposalId)}
-        >
+        <Button size="sm" variant="secondary" onKeyDown={ignoreHeld} onClick={() => onReview(each)}>
           Review it
         </Button>
       )}

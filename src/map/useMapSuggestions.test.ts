@@ -176,7 +176,7 @@ function start(proposals: readonly ProposalSummary[], reply: Reply = answer) {
 const at = (square: MapSuggestion["to"]) => (square ? `${square.x},${square.y}` : "elsewhere");
 const inShort = ({ mark, from, to }: MapSuggestion) => `${mark.name}: ${at(from)} to ${at(to)}`;
 
-const ANY = { proposalId: "a", key: "", isTheirs: true, room: null };
+const ANY = { proposalId: "a", key: "", person: "", isTheirs: true, room: null };
 
 describe("whom a suggestion is about on this map", () => {
   it.each<[string, readonly Edit[], readonly string[]]>([
@@ -251,7 +251,16 @@ describe("whom a suggestion is about on this map", () => {
   it("says each of those on whoever it is about", () => {
     const mark = person("1", 1, 1);
     const words = (from: MapSuggestion["from"], to: MapSuggestion["to"]) =>
-      suggestedInWords({ proposalId: "a", key: "", from, to, mark, isTheirs: true, room: null });
+      suggestedInWords({
+        proposalId: "a",
+        key: "",
+        person: "",
+        from,
+        to,
+        mark,
+        isTheirs: true,
+        room: null,
+      });
     expect(words(mark, { x: 4, y: 1 })).toBe("The agent suggests moving them to 4 across, 1 down");
     expect(words(mark, mark)).toBe("The agent suggests changing them");
     expect(words(mark, null)).toBe("The agent suggests taking them off this map");

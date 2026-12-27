@@ -2174,7 +2174,7 @@ describe("Sprites on the stage", () => {
     const from = { x: 20, y: 10 };
     const to = { x: 20, y: 0 };
     const moved = {
-      ...{ proposalId: "a", key: markKey(who) },
+      ...{ proposalId: "a", key: markKey(who), person: "" },
       isTheirs: true,
       room: null,
     };
@@ -3651,6 +3651,7 @@ describe("What the agent suggests", () => {
   const moving = (proposalId: string, who: MapMark, x: number, y: number): MapSuggestion => ({
     proposalId,
     key: markKey(who),
+    person: `${who.record?.schema_id}:${who.record?.id}`,
     from: { x: who.x, y: who.y },
     to: { x, y },
     mark: { ...who, x, y },

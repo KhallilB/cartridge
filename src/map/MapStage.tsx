@@ -135,6 +135,8 @@ interface Over {
 interface Outline extends MapSuggestion, Pick<Suggested, "nth"> {
   readonly by: SpringState;
   readonly isGone: boolean;
+  /** How far it still is from its square, on its way from where an older suggestion had them. */
+  readonly slide?: Record<"x" | "y", SpringState> | undefined;
 }
 interface StageParts {
   readonly canvas: HTMLCanvasElement;
@@ -224,6 +226,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   let read: MapStageProps["read"] = null;
   let ring = still(0);
   let outlines: readonly Outline[] = [];
+  /** Those of the review that a newer suggestion took over, by whom they are for. */
+  let older: Map<string, Outline> = new Map();
   /** The same as they were told, without a drag. */
   let told: readonly MapSuggestion[] = NO_SUGGESTIONS;
   /** The suggestions that are pointed at. All of one lights together. */
@@ -236,6 +240,17 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Whom the open review is about, on this map. */
   const reviewed = () =>
     outlines.filter((each) => !each.isGone && each.proposalId === review?.proposalId);
+  /** Where an outline is seen, which isn't its square yet while it slides. */
+  const slid = <T extends Square>(at: T, { slide }: Outline): T =>
+    slide ? { ...at, x: at.x + slide.x.value, y: at.y + slide.y.value } : at;
+  /** How one goes on from how it was drawn before, or from the older one it takes over. */
+  const drawnAs = (each: MapSuggestion, last: Outline | undefined) => {
+    if (!last) return { by: still(0) };
+    const at = slid(last.mark, last);
+    const isOther = last.proposalId !== each.proposalId;
+    const from = isOther && { x: still(at.x - each.mark.x), y: still(at.y - each.mark.y) };
+    return { by: last.by, slide: from || last.slide };
+  };
   const whole = () => fitWhole(map, clear, FIT_PAD);
   const least = () => Math.min(ZOOM_MIN, whole().zoom);
   const isWhole = () => store.getSnapshot().follow === "whole";
@@ -375,6 +390,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       arrow: arrowTo(shown),
       suggested: outlines.map((each) => ({
         ...each,
+        mark: slid(each.mark, each),
+        to: each.to && slid(each.to, each),
         sprite: sprites.peek(each.mark),
         by: Math.min(1, each.by.value),
         isBright: pointed.has(each.proposalId),
@@ -411,9 +428,14 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       isGone ? 0 : pointed.has(proposalId) ? 1 : FAINT;
     outlines = outlines.flatMap((each) => {
       const by = stepSpring(each.by, goal(each), SPRINGS.arrive, dt, prefersReducedMotion());
-      return each.isGone && by.value < UNSEEN ? [] : [{ ...each, by }];
+      if (each.isGone && by.value < UNSEEN) return [];
+      const go = (from: SpringState) =>
+        stepSpring(from, 0, SPRINGS.land, dt, prefersReducedMotion());
+      const slide = each.slide && { x: go(each.slide.x), y: go(each.slide.y) };
+      const isThere = !slide || (slide.x.settled && slide.y.settled);
+      return [{ ...each, by, slide: isThere ? undefined : slide }];
     });
-    return outlines.some(({ by }) => !by.settled);
+    return outlines.some(({ by, slide }) => !by.settled || slide);
   };
   /** One step of a change that is over. A save fills them first, and then the rest fades. */
   const letPast = (dt: number) => {
@@ -652,6 +674,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
   /** Takes an outline along, which opens its review. Nothing is written before it is dropped. */
   const carryOutline = (each: MapSuggestion, x: number, y: number, by: Square): Carry => {
     canvas.focus({ preventScroll: true });
+    store.dispatch({ type: "carry", on: true });
     const { proposalId, person, room, to } = each;
     if (review?.proposalId !== proposalId || review.person !== person)
       store.dispatch({ type: "openReview", proposalId, person });
@@ -668,6 +691,7 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
       const last = taken;
       [grip, taken] = [null, null];
       if (isDrop && last) owner.current?.onMoveSuggested?.(each, last.to);
+      store.dispatch({ type: "carry", on: false });
       // A drop that isn't taken puts it back.
       suggest(told);
       refresh();
@@ -946,6 +970,8 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     const isAgent = next.agentLook !== agentLook || next.agentDue !== agentDue;
     const isOther =
       next.review?.proposalId !== review?.proposalId || next.review?.person !== review?.person;
+    if (next.review?.proposalId !== review?.proposalId)
+      older = new Map(next.review?.isNewer ? reviewed().map((each) => [each.key, each]) : []);
     ({ lit, follow, saved, discards, agentLook, agentDue, review } = next);
     if (isOther) {
       press.cancel();
@@ -984,14 +1010,20 @@ function createStage(parts: StageParts, store: MapStore, mapId: string) {
     );
     const find = (all: readonly MapSuggestion[], { proposalId, key }: MapSuggestion) =>
       all.findIndex((each) => each.proposalId === proposalId && each.key === key);
-    const gone = outlines.filter((each) => find(next, each) < 0);
+    /** The one it goes on from, the first time that it is drawn since. */
+    const olderOf = ({ proposalId, key }: MapSuggestion) =>
+      proposalId === review?.proposalId ? older.get(key) : undefined;
+    const taking = next.flatMap((each) => olderOf(each) ?? []);
+    const isTakenOver = (each: Outline) => find(taking, each) >= 0;
+    const gone = outlines.filter((each) => find(next, each) < 0 && !isTakenOver(each));
     const known = next.map((each, i) => ({
       ...each,
-      by: outlines[find(outlines, each)]?.by ?? still(0),
+      ...drawnAs(each, olderOf(each) ?? outlines[find(outlines, each)]),
       isGone: false,
       nth: next.slice(0, i).filter(({ mark }) => sameSquare(mark, each.mark)).length,
     }));
     outlines = [...gone.map((each) => ({ ...each, isGone: true })), ...known];
+    for (const { key } of taking) older.delete(key);
     pointOut();
     if (review && isFollowing() && !taken) place();
     if (outlines.length > 0) wake();

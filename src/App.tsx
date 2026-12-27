@@ -163,13 +163,7 @@ export function App({
   );
 
   const connected = state.connection.status === "ready" ? state.connection : null;
-  const proposals = useHeldSuggestions(
-    connected?.proposals ?? NO_PROPOSALS,
-    adjustments,
-    connected?.project.project.head_rev ?? 0,
-  );
-  const ready = useMemo(() => connected && { ...connected, proposals }, [connected, proposals]);
-  const project = ready?.project.project;
+  const project = connected?.project.project;
   const projectId = project?.id;
   const headRev = project?.head_rev ?? 0;
   const [views, setViews] = useToolViews(projectId);
@@ -177,6 +171,13 @@ export function App({
   // Another project starts on its own first map.
   if (heldMap.projectId !== projectId) setHeldMap({ projectId, store: createMapStore() });
   mapStore.current = heldMap.store;
+  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
+  const proposals = useHeldSuggestions(connected?.proposals ?? NO_PROPOSALS, adjustments, headRev, {
+    id: reviewed,
+    isChanging: () => heldMap.store.getSnapshot().carried,
+    onNewer: (proposalId) => heldMap.store.dispatch({ type: "takeNewer", proposalId }),
+  });
+  const ready = useMemo(() => connected && { ...connected, proposals }, [connected, proposals]);
   const scheme = useMemo(() => {
     if (!projectId) return DEFAULT_SCHEME_ID;
     if (picked?.projectId === projectId) return picked.scheme;
@@ -409,7 +410,6 @@ export function App({
   useLayoutEffect(() => {
     if (!isMapShown) heldMap.store.dispatch({ type: "closeReview" });
   }, [isMapShown, heldMap]);
-  const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const showGame = () => {
     layout.openDock();
     // In a narrow window the game takes the map's place, which can ask first.

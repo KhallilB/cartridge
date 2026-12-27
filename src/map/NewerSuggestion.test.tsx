@@ -170,6 +170,33 @@ const lines = () =>
     .map((el) => el.textContent)
     .filter((text) => text !== "Working…");
 
+const canvas = () => document.querySelector(".crt-map-canvas") as HTMLCanvasElement;
+const open = async () => {
+  await waitFor(() => button("Show on map", chat()));
+  await press("Show on map", chat());
+  await waitFor(() => box("Across"));
+  await rest();
+};
+const onPage = () => document.activeElement === document.body;
+const ready = () => review() && inReview().queryByText("A newer suggestion is ready.");
+/** What was sent to save or settle something, with the reason and what it is about. */
+const steps = (sent: readonly [string, Params][]) =>
+  sent.map(([name, { proposal_id, reason }]) => (reason ? [name, proposal_id, reason] : name));
+/** The squares with an outline in a frame, to a tenth. */
+const outlined = (frame = frames.at(-1) ?? []) => {
+  const { transform } = (document.querySelector(".crt-map-marks") as HTMLElement).style;
+  const [x = 0, y = 0, zoom = 1] = transform.match(/-?[\d.]+/g)?.map(Number) ?? [];
+  const inSquares = (at: number, from: number) =>
+    Math.round(((at - from) / zoom / 16 - 0.5) * 10) / 10;
+  return frame.map((at) => `${inSquares(at.x, x)},${inSquares(at.y, y)}`).sort();
+};
+const middleOf = (x: number, y: number) => {
+  const { transform } = (document.querySelector(".crt-map-marks") as HTMLElement).style;
+  const [left = 0, top = 0, zoom = 1] = transform.match(/-?[\d.]+/g)?.map(Number) ?? [];
+  return { clientX: left + (x + 0.5) * zoom * 16, clientY: top + (y + 0.5) * zoom * 16 };
+};
+const isAt = (...squares: string[]) => waitFor(() => expect(outlined()).toEqual(squares));
+
 describe("A replaced suggestion that you changed", () => {
   it("goes on waiting beside the newer one, wherever you changed it", async () => {
     const { suggest, replace, sent, stored, headRev } = await start();
@@ -283,5 +310,351 @@ describe("A replaced suggestion that you changed", () => {
     // It was told of these, so the next one takes the place of both.
     await replace(newer, ["lower:1", { x: 6 }]);
     expect([cards(), lines()]).toEqual([1, Array(2).fill("Replaced by a newer suggestion")]);
+  });
+});
+
+describe("A suggestion that is replaced while you review it", () => {
+  const across = () => box("Across").value;
+  const isNewer = () => screen.queryByText("This is a newer suggestion.") !== null;
+  const saved = async (count: number, { headRev }: { headRev: () => number }) => {
+    await waitFor(() => expect(headRev()).toBe(count));
+    await waitFor(() => expect(review()).toBeNull());
+  };
+  const cardNames = () => chat().queryAllByRole("article").length;
+
+  it("slides the outline to the new place when a suggestion is replaced", async () => {
+    const { suggest, replace } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await isAt("4,4");
+    document.documentElement.dataset.motion = "full";
+    frames = [];
+    await replace(older, ["lower:1", { x: 8 }]);
+    await waitFor(() => expect(outlined()).toEqual(["8,4"]), { timeout: 3000 });
+    const reached = [...new Set(frames.flatMap(outlined))].map((at) => Number(at.split(",")[0]));
+    // From the one square to the other, and only there while the newer one isn't under review yet.
+    expect(reached.filter((x) => x > 4.2 && x < 7.8).length).toBeGreaterThan(2);
+    const firstOff = frames.findIndex((frame) => outlined(frame).some((at) => !/^[48],/.test(at)));
+    expect(outlined(frames[firstOff]).length).toBe(1);
+    await waitFor(() => expect(across()).toBe("8"));
+    expect(isNewer()).toBe(true);
+    expect(lines()).toEqual(["Replaced by a newer suggestion"]);
+    expect(screen.getAllByText("Reviewing on the map")).toHaveLength(1);
+    expect(screen.queryByText("The review closed.")).toBeNull();
+  });
+
+  it("jumps to the new place with reduced motion, and keeps the focus in the review", async () => {
+    const { suggest, replace } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    act(() => button("Approve").focus());
+    await replace(older, ["lower:1", { x: 8 }]);
+    await isAt("8,4");
+    expect(review()?.contains(document.activeElement)).toBe(true);
+    await press("Approve");
+    await waitFor(() => expect(mark("MOSS WARDEN, 8 across")).toBeTruthy());
+  });
+
+  it("waits for you when you adjusted the old one while the agent was working", async () => {
+    const { suggest, replace, send } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "5");
+    const end = await send();
+    await type("Across", "6");
+    act(() => button("Approve with edits").focus());
+    await replace(older, ["lower:1", { x: 7 }]);
+    await end();
+    expect(ready()).toBeTruthy();
+    expect([across(), isNewer()]).toEqual(["6", false]);
+    expect(inReview().queryByRole("button", { name: /^(Approve|Reject)/ })).toBeNull();
+    expect(onPage()).toBe(false);
+    // Both are on the map, and yours still goes with what you say.
+    await isAt("6,4", "7,4");
+    await press("Take the newer one");
+    await waitFor(() => expect(across()).toBe("7"));
+    expect(onPage()).toBe(false);
+    expect([isNewer(), ready(), cardNames()]).toEqual([true, null, 0]);
+    await press("‹ Close review");
+    await waitFor(() => expect(cardNames()).toBe(1));
+    expect(lines()).toEqual(["Replaced by a newer suggestion"]);
+  });
+
+  it("moves on by itself when you adjusted it before asking", async () => {
+    const { suggest, replace, send } = await start();
+    let id = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    // More than one message in a row, each about what is there by then.
+    for (const [mine, theirs] of [
+      ["5", 6],
+      ["7", 8],
+    ] as const) {
+      await type("Across", mine);
+      await waitFor(() =>
+        expect(document.querySelector(".crt-chat-picked")?.textContent ?? "").toContain(mine),
+      );
+      const end = await send();
+      id = await replace(id, ["lower:1", { x: theirs }]);
+      await end();
+      await waitFor(() => expect(across()).toBe(String(theirs)));
+      expect([isNewer(), ready()]).toEqual([true, null]);
+    }
+  });
+
+  it("goes to the last of several replacements, and notices each once", async () => {
+    const { suggest, replace, client, headRev, emit } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    // Twice before the app hears of the first.
+    const invoke = (name: string, more: Params) =>
+      client.invokeCommand(name, {
+        ...{ project_id: FAKE_PROJECT_ID, expected_revision: headRev() },
+        ...more,
+      }) as Promise<{ id: string }>;
+    let last = older;
+    await act(async () => {
+      for (const x of [5, 6]) {
+        const edit = { schema_id: "people", entity_id: "lower:1", fields: wire({ x }) };
+        const made = await invoke("entity_propose", edit);
+        await invoke("changes_reject", { proposal_id: last, reason: `replaced_by:${made.id}` });
+        last = made.id;
+      }
+    });
+    await rest();
+    await waitFor(() => expect(across()).toBe("6"));
+    await type("Across", "9");
+    const third = await replace(last, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    expect(onPage()).toBe(false);
+    act(() => emit("project.updated", {}));
+    await rest();
+    // Chosen once, until there is another.
+    expect([across(), button("Approve with edits").disabled]).toEqual(["9", false]);
+    await replace(third, ["lower:1", { x: 8 }]);
+    expect(button("Take the newer one")).toBeTruthy();
+    await press("Take the newer one");
+    await waitFor(() => expect(across()).toBe("8"));
+  });
+
+  it("saves what you see when you keep the older one, and settles the newer", async () => {
+    const studio = await start();
+    const { suggest, replace, sent, stored } = studio;
+    const older = await suggest(["lower:1", { x: 4, y: 5 }], ["lower:2", { x: 10 }]);
+    await open();
+    await type("Across", "6");
+    const newer = await replace(older, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    expect(inReview().getByText("Approving this one rejects it.")).toBeTruthy();
+    await press("Approve 2 people with edits");
+    await saved(1, studio);
+    const reason = `The older suggestion was approved with edits instead: ${older}`;
+    expect(steps(sent)).toEqual([
+      "entity_batch_propose",
+      "changes_commit",
+      ["changes_reject", newer, reason],
+    ]);
+    expect((sent[0]?.[1].edits as { fields: unknown }[]).map(({ fields }) => fields)).toEqual([
+      wire({ x: 6, y: 5 }),
+      wire({ x: 10 }),
+    ]);
+    expect(await stored(newer)).toBe("rejected");
+    await waitFor(() => expect(mark("MOSS WARDEN, 6 across, 5 down")).toBeTruthy());
+    expect(outlined()).toEqual([]);
+    await waitFor(() =>
+      expect(lines()).toEqual([
+        "Suggestion for 2 people approved with your edits",
+        "Suggestion for People lower:1 not used, as you kept the older one",
+      ]),
+    );
+    expect(screen.queryByText("The review closed.")).toBeNull();
+  });
+
+  it("saves the older one also when its last change was undone", async () => {
+    const studio = await start();
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    await studio.replace(older, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    await type("Across", "4");
+    await press("Approve");
+    await saved(1, studio);
+    expect(studio.sent.map(([name]) => name)).toContain("entity_propose");
+    await waitFor(() => expect(mark("MOSS WARDEN, 4 across")).toBeTruthy());
+  });
+
+  it("leaves the newer one waiting when saving the older one fails", async () => {
+    let fails = true;
+    const studio = await start((name, _params, usual) => {
+      if (name === "changes_commit" && fails) throw { code: "IO", message: "The disk is full" };
+      return usual();
+    });
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    const newer = await studio.replace(older, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    await press("Approve with edits");
+    await screen.findByText("The disk is full");
+    expect([await studio.stored(newer), studio.headRev(), across()]).toEqual(["pending", 0, "6"]);
+    fails = false;
+    await press("Approve with edits");
+    await saved(1, studio);
+    expect(await studio.stored(newer)).toBe("rejected");
+  });
+
+  it("keeps both when you close it without choosing, and asks again when you come back", async () => {
+    const { suggest, replace } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    await replace(older, ["lower:1", { x: 7 }]);
+    await press("‹ Close review");
+    await waitFor(() => expect(cardNames()).toBe(2));
+    fireEvent.click(chat().getAllByRole("button", { name: "Show on map" })[0] as HTMLElement);
+    await waitFor(() => expect(across()).toBe("6"));
+    expect(button("Take the newer one")).toBeTruthy();
+  });
+
+  it("asks when a drag or half-typed text is under way, and loses neither", async () => {
+    const { suggest, replace } = await start();
+    const older = await suggest(["lower:1", { x: 4, badge: [3, 4] }]);
+    await open();
+    await isAt("4,4");
+    await type("Badge", "0");
+    const newer = await replace(older, ["lower:1", { x: 7 }]);
+    expect([ready() !== null, box("Badge").value]).toEqual([true, "0"]);
+    await press("Take the newer one");
+    await isAt("7,4");
+    const at = (x: number) => ({ ...middleOf(x, 4), button: 0, buttons: 1, pointerId: 1 });
+    fireEvent.pointerDown(canvas(), at(7));
+    for (const x of [8, 9]) fireEvent.pointerMove(canvas(), at(x));
+    await rest();
+    await replace(newer, ["lower:1", { x: 5 }]);
+    expect(ready()).toBeTruthy();
+    fireEvent.pointerUp(canvas(), at(9));
+    await rest();
+    await waitFor(() => expect(across()).toBe("9"));
+    await isAt("5,4", "9,4");
+  });
+
+  it("saves nothing for a press on one that is replaced before it is sent", async () => {
+    let hold: (() => void) | null = null;
+    const { suggest, replace, headRev, settle } = await start(async (name, _params, usual) => {
+      if (name === "changes_commit")
+        await new Promise<void>((go) => {
+          hold = go;
+        });
+      return usual();
+    });
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await press("Approve");
+    const newer = await replace(older, ["lower:1", { x: 7 }]);
+    // What was pressed stays until it is over.
+    expect(across()).toBe("4");
+    await act(async () => hold?.());
+    await rest();
+    await waitFor(() => expect(across()).toBe("7"));
+    expect(headRev()).toBe(0);
+    // A newer one that is settled or gone too closes it, with what became of that.
+    await settle("reject", newer);
+    await screen.findByText("The suggestion was rejected.");
+  });
+
+  it("saves nothing when it is replaced while a question is open", async () => {
+    const { suggest, replace, sent } = await start();
+    await suggest(["lower:2", { badge: [3, 4] }]);
+    await type("Badge", "0", chat());
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await waitFor(() =>
+      expect(chat().getAllByRole("button", { name: "Show on map" })).toHaveLength(2),
+    );
+    fireEvent.click(chat().getAllByRole("button", { name: "Show on map" })[1] as HTMLElement);
+    await waitFor(() => expect(across()).toBe("4"));
+    await type("Across", "6");
+    await press("Approve with edits");
+    const question = within(await screen.findByRole("dialog"));
+    await replace(older, ["lower:1", { x: 7 }]);
+    fireEvent.click(question.getByRole("button", { name: "Save anyway" }));
+    await rest();
+    expect(sent).toEqual([]);
+    expect([ready() !== null, across()]).toEqual([true, "6"]);
+  });
+
+  it("rejects the newer one too when the older is replaced while its edits are saved", async () => {
+    let hold: (() => void) | null = null;
+    const studio = await start(async (name, _params, usual) => {
+      if (name === "changes_commit")
+        await new Promise<void>((go) => {
+          hold = go;
+        });
+      return usual();
+    });
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    await press("Approve with edits");
+    const newer = await studio.replace(older, ["lower:1", { x: 7 }]);
+    await act(async () => hold?.());
+    await saved(1, studio);
+    expect(await studio.stored(newer)).toBe("rejected");
+  });
+
+  it("goes on with the older one when the newer is settled before you choose", async () => {
+    const studio = await start();
+    const older = await studio.suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    const newer = await studio.replace(older, ["lower:1", { x: 7 }]);
+    await studio.settle("reject", newer);
+    expect([ready(), across()]).toEqual([null, "6"]);
+    await press("Approve with edits");
+    await saved(1, studio);
+  });
+
+  it("closes when the game moves on, as neither can be approved then", async () => {
+    const { suggest, replace, settle } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    await settle("commit", await replace(older, ["lower:1", { x: 7 }]));
+    await waitFor(() => expect(review()).toBeNull());
+    expect(screen.getByText("The review closed.").parentElement?.textContent).toMatch(
+      /It was made for the original game, but the game is now v1/,
+    );
+  });
+
+  it("lets you reject the older one that you kept, and the newer still waits", async () => {
+    const { suggest, replace, stored, sent } = await start();
+    const older = await suggest(["lower:1", { x: 4 }]);
+    await open();
+    await type("Across", "6");
+    const newer = await replace(older, ["lower:1", { x: 7 }]);
+    await press("Keep this one");
+    await press("Reject");
+    await waitFor(() => expect(review()).toBeNull());
+    expect([await stored(newer), sent, lines()]).toEqual([
+      "pending",
+      [],
+      ["Replaced by a newer suggestion"],
+    ]);
+    expect(screen.queryByText("The review closed.")).toBeNull();
+  });
+
+  it("goes to someone else when the newer one leaves out whom you looked at", async () => {
+    const { suggest, replace } = await start();
+    const older = await suggest(["lower:1", { x: 4 }], ["lower:2", { x: 10 }]);
+    await open();
+    const newer = await replace(older, ["lower:2", { x: 9 }]);
+    await waitFor(() => expect(across()).toBe("9"));
+    await isAt("9,3");
+    // On another map it waits there, as only you change the map.
+    await replace(newer, ["hold:1", { x: 4 }]);
+    await waitFor(() => expect(across()).toBe("4"));
+    expect(canvas().getAttribute("aria-label")).toContain("Map of Lower Stair,");
+    await press("Show on map");
+    await waitFor(() => expect(canvas().getAttribute("aria-label")).toContain("Map of Hold,"));
+    await isAt("4,1");
   });
 });

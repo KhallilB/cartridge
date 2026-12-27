@@ -72,6 +72,8 @@ export interface ProposalCardProps {
   readonly checkpoints?: readonly CheckpointRecord[];
   readonly nowMs?: number;
   readonly links?: ReactNode;
+  /** What to choose first. It takes the place of Reject and Approve. */
+  readonly choice?: ReactNode;
   /** Takes keyboard focus if the card goes away with it, or by a decision made here. */
   readonly focusAfter?: RefObject<HTMLElement | null>;
   readonly onOpenRecord?: (record: SuggestedRecord) => void;
@@ -245,10 +247,11 @@ export function ProposalCard(p: ProposalCardProps) {
   const pressed = useRef<Decision | null>(null);
   const closed = useRef(false);
   /** Read by a press that asked first, as the answer can come later. */
-  const folded = useRef(isFolded);
+  const isBlocked = isFolded || Boolean(p.choice);
+  const blocked = useRef(isBlocked);
   useLayoutEffect(() => {
-    folded.current = isFolded;
-  }, [isFolded]);
+    blocked.current = isBlocked;
+  }, [isBlocked]);
   useEffect(() => {
     closed.current = false;
     return () => {
@@ -294,7 +297,7 @@ export function ProposalCard(p: ProposalCardProps) {
   /** `asked` is true when it was pressed a while ago, and a question was answered since. */
   const startApproving = (asked: boolean) => {
     // Nothing would unlock it, as this card has already let go.
-    if (closed.current || folded.current) return;
+    if (closed.current || blocked.current) return;
     setError(null);
     // It can have expired since the card was drawn, as after the computer slept.
     if (!evaluateProposal(proposal, headRev, nowMs).eligible) {
@@ -379,6 +382,8 @@ export function ProposalCard(p: ProposalCardProps) {
   const onMap = people.find(({ place }) => place)?.place?.map.id;
   const steps = people.length > 1 ? p.steps : undefined;
   const at = p.steps && !loading ? personAt(people, p.steps) : undefined;
+  /** Whoever is shown isn't on the open map, as when a newer suggestion is about someone else. */
+  const isElsewhere = at && at.mapIds.length > 0 && !at.mapIds.includes(p.steps?.mapId ?? "");
   const only = steps && at;
   useEffect(() => {
     if (at && at.key !== p.steps?.person) p.steps?.onStart(at.key);
@@ -493,7 +498,7 @@ export function ProposalCard(p: ProposalCardProps) {
             {sentence(refused)}
           </SlimAlert>
         )}
-        {newer && open && !busy && (
+        {newer && open && !busy && !p.choice && (
           <SlimAlert tone="info" title="A newer suggestion is ready.">
             Approving this one rejects it.
           </SlimAlert>
@@ -530,9 +535,21 @@ export function ProposalCard(p: ProposalCardProps) {
               Show on map
             </Button>
           )}
+          {!steps && at && isElsewhere && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onKeyDown={ignoreHeld}
+              onClick={() => p.steps?.onStep(at)}
+            >
+              Show on map
+            </Button>
+          )}
           {p.links}
         </div>
-        {open && (
+        {open && p.choice}
+        {open && !p.choice && (
           <div className="crt-proposal-actions">
             <Button
               type="button"

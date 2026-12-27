@@ -724,6 +724,8 @@ export function MapViewer({
                   adjustments={adjustments}
                   closeRef={closeReview}
                   takesFocus={review.bring === true}
+                  isNewer={review.isNewer === true}
+                  onTakeNewer={(proposalId) => store.dispatch({ type: "takeNewer", proposalId })}
                   steps={{
                     mapId: mapId ?? "",
                     person: review.person,

@@ -247,7 +247,7 @@ it("says Replaced by a newer suggestion, with no buttons")
 it("does not take a person's own reason for a replacement")         // the id must name a known suggestion
 ```
 
-- [ ] Commit `feat(suggestions): let a newer one take over`
+- [x] Commit `feat(suggestions): let a newer one take over`
 
 ### Step 13a: A suggestion keeps your changes when its card closes
 
@@ -284,7 +284,7 @@ it("asks before a new version makes an adjusted suggestion out of date")
 it("starts empty for another project")
 ```
 
-- [ ] Commit `feat(suggestions): keep your changes when a card closes`
+- [x] Commit `feat(suggestions): keep your changes when a card closes`
 
 ### Step 7a: One camera, with pan and zoom
 
@@ -338,7 +338,7 @@ it("keeps the pick when you click empty ground")
 
 **Also:** measure frame times here in a release build, on the largest map, while panning. The first plan waited until full window. A drawing approach that is too slow is cheap to change now and expensive then.
 
-- [ ] Commit `feat(map): move one camera over the map`
+- [x] Commit `feat(map): move one camera over the map`
 
 ### Step 7b: Sprites, sight lines and Tab
 
@@ -371,7 +371,7 @@ it("shows art without marks when they can't be read")
 
 **By eye:** 380, 560 and 860 px wide; an ordinary and a high-density screen, because 1.5× can look uneven on the first.
 
-- [ ] Commit `feat(map): draw people as their sprites`
+- [x] Commit `feat(map): draw people as their sprites`
 
 ### Step 8a: Edit and save beside the map
 
@@ -420,7 +420,7 @@ it("a value put back to what it was is not a change")
 it("can't be edited when the game can't be, and says why")
 ```
 
-- [ ] Commit `feat(map): edit a person and their trainer beside the map`
+- [x] Commit `feat(map): edit a person and their trainer beside the map`
 
 ### Step 8b: The way in and out of the editor
 
@@ -459,7 +459,7 @@ it("offers Load this version until it is loaded, and says it restarts from the l
 it("offers nothing to load where the game can't be played")
 ```
 
-- [ ] Commit `feat(map): move between the list, the editor and Records`
+- [x] Commit `feat(map): move between the list, the editor and Records`
 
 ### Step 9a: Drag and arrow keys
 
@@ -496,7 +496,7 @@ it("counts no change for someone who moved back")
 it("shows and saves the dragged place after a number was typed in the editor")
 ```
 
-- [ ] Commit `feat(map): move people by dragging or with the arrow keys`
+- [x] Commit `feat(map): move people by dragging or with the arrow keys`
 
 ### Step 9b: Ghost, path, and Now and After
 
@@ -522,7 +522,7 @@ it("lights the values when the person is pointed at")
 it("draws nothing extra for someone who hasn't moved")
 ```
 
-- [ ] Commit `feat(map): show where someone was and where they go`
+- [x] Commit `feat(map): show where someone was and where they go`
 
 ### Step 10a: Full window
 
@@ -555,7 +555,7 @@ it("can't Tab into what the map covers")
 it("leaves full window when another tool opens or a version is loaded")
 ```
 
-- [ ] Commit `feat(map): fill the window`
+- [x] Commit `feat(map): fill the window`
 
 ### Step 10b: Follow change, and the finishing movement
 
@@ -586,7 +586,7 @@ it("leaves no flying copy behind when the pick changes halfway")
 
 **Measure** in a release build, in front and uncovered: the largest map in the supported game, 1440×900, game running, 10 seconds each of dragging, switching and following. 95 in 100 frames under 16.7 ms. Put the numbers in the pull request. Do Task 18's by-hand steps now for this half.
 
-- [ ] Commit `feat(map): follow the change`
+- [x] Commit `feat(map): follow the change`
 
 ### Step 12a: See where the agent looks
 
@@ -636,7 +636,7 @@ async fn agent_focus_refuses_half_a_square()           // INVALID_PARAMS, no eve
 async fn agent_focus_without_a_square_is_unchanged()   // passes before and after
 ```
 
-- [ ] Commit `feat(map): show what the agent looks at`
+- [x] Commit `feat(map): show what the agent looks at`
 
 ### Step 12b: See what it suggests
 
@@ -666,7 +666,7 @@ it("asks for each suggestion once")
 it("outlines someone who changes without moving")
 ```
 
-- [ ] Commit `feat(map): show what the agent suggests`
+- [x] Commit `feat(map): show what the agent suggests`
 
 ### Step 13b: Review on the map
 
@@ -702,7 +702,7 @@ it("shows and saves the dragged place after a number was typed in the card")
 it("approves by keyboard alone")
 ```
 
-- [ ] Commit `feat(map): review a suggestion on the map`
+- [x] Commit `feat(map): review a suggestion on the map`
 
 ### Step 13c: Several people, and the card's picture
 
@@ -737,7 +737,7 @@ it("lists a shared trainer once")
 
 **Measure** a suggestion with 100 edits, the most allowed. Reading views one record at a time and naming edited records are both known to be slow. If opening it takes over a second, fix that in its own pull request first.
 
-- [ ] Commit `feat(map): review several people at once`
+- [x] Commit `feat(map): review several people at once`
 
 ### Step 14: Nothing of yours is lost
 
@@ -781,7 +781,7 @@ it("leaves the newer one waiting when saving the older one fails")
 it("keeps set-aside changes when a newer version arrives")
 ```
 
-- [ ] Commit `feat(map): keep your changes apart from suggestions`
+- [x] Commit `feat(map): keep your changes apart from suggestions`
 
 ### Step 15a: The chat knows who is picked
 
@@ -829,7 +829,7 @@ it("keeps the message while the library is open")
 it("is hidden when the built-in agent isn't set up, or the game has no maps")
 ```
 
-- [ ] Commit `feat(chat): know who is picked on the map`
+- [x] Commit `feat(chat): know who is picked on the map`
 
 ### Step 15b: It knows your changes, and offers starters
 
@@ -870,7 +870,7 @@ it("offers nothing for a door")
 it("leaves out a starter for what can't be changed")
 ```
 
-- [ ] Commit `feat(chat): send your changes and suggest a start`
+- [x] Commit `feat(chat): send your changes and suggest a start`
 
 ### Step 16a: Point at people and squares
 
@@ -920,7 +920,7 @@ it("works from the map's toolbar with no built-in agent, until Clear")
 it("shows neither the map nor Point for a game without maps")
 ```
 
-- [ ] Commit `feat(chat): point at people and squares on the map`
+- [x] Commit `feat(chat): point at people and squares on the map`
 
 ### Step 16b: Areas, keyboard and Ask about this
 
@@ -950,7 +950,7 @@ it("lights the marker when its number in the text is pointed at, and the reverse
 it("asks about someone from the menu and moves to the message box")
 ```
 
-- [ ] Commit `feat(chat): point at areas and ask about anyone`
+- [x] Commit `feat(chat): point at areas and ask about anyone`
 
 ### Step 17: Outside agents and guidance
 
@@ -983,7 +983,7 @@ To adjust a waiting suggestion, make a new one with replaces set to its id.
 
 **Tests:** `workspace_get_says_what_is_picked_and_pointed_at`, `workspace_accepts_at_most_nine_points`, `workspace_accepts_an_older_snapshot_without_a_map`, `guidance_covers_points_and_replacing`, and in TypeScript `sends the map to outside agents when a point changes` and `sends nothing during a drag`.
 
-- [ ] Commit `feat(agent): tell every agent what you picked and pointed at`
+- [x] Commit `feat(agent): tell every agent what you picked and pointed at`
 
 ### Step 18: Check it on the real game
 

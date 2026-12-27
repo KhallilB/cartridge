@@ -477,6 +477,13 @@ fn clean_map(map: WorkspaceMap) -> Result<WorkspaceMap, RuntimeError> {
                 pt.n
             )));
         }
+        if let Some((tx, ty)) = pt.to {
+            if tx < pt.x || ty < pt.y {
+                return Err(RuntimeError::InvalidParams(
+                    "map.points.to must not be before x or y".into(),
+                ));
+            }
+        }
         points.push(WorkspacePoint {
             n: pt.n,
             map_id: clean_req(pt.map_id, "map.points.map_id")?,

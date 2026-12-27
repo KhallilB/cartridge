@@ -687,6 +687,10 @@ async fn workspace_accepts_at_most_nine_points() {
             {"n": 1, "map_id": "0:0", "x": 2, "y": 2}
         ]),
         json!([{"n": 1, "map_id": " ", "x": 1, "y": 1}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 5, "y": 5, "to": [2, 5]}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 5, "y": 5, "to": [5, 2]}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": " ", "entity_id": "0:0:0"}}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": "map_events", "entity_id": " "}}]),
     ] {
         let err = reg
             .dispatch(
@@ -699,15 +703,18 @@ async fn workspace_accepts_at_most_nine_points() {
         assert_eq!(err.code(), "INVALID_PARAMS");
     }
 
-    let blank_map = reg
-        .dispatch(
-            "workspace_state_sync",
-            json!({"map": {"map_id": " ", "name": "Courtyard", "points": []}}),
-            &ui_ctx,
-        )
-        .await
-        .expect_err("empty map_id must fail");
-    assert_eq!(blank_map.code(), "INVALID_PARAMS");
+    for bad_map in [
+        json!({"map_id": " ", "name": "Courtyard", "points": []}),
+        json!({"map_id": "0:0", "name": " ", "points": []}),
+        json!({"map_id": "0:0", "name": "Courtyard", "picked": {"schema_id": " ", "entity_id": "0:0:0"}, "points": []}),
+        json!({"map_id": "0:0", "name": "Courtyard", "picked": {"schema_id": "map_events", "entity_id": " "}, "points": []}),
+    ] {
+        let err = reg
+            .dispatch("workspace_state_sync", json!({"map": bad_map}), &ui_ctx)
+            .await
+            .expect_err("invalid map fields must fail");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+    }
 }
 
 #[tokio::test]

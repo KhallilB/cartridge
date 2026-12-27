@@ -228,7 +228,8 @@ export function App({
       lastMapLook.projectId === projectId && lastMapLook.look?.map.id === mapId
         ? lastMapLook.look
         : null;
-    const name = look?.name ?? activePoints.find((p) => p.mapId === mapId)?.mapName ?? mapId;
+    const name =
+      look?.name.trim() || activePoints.find((p) => p.mapId === mapId)?.mapName.trim() || mapId;
     const pickedMark =
       mapPick && mapPick.mapId === mapId
         ? look?.marks.find((mark) => markKey(mark) === mapPick.key)

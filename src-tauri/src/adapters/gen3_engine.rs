@@ -837,7 +837,7 @@ struct Links<'a> {
 }
 
 impl Gen3Adapter {
-    fn live_repointed_spans(&self, base_rom: &[u8], rom: &[u8]) -> Vec<Range<usize>> {
+    fn live_member_spans(&self, rom: &[u8]) -> Vec<Range<usize>> {
         let mut spans = Vec::new();
         for (schema_id, table) in &self.profile.tables.records {
             if !self.table_enabled(rom, schema_id) {
@@ -850,18 +850,14 @@ impl Gen3Adapter {
                 let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
                     continue;
                 };
-                let (Some(rec), Some(base_rec)) = (rom.get(start..end), base_rom.get(start..end))
-                else {
+                let Some(rec) = rom.get(start..end) else {
                     continue;
                 };
-                let (Ok(current), Ok(orig)) = (
-                    resolve_members(rom, rec, table, members, start),
-                    resolve_members(base_rom, base_rec, table, members, start),
-                ) else {
+                let Ok(current) = resolve_members(rom, rec, table, members, start) else {
                     continue;
                 };
                 let has_span = current.size > 0 || members.terminator_u16.is_some();
-                if has_span && current.ptr != orig.ptr {
+                if has_span {
                     if let Some(span_end) = current
                         .total_bytes(members)
                         .and_then(|bytes| current.offset.checked_add(bytes))
@@ -876,7 +872,7 @@ impl Gen3Adapter {
 
     fn seeded_session<'a>(&'a self, base_rom: &'a [u8], rom: &'a [u8]) -> AllocationSession<'a> {
         let mut session = AllocationSession::new(base_rom, rom, &self.profile.free_space);
-        for span in self.live_repointed_spans(base_rom, rom) {
+        for span in self.live_member_spans(rom) {
             session.reserve_span(span);
         }
         session
@@ -1990,7 +1986,7 @@ fn verify_table_integrity(
             continue;
         }
         if (members.terminator_u16.is_none() && current.size == 0)
-            || current.size < members.min_count
+            || (current.size < members.min_count && current.size != orig.size)
             || current.size > members.max_count
         {
             return Err(format!(

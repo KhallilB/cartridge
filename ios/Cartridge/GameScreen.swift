@@ -14,6 +14,9 @@ struct GameScreen: View {
         VStack(spacing: 20) {
           Text(words).multilineTextAlignment(.center)
           Button("Try again") { Task { await player.open() } }.buttonStyle(.borderedProminent)
+          #if DEBUG
+            RunningLinks(player: player)
+          #endif
         }
         .padding(32)
       case .open(let session, let picture): OpenGame(player: player, session: session, picture: picture)
@@ -29,36 +32,81 @@ private struct OpenGame: View {
   let player: Player
   let session: GameSession
   let picture: GamePicture
+  @State private var areKeysDown = false
+  @Environment(\.dynamicTypeSize) private var textSize
+  private var isAttached: Bool { player.controllers.active != nil }
 
   var body: some View {
     GeometryReader { room in
       let safe = room.safeAreaInsets
+      let size = CGSize(
+        width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom)
+      let settings = player.controls.settings
+      let keys = size.width > size.height ? settings.sideways : settings.upright
       let layout = ControllerLayout(
-        size: CGSize(
-          width: room.size.width + safe.leading + safe.trailing, height: room.size.height + safe.top + safe.bottom),
-        safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing))
-      let isAttached = player.controllers.active != nil
-      let frame = isAttached ? layout.attachedGameFrame : layout.gameFrame
+        size: size,
+        safeArea: Insets(top: safe.top, leading: safe.leading, bottom: safe.bottom, trailing: safe.trailing),
+        scale: keys.size, lift: keys.height)
+      // With no keys to keep in view, or large text, Controls takes the whole screen.
+      let isCovered = player.menu.isOpen && (isAttached || textSize.isAccessibilitySize)
+      // The game waits for the keys to go down before it takes their room.
+      let frame = isAttached && areKeysDown ? layout.attachedGameFrame : layout.gameFrame
       ZStack {
-        TouchPad(player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing)
+        ControllerView(
+          player: player, layout: layout, size: size, window: player.window, isAttached: isAttached,
+          isDockShown: isAttached && player.cartridge.isPeeking, areKeysDown: $areKeysDown)
+        TouchPad(
+          player: player, layout: layout, isAttached: isAttached, isPlaying: session.state == .playing,
+          isCartridgeOut: player.cartridge.isOut, isMenuOpen: player.menu.isOpen, isCovered: isCovered)
         GameView(picture: picture, frame: frame, report: report)
         Group {
-          if case .paused(let reason) = session.state { paused(reason) }
+          // As it comes out, the game's screen goes dark.
+          if player.cartridge.isUp { Color.black.opacity(0.9).allowsHitTesting(false).transition(.opacity) }
+          if case .paused(let reason) = session.state, !player.menu.isOpen { paused(reason) }
           if let notice = session.notice { news(notice).frame(maxHeight: .infinity, alignment: .top) }
         }
         .frame(width: frame.width, height: frame.height)
         .position(x: frame.midX, y: frame.midY)
+        if player.menu.isOpen {
+          let area = isCovered ? CGRect(origin: .zero, size: size) : frame
+          ControlsScreen(
+            menu: player.menu, controls: player.controls, isAttached: isAttached,
+            margins: isCovered ? safe : EdgeInsets())
+            .frame(width: area.width, height: area.height)
+            .position(x: area.midX, y: area.midY)
+        }
       }
       .ignoresSafeArea()
+      .onChange(of: layout, initial: true) {
+        player.cartridge.cancelPull()
+        player.menu.room = ControlsMenu.Room(layout)
+      }
+    }
+    .animation(.easeOut(duration: 0.2), value: player.cartridge.isUp)
+    .onChange(of: isAttached) { player.cartridge.controllerChanged() }
+    .onChange(of: player.controls.settings.haptics) { player.haptics.isOn = $1 }
+    .alert(
+      player.hasSave ? "Start again from your last save?" : "Start again from the beginning?",
+      isPresented: Binding { player.isAsking } set: { if !$0 { player.keepPlaying() } }
+    ) {
+      Button("Keep playing", role: .cancel) { player.keepPlaying() }.keyboardShortcut(.defaultAction)
+      Button("Start again", role: .destructive) { player.startAgain() }
+    } message: {
+      if player.isSaveWhole {
+        Text(player.hasSave ? "Anything since that save is lost." : "Everything so far is lost.")
+      } else {
+        Text("The game may still be saving, and that save could be lost. Keep playing for a few seconds first.")
+      }
     }
     .onChange(of: session.state, initial: true) {
       player.follow()
       if case .paused(let reason) = session.state, reason != .leftApp {
-        AccessibilityNotification.Announcement(words(reason)).post()
+        let words = reason == .out ? "\(words(reason)). \(hint(reason))" : words(reason)
+        AccessibilityNotification.Announcement(words).post()
       }
     }
     #if DEBUG
-      .overlay { PretendController() }
+      .overlay { PretendController(player: player) }
     #endif
   }
 
@@ -70,17 +118,32 @@ private struct OpenGame: View {
     #endif
   }
 
+  /// Large words shrink, so that Controls stays in the game's area.
   private func paused(_ reason: PauseReason) -> some View {
-    VStack(spacing: 8) {
-      Text(words(reason)).font(.title3.bold())
-      Text("Tap the screen or press A to play on.").font(.subheadline)
+    VStack(spacing: 4) {
+      VStack(spacing: 8) {
+        Text(words(reason)).font(.title3.bold())
+        if !player.isAsking { Text(hint(reason)).font(.subheadline) }
+      }
+      .multilineTextAlignment(.center)
+      .minimumScaleFactor(0.4)
+      .padding(.horizontal, 8)
+      .accessibilityElement(children: .combine)
+      .allowsHitTesting(false)
+      if player.canOpenControls {
+        Button("Controls") { player.menu.open() }.buttonStyle(.bordered).controlSize(.large).tint(.lead)
+          .layoutPriority(1)
+      }
     }
-    .multilineTextAlignment(.center)
-    .padding()
+    .padding(8)
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .background(.black.opacity(0.7))
-    .accessibilityElement(children: .combine)
-    .allowsHitTesting(false)
+    .background { Color.black.opacity(0.7).allowsHitTesting(false) }
+  }
+
+  private func hint(_ reason: PauseReason) -> String {
+    if reason == .out { return "Press the cartridge in." }
+    // Beside a controller the first tap only brings the dock up.
+    return isAttached && !player.cartridge.isPeeking ? "Press A to play on." : "Tap the screen or press A to play on."
   }
 
   private func words(_ reason: PauseReason) -> String {

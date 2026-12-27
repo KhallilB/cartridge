@@ -18,7 +18,8 @@ use crate::runtime::writer::{proposal_id, ProjectWriter, ProposalDraft, Proposal
 use crate::sdk::{
     AdapterError, BaseProvenance, BytePatch, CapabilityDescriptor, CapabilityKind, DerivedValue,
     EntityId, EntityRecord, EntitySchema, EntitySummary, FieldAvailability, FieldLimit,
-    GameAdapter, NameEntry, PlatformAdapter, ProfileMatch, RomHeader, UNKNOWN_GAME,
+    GameAdapter, MemberCapabilities, NameEntry, PlatformAdapter, ProfileMatch, RomHeader,
+    UNKNOWN_GAME,
 };
 
 pub const DEFAULT_ENTITY_SEARCH_LIMIT: usize = 50;
@@ -164,6 +165,9 @@ pub struct EntityGetResponse {
     /// Worked-out values derived from other fields or records.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedValue>,
+    /// Per-record member mutation overrides when dynamic ROM state restricts schema capabilities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_capabilities: Option<MemberCapabilities>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,6 +532,7 @@ pub fn register_entity_commands(
                     limits: view.limits,
                     availability: view.availability,
                     derived: view.derived,
+                    member_capabilities: view.member_capabilities,
                 })
             }
         },

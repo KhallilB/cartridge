@@ -4,6 +4,8 @@ import Observation
 
 public enum PauseReason: Equatable, Sendable {
   case person, tray, controllerLeft, leftApp
+  /// The cartridge is out of its dock.
+  case out
 }
 
 /// One game being played, with its save and its place kept on the phone.
@@ -22,15 +24,20 @@ public enum PauseReason: Equatable, Sendable {
   public private(set) var state = State.paused(.leftApp)
   /// The most serious one not dismissed yet.
   public var notice: Notice? { notices.first }
-  private var notices: [Notice] = []
+  /// All of those, the most serious first.
+  public private(set) var notices: [Notice] = []
 
   /// The screen, a controller and a keyboard write here.
   @ObservationIgnored public var input = InputMixer() {
     didSet {
       if input.actions.contains(.tray) { pause(.tray) }
       send()
+      onInput(input)
     }
   }
+
+  /// Told of every change to `input`, after the game.
+  @ObservationIgnored public var onInput: (InputMixer) -> Void = { _ in }
 
   /// 1, 2 or 4. A held button for fast play comes first.
   public var speed = 1 {
@@ -42,25 +49,34 @@ public enum PauseReason: Equatable, Sendable {
 
   /// Only for the speaker's thread. Already at its rate, 48,000 pairs a second.
   public nonisolated let sound: SoundRing
+  /// The game as it was when it was opened, for the cartridge's window. Nil when it starts from its beginning.
+  public let window: WindowPicture?
   private nonisolated let loop: GameLoop
   private let keeper: SaveKeeper
   private let gameSHA256: Data
 
-  /// Opens the game where it was left, paused. `clock` and `queue` are for tests.
+  /// Opens the game where it was left, paused. With `startsAgain`, it starts from its newest save instead.
+  /// `undismissed` and `wasSaveWhole` are from the session before it. `clock` and `queue` are for tests.
   public init(
-    game: Data, files: SaveFiles, clock: Int64? = nil,
+    game: Data, files: SaveFiles, startsAgain: Bool = false, undismissed: [Notice] = [],
+    wasSaveWhole: Bool = true, clock: Int64? = nil,
     savesOn queue: DispatchQueue = DispatchQueue(label: "Saves", qos: .utility)
   ) throws {
     gameSHA256 = Data(SHA256.hash(data: game))
     // The game first. If it can't start, the files aren't touched and news of damage isn't used up.
     let core = try GameCore(game: game, clock: clock)
-    let kept = try files.load(gameSHA256: gameSHA256) { try Self.goOn(core, from: $0) }
+    var kept = try files.load(gameSHA256: gameSHA256, onlySave: startsAgain) { try Self.goOn(core, from: $0) }
     if kept.moment == nil, let save = kept.save { try core.install(save: save) }
+    if !wasSaveWhole, let save = kept.save, !Self.isEmpty(save) { kept.standing = .doubtful }
     keeper = SaveKeeper(files: files, loaded: kept, queue: queue)
     loop = GameLoop(core: core)
     sound = loop.sound
-    if kept.saveSetAside { notices.append(.saveSetAside) }
-    if kept.momentSetAside { notices.append(.momentSetAside) }
+    // Nothing draws yet, so this may use the drawing thread's box.
+    var pixels = Data()
+    if kept.moment != nil { loop.pictures.withNewest { pixels = Data($0) } }
+    window = WindowPicture(width: 240, height: 160, pixels: pixels)
+    if kept.saveSetAside || undismissed.contains(.saveSetAside) { notices.append(.saveSetAside) }
+    if kept.momentSetAside || undismissed.contains(.momentSetAside) { notices.append(.momentSetAside) }
   }
 
   isolated deinit {
@@ -80,7 +96,7 @@ public enum PauseReason: Equatable, Sendable {
   }
 
   public func resume() {
-    guard state != .playing else { return }
+    guard state != .playing, state != .paused(.out) else { return }
     input.holdUntilReleased()
     state = .playing
     loop.start { [keeper, weak self] core in
@@ -88,15 +104,24 @@ public enum PauseReason: Equatable, Sendable {
     }
   }
 
-  /// The first reason stays until the game goes on. The save and the moment are written without waiting for them.
+  /// The first reason stays until the game goes on, unless the cartridge comes out.
+  /// The save and the moment are written without waiting for them.
   public func pause(_ reason: PauseReason) {
     guard stop(reason) else { return }
     keep(isLeaving: false) { [weak self] in Task { @MainActor in self?.tellIfNotKept() } }
   }
 
+  /// The cartridge is in its dock again. The game stays paused.
+  public func putBack() {
+    if state == .paused(.out) { state = .paused(.person) }
+  }
+
   /// False if the game was paused already.
   @discardableResult private func stop(_ reason: PauseReason) -> Bool {
-    guard state == .playing else { return false }
+    guard state == .playing else {
+      if reason == .out { state = .paused(.out) }
+      return false
+    }
     state = .paused(reason)
     loop.stop()
     input.holdUntilReleased()
@@ -107,14 +132,32 @@ public enum PauseReason: Equatable, Sendable {
   /// Takes the one the player saw, since a more serious one may have come first meanwhile.
   public func dismiss(_ notice: Notice) { notices.removeAll { $0 == notice } }
 
-  /// Pauses, lets go of every key and returns once the save and the moment are on disk.
+  /// Whether the game has saved anything to start again from.
+  public var hasSave: Bool {
+    guard let save = loop.withCore({ $0.save }) else { return false }
+    return !Self.isEmpty(save)
+  }
+
+  /// An empty chip is all ones. What the game's clock adds at the end is shorter than any chip.
+  private nonisolated static func isEmpty(_ save: Data) -> Bool {
+    save.prefix(save.count / 512 * 512).allSatisfy { $0 == 0xFF }
+  }
+
+  /// Whether the save as it is now is surely a finished one. If not, starting again from it could lose it.
+  public var isSaveWhole: Bool {
+    guard let save = loop.withCore({ $0.save }) else { return true }
+    return keeper.isWhole(save)
+  }
+
+  /// Pauses, lets go of every key and returns once the save and the moment are on disk. False if one isn't.
   /// Call it before opening the same game again.
-  public func leaveForeground() {
+  @discardableResult public func leaveForeground() -> Bool {
     stop(.leftApp)
     input.holdUntilReleased()
     keep(isLeaving: true)
     keeper.finish()
     tellIfNotKept()
+    return !keeper.isFailing
   }
 
   private func keep(isLeaving: Bool, whenDone: @escaping @Sendable () -> Void = {}) {

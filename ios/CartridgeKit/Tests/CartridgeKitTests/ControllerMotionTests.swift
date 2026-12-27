@@ -105,13 +105,13 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     #expect(abs(released[0].from - 0.48727) < 1e-4)
   }
 
-  /// Light runs 6.5 units a second and fades for half a second. Sideways its longest way is twice as long.
-  @Test(arguments: [(Screen.approved, 2.86), (.approvedSideways, 5.86)])
+  /// Light runs 6.5 units a second to the dock, and has faded to 3% after .3 s.
+  @Test(arguments: [(Screen.approved, 3.38), (.approvedSideways, 6.67)])
   func lightIsDrawnUntilItHasReachedTheDockAndFaded(screen: Screen, furthest: Double) {
     var film = Film(motion: ControllerMotion(scene: screen.layout().scene))
     film.motion.hold(.a, roundKey: false)
     let seconds = Double(film.posesUntilStill().count) / 120
-    #expect(abs(seconds - furthest / 6.5 - 0.5) < 0.02, "\(seconds)")
+    #expect(abs(seconds - furthest / 6.5 - 0.3) < 0.02, "\(seconds)")
   }
 
   /// The first picture after a rest can come late.
@@ -120,7 +120,7 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     film.motion.hold(.a, roundKey: false)
     let isMoving = film.motion.advance(5, reduced: false)
     #expect(isMoving && film.motion.pose.pulses[0].map(\.age) == [0.1])
-    #expect(film.posesUntilStill().count > 90, "the light still runs its way")
+    #expect(film.posesUntilStill().count > 75, "the light still runs its way")
   }
 
   @Test func aSixthPressDropsTheOldestLight() {
@@ -427,13 +427,15 @@ private let bits = Dictionary(uniqueKeysWithValues: KeySet.names.enumerated().ma
     return zip(dips, dips.dropFirst()).filter { $0 == 0 && $1 != 0 }.count
   }
 
+  /// `held` is where it is in the hand: at most at home, and at least as high as a finger can stretch it.
   @Test(arguments: [
-    (0.61, true, Float(2)), (0.59, false, 1), (0, false, 1), (1, true, 2), (-3, false, 1), (9, true, 2),
+    (0.61, held: 1.61, true, Float(2)), (0.59, 1.59, false, 1), (0, 1, false, 1), (1, 2, true, 2),
+    (-3, -0.25, false, 1), (9, 2, true, 2),
   ])
-  func aCartridgeLetGoPast60PercentSeats(depth: Double, isSeated: Bool, end: Float) {
+  func aCartridgeLetGoPast60PercentSeats(depth: Double, held: Float, isSeated: Bool, end: Float) {
     var film = Film()
     film.motion.dragCartridge(to: depth)
-    #expect((1...2).contains(film.motion.pose.seat))
+    #expect(film.motion.pose.seat == held)
     #expect(film.motion.dropCartridge() == isSeated)
     film.play(1.5)
     #expect(film.motion.pose.seat == end)

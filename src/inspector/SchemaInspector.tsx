@@ -131,7 +131,9 @@ export function SchemaInspector(p: SchemaInspectorProps) {
   const [prevKey, setPrevKey] = useState(idKey);
   const [restoredToken, setRestoredToken] = useState<number | null>(activeRestored?.token ?? null);
   const [draft, setDraft] = useState(() =>
-    activeRestored ? rebaseRestoredDraft(p.record, activeRestored) : createDraft(p.record),
+    activeRestored
+      ? rebaseRestoredDraft(p.record, activeRestored, p.availability, p.schema)
+      : createDraft(p.record),
   );
   const [rawErrs, setRawErrs] = useState<Readonly<Record<string, string>>>({});
   const [saveState, setSaveState] = useState<SaveState>({ kind: "idle" });
@@ -160,7 +162,7 @@ export function SchemaInspector(p: SchemaInspectorProps) {
     if (tokenChanged) setRestoredToken(activeRestored.token);
     setDraft(
       tokenChanged
-        ? rebaseRestoredDraft(p.record, activeRestored, p.availability)
+        ? rebaseRestoredDraft(p.record, activeRestored, p.availability, p.schema)
         : createDraft(p.record),
     );
     setRawErrs({});
@@ -260,8 +262,8 @@ export function SchemaInspector(p: SchemaInspectorProps) {
 
   const onFieldChange = (name: string, next: FieldValue) => {
     if (!editCap.editable || locked) return;
-    const depClear = dependentFieldsToClear(availability, name, next, draft.baseline);
-    const memberClear = cleanMemberEditsOnOrderChange(p.schema, draft.values[name], next);
+    const depClear = dependentFieldsToClear(availability, name, next, draft.baseline, p.schema);
+    const memberClear = cleanMemberEditsOnOrderChange(p.schema, name, draft.values[name], next);
     setDraft((prev) => updateDraftField(prev, name, next, availability, p.schema));
     dropRawErrors([...depClear, ...memberClear]);
   };
@@ -273,9 +275,11 @@ export function SchemaInspector(p: SchemaInspectorProps) {
       name,
       draft.baseline[name],
       draft.baseline,
+      p.schema,
     );
     const memberClear = cleanMemberEditsOnOrderChange(
       p.schema,
+      name,
       draft.values[name],
       draft.baseline[name],
     );

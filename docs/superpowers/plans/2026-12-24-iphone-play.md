@@ -252,15 +252,15 @@ public struct Insets: Equatable, Sendable { public var top, leading, bottom, tra
 public struct Pad: Equatable, Sendable { public let centre: CGPoint; public let radius: CGFloat }
 public struct KeyArea: Equatable, Sendable { public let key: KeySet; public let drawn, touch: CGRect }
 public struct ControllerLayout: Equatable, Sendable {
-  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1, 0.5 as approved
+  public init(size: CGSize, safeArea: Insets, scale: Double, lift: Double)   // scale 0.85…1.2, lift 0…1, 0.5 as approved; `sizes` and `heights` are what differs here
   public let attachedGameFrame, attachedDockFrame, attachedRoundKey, cartridge, sceneFrame: CGRect
   public let gameFrame, dockFrame: CGRect
   public let dpad: Pad; public let keys: [KeyArea]; public let roundKey: CGRect
   public let scene: ControllerScene }             // what the renderer draws, in scene units
 public struct ControllerScene: Equatable, Sendable { public struct Key: Equatable, Sendable { public let key: KeySet; public let centre, half: SIMD2<Float>; public let angle, corner: Float }
-  public struct Trace: Equatable, Sendable { public let lane, run, pin: Float }   // the dock is above the keys here, so a trace turns three times
+  public struct Trace: Equatable, Sendable { public let start: SIMD2<Float>; public let run, pin: Float }   // straight from its key's edge to run, across to pin, into the dock
   public let keys: [Key]; public let traces: [Trace]; public let bodyCentre, bodyHalf, dock: SIMD2<Float>; public let bodyCorner, halfWidth, shoulder: Float
-  public func onScreen(_ point: SIMD2<Float>, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
+  public func onScreen(_ point: SIMD2<Float>, height: Float = keyTop, in frame: CGRect) -> CGPoint }   // the desktop's tilted camera
 public struct TouchTracker { public init(layout: ControllerLayout)
   public mutating func began(_ id: Int, at: CGPoint)
   public mutating func moved(_ id: Int, to: CGPoint)
@@ -388,7 +388,7 @@ public struct SaveFiles: Sendable { public init(folder: URL)
 
 The save is also written during play. Every two seconds of play the game's thread reads it between frames, and `SaveKeeper` writes it on a queue of its own if it isn't on disk yet. A look can land while the game is partway through saving, so a changed save waits until two looks in a row agree, or until the fifth look if it never settles. When play pauses for any reason, the moment and the save are written together at once on the same queue, and play doesn't wait for them. That happens once for each pause, and nothing more is written until the game goes on or the app leaves. Leaving writes both too, and waits for them and for any write before them, so an older save never lands last. If a write fails, the game plays on and the player is told once. The next look tries the save again, but the moment waits for the next pause or for leaving. The warning goes once neither is failing. A crash loses about four seconds of saving, or ten if the save never settles.
 
-A save is settled once two looks, two seconds of play apart, have agreed on it. One that a pause or leaving finds equal to the last look isn't, since that look may have been a frame ago. A save that isn't settled may be half-made, so before it replaces the file `save`, that file gets a second name, `save.before`, unless there is one already. It is a hard link, so it takes no room and `save` is never missing. A settled write removes `save.before` after it lands, so while `save` may be half-made, `save.before` holds the last settled one, also after a restart. If the moment can't be written, a pause leaves `save` alone unless the new save is settled, and the looks write it later. Leaving always writes the newest save, since no look follows. If the second name can't be given, a pause and the fifth look leave `save` alone, and leaving still replaces it. `load` never uses or removes `save.before`. Offering it to the player is a later ticket.
+A save is settled once two looks, two seconds of play apart, have agreed on it. One that a pause or leaving finds equal to the last look isn't, since that look may have been a frame ago. A save that isn't settled may be half-made, so before it replaces the file `save`, that file gets a second name, `save.before`, unless there is one already. It is a hard link, so it takes no room and `save` is never missing. A settled write removes `save.before` after it lands, so until then `save.before` holds an earlier save, if there was one and it could be kept, also after a restart. If the moment can't be written, a pause leaves `save` alone unless the new save is settled, and the looks write it later. Leaving always writes the newest save, since no look follows. If the second name can't be given, a pause and the fifth look leave `save` alone, and leaving still replaces it. `load` never uses or removes `save.before`. Offering it to the player is a later ticket.
 
 Both files carry a number inside what the checksum covers, and the next one written is higher than any read. A save and a moment written together share theirs. `load` gives the newest good save, even one found only inside a moment for another version of the game or another emulator. It offers the moment only when no save is newer. A damaged file is set aside as `….damaged-1`, and a moment that can't run here as `moment.other-1`, once a save found only inside it is on disk as `save`. Nothing is deleted.
 
@@ -416,6 +416,7 @@ The first thing that can be held and played, with plain drawing.
 public struct ControllerMotion {
   public init(scene: ControllerScene); public var scene: ControllerScene     // a new one when the phone turns
   public mutating func hold(_ keys: KeySet, roundKey: Bool); public mutating func setAttached(_: Bool)
+  public mutating func move(_: CartridgeMove); public var cartridge: CartridgeSeat               // Task 17: drag, drop, cancel, tap, pressIn
   public mutating func dragCartridge(to: Double); public mutating func dropCartridge() -> Bool   // true: seated
   public mutating func cancelDrag()                                         // interrupted: back where it was
   public mutating func tapCartridge() -> Bool; public mutating func seatCartridge()              // true: it was out
@@ -423,7 +424,7 @@ public struct ControllerMotion {
   public var pose: ControllerPose { get } }
 public struct ControllerPose: Equatable, Sendable { public struct Pulse: Equatable, Sendable { public var age, from: Float; public var pressed: Bool }
   public var sink, glow: [Float]; public var pulses: [[Pulse]]      // ten keys, then the round key; five pulses for each of the ten, newest first
-  public var lift, pitch, yaw, dockDip, present, seat: Float }      // lift −.33 sunk, 0 up; present 0…1; seat 1 out, 2 in, a little past each as it arrives
+  public var lift, pitch, yaw, dockDip, present, seat, dockShown, roundKeyUp: Float }      // lift −.33 sunk, 0 up; present 0…1; seat 1 out, 2 in, a little past each as it arrives
 ```
 
 Where the approved mock-up and the desktop differ, the mock-up wins:
@@ -431,9 +432,9 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 - A real controller arriving sinks the keys on Settle. When it leaves they rise straight up on Land, with no extra lift, no tip and no knock on the dock.
 - Seating knocks the dock with a fixed 1.5, once, and only when the cartridge was let go more than .15 out. A tap on a seated cartridge nudges it with .8, and on one that is out presses it in.
 - The body leans by where each key is drawn, scaled by the drawn body's own size, and is level while the keys are down. The arrows lean it their own way.
-- The pull's full range, two lifts and then a rubber band to 2.25, comes with Task 17.
+- The pull goes two lifts high and then stretches to 2.25. The first lift takes 2.2 times the finger's way (`CartridgePull`).
 - The caller keeps the keys down until the game is nearly home, by calling `setAttached(false)` only then (Tasks 14 and 16).
-- The dock's own view fades it out and in on Settle as it changes place (Task 17). The pose doesn't carry that.
+- The dock fades out on Settle at its old place, jumps, and fades in at the new one. The pose carries it as `dockShown`, and the round key that stands by itself as `roundKeyUp` (Task 17).
 
 - [ ] **Step 1:** Failing tests with the numbers in C7: a held key's glow passes .6 within 50 ms and is under .05 by 300 ms after release; a sixth press drops the oldest pulse; Right alone leans right, and Left with Right doesn't lean; `advance` returns false within 1.5 s of the last change; attaching halfway through leaving keeps its speed with no jump; a seating cartridge dips the dock once, as deep from anywhere, and the keys coming back never do; an interrupted pull puts the cartridge back; with `reduced`, one `advance` reaches the end, the lean included, and returns true, and the next returns false; a cartridge let go past 60% seats, and otherwise springs back.
 - [ ] **Step 2:** Implement. Run `swift test --package-path ios/CartridgeKit --filter Motion`. Expected: pass. Commit: `feat(ios): move the controller as the desktop does`
@@ -443,26 +444,28 @@ Where the approved mock-up and the desktop differ, the mock-up wins:
 **Found:** B2, B3, C2 to C6. **Files:** Create `…/Look/{ControllerRenderer,FlatController}.swift`, `…/Look/Controller.metal.txt`, `…/Look/key-marks.png` (made once from `src/emulator/controller/glyphs.ts` in a browser, since Node has no canvas), `ios/Cartridge/ControllerView.swift`, approved pictures in `ios/CartridgeKit/Tests/CartridgeKitTests/Approved/`. Modify `THIRD_PARTY_LICENSES.md` if the font's marks ship.
 
 - [ ] **Step 1:** Port the shapes, light and materials, with the settings `ControllerScene` gives. Leave out the agent's colours and sheets.
-- [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
+- [ ] **Step 2:** Draw as C3 says: everything, at a lower size while moving; 12 mixed frames at rest, or as few as 2 on a slow phone, in at most 24 refreshes; then stop the display link. Its own layer and queue, so a slow controller never delays the game's picture.
 - [ ] **Step 3:** `FlatController` shows the same states in solid colour. Use it when the Metal pipeline can't be made, and with Increase Contrast.
 - [ ] **Step 4:** In `swift test`, draw without a screen and compare rest, A held, a D-pad diagonal and attached, in Cobalt and Amber, with the approved pictures: at most 0.5% of pixels differing by more than 8 of 255. A test also expects no drawing one second after the last press. Put them beside the desktop's for Khallil to compare by eye.
 - [ ] **Step 5:** Commit: `feat(ios): cast the desktop's controller at hand size`
 
 ### Task 17: The dock and cartridge
 
-**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/DockRenderer.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `ios/Cartridge/CartridgeControl.swift`, more approved pictures.
+**Found:** B2, C3, C5, C6. **Files:** Create `…/Look/{DockRenderer,WindowPicture}.swift`, `…/Look/{Dock,Cartridge}.metal.txt`, `…/Input/{DockPeek,CartridgePull,CartridgeControl}.swift`, `…/Motion/CartridgeSeat.swift`, `ios/Cartridge/ThreadCount.swift`, more approved pictures. Modify `GameSession.swift`, `SaveFiles.swift`, the controller's files and the app's.
 
-- [ ] **Step 1:** Port `dock.frag` and `cast.frag`'s cartridge path. Draw back, cartridge, front over the controller, moved by `dockDip` and `seat`.
-- [ ] **Step 2:** Pull the cartridge up and down with a finger. Past 60% it seats and calls `onSeat`; in this plan that starts the game again from its save, after asking.
-- [ ] **Step 3:** In `swift test`, compare seated, half up and out, in Cobalt and Amber. UI test: a short pull springs back and changes nothing; a full pull asks. Commit: `feat(ios): seat the cartridge by hand`
+- [x] **Step 1:** Port the approved mock-up's dock and cartridge, which win over `dock.frag` and `cast.frag`. Draw back, cartridge, front over the controller, moved by `dockDip` and `seat`. Each is kept and drawn again only when what it shows changes. The window shows the game as it was when it was opened. One ridge, and nothing that claims a version or a connection.
+- [x] **Step 2:** With a real controller attached, the first touch only brings the dock and the round key up, for three seconds. They stay while a finger is on them or the cartridge is out.
+- [x] **Step 3:** Pull the cartridge up with a finger. Let go at .4 lifts or less, it springs back and the game goes on. Higher, it stays out and the game pauses with its own reason, `out`: nothing plays on until it is pressed in, by a finger, a tap, VoiceOver or the controller's "load version" button. Leaving the app puts it home, and the game stays paused.
+- [x] **Step 4:** Pressed back in, it asks "Start again from your last save?" with **Keep playing** first. While the save may be half made, the question says so and to keep playing for a few seconds first. **Start again** keeps the game as leaving does, then opens it from its newest save. The moment stays on the phone until the new game writes its own. If the game can't be kept, it doesn't start again. The game's threads and textures are used again.
+- [x] **Step 5:** In `swift test`, compare seated, half up and out, in Cobalt and Amber, and seated sideways. UI tests: a short pull springs back and changes nothing; a full pull pauses and asks; Keep playing leaves the dot where it was; Start again starts from the save; starting again ten times leaves no thread behind. Commits: `feat(ios): cast the cartridge's dock`, `cast the cartridge in its dock`, `show the cartridge in its dock`, `bring the dock up beside a real controller`, `start a game again from its last save`, `seat the cartridge by hand`
 
 ### Task 18: Haptics and the controls screen
 
-**Found:** B6, B7, C8. **Files:** Create `ios/Cartridge/{HapticPlayer,ControlsScreen}.swift`, `…/Input/{Haptics,ControlSettings}.swift` and tests. Modify `GameScreen.swift`.
+**Found:** B6, B7, C8. **Files:** Create `ios/Cartridge/{HapticPlayer,ControlsScreen}.swift`, `…/Input/{Haptics,ControlSettings,ControlsKeeper}.swift` and tests. Modify `GameScreen.swift`, `CartridgeApp.swift` and `ControllerLayout.swift`.
 
-- [ ] **Step 1:** Failing test with a recording player: ten key changes in one frame give one tap. Then: a light tap on press and a softer one on release, a firm knock when the cartridge seats, none while a controller is attached or when turned off. An iPhone or simulator without haptics is normal, not an error.
-- [ ] **Step 2:** The controls screen: size, height, haptics, Xbox order, and changing a button by pressing it. A button already in use says what it does now and swaps. Settings are kept for upright, sideways and each kind of controller. Every part works from a controller, with a visible focus mark.
-- [ ] **Step 3:** UI test: change A to west with the pretend controller, relaunch, and it is still west. Commit: `feat(ios): set the controls to suit your hands`
+- [x] **Step 1:** Failing test with a recording player: ten key changes in one frame give one tap. Then: a light tap on press and a softer one on release, a firm knock when the cartridge seats, none while a controller is attached or when turned off. An iPhone or simulator without haptics is normal, not an error.
+- [x] **Step 2:** The controls screen: size, height, haptics, Xbox order, and changing a button by pressing it. A button already in use says what it does now and swaps. Settings are kept for upright, sideways and each kind of controller (done, before the screen). Every part works from a controller, with a visible focus mark.
+- [x] **Step 3:** UI test: change A to west with the pretend controller, relaunch, and it is still west. Commit: `feat(ios): set the controls to suit your hands`
 
 ### Task 19: Everyone can use it
 

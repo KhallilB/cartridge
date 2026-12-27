@@ -1,0 +1,342 @@
+// The desktop's controller.frag at hand size, without the agent's side. Units are the scene's, y points up.
+#include <metal_stdlib>
+using namespace metal;
+
+constant int KEYS = 11, TRACES = 10, PULSES = 5;
+constant float LEAN = .1763;     // tan(10 degrees)
+constant float TILT = .40, TILT_SIN = .3894;
+constant float SPEED = 6.5;      // of light along a trace, units a second
+constant float3 SUN = float3(-.1277, .6011, .7890);
+
+struct Look {
+  float2 size, jitter, origin;   // pixels: the picture, this frame's shift, and where the camera looks
+  float unit, eye;               // pixels in one unit, and how far away the camera is
+  float4 hole;                   // pixels under the game's picture, which nobody sees
+  float4 shell;                  // half width, half height, corner, where the shoulders start
+  float4 place;                  // of the body, then how much of the traces shows
+  float3 film, body, deep;
+  float3x3 turn;                 // table to controller
+  float dockY, calm, point;      // where traces end; 1 with Reduce Motion; pixels in one point
+  float lone;                    // how far the round key has come up by itself, with the body gone
+};
+struct Key {
+  float4 box;                    // x, y, half width, half height
+  float4 look;                   // sink, glow, angle, corner
+  float4 mark;                   // half the size of its mark
+};
+struct Trace {
+  float4 way;                    // x and y at the key, the height it runs at, x at the dock
+  float4 pulses[PULSES];         // age, 1 pressed or 0 released, level at release
+};
+
+vertex float4 cover(uint corner [[vertex_id]]) {
+  return float4(corner == 1 ? 3 : -1, corner == 2 ? 3 : -1, 0, 1);
+}
+
+// Metal leaves smoothstep undefined when its edges run backwards, and pow of a negative number too.
+template <typename T> T ramp(T a, T b, T x) { x = saturate((x - a) / (b - a)); return x * x * (3 - 2 * x); }
+float square(float x) { return x * x; }
+
+float hash(float2 p) {
+  float3 q = fract(p.xyx * .1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+float noise(float2 p) {
+  float2 i = floor(p), f = fract(p);
+  f = f * f * f * (f * (f * 6 - 15) + 10);
+  return mix(mix(hash(i), hash(i + float2(1, 0)), f.x), mix(hash(i + float2(0, 1)), hash(i + 1), f.x), f.y);
+}
+float smax(float a, float b, float k) {
+  float h = max(k - abs(a - b), 0.) / k;
+  return max(a, b) + h * h * k * .25;
+}
+float box(float2 p, float2 b, float r) {
+  float2 q = abs(p) - b + r;
+  return min(max(q.x, q.y), 0.) + length(max(q, 0.)) - r;
+}
+// A flat outline given thickness and a rounded edge.
+float slab(float d, float z, float h, float r) {
+  float2 w = float2(d + r, abs(z) - h + r);
+  return min(max(w.x, w.y), 0.) + length(max(w, 0.)) - r;
+}
+float2 spin(float2 p, float a) { float c = cos(a), s = sin(a); return float2(c * p.x + s * p.y, c * p.y - s * p.x); }
+float slanted(float2 p) { return p.x + p.y * LEAN; }
+
+// Soft rectangular light, seen along d.
+float softbox(float3 d, float3 c, float3 u, float3 v, float s) {
+  float3 n = normalize(cross(u, v));
+  float t = dot(c, n) / dot(d, n);
+  if (t <= 0) return 0;
+  float3 h = d * t - c;
+  float2 q = abs(float2(dot(h, u) / dot(u, u), dot(h, v) / dot(v, v)));
+  return ramp(1 + s, 1 - s, q.x) * ramp(1 + s, 1 - s, q.y);
+}
+float3 room(float3 d) {
+  float3 c = mix(float3(.010, .011, .014), float3(.060, .066, .080), ramp(-.5, .9, d.y));
+  float3 L = normalize(float3(-.17, .80, .62)), side = normalize(cross(L, float3(0, 1, 0)));
+  c += float3(1, .985, .96) * 4.2 * softbox(d, L * 3, side * 1.75, normalize(cross(side, L)) * .62, .16);
+  float bar = slanted(d.xy - float2(0, .39)), shown = ramp(.3, .8, d.z);
+  c += float3(.80, .88, 1) * 1.05 * ramp(-.075, -.045, bar) * ramp(.052, .040, bar) * shown * ramp(.20, .55, d.y + .12);
+  c += float3(.80, .88, 1) * .8 * ramp(.066, .072, bar) * ramp(.092, .086, bar) * shown;
+  return c + float3(.75, .85, 1) * .55 * softbox(d, float3(2.4, -.6, 1.6), float3(0, .9, 0), float3(.12, 0, -.18), .4);
+}
+float3 film(float3 x) {
+  const float3x3 a = float3x3(.59719, .076, .0284, .35458, .90834, .13383, .04823, .01566, .83777);
+  const float3x3 b = float3x3(1.60475, -.10208, -.00327, -.53108, 1.10813, -.07276, -.07367, -.00605, 1.07602);
+  x = a * x;
+  x = (x * (x + .0245786) - .000090537) / (x * (.983729 * x + .4329510) + .238081);
+  return pow(saturate(b * x), float3(1 / 2.2));
+}
+
+enum Thing { STONE, BODY, KEY };
+
+struct Controller {
+  constant Look &u;
+  constant Key *keys;
+  constant Trace *trace;
+  Thing hit;                     // what `scene` found nearest, and which key
+  int hitKey;
+
+  float3 local(float3 p) const { return u.turn * (p - u.place.xyz); }
+  float bodyOutline(float2 p) const {
+    p.x /= 1 + (p.y + u.place.y) * TILT_SIN / u.eye;   // so the sides look straight, not narrowing away
+    return smax(box(p, u.shell.xy, u.shell.z), ((p.y - u.shell.y) + (abs(p.x) - u.shell.w) * LEAN) * .985, .06);
+  }
+  float keyOutline(int i, float2 p) const {
+    float2 q = p - keys[i].box.xy;
+    if (keys[i].look.z != 0) q = spin(q, keys[i].look.z);
+    return box(q, keys[i].box.zw, keys[i].look.w);
+  }
+
+  float controller(float3 p) {
+    float3 q = local(p);
+    float d = slab(bodyOutline(q.xy), q.z - .115, .095, .04);
+    if (d > .25) return d - .08;
+    float wells = 1e3, nearest = 1e3;
+    for (int i = 0; i < KEYS; i++) {
+      float k = keyOutline(i, q.xy);
+      wells = min(wells, k);
+      float e = slab(k, q.z - .175 + keys[i].look.x, .085, .026);
+      if (e < nearest) { nearest = e; hitKey = i; }
+    }
+    d = smax(d, -max(wells - .020, .135 - q.z), .010);
+    hit = nearest < d ? KEY : BODY;
+    return min(d, nearest);
+  }
+  // Beside a real controller, only the round key is left. This is how far it is under its place there.
+  float loneDepth() const { return .24 * (1 - u.lone); }
+  float alone(float3 p) {
+    hit = KEY;
+    hitKey = KEYS - 1;
+    return slab(keyOutline(hitKey, p.xy - u.place.xy), p.z - .105 + loneDepth() + keys[hitKey].look.x, .085, .026);
+  }
+  float scene(float3 p) {
+    float c = u.place.z > -.31 ? controller(p) : u.lone > 0 ? alone(p) : 1e3;
+    if (c < p.z) return c;
+    hit = STONE;
+    return p.z;
+  }
+  float3 normalAt(float3 p) {
+    float2 e = float2(.0022, -.0022);
+    return normalize(e.xyy * scene(p + e.xyy) + e.yyx * scene(p + e.yyx) + e.yxy * scene(p + e.yxy)
+      + e.xxx * scene(p + e.xxx));
+  }
+
+  // The reflections were approved seen from over the body's middle, and the keys' places from over the picture's.
+  float3 seen(float2 at) const {
+    at.y -= u.place.y * cos(TILT) * u.eye / (u.eye + u.place.y * TILT_SIN);
+    return normalize(float3(at.x, at.y * cos(TILT) + u.eye * sin(TILT), at.y * sin(TILT) - u.eye * cos(TILT)));
+  }
+
+  // Light sent by one key, `s` along its trace.
+  float lightAt(int key, float s) const {
+    for (int n = 0; n < PULSES; n++) {
+      float4 e = trace[key].pulses[n];
+      float age = e.x - (u.calm > .5 ? 0 : s / SPEED);
+      if (age < 0) continue;
+      if (u.calm > .5) return e.y > .5 ? .6 : 0;
+      return e.y > .5 ? .34 + .66 * exp(-age / .10) * ramp(0., .02, age) : e.z * exp(-age / .055);
+    }
+    return 0;
+  }
+  // Each trace goes from its key to its lane, along it, and into the dock.
+  // x is the distance to the nearest, y the light here.
+  float2 traces(float2 p) const {
+    float best = 9, light = 0;
+    p.x /= 1 + p.y * TILT_SIN / u.eye;
+    for (int j = 0; j < TRACES; j++) {
+      float4 r = trace[j].way;
+      float out = r.z - r.y, a = abs(out), v = (p.y - r.y) * sign(out);
+      float d = abs(p.x - r.x) + max(-v, 0.) + max(v - a, 0.), s = clamp(v, 0., a);
+      float over = r.w - r.x, b = abs(over), h = (p.x - r.x) * sign(over);
+      float e = abs(p.y - r.z) + max(-h, 0.) + max(h - b, 0.);
+      if (e < d) { d = e; s = a + clamp(h, 0., b); }
+      float in = u.dockY - r.z, c = abs(in), w = (p.y - r.z) * sign(in);
+      e = abs(p.x - r.w) + max(-w, 0.) + max(w - c, 0.);
+      if (e < d) { d = e; s = a + b + clamp(w, 0., c); }
+      best = min(best, d);
+      if (d < .4) light += lightAt(j, s) * (exp(-d * d / .0000605) + exp(-d * 22) * .05);
+    }
+    return float2(best, light * u.place.w);
+  }
+
+  // Light that reaches the table after crossing the resin above it.
+  float3 through(float3 p) {
+    float3 T = 1;
+    float t = .012, open = 1, ceiling = u.place.z > .03 ? 1.1 : .6;
+    for (int i = 0; i < 16; i++) {
+      float3 q = p + SUN * t;
+      if (q.z > ceiling) break;
+      float d = scene(q);
+      if (d < 0) {
+        float part = max(-d, .022);
+        T *= exp(-part * (1.05 - u.body * .98) * 13);
+        t += part;
+      } else {
+        if (hit != STONE) open = min(open, mix(1., ramp(0., 1., d * 9 / max(t, .05)), .35));
+        t += max(d, .016);
+      }
+    }
+    return T * open;
+  }
+  float occlusion(float3 p, float3 n) {
+    float a = 0;
+    for (int i = 1; i < 4; i++) { float h = .045 * i; a += (h - scene(p + n * h)) / h * .34 / i; }
+    return saturate(1 - a);
+  }
+  float3 keyGlow(float2 q, float falloff) const {
+    float3 c = 0;
+    for (int i = 0; i < KEYS; i++) {
+      float l = keys[i].look.y;
+      if (l >= .01) c += l * exp(-max(keyOutline(i, q), 0.) * falloff) * u.film * 1.25 * (i == KEYS - 1 ? .35 : 1.);
+    }
+    return c;
+  }
+
+  float3 stone(float3 p) {
+    float3 n = float3(0, 0, 1);
+    float grain = noise(p.xy * 170) * .5 + noise(p.xy * 61 + 9) * .3 + noise(p.xy * 23) * .2;
+    float3 c = float3(.029, .032, .039) * (.80 + .40 * grain)
+      * (through(p + n * .006) * SUN.z * 2.5 + .42 * occlusion(p, n));
+    // light the resin gathers at its lower edge
+    float3 q = local(p);
+    float lift = max(u.place.z, 0.), o = bodyOutline(q.xy + float2(-.02, .085 + lift * .7));
+    float pool = exp(-square((o - .02) / (.035 + lift * .10))) * ramp(.1, -.5, q.y * .62 / u.shell.y)
+      * ramp(-.26, 0., u.place.z);
+    c += (u.body * 2.6 + u.film * .25) * pool * .085 / (1 + lift * 2);
+    float2 tr = traces(p.xy);
+    c *= 1 - .72 * ramp(.0095, .004, tr.x) * u.place.w;
+    c += float3(.10, .11, .13) * ramp(.004, 0., abs(tr.x - .0095)) * .35 * u.place.w;
+    return c + u.film * tr.y * 1.9 + keyGlow(q.xy, 9) * .02;
+  }
+
+  // A skin of reflection over a body you can see into.
+  float3 resin(float3 p, float3 n, float3 rd, float3 seen, texture2d<float> marks) {
+    bool isKey = hit == KEY;
+    int key = hitKey;
+    float3 q = local(p), ln = u.turn * n, lr = u.turn * rd;
+    if (u.lone > 0) q.z = p.z + .07 + loneDepth();
+    float2 mid = isKey ? keys[key].box.xy : 0, half_ = isKey ? keys[key].box.zw : u.shell.xy * float2(.833, 1);
+    float2 r01 = (q.xy - mid) / half_;
+    if (isKey) ln = normalize(ln + float3(r01 * .10, 0) * ramp(.8, 1., ln.z));
+    else if (ln.z > .9) ln = normalize(ln + float3(q.xy / u.shell.xy * float2(.06, .0682), 0));
+    float3 wn = ln * u.turn;
+    float fresnel = .045 + .955 * pow(1 - saturate(dot(-seen, wn)), 5);
+    float3 bent = refract(lr, ln, .667);
+    bent.z = min(bent.z, -.25);
+    float len = min((q.z - .02) / -bent.z, .75);
+
+    // body colour, lit from above and pooling low, as dye does
+    float hy = q.y / u.shell.y, edge = isKey ? keyOutline(key, q.xy) : bodyOutline(q.xy);
+    float low = ramp(-.12, 0., edge) * ramp(.2, -.9, r01.y);
+    float3 c = 0;
+    if (isKey) {
+      float glow = keys[key].look.y;
+      c = mix(u.body * 1.05, u.body * 1.55 + u.film * .05, ramp(-1., 1., r01.y)) * (.72 + .5 * low);
+      c += u.film * .32 * low + u.body * .4 * ramp(-.040, -.004, edge);
+      c = mix(c, (u.body * 1.5 + u.film * .95) * (1 - .30 * ramp(0., 1.1, length(r01))), glow);
+      // the letter sits just under the surface
+      float2 at = q.xy + bent.xy * .035 - mid;
+      if (keys[key].look.z != 0) at = spin(at, keys[key].look.z);
+      at = clamp(at / keys[key].mark.x * float2(.5, -.5) + .5, .01, .99);
+      constexpr sampler smooth(filter::linear, mip_filter::linear);
+      // Neighbouring pixels may not reach this line, so Metal can't work out the level itself.
+      float level = log2(128 / (keys[key].mark.x * u.unit));
+      float letter = marks.sample(smooth, (at + float2(key % 4, key / 4)) / float2(4, 3), metal::level(level)).r;
+      float3 ink = mix(float3(.80, .86, .98), 1.7, glow);
+      c = mix(c, ink * mix(1., .9, glow), letter * .96 * ramp(.7, .9, ln.z));
+    } else {
+      float3 B = mix(u.deep * .9, u.body * 1.05, ramp(-1.2, 1.1, hy) * .6 + .4);
+      B += (u.body * 1.15 + u.film * .18) * low * .75;
+      B *= 1 - .35 * ramp(-.10, 0., edge) * ramp(-.2, .9, r01.y);
+      float2 under = q.xy + bent.xy * len;
+      float grain = noise(under * 61) * .6 + noise(under * 23) * .4;
+      float3 table = float3(.030, .034, .042) * (.6 + .8 * grain) * .6 * (1 + .9 * ramp(-.97, .97, hy));
+      float2 tp = q.xy + bent.xy * (q.z - .055) / -bent.z, tr = traces(tp + u.place.xy);
+      float inside = ramp(0., -.03, bodyOutline(tp));
+      c = mix(u.body * 2.2, u.film * .55, .35) * ramp(.0085, .0045, tr.x) * inside * .60 * u.place.w;
+      c += u.film * tr.y * 1.35 * inside * 1.7;
+      float wells = 1e3;
+      for (int i = 0; i < KEYS; i++) wells = min(wells, keyOutline(i, q.xy));
+      c *= ramp(0., .05, wells);
+      B *= mix(.45, 1., ramp(0., .075, wells));
+      B += keyGlow(q.xy, 8.5) * .42 * ramp(-.02, .02, wells);
+      float3 T = exp(-(1.06 - u.body * .95) * 9.5 * len * 1.4);
+      c += B * (1 - T * .82) + table * T;
+    }
+    // edges carry the light out
+    c += u.film * .55 * ramp(.15, .9, 1 - ln.z) * ramp(-.2, -.95, ln.y) * .55;
+    return c * (1 - fresnel) + room(reflect(seen, wn)) * (fresnel * 1.15 + .018) * .8;
+  }
+};
+
+// The game's picture stands a little above the table: a soft shadow around it, and light on its lower edge.
+float3 underGame(float3 c, float2 at, constant Look &u) {
+  float4 from = float4(at - u.hole.xy, at - u.hole.zw) / u.point;
+  // Beyond 88 it overflows, and fast maths leaves infinity undefined.
+  float4 cover = 1 / (1 + exp(min(-from * 1.7 / 7, 40.)));
+  c *= 1 - .55 * (cover.x - cover.z) * (cover.y - cover.w);
+  return from.w >= 0 && from.w < 1 && from.x > 0 && from.z < 0 ? mix(c, 1, .1) : c;
+}
+
+fragment float4 controller(float4 place [[position]], constant Look &u [[buffer(0)]],
+                           constant Key *keys [[buffer(1)]], constant Trace *trace [[buffer(2)]],
+                           texture2d<float> marks [[texture(0)]]) {
+  // A point inside its edge, so that no black shows beside the game when this is drawn small.
+  if (all(place.xy > u.hole.xy + u.point) && all(place.xy < u.hole.zw - u.point)) return float4(0, 0, 0, 1);
+  // Metal counts rows from the top.
+  float2 px = float2(place.x, u.size.y - place.y);
+  float2 at = (px + u.jitter - u.origin) / u.unit, uv = 2 * px / u.size - 1;
+  float3 up = float3(0, cos(TILT), sin(TILT)), ahead = float3(0, sin(TILT), -cos(TILT));
+  float3 eye = -u.eye * ahead, rd = normalize(ahead * u.eye + float3(at.x, 0, 0) + up * at.y);
+  Controller it = { u, keys, trace, STONE, 0 };
+  float t = ((u.place.z > .03 ? 1.12 : .62) - eye.z) / rd.z;
+  for (int i = 0; i < 64; i++) {
+    float d = it.scene(eye + rd * t);
+    if (d < .0011 || t > u.eye + 6) break;
+    t += d * .92;
+  }
+  float3 p = eye + rd * t;
+  it.scene(p);
+  Thing hit = it.hit;
+  int key = it.hitKey;
+  float3 c;
+  if (hit == STONE) c = it.stone(p);
+  else {
+    float3 n = it.normalAt(p);
+    it.hit = hit;
+    it.hitKey = key;
+    c = it.resin(p, n, rd, it.seen(at), marks);
+  }
+  c *= 1 - .30 * ramp(.55, 1.35, length(uv * float2(.82, .8)));
+  c = film(c * 1.12) + (hash(px) + hash(px + 71) - 1) * .010;
+  return float4(underGame(saturate(c), place.xy, u), 1);
+}
+
+// Another picture stretched over this one, moved back by its own shift.
+fragment float4 paste(float4 place [[position]], constant float4 &map [[buffer(0)]],
+                      texture2d<float> picture [[texture(0)]]) {
+  constexpr sampler smooth(filter::linear);
+  return picture.sample(smooth, place.xy * map.xy + map.zw);
+}

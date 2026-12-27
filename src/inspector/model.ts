@@ -3,6 +3,7 @@ import {
   isNumberKind,
   parseDerivedValue,
   parseFieldAvailability,
+  parseMemberCapabilities,
   parseWireField,
 } from "../ipc/contracts";
 import type {
@@ -48,6 +49,7 @@ export type RecordDetail = {
   readonly limits: Readonly<Record<string, FieldLimit>>;
   readonly availability?: Readonly<Record<string, FieldAvailability>>;
   readonly derived?: readonly DerivedValue[];
+  readonly member_capabilities?: MemberCapabilities;
 };
 export type InspectorDraft = {
   readonly baseline: Readonly<Record<string, FieldValue>>;
@@ -159,9 +161,10 @@ export function dependentFieldsToClear(
   field: string,
   value: FieldValue | undefined,
   baseline: Readonly<Record<string, FieldValue>>,
+  schema?: EntitySchema,
 ): readonly string[] {
   if (!availability) return [];
-  const clear: string[] = [];
+  const clear = new Set<string>();
   for (const [depName, avail] of Object.entries(availability)) {
     const action = avail.state === "can_be_stored" ? avail.enable_action : null;
     if (
@@ -169,10 +172,28 @@ export function dependentFieldsToClear(
       !fieldValuesEqual(value, action.value) &&
       !Object.hasOwn(baseline, depName)
     ) {
-      clear.push(depName);
+      clear.add(depName);
+      // Also clear added-slot siblings (e.g. party_2_held_item) absent from baseline availability.
+      const memberSlot = schema?.fields.find((f) => f.name === depName)?.display?.member;
+      if (schema && memberSlot != null) {
+        const needle = `_${memberSlot}_`;
+        if (depName.includes(needle)) {
+          for (const sibling of schema.fields) {
+            const sibSlot = sibling.display?.member;
+            if (
+              sibSlot != null &&
+              sibSlot !== memberSlot &&
+              !Object.hasOwn(baseline, sibling.name) &&
+              depName.replace(needle, `_${sibSlot}_`) === sibling.name
+            ) {
+              clear.add(sibling.name);
+            }
+          }
+        }
+      }
     }
   }
-  return clear;
+  return [...clear];
 }
 
 function readOrderNumbers(val: FieldValue | undefined): readonly number[] | null {
@@ -188,11 +209,12 @@ function readOrderNumbers(val: FieldValue | undefined): readonly number[] | null
 /** Member fields whose slot moved or was removed when `order_field` changes. */
 export function cleanMemberEditsOnOrderChange(
   schema: EntitySchema | undefined,
+  field: string,
   prevOrderVal: FieldValue | undefined,
   nextOrderVal: FieldValue | undefined,
 ): readonly string[] {
   const orderField = schema?.members?.order_field;
-  if (!schema || !orderField) return [];
+  if (!schema || !orderField || field !== orderField) return [];
   const prevOrder = readOrderNumbers(prevOrderVal);
   const nextOrder = readOrderNumbers(nextOrderVal);
   if (!prevOrder || !nextOrder) return [];
@@ -222,12 +244,12 @@ function applyFieldCleanups(
   availability?: Readonly<Record<string, FieldAvailability>>,
   schema?: EntitySchema,
 ) {
-  for (const depName of dependentFieldsToClear(availability, name, val, baseline)) {
+  for (const depName of dependentFieldsToClear(availability, name, val, baseline, schema)) {
     delete values[depName];
     dirtyFields.delete(depName);
   }
   if (schema?.members?.order_field === name) {
-    for (const memberField of cleanMemberEditsOnOrderChange(schema, prevOrderVal, val)) {
+    for (const memberField of cleanMemberEditsOnOrderChange(schema, name, prevOrderVal, val)) {
       if (Object.hasOwn(baseline, memberField) && baseline[memberField] !== undefined) {
         values[memberField] = baseline[memberField];
       } else {
@@ -236,6 +258,20 @@ function applyFieldCleanups(
       dirtyFields.delete(memberField);
     }
   }
+}
+
+export function isReplacementMemberField(
+  schema: EntitySchema | undefined,
+  values: Readonly<Record<string, FieldValue>>,
+  name: string,
+): boolean {
+  const orderField = schema?.members?.order_field;
+  if (!schema || !orderField) return false;
+  const slot = schema.fields.find((f) => f.name === name)?.display?.member;
+  if (slot == null) return false;
+  const order = readOrderNumbers(values[orderField]);
+  const sentinel = schema.members?.new_slot_sentinel ?? 255;
+  return order !== null && order[slot] === sentinel;
 }
 
 export const updateDraftField = (
@@ -247,7 +283,15 @@ export const updateDraftField = (
 ): InspectorDraft => {
   const dirtyFields = new Set(d.dirtyFields);
   const values: Record<string, FieldValue> = { ...d.values, [name]: val };
-  fieldValuesEqual(d.baseline[name], val) ? dirtyFields.delete(name) : dirtyFields.add(name);
+  // Replacement slots don't share the removed member's baseline, so keep explicit edits.
+  if (
+    !isReplacementMemberField(schema, d.values, name) &&
+    fieldValuesEqual(d.baseline[name], val)
+  ) {
+    dirtyFields.delete(name);
+  } else {
+    dirtyFields.add(name);
+  }
   applyFieldCleanups(
     d.baseline,
     values,
@@ -609,7 +653,7 @@ export function buildChangedFields(
       (!avail || avail.state === "stored" || isEnabledByDraft(avail, d.values)) &&
       d.dirtyFields.has(f.name) &&
       v &&
-      !fieldValuesEqual(d.baseline[f.name], v)
+      (!fieldValuesEqual(d.baseline[f.name], v) || isReplacementMemberField(s, d.values, f.name))
     ) {
       fields[f.name] = v;
     }
@@ -715,6 +759,12 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
     }
     derived = parsedDerived;
   }
+  let member_capabilities: MemberCapabilities | undefined;
+  if (raw.member_capabilities !== undefined && raw.member_capabilities !== null) {
+    const p = parseMemberCapabilities(raw.member_capabilities);
+    if (!p.ok) return p;
+    member_capabilities = p.value;
+  }
   return {
     ok: true,
     value: {
@@ -723,6 +773,7 @@ export function parseRecordDetail(raw: unknown): ParseResult<RecordDetail> {
       limits,
       ...(availability !== undefined ? { availability } : {}),
       ...(derived !== undefined ? { derived } : {}),
+      ...(member_capabilities !== undefined ? { member_capabilities } : {}),
     },
   };
 }

@@ -343,6 +343,8 @@ export function MemberAccordion(p: MemberAccordionProps) {
 
   const moveMember = (from: number, to: number, focusTarget: "trigger" | "up" | "down") => {
     if (!canReorder || locked || from === to || to < 0 || to >= currentOrder.length) return;
+    // Swapping two unsaved sentinel entries is a no-op on the wire until saved.
+    if (currentOrder[from] === currentOrder[to]) return;
     const movedName = allEntries[from]?.cleanName ?? itemWord;
     const next = moveEntry(currentOrder, from, to);
     emitOrder(next);
@@ -484,7 +486,13 @@ export function MemberAccordion(p: MemberAccordionProps) {
                           className="crt-ordered-btn crt-member-move-up"
                           aria-label={`Move ${cleanName} (position ${pos + 1}) up`}
                           aria-describedby={reorderDescribedBy}
-                          disabled={locked || !canReorder || currentOrder.length <= 1 || pos === 0}
+                          disabled={
+                            locked ||
+                            !canReorder ||
+                            currentOrder.length <= 1 ||
+                            pos === 0 ||
+                            (isNew && currentOrder[pos - 1] === sentinel)
+                          }
                           onClick={() => moveMember(pos, pos - 1, "up")}
                         >
                           <span aria-hidden="true">↑</span>
@@ -503,7 +511,8 @@ export function MemberAccordion(p: MemberAccordionProps) {
                             locked ||
                             !canReorder ||
                             currentOrder.length <= 1 ||
-                            pos === currentOrder.length - 1
+                            pos === currentOrder.length - 1 ||
+                            (isNew && currentOrder[pos + 1] === sentinel)
                           }
                           onClick={() => moveMember(pos, pos + 1, "down")}
                         >

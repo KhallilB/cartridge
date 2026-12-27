@@ -524,14 +524,110 @@ fn copy_packed_bits(mf: &MemberField, src: &[u8], dst: &mut [u8]) {
     dst[..n].copy_from_slice(&merged.to_le_bytes()[..n]);
 }
 
+fn list_item_bounds(mf: &MemberField) -> Result<(i64, i64), AdapterError> {
+    let (type_min, type_max): (i64, i64) = match mf.item_kind {
+        Some(ProfileFieldKind::I8) => (i64::from(i8::MIN), i64::from(i8::MAX)),
+        Some(ProfileFieldKind::I16) => (i64::from(i16::MIN), i64::from(i16::MAX)),
+        Some(ProfileFieldKind::I32) => (i64::from(i32::MIN), i64::from(i32::MAX)),
+        _ => match mf.item_length.unwrap_or(2) {
+            1 => (0, i64::from(u8::MAX)),
+            2 => (0, i64::from(u16::MAX)),
+            4 => (0, i64::from(u32::MAX)),
+            other => {
+                return Err(AdapterError::CodecError(format!(
+                    "unsupported list item length {other}"
+                )));
+            }
+        },
+    };
+    let min_v = mf.item_min.unwrap_or(type_min).max(type_min);
+    let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
+    if min_v > max_v {
+        return Err(AdapterError::ConstraintViolation {
+            field: mf.name.clone(),
+            message: "no valid default value fits this list's item bounds".into(),
+        });
+    }
+    Ok((min_v, max_v))
+}
+
+fn build_default_list_items(
+    mf: &MemberField,
+    learned: Option<&[u16]>,
+    min_len: usize,
+    max_len: usize,
+) -> Result<Vec<u32>, AdapterError> {
+    let target_min = min_len.min(max_len);
+    let (min_v, max_v) = list_item_bounds(mf)?;
+    let is_empty = |v: i64| mf.empty_value == Some(v);
+    let mut items = Vec::with_capacity(target_min);
+    if let Some(ms) = learned {
+        for &m in ms {
+            let v_i64 = i64::from(m);
+            if v_i64 < min_v || v_i64 > max_v || is_empty(v_i64) {
+                continue;
+            }
+            let v = u32::from(m);
+            if mf.unique && items.contains(&v) {
+                continue;
+            }
+            items.push(v);
+            if items.len() == max_len {
+                break;
+            }
+        }
+    }
+    if items.len() < target_min {
+        if mf.unique {
+            let mut candidate = min_v;
+            while items.len() < target_min {
+                while candidate <= max_v
+                    && (is_empty(candidate) || items.contains(&(candidate as u32)))
+                {
+                    candidate += 1;
+                }
+                if candidate > max_v {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: mf.name.clone(),
+                        message: "not enough distinct values fit this list's item bounds".into(),
+                    });
+                }
+                items.push(candidate as u32);
+                candidate += 1;
+            }
+        } else {
+            let mut chosen = min_v;
+            if is_empty(chosen) && chosen < max_v {
+                chosen += 1;
+            }
+            if is_empty(chosen) {
+                return Err(AdapterError::ConstraintViolation {
+                    field: mf.name.clone(),
+                    message: "no valid default value fits this list's item bounds".into(),
+                });
+            }
+            items.resize(target_min, chosen as u32);
+        }
+    }
+    Ok(items)
+}
+
+#[cfg(test)]
+fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
+    build_default_list_items(mf, None, count, count)
+}
+
 fn write_list_items(
     buf: &mut [u8],
     base_off: usize,
     item_len: usize,
+    max_len: usize,
+    empty_val: u32,
     items: &[u32],
 ) -> Result<(), AdapterError> {
     let buf_len = buf.len();
-    for (i, &val) in items.iter().enumerate() {
+    for i in 0..max_len {
+        let val = items.get(i).copied().unwrap_or(empty_val);
         let item_off = base_off.saturating_add(i.saturating_mul(item_len));
         let Some(dst) = item_off
             .checked_add(item_len)
@@ -557,50 +653,82 @@ fn write_list_items(
     Ok(())
 }
 
-fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
-    let type_max: i64 = match mf.item_length.unwrap_or(2) {
-        1 => i64::from(u8::MAX),
-        2 => i64::from(u16::MAX),
-        4 => i64::from(u32::MAX),
-        other => {
-            return Err(AdapterError::CodecError(format!(
-                "unsupported list item length {other}"
-            )));
-        }
-    };
-    let min_v = mf.item_min.unwrap_or(0).max(0);
-    let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
-    if min_v > max_v {
-        return Err(AdapterError::ConstraintViolation {
-            field: mf.name.clone(),
-            message: "no valid default value fits this list's item bounds".into(),
-        });
+fn non_list_needs_default(mf: &MemberField) -> bool {
+    if mf.readonly || mf.kind == ProfileFieldKind::List {
+        return false;
     }
-    let is_empty = |v: i64| mf.empty_value == Some(v);
-    let mut items = Vec::with_capacity(count);
-    if mf.unique {
-        let mut candidate = min_v;
-        while items.len() < count {
-            while candidate <= max_v && is_empty(candidate) {
-                candidate += 1;
-            }
-            if candidate > max_v {
+    match mf.kind {
+        ProfileFieldKind::U8
+        | ProfileFieldKind::U16
+        | ProfileFieldKind::U32
+        | ProfileFieldKind::I8
+        | ProfileFieldKind::I16
+        | ProfileFieldKind::I32 => mf.min.is_some_and(|m| m > 0) || mf.max.is_some_and(|m| m < 0),
+        ProfileFieldKind::Bitset => mf.min_selected.unwrap_or(0) > 0,
+        _ => false,
+    }
+}
+
+fn write_non_list_default(
+    mf: &MemberField,
+    buf: &mut [u8],
+    base_off: usize,
+) -> Result<(), AdapterError> {
+    let val = match mf.kind {
+        ProfileFieldKind::U8 => FieldValue::U8(mf.min.unwrap_or(0) as u8),
+        ProfileFieldKind::U16 => FieldValue::U16(mf.min.unwrap_or(0) as u16),
+        ProfileFieldKind::U32 => FieldValue::U32(mf.min.unwrap_or(0) as u32),
+        ProfileFieldKind::I8 => FieldValue::I8(mf.min.or(mf.max).unwrap_or(0) as i8),
+        ProfileFieldKind::I16 => FieldValue::I16(mf.min.or(mf.max).unwrap_or(0) as i16),
+        ProfileFieldKind::I32 => FieldValue::I32(mf.min.or(mf.max).unwrap_or(0) as i32),
+        ProfileFieldKind::Bitset => {
+            let need = usize::from(mf.min_selected.unwrap_or(0));
+            if mf.flags.len() < need {
                 return Err(AdapterError::ConstraintViolation {
                     field: mf.name.clone(),
-                    message: "not enough distinct values fit this list's item bounds".into(),
+                    message: "not enough flags to satisfy min_selected".into(),
                 });
             }
-            items.push(candidate as u32);
-            candidate += 1;
+            let mask = mf
+                .flags
+                .iter()
+                .take(need)
+                .fold(0u32, |acc, f| acc | (1u32 << f.bit));
+            FieldValue::Bitset(mask)
         }
-    } else {
-        let mut chosen = min_v;
-        if is_empty(chosen) && chosen < max_v {
-            chosen += 1;
+        _ => return Ok(()),
+    };
+    let spec = mf.spec();
+    if spec.uses_packed_word() {
+        let mut packed = BTreeMap::new();
+        spec.stage_packed(&mf.name, base_off, &val, buf, &mut packed)?;
+        for (off, (_, byte)) in packed {
+            if let Some(slot) = buf.get_mut(off) {
+                *slot = byte;
+            }
         }
-        items.resize(count, chosen as u32);
+        return Ok(());
     }
-    Ok(items)
+    let Some(bytes) = spec.stage_direct(&mf.name, base_off, &val, buf)? else {
+        return Ok(());
+    };
+    let buf_len = buf.len();
+    let end = base_off
+        .checked_add(bytes.len())
+        .ok_or(AdapterError::OutOfBounds {
+            offset: base_off,
+            len: bytes.len(),
+            rom_len: buf_len,
+        })?;
+    let dst = buf
+        .get_mut(base_off..end)
+        .ok_or(AdapterError::OutOfBounds {
+            offset: base_off,
+            len: bytes.len(),
+            rom_len: buf_len,
+        })?;
+    dst.copy_from_slice(&bytes);
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -615,10 +743,19 @@ fn fill_member_defaults(
     new_buf: &mut [u8],
 ) -> Result<(), AdapterError> {
     let has_new_slots = order.contains(&NEW_SLOT_SENTINEL);
-    let needs_upgrade_moves = newly_enabled
-        .iter()
-        .any(|u| u.default_fill == UpgradeDefaultFill::DefaultMoves);
-    if !has_new_slots && !needs_upgrade_moves {
+    let needs_upgrade_fill = newly_enabled.iter().any(|u| {
+        u.default_fill == UpgradeDefaultFill::DefaultMoves
+            || u.enables.iter().any(|name| {
+                members.fields.iter().any(|mf| {
+                    mf.name == *name
+                        && ((mf.kind == ProfileFieldKind::List
+                            && (mf.min_len.unwrap_or(0) > 0
+                                || mf.empty_value.is_some_and(|e| e != 0)))
+                            || non_list_needs_default(mf))
+                })
+            })
+    });
+    if !has_new_slots && !needs_upgrade_fill {
         return Ok(());
     }
     let learnsets = table.derived.as_ref().and_then(|derived| {
@@ -644,7 +781,7 @@ fn fill_member_defaults(
 
     for (slot_idx, &src_slot) in order.iter().enumerate() {
         let is_new = src_slot == NEW_SLOT_SENTINEL;
-        if !is_new && !needs_upgrade_moves {
+        if !is_new && !needs_upgrade_fill {
             continue;
         }
         let entry_start =
@@ -708,63 +845,65 @@ fn fill_member_defaults(
                 }
                 let min_len = mf.min_len.unwrap_or(0);
                 let max_len = mf.max_len.unwrap_or(0);
-                if min_len == 0 || max_len == 0 {
+                if max_len == 0 {
                     continue;
                 }
                 let item_len = mf.item_length.unwrap_or(2);
+                let empty_val = mf.empty_value.unwrap_or(0) as u32;
                 let base_off = entry_start.saturating_add(rel_off);
+                if min_len == 0 {
+                    if empty_val != 0 {
+                        write_list_items(new_buf, base_off, item_len, max_len, empty_val, &[])?;
+                    }
+                    continue;
+                }
                 let is_moves_field = table
                     .derived
                     .as_ref()
                     .and_then(|d| d.custom_moves_field.as_deref())
                     == Some(field_name.as_str());
-                if is_moves_field {
-                    if let Some(moves) = default_moves.as_ref().filter(|m| !m.is_empty()) {
-                        let items: Vec<u32> =
-                            moves.iter().take(max_len).map(|&m| u32::from(m)).collect();
-                        write_list_items(new_buf, base_off, item_len, &items)?;
-                        continue;
-                    }
-                }
-                let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                write_list_items(new_buf, base_off, item_len, &fallback)?;
+                let learned = if is_moves_field {
+                    default_moves.as_deref()
+                } else {
+                    None
+                };
+                let items = build_default_list_items(mf, learned, min_len, max_len)?;
+                write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
             }
             continue;
         }
 
         for up in newly_enabled {
-            if up.default_fill != UpgradeDefaultFill::DefaultMoves {
-                continue;
-            }
             for enabled_name in &up.enables {
                 let Some(mf) = members.fields.iter().find(|f| f.name == *enabled_name) else {
                     continue;
                 };
-                if mf.kind != ProfileFieldKind::List {
-                    continue;
-                }
                 let Some(&rel_off) = new_layout.fields.get(enabled_name) else {
                     continue;
                 };
+                if mf.kind != ProfileFieldKind::List {
+                    if non_list_needs_default(mf) {
+                        let base_off = entry_start.saturating_add(rel_off);
+                        write_non_list_default(mf, new_buf, base_off)?;
+                    }
+                    continue;
+                }
                 let max_len = mf.max_len.unwrap_or(0);
                 if max_len == 0 {
                     continue;
                 }
                 let item_len = mf.item_length.unwrap_or(2);
+                let empty_val = mf.empty_value.unwrap_or(0) as u32;
                 let base_off = entry_start.saturating_add(rel_off);
-                if let Some(move_ids) = default_moves.as_ref().filter(|m| !m.is_empty()) {
-                    let items: Vec<u32> = move_ids
-                        .iter()
-                        .take(max_len)
-                        .map(|&m| u32::from(m))
-                        .collect();
-                    write_list_items(new_buf, base_off, item_len, &items)?;
+                let learned = if up.default_fill == UpgradeDefaultFill::DefaultMoves {
+                    default_moves.as_deref()
                 } else {
-                    let min_len = mf.min_len.unwrap_or(0);
-                    if min_len > 0 {
-                        let fallback = fallback_list_items(mf, min_len.min(max_len))?;
-                        write_list_items(new_buf, base_off, item_len, &fallback)?;
-                    }
+                    None
+                };
+                let min_len = mf.min_len.unwrap_or(0);
+                let items = build_default_list_items(mf, learned, min_len, max_len)?;
+                if !items.is_empty() || empty_val != 0 {
+                    write_list_items(new_buf, base_off, item_len, max_len, empty_val, &items)?;
                 }
             }
         }
@@ -2923,7 +3062,7 @@ pub(crate) mod tests {
 
         let mut tiny = [0u8; 2];
         assert!(matches!(
-            super::write_list_items(&mut tiny, 0, 2, &[1, 2]),
+            super::write_list_items(&mut tiny, 0, 2, 2, 0, &[1, 2]),
             Err(AdapterError::OutOfBounds { .. })
         ));
     }
@@ -2970,6 +3109,90 @@ pub(crate) mod tests {
         assert_eq!(
             size_limit.reason.as_deref(),
             Some("Not enough free space left in this game file to copy this shared group.")
+        );
+    }
+
+    #[test]
+    fn write_list_items_pads_unused_slots_with_nonzero_empty_value() {
+        let mut buf = [0u8; 8];
+        super::write_list_items(&mut buf, 0, 2, 4, 0xFFFF, &[7]).expect("pad partial list");
+        assert_eq!(buf, [7, 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]);
+
+        let mut empty_buf = [0u8; 8];
+        super::write_list_items(&mut empty_buf, 0, 2, 4, 0xFFFF, &[]).expect("pad empty list");
+        assert_eq!(empty_buf, [0xFF; 8]);
+    }
+
+    #[test]
+    fn fallback_list_items_supports_signed_negative_bounds() {
+        let mf: super::MemberField = toml::from_str(
+            r#"
+            name = "offsets"
+            label = "Offsets"
+            kind = "list"
+            length = 4
+            item_kind = "i8"
+            item_length = 1
+            item_min = -4
+            item_max = -1
+            min_len = 2
+            max_len = 4
+            unique = true
+            "#,
+        )
+        .expect("parse signed list member field");
+        let items = super::fallback_list_items(&mf, 2).expect("signed negative defaults");
+        let mut buf = [0u8; 2];
+        super::write_list_items(&mut buf, 0, 1, 2, 0, &items).expect("write signed defaults");
+        assert_eq!(buf, [(-4i8) as u8, (-3i8) as u8]);
+    }
+
+    #[test]
+    fn build_default_list_items_supplements_short_learned_moves_to_min_len() {
+        let mf: super::MemberField = toml::from_str(
+            r#"
+            name = "moves"
+            label = "Moves"
+            kind = "list"
+            length = 8
+            item_kind = "u16"
+            item_length = 2
+            item_min = 1
+            item_max = 10
+            min_len = 2
+            max_len = 4
+            empty_value = 0
+            unique = true
+            "#,
+        )
+        .expect("parse moves field");
+        let items = super::build_default_list_items(&mf, Some(&[1]), 2, 4).expect("supplement");
+        assert_eq!(items, vec![1, 2]);
+
+        let tight: super::MemberField = toml::from_str(
+            r#"
+            name = "moves"
+            label = "Moves"
+            kind = "list"
+            length = 8
+            item_kind = "u16"
+            item_length = 2
+            item_min = 1
+            item_max = 2
+            min_len = 2
+            max_len = 4
+            empty_value = 0
+            unique = true
+            "#,
+        )
+        .expect("parse tight moves field");
+        assert_eq!(
+            super::build_default_list_items(&tight, Some(&[1]), 2, 4).expect("exact domain"),
+            vec![1, 2]
+        );
+        assert_eq!(
+            super::build_default_list_items(&tight, Some(&[3]), 2, 4).expect("filter oob"),
+            vec![1, 2]
         );
     }
 }

@@ -858,10 +858,53 @@ describe("inspector model", () => {
     });
 
     // Direct helper check on cleanMemberEditsOnOrderChange.
-    expect(cleanMemberEditsOnOrderChange(schema, u8List(0, 1, 2), u8List(0, 2))).toEqual([
-      "crew_1_lvl",
-      "crew_2_lvl",
-    ]);
+    expect(
+      cleanMemberEditsOnOrderChange(schema, "crew_order", u8List(0, 1, 2), u8List(0, 2)),
+    ).toEqual(["crew_1_lvl", "crew_2_lvl"]);
+    // Non-order numeric lists (e.g. moves/items) must never clear member edits.
+    expect(
+      cleanMemberEditsOnOrderChange(schema, "crew_0_skills", u8List(1, 2), u8List(3, 4)),
+    ).toEqual([]);
+
+    // Explicit edit to a replacement sentinel slot matching the removed member's baseline stays dirty.
+    let rep = createDraft({
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_order: u8List(0, 1),
+        crew_0_lvl: { kind: "u8", value: 12 },
+        crew_1_lvl: { kind: "u8", value: 18 },
+      },
+    });
+    rep = updateDraftField(rep, "crew_order", u8List(0, 255), {}, schema);
+    rep = updateDraftField(rep, "crew_1_lvl", { kind: "u8", value: 18 }, {}, schema);
+    expect(buildChangedFields(schema, rep)).toEqual({
+      crew_order: u8List(0, 255),
+      crew_1_lvl: { kind: "u8", value: 18 },
+    });
+  });
+
+  it("parses optional member_capabilities in parseRecordDetail", () => {
+    const parsed = parseRecordDetail({
+      record: { schema_id: "squads", id: "0", fields: {} },
+      names: {},
+      limits: {},
+      member_capabilities: {
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: "Not enough free space left in this game file to copy this shared group.",
+      },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.member_capabilities).toEqual({
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: "Not enough free space left in this game file to copy this shared group.",
+      });
+    }
   });
 
   it("includes edits to a can_be_stored field when its enable_action is staged in draft", () => {

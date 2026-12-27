@@ -1,0 +1,333 @@
+import Observation
+
+/// The Controls screen: what it lists, where a controller's focus is and what a press does there.
+/// iOS gives an iPhone app no focus from a controller, so this holds it.
+@MainActor @Observable public final class ControlsMenu {
+  public enum Row: Hashable, Sendable {
+    case done, size, height, haptics, xbox, reset
+    case button(ControllerMap.Job)
+  }
+
+  public struct Swap: Equatable, Sendable {
+    public let button: PadButton
+    public let had: ControllerMap.Job
+    public let nowOn: PadButton?
+    public init(button: PadButton, had: ControllerMap.Job, nowOn: PadButton?) {
+      (self.button, self.had, self.nowOn) = (button, had, nowOn)
+    }
+  }
+
+  private static let jobs: [ControllerMap.Job] =
+    KeySet.names.map { .key($0.key) } + [.action(.fast), .action(.loadVersion), .action(.tray)]
+
+  /// What the screen it lies on has room for.
+  public struct Room: Equatable, Sendable {
+    public var isSideways = false
+    public var sizes, heights: ClosedRange<Double>?
+    /// Some size leaves room to set the height, even if the one chosen now doesn't.
+    public var canSetHeight = false
+
+    public init() {}
+
+    public init(_ layout: ControllerLayout) {
+      (isSideways, sizes) = (layout.isSideways, layout.sizes)
+      (heights, canSetHeight) = (layout.heights, layout.canSetHeight)
+    }
+  }
+
+  public private(set) var isOpen = false
+  public var room = Room()
+  /// The job whose row waits for a press.
+  public private(set) var waiting: ControllerMap.Job?
+  /// The jobs that lost their buttons in the last change, to say so.
+  public private(set) var swaps: [Swap] = []
+  private var chosen = Row.haptics
+  /// Called as it opens, closes or changes a button: what is held then must press nothing in the game.
+  @ObservationIgnored public var letGo: () -> Void = {}
+
+  @ObservationIgnored private let controls: ControlsKeeper
+  @ObservationIgnored private let controllers: ControllerWatcher
+  @ObservationIgnored private let now: () -> Double
+  @ObservationIgnored private let sleep: @MainActor (Double) async -> Void
+  private static let ways: Set<PadButton> = [.up, .down, .left, .right]
+  /// The ways the controller holds, by D-pad or stick.
+  @ObservationIgnored private var held: Set<PadButton> = []
+  @ObservationIgnored private var buttons: Set<PadButton> = []
+  /// The controller a wait or its news is about.
+  @ObservationIgnored private var changedPad: Int?
+  @ObservationIgnored private var expiry: Task<Void, Never>?
+  @ObservationIgnored private var stickPush: PadButton?
+  @ObservationIgnored private var repeating: (push: PadButton, task: Task<Void, Never>)?
+
+  /// `now` is the time in seconds, and `sleep` waits until such a time. A test hands in its own.
+  public init(
+    controls: ControlsKeeper, controllers: ControllerWatcher, now: @escaping () -> Double,
+    sleep: @escaping @MainActor (Double) async -> Void
+  ) {
+    (self.controls, self.controllers, self.now, self.sleep) = (controls, controllers, now, sleep)
+  }
+
+  isolated deinit {
+    repeating?.task.cancel()
+    expiry?.cancel()
+  }
+
+  /// From the top. Beside a real controller the screen has no keys, so none are set.
+  public var rows: [Row] {
+    if controllers.active != nil { return [.done, .haptics, .xbox] + Self.jobs.map(Row.button) + [.reset] }
+    var rows: [Row] = [.done]
+    if room.sizes != nil { rows.append(.size) }
+    if room.canSetHeight { rows.append(.height) }
+    rows.append(.haptics)
+    if rows.count > 2 { rows.append(.reset) }
+    return rows
+  }
+
+  public var focus: Row {
+    get { rows.contains(chosen) ? chosen : .haptics }
+    set { chosen = newValue }
+  }
+
+  public func open() {
+    guard !isOpen else { return }
+    (isOpen, chosen) = (true, .haptics)
+    letGo()
+  }
+
+  public func close() {
+    guard isOpen else { return }
+    (isOpen, swaps) = (false, [])
+    rest()
+    letGo()
+  }
+
+  /// The app is left, so nothing goes on by itself.
+  public func rest() {
+    stopRepeating()
+    cancel()
+  }
+
+  private func stopRepeating() {
+    repeating?.task.cancel()
+    repeating = nil
+  }
+
+  // MARK: Values
+
+  private var keys: ControlSettings.Keys {
+    get { room.isSideways ? controls.settings.sideways : controls.settings.upright }
+    set {
+      if room.isSideways { controls.settings.sideways = newValue } else { controls.settings.upright = newValue }
+    }
+  }
+
+  /// This controller's buttons as they came, or without one this way's size and height.
+  public func reset() {
+    guard controllers.active != nil else { return keys = ControlSettings.Keys() }
+    cancel()
+    swaps = []
+    map = .outOfTheBox(for: kind)
+    letGo()
+  }
+
+  /// The ends of size or height, or nil when there is nothing to choose.
+  public func range(_ row: Row) -> ClosedRange<Double>? {
+    row == .size ? room.sizes : room.heights
+  }
+
+  /// Size or height as shown: the stored one brought inside its ends.
+  public func value(_ row: Row) -> Double {
+    let stored = row == .size ? keys.size : keys.height
+    return range(row).map { stored.clamped(to: $0) } ?? stored
+  }
+
+  /// What a slider says. The stored value stays until the one shown moves.
+  public func set(_ row: Row, to value: Double) {
+    guard range(row) != nil, value != self.value(row) else { return }
+    if row == .size { keys.size = value } else { keys.height = value }
+  }
+
+  // MARK: Buttons
+
+  public var controller: AttachedPad? { controllers.active }
+  private var kind: String { controller?.kind ?? "" }
+  private var map: ControllerMap {
+    get { controls.settings[kind] }
+    set { controls.settings[kind] = newValue }
+  }
+
+  /// Nil also when this controller lacks the job's button.
+  public func button(for job: ControllerMap.Job) -> PadButton? { present(map.button(for: job)) }
+
+  private func present(_ button: PadButton?) -> PadButton? {
+    button.flatMap { controller?.buttons.contains($0) == false ? nil : $0 }
+  }
+
+  /// The next new press is this job's. Five seconds without one leaves it as it was.
+  public func choose(_ job: ControllerMap.Job) {
+    cancel()
+    stopRepeating()
+    focus = .button(job)
+    (waiting, swaps, changedPad) = (job, [], controller?.id)
+    let end = now() + 5
+    expiry = Task { [weak self, sleep] in
+      await sleep(end)
+      if !Task.isCancelled { self?.cancel() }
+    }
+  }
+
+  public func cancel() {
+    expiry?.cancel()
+    (expiry, waiting) = (nil, nil)
+  }
+
+  /// The right and bottom buttons are A and B the other way round.
+  public var isXboxOrder: Bool {
+    get { map.button(for: .key(.a)) == .south && map.button(for: .key(.b)) == .east }
+    set {
+      guard newValue != isXboxOrder else { return }
+      cancel()
+      var next = map
+      let (a, b): (PadButton, PadButton) = newValue ? (.south, .east) : (.east, .south)
+      _ = give(a, to: .key(.a), in: &next)
+      _ = give(b, to: .key(.b), in: &next)
+      // That A and B changed places is what the switch says.
+      let moved = Self.jobs.filter { $0 != .key(.a) && $0 != .key(.b) }.compactMap { job -> Swap? in
+        let (had, has) = (present(map.button(for: job)), present(next.button(for: job)))
+        return had == has ? nil : had.map { Swap(button: $0, had: job, nowOn: has) }
+      }
+      (map, swaps, changedPad) = (next, moved, controller?.id)
+      letGo()
+    }
+  }
+
+  /// A button in use swaps: what it did moves to the button this job had, if this controller has one.
+  private func give(_ button: PadButton, to job: ControllerMap.Job, in map: inout ControllerMap) -> Swap? {
+    let old = present(map.button(for: job))
+    guard let had = map.give(button, to: job) else { return nil }
+    var spare = old
+    // Without A or B a controller can't work this screen, so that one gets a free button.
+    if spare == nil, had == .key(.a) || had == .key(.b) {
+      spare = PadButton.allCases.first { present($0) != nil && map.job(of: $0) == nil }
+    }
+    if let spare { map.give(spare, to: had) }
+    return Swap(button: button, had: had, nowOn: spare)
+  }
+
+  public static func title(_ job: ControllerMap.Job) -> String {
+    switch job {
+    case .key(let key): KeySet.names.first { $0.key == key }?.name.capitalized ?? ""
+    case .action(.fast): "Fast"
+    case .action(.loadVersion): "Load version"
+    case .action(.tray): "Tray"
+    }
+  }
+
+  /// The button's own name.
+  public func name(_ button: PadButton) -> String { controller?.names[button] ?? button.rawValue.capitalized }
+
+  public func words(for swap: Swap) -> String {
+    let had = Self.title(swap.had)
+    let now = swap.nowOn.map { "is now on \(name($0))" } ?? "has no button now"
+    return "\(name(swap.button)) was \(had). \(had) \(now)."
+  }
+
+  // MARK: By controller
+
+  /// Every state of the controller, also while closed, so a button held since before is no new press.
+  /// `canOpen` says the game was paused before this one.
+  public func read(_ pad: PadState?, canOpen: Bool) {
+    let map = map
+    let pressed = pad?.pressed ?? []
+    let newButtons = pressed.subtracting(buttons)
+    buttons = pressed
+    if changedPad != controller?.id {
+      cancel()
+      swaps = []
+    }
+    stickPush = pad.flatMap { push(of: $0.stick, zone: map.deadZone) }
+    // The stick only moves. A job goes by a button.
+    var ways = pressed.intersection(Self.ways)
+    if let stickPush { ways.insert(stickPush) }
+    let newWays = ways.subtracting(held)
+    held = ways
+    if let repeating, !held.contains(repeating.push) { stopRepeating() }
+
+    func isNew(_ job: ControllerMap.Job) -> Bool { map.button(for: job).map(newButtons.contains) ?? false }
+    guard isOpen else {
+      if canOpen, isNew(.action(.tray)) { open() }
+      return
+    }
+    if let job = waiting {
+      // Whatever it is, the press is the job's and nothing else.
+      if let button = PadButton.allCases.first(where: newButtons.contains) { take(button, for: job) }
+      return
+    }
+    if isNew(.key(.b)) { return close() }
+    if isNew(.key(.a)) { return press() }
+    if let push = [PadButton.up, .down, .left, .right].first(where: newWays.contains) {
+      step(push)
+      goOn(push)
+    }
+  }
+
+  private func take(_ button: PadButton, for job: ControllerMap.Job) {
+    cancel()
+    var next = map
+    let news = give(button, to: job, in: &next)
+    (map, swaps) = (next, news.map { [$0] } ?? [])
+    letGo()
+  }
+
+  /// The way the stick leans most. It must come well back before it can push again.
+  private func push(of stick: SIMD2<Float>, zone: Float) -> PadButton? {
+    var isAcross = abs(stick.x) > abs(stick.y)
+    // Near a diagonal it keeps its way until the other is clearly stronger.
+    if let stickPush {
+      let bias: Float = stickPush == .left || stickPush == .right ? 1.5 : 1 / 1.5
+      isAcross = abs(stick.x) * bias > abs(stick.y)
+    }
+    let way: PadButton = isAcross ? (stick.x > 0 ? .right : .left) : (stick.y > 0 ? .up : .down)
+    let reach = abs(isAcross ? stick.x : stick.y)
+    return reach > zone || way == stickPush && reach > zone / 2 ? way : nil
+  }
+
+  private func press() {
+    switch focus {
+    case .done: close()
+    case .haptics: controls.settings.haptics.toggle()
+    case .xbox: isXboxOrder.toggle()
+    case .button(let job): choose(job)
+    case .reset: reset()
+    case .size, .height: break
+    }
+  }
+
+  private func step(_ push: PadButton) {
+    switch push {
+    case .up, .down:
+      let rows = rows
+      let index = (rows.firstIndex(of: focus) ?? 0) + (push == .up ? -1 : 1)
+      if rows.indices.contains(index) { focus = rows[index] }
+    default:
+      if focus == .haptics { controls.settings.haptics = push == .right }
+      if focus == .xbox { isXboxOrder = push == .right }
+    }
+  }
+
+  /// A push that stays steps again, after a moment and then steadily.
+  private func goOn(_ push: PadButton) {
+    stopRepeating()
+    // Read now: the task may start much later.
+    var end = now() + 0.4
+    let task = Task { [weak self, now, sleep] in
+      while true {
+        await sleep(end)
+        guard !Task.isCancelled, let self else { return }
+        step(push)
+        end = now() + 0.12
+      }
+    }
+    repeating = (push, task)
+  }
+}

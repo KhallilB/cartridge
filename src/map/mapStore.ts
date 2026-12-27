@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react";
 import type { AgentFocus } from "../approvals/model";
 import type { RecordEdit } from "../approvals/model";
 import type { FieldValue } from "../inspector/model";
+import type { EntitySchema } from "../ipc/types";
 import type { PreviewRecord, RecordRef } from "../outcome/model";
 import { type Camera, ZOOM_MIN, sameCamera } from "./camera";
 import { dropFields, mergeEdit, rebaseEdits, withoutSaved } from "./draftEdits";
@@ -133,7 +134,11 @@ export type MapAction =
       readonly saved: NonNullable<MapState["saved"]>;
     }
   /** A newer version was read, which may already have some of the changes. */
-  | { readonly type: "rebase"; readonly now: readonly PreviewRecord[] }
+  | {
+      readonly type: "rebase";
+      readonly now: readonly PreviewRecord[];
+      readonly schemas?: readonly EntitySchema[];
+    }
   | { readonly type: "place"; readonly key: string; readonly place: MapState["place"] }
   | { readonly type: "dragStart"; readonly key: string; readonly from: Square }
   | { readonly type: "dragTo"; readonly to: Square }
@@ -306,7 +311,7 @@ export function mapReducer(state: MapState, action: MapAction): MapState {
         saved: action.saved,
       };
     case "rebase":
-      return withDraft(state, rebaseEdits(state.draft, action.now));
+      return withDraft(state, rebaseEdits(state.draft, action.now, action.schemas));
     case "place": {
       // Whoever was picked before can still report.
       if (action.key !== state.pick?.key) return state;

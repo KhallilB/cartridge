@@ -1,5 +1,5 @@
 import type { RecordEdit } from "../approvals/model";
-import { type FieldValue, fieldValuesEqual } from "../inspector/model";
+import { type FieldValue, fieldValuesEqual, isReplacementMemberField } from "../inspector/model";
 import type { EntitySchema } from "../ipc/types";
 import { type PreviewRecord, type RecordRef, isStillThere, memberName } from "../outcome/model";
 
@@ -43,11 +43,15 @@ export function dropFields(edits: Edits, ref: RecordRef, fieldsToDrop: readonly 
 }
 
 /** Drops the values that `known` has too. Gives back the same list if it has none. */
-function without(edits: Edits, known: (edit: RecordEdit) => Fields | undefined): Edits {
+function without(
+  edits: Edits,
+  known: (edit: RecordEdit) => Fields | undefined,
+  keep?: (edit: RecordEdit, name: string) => boolean,
+): Edits {
   const left = edits.flatMap((edit) => {
     const has = known(edit) ?? {};
     const kept = Object.entries(edit.fields).filter(
-      ([name, value]) => !fieldValuesEqual(has[name], value),
+      ([name, value]) => Boolean(keep?.(edit, name)) || !fieldValuesEqual(has[name], value),
     );
     if (kept.length === Object.keys(edit.fields).length) return [edit];
     return kept.length > 0 ? [{ ...edit, fields: Object.fromEntries(kept) }] : [];
@@ -56,11 +60,22 @@ function without(edits: Edits, known: (edit: RecordEdit) => Fields | undefined):
 }
 
 /** What is still a change in the version these records are read from. */
-export const rebaseEdits = (edits: Edits, now: readonly PreviewRecord[]): Edits =>
-  without(edits, ({ schemaId, entityId }) => {
-    const found = now.find((r) => r.schema_id === schemaId && r.entity_id === entityId);
-    return found?.before.record.fields;
-  });
+export const rebaseEdits = (
+  edits: Edits,
+  now: readonly PreviewRecord[],
+  schemas?: readonly EntitySchema[],
+): Edits =>
+  without(
+    edits,
+    ({ schemaId, entityId }) => {
+      const found = now.find((r) => r.schema_id === schemaId && r.entity_id === entityId);
+      return found?.before.record.fields;
+    },
+    (edit, name) => {
+      const schema = schemas?.find((s) => s.id === edit.schemaId);
+      return isReplacementMemberField(schema, edit.fields, name);
+    },
+  );
 
 /** What is still to be saved. A value changed again since then is. */
 export const withoutSaved = (edits: Edits, saved: Edits): Edits =>

@@ -83,3 +83,25 @@ public struct TouchTracker {
     return along > 0 ? .a : .b
   }
 }
+
+/// The fingers that play on when they lift from a paused game.
+public struct PlayOnFingers: Sendable {
+  private var fingers: Set<Int> = []
+  private var isCovered = false
+
+  public init() {}
+  /// Controls opens or closes over the game. A finger from before, or from under it, never plays on.
+  public mutating func cover(_ isCovered: Bool) {
+    if isCovered != self.isCovered { (self.isCovered, fingers) = (isCovered, []) }
+  }
+
+  public mutating func began(_ new: [Int]) { if !isCovered { fingers.formUnion(new) } }
+
+  public mutating func ended(_ lifted: [Int]) -> Bool {
+    let count = fingers.count
+    fingers.subtract(lifted)
+    return fingers.count < count
+  }
+
+  public mutating func forget() { fingers = [] }
+}

@@ -1,0 +1,179 @@
+// The desktop's cast.frag in the approved mock-up's dark room, only for a cartridge. It goes on from Dock.metal.txt.
+// Its own unit is 1/96 of half the cartridge's width, y points down, and 0, 0 is its middle.
+
+// The outline: both shoulders fall at the light's 10 degrees, and a narrower foot goes in the slot.
+float shell(float2 p) {
+  constexpr float2 top = float2(55.3, -54), shoulder = float2(88, -48.2352);
+  constexpr float low = 34, corner = 8;
+  float2 c = float2(abs(p.x), p.y), e = shoulder - top, w = c - top;
+  float d = length(w - e * saturate(dot(w, e) / dot(e, e)));
+  d = min(d, length(float2(max(c.x - top.x, 0.), c.y - top.y)));
+  d = min(d, length(float2(max(c.x - shoulder.x, 0.), c.y - low)));
+  d = min(d, length(float2(c.x - shoulder.x, c.y - clamp(c.y, shoulder.y, low))));
+  bool isInside = c.y > top.y && c.y < low && c.x < shoulder.x && e.x * w.y > e.y * w.x;
+  return smin((isInside ? -d : d) - corner, box(p - float2(0, 40), float2(72, 22), 4), 3);
+}
+float window(float2 q) { return box(q + float2(0, 16), float2(58.5, 39), 4); }
+// Height along the ridges: level at the foot, falling with the shoulders at the top.
+float rung(float2 q) { return q.y - max(abs(q.x) - 56, 0.) * FALL * saturate((42 - q.y) / 104); }
+
+constant float FIRST = -53, STEP = 15;  // where the ridges start, and how far apart they are
+float segment(float2 p, float2 a, float2 b) {
+  float2 e = b - a, w = p - a;
+  return length(w - e * saturate(dot(w, e) / dot(e, e)));
+}
+// Six traces a side, one from a contact to each ridge. They nest, so none cross.
+float traces(float2 q) {
+  float2 p = float2(abs(q.x), q.y);
+  float d = 99;
+  if (p.x < 34 || p.x > 73) return d;
+  for (int i = 0; i < 6; i++) {
+    float a = 38.25 + 4.5 * i, y = 34 + 1.25 * i, x = 62 + 1.2 * i;
+    float l = FIRST + STEP * (i + .5), end = l + 13 * FALL * (42 - l) / 104;
+    float2 turns[7] = {float2(a, 50), float2(a, y + 1.4), float2(a + 1.4, y), float2(x - 1.4, y),
+                       float2(x, y - 1.4), float2(x, end), float2(71, end)};
+    for (int n = 0; n < 6; n++) d = min(d, segment(p, turns[n], turns[n + 1]));
+  }
+  return d;
+}
+float line(float d, float width, float px) {
+  return 1 - smoothstep(width * .5 - .5 * px, width * .5 + .5 * px, abs(d));
+}
+float stripe(float x, float width) { return 1 - smoothstep(width - 1.1, width + 1.1, abs(x)); }
+// Pigment: thin at the edges and deep in the middle.
+float3 pigment(constant Stage &s, float t) {
+  return t < 1 ? mix(s.film, s.body, smoothstep(0., 1., t)) : mix(s.body, s.deep, smoothstep(1., 2., t));
+}
+
+fragment float4 cartridge(float4 place [[position]], constant Stage &s [[buffer(0)]],
+                          texture2d<float> picture [[texture(0)]]) {
+  constexpr sampler smooth(filter::linear);
+  constexpr float3 WHITE = float3(1, .992, .98);
+  constexpr float2 LIGHT = float2(.1676, .9859);
+  float k = s.unit, px = 1 / k, fine = smoothstep(.55, 1.05, k);
+  float2 at = place.xy * s.point, p = at - s.middle, q = p / k, rel = p / (float2(96, 62) * k);
+  float d = shell(q) * k;
+  float3 f = s.film, b = s.body, deep = s.deep;
+
+  // On the table: a tight contact shadow, then the cartridge's own colour where light came through it.
+  float reach = clamp(9.3 * k, 2.5, 10.);
+  float2 edge = min(at, s.size - at);
+  float glow = exp(-max(shell((p - reach * float2(.15, .75)) / k) * k, 0.) / (reach * .95));
+  glow *= .10 * .45 * mix(.45, 1., smoothstep(-1., 1., rel.y));
+  float contact = .55 * 1.25 * exp(-max(shell((p - float2(0, 1.2)) / k) * k, 0.) / 1.5);
+  float3 under = mix(mix(mix(b, f, .15), float3(.035, .045, .075), .2), deep * .25, contact / (contact + glow + 1e-4));
+  float underneath = (1 - (1 - glow) * (1 - contact)) * smoothstep(0., 12., min(edge.x, edge.y));
+
+  float a = 1 - ramp(-.6, .6, d);
+  float3 c = under;
+  if (a > 0) {
+    float round = clamp(2.5 * k, 2., 6.5);
+    #define HEIGHT(P) (round * tanh(max(0., -shell((P) / k) * k) / round))
+    float2 e = float2(.75, 0);
+    float2 fall = float2(HEIGHT(p + e) - HEIGHT(p - e), HEIGHT(p + e.yx) - HEIGHT(p - e.yx)) / 1.5;
+    float plateau = tanh(max(0., -d) / round);
+    float3 n = normalize(float3(-fall * 1.35 + rel * .035, 1));
+
+    // Light enters at the top and collects low inside the body.
+    float t = mix(.72, 1., plateau) * 1.05, bare = 1;
+    c = mix(pigment(s, t), pigment(s, t * .35), smoothstep(.05, 1.15, rel.y - rel.x * .17) * plateau * .26);
+    c *= mix(.93, 1.04, smoothstep(-1., 1., rel.y));
+    // A parting line just inside the edge, and a faintly darker face within it.
+    float inset = d / k + 3.2, ax = abs(q.x);
+    c = mix(c, pigment(s, t * 1.12), fill(inset, px) * .55);
+    c *= 1 - .30 * line(inset, .55, px) * fine;
+    c += f * .20 * line(inset + .75, .5, px) * fine * ramp(.2, -.6, q.y / 62);
+
+    // The board, seen through the clear shell. Its traces light up from the foot as the cartridge goes home.
+    float pane = window(q);
+    if (fine > 0 && pane > 0) {
+      float trace = traces(q), lit = smoothstep(-3., 3., q.y - mix(64., -64., saturate(s.seat - 1)));
+      c *= 1 - .26 * (1 - smoothstep(.2, 1.5, traces(q - float2(0, .7)))) * fine;
+      float seen = (1 - smoothstep(.16 - .5 * px, .40 + .5 * px, trace)) * fine;
+      c = mix(c, mix(b * 1.5, f * .95, lit), seen * mix(.34, .56, lit));
+      c += f * .035 * exp(-trace * trace / 1.6) * lit * fine;
+    }
+
+    // The window's frame: a step down, dark above and lit below.
+    float frame = pane - 3, turn = clamp((q.y + 16) / 36, -1., 1.);
+    c = mix(c, mix(deep * .75, b * .95, smoothstep(-.9, 1., turn)), fill(frame, px) * .92);
+    c += f * .26 * line(frame - .15, .7, px) * smoothstep(.1, 1., turn);
+    c *= 1 - .30 * line(frame - .2, .8, px) * ramp(.1, -1, turn);
+    c += f * .10 * line(pane - .5, .5, px);
+    c = mix(c, deep * .6, fill(pane, px) * .5);
+
+    // Ridges: room for six cut bars a side, set in a channel. Each is a version, the newest at the top. There is one.
+    if (ax > 66) {
+      float lv = rung(q), x = ax - 81, l = (lv - FIRST) / STEP, v = fract(l) * 2 - 1, y = v * STEP * .5;
+      float channel = box(float2(x, lv - (FIRST + STEP * 3)), float2(11.6, STEP * 3 + 1.2), 4);
+      c = mix(c, deep * .62, fill(channel, px) * .92);
+      c += f * .20 * line(channel - .3, .6, px) * smoothstep(0., 40., lv + 8);
+      c *= 1 - .25 * line(channel - .4, .9, px) * ramp(0, -40, lv + 8);
+      float bar = box(float2(x, y), float2(10.6, STEP * .5 - .5), 1.2), body = smoothstep(0., 1.6, -bar);
+      float3 rf = s.ridge * .86, rb = s.ridge * mix(s.ridge, float3(1), .06) * .44;
+      float3 r = mix(rb, rf, .30 * ramp(.5, -1, v));
+      r *= mix(1., .80, smoothstep(-.2, 1., v)) * mix(1., .86, smoothstep(6., 11., x));
+      r *= mix(1.22, .70, smoothstep(-1., 1., v)) * mix(.62, 1., body);
+      r += mix(rf, float3(1), .45) * bell(v + .70, .13) * body * mix(.16, .34, ramp(10, -9, x * sign(q.x))) * fine;
+      r += rf * .16 * bell(v - .82, .12) * body;
+      bare = mix(bare, .8, fill(bar, px));
+      // Two fine cuts for grip.
+      float cut = min(abs(y - 1.6), abs(y + 1.6)), grip = (1 - smoothstep(7.1, 7.5, abs(x))) * fine;
+      r *= 1 - .34 * (1 - smoothstep(.22, .22 + px, cut)) * grip;
+      r += rf * .22 * (1 - smoothstep(.2, .2 + px, abs(cut - .55))) * grip;
+      c = mix(c, r, fill(bar, px) * (l >= 0 && l < 1 ? 1 : 0) * fill(channel + 1, px));
+    }
+
+    // Contacts: gold fingers on the dark foot.
+    float foot = box(q - float2(0, 52), float2(67, 6.6), 2);
+    c = mix(c, deep * .55, fill(foot, px) * .85);
+    c += f * .15 * line(foot - .3, .5, px) * smoothstep(46., 58., q.y);
+    float x = cell(ax), y = (q.y - 47) / 10, sweep = q.x / 64;
+    float3 pin = s.metal * mix(1.25, .62, y) + mix(s.metal, float3(1), .35) * .72 * bell(y - .22, .07);
+    pin *= .72 + .50 * bell(sweep + .38, .34) + .22 * bell(sweep - .55, .22);
+    pin *= 1 - .45 * smoothstep(.55, 1.35, abs(x + .15)) * fine;
+    pin += s.metal * .5 * bell(y - .80, .06) * fine;
+    float isPin = fill(box(float2(x, q.y - 52.2), float2(1.35, 4.9), .9), px) * hasCell(ax);
+    c = mix(c, mix(pin, pin * f * 1.5, .07), isPin * .95);
+
+    // The picture in the window, under one pane of glass.
+    float inside = pane * k;
+    if (s.hasPicture > 0 && inside < 1) {
+      float2 bent = p - n.xy * (round * 1.1 + 1.5) * .5;
+      float3 art = picture.sample(smooth, saturate((bent / k + float2(60, 56)) / float2(120, 80)), level(0)).rgb;
+      art = art * art * mix(float3(1), f * 1.2, .12) + b * .02;
+      art *= 1 - .62 * smoothstep(-2.6, 1.2, window(q - float2(.6, 3.4)));
+      art *= 1 - .22 * exp(min(pane, 0.) / 2.2);
+      bare *= smoothstep(-.5, .5, inside);
+      c = mix(c, art, 1 - ramp(-.7, .7, inside));
+      float across = q.x + q.y * FALL + 18;
+      float shine = stripe(across * k, 15 * k) * .028 + stripe((across - 24) * k, 2.6 * k) * .022;
+      c += float3(.75, .85, 1) * shine * (1 - smoothstep(-1., 0., inside));
+    }
+
+    // The outside: a softbox mirrored in the polished radius, and satin on the flat.
+    constexpr float LIVE = .86;
+    float up = dot(n.xy, LIGHT), side = abs(dot(n.xy, float2(LIGHT.y, -LIGHT.x)));
+    float away = 1 - n.z, curve = smoothstep(.015, .16, away);
+    c *= mix(1., clamp(1 - .62 * up, .45, 1.6), curve);
+    // Light that crossed the shell leaves through its lower edge.
+    c = mix(c, f * .80, smoothstep(.20, .80, up) * curve * .34);
+    float mirror = ramp(-.20, -.30, up) * smoothstep(-.72, -.56, up) * (.5 + .5 * ramp(.9, -.7, rel.x));
+    c += f * (.10 * smoothstep(.35, .8, side) + .14 * ramp(-.1, -.6, up)) * curve * LIVE;
+    c += mix(f, WHITE, .72) * mirror * .70 * curve * LIVE;
+    c += mix(f, WHITE, .4) * away * away * away * .16 * LIVE;
+    float2 grain = float2(hash(floor(p * 2 + .5)), hash(floor(p + 7.5)));
+    float sheen = bell(rel.y + .86 - rel.x * .15, .62) * .75 + bell(rel.y - .30 + rel.x * .5, .5) * .18;
+    c += mix(f, WHITE, .30) * sheen * plateau * bare * .060 * LIVE;
+    c *= 1 + dot(grain - .5, float2(.65, .35)) * plateau * bare * .17;
+    c += mix(f, WHITE, .5) * step(.975, grain.x) * sheen * plateau * bare * .05 * LIVE;
+    c = mix(c * mix(1.06, .86, smoothstep(-1., 1., rel.y)), b * .30, smoothstep(-1.1, -.05, d) * .55);
+    float2 lamp = (at - s.size * .5) / (62 * k);
+    c += mix(f, WHITE, .35) * .0175 * exp(-dot(lamp, lamp) / 1.1);
+    // Bright parts roll off, so a bright pigment keeps its hue.
+    c = select(c, 1 - exp((.75 - c) * 4) * .25, c >= .75);
+  }
+  float whole = a + underneath * (1 - a);
+  float3 o = encoded(c) * a + encoded(under) * underneath * (1 - a) + (hash(at) - .5) / 255 * whole;
+  return float4(clamp(o, 0, whole), whole);
+}

@@ -9,6 +9,7 @@ import type { InspectorNotice } from "../inspector/SchemaInspector";
 import {
   cleanMemberEditsOnOrderChange,
   dependentFieldsToClear,
+  isReplacementMemberField,
   resolveEditCapability,
   validateDraft,
 } from "../inspector/model";
@@ -199,8 +200,8 @@ export function MapEditor(p: MapEditorProps) {
   // What the newer version already has is no longer a change, also once a later one lacks it.
   const isFresh = isRead && kept === NO_EDITS;
   useEffect(() => {
-    if (isFresh) store.dispatch({ type: "rebase", now: answers });
-  }, [isFresh, answers, store]);
+    if (isFresh) store.dispatch({ type: "rebase", now: answers, schemas: p.schemas });
+  }, [isFresh, answers, store, p.schemas]);
 
   const isFailed = preview.status === "failed";
   const updating = !isRead || preview.status === "loading" || preview.updating;
@@ -434,15 +435,18 @@ export function MapEditor(p: MapEditorProps) {
               if (!editCap.editable || locked) return;
               if (saveState.kind === "error") setSaveState({ kind: "idle" });
               const ref = refOf(answer);
-              const base = fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field];
+              const base = isReplacementMemberField(schema, values, field)
+                ? undefined
+                : (fieldsFor(kept, ref)[field] ?? answer.before.record.fields[field]);
               const clearFields = [
                 ...dependentFieldsToClear(
                   answer.before.availability,
                   field,
                   value,
                   answer.before.record.fields,
+                  schema,
                 ),
-                ...cleanMemberEditsOnOrderChange(schema, values[field], value),
+                ...cleanMemberEditsOnOrderChange(schema, field, values[field], value),
               ];
               store.dispatch({ type: "change", ref, field, value, base, clearFields });
               dropRawErrors(key, clearFields);
@@ -459,8 +463,9 @@ export function MapEditor(p: MapEditorProps) {
                   field,
                   base,
                   answer.before.record.fields,
+                  schema,
                 ),
-                ...cleanMemberEditsOnOrderChange(schema, values[field], base),
+                ...cleanMemberEditsOnOrderChange(schema, field, values[field], base),
               ];
               store.dispatch({ type: "clearField", ref, fields: clearFields });
               dropRawErrors(key, clearFields);

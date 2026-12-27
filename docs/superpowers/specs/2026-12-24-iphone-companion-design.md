@@ -257,14 +257,16 @@ The projects on your computer, each as its own coloured cartridge lying on stone
 
 Khallil approved the moving mock-up on 2026-12-24, with one change: the round key moved to the exact middle. Whether it was seen on a real iPhone is not recorded. The sideways D-pad is the tightest fit, so judge that first.
 
+On 2026-12-25 Khallil chose a smaller cartridge upright, 0.65 instead of 0.8: small, but still recognisable. The controller's top, L, R and the round key moved up with it. The other keys and the game stayed where they were.
+
 Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top and 34 at the bottom, or 59 left and right and 21 at the bottom when sideways. Touch is the area that answers a finger.
 
 | Part | Upright | Sideways |
 | --- | --- | --- |
 | Game | x 0, y 59, 393 × 262 | x 138, y 4.5, 576 × 384 |
-| Dock | centre x 196.5, cartridge floor y 426.6, scale 0.8 | centre x 80, cartridge floor y 126, scale 0.4375 |
-| Cartridge touch | x 118.1 to 274.9, y 330.6 to 429.8 | x 36 to 124, y 73.5 to 127.7 |
-| Body | x 6 to 387, y 480.4 to 844, corner 44 | x 6 to 846, y 6 to 387, corner 44 |
+| Dock | centre x 196.5, cartridge floor y 406.8, scale 0.65 | centre x 80, cartridge floor y 126, scale 0.4375 |
+| Cartridge touch | x 132.8 to 260.2, y 328.8 to 409.4 | x 36 to 124, y 73.5 to 127.7 |
+| Body | x 6 to 387, y 450.5 to 844, corner 44 | x 6 to 846, y 6 to 387, corner 44 |
 | D-pad | centre 96, 658.6, half 82, dead spot 9 | centre 71.5, 316.5, half 66.5, dead spot 9 |
 | Controller attached | game y 307.5, dock 162.5 with floor 660.7 and scale 0.6, round key 292.5, 640.3 | game x 131.25, y 0, 589.5 × 393 |
 
@@ -274,9 +276,9 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 | B | 268, 673.6 | 64 × 58.9 | 74 × 74 | 749.1, 333.5 | 55.3 × 50.9 | 65.3 × 65.3 |
 | Select | 165.5, 794 | 46 × 29 | 60 × 44 | 102, 191.6 | 44 × 27 | 60 × 44 |
 | Start | 227.5, 794 | 46 × 29 | 60 × 44 | 750, 191.6 | 44 × 27 | 60 × 44 |
-| L | 74, 519.1 | 104 × 34 | 120 × 52 | 68, 44.6 | 102 × 27 | 120 × 50 |
-| R | 319, 519.1 | 104 × 34 | 120 × 52 | 784, 44.6 | 102 × 27 | 120 × 50 |
-| Round key | 196.5, 550.6 | 42 × 38.7 | 52 × 52 | 784, 116.7 | 40 × 36.8 | 54 × 54 |
+| L | 74, 489.2 | 104 × 34 | 120 × 52 | 68, 44.6 | 102 × 27 | 120 × 50 |
+| R | 319, 489.2 | 104 × 34 | 120 × 52 | 784, 44.6 | 102 × 27 | 120 × 50 |
+| Round key | 196.5, 520.7 | 42 × 38.7 | 52 × 52 | 784, 116.7 | 40 × 36.8 | 54 × 54 |
 | D-pad arrows | 53 across or 48.9 up from its centre | 51.9 × 47.8 | the D-pad | 42.6 across or 39.3 up from its centre | 41.7 × 38.4 | the D-pad |
 
 - L and R tilt 10°, falling away from the middle.
@@ -295,9 +297,16 @@ Points from the top left, on a 393 × 852 screen. Safe edges are 59 at the top a
 - The D-pad gives eight directions from the angle to its middle, with a small dead spot in the centre. It keeps following a thumb that strays off it.
 - Touch areas are larger than the drawn keys, never under 44 points, and never overlap.
 - Up to five fingers count at once. A cancelled touch, a phone call or leaving the app releases every key.
-- Each press gives a light tap, and each release a softer one, through Core Haptics. It can be turned off.
+- Each press gives a light tap, and each release a softer one, through Core Haptics. The cartridge gives a firm knock as it seats. What happens at once gives one tap, the firmest. It can be turned off.
+- Nothing is felt when a pause, a call, a turn of the phone or a question lets go of a key, or beside a real controller. The key that plays on after a pause is felt going down and not coming up. A press never waits for a tap: the game has its keys first, and the taps are played from a queue of their own. One that waited over 50 ms, while the engine started, isn't played.
 - Edge swipes for the Home screen and Control Centre need a second swipe while playing.
 - Size and height can be set, so small and large hands both reach. Upright and sideways are remembered apart.
+- The two controls offer only what differs on this screen. A D-pad direction, a third of the pad, never gets under 44 points, or under its approved size where that is smaller. So sideways most phones can only grow. The height row stays while the size changes. When the size chosen leaves no room to move the keys, it is disabled and says "Smaller keys leave room to move them." Where no size leaves room, there is no height row.
+- Sideways, keys that are made larger or moved up stay clear of the Dynamic Island, whichever way round the phone is held. A notch is longer, and A is beside it even as approved.
+- They are set on the Controls screen, opened from the paused screen or by pressing the controller's tray button again there. It lies over the game's picture, so the keys stay in view, and takes the whole screen at accessibility text sizes. The game waits while it is open, and Done goes back to the paused screen. By controller: up and down move an outline, left and right change a value, A presses and B goes back. Beside a controller it fills the screen and lists what each button does, and there is no size or height to set.
+- **Changing a button:** choose its row and press the one you want within five seconds. A button already in use swaps with it, and the screen says what moved. Xbox order is a switch for which of the right and bottom buttons are A and B. A job can end with no button when the controller lacks one to swap back, but A and B never do. Reset gives this kind of controller its own buttons back.
+- A settings file that gave nothing is said on the screen until a change is kept.
+- These choices, haptics and what each kind of controller's buttons do are kept in `controls.json`, apart from every game's files. A file this version can't fully read, or couldn't read when the app opened, is set aside under another name before the first change, never deleted.
 
 ### Plug-in and Bluetooth controllers
 

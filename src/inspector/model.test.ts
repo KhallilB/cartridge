@@ -571,5 +571,26 @@ describe("inspector model", () => {
     expect(
       validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 1 }] }, base),
     ).toContain("undeclared");
+    // Reordering bitset items with distinct reserved bits ([128, 0] -> [0, 128]) is valid.
+    const multiBase = {
+      kind: "list" as const,
+      value: [
+        { kind: "bitset" as const, value: 128 },
+        { kind: "bitset" as const, value: 0 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "bitset", value: 0 },
+            { kind: "bitset", value: 128 },
+          ],
+        },
+        multiBase,
+      ),
+    ).toBeNull();
   });
 });

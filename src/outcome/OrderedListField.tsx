@@ -350,12 +350,22 @@ export function OrderedListField(p: OrderedListFieldProps) {
         />
       );
     }
+    if (itemType.kind === "entity_ref") {
+      return (
+        <Input
+          label={itemLabel}
+          size="sm"
+          value={item.kind === "entity_ref" ? item.value : ""}
+          readOnly={isReadOnly}
+          onChange={(e) => replaceAt(index, { kind: "entity_ref", value: e.currentTarget.value })}
+        />
+      );
+    }
     if (
       itemType.kind === "scaled_int" ||
       itemType.kind === "bitset" ||
       itemType.kind === "pointer" ||
-      itemType.kind === "bytes" ||
-      itemType.kind === "entity_ref"
+      itemType.kind === "bytes"
     ) {
       const rowKey = rowKeys[index] ?? index;
       const itemField: FieldDescriptor = {

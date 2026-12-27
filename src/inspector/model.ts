@@ -289,10 +289,27 @@ export function validateFieldValue(
       constraints: ft.item_constraints,
     };
     const baseItems = base?.kind === "list" ? base.value : undefined;
+    const bitsetMask =
+      ft.item_type.kind === "bitset"
+        ? ft.item_type.bits.reduce((m, b) => (m | (1 << b.bit)) >>> 0, 0)
+        : undefined;
     for (let i = 0; i < v.value.length; i += 1) {
       const item = v.value[i];
       if (!ft.gapless && empty && fieldValuesEqual(item, empty)) continue;
-      const itemErr = validateFieldValue(itemDesc, item, baseItems?.[i]);
+      let itemBase = baseItems?.[i];
+      if (bitsetMask !== undefined && item?.kind === "bitset" && baseItems) {
+        const itemUndec = (item.value & ~bitsetMask) >>> 0;
+        const baseUndec =
+          itemBase?.kind === "bitset" ? (itemBase.value & ~bitsetMask) >>> 0 : undefined;
+        if (itemUndec !== baseUndec) {
+          const match = baseItems.find(
+            (b) => b.kind === "bitset" && (b.value & ~bitsetMask) >>> 0 === itemUndec,
+          );
+          if (match) itemBase = match;
+          else if (itemUndec === 0 && v.value.length > baseItems.length) itemBase = undefined;
+        }
+      }
+      const itemErr = validateFieldValue(itemDesc, item, itemBase);
       if (itemErr) return itemErr;
     }
   }

@@ -521,4 +521,33 @@ describe("OrderedListField", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Addresses 2").value).toBe("0xZZZ");
     expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
   });
+
+  it("allows editing newly added entity_ref list items", () => {
+    const refList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "targets",
+      label: "Targets",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "entity_ref", target_schema: "trainers" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onChange = vi.fn();
+    render(
+      <OrderedListField
+        field={refList}
+        value={{ kind: "list", value: [{ kind: "entity_ref", value: "" }] }}
+        readOnly={false}
+        onChange={onChange}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Targets 1"), { target: { value: "42" } });
+    expect(onChange).toHaveBeenCalledWith({
+      kind: "list",
+      value: [{ kind: "entity_ref", value: "42" }],
+    });
+  });
 });

@@ -728,6 +728,7 @@ impl GameAdapter for RacingAdapter {
             shared: None,
             availability,
             derived,
+            member_capabilities: None,
         })
     }
 }

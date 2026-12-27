@@ -28,7 +28,8 @@ use crate::adapters::gen3::map_people::{
 };
 use crate::adapters::gen3::members::{
     build_member_fields, build_member_schema, count_member_ptrs, member_availability,
-    parse_member_field_name, resolve_members, validate_members, MembersConfig, ResolvedMembers,
+    member_capabilities, parse_member_field_name, resolve_members, validate_members, MembersConfig,
+    ResolvedMembers,
 };
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -940,12 +941,13 @@ impl Gen3Adapter {
         let record = self.read_entity(rom, schema_id, id)?;
         let table = self.profile.tables.records.get(schema_id);
         let members = table.and_then(|t| t.members.as_ref());
-        let (limits, availability, derived) = if schema_id == "map_events" {
+        let (limits, availability, derived, member_caps) = if schema_id == "map_events" {
             let (maps, events, _) = self.map_events_ctx()?;
             (
                 person_limits(rom, maps, events, &record),
                 BTreeMap::new(),
                 Vec::new(),
+                None,
             )
         } else if let Some(table) = table {
             let idx = parse_entity_index(schema_id, id, table.count)?;
@@ -965,6 +967,7 @@ impl Gen3Adapter {
                     &record,
                     &self.profile.free_space,
                     links.alloc_session.as_ref(),
+                    &links.ptr_counts,
                 )
             });
             let availability = members.map_or_else(BTreeMap::new, |m| {
@@ -979,13 +982,25 @@ impl Gen3Adapter {
                     &links.ptr_counts,
                 )
             });
+            let member_caps = members.and_then(|m| {
+                member_capabilities(
+                    rom,
+                    rec,
+                    table,
+                    m,
+                    start,
+                    &self.profile.free_space,
+                    links.alloc_session.as_ref(),
+                    &links.ptr_counts,
+                )
+            });
             let derived = links
                 .derived
                 .as_ref()
                 .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
-            (limits, availability, derived)
+            (limits, availability, derived, member_caps)
         } else {
-            (BTreeMap::new(), BTreeMap::new(), Vec::new())
+            (BTreeMap::new(), BTreeMap::new(), Vec::new(), None)
         };
         let (outcome, shared) = match &links.people {
             Some(people) => (people.outcome(&record), people.shared(&record)),
@@ -1002,6 +1017,7 @@ impl Gen3Adapter {
             shared,
             availability,
             derived,
+            member_capabilities: member_caps,
         })
     }
 

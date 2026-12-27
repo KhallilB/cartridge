@@ -18,8 +18,8 @@ pub use schema::{
 };
 pub use view::{
     DerivedListItem, DerivedValue, EnableStorageAction, FieldAvailability, FieldLimit, FieldOffer,
-    NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece, OutcomePlace,
-    Picture, RecordView, Shared, ValueOrigin,
+    MemberCapabilities, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece,
+    OutcomePlace, Picture, RecordView, Shared, ValueOrigin,
 };
 
 #[cfg(test)]

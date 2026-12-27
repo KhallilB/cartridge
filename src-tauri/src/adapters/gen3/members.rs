@@ -14,10 +14,12 @@ use crate::adapters::gen3_engine::{
 };
 use crate::sdk::{
     AdapterError, EnableStorageAction, FieldAvailability, FieldConstraints, FieldDescriptor,
-    FieldDisplay, FieldType, FieldValue, ListFieldSpec, MemberSchema,
+    FieldDisplay, FieldType, FieldValue, ListFieldSpec, MemberCapabilities, MemberSchema,
 };
 
 pub(crate) const NEW_SLOT_SENTINEL: u8 = 255;
+pub(crate) const SHARED_COPY_NO_FREE_SPACE: &str =
+    "Not enough free space left in this game file to copy this shared group.";
 
 fn default_min_count() -> u8 {
     1
@@ -884,6 +886,41 @@ pub(crate) fn member_availability(
         }
     }
     out
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn member_capabilities(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
+    members: &MembersConfig,
+    rec_start: usize,
+    free_space: &[FreeSpaceRange],
+    session: Option<&AllocationSession<'_>>,
+    ptr_counts: &BTreeMap<u32, usize>,
+) -> Option<MemberCapabilities> {
+    if free_space.is_empty() {
+        return None;
+    }
+    let session = session?;
+    let info = resolve_members(rom, rec, table, members, rec_start).ok()?;
+    if info.size == 0 {
+        return None;
+    }
+    let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+    if !is_shared {
+        return None;
+    }
+    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride)?;
+    if session.can_allocate(orig_bytes, DEFAULT_FREE_SPACE_ALIGN) {
+        return None;
+    }
+    Some(MemberCapabilities {
+        can_add: false,
+        can_remove: false,
+        can_reorder: false,
+        resize_reason: Some(SHARED_COPY_NO_FREE_SPACE.into()),
+    })
 }
 
 pub(crate) fn build_member_schema(members: &MembersConfig, has_free_space: bool) -> MemberSchema {

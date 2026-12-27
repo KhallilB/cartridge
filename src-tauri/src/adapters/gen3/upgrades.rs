@@ -136,6 +136,14 @@ pub(crate) fn parse_order_request(
             message: format!("there is no {} to change", members.label.to_lowercase()),
         });
     }
+    if indices.len() == usize::from(orig.size)
+        && indices
+            .iter()
+            .enumerate()
+            .all(|(i, &idx)| usize::from(idx) == i)
+    {
+        return Ok(Some(ParsedOrder { field, indices }));
+    }
     if indices.len() < usize::from(members.min_count) {
         return Err(AdapterError::ConstraintViolation {
             field,
@@ -280,7 +288,11 @@ pub(crate) fn build_member_buffer(
                     len,
                     rom_len: rom.len(),
                 })?;
-            dst.copy_from_slice(src);
+            if mf.spec().uses_packed_word() {
+                copy_packed_bits(mf, src, dst);
+            } else {
+                dst.copy_from_slice(src);
+            }
         }
     }
 
@@ -482,19 +494,43 @@ fn apply_member_edits_subset(
     Ok(())
 }
 
+fn copy_packed_bits(mf: &MemberField, src: &[u8], dst: &mut [u8]) {
+    let mask: u32 = if let Some((first, width)) = mf.bits {
+        if width >= 32 {
+            u32::MAX
+        } else {
+            ((1u32 << width) - 1) << first
+        }
+    } else {
+        mf.flags.iter().fold(0u32, |acc, f| acc | (1u32 << f.bit))
+    };
+    let mut src_bytes = [0u8; 4];
+    let mut dst_bytes = [0u8; 4];
+    let n = src.len().min(dst.len()).min(4);
+    src_bytes[..n].copy_from_slice(&src[..n]);
+    dst_bytes[..n].copy_from_slice(&dst[..n]);
+    let merged = (u32::from_le_bytes(dst_bytes) & !mask) | (u32::from_le_bytes(src_bytes) & mask);
+    dst[..n].copy_from_slice(&merged.to_le_bytes()[..n]);
+}
+
 fn write_list_items(
     buf: &mut [u8],
     base_off: usize,
     item_len: usize,
     items: &[u32],
 ) -> Result<(), AdapterError> {
+    let buf_len = buf.len();
     for (i, &val) in items.iter().enumerate() {
         let item_off = base_off.saturating_add(i.saturating_mul(item_len));
         let Some(dst) = item_off
             .checked_add(item_len)
             .and_then(|end| buf.get_mut(item_off..end))
         else {
-            break;
+            return Err(AdapterError::OutOfBounds {
+                offset: item_off,
+                len: item_len,
+                rom_len: buf_len,
+            });
         };
         match item_len {
             4 => dst.copy_from_slice(&val.to_le_bytes()),
@@ -685,9 +721,6 @@ fn fill_member_defaults(
             continue;
         }
 
-        let Some(move_ids) = default_moves else {
-            continue;
-        };
         for up in newly_enabled {
             if up.default_fill != UpgradeDefaultFill::DefaultMoves {
                 continue;
@@ -703,14 +736,25 @@ fn fill_member_defaults(
                     continue;
                 };
                 let max_len = mf.max_len.unwrap_or(0);
+                if max_len == 0 {
+                    continue;
+                }
                 let item_len = mf.item_length.unwrap_or(2);
                 let base_off = entry_start.saturating_add(rel_off);
-                let items: Vec<u32> = move_ids
-                    .iter()
-                    .take(max_len)
-                    .map(|&m| u32::from(m))
-                    .collect();
-                write_list_items(new_buf, base_off, item_len, &items)?;
+                if let Some(move_ids) = default_moves.as_ref().filter(|m| !m.is_empty()) {
+                    let items: Vec<u32> = move_ids
+                        .iter()
+                        .take(max_len)
+                        .map(|&m| u32::from(m))
+                        .collect();
+                    write_list_items(new_buf, base_off, item_len, &items)?;
+                } else {
+                    let min_len = mf.min_len.unwrap_or(0);
+                    if min_len > 0 {
+                        let fallback = fallback_list_items(mf, min_len.min(max_len))?;
+                        write_list_items(new_buf, base_off, item_len, &fallback)?;
+                    }
+                }
             }
         }
     }
@@ -1586,8 +1630,7 @@ pub(crate) mod tests {
         let (rom, sha, adapter) = upgrade_fixture(default_free_space());
         let base = base_prov(&rom, &sha);
 
-        // Edit 0 fails validation (invalid empty moves list) alongside party_has_moves; must not consume free space.
-        // Edit 1 upgrades both moves + items (0 -> 3) AND lowers slot 0 lvl 15 -> 5 in one edit!
+        // Edit 0 fails validation without consuming space; edit 1 upgrades moves + items and sets lvl.
         let edits = vec![
             StagedEdit {
                 schema_id: "trainers".into(),
@@ -2389,8 +2432,7 @@ pub(crate) mod tests {
             .get_mut("trainers")
             .expect("trainers");
         let members = trainers.members.as_mut().expect("members");
-        // Add a u32 unique list (min_len=2, max_len=2) and a u8 zero-max list (min_len=1, item_max=0)
-        // onto layout 1 (stride 16) in place of moves for this clean-room test.
+        // Add u32 unique (min=2,max=2) and u8 zero-max (min=1,item_max=0) lists on layout 1.
         members.fields.push(MemberField {
             name: "tags".into(),
             label: "Party {slot} tags".into(),
@@ -2672,5 +2714,249 @@ pub(crate) mod tests {
                 "unexpected error for {field_name}: {err}"
             );
         }
+    }
+
+    #[test]
+    fn shared_pointer_repoint_note_attaches_to_order_field_even_when_size_is_technical() {
+        let (mut rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        let shared_ptr = GBA_ROM_BASE_ADDR + 0x0800;
+        let t4_off = 0x0400 + 4 * 40;
+        rom[t4_off] = 0;
+        rom[t4_off + 32] = 2;
+        rom[t4_off + 36..t4_off + 40].copy_from_slice(&shared_ptr.to_le_bytes());
+        rom[0xBD] = compute_header_checksum(&rom);
+        let sha = crate::persistence::blobs::sha256_hex(&rom);
+        let mut profile = base_adapter.profile().clone();
+        profile.base_sha256 = sha.clone();
+        profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers")
+            .fields
+            .iter_mut()
+            .find(|f| f.name == "party_size")
+            .expect("party_size")
+            .technical = true;
+        let adapter = Gen3Adapter::from_profile(profile).expect("adapter");
+        let base = base_prov(&rom, &sha);
+
+        let before = adapter
+            .read_entity(&rom, "trainers", &EntityId::from("1"))
+            .expect("before");
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([("party_has_items".into(), FieldValue::Bool(true))]),
+        };
+        let patches = adapter
+            .stage_edit_with_base(&rom, &edit, Some(base))
+            .expect("stage");
+        let after_rom = apply_patches(&rom, &patches);
+        let after = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("1"))
+            .expect("after");
+
+        let notes = adapter.notes(&after_rom, &before, &after);
+        let shared_note = notes
+            .iter()
+            .find(|n| n.text.contains("shares") && n.text.contains("free space"))
+            .expect("expected shared-pointer repoint note");
+        assert_eq!(shared_note.field, "party_order");
+    }
+
+    #[test]
+    fn upgrade_default_moves_falls_back_when_derived_is_absent_or_empty() {
+        let (rom, sha, base_adapter) = upgrade_fixture(default_free_space());
+        let mut profile = base_adapter.profile().clone();
+        profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers")
+            .derived = None;
+        let adapter = Gen3Adapter::from_profile(profile).expect("adapter without derived");
+        let base = base_prov(&rom, &sha);
+
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([("party_has_moves".into(), FieldValue::Bool(true))]),
+        };
+        let patches = adapter
+            .stage_edit_with_base(&rom, &edit, Some(base))
+            .expect("stage moves upgrade without derived");
+        let after_rom = apply_patches(&rom, &patches);
+        let after = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("1"))
+            .expect("after");
+        assert_eq!(
+            after.fields.get("party_0_moves"),
+            Some(&FieldValue::List(vec![FieldValue::U16(1)]))
+        );
+        assert_eq!(
+            after.fields.get("party_1_moves"),
+            Some(&FieldValue::List(vec![FieldValue::U16(1)]))
+        );
+    }
+
+    #[test]
+    fn cross_layout_copy_masks_packed_bitfields() {
+        let (mut rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        // Byte at 0x0800+3 is unused padding in all layouts; set both nibbles (0xD5 = high 0xD, low 0x5).
+        rom[0x0800 + 3] = 0xD5;
+        rom[0xBD] = compute_header_checksum(&rom);
+        let sha = crate::persistence::blobs::sha256_hex(&rom);
+        let mut profile = base_adapter.profile().clone();
+        profile.base_sha256 = sha.clone();
+        let members = profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers")
+            .members
+            .as_mut()
+            .expect("members");
+        let make_nibble = |name: &str, first: u8| super::MemberField {
+            name: name.into(),
+            label: format!("Party {{slot}} {name}"),
+            kind: super::ProfileFieldKind::U8,
+            length: 1,
+            bits: Some((first, 4)),
+            min: None,
+            max: None,
+            readonly: false,
+            technical: false,
+            short_label: None,
+            member_group: None,
+            names: None,
+            picture: None,
+            link_schema: None,
+            missing_state: None,
+            missing_reason: None,
+            raw_max: None,
+            display_max: None,
+            flags: Vec::new(),
+            min_selected: None,
+            max_selected: None,
+            item_kind: None,
+            item_length: None,
+            min_len: None,
+            max_len: None,
+            item_min: None,
+            item_max: None,
+            empty_value: None,
+            gapless: false,
+            unique: false,
+        };
+        members.fields.push(make_nibble("tag_a", 0));
+        members.fields.push(make_nibble("tag_b", 4));
+        for layout in &mut members.layouts {
+            layout.fields.insert("tag_a".into(), 3);
+            if layout.flags_value == 2 {
+                layout.fields.insert("tag_b".into(), 3);
+            }
+        }
+        let adapter = Gen3Adapter::from_profile(profile).expect("packed adapter");
+        let base = base_prov(&rom, &sha);
+
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([("party_has_items".into(), FieldValue::Bool(true))]),
+        };
+        let patches = adapter
+            .stage_edit_with_base(&rom, &edit, Some(base))
+            .expect("stage packed cross-layout upgrade");
+        let after_rom = apply_patches(&rom, &patches);
+        let after = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("1"))
+            .expect("after");
+        assert_eq!(after.fields.get("party_0_tag_a"), Some(&FieldValue::U8(5)));
+        assert_eq!(after.fields.get("party_0_tag_b"), Some(&FieldValue::U8(0)));
+    }
+
+    #[test]
+    fn identity_order_edit_allowed_below_min_count_and_write_list_items_rejects_short_slice() {
+        let (rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        let mut profile = base_adapter.profile().clone();
+        let table = profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers");
+        table.members.as_mut().expect("members").min_count = 3;
+        let members = table.members.as_ref().expect("members");
+        let rec_start = 0x0400 + 40;
+        let rec = &rom[rec_start..rec_start + 40];
+        let orig =
+            crate::adapters::gen3::members::resolve_members(&rom, rec, table, members, rec_start)
+                .expect("resolve trainer 1");
+        assert_eq!(orig.size, 2);
+
+        // Trainer 1 has size=2 < min_count=3; unchanged identity order [0, 1] must succeed as no-op.
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([(
+                "party_order".into(),
+                FieldValue::List(vec![FieldValue::U8(0), FieldValue::U8(1)]),
+            )]),
+        };
+        let parsed = super::parse_order_request(members, &orig, &edit)
+            .expect("identity order edit below min_count must succeed")
+            .expect("parsed order");
+        assert!(!parsed.is_changing(orig.size));
+
+        let mut tiny = [0u8; 2];
+        assert!(matches!(
+            super::write_list_items(&mut tiny, 0, 2, &[1, 2]),
+            Err(AdapterError::OutOfBounds { .. })
+        ));
+    }
+
+    #[test]
+    fn shared_pointer_with_exhausted_free_space_disables_reorder_and_remove_with_reason() {
+        let tiny_fs = vec![FreeSpaceRange {
+            start: FREE_START,
+            end: FREE_START + 8,
+            fill_byte: 0xFF,
+            guard_bytes: 0,
+        }];
+        let (mut rom, _sha, base_adapter) = upgrade_fixture(tiny_fs);
+        let shared_ptr = GBA_ROM_BASE_ADDR + 0x0800;
+        let t4_off = 0x0400 + 4 * 40;
+        rom[t4_off] = 0;
+        rom[t4_off + 32] = 2;
+        rom[t4_off + 36..t4_off + 40].copy_from_slice(&shared_ptr.to_le_bytes());
+        rom[0xBD] = compute_header_checksum(&rom);
+        let sha = crate::persistence::blobs::sha256_hex(&rom);
+        let mut profile = base_adapter.profile().clone();
+        profile.base_sha256 = sha.clone();
+        let adapter = Gen3Adapter::from_profile(profile).expect("shared tiny-fs adapter");
+        let base = base_prov(&rom, &sha);
+
+        // Trainer 1 needs 16 bytes to copy its shared 2-member party, but only 8 bytes remain.
+        let view = adapter
+            .view_entity_with_base(&rom, "trainers", &EntityId::from("1"), Some(base))
+            .expect("view trainer 1");
+        let caps = view
+            .member_capabilities
+            .as_ref()
+            .expect("expected member_capabilities override on shared exhausted ROM");
+        assert!(!caps.can_add);
+        assert!(!caps.can_remove);
+        assert!(!caps.can_reorder);
+        assert_eq!(
+            caps.resize_reason.as_deref(),
+            Some("Not enough free space left in this game file to copy this shared group.")
+        );
+        let size_limit = view.limits.get("party_size").expect("party_size limit");
+        assert_eq!(size_limit.min, Some(2));
+        assert_eq!(size_limit.max, Some(2));
+        assert_eq!(
+            size_limit.reason.as_deref(),
+            Some("Not enough free space left in this game file to copy this shared group.")
+        );
     }
 }

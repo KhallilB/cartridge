@@ -1067,6 +1067,7 @@ fn sdk_view_availability_and_derived_serde_round_trip_and_defaults() {
             },
         )]),
         derived: vec![derived],
+        member_capabilities: None,
     };
     let full_json = serde_json::to_string(&full).expect("serialize full view");
     let full_back: RecordView = serde_json::from_str(&full_json).expect("deserialize full view");

@@ -157,6 +157,16 @@ pub enum ValueOrigin {
     Record { record: RecordRef, label: String },
 }
 
+/// Per-record member mutation overrides when dynamic ROM state restricts schema capabilities.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberCapabilities {
+    pub can_add: bool,
+    pub can_remove: bool,
+    pub can_reorder: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resize_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecordView {
     pub record: EntityRecord,
@@ -169,6 +179,8 @@ pub struct RecordView {
     pub availability: BTreeMap<String, FieldAvailability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub derived: Vec<DerivedValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_capabilities: Option<MemberCapabilities>,
 }
 
 /// Decoded pixels. No serde: pictures never travel as JSON.

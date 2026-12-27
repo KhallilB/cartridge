@@ -160,20 +160,26 @@ fn validate_member_order(
         }
         last_existing = Some(idx);
     }
-    let fallback_reason = members.resize_reason.as_deref();
-    if has_new && !members.can_add {
+    let caps = before.and_then(|v| v.member_capabilities.as_ref());
+    let can_add = caps.map_or(members.can_add, |c| c.can_add);
+    let can_remove = caps.map_or(members.can_remove, |c| c.can_remove);
+    let can_reorder = caps.map_or(members.can_reorder, |c| c.can_reorder);
+    let fallback_reason = caps
+        .and_then(|c| c.resize_reason.as_deref())
+        .or(members.resize_reason.as_deref());
+    if has_new && !can_add {
         return Err(format!(
             "{label}: {}",
             fallback_reason.unwrap_or("can't add members")
         ));
     }
-    if orig_size.is_some_and(|sz| indices.len() < usize::from(sz)) && !members.can_remove {
+    if orig_size.is_some_and(|sz| seen.len() < usize::from(sz)) && !can_remove {
         return Err(format!(
             "{label}: {}",
             fallback_reason.unwrap_or("can't remove members")
         ));
     }
-    if reordered && !members.can_reorder {
+    if reordered && !can_reorder {
         return Err(format!(
             "{label}: {}",
             fallback_reason.unwrap_or("can't reorder members")
@@ -1040,6 +1046,7 @@ mod tests {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         };
         let edit_one = |field: &str, value: Value| EntityEditItem {
             schema_id: "vessels".into(),
@@ -1268,6 +1275,7 @@ mod tests {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         };
         let list_edit = |field: &str, value: Value| EntityEditItem {
             schema_id: "lists".into(),
@@ -1404,6 +1412,7 @@ mod tests {
                 ("crew_0_lvl".into(), FieldAvailability::Stored),
             ]),
             derived: Vec::new(),
+            member_capabilities: None,
         };
         let edit_one = |field: &str, value: Value| EntityEditItem {
             schema_id: "vessels".into(),
@@ -1509,6 +1518,7 @@ mod tests {
                 },
             )]),
             derived: Vec::new(),
+            member_capabilities: None,
         };
 
         // Without crew_has_gear=true, crew_0_gear is still refused.
@@ -1638,6 +1648,7 @@ mod tests {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         };
 
         let list = |xs: &[u8]| {
@@ -1731,5 +1742,40 @@ mod tests {
             fields: BTreeMap::from([("crew_order".into(), list(&[1, 0]))]),
         };
         assert!(read_values(&reorder, &schemas, Some(&full_before)).is_ok());
+
+        // Same-length replacement [0, 255] refused when can_remove is false.
+        let mut no_remove_schemas = schemas.clone();
+        no_remove_schemas[0].members.as_mut().unwrap().can_remove = false;
+        let replace = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0, 255]))]),
+        };
+        assert!(
+            read_values(&replace, &no_remove_schemas, Some(&before)).is_err(),
+            "same-length replacement [0, 255] must be refused when can_remove is false"
+        );
+
+        // Per-record member_capabilities override disables reorder/remove with its plain reason.
+        let mut shared_full = before.clone();
+        shared_full.member_capabilities = Some(crate::sdk::MemberCapabilities {
+            can_add: false,
+            can_remove: false,
+            can_reorder: false,
+            resize_reason: Some(
+                "Not enough free space left in this game file to copy this shared group.".into(),
+            ),
+        });
+        let err_reorder = read_values(&reorder, &schemas, Some(&shared_full))
+            .expect_err("reorder must be refused by member_capabilities");
+        assert!(err_reorder.contains("copy this shared group"));
+        let remove = EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([("crew_order".into(), list(&[0]))]),
+        };
+        let err_remove = read_values(&remove, &schemas, Some(&shared_full))
+            .expect_err("remove must be refused by member_capabilities");
+        assert!(err_remove.contains("copy this shared group"));
     }
 }

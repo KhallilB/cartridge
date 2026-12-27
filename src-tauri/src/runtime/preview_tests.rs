@@ -1257,6 +1257,7 @@ impl GameAdapter for DungeonAdapter {
             shared: None,
             availability: BTreeMap::new(),
             derived: Vec::new(),
+            member_capabilities: None,
         })
     }
 

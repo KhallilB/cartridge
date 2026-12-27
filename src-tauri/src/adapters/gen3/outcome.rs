@@ -392,9 +392,15 @@ fn shared_pointer_repoint_notes(
         }
     }
     let label = members.label.to_lowercase();
+    let order_field = members.order_field_name();
+    let note_field = if after.fields.contains_key(&order_field) {
+        order_field
+    } else {
+        members.size_field.clone()
+    };
     if untouched_peers == 1 {
         out.push(OutcomeNote {
-            field: members.size_field.clone(),
+            field: note_field,
             text: format!(
                 "Another record shares this {label}. Saving copies only this record into free space and leaves the other record unchanged."
             ),
@@ -402,7 +408,7 @@ fn shared_pointer_repoint_notes(
         });
     } else if untouched_peers > 1 {
         out.push(OutcomeNote {
-            field: members.size_field.clone(),
+            field: note_field,
             text: format!(
                 "{untouched_peers} other records share this {label}. Saving copies only this record into free space and leaves them unchanged."
             ),
@@ -417,7 +423,7 @@ fn shared_pointer_repoint_notes(
         });
         if shared_in_batch {
             out.push(OutcomeNote {
-                field: members.size_field.clone(),
+                field: note_field,
                 text: format!(
                     "Another record shared this {label}. Each upgraded record gets its own copy in free space."
                 ),
@@ -572,6 +578,7 @@ pub(crate) fn member_limits(
     record: &EntityRecord,
     free_space: &[FreeSpaceRange],
     session: Option<&AllocationSession<'_>>,
+    ptr_counts: &BTreeMap<u32, usize>,
 ) -> BTreeMap<String, FieldLimit> {
     let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
         return BTreeMap::new();
@@ -615,6 +622,18 @@ pub(crate) fn member_limits(
         };
         return BTreeMap::from([(members.size_field.clone(), limit)]);
     };
+    let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride);
+    if is_shared
+        && !orig_bytes.is_some_and(|bytes| session.can_allocate(bytes, DEFAULT_FREE_SPACE_ALIGN))
+    {
+        let limit = FieldLimit {
+            min: Some(i64::from(size)),
+            max: Some(i64::from(size)),
+            reason: Some(crate::adapters::gen3::members::SHARED_COPY_NO_FREE_SPACE.into()),
+        };
+        return BTreeMap::from([(members.size_field.clone(), limit)]);
+    }
     let mut max_fit = size;
     for candidate in (size.saturating_add(1))..=members.max_count {
         let fits = usize::from(candidate)

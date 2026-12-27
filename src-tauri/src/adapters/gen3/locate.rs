@@ -8,7 +8,8 @@ use crate::adapters::gen3::events::{
 use crate::adapters::gen3::map::{resolve_map_header_offset, u32_at, MapTableConfig};
 use crate::adapters::gen3::map_names::MapNames;
 use crate::adapters::gen3::members::resolve_members;
-use crate::adapters::gen3_engine::{find_field, record_label, record_span, TableDescriptor};
+use crate::adapters::gen3::names::{NameListConfig, NameReader};
+use crate::adapters::gen3_engine::{find_field, record_label_in, record_span, TableDescriptor};
 use crate::sdk::{AdapterError, EntityId, FieldLocation};
 
 /// (field, offset, length) in a map header. Shared art and layouts are left unnamed.
@@ -95,9 +96,15 @@ pub(crate) fn locate_record_fields(
     rom: &[u8],
     schema_id: &str,
     table: &TableDescriptor,
+    name_lists: &std::collections::BTreeMap<String, NameListConfig>,
     ranges: &[Range<usize>],
     out: &mut Vec<FieldLocation>,
 ) -> Result<(), AdapterError> {
+    let label_reader = table
+        .label_name_list
+        .as_deref()
+        .and_then(|id| name_lists.get(id))
+        .and_then(|cfg| NameReader::open_in(rom, cfg, name_lists).ok());
     for idx in 0..table.count {
         let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
         let rec = rom.get(start..end).unwrap_or_default();
@@ -110,9 +117,11 @@ pub(crate) fn locate_record_fields(
             );
         }
         if let Some(members) = &table.members {
-            if let Ok(flags_f) = find_field(table, &members.flags_field) {
-                for up in &members.upgrades {
-                    record.field(up.field.as_str(), start.saturating_add(flags_f.offset), 1);
+            if let Some(flags_name) = members.flags_field.as_deref() {
+                if let Ok(flags_f) = find_field(table, flags_name) {
+                    for up in &members.upgrades {
+                        record.field(up.field.as_str(), start.saturating_add(flags_f.offset), 1);
+                    }
                 }
             }
             let resolved = resolve_members(rom, rec, table, members, start)?;
@@ -130,9 +139,15 @@ pub(crate) fn locate_record_fields(
                     }
                 }
             }
+            if members.terminator_u16.is_some() {
+                let term_off = resolved.offset.saturating_add(
+                    usize::from(resolved.size).saturating_mul(resolved.layout.stride),
+                );
+                record.field(members.ptr_field.as_str(), term_off, 2);
+            }
         }
         if !record.hits.is_empty() {
-            let label = record_label(rec, table, idx, rom.len(), start)?;
+            let label = record_label_in(rec, table, idx, rom.len(), start, label_reader.as_ref())?;
             record.finish(schema_id, idx.to_string(), label, out);
         }
     }

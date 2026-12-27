@@ -33,11 +33,16 @@ pub struct MembersConfig {
     pub label: String,
     pub item_label: String,
     pub ptr_field: String,
-    pub size_field: String,
-    pub flags_field: String,
+    #[serde(default)]
+    pub size_field: Option<String>,
+    #[serde(default)]
+    pub flags_field: Option<String>,
+    #[serde(default)]
+    pub terminator_u16: Option<u16>,
     #[serde(default = "default_min_count")]
     pub min_count: u8,
     pub max_count: u8,
+    #[serde(default)]
     pub valid_flags_mask: u8,
     #[serde(default)]
     pub group: Option<String>,
@@ -215,6 +220,18 @@ pub(crate) struct ResolvedMembers<'a> {
     pub(crate) layout: &'a MemberLayout,
 }
 
+impl ResolvedMembers<'_> {
+    /// Byte span occupied by members plus the optional 2-byte sentinel terminator.
+    pub(crate) fn total_bytes(&self, members: &MembersConfig) -> Option<usize> {
+        let entries = usize::from(self.size).checked_mul(self.layout.stride)?;
+        if members.terminator_u16.is_some() {
+            entries.checked_add(2)
+        } else {
+            Some(entries)
+        }
+    }
+}
+
 impl MembersConfig {
     pub(crate) fn field_name(&self, slot: u8, field: &str) -> String {
         format!("{}_{slot}_{field}", self.prefix)
@@ -275,24 +292,60 @@ pub(crate) fn validate_members(
             .iter()
             .any(|f| f.name == name && f.kind == kind)
     };
-    if !has_kind(&members.ptr_field, ProfileFieldKind::GbaPtr)
-        || !has_kind(&members.size_field, ProfileFieldKind::U8)
-        || !has_kind(&members.flags_field, ProfileFieldKind::U8)
-    {
-        return Err(ProfileLoadError(format!(
-            "table '{tid}' members references missing/mismatched control fields"
-        )));
-    }
     let is_readonly = |name: &str| table.fields.iter().any(|f| f.name == name && f.readonly);
-    if !is_readonly(&members.ptr_field) || !is_readonly(&members.flags_field) {
+    if !has_kind(&members.ptr_field, ProfileFieldKind::GbaPtr) || !is_readonly(&members.ptr_field) {
         return Err(ProfileLoadError(format!(
-            "table '{tid}' members ptr_field and flags_field must be readonly"
+            "table '{tid}' members ptr_field must be a readonly gba_ptr"
         )));
     }
-    if members.min_count == 0 || members.max_count == 0 || members.min_count > members.max_count {
-        return Err(ProfileLoadError(format!(
-            "table '{tid}' invalid member count bounds"
-        )));
+    if members.terminator_u16.is_some() {
+        if members.size_field.is_some() || members.flags_field.is_some() {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' sentinel-terminated members cannot set size_field or flags_field"
+            )));
+        }
+        if members.valid_flags_mask != 0
+            || !members.upgrades.is_empty()
+            || members.layouts.len() != 1
+            || members.layouts[0].flags_value != 0
+            || members.layouts[0].stride != 2
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' sentinel-terminated members require one 2-byte layout with flags_value 0 and no upgrades"
+            )));
+        }
+        if members.max_count == 0 || members.min_count > members.max_count {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' invalid member count bounds"
+            )));
+        }
+    } else {
+        let (Some(size_field), Some(flags_field)) = (
+            members.size_field.as_deref(),
+            members.flags_field.as_deref(),
+        ) else {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' members require size_field and flags_field unless terminator_u16 is set"
+            )));
+        };
+        if !has_kind(size_field, ProfileFieldKind::U8)
+            || !has_kind(flags_field, ProfileFieldKind::U8)
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' members references missing/mismatched control fields"
+            )));
+        }
+        if !is_readonly(flags_field) {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' members ptr_field and flags_field must be readonly"
+            )));
+        }
+        if members.min_count == 0 || members.max_count == 0 || members.min_count > members.max_count
+        {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' invalid member count bounds"
+            )));
+        }
     }
     let mut group_set = BTreeSet::new();
     for group in &members.groups {
@@ -378,7 +431,15 @@ pub(crate) fn validate_members(
                 layout.flags_value
             )));
         }
-        let max_total = usize::from(members.max_count).checked_mul(layout.stride);
+        let max_total = usize::from(members.max_count)
+            .checked_mul(layout.stride)
+            .and_then(|bytes| {
+                if members.terminator_u16.is_some() {
+                    bytes.checked_add(2)
+                } else {
+                    Some(bytes)
+                }
+            });
         if layout.stride == 0
             || layout.stride > rom_size
             || max_total.is_none_or(|total| total > rom_size)
@@ -551,32 +612,96 @@ pub(crate) fn resolve_members<'a>(
     rec_start: usize,
 ) -> Result<ResolvedMembers<'a>, AdapterError> {
     let ptr_f = find_field(table, &members.ptr_field)?;
-    let size_f = find_field(table, &members.size_field)?;
-    let flags_f = find_field(table, &members.flags_field)?;
-
     let FieldValue::Pointer(ptr) = read_profile_field(rec, ptr_f, rom.len(), rec_start)? else {
         return Err(AdapterError::CodecError(format!(
             "{} type mismatch",
             members.ptr_field
         )));
     };
+    if let Some(terminator) = members.terminator_u16 {
+        let layout = members
+            .layout_for(0)
+            .ok_or_else(|| AdapterError::CodecError("missing sentinel member layout".into()))?;
+        if ptr == 0 {
+            return Err(AdapterError::CodecError(format!(
+                "null {} pointer",
+                members.ptr_field
+            )));
+        }
+        let offset = gba_ptr_to_offset(ptr, rom.len())?;
+        if !offset.is_multiple_of(2) {
+            return Err(AdapterError::CodecError(format!(
+                "unaligned {} offset 0x{offset:X}",
+                members.ptr_field
+            )));
+        }
+        for slot in 0..=usize::from(members.max_count) {
+            let pos =
+                offset
+                    .checked_add(slot.saturating_mul(2))
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset,
+                        len: 2,
+                        rom_len: rom.len(),
+                    })?;
+            let end = pos.checked_add(2).ok_or(AdapterError::OutOfBounds {
+                offset: pos,
+                len: 2,
+                rom_len: rom.len(),
+            })?;
+            let slice = rom.get(pos..end).ok_or(AdapterError::OutOfBounds {
+                offset: pos,
+                len: 2,
+                rom_len: rom.len(),
+            })?;
+            let word = u16::from_le_bytes([slice[0], slice[1]]);
+            if word == terminator {
+                let size = slot as u8;
+                if size < members.min_count {
+                    return Err(AdapterError::ConstraintViolation {
+                        field: members.order_field_name(),
+                        message: format!("must have at least {}", members.min_count),
+                    });
+                }
+                return Ok(ResolvedMembers {
+                    ptr,
+                    flags: 0,
+                    offset,
+                    size,
+                    layout,
+                });
+            }
+        }
+        return Err(AdapterError::CodecError(format!(
+            "missing terminator before max_count {}",
+            members.max_count
+        )));
+    }
+    let size_name = members
+        .size_field
+        .as_deref()
+        .ok_or_else(|| AdapterError::CodecError("missing size_field".into()))?;
+    let flags_name = members
+        .flags_field
+        .as_deref()
+        .ok_or_else(|| AdapterError::CodecError("missing flags_field".into()))?;
+    let size_f = find_field(table, size_name)?;
+    let flags_f = find_field(table, flags_name)?;
+
     let FieldValue::U8(size) = read_profile_field(rec, size_f, rom.len(), rec_start)? else {
         return Err(AdapterError::CodecError(format!(
-            "{} type mismatch",
-            members.size_field
+            "{size_name} type mismatch"
         )));
     };
     let FieldValue::U8(flags) = read_profile_field(rec, flags_f, rom.len(), rec_start)? else {
         return Err(AdapterError::CodecError(format!(
-            "{} type mismatch",
-            members.flags_field
+            "{flags_name} type mismatch"
         )));
     };
 
     if flags & !members.valid_flags_mask != 0 {
         return Err(AdapterError::CodecError(format!(
-            "unexpected {} 0x{flags:02X}",
-            members.flags_field
+            "unexpected {flags_name} 0x{flags:02X}"
         )));
     }
     let layout = members.layout_for(flags).ok_or_else(|| {
@@ -593,11 +718,8 @@ pub(crate) fn resolve_members<'a>(
     }
     if size > members.max_count {
         return Err(AdapterError::ConstraintViolation {
-            field: members.size_field.clone(),
-            message: format!(
-                "{} {size} exceeds max {}",
-                members.size_field, members.max_count
-            ),
+            field: size_name.to_owned(),
+            message: format!("{size_name} {size} exceeds max {}", members.max_count),
         });
     }
     let offset = gba_ptr_to_offset(ptr, rom.len())?;
@@ -734,12 +856,16 @@ pub(crate) fn count_member_ptrs(
     members: &MembersConfig,
     counts: &mut BTreeMap<u32, usize>,
 ) {
-    let (Ok(ptr_f), Ok(size_f)) = (
-        find_field(table, &members.ptr_field),
-        find_field(table, &members.size_field),
-    ) else {
+    let Ok(ptr_f) = find_field(table, &members.ptr_field) else {
         return;
     };
+    let size_f = members
+        .size_field
+        .as_deref()
+        .and_then(|name| find_field(table, name).ok());
+    if members.size_field.is_some() && size_f.is_none() {
+        return;
+    }
     for idx in 0..table.count {
         let Ok((start, end)) = record_span(rom.len(), table, schema_id, idx) else {
             continue;
@@ -747,11 +873,13 @@ pub(crate) fn count_member_ptrs(
         let Some(rec) = rom.get(start..end) else {
             continue;
         };
-        let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
-            continue;
-        };
-        if size == 0 {
-            continue;
+        if let Some(size_f) = size_f {
+            let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
+                continue;
+            };
+            if size == 0 {
+                continue;
+            }
         }
         let Ok(FieldValue::Pointer(ptr)) = read_profile_field(rec, ptr_f, rom.len(), start) else {
             continue;
@@ -904,14 +1032,14 @@ pub(crate) fn member_capabilities(
     }
     let session = session?;
     let info = resolve_members(rom, rec, table, members, rec_start).ok()?;
-    if info.size == 0 {
+    if info.size == 0 && members.terminator_u16.is_none() {
         return None;
     }
     let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
     if !is_shared {
         return None;
     }
-    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride)?;
+    let orig_bytes = info.total_bytes(members)?;
     if session.can_allocate(orig_bytes, DEFAULT_FREE_SPACE_ALIGN) {
         return None;
     }
@@ -929,7 +1057,7 @@ pub(crate) fn build_member_schema(members: &MembersConfig, has_free_space: bool)
         item_label: members.item_label.clone(),
         min_count: members.min_count,
         max_count: members.max_count,
-        count_field: Some(members.size_field.clone()),
+        count_field: members.size_field.clone(),
         order_field: has_free_space.then(|| members.order_field_name()),
         new_slot_sentinel: has_free_space.then_some(NEW_SLOT_SENTINEL),
         groups: members.groups.clone(),

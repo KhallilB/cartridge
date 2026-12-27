@@ -321,6 +321,13 @@ pub trait GameAdapter: Send + Sync {
     }
 
     fn schemas(&self) -> &[EntitySchema];
+
+    /// Schemas active for `rom`. Defaults to `self.schemas()`.
+    fn schemas_for_rom(&self, rom: &[u8]) -> Vec<EntitySchema> {
+        let _ = rom;
+        self.schemas().to_vec()
+    }
+
     fn list_entities(
         &self,
         rom: &[u8],

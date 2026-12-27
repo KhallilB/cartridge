@@ -56,6 +56,7 @@ pub(crate) fn ship() -> (Vec<u8>, Gen3Adapter) {
             pointer_at: Some(4),
             text_len: None,
         }),
+        lookup: None,
         labels: None,
         title_case: true,
         zero_name: None,

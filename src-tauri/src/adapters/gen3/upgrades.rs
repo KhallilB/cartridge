@@ -102,14 +102,13 @@ pub(crate) fn parse_order_request(
     let Some(val) = edit.changes.get(&field) else {
         return Ok(None);
     };
-    if edit.changes.contains_key(&members.size_field) {
-        return Err(AdapterError::ConstraintViolation {
-            field: field.clone(),
-            message: format!(
-                "Can't change both {field} and {} in the same edit",
-                members.size_field
-            ),
-        });
+    if let Some(size_field) = members.size_field.as_deref() {
+        if edit.changes.contains_key(size_field) {
+            return Err(AdapterError::ConstraintViolation {
+                field: field.clone(),
+                message: format!("Can't change both {field} and {size_field} in the same edit"),
+            });
+        }
     }
     let FieldValue::List(items) = val else {
         return Err(AdapterError::TypeMismatch {
@@ -127,7 +126,7 @@ pub(crate) fn parse_order_request(
         };
         indices.push(idx);
     }
-    if orig.size == 0 {
+    if orig.size == 0 && members.terminator_u16.is_none() {
         if indices.is_empty() {
             return Ok(Some(ParsedOrder { field, indices }));
         }
@@ -341,6 +340,18 @@ pub(crate) fn build_member_buffer(
             }
         },
     )?;
+
+    if let Some(terminator) = members.terminator_u16 {
+        for (slot, &chunk) in new_buf.as_chunks::<2>().0.iter().enumerate() {
+            if u16::from_le_bytes(chunk) == terminator {
+                return Err(AdapterError::ConstraintViolation {
+                    field: format!("{}_{slot}", members.prefix),
+                    message: format!("entry matches end marker 0x{terminator:04X}"),
+                });
+            }
+        }
+        new_buf.extend_from_slice(&terminator.to_le_bytes());
+    }
 
     Ok(new_buf)
 }
@@ -918,45 +929,47 @@ pub(crate) fn finalize_member_buffer(
     check_sig: impl Fn(&str, usize, &[u8]) -> Result<(), AdapterError>,
     patches: &mut Vec<BytePatch>,
 ) -> Result<(), AdapterError> {
-    let flags_patch = if new_flags != orig.flags {
-        let flags_f = find_field(table, &members.flags_field)?;
-        let flags_offset =
-            rec_start
-                .checked_add(flags_f.offset)
-                .ok_or(AdapterError::OutOfBounds {
-                    offset: rec_start,
-                    len: 1,
-                    rom_len: rom.len(),
-                })?;
-        check_sig(blamed_field, flags_offset, &[new_flags])?;
-        Some(BytePatch {
-            offset: flags_offset,
-            bytes: vec![new_flags],
-        })
-    } else {
-        None
+    let flags_patch = match members.flags_field.as_deref() {
+        Some(flags_name) if new_flags != orig.flags => {
+            let flags_f = find_field(table, flags_name)?;
+            let flags_offset =
+                rec_start
+                    .checked_add(flags_f.offset)
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: rec_start,
+                        len: 1,
+                        rom_len: rom.len(),
+                    })?;
+            check_sig(blamed_field, flags_offset, &[new_flags])?;
+            Some(BytePatch {
+                offset: flags_offset,
+                bytes: vec![new_flags],
+            })
+        }
+        _ => None,
     };
 
-    let size_patch = if update_size && new_size != orig.size {
-        let size_f = find_field(table, &members.size_field)?;
-        let size_offset =
-            rec_start
-                .checked_add(size_f.offset)
-                .ok_or(AdapterError::OutOfBounds {
-                    offset: rec_start,
-                    len: 1,
-                    rom_len: rom.len(),
-                })?;
-        check_sig(blamed_field, size_offset, &[new_size])?;
-        Some(BytePatch {
-            offset: size_offset,
-            bytes: vec![new_size],
-        })
-    } else {
-        None
+    let size_patch = match members.size_field.as_deref() {
+        Some(size_name) if update_size && new_size != orig.size => {
+            let size_f = find_field(table, size_name)?;
+            let size_offset =
+                rec_start
+                    .checked_add(size_f.offset)
+                    .ok_or(AdapterError::OutOfBounds {
+                        offset: rec_start,
+                        len: 1,
+                        rom_len: rom.len(),
+                    })?;
+            check_sig(blamed_field, size_offset, &[new_size])?;
+            Some(BytePatch {
+                offset: size_offset,
+                bytes: vec![new_size],
+            })
+        }
+        _ => None,
     };
 
-    let orig_bytes = usize::from(orig.size).saturating_mul(orig.layout.stride);
+    let orig_bytes = orig.total_bytes(members).unwrap_or(0);
     let needs_repoint = ptr_is_shared || new_buf.len() > orig_bytes;
     if !needs_repoint {
         if !new_buf.is_empty() {

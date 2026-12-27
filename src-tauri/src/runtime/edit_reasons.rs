@@ -115,7 +115,7 @@ fn validate_member_order(
                 _ => None,
             })
     });
-    if orig_size == Some(0) {
+    if orig_size == Some(0) && (members.count_field.is_some() || members.min_count > 0) {
         if indices.is_empty() {
             return Ok(());
         }

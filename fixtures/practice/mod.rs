@@ -29,6 +29,13 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
     profile.name_lists.remove("items");
     profile.name_lists.remove("types");
     profile.name_lists.remove("item_pockets");
+    profile.name_lists.remove("frontier_items");
+    profile.name_lists.remove("growth_rates");
+    for extra in ["facility_sets", "species", "moves", "items", "learnsets"] {
+        profile.tables.records.remove(extra);
+    }
+    let kept_tables: std::collections::BTreeSet<String> =
+        profile.tables.records.keys().cloned().collect();
     if let Some(trainers) = profile.tables.records.get_mut("trainers") {
         trainers.derived = None;
         for f in &mut trainers.fields {
@@ -37,6 +44,12 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
                 .is_some_and(|list| !profile.name_lists.contains_key(list))
             {
                 f.names = None;
+            }
+            if f.link_schema
+                .as_ref()
+                .is_some_and(|target| !kept_tables.contains(target))
+            {
+                f.link_schema = None;
             }
         }
         if let Some(members) = &mut trainers.members {
@@ -47,6 +60,13 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
                     .is_some_and(|list| !profile.name_lists.contains_key(list))
                 {
                     mf.names = None;
+                }
+                if mf
+                    .link_schema
+                    .as_ref()
+                    .is_some_and(|target| !kept_tables.contains(target))
+                {
+                    mf.link_schema = None;
                 }
             }
         }
@@ -238,6 +258,7 @@ pub fn build_practice_game_with_map() -> (Vec<u8>, Gen3Adapter) {
                 pointer_at: Some(4),
                 text_len: None,
             }),
+            lookup: None,
             labels: None,
             title_case: true,
             zero_name: None,

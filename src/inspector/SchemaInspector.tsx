@@ -117,6 +117,8 @@ type SaveState =
 
 const DRAFT = "draft";
 const CONFLICT = "Reload to see the latest version, then make your change again.";
+/** Cap rendered reverse-usage buttons; `shared.text` still carries the full reach count. */
+const MAX_SHARED_LINKS = 24;
 
 export function SchemaInspector(p: SchemaInspectorProps) {
   const idKey = `${p.projectId}:${p.schema.id}:${p.record.id}:${p.rev}`;
@@ -490,6 +492,41 @@ export function SchemaInspector(p: SchemaInspectorProps) {
         onRawError={onRawError}
         onJump={handleJump}
         linkableSchemas={linkableSchemas}
+        others={
+          handleJump
+            ? (shared) => {
+                const filtered = shared.records.filter(
+                  (ref) =>
+                    !(ref.schema_id === p.schema.id && ref.id === p.record.id) &&
+                    (!linkableSchemas || linkableSchemas.has(ref.schema_id)),
+                );
+                const visible = filtered.slice(0, MAX_SHARED_LINKS);
+                const remaining = filtered.length - visible.length;
+                return (
+                  <>
+                    {visible.map((ref) => {
+                      const targetSchema = p.schemas?.find((s) => s.id === ref.schema_id);
+                      const label = targetSchema
+                        ? `${targetSchema.label} ${ref.id}`
+                        : `${ref.schema_id} ${ref.id}`;
+                      return (
+                        <Button
+                          key={`${ref.schema_id}:${ref.id}`}
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => handleJump(ref, label)}
+                        >
+                          {label}
+                        </Button>
+                      );
+                    })}
+                    {remaining > 0 && <span className="crt-voice-counts">+{remaining} more</span>}
+                  </>
+                );
+              }
+            : undefined
+        }
         epoch={discardEpoch}
       />
       {(editCap.editable || p.refreshing || notice) && (

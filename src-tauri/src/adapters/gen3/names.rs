@@ -10,11 +10,13 @@ const NAME_END: u8 = 0xFF;
 /// Text at an address that runs longer than this isn't a name.
 const MAX_POINTED_NAME: usize = 32;
 
-/// Names behind a field's numbers: read from the game (`table`) or supplied here (`labels`).
+/// Names behind a field's numbers: read from the game (`table`), mapped via `lookup`, or supplied here (`labels`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NameListConfig {
     pub table: Option<NameTable>,
+    #[serde(default)]
+    pub lookup: Option<NameLookupTable>,
     pub labels: Option<Vec<String>>,
     #[serde(default)]
     pub title_case: bool,
@@ -24,6 +26,73 @@ pub struct NameListConfig {
     /// Optional concise secondary choice metadata attached to `NameEntry.detail`.
     #[serde(default)]
     pub detail: Option<NameDetailConfig>,
+}
+
+/// Indirect ID table mapping `0..count` indices to entries in another name list.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NameLookupTable {
+    pub offset: usize,
+    pub stride: usize,
+    pub count: usize,
+    /// Byte width of the LE unsigned target ID at byte 0 (1 or 2).
+    pub id_length: usize,
+    /// Name list id resolving target IDs and optional details.
+    pub target_list: String,
+}
+
+impl NameLookupTable {
+    fn end(&self, rom_size: usize) -> Option<usize> {
+        let len = self.stride.checked_mul(self.count).filter(|&n| n > 0)?;
+        self.offset.checked_add(len).filter(|&end| end <= rom_size)
+    }
+
+    fn read_target_id(&self, entry: &[u8]) -> Option<u32> {
+        match self.id_length {
+            1 => entry.first().copied().map(u32::from),
+            2 => {
+                let slice = entry.get(..2)?;
+                Some(u32::from(u16::from_le_bytes([
+                    *slice.first()?,
+                    *slice.get(1)?,
+                ])))
+            }
+            _ => None,
+        }
+    }
+
+    /// Resolves one 0-based index to its target ID in the ROM, or `None` if out of bounds.
+    pub(crate) fn lookup_id(&self, rom: &[u8], index: u32) -> Option<u32> {
+        let idx = usize::try_from(index).ok().filter(|&i| i < self.count)?;
+        let start = self.offset.checked_add(idx.checked_mul(self.stride)?)?;
+        let end = start.checked_add(self.id_length)?;
+        self.read_target_id(rom.get(start..end)?)
+    }
+
+    fn checked<'a>(&self, rom: &'a [u8], target_count: usize) -> Result<&'a [u8], AdapterError> {
+        let bytes = self
+            .end(rom.len())
+            .and_then(|end| rom.get(self.offset..end))
+            .ok_or(AdapterError::OutOfBounds {
+                offset: self.offset,
+                len: self.stride.saturating_mul(self.count),
+                rom_len: rom.len(),
+            })?;
+        for entry in bytes.chunks_exact(self.stride) {
+            let target_id = self.read_target_id(entry).ok_or_else(|| {
+                AdapterError::CodecError("lookup name table entry invalid".into())
+            })?;
+            if usize::try_from(target_id)
+                .ok()
+                .is_none_or(|id| id >= target_count)
+            {
+                return Err(AdapterError::CodecError(
+                    "lookup name table has an out-of-range id".into(),
+                ));
+            }
+        }
+        Ok(bytes)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -155,18 +224,18 @@ pub(crate) fn validate_name_lists(
     rom_size: usize,
 ) -> Result<(), ProfileLoadError> {
     for (id, list) in lists {
-        let entry_count = match (&list.table, &list.labels) {
-            (Some(table), None) if table.end(rom_size).is_none() => {
+        let entry_count = match (&list.table, &list.lookup, &list.labels) {
+            (Some(table), None, None) if table.end(rom_size).is_none() => {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' table is empty or exceeds rom_size {rom_size}"
                 )));
             }
-            (Some(table), None) if !table.pointer_fits() => {
+            (Some(table), None, None) if !table.pointer_fits() => {
                 return Err(ProfileLoadError(format!(
                     "name list '{id}' pointer_at doesn't leave 4 bytes in each entry"
                 )));
             }
-            (Some(table), None)
+            (Some(table), None, None)
                 if table
                     .text_len
                     .is_some_and(|n| n == 0 || n > table.stride || table.pointer_at.is_some()) =>
@@ -175,11 +244,41 @@ pub(crate) fn validate_name_lists(
                     "name list '{id}' text_len must be 1..=stride on a direct table"
                 )));
             }
-            (Some(table), None) => table.count,
-            (None, Some(labels)) => labels.len(),
+            (Some(table), None, None) => table.count,
+            (None, Some(lookup), None) => {
+                if lookup.end(rom_size).is_none() {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' lookup table is empty or exceeds rom_size {rom_size}"
+                    )));
+                }
+                if !matches!(lookup.id_length, 1 | 2) || lookup.id_length > lookup.stride {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' lookup id_length must be 1 or 2 and fit within stride"
+                    )));
+                }
+                let Some(target) = lists.get(&lookup.target_list) else {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' lookup references unknown target_list '{}'",
+                        lookup.target_list
+                    )));
+                };
+                if lookup.target_list == *id || target.lookup.is_some() {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' lookup cannot chain or self-reference '{}'",
+                        lookup.target_list
+                    )));
+                }
+                if list.detail.is_some() {
+                    return Err(ProfileLoadError(format!(
+                        "name list '{id}' lookup inherits detail from target_list"
+                    )));
+                }
+                lookup.count
+            }
+            (None, None, Some(labels)) => labels.len(),
             _ => {
                 return Err(ProfileLoadError(format!(
-                    "name list '{id}' needs a table or labels, and not both"
+                    "name list '{id}' needs exactly one of table, lookup, or labels"
                 )));
             }
         };
@@ -280,7 +379,7 @@ pub(crate) struct NameReader<'a> {
 }
 
 #[derive(Clone, Copy)]
-enum NameSource<'a> {
+enum DirectSource<'a> {
     Table {
         rom: &'a [u8],
         bytes: &'a [u8],
@@ -289,67 +388,198 @@ enum NameSource<'a> {
     Labels(&'a [String]),
 }
 
-impl<'a> NameReader<'a> {
-    pub(crate) fn open(rom: &'a [u8], cfg: &'a NameListConfig) -> Result<Self, AdapterError> {
-        let source = match &cfg.table {
-            Some(table) => NameSource::Table {
+impl<'a> DirectSource<'a> {
+    fn open(rom: &'a [u8], cfg: &'a NameListConfig) -> Result<Self, AdapterError> {
+        match &cfg.table {
+            Some(table) => Ok(Self::Table {
                 rom,
                 bytes: table.checked(rom)?,
                 table,
-            },
-            None => NameSource::Labels(cfg.labels.as_deref().unwrap_or_default()),
+            }),
+            None if cfg.lookup.is_none() => {
+                Ok(Self::Labels(cfg.labels.as_deref().unwrap_or_default()))
+            }
+            None => Err(AdapterError::CodecError(
+                "lookup name list cannot be opened without lists".into(),
+            )),
+        }
+    }
+
+    fn raw(&self, value: u32) -> Option<String> {
+        let index = usize::try_from(value).ok()?;
+        let name = match *self {
+            Self::Table { rom, bytes, table } => {
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                decode_name(table.text(rom, entry)?)?
+            }
+            Self::Labels(labels) => labels.get(index)?.clone(),
         };
+        (!name.is_empty()).then_some(name)
+    }
+
+    fn raw_entry_bytes(&self, value: u32) -> Option<&'a [u8]> {
+        let index = usize::try_from(value).ok()?;
+        match *self {
+            Self::Table { rom, bytes, table } => {
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                table.text(rom, entry)
+            }
+            Self::Labels(_) => None,
+        }
+    }
+
+    fn count(&self) -> usize {
+        match *self {
+            Self::Table { table, .. } => table.count,
+            Self::Labels(labels) => labels.len(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NameSource<'a> {
+    Direct(DirectSource<'a>),
+    Lookup {
+        table: &'a NameLookupTable,
+        bytes: &'a [u8],
+        target: DirectSource<'a>,
+        target_title_case: bool,
+        target_zero_name: Option<&'a str>,
+    },
+}
+
+impl<'a> NameReader<'a> {
+    pub(crate) fn open(rom: &'a [u8], cfg: &'a NameListConfig) -> Result<Self, AdapterError> {
+        if let Some(lookup) = &cfg.lookup {
+            return Err(AdapterError::UnknownNameList(lookup.target_list.clone()));
+        }
         Ok(Self {
-            source,
+            source: NameSource::Direct(DirectSource::open(rom, cfg)?),
             title_case: cfg.title_case,
             zero_name: cfg.zero_name.as_deref(),
         })
     }
 
+    pub(crate) fn open_in(
+        rom: &'a [u8],
+        cfg: &'a NameListConfig,
+        lists: &'a BTreeMap<String, NameListConfig>,
+    ) -> Result<Self, AdapterError> {
+        if let Some(lookup) = &cfg.lookup {
+            let target_cfg = lists
+                .get(&lookup.target_list)
+                .ok_or_else(|| AdapterError::UnknownNameList(lookup.target_list.clone()))?;
+            let target = DirectSource::open(rom, target_cfg)?;
+            let bytes = lookup.checked(rom, target.count())?;
+            return Ok(Self {
+                source: NameSource::Lookup {
+                    table: lookup,
+                    bytes,
+                    target,
+                    target_title_case: target_cfg.title_case,
+                    target_zero_name: target_cfg.zero_name.as_deref(),
+                },
+                title_case: cfg.title_case,
+                zero_name: cfg.zero_name.as_deref(),
+            });
+        }
+        Ok(Self {
+            source: NameSource::Direct(DirectSource::open(rom, cfg)?),
+            title_case: cfg.title_case,
+            zero_name: cfg.zero_name.as_deref(),
+        })
+    }
+
+    fn resolve_target_id(&self, value: u32) -> Option<u32> {
+        let index = usize::try_from(value).ok()?;
+        match self.source {
+            NameSource::Direct(_) => Some(value),
+            NameSource::Lookup { table, bytes, .. } => {
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                table.read_target_id(entry)
+            }
+        }
+    }
+
     /// The name as stored. `None` when it is missing or unreadable.
     pub(crate) fn raw(&self, value: u32) -> Option<String> {
-        let index = usize::try_from(value).ok()?;
-        let name = match self.source {
-            NameSource::Table { rom, bytes, table } => {
+        match self.source {
+            NameSource::Direct(direct) => direct.raw(value),
+            NameSource::Lookup {
+                table,
+                bytes,
+                target,
+                ..
+            } => {
+                let index = usize::try_from(value).ok()?;
                 let entry = bytes.chunks_exact(table.stride).nth(index)?;
-                decode_name(table.text(rom, entry)?)?
+                target.raw(table.read_target_id(entry)?)
             }
-            NameSource::Labels(labels) => labels.get(index)?.clone(),
-        };
-        (!name.is_empty()).then_some(name)
+        }
     }
 
     /// The name for screens and agents, in title case when the profile asks for it.
     pub(crate) fn shown(&self, value: u32) -> Option<String> {
-        if value == 0 {
-            if let Some(zero) = self.zero_name {
-                return Some(zero.to_owned());
+        match self.source {
+            NameSource::Direct(direct) => {
+                if value == 0 {
+                    if let Some(zero) = self.zero_name {
+                        return Some(zero.to_owned());
+                    }
+                }
+                let name = direct.raw(value)?;
+                Some(if self.title_case {
+                    title_case(&name)
+                } else {
+                    name
+                })
+            }
+            NameSource::Lookup {
+                table,
+                bytes,
+                target,
+                target_title_case,
+                target_zero_name,
+            } => {
+                let index = usize::try_from(value).ok()?;
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                let target_id = table.read_target_id(entry)?;
+                if target_id == 0 {
+                    if let Some(zero) = target_zero_name {
+                        return Some(zero.to_owned());
+                    }
+                }
+                let name = target.raw(target_id)?;
+                Some(if target_title_case {
+                    title_case(&name)
+                } else {
+                    name
+                })
             }
         }
-        let name = self.raw(value)?;
-        Some(if self.title_case {
-            title_case(&name)
-        } else {
-            name
-        })
     }
 
     /// Raw bytes of one table entry (up to stride or terminator), or `None` for label lists.
     pub(crate) fn raw_entry_bytes(&self, value: u32) -> Option<&'a [u8]> {
-        let index = usize::try_from(value).ok()?;
         match self.source {
-            NameSource::Table { rom, bytes, table } => {
+            NameSource::Direct(direct) => direct.raw_entry_bytes(value),
+            NameSource::Lookup {
+                table,
+                bytes,
+                target,
+                ..
+            } => {
+                let index = usize::try_from(value).ok()?;
                 let entry = bytes.chunks_exact(table.stride).nth(index)?;
-                table.text(rom, entry)
+                target.raw_entry_bytes(table.read_target_id(entry)?)
             }
-            NameSource::Labels(_) => None,
         }
     }
 
     pub(crate) fn count(&self) -> usize {
         match self.source {
-            NameSource::Table { table, .. } => table.count,
-            NameSource::Labels(labels) => labels.len(),
+            NameSource::Direct(direct) => direct.count(),
+            NameSource::Lookup { table, .. } => table.count,
         }
     }
 }
@@ -378,7 +608,7 @@ impl<'a> DetailReader<'a> {
         let bytes = rom.get(cfg.offset..end)?;
         let labels = match (cfg.label_offset, cfg.label_list.as_deref()) {
             (Some(off), Some(list_id)) => {
-                let reader = NameReader::open(rom, lists.get(list_id)?).ok()?;
+                let reader = NameReader::open_in(rom, lists.get(list_id)?, lists).ok()?;
                 let limit = reader.count();
                 for entry in bytes.chunks_exact(cfg.stride) {
                     let idx = *entry.get(off)?;
@@ -441,18 +671,21 @@ pub(crate) fn list_names(
     cfg: &NameListConfig,
     lists: &BTreeMap<String, NameListConfig>,
 ) -> Result<Vec<NameEntry>, AdapterError> {
-    let names = NameReader::open(rom, cfg)?;
-    let detail = cfg
+    let names = NameReader::open_in(rom, cfg, lists)?;
+    let detail_cfg = cfg.lookup.as_ref().and_then(|l| lists.get(&l.target_list));
+    let detail_source = detail_cfg.unwrap_or(cfg);
+    let detail = detail_source
         .detail
         .as_ref()
         .and_then(|d| DetailReader::open(rom, d, lists));
     let entries = (0..u32::try_from(names.count()).unwrap_or(u32::MAX))
         .filter_map(|value| {
             let name = names.shown(value)?;
-            let entry_detail = if value == 0 && cfg.zero_name.is_some() {
+            let target_id = names.resolve_target_id(value)?;
+            let entry_detail = if target_id == 0 && detail_source.zero_name.is_some() {
                 None
             } else {
-                detail.as_ref().and_then(|d| d.of(value))
+                detail.as_ref().and_then(|d| d.of(target_id))
             };
             Some(NameEntry {
                 value,
@@ -537,6 +770,7 @@ mod tests {
                 pointer_at: None,
                 text_len: None,
             }),
+            lookup: None,
             labels: None,
             title_case: false,
             zero_name: None,
@@ -547,6 +781,7 @@ mod tests {
     fn capitals(names: &[&str]) -> NameListConfig {
         NameListConfig {
             table: None,
+            lookup: None,
             labels: Some(names.iter().map(|&n| n.to_owned()).collect()),
             title_case: true,
             zero_name: None,

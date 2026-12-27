@@ -98,7 +98,7 @@ impl<'a> FieldNames<'a> {
         Self(open_links(
             fields,
             |field| field.display.names.as_deref(),
-            |list| NameReader::open(rom, lists.get(list)?).ok(),
+            |list| NameReader::open_in(rom, lists.get(list)?, lists).ok(),
         ))
     }
 
@@ -361,12 +361,16 @@ fn shared_pointer_repoint_notes(
     if orig_ptr == 0 || new_ptr == orig_ptr {
         return;
     }
-    let (Ok(ptr_f), Ok(size_f)) = (
-        find_field(table, &members.ptr_field),
-        find_field(table, &members.size_field),
-    ) else {
+    let Ok(ptr_f) = find_field(table, &members.ptr_field) else {
         return;
     };
+    let size_f = members
+        .size_field
+        .as_deref()
+        .and_then(|name| find_field(table, name).ok());
+    if members.size_field.is_some() && size_f.is_none() {
+        return;
+    }
     let mut untouched_peers = 0usize;
     for idx in 0..table.count {
         if idx.to_string() == after.id.as_str() {
@@ -378,11 +382,13 @@ fn shared_pointer_repoint_notes(
         let Some(rec) = rom.get(start..end) else {
             continue;
         };
-        let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
-            continue;
-        };
-        if size == 0 {
-            continue;
+        if let Some(size_f) = size_f {
+            let Ok(FieldValue::U8(size)) = read_profile_field(rec, size_f, rom.len(), start) else {
+                continue;
+            };
+            if size == 0 {
+                continue;
+            }
         }
         if matches!(
             read_profile_field(rec, ptr_f, rom.len(), start),
@@ -396,7 +402,10 @@ fn shared_pointer_repoint_notes(
     let note_field = if after.fields.contains_key(&order_field) {
         order_field
     } else {
-        members.size_field.clone()
+        members
+            .size_field
+            .clone()
+            .unwrap_or_else(|| members.ptr_field.clone())
     };
     if untouched_peers == 1 {
         out.push(OutcomeNote {
@@ -562,7 +571,10 @@ fn most_used(
 /// True for a table whose records never have members.
 fn has_members(table: &TableDescriptor, record: &EntityRecord) -> bool {
     table.members.as_ref().is_none_or(|members| {
-        let size = record.fields.get(&members.size_field).and_then(number);
+        let Some(size_field) = members.size_field.as_deref() else {
+            return true;
+        };
+        let size = record.fields.get(size_field).and_then(number);
         size.is_some_and(|size| size > 0)
     })
 }
@@ -580,7 +592,10 @@ pub(crate) fn member_limits(
     session: Option<&AllocationSession<'_>>,
     ptr_counts: &BTreeMap<u32, usize>,
 ) -> BTreeMap<String, FieldLimit> {
-    let Some(&FieldValue::U8(size)) = record.fields.get(&members.size_field) else {
+    let Some(size_field) = members.size_field.as_deref() else {
+        return BTreeMap::new();
+    };
+    let Some(&FieldValue::U8(size)) = record.fields.get(size_field) else {
         return BTreeMap::new();
     };
     if size == 0 {
@@ -589,7 +604,7 @@ pub(crate) fn member_limits(
             max: Some(0),
             reason: Some(format!("No {}", members.label.to_lowercase())),
         };
-        return BTreeMap::from([(members.size_field.clone(), limit)]);
+        return BTreeMap::from([(size_field.to_owned(), limit)]);
     }
     if free_space.is_empty() {
         if size >= members.max_count {
@@ -603,7 +618,7 @@ pub(crate) fn member_limits(
                 _ => format!("Can't grow past {size} yet"),
             }),
         };
-        return BTreeMap::from([(members.size_field.clone(), limit)]);
+        return BTreeMap::from([(size_field.to_owned(), limit)]);
     }
     let min = Some(i64::from(size.min(members.min_count)));
     let Some(session) = session else {
@@ -612,7 +627,7 @@ pub(crate) fn member_limits(
             max: Some(i64::from(size)),
             reason: Some("Free space cannot be checked without the original game file".into()),
         };
-        return BTreeMap::from([(members.size_field.clone(), limit)]);
+        return BTreeMap::from([(size_field.to_owned(), limit)]);
     };
     let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
         let limit = FieldLimit {
@@ -620,10 +635,10 @@ pub(crate) fn member_limits(
             max: Some(i64::from(size)),
             reason: Some("Not enough free space left in this game file".into()),
         };
-        return BTreeMap::from([(members.size_field.clone(), limit)]);
+        return BTreeMap::from([(size_field.to_owned(), limit)]);
     };
     let is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
-    let orig_bytes = usize::from(info.size).checked_mul(info.layout.stride);
+    let orig_bytes = info.total_bytes(members);
     if is_shared
         && !orig_bytes.is_some_and(|bytes| session.can_allocate(bytes, DEFAULT_FREE_SPACE_ALIGN))
     {
@@ -632,7 +647,7 @@ pub(crate) fn member_limits(
             max: Some(i64::from(size)),
             reason: Some(crate::adapters::gen3::members::SHARED_COPY_NO_FREE_SPACE.into()),
         };
-        return BTreeMap::from([(members.size_field.clone(), limit)]);
+        return BTreeMap::from([(size_field.to_owned(), limit)]);
     }
     let mut max_fit = size;
     for candidate in (size.saturating_add(1))..=members.max_count {
@@ -652,7 +667,7 @@ pub(crate) fn member_limits(
         max: Some(i64::from(max_fit)),
         reason,
     };
-    BTreeMap::from([(members.size_field.clone(), limit)])
+    BTreeMap::from([(size_field.to_owned(), limit)])
 }
 
 #[cfg(test)]

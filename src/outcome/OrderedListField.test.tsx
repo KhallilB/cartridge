@@ -448,4 +448,34 @@ describe("OrderedListField", () => {
       value: [{ kind: "scaled_int", value: { display: 20 } }],
     });
   });
+
+  it("propagates raw parse errors from pointer list items under the parent list field", () => {
+    const ptrList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "addrs",
+      label: "Addresses",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "pointer" },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const onRawError = vi.fn();
+    render(
+      <OrderedListField
+        field={ptrList}
+        value={{ kind: "list", value: [{ kind: "pointer", value: 0x08000100 }] }}
+        readOnly={false}
+        onChange={vi.fn()}
+        onRawError={onRawError}
+      />,
+    );
+    const input = screen.getByLabelText("Addresses 1");
+    fireEvent.change(input, { target: { value: "0xZZZ" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", expect.any(String));
+    fireEvent.change(input, { target: { value: "0x08000200" } });
+    expect(onRawError).toHaveBeenLastCalledWith("addrs", null);
+  });
 });

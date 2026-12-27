@@ -545,4 +545,31 @@ describe("inspector model", () => {
       gear: { kind: "u16", value: 12 },
     });
   });
+
+  it("preserves baseline reserved bits when validating bitset list items", () => {
+    const field: EntitySchema["fields"][number] = {
+      name: "flag_list",
+      label: "Flags",
+      field_type: {
+        kind: "list",
+        item_type: {
+          kind: "bitset",
+          bits: [{ bit: 0, label: "Active" }],
+        },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 4,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const base = { kind: "list" as const, value: [{ kind: "bitset" as const, value: 128 }] };
+    // Toggling declared bit 0 while keeping reserved bit 7 (128 -> 129) is valid.
+    expect(
+      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 129 }] }, base),
+    ).toBeNull();
+    // Clearing reserved bit 7 (128 -> 1) is still refused.
+    expect(
+      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 1 }] }, base),
+    ).toContain("undeclared");
+  });
 });

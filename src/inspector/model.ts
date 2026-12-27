@@ -288,9 +288,11 @@ export function validateFieldValue(
       field_type: ft.item_type,
       constraints: ft.item_constraints,
     };
-    for (const item of v.value) {
+    const baseItems = base?.kind === "list" ? base.value : undefined;
+    for (let i = 0; i < v.value.length; i += 1) {
+      const item = v.value[i];
       if (!ft.gapless && empty && fieldValuesEqual(item, empty)) continue;
-      const itemErr = validateFieldValue(itemDesc, item);
+      const itemErr = validateFieldValue(itemDesc, item, baseItems?.[i]);
       if (itemErr) return itemErr;
     }
   }

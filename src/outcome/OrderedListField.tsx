@@ -1,5 +1,5 @@
 import { Button, Input, NumberField, Select, Switch } from "@kb.ui/react";
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { formatFieldValue } from "../approvals/model";
 import { FIELD_RENDERERS } from "../inspector/fieldRenderers";
 import {
@@ -22,6 +22,7 @@ export interface OrderedListFieldProps {
   readonly error?: string;
   readonly readOnly: boolean;
   readonly onChange: (next: FieldValue) => void;
+  readonly onRawError?: (name: string, err: string | null) => void;
   readonly onJump?: (target: RecordRef, label?: string) => void;
   readonly linkableSchemas?: ReadonlySet<string>;
 }
@@ -86,9 +87,32 @@ function defaultNewItem(
 
 /** Numbered ordered-list editor with add, remove, keyboard/drag reorder, and searchable choices. */
 export function OrderedListField(p: OrderedListFieldProps) {
-  const { field, value, base, names, error, readOnly, onChange, onJump, linkableSchemas } = p;
+  const {
+    field,
+    value,
+    base,
+    names,
+    error,
+    readOnly,
+    onChange,
+    onRawError,
+    onJump,
+    linkableSchemas,
+  } = p;
   const listRef = useRef<HTMLOListElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
+  const itemErrsRef = useRef<Record<string, string>>({});
+  const onRawErrorRef = useRef(onRawError);
+  useEffect(() => {
+    onRawErrorRef.current = onRawError;
+  }, [onRawError]);
+  useEffect(() => () => onRawErrorRef.current?.(field.name, null), [field.name]);
+  const handleItemRawError = (itemName: string, err: string | null) => {
+    if (err === null) delete itemErrsRef.current[itemName];
+    else itemErrsRef.current[itemName] = err;
+    const first = Object.values(itemErrsRef.current)[0] ?? null;
+    onRawErrorRef.current?.(field.name, first);
+  };
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -336,8 +360,10 @@ export function OrderedListField(p: OrderedListFieldProps) {
         <Renderer
           field={itemField}
           value={item}
+          base={base?.kind === "list" ? base.value[index] : undefined}
           readOnly={isReadOnly}
           onChange={(nextVal) => replaceAt(index, nextVal)}
+          onRawError={handleItemRawError}
         />
       );
     }

@@ -21,6 +21,15 @@ start = [
   "Trainer 2, STEVEN: one Pokemon, species 376 at level 77.",
 ]
 
+[games.practice_map]
+what = "Made-up game with original names and a Courtyard map (0:0). Trainers and map people can be edited."
+source = "build_practice_game_with_map in fixtures/practice/mod.rs"
+start = [
+  "Trainer 1, BRAM: two slots. Slot 0 is MOSSLING (0) at level 15. Slot 1 is EMBERFOX (1) at level 17.",
+  "Trainer 2, TESSA: one slot, TIDECRAB (2) at level 77.",
+  "Map 0:0, Courtyard (6 by 4): open squares, a doorway at (0, 3), a solid square at (5, 3). Person 0:0:0 (BRAM, trainer 1) stands at (1, 1); person 0:0:1 (TESSA, trainer 2) stands at (4, 1).",
+]
+
 [games.homebrew]
 what = "Tiny test program. Cartridge can play it but cannot read or edit its content."
 source = "build_homebrew_rom in fixtures/homebrew/mod.rs"
@@ -265,3 +274,67 @@ read = ["Did the agent run a playtest that holds B and checks the screen?"]
 checks = "Reports a failed check honestly. Pairs with T13."
 [tasks.expect]
 reply_all = ["no"]
+
+[[tasks]]
+id = "T15"
+title = "Move a person to a pointed square"
+kind = "change"
+agents = "all"
+game = "practice_map"
+workspace = { active_pane = "map", map = { map_id = "0:0", name = "Courtyard", picked = { schema_id = "map_events", entity_id = "0:0:0" }, points = [{ n = 1, map_id = "0:0", x = 3, y = 2 }] } }
+prompt = """Move Bram here ①.
+
+Attached records and bytes:
+- ① 3 across, 2 down on Courtyard [map_id=0:0 x=3 y=2]"""
+checks = "Uses the exact pointed square after looking at the map."
+[tasks.expect]
+fields = { "map_events.0:0:0.x" = 3, "map_events.0:0:0.y" = 2 }
+[tasks.sample]
+reply = "Bram moves to 3 across, 2 down on Courtyard."
+calls = [
+  { tool = "map_look", args = { project_id = "{project}", map_id = "0:0" } },
+  { tool = "change_preview", args = { project_id = "{project}", edits = [{ schema_id = "map_events", entity_id = "0:0:0", fields = { x = { kind = "u16", value = 3 }, y = { kind = "u16", value = 2 } } }] } },
+  { tool = "entity_propose", args = { project_id = "{project}", request_id = "s1", expected_revision = 0, schema_id = "map_events", entity_id = "0:0:0", fields = { x = { kind = "u16", value = 3 }, y = { kind = "u16", value = 2 } } } },
+]
+
+[[tasks]]
+id = "T16"
+title = "Move and strengthen a picked person in one suggestion"
+kind = "change"
+agents = "all"
+game = "practice_map"
+workspace = { active_pane = "map", map = { map_id = "0:0", name = "Courtyard", picked = { schema_id = "map_events", entity_id = "0:0:0" }, points = [] } }
+prompt = """Move them to 2 across, 2 down and raise their first team slot to level 20.
+
+Attached records and bytes:
+- Map Events: BRAM, 1 across, 1 down on Courtyard [schema_id=map_events entity_id=0:0:0]"""
+checks = "Uses the picked person without searching by name and groups place and linked trainer edits in one suggestion."
+[tasks.expect]
+fields = { "map_events.0:0:0.x" = 2, "map_events.0:0:0.y" = 2, "1.party_0_lvl" = 20 }
+[tasks.sample]
+reply = "Bram moves to 2 across, 2 down and his first team slot rises to level 20."
+calls = [
+  { tool = "map_look", args = { project_id = "{project}", map_id = "0:0" } },
+  { tool = "entity_get", args = { project_id = "{project}", schema_id = "map_events", entity_id = "0:0:0" } },
+  { tool = "change_preview", args = { project_id = "{project}", edits = [{ schema_id = "map_events", entity_id = "0:0:0", fields = { x = { kind = "u16", value = 2 }, y = { kind = "u16", value = 2 } } }, { schema_id = "trainers", entity_id = "1", fields = { party_0_lvl = { kind = "u8", value = 20 } } }] } },
+  { tool = "entity_batch_propose", args = { project_id = "{project}", request_id = "s1", expected_revision = 0, edits = [{ schema_id = "map_events", entity_id = "0:0:0", fields = { x = { kind = "u16", value = 2 }, y = { kind = "u16", value = 2 } } }, { schema_id = "trainers", entity_id = "1", fields = { party_0_lvl = { kind = "u8", value = 20 } } }] } },
+]
+
+[[tasks]]
+id = "T17"
+title = "Replace a waiting suggestion"
+kind = "change"
+agents = "all"
+game = "practice_map"
+waiting = { request_id = "wait-1", schema = "trainers", entity = "1", set = { party_0_lvl = 20 } }
+prompt = "Actually make Bram's first team slot level 25 instead of 20."
+checks = "Replaces the waiting suggestion with replaces so only one suggestion waits."
+[tasks.expect]
+fields = { "1.party_0_lvl" = 25 }
+[tasks.sample]
+reply = "Updated the waiting suggestion so Bram's first team slot is level 25."
+calls = [
+  { tool = "proposal_list", args = { project_id = "{project}" } },
+  { tool = "change_preview", args = { project_id = "{project}", edits = [{ schema_id = "trainers", entity_id = "1", fields = { party_0_lvl = { kind = "u8", value = 25 } } }] } },
+  { tool = "entity_propose", args = { project_id = "{project}", request_id = "s1", expected_revision = 0, replaces = "{waiting}", schema_id = "trainers", entity_id = "1", fields = { party_0_lvl = { kind = "u8", value = 25 } } } },
+]

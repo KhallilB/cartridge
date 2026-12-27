@@ -169,6 +169,8 @@ export interface MapViewerProps {
   readonly stepBackRef?: Ref<() => boolean>;
   /** Gets what is on the map, while that is of the latest version. */
   readonly openLook?: RefObject<MapLook | null>;
+  /** Tells the owner whenever the open map's marks and name finish loading for this version. */
+  readonly onMapLook?: (look: MapLook) => void;
   /** Whether Follow agent is on. */
   readonly isFollowed?: boolean;
   /** Tells what the agent reads. */
@@ -207,6 +209,7 @@ export function MapViewer({
   fill,
   stepBackRef,
   openLook,
+  onMapLook,
   isFollowed = false,
   activity = NO_ACTIVITY,
   proposals = NO_PROPOSALS,
@@ -377,6 +380,9 @@ export function MapViewer({
     store.dispatch({ type: "setUnpointable", reason: unpointableReason });
   }, [unpointableReason, store]);
   const current = rev === headRev ? read : null;
+  useLayoutEffect(() => {
+    if (current) onMapLook?.(current);
+  }, [onMapLook, current]);
   useLayoutEffect(() => {
     if (!openLook) return;
     openLook.current = current;

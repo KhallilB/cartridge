@@ -562,3 +562,195 @@ async fn ui_navigate_takes_only_a_pane_that_exists_and_a_record_only_in_records(
         assert_eq!(event.expect(pane)["payload"]["pane"], pane);
     }
 }
+
+#[tokio::test]
+async fn workspace_get_says_what_is_picked_and_pointed_at() {
+    let now = Arc::new(AtomicI64::new(100));
+    let (_dir, reg, ui_ctx, _events) = build_env("ws-map", now);
+    let mcp_ctx = CommandContext {
+        caller: CallerKind::McpAgent {
+            client_id: "ext".into(),
+        },
+        ..ui_ctx.clone()
+    };
+
+    // workspace_get description explains how selected_entity and map.picked differ.
+    let commands = reg.list_commands(&BTreeSet::new());
+    let ws_get = commands
+        .iter()
+        .find(|c| c.name == "workspace_get")
+        .expect("workspace_get");
+    assert!(
+        ws_get.description.contains("selected_entity") && ws_get.description.contains("map.picked"),
+        "workspace_get description must explain selected_entity vs map.picked: {}",
+        ws_get.description
+    );
+
+    // Schema must advertise map with additionalProperties: false on map and point items.
+    let ws_sync = commands
+        .iter()
+        .find(|c| c.name == "workspace_state_sync")
+        .expect("workspace_state_sync");
+    let map_schema = &ws_sync.input_schema["properties"]["map"];
+    assert_eq!(map_schema["additionalProperties"], json!(false));
+    assert_eq!(
+        map_schema["properties"]["points"]["items"]["additionalProperties"],
+        json!(false)
+    );
+
+    let synced = reg
+        .dispatch(
+            "workspace_state_sync",
+            json!({
+                "active_project_id": "p1",
+                "active_pane": "map",
+                "selected_entity": {"schema_id": "trainers", "entity_id": "1"},
+                "map": {
+                    "map_id": "0:0",
+                    "name": "Courtyard",
+                    "picked": {"schema_id": "map_events", "entity_id": "0:0:0"},
+                    "points": [
+                        {"n": 1, "map_id": "0:0", "x": 3, "y": 2},
+                        {"n": 2, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": "map_events", "entity_id": "0:0:0"}},
+                        {"n": 3, "map_id": "0:0", "x": 2, "y": 1, "to": [4, 3]}
+                    ]
+                },
+                "emulator_status": null,
+                "human_takeover": false
+            }),
+            &ui_ctx,
+        )
+        .await
+        .expect("sync with map");
+    assert_eq!(synced["map"]["map_id"], "0:0");
+
+    let got = reg
+        .dispatch("workspace_get", json!({}), &mcp_ctx)
+        .await
+        .expect("workspace_get");
+    assert_eq!(
+        got["selected_entity"],
+        json!({"schema_id": "trainers", "entity_id": "1"})
+    );
+    assert_eq!(
+        got["map"],
+        json!({
+            "map_id": "0:0",
+            "name": "Courtyard",
+            "picked": {"schema_id": "map_events", "entity_id": "0:0:0"},
+            "points": [
+                {"n": 1, "map_id": "0:0", "x": 3, "y": 2},
+                {"n": 2, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": "map_events", "entity_id": "0:0:0"}},
+                {"n": 3, "map_id": "0:0", "x": 2, "y": 1, "to": [4, 3]}
+            ]
+        })
+    );
+
+    // Unknown fields inside map and points are rejected.
+    for bad in [
+        json!({"map": {"map_id": "0:0", "name": "Courtyard", "extra": 1}}),
+        json!({"map": {"map_id": "0:0", "name": "Courtyard", "points": [{"n": 1, "map_id": "0:0", "x": 1, "y": 1, "extra": 1}]}}),
+    ] {
+        let err = reg
+            .dispatch("workspace_state_sync", bad, &ui_ctx)
+            .await
+            .expect_err("unknown nested field must fail");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+    }
+}
+
+#[tokio::test]
+async fn workspace_accepts_at_most_nine_points() {
+    let now = Arc::new(AtomicI64::new(100));
+    let (_dir, reg, ui_ctx, _events) = build_env("ws-points", now);
+
+    let nine: Vec<Value> = (1..=9)
+        .map(|n| json!({"n": n, "map_id": "0:0", "x": n, "y": 1}))
+        .collect();
+    reg.dispatch(
+        "workspace_state_sync",
+        json!({"map": {"map_id": "0:0", "name": "Courtyard", "points": nine}}),
+        &ui_ctx,
+    )
+    .await
+    .expect("nine points allowed");
+
+    let ten: Vec<Value> = (1..=10)
+        .map(|n| json!({"n": n, "map_id": "0:0", "x": n, "y": 1}))
+        .collect();
+    for bad_points in [
+        json!(ten),
+        json!([{"n": 0, "map_id": "0:0", "x": 1, "y": 1}]),
+        json!([{"n": 10, "map_id": "0:0", "x": 1, "y": 1}]),
+        json!([
+            {"n": 1, "map_id": "0:0", "x": 1, "y": 1},
+            {"n": 1, "map_id": "0:0", "x": 2, "y": 2}
+        ]),
+        json!([{"n": 1, "map_id": " ", "x": 1, "y": 1}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 5, "y": 5, "to": [2, 5]}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 5, "y": 5, "to": [5, 2]}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": " ", "entity_id": "0:0:0"}}]),
+        json!([{"n": 1, "map_id": "0:0", "x": 1, "y": 1, "entity": {"schema_id": "map_events", "entity_id": " "}}]),
+    ] {
+        let err = reg
+            .dispatch(
+                "workspace_state_sync",
+                json!({"map": {"map_id": "0:0", "name": "Courtyard", "points": bad_points}}),
+                &ui_ctx,
+            )
+            .await
+            .expect_err("invalid points must fail");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+    }
+
+    for bad_map in [
+        json!({"map_id": " ", "name": "Courtyard", "points": []}),
+        json!({"map_id": "0:0", "name": " ", "points": []}),
+        json!({"map_id": "0:0", "name": "Courtyard", "picked": {"schema_id": " ", "entity_id": "0:0:0"}, "points": []}),
+        json!({"map_id": "0:0", "name": "Courtyard", "picked": {"schema_id": "map_events", "entity_id": " "}, "points": []}),
+    ] {
+        let err = reg
+            .dispatch("workspace_state_sync", json!({"map": bad_map}), &ui_ctx)
+            .await
+            .expect_err("invalid map fields must fail");
+        assert_eq!(err.code(), "INVALID_PARAMS");
+    }
+}
+
+#[tokio::test]
+async fn workspace_accepts_an_older_snapshot_without_a_map() {
+    let old = json!({
+        "active_project_id": "p1",
+        "active_pane": "records",
+        "selected_entity": {"schema_id": "trainers", "entity_id": "1"},
+        "emulator_status": null,
+        "human_takeover": false
+    });
+    let parsed: cartridge_lib::runtime::workspace::WorkspaceSnapshot =
+        serde_json::from_value(old.clone()).expect("deserialize older snapshot");
+    assert_eq!(parsed.map, None);
+
+    let now = Arc::new(AtomicI64::new(100));
+    let (_dir, reg, ui_ctx, _events) = build_env("ws-old", now);
+    reg.dispatch("workspace_state_sync", old, &ui_ctx)
+        .await
+        .expect("sync without map");
+    let got = reg
+        .dispatch("workspace_get", json!({}), &ui_ctx)
+        .await
+        .expect("workspace_get");
+    assert!(got.get("map").is_none(), "omits map when absent: {got}");
+}
+
+#[test]
+fn guidance_covers_points_and_replacing() {
+    let guidance = cartridge_lib::agent::guidance::GUIDANCE;
+    for line in [
+        "If the message or workspace_get has a point or a picked person, use exactly that. Don't search by name.",
+        "Call map_look before choosing a square. Prefer open squares, and don't block a doorway.",
+        "Put a person's place and their linked record's changes in one suggestion.",
+        "To adjust a waiting suggestion, make a new one with replaces set to its id.",
+    ] {
+        assert!(guidance.contains(line), "missing guidance line: {line}");
+    }
+}

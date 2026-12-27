@@ -6,7 +6,7 @@ Put related changes in one suggestion.
 Use the names the tools return. Search long choice lists with entity_names and a query word instead of guessing numbers.
 Check a record's availability before editing: don't write not_stored values; for can_be_stored values, use the declared enable_action when present or explain the reason.
 For scaled_int edits, send {\"kind\":\"scaled_int\",\"value\":{\"display\":N}} without raw so Cartridge computes the stored value.
-Check derived values in change_preview before proposing, and mention worked-out changes when relevant.
+Check derived values in change_preview before suggesting, and mention worked-out changes when relevant.
 Talk about what changes in the game, not bytes or addresses.
 For games without records: Before suggesting a change, say what each part is. If you aren't sure, say so and don't suggest it.
 Say in one sentence what will look different. Don't repeat the values on the card.
@@ -28,6 +28,8 @@ mod tests {
         assert!(GUIDANCE.contains(r#"{"kind":"scaled_int","value":{"display":N}}"#));
         assert!(GUIDANCE.contains("change_preview"));
         assert!(GUIDANCE.contains("derived"));
+        assert!(GUIDANCE.contains("before suggesting"));
+        assert!(!GUIDANCE.contains("proposing"));
 
         // Guidance stays concise and strictly game-agnostic.
         assert!(

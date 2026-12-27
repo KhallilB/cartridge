@@ -399,3 +399,233 @@ fn sample_from_schema(schema: &Value) -> Value {
         _ => json!(null),
     }
 }
+
+#[tokio::test]
+async fn field_value_and_scaled_int_reject_unknown_keys_end_to_end() {
+    use std::collections::BTreeMap;
+
+    use cartridge_lib::homebrew_fixture::build_homebrew_rom;
+    use cartridge_lib::sdk::{
+        AdapterError, BytePatch, CapabilityDescriptor, CapabilityKind, EntityId, EntityRecord,
+        EntitySchema, EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldType,
+        FieldValue, GameAdapter, IntStorage, ProfileMatch, RomHeader, ScaledIntSpec,
+        ScaledIntValue, StagedEdit,
+    };
+
+    struct StrictFieldAdapter {
+        schemas: Vec<EntitySchema>,
+    }
+
+    impl StrictFieldAdapter {
+        fn new() -> Self {
+            Self {
+                schemas: vec![EntitySchema {
+                    id: "units".into(),
+                    label: "Units".into(),
+                    fields: vec![
+                        FieldDescriptor {
+                            name: "rank".into(),
+                            label: "Rank".into(),
+                            field_type: FieldType::U8,
+                            constraints: FieldConstraints {
+                                min: Some(1),
+                                max: Some(99),
+                                readonly: false,
+                            },
+                            display: FieldDisplay::default(),
+                        },
+                        FieldDescriptor {
+                            name: "power".into(),
+                            label: "Power".into(),
+                            field_type: FieldType::ScaledInt(ScaledIntSpec {
+                                storage: IntStorage::U8,
+                                raw_max: 255,
+                                display_max: 31,
+                            }),
+                            constraints: FieldConstraints::default(),
+                            display: FieldDisplay::default(),
+                        },
+                    ],
+                    operations: Vec::new(),
+                    creation_template: None,
+                    members: None,
+                }],
+            }
+        }
+    }
+
+    impl GameAdapter for StrictFieldAdapter {
+        fn match_rom(&self, _header: &RomHeader, _rom: &[u8]) -> ProfileMatch {
+            ProfileMatch::Matched {
+                profile_id: "strict-fields".into(),
+                title: "Strict Fields".into(),
+                capabilities: vec![
+                    CapabilityDescriptor {
+                        kind: CapabilityKind::EntityRead,
+                        available: true,
+                        reason: None,
+                    },
+                    CapabilityDescriptor {
+                        kind: CapabilityKind::EntityEdit,
+                        available: true,
+                        reason: None,
+                    },
+                ],
+            }
+        }
+
+        fn schemas(&self) -> &[EntitySchema] {
+            &self.schemas
+        }
+
+        fn list_entities(
+            &self,
+            _rom: &[u8],
+            schema_id: &str,
+        ) -> Result<Vec<EntitySummary>, AdapterError> {
+            if schema_id == "units" {
+                Ok(vec![EntitySummary {
+                    id: "0".into(),
+                    label: "Scout".into(),
+                }])
+            } else {
+                Err(AdapterError::UnknownSchema(schema_id.into()))
+            }
+        }
+
+        fn read_entity(
+            &self,
+            rom: &[u8],
+            schema_id: &str,
+            id: &EntityId,
+        ) -> Result<EntityRecord, AdapterError> {
+            if schema_id != "units" || id.as_str() != "0" {
+                return Err(AdapterError::UnknownEntity {
+                    schema_id: schema_id.into(),
+                    id: id.clone(),
+                });
+            }
+            Ok(EntityRecord {
+                schema_id: "units".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([
+                    ("rank".into(), FieldValue::U8(rom[0xC0].clamp(1, 99))),
+                    (
+                        "power".into(),
+                        FieldValue::ScaledInt(ScaledIntValue {
+                            display: Some(0),
+                            raw: Some(0),
+                        }),
+                    ),
+                ]),
+            })
+        }
+
+        fn stage_edit(
+            &self,
+            _rom: &[u8],
+            edit: &StagedEdit,
+        ) -> Result<Vec<BytePatch>, AdapterError> {
+            let mut patches = Vec::new();
+            if let Some(FieldValue::U8(v)) = edit.changes.get("rank") {
+                patches.push(BytePatch {
+                    offset: 0xC0,
+                    bytes: vec![*v],
+                });
+            }
+            if let Some(FieldValue::ScaledInt(v)) = edit.changes.get("power") {
+                patches.push(BytePatch {
+                    offset: 0xC1,
+                    bytes: vec![v.display.unwrap_or(0) as u8],
+                });
+            }
+            Ok(patches)
+        }
+    }
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "cartridge-field-unknown-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).expect("create temp dir");
+    let dir = TempDir(path);
+
+    let store = ProjectStore::open_unchecked(&dir.0).expect("open store");
+    let events = EventBus::default();
+    let writer = ProjectWriter::spawn(store, events.clone()).expect("spawn writer");
+    let rom = build_homebrew_rom();
+    writer
+        .create_project("p1", "Strict", &rom)
+        .await
+        .expect("create project");
+
+    let mut reg = CommandRegistry::new();
+    let platform: Arc<dyn PlatformAdapter> = Arc::new(GbaPlatformAdapter::new());
+    let catalog = AdapterCatalog::new(vec![Arc::new(StrictFieldAdapter::new())]);
+    register_entity_commands(&mut reg, platform, catalog).expect("register entities");
+
+    let ctx = CommandContext {
+        caller: CallerKind::McpAgent {
+            client_id: "contract-agent".into(),
+        },
+        active_capabilities: BTreeSet::new(),
+        writer,
+        events,
+    };
+
+    for (idx, (field, bad_value)) in [
+        ("rank", json!({"kind": "u8", "value": 10, "extra": true})),
+        (
+            "power",
+            json!({"kind": "scaled_int", "value": {"display": 5}, "extra": true}),
+        ),
+        (
+            "power",
+            json!({"kind": "scaled_int", "value": {"display": 5, "extra": true}}),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let preview = reg
+            .dispatch(
+                "change_preview",
+                json!({
+                    "project_id": "p1",
+                    "edits": [{"schema_id": "units", "entity_id": "0", "fields": {field: bad_value}}]
+                }),
+                &ctx,
+            )
+            .await
+            .expect("change_preview responds per record");
+        assert!(
+            preview["records"][0]["error"].is_string(),
+            "case {idx} ({field}): change_preview must refuse unknown keys"
+        );
+        assert_eq!(
+            preview["records"][0]["after"],
+            Value::Null,
+            "case {idx} ({field}): refused edit must have null after"
+        );
+
+        let err = reg
+            .dispatch(
+                "entity_propose",
+                json!({
+                    "project_id": "p1",
+                    "request_id": format!("req-{idx}"),
+                    "expected_revision": 0,
+                    "schema_id": "units",
+                    "entity_id": "0",
+                    "fields": {field: bad_value}
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("entity_propose must reject unknown keys on FieldValue/ScaledIntValue");
+        assert_eq!(err.code(), "INVALID_PARAMS", "case {idx} ({field})");
+    }
+}

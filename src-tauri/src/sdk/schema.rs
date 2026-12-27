@@ -252,7 +252,12 @@ impl TryFrom<RawScaledIntValue> for ScaledIntValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+#[serde(
+    tag = "kind",
+    content = "value",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
 pub enum FieldValue {
     U8(u8),
     U16(u16),

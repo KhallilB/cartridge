@@ -1418,6 +1418,8 @@ pub(crate) mod tests {
 
     impl NamesFixtureAdapter {
         fn new() -> Self {
+            use crate::sdk::{FieldConstraints, FieldDescriptor, FieldDisplay, FieldType};
+
             let mut entries = vec![
                 NameEntry {
                     value: 0,
@@ -1439,8 +1441,13 @@ pub(crate) mod tests {
                     name: "Amber Staff".into(),
                     detail: Some("Arcane · 65".into()),
                 },
+                NameEntry {
+                    value: 4,
+                    name: "Éclair Staff".into(),
+                    detail: Some("Über · 75".into()),
+                },
             ];
-            for idx in 4..60u32 {
+            for idx in 5..210u32 {
                 entries.push(NameEntry {
                     value: idx,
                     name: format!("Gear {idx}"),
@@ -1448,7 +1455,20 @@ pub(crate) mod tests {
                 });
             }
             Self {
-                schemas: Vec::new(),
+                schemas: vec![EntitySchema {
+                    id: "items".into(),
+                    label: "Items".into(),
+                    fields: vec![FieldDescriptor {
+                        name: "tier".into(),
+                        label: "Tier".into(),
+                        field_type: FieldType::U8,
+                        constraints: FieldConstraints::default(),
+                        display: FieldDisplay::default(),
+                    }],
+                    operations: Vec::new(),
+                    creation_template: None,
+                    members: None,
+                }],
                 entries,
             }
         }
@@ -1476,16 +1496,34 @@ pub(crate) mod tests {
             _rom: &[u8],
             schema_id: &str,
         ) -> Result<Vec<EntitySummary>, AdapterError> {
-            Err(AdapterError::UnknownSchema(schema_id.into()))
+            if schema_id == "items" {
+                Ok(vec![EntitySummary {
+                    id: "0".into(),
+                    label: "Iron Blade".into(),
+                }])
+            } else {
+                Err(AdapterError::UnknownSchema(schema_id.into()))
+            }
         }
 
         fn read_entity(
             &self,
             _rom: &[u8],
             schema_id: &str,
-            _id: &EntityId,
+            id: &EntityId,
         ) -> Result<EntityRecord, AdapterError> {
-            Err(AdapterError::UnknownSchema(schema_id.into()))
+            if schema_id == "items" && id.as_str() == "0" {
+                Ok(EntityRecord {
+                    schema_id: "items".into(),
+                    id: "0".into(),
+                    fields: BTreeMap::from([("tier".into(), FieldValue::U8(1))]),
+                })
+            } else {
+                Err(AdapterError::UnknownEntity {
+                    schema_id: schema_id.into(),
+                    id: id.clone(),
+                })
+            }
         }
 
         fn stage_edit(
@@ -1503,6 +1541,38 @@ pub(crate) mod tests {
                 Err(AdapterError::UnknownNameList(list.into()))
             }
         }
+    }
+
+    #[tokio::test]
+    async fn entity_get_omits_empty_availability_and_derived_keys() {
+        let dir = TempDir::new("get-omits-empty");
+        let rom = crate::homebrew_fixture::build_homebrew_rom();
+        let (reg, ctx) = build_runtime(&dir.0, Arc::new(NamesFixtureAdapter::new()));
+        ctx.writer
+            .create_project("p1", "Names", &rom)
+            .await
+            .expect("create project");
+
+        let raw = reg
+            .dispatch(
+                "entity_get",
+                json!({"project_id": "p1", "schema_id": "items", "entity_id": "0"}),
+                &ctx,
+            )
+            .await
+            .expect("entity_get");
+        let obj = raw.as_object().expect("entity_get JSON object");
+        assert!(
+            !obj.contains_key("availability"),
+            "empty availability must be omitted from JSON: {raw}"
+        );
+        assert!(
+            !obj.contains_key("derived"),
+            "empty derived must be omitted from JSON: {raw}"
+        );
+        let parsed: EntityGetResponse = serde_json::from_value(raw).expect("parse entity_get");
+        assert!(parsed.availability.is_empty());
+        assert!(parsed.derived.is_empty());
     }
 
     #[tokio::test]
@@ -1608,10 +1678,10 @@ pub(crate) mod tests {
         )
         .expect("parse entity_names");
 
-        assert_eq!(resp.names.len(), 60);
-        assert_eq!(resp.total, 60);
+        assert_eq!(resp.names.len(), 210);
+        assert_eq!(resp.total, 210);
         assert_eq!(resp.offset, 0);
-        assert_eq!(resp.limit, 60);
+        assert_eq!(resp.limit, 210);
         assert!(!resp.truncated);
         assert_eq!(resp.next_offset, None);
         assert_eq!(resp.names[1].name, "Frost Lance");
@@ -1646,6 +1716,51 @@ pub(crate) mod tests {
         assert_eq!(by_name.next_offset, None);
         assert_eq!(by_name.names[0].name, "Frost Lance");
         assert_eq!(by_name.names[0].detail.as_deref(), Some("Heavy · 90"));
+
+        // Trimmed whitespace query and Unicode case folding against name and detail.
+        let trimmed: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "  heavy  "}),
+                &ctx,
+            )
+            .await
+            .expect("trimmed"),
+        )
+        .expect("parse trimmed");
+        assert_eq!(trimmed.total, 2);
+
+        for unicode_q in ["éclair", "ÉCLAIR", "über", "ÜBER"] {
+            let folded: EntityNamesResponse = serde_json::from_value(
+                reg.dispatch(
+                    "entity_names",
+                    json!({"project_id": "p1", "list": "gear", "query": unicode_q}),
+                    &ctx,
+                )
+                .await
+                .expect("unicode query"),
+            )
+            .expect("parse unicode query");
+            assert_eq!(folded.total, 1, "query {unicode_q}");
+            assert_eq!(folded.names[0].name, "Éclair Staff", "query {unicode_q}");
+        }
+
+        // Whitespace-only query falls back to matching all entries with DEFAULT_ENTITY_NAMES_LIMIT.
+        let blank: EntityNamesResponse = serde_json::from_value(
+            reg.dispatch(
+                "entity_names",
+                json!({"project_id": "p1", "list": "gear", "query": "   "}),
+                &ctx,
+            )
+            .await
+            .expect("blank query"),
+        )
+        .expect("parse blank query");
+        assert_eq!(blank.total, 210);
+        assert_eq!(blank.limit, DEFAULT_ENTITY_NAMES_LIMIT);
+        assert_eq!(blank.names.len(), DEFAULT_ENTITY_NAMES_LIMIT);
+        assert!(blank.truncated);
+        assert_eq!(blank.next_offset, Some(DEFAULT_ENTITY_NAMES_LIMIT));
 
         // Substring match against detail (case-insensitive) + pagination.
         let page1: EntityNamesResponse = serde_json::from_value(
@@ -1695,29 +1810,48 @@ pub(crate) mod tests {
             .expect("default page"),
         )
         .expect("parse default page");
-        assert_eq!(default_page.total, 60);
+        assert_eq!(default_page.total, 210);
         assert_eq!(default_page.limit, DEFAULT_ENTITY_NAMES_LIMIT);
         assert_eq!(default_page.names.len(), DEFAULT_ENTITY_NAMES_LIMIT);
         assert!(default_page.truncated);
         assert_eq!(default_page.next_offset, Some(DEFAULT_ENTITY_NAMES_LIMIT));
 
-        // Offset past total returns empty slice cleanly without panicking.
-        let past_end: EntityNamesResponse = serde_json::from_value(
+        // Exact boundary limit == MAX_ENTITY_NAMES_LIMIT (200) succeeds.
+        let max_page: EntityNamesResponse = serde_json::from_value(
             reg.dispatch(
                 "entity_names",
-                json!({"project_id": "p1", "list": "gear", "offset": 999, "limit": 10}),
+                json!({"project_id": "p1", "list": "gear", "limit": MAX_ENTITY_NAMES_LIMIT}),
                 &ctx,
             )
             .await
-            .expect("past end"),
+            .expect("max limit page"),
         )
-        .expect("parse past end");
-        assert_eq!(past_end.total, 60);
-        assert_eq!(past_end.offset, 999);
-        assert_eq!(past_end.limit, 10);
-        assert!(past_end.names.is_empty());
-        assert!(!past_end.truncated);
-        assert_eq!(past_end.next_offset, None);
+        .expect("parse max limit page");
+        assert_eq!(max_page.total, 210);
+        assert_eq!(max_page.limit, MAX_ENTITY_NAMES_LIMIT);
+        assert_eq!(max_page.names.len(), MAX_ENTITY_NAMES_LIMIT);
+        assert!(max_page.truncated);
+        assert_eq!(max_page.next_offset, Some(MAX_ENTITY_NAMES_LIMIT));
+
+        // Exact offset == total and offset > total return empty slices cleanly without panicking.
+        for offset in [210usize, 999] {
+            let past_end: EntityNamesResponse = serde_json::from_value(
+                reg.dispatch(
+                    "entity_names",
+                    json!({"project_id": "p1", "list": "gear", "offset": offset, "limit": 10}),
+                    &ctx,
+                )
+                .await
+                .expect("past end"),
+            )
+            .expect("parse past end");
+            assert_eq!(past_end.total, 210, "offset {offset}");
+            assert_eq!(past_end.offset, offset);
+            assert_eq!(past_end.limit, 10);
+            assert!(past_end.names.is_empty(), "offset {offset}");
+            assert!(!past_end.truncated, "offset {offset}");
+            assert_eq!(past_end.next_offset, None, "offset {offset}");
+        }
     }
 
     #[tokio::test]

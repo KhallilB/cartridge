@@ -24,17 +24,21 @@ It has the five things every adapter needs:
 
 ## Then add what the game has
 
-Everything here is optional, and each part works without the others. [`boats.rs`](../src-tauri/tests/made_up/boats.rs) has names, a title, pictures 32 dots wide and 48 tall, members and notes, and [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) takes it from names to an approved change. [`guild.rs`](../src-tauri/tests/made_up/guild.rs) has stats instead of a team, some below zero. Emerald's profile has limits and groups too.
+Everything here is optional, and each part works without the others. [`boats.rs`](../src-tauri/tests/made_up/boats.rs) has names, a title, pictures 32 dots wide and 48 tall, members and notes, and [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) takes it from names to an approved change. [`guild.rs`](../src-tauri/tests/made_up/guild.rs) has stats instead of a team, some below zero. [`crew.rs`](../src-tauri/tests/made_up/crew.rs) adds repeating members with `MemberSchema`, gear slots, scaled numbers, a bitset, a gapless skills list with details, worked-out readiness, unavailable states, and a growable crew. [`racing.rs`](../src-tauri/tests/made_up/racing.rs) has no team or stats screen at all: a driver and car with an ordered parts list, negative `I8`/`I16`/`I32` handling numbers, a 16-bit bitfield flag, and worked-out lap balance. Emerald's profile has limits and groups too.
 
 | Give this | A person sees | Without it |
 | --- | --- | --- |
 | Names: `name_list`, and `names` on the value | Words to choose from, such as "Warm" | The number |
+| Name details: `detail` on `NameEntry` | Secondary text in pickers, and searchable via `entity_names` `query` | The name alone |
 | Title: `outcome.main.title` in `view_entity` | Now and After, headed by the title | With `outcome` but a blank title, the record's name in the list. With no `outcome`, only the values, each with its old value beside the new one |
 | Picture: `picture`, and `outcome.main.picture` | The picture in Now and After. Any size works | The title alone |
 | Members: `outcome.members` | A team side by side when they have pictures. One line for each when they don't | The title and picture alone |
+| Repeating members: `members` (`MemberSchema`) on `EntitySchema`, `member_group`, and `OutcomePiece.summary` | One open member at a time when a member has more than two values, lists, derived values, or unavailable fields, with sub-groups in `groups` order and a one-line `summary` when closed | Flat rows grouped by member |
 | Notes: `notes` | A sentence under the value it is about, and a button if it makes an offer | Nothing |
 | Limits: `limits` in `view_entity` | A tighter range for this record, and why | The range in `constraints` |
 | Groups: `group` and `short_label` on the value | Values under headings, with shorter labels | One list with full labels |
+| Availability: `availability` (`FieldAvailability`) in `view_entity` | Muted matte-stone rows with your plain `reason` for `CanBeStored` or `NotStored` values; edits are refused | Every present value is treated as `Stored` |
+| Worked-out values: `derived` (`DerivedValue`) in `view_entity` | A quiet matte-stone block that updates live in Now and After, with `decided_by` (`ValueOrigin`) links | Nothing |
 
 If a name or picture can't be read, leave that one out. The record still opens.
 
@@ -42,16 +46,19 @@ If a name or picture can't be read, leave that one out. The record still opens.
 
 | In the game | Use |
 | --- | --- |
-| A number | `U8`, `U16` or `U32`. `I8` or `I16` if it can go below zero, as a bonus of -5 does |
+| A number | `U8`, `U16` or `U32`. `I8`, `I16` or `I32` if it can go below zero, as a bonus of -5 or a suspension offset of -42,000 does |
 | A number that stands for something | The same, with `names` on the value. Names are for numbers from 0 up |
-| Yes or no | `Bool`. Each flag in a byte of flags is a value of its own |
+| A number on a wider stored scale | `ScaledInt` (`storage`, `raw_max`, `display_max`). Read both `raw` and `display` (`None` if `raw > raw_max`); callers send `display` and unchanged raw bytes stay untouched |
+| Yes or no | `Bool`. Each flag in a byte or 16/32-bit word is a value of its own |
+| Several flags in one word | `Bitset` (`bits`, with optional `min_selected` and `max_selected`). Undeclared bits stay untouched |
+| An ordered list of choices or numbers | `List` (`item_type`, `item_constraints`, `min_len`, `max_len`, plus optional `empty_value`, `gapless`, `unique`). Nested lists aren't allowed |
 | One of a few words | `Enum` |
 | Words | `Text` |
 | An address, or bytes nobody has worked out | `Pointer` or `Bytes` |
 
 Give every number a `min` and `max`. Cartridge checks them for people and agents before `stage_edit` sees the value. A number with `names` stops at its list's last entry, or the game would read past its own list. Set `readonly` on a value nobody should change, and Cartridge refuses to change it. If a record sets its own range in `limits`, Cartridge checks that one instead, as the record is saved. A change that would loosen a limit doesn't loosen it for the other values changed with it, and one that would tighten a limit tightens it for them. A value the record already holds is never out of range, but a change that only puts such values back is refused, as it changes nothing.
 
-**Two values in one byte.** `stage_edit` gets every change to a record at once. Start from the byte in the game, put each change into it, and return one patch. Two patches for one byte would lose a change.
+**Two values in one byte or word.** `stage_edit` gets every change to a record at once. Start from the byte or 16/32-bit word in the game, put each change into it, and return one patch (as `racing.rs` does for its 16-bit flags word). Two patches for one byte would lose a change.
 
 **Values that only make sense together.** Offer one value with a name for each choice that works, such as "Copper hook, 28 days", and write all of its bytes. Don't leave people to find the pairs that crash the game.
 
@@ -63,8 +70,16 @@ Give every number a `min` and `max`. Cartridge checks them for people and agents
 - **A main piece with two or more details** shows them as facts too.
 - **`label`** on a detail says what its text is about: `label` "Pace", `text` "35". Use it whenever the text means little alone. "Lasts 28 days" needs none. Leave it out of a stat's first detail, as its title already says it.
 - **`field`** on a part is the value that pressing it opens. It is also how Now and After are matched, so give it whenever one value is behind the part. A label is used next, then its place. A stat's title can leave `field` out or give the same one as its first detail. With a different one, the title counts as a value of its own, as the name of a team's member can be.
-- **`names` in the same view** holds the name of each named value in the record. Return it as well as `name_list`: agents and suggestions read it.
+- **`names` in the same view** holds the name of each named value in the record (for a named `List`, join the chosen names with `", "`). Return it as well as `name_list`: agents and suggestions read it.
 - **`notes`** gets the game with the change already made. What was there before is only in the `before` record.
+
+## Repeating members, honest states, and worked-out values
+
+- **Repeating members (`MemberSchema`).** Put `members` on `EntitySchema` with `label`, `item_label`, `min_count`, `max_count`, optional `count_field`, and `groups` in the order you want sub-groups shown. Give each member field its `member` index and `member_group`. Simple 1–2 value members stay flat; richer members automatically use a one-open-at-a-time accordion.
+- **Three honest states (`FieldAvailability`).** Omit stored fields from `RecordView.availability` (they default to `Stored`). Report a field the game supports but this record's layout doesn't store yet as `CanBeStored { reason, enable_action }`, and a value the binary format never stores as `NotStored { reason }`. Screens draw both on matte stone, and previews and proposals refuse edits to them with your `reason`.
+- **Worked-out values (`DerivedValue`).** Return computed facts in `RecordView.derived` with a stable `id`, `label`, `value`, optional `items`, optional `member` and `group`, plain `reason`, and `decided_by` origins (`ValueOrigin::Field` to focus a field on this record, or `ValueOrigin::Record` to jump to another record). Because `view_entity` runs on both the old and new bytes, worked-out values update live in Now and After.
+
+Both [`crew.rs`](../src-tauri/tests/made_up/crew.rs) and [`racing.rs`](../src-tauri/tests/made_up/racing.rs) exercise these contracts end to end in [`adding_a_game.rs`](../src-tauri/tests/adding_a_game.rs) and [`otherGames.test.tsx`](../src/outcome/otherGames.test.tsx).
 
 ## Say where values are stored
 

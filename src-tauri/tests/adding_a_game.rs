@@ -2,10 +2,14 @@
 
 #[path = "made_up/boats.rs"]
 mod boats;
+#[path = "made_up/crew.rs"]
+mod crew;
 #[path = "made_up/guild.rs"]
 mod guild;
 #[path = "made_up/market.rs"]
 mod market;
+#[path = "made_up/racing.rs"]
+mod racing;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -29,8 +33,13 @@ use tauri::test::{mock_builder, mock_context, noop_assets};
 use tauri::Manager;
 
 use boats::{boat_rom, BoatAdapter};
+use crew::{crew_rom, CrewAdapter, MORALE_REASON, SLOT0_CERTS_AT, SPARE_GEAR_REASON};
 use guild::{guild_rom, GuildAdapter, COINS_AT};
 use market::{market_rom, MarketAdapter, PRICES_AT};
+use racing::{
+    racing_rom, RacingAdapter, FLAGS_AT, INITIAL_FLAGS, PIT_LIMITER_BIT, TRACK_GRIP_REASON,
+    WET_MAP_BIT,
+};
 
 struct Studio {
     dir: PathBuf,
@@ -384,4 +393,446 @@ async fn bytes_that_add_a_value_people_can_edit_are_refused_by_name() {
     });
     let suggestion = studio.call("entity_propose", price).await;
     assert_eq!(suggestion["status"], "pending");
+}
+
+#[tokio::test]
+async fn crew_game_runs_declared_members_derived_values_and_three_states_end_to_end() {
+    let rom = crew_rom();
+    let studio = Studio::open("crew", &rom, Arc::new(CrewAdapter::new())).await;
+
+    // 1. match_rom -> project_get + entity_schemas
+    let snapshot = studio.call("project_get", json!({})).await;
+    let caps = snapshot["capabilities"].as_array().expect("capabilities");
+    for kind in ["entity_read", "entity_edit"] {
+        assert!(
+            caps.iter()
+                .any(|c| c["kind"] == kind && c["available"] == true),
+            "expected capability {kind}"
+        );
+    }
+
+    let schemas = studio.call("entity_schemas", json!({})).await;
+    assert_eq!(schemas["profile_id"], "crew");
+    let schema = &schemas["schemas"][0];
+    assert_eq!(schema["id"], "vessels");
+    assert_eq!(schema["members"]["label"], "Crew");
+    assert_eq!(schema["members"]["count_field"], "crew_count");
+    assert_eq!(
+        schema["members"]["groups"],
+        json!(["Basics", "Skills", "Gear", "Training"])
+    );
+
+    // 2. list_entities via entity_search
+    let listed = studio
+        .call("entity_search", json!({"schema_id": "vessels"}))
+        .await;
+    assert_eq!(listed["items"][0]["id"], "0");
+    assert_eq!(listed["items"][0]["label"], "Kestrel");
+
+    // 3. entity_get checks availability & derived values
+    let got = studio
+        .call(
+            "entity_get",
+            json!({"schema_id": "vessels", "entity_id": "0"}),
+        )
+        .await;
+    assert_eq!(got["names"]["leader"], "Captain Vance");
+    assert_eq!(got["names"]["crew_0_gear"], "Brass Compass");
+    assert_eq!(got["names"]["crew_0_skills"], "Grapple, Patch Hull");
+    // Undeclared upper bits in the certs byte are masked out on read.
+    assert_eq!(got["record"]["fields"]["crew_0_certs"]["value"], 0b0011);
+    assert_eq!(
+        got["availability"]["crew_0_spare_gear"],
+        json!({"state": "can_be_stored", "reason": SPARE_GEAR_REASON})
+    );
+    assert_eq!(
+        got["availability"]["crew_0_morale"],
+        json!({"state": "not_stored", "reason": MORALE_REASON})
+    );
+    assert_eq!(got["derived"][0]["id"], "crew_0_readiness");
+    assert_eq!(got["derived"][0]["value"], "36");
+    assert_eq!(got["derived"][1]["id"], "crew_1_readiness");
+    assert_eq!(got["derived"][1]["value"], "43");
+    assert_eq!(
+        got["derived"][0]["decided_by"][0],
+        json!({"kind": "field", "field": "leader", "label": "Leader"})
+    );
+
+    // 4. entity_names returns NameEntry.detail and filters on detail via query
+    let repair_skills = studio
+        .call("entity_names", json!({"list": "skills", "query": "Repair"}))
+        .await;
+    assert_eq!(repair_skills["total"], 1);
+    assert_eq!(
+        repair_skills["names"][0],
+        json!({"value": 2, "name": "Patch Hull", "detail": "Repair · Power 0"})
+    );
+    let power_skills = studio
+        .call(
+            "entity_names",
+            json!({"list": "skills", "query": "Power 95"}),
+        )
+        .await;
+    assert_eq!(power_skills["names"][0]["name"], "Full Steam");
+
+    // 5. Refusing CanBeStored, NotStored, gapless list violation, and bitset min_selected
+    for (field, value, expected) in [
+        (
+            "crew_0_spare_gear",
+            json!({"kind": "u8", "value": 2}),
+            format!("Member 1 spare gear: {SPARE_GEAR_REASON}"),
+        ),
+        (
+            "crew_0_morale",
+            json!({"kind": "u8", "value": 5}),
+            format!("Member 1 morale: {MORALE_REASON}"),
+        ),
+        (
+            "crew_0_skills",
+            json!({"kind": "list", "value": [{"kind": "u16", "value": 0}, {"kind": "u16", "value": 1}]}),
+            "Member 1 skills: can't leave an empty slot before another entry".into(),
+        ),
+        (
+            "crew_0_certs",
+            json!({"kind": "bitset", "value": 0}),
+            "Member 1 certifications: select at least 1".into(),
+        ),
+    ] {
+        let bad = json!({"schema_id": "vessels", "entity_id": "0", "fields": {field: value}});
+        let shown = studio.call("change_preview", json!({"edits": [bad]})).await;
+        assert_eq!(shown["records"][0]["after"], Value::Null);
+        assert_eq!(shown["records"][0]["error"], expected);
+
+        let prop = json!({
+            "project_id": "p1", "request_id": format!("bad-{field}"), "expected_revision": 0,
+            "schema_id": "vessels", "entity_id": "0", "fields": {field: value}
+        });
+        let err = studio
+            .registry
+            .dispatch("entity_propose", prop, &studio.person)
+            .await
+            .expect_err("unavailable or invalid edit must be refused")
+            .to_string();
+        assert_eq!(err, expected);
+    }
+
+    // ScaledInt no-churn: display 12 alone is a no-op against raw 100, and alongside another edit raw 100 is preserved.
+    let noop_scaled = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{
+                "schema_id": "vessels",
+                "entity_id": "0",
+                "fields": {"crew_0_proficiency": {"kind": "scaled_int", "value": {"display": 12}}}
+            }]}),
+        )
+        .await;
+    assert_eq!(noop_scaled["records"][0]["error"], "This changes nothing");
+    let keep_raw = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{
+                "schema_id": "vessels",
+                "entity_id": "0",
+                "fields": {
+                    "leader": {"kind": "u8", "value": 1},
+                    "crew_0_proficiency": {"kind": "scaled_int", "value": {"display": 12}}
+                }
+            }]}),
+        )
+        .await;
+    assert_eq!(keep_raw["records"][0]["error"], Value::Null);
+    assert_eq!(
+        keep_raw["records"][0]["after"]["record"]["fields"]["crew_0_proficiency"]["value"]["raw"],
+        100
+    );
+
+    // Wrong variant on a newly grown slot surfaces TypeMismatch guidance, not UnknownField.
+    let bad_new_slot = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{
+                "schema_id": "vessels",
+                "entity_id": "0",
+                "fields": {
+                    "crew_count": {"kind": "u8", "value": 3},
+                    "crew_2_role": {"kind": "bool", "value": true}
+                }
+            }]}),
+        )
+        .await;
+    assert!(
+        bad_new_slot["records"][0]["error"]
+            .as_str()
+            .is_some_and(|e| e.starts_with("Member 3 role: send crew_2_role as")),
+        "expected TypeMismatch guidance, got {:?}",
+        bad_new_slot["records"][0]["error"]
+    );
+
+    // 6. change_preview: edit scaled int, bitset, gapless skills, gear, leader, and grow crew_count 2 -> 3
+    let fields = json!({
+        "leader": {"kind": "u8", "value": 1},
+        "crew_count": {"kind": "u8", "value": 3},
+        "crew_0_gear": {"kind": "u8", "value": 4},
+        "crew_0_proficiency": {"kind": "scaled_int", "value": {"display": 24}},
+        "crew_0_certs": {"kind": "bitset", "value": 0b1011},
+        "crew_0_skills": {"kind": "list", "value": [
+            {"kind": "u16", "value": 6},
+            {"kind": "u16", "value": 3},
+            {"kind": "u16", "value": 1}
+        ]},
+        "crew_2_role": {"kind": "u8", "value": 3},
+        "crew_2_gear": {"kind": "u8", "value": 3},
+        "crew_2_proficiency": {"kind": "scaled_int", "value": {"display": 10}},
+        "crew_2_certs": {"kind": "bitset", "value": 0b1001},
+        "crew_2_skills": {"kind": "list", "value": [
+            {"kind": "u16", "value": 2},
+            {"kind": "u16", "value": 6}
+        ]}
+    });
+    let preview = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{"schema_id": "vessels", "entity_id": "0", "fields": fields}]}),
+        )
+        .await;
+    let shown = &preview["records"][0];
+    assert_eq!(shown["error"], Value::Null);
+    assert_eq!(shown["before"]["derived"][0]["value"], "36");
+    assert_eq!(shown["after"]["derived"][0]["value"], "65");
+    assert_eq!(shown["before"]["derived"][1]["value"], "43");
+    assert_eq!(shown["after"]["derived"][1]["value"], "49");
+    assert_eq!(shown["after"]["derived"][2]["id"], "crew_2_readiness");
+    assert_eq!(shown["after"]["derived"][2]["value"], "41");
+    assert_eq!(
+        shown["after"]["names"]["crew_0_skills"],
+        "Full Steam, Flare Shot, Grapple"
+    );
+
+    // 7. entity_propose -> changes_commit
+    let proposal = studio
+        .call(
+            "entity_propose",
+            json!({
+                "request_id": "crew-edit-1",
+                "expected_revision": 0,
+                "schema_id": "vessels",
+                "entity_id": "0",
+                "fields": fields
+            }),
+        )
+        .await;
+    assert_eq!(proposal["status"], "pending");
+    studio
+        .call("changes_commit", json!({"proposal_id": proposal["id"]}))
+        .await;
+
+    let saved = studio
+        .call(
+            "entity_get",
+            json!({"schema_id": "vessels", "entity_id": "0"}),
+        )
+        .await;
+    assert_eq!(saved["rev"], 1);
+    assert_eq!(saved["record"], shown["after"]["record"]);
+    assert_eq!(saved["derived"], shown["after"]["derived"]);
+    // Undeclared upper bits (0xA0) in slot 0's certs byte stay untouched after write.
+    let (_, _, saved_crew_rom, _) = studio
+        .person
+        .writer
+        .read_project_revision("p1", None)
+        .await
+        .expect("saved crew rom");
+    assert_eq!(saved_crew_rom[SLOT0_CERTS_AT], 0b1010_1011);
+
+    // 8. rom_diff proves locate_fields names every changed field with empty unnamed list
+    let diff = studio
+        .call("rom_diff", json!({"from_rev": 0, "to_rev": 1}))
+        .await;
+    let field_diff = &diff["fields"];
+    assert_eq!(field_diff["status"], "available");
+    assert_eq!(field_diff["unnamed"], json!([]));
+    let changed_fields: BTreeSet<String> = field_diff["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .map(|c| c["field"].as_str().expect("field").to_owned())
+        .collect();
+    let expected_fields: BTreeSet<String> = [
+        "leader",
+        "crew_count",
+        "crew_0_gear",
+        "crew_0_proficiency",
+        "crew_0_certs",
+        "crew_0_skills",
+        "crew_2_role",
+        "crew_2_gear",
+        "crew_2_proficiency",
+        "crew_2_certs",
+        "crew_2_skills",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(changed_fields, expected_fields);
+}
+
+#[tokio::test]
+async fn racing_game_runs_non_rpg_parts_signed_handling_bitfield_and_derived_balance_end_to_end() {
+    let rom = racing_rom();
+    let studio = Studio::open("racing", &rom, Arc::new(RacingAdapter::new())).await;
+
+    // 1. match_rom -> entity_schemas (no members, no RPG stats screen)
+    let schemas = studio.call("entity_schemas", json!({})).await;
+    assert_eq!(schemas["profile_id"], "racing");
+    let schema = &schemas["schemas"][0];
+    assert_eq!(schema["id"], "entries");
+    assert_eq!(schema.get("members"), None);
+
+    // 2. list_entities via entity_search
+    let listed = studio
+        .call("entity_search", json!({"schema_id": "entries"}))
+        .await;
+    assert_eq!(listed["items"][0]["label"], "Sora Lind — Falcon GT");
+
+    // 3. entity_get checks negative i8/i16/i32, 16-bit bitfield bool, NotStored, and derived lap balance
+    let got = studio
+        .call(
+            "entity_get",
+            json!({"schema_id": "entries", "entity_id": "0"}),
+        )
+        .await;
+    assert_eq!(got["record"]["fields"]["camber"]["value"], -4);
+    assert_eq!(got["record"]["fields"]["aero_bias"]["value"], -120);
+    assert_eq!(
+        got["record"]["fields"]["suspension_offset"]["value"],
+        -42_000
+    );
+    assert_eq!(got["record"]["fields"]["pit_limiter"]["value"], false);
+    assert_eq!(got["names"]["parts"], "Soft Slicks, Roll Cage");
+    assert_eq!(
+        got["availability"]["track_grip"],
+        json!({"state": "not_stored", "reason": TRACK_GRIP_REASON})
+    );
+    assert_eq!(got["derived"][0]["id"], "lap_balance");
+    assert_eq!(got["derived"][0]["value"], "-49 (Oversteer)");
+
+    // 4. entity_names filters parts by NameEntry.detail metadata
+    let light_parts = studio
+        .call(
+            "entity_names",
+            json!({"list": "parts", "query": "Weight -6"}),
+        )
+        .await;
+    assert_eq!(light_parts["total"], 1);
+    assert_eq!(
+        light_parts["names"][0],
+        json!({"value": 3, "name": "Light Flywheel", "detail": "Grip +4 · Weight -6"})
+    );
+
+    // 5. NotStored field refusal
+    let bad = json!({
+        "schema_id": "entries", "entity_id": "0",
+        "fields": {"track_grip": {"kind": "u8", "value": 80}}
+    });
+    let shown_bad = studio.call("change_preview", json!({"edits": [bad]})).await;
+    let expected_err = format!("Track grip: {TRACK_GRIP_REASON}");
+    assert_eq!(shown_bad["records"][0]["error"], expected_err);
+    let err = studio
+        .registry
+        .dispatch(
+            "entity_propose",
+            json!({
+                "project_id": "p1", "request_id": "bad-grip", "expected_revision": 0,
+                "schema_id": "entries", "entity_id": "0",
+                "fields": {"track_grip": {"kind": "u8", "value": 80}}
+            }),
+            &studio.person,
+        )
+        .await
+        .expect_err("NotStored edit must be refused")
+        .to_string();
+    assert_eq!(err, expected_err);
+
+    // 6. change_preview: parts list, negative i8/i16/i32, two 16-bit bitfield bools -> live derived lap balance
+    let fields = json!({
+        "parts": {"kind": "list", "value": [
+            {"kind": "u16", "value": 3},
+            {"kind": "u16", "value": 1},
+            {"kind": "u16", "value": 2}
+        ]},
+        "camber": {"kind": "i8", "value": -2},
+        "aero_bias": {"kind": "i16", "value": -50},
+        "suspension_offset": {"kind": "i32", "value": -12_000},
+        "pit_limiter": {"kind": "bool", "value": true},
+        "wet_map": {"kind": "bool", "value": true}
+    });
+    let preview = studio
+        .call(
+            "change_preview",
+            json!({"edits": [{"schema_id": "entries", "entity_id": "0", "fields": fields}]}),
+        )
+        .await;
+    let shown = &preview["records"][0];
+    assert_eq!(shown["error"], Value::Null);
+    assert_eq!(shown["before"]["derived"][0]["value"], "-49 (Oversteer)");
+    assert_eq!(shown["after"]["derived"][0]["value"], "+1 (Balanced)");
+    assert_eq!(
+        shown["after"]["names"]["parts"],
+        "Light Flywheel, Soft Slicks, Carbon Wing"
+    );
+
+    // 7. entity_propose -> changes_commit + verify 16-bit flags word preserves untouched bits
+    let proposal = studio
+        .call(
+            "entity_propose",
+            json!({
+                "request_id": "racing-edit-1",
+                "expected_revision": 0,
+                "schema_id": "entries",
+                "entity_id": "0",
+                "fields": fields
+            }),
+        )
+        .await;
+    assert_eq!(proposal["status"], "pending");
+    studio
+        .call("changes_commit", json!({"proposal_id": proposal["id"]}))
+        .await;
+
+    let (_, rev, saved_rom, _) = studio
+        .person
+        .writer
+        .read_project_revision("p1", None)
+        .await
+        .expect("saved version");
+    assert_eq!(rev, 1);
+    let saved_flags = u16::from_le_bytes([saved_rom[FLAGS_AT], saved_rom[FLAGS_AT + 1]]);
+    assert_eq!(saved_flags, INITIAL_FLAGS | PIT_LIMITER_BIT | WET_MAP_BIT);
+
+    // 8. rom_diff proves locate_fields names every changed field with empty unnamed list
+    let diff = studio
+        .call("rom_diff", json!({"from_rev": 0, "to_rev": 1}))
+        .await;
+    let field_diff = &diff["fields"];
+    assert_eq!(field_diff["status"], "available");
+    assert_eq!(field_diff["unnamed"], json!([]));
+    let changed_fields: BTreeSet<String> = field_diff["changes"]
+        .as_array()
+        .expect("changes")
+        .iter()
+        .map(|c| c["field"].as_str().expect("field").to_owned())
+        .collect();
+    let expected_fields: BTreeSet<String> = [
+        "parts",
+        "camber",
+        "aero_bias",
+        "suspension_offset",
+        "pit_limiter",
+        "wet_map",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(changed_fields, expected_fields);
 }

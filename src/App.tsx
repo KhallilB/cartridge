@@ -407,11 +407,11 @@ export function App({
   }, [isMapShown, heldMap]);
   const reviewed = useMapState(heldMap.store, (map) => map.review?.proposalId ?? null);
   const isPointing = useMapState(heldMap.store, (map) => map.pointing);
-  const isMapUnread = useMapState(heldMap.store, (map) => map.unread) && isMapShown;
+  const mapOffReason = useMapState(heldMap.store, (map) => map.unpointableReason);
   const isBoxShown = (wide || isFull) && !showLibrary;
   const point = {
     isOn: isPointing,
-    offReason: isMapUnread ? "What is on this map can't be read" : undefined,
+    offReason: isMapShown ? (mapOffReason ?? undefined) : undefined,
     onChange: (on: boolean) => {
       const start = () => heldMap.store.dispatch({ type: "startPointing" });
       if (on) openTool("map", { focus: true, onShow: start });

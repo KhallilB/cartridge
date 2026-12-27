@@ -380,7 +380,93 @@ describe("Pointing on the map", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Hold" }));
     await screen.findByText(/can't be shown: corrupt marks/);
     expect(isPointing()).toBe(false);
+    expect(canvas()?.getAttribute("data-pointing")).toBe("false");
+    expect(screen.queryByText("Click a person or a square")).toBeNull();
     expect(pointButton().getAttribute("aria-disabled")).toBe("true");
+    // Switching back from Hold to Lower Stair keeps pointing off.
+    mapInput.focus();
+    fireEvent.input(mapInput, { target: { value: "Lower" }, inputType: "insertText" });
+    fireEvent.click(await screen.findByRole("option", { name: "Lower Stair" }));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    expect(isPointing()).toBe(false);
+    expect(canvas()?.getAttribute("data-pointing")).toBe("false");
+    expect(pointButton().getAttribute("aria-disabled")).not.toBe("true");
+  });
+
+  it("matches Point disabled reason in MapViewer and Composer for oversized maps and art errors", async () => {
+    const kinds = ["map_view", "entity_read", "entity_edit", "byte_diff"];
+    const capabilities = kinds.map((kind) => ({ kind, available: true, reason: null }));
+    const studio = createFakeStudio({ capabilities: capabilities as never, configured: true });
+    let mode: "oversized" | "artError" = "oversized";
+    const client: StudioClient = {
+      ...studio.client,
+      invokeCommand: async (name, params) => {
+        const isHoldArt =
+          name === "entity_get" && params.schema_id === "maps" && params.entity_id === "hold";
+        if (mode === "oversized") {
+          if (isHoldArt) {
+            const reply = (await studio.client.invokeCommand(name, params)) as {
+              record: { fields: Record<string, { kind: string; value: unknown }> };
+            };
+            // 129 metatiles wide exceeds MAX_LOOK_SIDE (128).
+            return {
+              ...reply,
+              record: {
+                ...reply.record,
+                fields: {
+                  ...reply.record.fields,
+                  width: { kind: "u16", value: 129 },
+                  height: { kind: "u16", value: 1 },
+                  metatile_grid: { kind: "bytes", value: new Array(129 * 2).fill(0) },
+                },
+              },
+            };
+          }
+          if (name === "map_look" && params.map_id === "hold")
+            throw { code: "TOO_LARGE", message: "too large" };
+        } else if (isHoldArt) {
+          throw { code: "IO", message: "missing tiles" };
+        }
+        return studio.client.invokeCommand(name, params);
+      },
+    };
+    render(<App client={client} initialProjectId={FAKE_PROJECT_ID} />);
+    await screen.findByRole("main", { name: "Agent chat" });
+    const chatPoint = () =>
+      within(screen.getByRole("main", { name: "Agent chat" })).getByRole("button", {
+        name: "Point",
+      });
+    await waitFor(() => expect(chatPoint()).toBeTruthy());
+    fireEvent.click(rail("Map"));
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    const chooseMap = async (typed: string, label: string) => {
+      const mapInput = screen.getByRole<HTMLInputElement>("combobox", { name: "Map" });
+      mapInput.focus();
+      fireEvent.input(mapInput, { target: { value: typed }, inputType: "insertText" });
+      fireEvent.click(await screen.findByRole("option", { name: label }));
+    };
+    // Oversized map: both MapViewer and Composer disable Point with the exact same too-large reason.
+    await chooseMap("Hold", "Hold");
+    await screen.findByText(/too large to show/);
+    expect(pointButton().getAttribute("aria-disabled")).toBe("true");
+    expect(pointButton().getAttribute("aria-description")).toBe(
+      "This map is too large to point on",
+    );
+    expect(chatPoint().getAttribute("aria-disabled")).toBe("true");
+    expect(chatPoint().getAttribute("aria-description")).toBe("This map is too large to point on");
+    // Return to Lower Stair, then switch to Hold with an art error (look still succeeds).
+    await chooseMap("Lower", "Lower Stair");
+    await waitFor(() => expect(mark("MOSS WARDEN")).toBeTruthy());
+    mode = "artError";
+    fireEvent.click(pointButton());
+    expect(isPointing()).toBe(true);
+    await chooseMap("Hold", "Hold");
+    await screen.findByText(/This map can't be loaded: missing tiles/);
+    expect(isPointing()).toBe(false);
+    expect(pointButton().getAttribute("aria-disabled")).toBe("true");
+    expect(pointButton().getAttribute("aria-description")).toBe("This map can't be loaded");
+    expect(chatPoint().getAttribute("aria-disabled")).toBe("true");
+    expect(chatPoint().getAttribute("aria-description")).toBe("This map can't be loaded");
   });
 
   it("uses plainName in the points row and status", async () => {

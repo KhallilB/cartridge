@@ -598,4 +598,34 @@ describe("Where Point is", () => {
     expect(onMap()).toHaveLength(4);
     expect(within(map()).getAllByText(/Nine points is the most/).length).toBeGreaterThan(0);
   });
+
+  it("resets point numbering to ① after Send and after loose Clear, while keeping undo safety on chat Clear", async () => {
+    await start();
+    point();
+    click(2, 4);
+    click(6, 6);
+    expect(box().value).toBe("① ②");
+    // Chat Clear keeps known numbers for undo safety, so the next click gets ③.
+    fireEvent.click(button("Clear points", map()));
+    expect(box().value).toBe("");
+    click(5, 6);
+    expect(box().value).toBe("③");
+    // Send resets numbering back to ① for the next message.
+    send();
+    await canSend();
+    point();
+    click(4, 6);
+    expect(box().value).toBe("①");
+    cleanup();
+    // Without a configured agent (loose mode), Clear points resets numbering back to ①.
+    await start({ configured: false });
+    fireEvent.click(button("Point", map()));
+    click(2, 4);
+    click(6, 6);
+    expect(onMap()).toEqual([ON_WARDEN, ON_GROUND]);
+    fireEvent.click(button("Clear points", map()));
+    expect(onMap()).toEqual([]);
+    click(5, 6);
+    expect(onMap()).toEqual(["① 5 across, 6 down, Lower Stair"]);
+  });
 });

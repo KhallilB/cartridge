@@ -93,7 +93,12 @@ export function isBoxInView(box: HTMLTextAreaElement | null): boolean {
   if (!box || !box.isConnected || box.disabled || box.closest("[hidden], [inert]")) return false;
   const centre = box.closest<HTMLElement>(".ws-centre");
   if (!centre) return true;
-  if (centre.style.pointerEvents === "none" || centre.style.opacity === "0") return false;
+  if (
+    centre.style.pointerEvents === "none" ||
+    centre.style.opacity === "0" ||
+    centre.style.zIndex === "0"
+  )
+    return false;
   const panes = centre.closest<HTMLElement>(".ws-panes");
   const drawer = panes?.querySelector<HTMLElement>(":scope > .ws-drawer");
   if (!drawer || drawer.hidden || drawer.hasAttribute("inert")) return true;

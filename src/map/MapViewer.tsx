@@ -350,10 +350,20 @@ export function MapViewer({
   // Without a map on screen there is nothing to zoom, but your view is kept for when there is.
   const camera = art.status === "ready" ? view : null;
   const read = look.status === "ready" ? look.value : null;
-  const isUnread = look.status === "error";
+  const isTooLarge =
+    art.status === "ready" &&
+    Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
+  const unpointableReason =
+    art.status === "error"
+      ? "This map can't be loaded"
+      : look.status === "error"
+        ? isTooLarge
+          ? "This map is too large to point on"
+          : "What is on this map can't be read"
+        : null;
   useLayoutEffect(() => {
-    store.dispatch({ type: "unread", on: isUnread });
-  }, [isUnread, store]);
+    store.dispatch({ type: "setUnpointable", reason: unpointableReason });
+  }, [unpointableReason, store]);
   const current = rev === headRev ? read : null;
   useLayoutEffect(() => {
     if (!openLook) return;
@@ -571,15 +581,10 @@ export function MapViewer({
     ? suggested.some(({ proposalId }) => proposalId === reviewedId)
     : picked !== undefined;
 
-  const isTooLarge =
-    art.status === "ready" &&
-    Math.max(art.value.widthPx, art.value.heightPx) > MAX_LOOK_SIDE * METATILE_PX;
-  const pointOff = isUnread
+  const pointOff = unpointableReason
     ? {
         "aria-disabled": true,
-        "aria-description": isTooLarge
-          ? "This map is too large to point on"
-          : "What is on this map can't be read",
+        "aria-description": unpointableReason,
         "data-disabled": "",
       }
     : null;
@@ -644,13 +649,7 @@ export function MapViewer({
           {points &&
             (pointOff ? (
               <ActionTooltip label={pointOff["aria-description"]}>
-                <ToggleButton
-                  size="sm"
-                  pressed={false}
-                  disabled={!camera}
-                  {...pointOff}
-                  onPressedChange={() => {}}
-                >
+                <ToggleButton size="sm" pressed={false} {...pointOff} onPressedChange={() => {}}>
                   Point
                 </ToggleButton>
               </ActionTooltip>

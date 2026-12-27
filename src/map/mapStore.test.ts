@@ -38,7 +38,7 @@ const open: MapState = {
   agentAway: true,
   review: null,
   pointing: false,
-  unread: false,
+  unpointableReason: null,
   shows: null,
   over: true,
   near: true,
@@ -63,7 +63,7 @@ const whole = {
   agentAway: false,
   review: null,
   pointing: false,
-  unread: false,
+  unpointableReason: null,
   shows: null,
   over: false,
   near: true,
@@ -408,6 +408,23 @@ describe("pointing", () => {
       now = mapReducer(now, step);
     }
     expect(steps).toEqual(["dragCancel", "stopPointing", "closeReview", "fill", "clearPick"]);
+  });
+
+  it("exits pointing and blocks startPointing while the open map is unpointable", () => {
+    const on = mapReducer(open, start);
+    expect(on.pointing).toBe(true);
+    const reason = "What is on this map can't be read";
+    const off = mapReducer(on, { type: "setUnpointable", reason });
+    expect([off.pointing, off.unpointableReason, mapBusy(off)]).toEqual([false, reason, false]);
+    expect(mapReducer(off, { type: "setUnpointable", reason })).toBe(off);
+    expect(mapReducer(off, start)).toBe(off);
+    // Opening another map clears unpointableReason and keeps pointing off.
+    const nextMap = mapReducer(off, { type: "openMap", mapId: "hold" });
+    expect([nextMap.pointing, nextMap.unpointableReason]).toEqual([false, null]);
+    // Clearing unpointableReason allows startPointing again.
+    const ready = mapReducer(off, { type: "setUnpointable", reason: null });
+    expect([ready.pointing, ready.unpointableReason]).toEqual([false, null]);
+    expect(mapReducer(ready, start).pointing).toBe(true);
   });
 });
 

@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
 import type { MapPoint } from "../map/points";
 import type { Attachment } from "./context";
-import { createDraftStore, joinDrafts, mapPoints } from "./draft";
+import { createDraftStore, isBoxInView, joinDrafts, mapPoints } from "./draft";
 
 const bytes: Attachment = { kind: "bytes", start: 1, end: 2 };
 const draft = (text: string) => ({ text, attachments: [bytes] });
@@ -93,4 +94,23 @@ it("joinDrafts preserves sent text cleanly when the current box is empty", () =>
     [1, 10],
     [2, 20],
   ]);
+});
+
+it("treats the message box as hidden while narrow full-window entrance keeps centre under drawer", () => {
+  document.body.innerHTML = `
+    <div class="ws-shell" data-wide="false">
+      <div class="ws-panes" data-filled="over">
+        <div class="ws-drawer"></div>
+        <div class="ws-centre"><textarea></textarea></div>
+      </div>
+    </div>
+  `;
+  const centre = document.querySelector(".ws-centre") as HTMLElement;
+  const box = document.querySelector("textarea") as HTMLTextAreaElement;
+  expect(isBoxInView(box)).toBe(true);
+  centre.style.zIndex = "0";
+  expect(isBoxInView(box)).toBe(false);
+  centre.style.zIndex = "";
+  expect(isBoxInView(box)).toBe(true);
+  document.body.innerHTML = "";
 });

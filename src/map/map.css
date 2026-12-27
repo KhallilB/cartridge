@@ -160,7 +160,9 @@
   min-height: 96px;
   padding: var(--crt-pane-pad);
   overflow-y: auto;
-  /* What gets the focus stays clear of the buttons at the end of a review. */
+}
+/* What gets the focus stays clear of the buttons at the end of a review. */
+.crt-map-scroll:has(.crt-map-review) {
   scroll-padding-bottom: 64px;
 }
 .crt-map-scroll[hidden],
@@ -237,8 +239,8 @@
   }
 }
 @media (pointer: coarse), (width <= 580px), (height < 860px) {
-  /* Only the buttons stay in view, as all of it would cover them. */
-  [data-editor="under"] .crt-suggested-people ~ .crt-proposal-foot {
+  /* Only the buttons stay in view, as all of it would cover them. What went wrong stays too. */
+  [data-editor="under"] .crt-suggested-people ~ .crt-proposal-foot:not(:has(> .crt-slim-alert)) {
     display: contents;
     > .crt-proposal-actions {
       position: sticky;

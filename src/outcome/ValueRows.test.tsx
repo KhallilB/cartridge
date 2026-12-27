@@ -320,4 +320,136 @@ describe("ValueRows", () => {
     expect(levelIn("Moss Guard")).toBe("3");
     expect(levelIn("Pack 2")).toBe("4");
   });
+
+  it("renders CanBeStored and NotStored fields absent from values on matte stone, never clear glass", () => {
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const trait: FieldDescriptor = {
+      ...u8("trait", "Innate trait", { short_label: "Trait", group: "Loadout" }),
+      constraints: { min: null, max: null, readonly: true },
+    };
+    const onChange = show(
+      [KIND, gear, trait],
+      { kind: num(1) },
+      {
+        availability: {
+          gear: {
+            state: "can_be_stored",
+            reason: "This layout does not store gear yet.",
+            enable_action: {
+              label: "Enable gear",
+              impact: "Adds a gear slot to every member.",
+              field: "has_gear",
+              value: { kind: "bool", value: true },
+            },
+          },
+          trait: {
+            state: "not_stored",
+            reason: "Always worked out from name and kind.",
+          },
+        },
+      },
+    );
+
+    expect(screen.getByText("This layout does not store gear yet.")).toBeTruthy();
+    expect(screen.getByText("Always worked out from name and kind.")).toBeTruthy();
+
+    const gearRow = document.querySelector('[data-field="gear"]');
+    const traitRow = document.querySelector('[data-field="trait"]');
+    expect(gearRow?.getAttribute("data-availability")).toBe("can_be_stored");
+    expect(traitRow?.getAttribute("data-availability")).toBe("not_stored");
+    expect(gearRow?.getAttribute("data-state")).not.toBe("proposed");
+    expect(traitRow?.getAttribute("data-state")).not.toBe("proposed");
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    expect(onChange).toHaveBeenCalledWith("has_gear", { kind: "bool", value: true });
+  });
+
+  it("keeps edited BitsetField readable on matte stone with undo button below without overlap", () => {
+    const certs: FieldDescriptor = {
+      name: "certs",
+      label: "Certifications",
+      field_type: {
+        kind: "bitset",
+        bits: [
+          { bit: 0, label: "Helm" },
+          { bit: 1, label: "Engine" },
+        ],
+        min_selected: 1,
+      },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, group: "Skills" },
+    };
+    show([certs], { certs: { kind: "bitset", value: 0b01 } });
+    fireEvent.click(screen.getByRole("switch", { name: "Engine" }));
+
+    const row = document.querySelector('[data-field="certs"]');
+    expect(row?.getAttribute("data-state")).toBe("committed");
+    expect(row?.getAttribute("data-multiline")).toBe("true");
+    const undo = screen.getByRole("button", { name: "Put certifications back to Helm" });
+    expect(undo).toBeTruthy();
+  });
+
+  it("shows Pending and Undo when EnableStorageAction is staged, and hides button when null or read-only", () => {
+    const hasGear: FieldDescriptor = {
+      name: "has_gear",
+      label: "Has gear",
+      field_type: { kind: "bool" },
+      constraints: { min: null, max: null, readonly: false },
+      display: { ...DISPLAY, technical: true },
+    };
+    const gear = u8("gear", "Gear", { short_label: "Gear", group: "Loadout" });
+    const badge = u8("badge", "Badge", { short_label: "Badge", group: "Loadout" });
+    const availability = {
+      gear: {
+        state: "can_be_stored" as const,
+        reason: "This layout does not store gear yet.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+      badge: {
+        state: "can_be_stored" as const,
+        reason: "Free space is full.",
+        enable_action: null,
+      },
+    };
+    const onChange = show(
+      [KIND, hasGear, gear, badge],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      { availability },
+    );
+
+    // enable_action: null renders NO button, only the matte-stone reason.
+    const badgeRow = document.querySelector('[data-field="badge"]') as HTMLElement;
+    expect(within(badgeRow).getByText("Free space is full.")).toBeTruthy();
+    expect(within(badgeRow).queryByRole("button")).toBeNull();
+
+    // Clicking Enable gear stages has_gear=true, shows Pending + impact + Undo button.
+    const gearRow = document.querySelector('[data-field="gear"]') as HTMLElement;
+    expect(within(gearRow).getByText("Adds a gear slot to every member.")).toBeTruthy();
+    fireEvent.click(within(gearRow).getByRole("button", { name: "Enable gear" }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: true });
+    expect(gearRow.getAttribute("data-staged")).toBe("true");
+    expect(within(gearRow).getByText("Pending")).toBeTruthy();
+
+    // Clicking Undo reverts has_gear back to baseline false.
+    fireEvent.click(within(gearRow).getByRole("button", { name: /Undo/i }));
+    expect(onChange).toHaveBeenLastCalledWith("has_gear", { kind: "bool", value: false });
+    expect(gearRow.hasAttribute("data-staged")).toBe(false);
+    expect(within(gearRow).getByRole("button", { name: "Enable gear" })).toBeTruthy();
+
+    // Read-only (locked without waiting, or saved) renders NO button even when enable_action exists.
+    cleanup();
+    show(
+      [KIND, hasGear, gear],
+      { kind: num(1), has_gear: { kind: "bool", value: false } },
+      { availability: { gear: availability.gear }, locked: true },
+    );
+    const lockedRow = document.querySelector('[data-field="gear"]') as HTMLElement;
+    expect(within(lockedRow).getByText("This layout does not store gear yet.")).toBeTruthy();
+    expect(within(lockedRow).queryByRole("button")).toBeNull();
+  });
 });

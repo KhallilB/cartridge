@@ -195,4 +195,345 @@ describe("SelectedRecord names", () => {
     expect(document.activeElement).toBe(numbered());
     expect(numbered()?.value).toBe("2");
   });
+
+  it("forwards availability from entity_get so CanBeStored and NotStored fields render", async () => {
+    const schemaWithUnavailable: EntitySchema = {
+      ...SCHEMA,
+      fields: [
+        ...SCHEMA.fields,
+        {
+          name: "gear",
+          label: "Gear",
+          field_type: { kind: "u16" },
+          constraints: { min: 0, max: 200, readonly: false },
+          display: {
+            short_label: "Gear",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+        {
+          name: "trait",
+          label: "Trait",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 255, readonly: true },
+          display: {
+            short_label: "Trait",
+            group: "Loadout",
+            member: null,
+            names: null,
+            picture: null,
+            technical: false,
+          },
+        },
+      ],
+    };
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, { project_id, rev, list }) => {
+        if (command === "change_preview") throw { code: "UNKNOWN_COMMAND", message: "no previews" };
+        if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
+        if (command === "entity_get") {
+          return {
+            project_id,
+            rev,
+            record: { schema_id: "enemies", id: "0", fields: { kind: { kind: "u8", value: 1 } } },
+            names: {},
+            limits: {},
+            availability: {
+              gear: { state: "can_be_stored", reason: "Layout lacks gear slot." },
+              trait: { state: "not_stored", reason: "Always worked out." },
+            },
+          };
+        }
+        return { project_id, rev, list, names: [{ value: 1, name: "Beast" }] };
+      },
+    };
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt("p-avail", 2), schemas: [schemaWithUnavailable] }}
+        schema={schemaWithUnavailable}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Moss Guard"
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByText("Layout lacks gear slot.")).toBeTruthy();
+    expect(screen.getByText("Always worked out.")).toBeTruthy();
+  });
+
+  it("flows EnableStorageAction and member add/reorder through preview and save in Records", async () => {
+    const orderList = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        groups: ["Basics", "Loadout"],
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: null,
+            names: null,
+            picture: null,
+            technical: true,
+          },
+        },
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: null,
+            names: null,
+            picture: null,
+            technical: true,
+          },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+          display: {
+            short_label: null,
+            group: null,
+            member: null,
+            names: null,
+            picture: null,
+            technical: true,
+          },
+        },
+        ...[0, 1, 2].flatMap((slot) => [
+          {
+            name: `crew_${slot}_lvl`,
+            label: `Member ${slot + 1} level`,
+            field_type: { kind: "u8" as const },
+            constraints: { min: 1, max: 100, readonly: false },
+            display: {
+              short_label: "Level",
+              group: "Crew",
+              member: slot,
+              member_group: "Basics",
+              names: null,
+              picture: null,
+              technical: false,
+            },
+          },
+          {
+            name: `crew_${slot}_gear`,
+            label: `Member ${slot + 1} gear`,
+            field_type: { kind: "u8" as const },
+            constraints: { min: 0, max: 50, readonly: false },
+            display: {
+              short_label: "Gear",
+              group: "Crew",
+              member: slot,
+              member_group: "Loadout",
+              names: null,
+              picture: null,
+              technical: false,
+            },
+          },
+        ]),
+      ],
+    };
+
+    const baseFields = {
+      has_gear: { kind: "bool" as const, value: false },
+      crew_size: { kind: "u8" as const, value: 2 },
+      crew_order: orderList(0, 1),
+      crew_0_lvl: { kind: "u8" as const, value: 12 },
+      crew_1_lvl: { kind: "u8" as const, value: 18 },
+    };
+    const baseAvailability = {
+      crew_0_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear slot.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+      crew_1_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear slot.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const proposed: Record<string, unknown>[] = [];
+    const client: StudioClient = {
+      mode: "tauri",
+      listCommands: async () => [],
+      subscribeStudioEvents: () => () => {},
+      invokeCommand: async (command, params) => {
+        if (command === "entity_search") throw { code: "UNKNOWN_COMMAND", message: "no list" };
+        if (command === "entity_get") {
+          return {
+            project_id: params.project_id,
+            rev: params.rev,
+            record: { schema_id: "squads", id: "0", fields: baseFields },
+            names: {},
+            limits: { crew_size: { min: 1, max: 4, reason: null } },
+            availability: baseAvailability,
+          };
+        }
+        if (command === "change_preview") {
+          const edits = (params.edits as { fields: Record<string, unknown> }[])[0]?.fields ?? {};
+          const upgraded = (edits.has_gear as { value?: boolean } | undefined)?.value === true;
+          const nextOrder = edits.crew_order as { value?: { value: number }[] } | undefined;
+          const afterFields: Record<string, unknown> = {
+            ...baseFields,
+            ...edits,
+            ...(upgraded
+              ? {
+                  crew_0_gear: { kind: "u8", value: 0 },
+                  crew_1_gear: { kind: "u8", value: 0 },
+                }
+              : {}),
+            ...(nextOrder?.value && nextOrder.value.length === 3
+              ? {
+                  crew_2_lvl: { kind: "u8", value: 5 },
+                  ...(upgraded ? { crew_2_gear: { kind: "u8", value: 0 } } : {}),
+                }
+              : {}),
+          };
+          return {
+            project_id: params.project_id,
+            rev: params.rev,
+            records: [
+              {
+                schema_id: "squads",
+                entity_id: "0",
+                before: {
+                  record: { schema_id: "squads", id: "0", fields: baseFields },
+                  names: {},
+                  limits: { crew_size: { min: 1, max: 4, reason: null } },
+                  availability: baseAvailability,
+                  outcome: null,
+                },
+                after: {
+                  record: { schema_id: "squads", id: "0", fields: afterFields },
+                  names: {},
+                  limits: { crew_size: { min: 1, max: 4, reason: null } },
+                  ...(upgraded ? {} : { availability: baseAvailability }),
+                  outcome: null,
+                },
+                notes: [],
+                error: null,
+              },
+            ],
+          };
+        }
+        if (command === "entity_propose") {
+          proposed.push(params.fields as Record<string, unknown>);
+          return { id: "prop-1" };
+        }
+        if (command === "changes_commit") {
+          return { rev: 3 };
+        }
+        return {};
+      },
+    };
+
+    render(
+      <SelectedRecord
+        ready={{ ...readyAt("p-crew", 2), schemas: [crewSchema] }}
+        schema={crewSchema}
+        entityId="0"
+        client={client}
+        onReload={async () => {}}
+        onBeforeCommit={(run) => run()}
+        onNotify={() => {}}
+        onUnsavedChange={() => {}}
+        agentFocus={null}
+        followAgent={false}
+        title="Deck Crew"
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+
+    // Click Enable gear -> change_preview returns after without can_be_stored -> Gear input appears.
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    const gearInput = screen.getByRole<HTMLInputElement>("textbox", { name: "Gear" });
+    expect(gearInput.value).toBe("0");
+
+    // Edit newly enabled Gear, then click Undo for Enable gear -> reverts both with 0 changes left.
+    fireEvent.change(gearInput, { target: { value: "7" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Undo enable gear/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    expect(screen.getByRole("button", { name: "Enable gear" })).toBeTruthy();
+    expect(screen.getByText("No changes")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+
+    // Re-enable gear, add member 3, expand member 3, and edit its Level before saving atomically.
+    fireEvent.click(screen.getByRole("button", { name: "Enable gear" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /Add member/i }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: /3\. New member/i }));
+    const newLevel = screen.getByRole<HTMLInputElement>("textbox", { name: "Level" });
+    expect(newLevel.value).toBe("5");
+    fireEvent.change(newLevel, { target: { value: "25" } });
+    await act(() => vi.advanceTimersByTimeAsync(200));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await act(() => vi.advanceTimersByTimeAsync(200));
+
+    expect(proposed).toEqual([
+      {
+        has_gear: { kind: "bool", value: true },
+        crew_order: orderList(0, 1, 255),
+        crew_2_lvl: { kind: "u8", value: 25 },
+      },
+    ]);
+  });
 });

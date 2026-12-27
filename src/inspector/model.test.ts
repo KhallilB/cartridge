@@ -5,6 +5,7 @@ import {
   buildChangedFields,
   buildEntityProposePayload,
   createDraft,
+  fieldValuesEqual,
   parseEntityGetResponse,
   parseRecordDetail,
   parseWireField,
@@ -269,5 +270,426 @@ describe("inspector model", () => {
     const emptyRes = resolveEditCapability([]);
     expect(emptyRes.editable).toBe(false);
     expect(emptyRes.reason?.length).toBeGreaterThan(0);
+  });
+
+  it("parses and validates I32, ScaledInt, Bitset, List (depth cap 1), and availability/derived", () => {
+    // I32 bounds
+    expect(parseWireField({ kind: "i32", value: -2147483648 }).ok).toBe(true);
+    expect(parseWireField({ kind: "i32", value: 2147483647 }).ok).toBe(true);
+    expect(parseWireField({ kind: "i32", value: 2147483648 }).ok).toBe(false);
+
+    // ScaledInt wire parsing refuses {} and unknown fields
+    expect(parseWireField({ kind: "scaled_int", value: {} }).ok).toBe(false);
+    expect(parseWireField({ kind: "scaled_int", value: { display: 12, extra: 1 } }).ok).toBe(false);
+    expect(parseWireField({ kind: "scaled_int", value: { display: 12 } })).toEqual({
+      ok: true,
+      value: { kind: "scaled_int", value: { display: 12 } },
+    });
+    expect(parseWireField({ kind: "scaled_int", value: { display: null, raw: 300 } })).toEqual({
+      ok: true,
+      value: { kind: "scaled_int", value: { display: null, raw: 300 } },
+    });
+
+    // Bitset and List wire parsing (rejecting nested list)
+    expect(parseWireField({ kind: "bitset", value: 0b101 })).toEqual({
+      ok: true,
+      value: { kind: "bitset", value: 5 },
+    });
+    expect(parseWireField({ kind: "bitset", value: -1 }).ok).toBe(false);
+    expect(
+      parseWireField({
+        kind: "list",
+        value: [
+          { kind: "u16", value: 10 },
+          { kind: "u16", value: 20 },
+        ],
+      }).ok,
+    ).toBe(true);
+    expect(
+      parseWireField({
+        kind: "list",
+        value: [{ kind: "list", value: [{ kind: "u8", value: 1 }] }],
+      }).ok,
+    ).toBe(false);
+
+    // fieldValuesEqual: ScaledInt display-only no-op equivalence
+    expect(
+      fieldValuesEqual(
+        { kind: "scaled_int", value: { display: 12, raw: 100 } },
+        { kind: "scaled_int", value: { display: 12 } },
+      ),
+    ).toBe(true);
+    expect(
+      fieldValuesEqual(
+        { kind: "scaled_int", value: { display: 12, raw: 100 } },
+        { kind: "scaled_int", value: { display: 13 } },
+      ),
+    ).toBe(false);
+    expect(
+      fieldValuesEqual(
+        { kind: "list", value: [{ kind: "u8", value: 1 }] },
+        { kind: "list", value: [{ kind: "u8", value: 1 }] },
+      ),
+    ).toBe(true);
+
+    // validateFieldValue for ScaledInt, Bitset, List, and unavailable fields
+    const scaledField = {
+      name: "strength",
+      label: "Strength",
+      field_type: {
+        kind: "scaled_int" as const,
+        storage: "u16" as const,
+        raw_max: 255,
+        display_max: 31,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    expect(validateFieldValue(scaledField, { kind: "scaled_int", value: {} })).not.toBeNull();
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 32 } }),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 31 } }),
+    ).toBeNull();
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 12, raw: 100 } }),
+    ).toBeNull();
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 31, raw: 100 } }),
+    ).not.toBeNull();
+
+    const bitsetField = {
+      name: "certs",
+      label: "Certifications",
+      field_type: {
+        kind: "bitset" as const,
+        bits: [
+          { bit: 0, label: "Helm" },
+          { bit: 1, label: "Engine" },
+          { bit: 2, label: "Radio" },
+        ],
+        min_selected: 1,
+        max_selected: 2,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0 })).not.toBeNull();
+    expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b011 })).toBeNull();
+    expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b111 })).not.toBeNull();
+    // Preserved pre-existing undeclared bits are allowed; newly flipped undeclared bits are refused.
+    expect(
+      validateFieldValue(
+        bitsetField,
+        { kind: "bitset", value: 0b1000_0011 },
+        { kind: "bitset", value: 0b1000_0001 },
+      ),
+    ).toBeNull();
+    expect(
+      validateFieldValue(
+        bitsetField,
+        { kind: "bitset", value: 0b1000_0001 },
+        { kind: "bitset", value: 0b0000_0001 },
+      ),
+    ).not.toBeNull();
+    expect(validateFieldValue(bitsetField, { kind: "bitset", value: 0b1000_0001 })).not.toBeNull();
+
+    // Raw-only ScaledInt still checks display constraints.min / constraints.max.
+    const boundedScaled = { ...scaledField, constraints: { min: 10, max: 20, readonly: false } };
+    expect(
+      validateFieldValue(boundedScaled, { kind: "scaled_int", value: { raw: 50 } }),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(boundedScaled, { kind: "scaled_int", value: { raw: 124 } }),
+    ).toBeNull();
+
+    // List min_len counts non-empty items; gapless lists also refuse trailing empty_value below min.
+    const listField = {
+      name: "skills",
+      label: "Skills",
+      field_type: {
+        kind: "list" as const,
+        item_type: { kind: "u16" as const },
+        item_constraints: { min: 1, max: 350, readonly: false },
+        min_len: 1,
+        max_len: 4,
+        empty_value: { kind: "u16" as const, value: 0 },
+        gapless: true,
+      },
+      constraints: { min: null, max: null, readonly: false },
+    };
+    const sparseListField = {
+      ...listField,
+      field_type: { ...listField.field_type, gapless: false },
+    };
+    expect(
+      validateFieldValue(listField, { kind: "list", value: [{ kind: "u16", value: 0 }] }),
+    ).not.toBeNull();
+    expect(
+      validateFieldValue(listField, {
+        kind: "list",
+        value: [
+          { kind: "u16", value: 5 },
+          { kind: "u16", value: 0 },
+        ],
+      }),
+    ).toBe("Must be 1 to 350");
+    expect(
+      validateFieldValue(sparseListField, {
+        kind: "list",
+        value: [
+          { kind: "u16", value: 5 },
+          { kind: "u16", value: 0 },
+        ],
+      }),
+    ).toBeNull();
+
+    // Unavailable fields cannot be edited
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 10 } }, undefined, {
+        state: "can_be_stored",
+        reason: "No room in this layout yet.",
+      }),
+    ).toBe("No room in this layout yet.");
+    expect(
+      validateFieldValue(scaledField, { kind: "scaled_int", value: { display: 10 } }, undefined, {
+        state: "not_stored",
+        reason: "Always worked out from other values.",
+      }),
+    ).toBe("Always worked out from other values.");
+
+    // parseRecordDetail parses availability and derived
+    const detail = parseRecordDetail({
+      record: SAMPLE_RECORD,
+      names: {},
+      limits: {},
+      availability: {
+        gear: {
+          state: "can_be_stored",
+          reason: "This layout does not store gear yet.",
+          enable_action: {
+            label: "Enable gear",
+            impact: "Makes room for gear on every member.",
+            field: "has_gear",
+            value: { kind: "bool", value: true },
+          },
+        },
+        trait: {
+          state: "not_stored",
+          reason: "Worked out from name and role.",
+        },
+      },
+      derived: [
+        {
+          id: "trait_0",
+          label: "Trait",
+          value: "Steady",
+          member: 0,
+          group: "Basics",
+          reason: "Derived from leader name and role.",
+          decided_by: [
+            { kind: "field", field: "name", label: "Name" },
+            { kind: "record", record: { schema_id: "roles", id: "2" }, label: "Pilot" },
+          ],
+          items: [{ text: "Dash", detail: "Power 40", target: { schema_id: "skills", id: "1" } }],
+        },
+      ],
+    });
+    expect(detail.ok).toBe(true);
+    if (detail.ok) {
+      expect(detail.value.availability?.gear?.state).toBe("can_be_stored");
+      expect(detail.value.derived?.[0]?.value).toBe("Steady");
+    }
+  });
+
+  it("validates member order_field bounds, duplicates, out-of-range slots, and count conflicts", () => {
+    const u8List = (...nums: number[]) => ({
+      kind: "list" as const,
+      value: nums.map((value) => ({ kind: "u8" as const, value })),
+    });
+    const crewSchema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+        new_slot_sentinel: 255,
+        can_add: true,
+        can_remove: true,
+        can_reorder: true,
+      },
+      fields: [
+        {
+          name: "crew_size",
+          label: "Crew size",
+          field_type: { kind: "u8" },
+          constraints: { min: 1, max: 4, readonly: false },
+        },
+        {
+          name: "crew_order",
+          label: "Crew order",
+          field_type: {
+            kind: "list",
+            item_type: { kind: "u8" },
+            item_constraints: { min: 0, max: 255, readonly: false },
+            min_len: 1,
+            max_len: 4,
+          },
+          constraints: { min: null, max: null, readonly: false },
+        },
+      ],
+    };
+    const baseRecord: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: {
+        crew_size: { kind: "u8", value: 2 },
+        crew_order: u8List(0, 1),
+      },
+    };
+    const withOrder = (nums: number[]) =>
+      updateDraftField(createDraft(baseRecord), "crew_order", u8List(...nums));
+
+    // Valid reorder, shrink to min_count, and add with multiple 255 sentinels.
+    expect(validateDraft(crewSchema, withOrder([1, 0]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([1]))).toEqual({});
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255]))).toEqual({});
+
+    // Below min_count and above max_count refused.
+    expect(validateDraft(crewSchema, withOrder([])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 1, 255, 255, 255])).crew_order).toBeTruthy();
+
+    // Dynamic count_field limit (e.g. full free space) caps growth with plain reason.
+    const fullSpaceLimits = {
+      crew_size: { min: 1, max: 2, reason: "Free space is full" },
+    };
+    const cappedErr = validateDraft(crewSchema, withOrder([0, 1, 255]), fullSpaceLimits).crew_order;
+    expect(cappedErr).toContain("Free space is full");
+
+    // Duplicate existing source slot index refused.
+    expect(validateDraft(crewSchema, withOrder([0, 0])).crew_order).toMatch(/twice|duplicate/i);
+
+    // Out-of-range non-sentinel index (>= baselineCount = 2) refused.
+    expect(validateDraft(crewSchema, withOrder([0, 2])).crew_order).toBeTruthy();
+    expect(validateDraft(crewSchema, withOrder([0, 99])).crew_order).toBeTruthy();
+
+    // Conflicting order_field + count_field edits in one draft refused.
+    const conflicting = updateDraftField(withOrder([0, 1, 255]), "crew_size", {
+      kind: "u8",
+      value: 3,
+    });
+    expect(validateDraft(crewSchema, conflicting).crew_order).toMatch(/count|same time/i);
+
+    // Explicit can_add: false / can_remove: false guard.
+    const lockedGrowSchema: EntitySchema = {
+      ...crewSchema,
+      members: {
+        ...crewSchema.members!,
+        can_add: false,
+        can_remove: false,
+        resize_reason: "Fixed crew size",
+      },
+    };
+    expect(validateDraft(lockedGrowSchema, withOrder([0, 1, 255])).crew_order).toBe(
+      "Fixed crew size",
+    );
+    expect(validateDraft(lockedGrowSchema, withOrder([0])).crew_order).toBe("Fixed crew size");
+
+    // Same-length swap [0, 255] refused when can_add: false OR can_remove: false.
+    const noAddOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: false, can_remove: true, can_reorder: true },
+    };
+    const noRemoveOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: false, can_reorder: true },
+    };
+    const noReorderOnly: EntitySchema = {
+      ...crewSchema,
+      members: { ...crewSchema.members!, can_add: true, can_remove: true, can_reorder: false },
+    };
+    const omittedCaps: EntitySchema = {
+      ...crewSchema,
+      members: {
+        label: "Crew",
+        item_label: "Member",
+        min_count: 1,
+        max_count: 4,
+        count_field: "crew_size",
+        order_field: "crew_order",
+      },
+    };
+    expect(validateDraft(noAddOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noRemoveOnly, withOrder([0, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(noReorderOnly, withOrder([1, 0])).crew_order).toMatch(/reorder/i);
+    expect(validateDraft(noReorderOnly, withOrder([0, 1, 255]))).toEqual({});
+    expect(validateDraft(omittedCaps, withOrder([0, 1, 255])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([0])).crew_order).toBeTruthy();
+    expect(validateDraft(omittedCaps, withOrder([1, 0])).crew_order).toBeTruthy();
+  });
+
+  it("allows editing a CanBeStored field in the same draft once its EnableStorageAction is staged", () => {
+    const schema: EntitySchema = {
+      id: "squads",
+      label: "Squads",
+      fields: [
+        {
+          name: "has_gear",
+          label: "Has gear",
+          field_type: { kind: "bool" },
+          constraints: { min: null, max: null, readonly: false },
+        },
+        {
+          name: "crew_0_gear",
+          label: "Gear",
+          field_type: { kind: "u8" },
+          constraints: { min: 0, max: 50, readonly: false },
+        },
+      ],
+    };
+    const availability = {
+      crew_0_gear: {
+        state: "can_be_stored" as const,
+        reason: "Layout lacks gear.",
+        enable_action: {
+          label: "Enable gear",
+          impact: "Adds a gear slot to every member.",
+          field: "has_gear",
+          value: { kind: "bool" as const, value: true },
+        },
+      },
+    };
+    const base: EntityRecord = {
+      schema_id: "squads",
+      id: "0",
+      fields: { has_gear: { kind: "bool", value: false } },
+    };
+
+    // Without staging has_gear, editing crew_0_gear is refused and excluded.
+    const blocked = updateDraftField(createDraft(base), "crew_0_gear", { kind: "u8", value: 4 });
+    expect(validateDraft(schema, blocked, {}, availability).crew_0_gear).toBe("Layout lacks gear.");
+    expect(buildChangedFields(schema, blocked, availability)).toEqual({});
+
+    // Once has_gear is staged to true, editing crew_0_gear is valid and included.
+    const enabled = updateDraftField(blocked, "has_gear", { kind: "bool", value: true });
+    expect(validateDraft(schema, enabled, {}, availability)).toEqual({});
+    expect(buildChangedFields(schema, enabled, availability)).toEqual({
+      has_gear: { kind: "bool", value: true },
+      crew_0_gear: { kind: "u8", value: 4 },
+    });
+
+    // Reverting has_gear back to baseline clears dependent crew_0_gear from values and dirtyFields.
+    const reverted = updateDraftField(
+      enabled,
+      "has_gear",
+      { kind: "bool", value: false },
+      availability,
+    );
+    expect(reverted.dirtyFields.size).toBe(0);
+    expect(reverted.values.crew_0_gear).toBeUndefined();
+    expect(validateDraft(schema, reverted, {}, availability)).toEqual({});
   });
 });

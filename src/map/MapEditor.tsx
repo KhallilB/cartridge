@@ -10,7 +10,7 @@ import { resolveEditCapability, validateDraft } from "../inspector/model";
 import type { MapGuard } from "../inspector/useUnsavedEdits";
 import type { StudioClient } from "../ipc/client";
 import { parseErrorPayload } from "../ipc/contracts";
-import type { CapabilityDescriptor, EntitySchema } from "../ipc/types";
+import type { CapabilityDescriptor, EntitySchema, FieldAvailability } from "../ipc/types";
 import { RecordChange } from "../outcome/RecordChange";
 import { type PreviewRecord, type RecordRef, isStillThere } from "../outcome/model";
 import { type Names, useNames } from "../outcome/useNames";
@@ -83,6 +83,7 @@ const NO_EDITS: Edits = [];
 const NONE_UNDONE = { sight: false, look: false };
 const MOVED_ON = { code: "REVISION_CONFLICT", message: "" };
 const NO_NAMES: Names = new Map();
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
 const editTo = (ref: RecordRef, fields: RecordEdit["fields"]): RecordEdit => ({
   schemaId: ref.schema_id,
   entityId: ref.id,
@@ -240,10 +241,17 @@ export function MapEditor(p: MapEditorProps) {
       ...(answer === self ? moved : undefined),
     };
     const isKept = (name: string) => isFailed || isStillThere(answer, name);
-    const fields = schema.fields.filter(({ name }) => Object.hasOwn(values, name));
+    const liveAvailability =
+      !isFailed && answer.after !== null
+        ? (answer.after.availability ?? NO_AVAILABILITY)
+        : answer.before.availability;
+    const fields = schema.fields.filter(
+      ({ name }) =>
+        Object.hasOwn(values, name) || Object.hasOwn(liveAvailability ?? NO_AVAILABILITY, name),
+    );
     const typed = rawErrors[key] ?? {};
     const baseline = { baseline: record.fields, values, dirtyFields: new Set<string>() };
-    const invalid = validateDraft({ ...schema, fields }, baseline, limits);
+    const invalid = validateDraft({ ...schema, fields }, baseline, limits, liveAvailability);
     const errors = Object.entries({ ...invalid, ...typed }).filter(([name]) => isKept(name));
     const changed = new Set([
       ...Object.keys(fieldsFor(draft, refOf(answer))),

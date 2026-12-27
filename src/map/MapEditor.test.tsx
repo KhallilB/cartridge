@@ -2500,4 +2500,214 @@ describe("Moving whoever is picked", () => {
     release(4, 4);
     expect(boxes()).toEqual(["4", "4"]);
   });
+
+  it("blocks saving when live preview availability marks an edited field unavailable", async () => {
+    await openMap(async (name, _params, usual) => {
+      const reply = (await usual()) as {
+        records?: {
+          schema_id: string;
+          before: Record<string, unknown>;
+          after: { record?: { fields?: { x?: { value?: number } } } } | null;
+        }[];
+      };
+      if (name === "change_preview" && reply.records) {
+        return {
+          ...reply,
+          records: reply.records.map((rec) =>
+            rec.schema_id === "people" && rec.after?.record?.fields?.x?.value === 3
+              ? {
+                  ...rec,
+                  after: {
+                    ...rec.after,
+                    availability: {
+                      sight: {
+                        state: "not_stored",
+                        reason: "Sight is worked out on this layout.",
+                      },
+                    },
+                  },
+                }
+              : rec,
+          ),
+        };
+      }
+      return reply;
+    });
+    await pick();
+    await type("On the map", "Sight", "2");
+    await type("On the map", "Across", "3");
+    await waitFor(() =>
+      expect(screen.getByText("Sight is worked out on this layout.")).toBeTruthy(),
+    );
+    expect(button("Save").disabled).toBe(true);
+  });
+
+  it("flows EnableStorageAction and member add/reorder beside the map into entity_propose", async () => {
+    const orderList = (...nums: number[]) => ({
+      kind: "list",
+      value: nums.map((value) => ({ kind: "u8", value })),
+    });
+    const { sent } = await openMap(async (name, params, usual) => {
+      const reply = (await usual()) as Record<string, unknown>;
+      if (name === "entity_schemas") {
+        const schemas = (reply.schemas as Record<string, unknown>[]).map((s) =>
+          s.id === "enemies"
+            ? {
+                ...s,
+                members: {
+                  label: "Pack",
+                  item_label: "Member",
+                  min_count: 1,
+                  max_count: 4,
+                  count_field: "pack_size",
+                  order_field: "pack_order",
+                  new_slot_sentinel: 255,
+                  groups: ["Basics", "Loadout"],
+                  can_add: true,
+                  can_remove: true,
+                  can_reorder: true,
+                },
+                fields: [
+                  ...(s.fields as Record<string, unknown>[]),
+                  {
+                    name: "has_gear",
+                    label: "Has gear",
+                    field_type: { kind: "bool" },
+                    constraints: { min: null, max: null, readonly: false },
+                    display: {
+                      short_label: null,
+                      group: null,
+                      member: null,
+                      names: null,
+                      picture: null,
+                      technical: true,
+                    },
+                  },
+                  {
+                    name: "pack_order",
+                    label: "Pack order",
+                    field_type: {
+                      kind: "list",
+                      item_type: { kind: "u8" },
+                      item_constraints: { min: 0, max: 255, readonly: false },
+                      min_len: 1,
+                      max_len: 4,
+                    },
+                    constraints: { min: null, max: null, readonly: false },
+                    display: {
+                      short_label: null,
+                      group: null,
+                      member: null,
+                      names: null,
+                      picture: null,
+                      technical: true,
+                    },
+                  },
+                  {
+                    name: "pack_0_gear",
+                    label: "Member 1 gear",
+                    field_type: { kind: "u8" },
+                    constraints: { min: 0, max: 50, readonly: false },
+                    display: {
+                      short_label: "Gear",
+                      group: "Pack",
+                      member: 0,
+                      member_group: "Loadout",
+                      names: null,
+                      picture: null,
+                      technical: false,
+                    },
+                  },
+                ],
+              }
+            : s,
+        );
+        return { ...reply, schemas };
+      }
+      if (name === "change_preview") {
+        const edits =
+          (params.edits as { schema_id: string; fields: Record<string, unknown> }[]) ?? [];
+        const foeEdit = edits.find((e) => e.schema_id === "enemies")?.fields ?? {};
+        const upgraded = (foeEdit.has_gear as { value?: boolean } | undefined)?.value === true;
+        const records = (
+          reply.records as {
+            schema_id: string;
+            before: { record: { fields: Record<string, unknown> } };
+            after: { record: { fields: Record<string, unknown> } } | null;
+          }[]
+        ).map((rec) => {
+          if (rec.schema_id !== "enemies") return rec;
+          const extraBefore = {
+            has_gear: { kind: "bool", value: false },
+            pack_order: orderList(0, 1),
+          };
+          const avail = {
+            pack_0_gear: {
+              state: "can_be_stored",
+              reason: "Layout lacks gear slot.",
+              enable_action: {
+                label: "Enable gear",
+                impact: "Adds a gear slot to every member.",
+                field: "has_gear",
+                value: { kind: "bool", value: true },
+              },
+            },
+          };
+          return {
+            ...rec,
+            before: {
+              ...rec.before,
+              record: {
+                ...rec.before.record,
+                fields: { ...rec.before.record.fields, ...extraBefore },
+              },
+              availability: avail,
+            },
+            after: rec.after
+              ? {
+                  ...rec.after,
+                  record: {
+                    ...rec.after.record,
+                    fields: {
+                      ...rec.after.record.fields,
+                      ...extraBefore,
+                      ...foeEdit,
+                      ...(upgraded ? { pack_0_gear: { kind: "u8", value: 0 } } : {}),
+                    },
+                  },
+                  ...(upgraded ? {} : { availability: avail }),
+                }
+              : null,
+          };
+        });
+        return { ...reply, records };
+      }
+      if (name === "entity_propose" || name === "entity_batch_propose") {
+        return { id: "prop-map-1" };
+      }
+      if (name === "changes_commit") {
+        return { rev: 2 };
+      }
+      return reply;
+    });
+
+    await pick();
+    const battle = await part("In battle");
+    // EnableStorageAction and Add member work inside the linked battle record beside the map.
+    fireEvent.click(within(battle).getByRole("button", { name: "Enable gear" }));
+    await waitFor(() =>
+      expect(within(battle).getByRole<HTMLInputElement>("textbox", { name: "Gear" }).value).toBe(
+        "0",
+      ),
+    );
+    fireEvent.click(within(battle).getByRole("button", { name: /Add member/i }));
+    await save();
+
+    await waitFor(() => expect(sent.some(([cmd]) => cmd === "entity_propose")).toBe(true));
+    const propose = sent.find(([cmd]) => cmd === "entity_propose")?.[1];
+    expect(propose?.fields).toEqual({
+      has_gear: { kind: "bool", value: true },
+      pack_order: orderList(0, 1, 255),
+    });
+  });
 });

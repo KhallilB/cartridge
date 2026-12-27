@@ -1,6 +1,6 @@
 import { type CSSProperties, type ReactNode, useRef, useState } from "react";
 import { type FieldValue, fieldValuesEqual, recordLabel } from "../inspector/model";
-import type { EntitySchema } from "../ipc/types";
+import type { DerivedValue, EntitySchema, FieldAvailability, RecordRef } from "../ipc/types";
 import { useMakeRoom } from "../ui/useMakeRoom";
 import type { PartLinks } from "./Part";
 import { Result } from "./Result";
@@ -44,11 +44,14 @@ export interface RecordChangeProps
   readonly outdated?: boolean;
   /** The version these values were last saved as from here, once it is on screen. */
   readonly savedAt?: number;
-  readonly onChange: (field: string, value: FieldValue) => void;
+  readonly onChange?: (field: string, value: FieldValue) => void;
   /** A number box holds text that isn't a value yet, or null once none does. */
   readonly onHalfTyped?: (field: string | null) => void;
   /** For an owner that shows the values somewhere else too. */
   readonly highlight?: Highlight;
+  /** Opens a linked record while stashing the caller's unsaved edits. */
+  readonly onJump?: (target: RecordRef, label?: string) => void;
+  readonly linkableSchemas?: ReadonlySet<string>;
   /** What to show under the number of others who change too. */
   readonly others?: (shared: Shared) => ReactNode;
 }
@@ -57,6 +60,8 @@ export interface RecordChangeProps
 const MANY_MEMBERS = 3;
 /** What slides when a member joins, or a reason appears under a value. */
 const ROWS = ".crt-value-row:not(.crt-value-details *), .crt-value-heading, .crt-value-details";
+const NO_AVAILABILITY: Readonly<Record<string, FieldAvailability>> = {};
+const NO_DERIVED: readonly DerivedValue[] = [];
 
 /** The result on top, and the values that make it underneath. */
 export function RecordChange(p: RecordChangeProps) {
@@ -114,6 +119,17 @@ export function RecordChange(p: RecordChangeProps) {
   if (changed && editedAt !== p.savedAt) setEditedAt(p.savedAt);
   const root = useRef<HTMLDivElement>(null);
   useMakeRoom(root, ROWS);
+
+  const orderField = schema.members?.order_field ?? null;
+  const orderMatchesPreview =
+    orderField === null ||
+    fieldValuesEqual(preview.edits[orderField] ?? base[orderField], values[orderField]);
+  const memberOrderApplied = Boolean(
+    split && failed === null && next !== null && orderMatchesPreview,
+  );
+  const memberAfterReady = Boolean(
+    split && failed === null && after !== null && orderMatchesPreview,
+  );
 
   return (
     <div
@@ -177,20 +193,32 @@ export function RecordChange(p: RecordChangeProps) {
         base={base}
         values={values}
         limits={before.limits}
+        availability={live.availability ?? NO_AVAILABILITY}
+        beforeAvailability={before.availability ?? NO_AVAILABILITY}
+        derived={live.derived ?? NO_DERIVED}
+        beforeDerived={before.derived ?? NO_DERIVED}
+        afterDerived={split && failed === null && after ? (after.derived ?? NO_DERIVED) : null}
         names={p.names}
         named={after ? [before, after] : [before]}
         pictures={p.pictures}
         memberTitles={namedAs.map(({ title: { text } }, i) =>
           isNumbered(text) && text !== nameMember(i) ? `${i + 1}. ${text}` : text,
         )}
+        memberPieces={namedAs}
+        memberOrderApplied={memberOrderApplied}
+        memberAfterReady={memberAfterReady}
         notes={preview.notes}
         errors={errors}
         source={p.source}
         only={only}
         locked={locked}
+        waiting={waiting}
         saved={p.saved}
         highlight={highlight}
         opening={opening}
+        onFocusField={(field) => setOpening({ field })}
+        onJump={p.onJump}
+        linkableSchemas={p.linkableSchemas}
         onChange={p.onChange}
         onRawError={p.onRawError}
         epoch={p.epoch}

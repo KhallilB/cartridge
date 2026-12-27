@@ -102,7 +102,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
   const listRef = useRef<HTMLOListElement>(null);
   const addBtnRef = useRef<HTMLButtonElement>(null);
   const nextRowKeyRef = useRef(0);
-  const rowKeysRef = useRef<number[]>([]);
+  const rowMetaRef = useRef<{ readonly key: number; readonly base?: FieldValue }[]>([]);
+  const prevBaseRef = useRef<FieldValue | undefined>(base);
   const itemErrsRef = useRef<Record<string, string>>({});
   const onRawErrorRef = useRef(onRawError);
   useEffect(() => {
@@ -139,13 +140,23 @@ export function OrderedListField(p: OrderedListFieldProps) {
     return <span className="crt-list-summary crt-voice-reads">{formatFieldValue(value)}</span>;
   }
 
-  while (rowKeysRef.current.length < items.length) {
-    rowKeysRef.current.push(nextRowKeyRef.current++);
+  const baseItems = base?.kind === "list" ? base.value : undefined;
+  if (prevBaseRef.current !== base) {
+    prevBaseRef.current = base;
+    rowMetaRef.current = items.map((_, i) => ({
+      key: nextRowKeyRef.current++,
+      base: baseItems?.[i],
+    }));
+  } else {
+    while (rowMetaRef.current.length < items.length) {
+      const idx = rowMetaRef.current.length;
+      rowMetaRef.current.push({ key: nextRowKeyRef.current++, base: baseItems?.[idx] });
+    }
+    if (rowMetaRef.current.length > items.length) {
+      rowMetaRef.current.length = items.length;
+    }
   }
-  if (rowKeysRef.current.length > items.length) {
-    rowKeysRef.current.length = items.length;
-  }
-  const rowKeys = rowKeysRef.current;
+  const rowMeta = rowMetaRef.current;
 
   const isReadOnly = readOnly || field.constraints.readonly;
   const empty = spec.empty_value ?? null;
@@ -182,7 +193,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
       return;
     }
     const movedLabel = shownValue(items[from], names);
-    rowKeysRef.current = [...moveItem(rowKeysRef.current, from, to)];
+    rowMetaRef.current = [...moveItem(rowMetaRef.current, from, to)];
     const next = moveItem(items, from, to);
     emit(next);
     setAnnouncement(`Moved ${movedLabel} to position ${to + 1} of ${next.length}.`);
@@ -202,7 +213,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
     if (!target) return;
     if (!isEmpty(target) && nonEmptyCount <= spec.min_len) return;
     const removedLabel = shownValue(target, names);
-    rowKeysRef.current = rowKeysRef.current.filter((_, i) => i !== index);
+    rowMetaRef.current = rowMetaRef.current.filter((_, i) => i !== index);
     const next = items.filter((_, i) => i !== index);
     emit(next);
     setAnnouncement(
@@ -215,6 +226,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
   const addItem = () => {
     if (isReadOnly || items.length >= spec.max_len) return;
     const created = defaultNewItem(spec, items, names);
+    rowMetaRef.current = [...rowMetaRef.current, { key: nextRowKeyRef.current++, base: undefined }];
     const next = [...items, created];
     emit(next);
     const addedLabel = shownValue(created, names);
@@ -367,7 +379,8 @@ export function OrderedListField(p: OrderedListFieldProps) {
       itemType.kind === "pointer" ||
       itemType.kind === "bytes"
     ) {
-      const rowKey = rowKeys[index] ?? index;
+      const meta = rowMeta[index];
+      const rowKey = meta?.key ?? index;
       const itemField: FieldDescriptor = {
         name: `${field.name}_${rowKey}`,
         label: itemLabel,
@@ -383,7 +396,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
         <Renderer
           field={itemField}
           value={item}
-          base={base?.kind === "list" ? base.value[index] : undefined}
+          base={meta?.base}
           readOnly={isReadOnly}
           onChange={(nextVal) => replaceAt(index, nextVal)}
           onRawError={handleItemRawError}
@@ -416,7 +429,7 @@ export function OrderedListField(p: OrderedListFieldProps) {
 
           return (
             <li
-              key={rowKeys[index]}
+              key={rowMeta[index]?.key ?? index}
               className="crt-ordered-item"
               data-dragging={dragFrom === index || undefined}
               data-drop-target={dropSide}

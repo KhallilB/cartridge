@@ -550,4 +550,57 @@ describe("OrderedListField", () => {
       value: [{ kind: "entity_ref", value: "42" }],
     });
   });
+
+  it("keeps each scaled_int list item's original raw baseline attached across reorder", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u16", raw_max: 1000, display_max: 100 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 0,
+        max_len: 3,
+      },
+    };
+    const base: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+      ],
+    };
+    let latest: FieldValue = base;
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(base);
+      return (
+        <OrderedListField
+          field={scaledList}
+          value={val}
+          base={base}
+          readOnly={false}
+          onChange={(next) => {
+            latest = next;
+            setVal(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    // Move item 2 (raw 2) to position 1, edit its display to 1, then back to 0: raw must stay 2.
+    fireEvent.click(screen.getByRole("button", { name: "Move item 2 up" }));
+    const first = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    fireEvent.change(first, { target: { value: "1" } });
+    fireEvent.blur(first);
+    fireEvent.change(first, { target: { value: "0" } });
+    fireEvent.blur(first);
+    expect(latest).toEqual({
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    });
+  });
 });

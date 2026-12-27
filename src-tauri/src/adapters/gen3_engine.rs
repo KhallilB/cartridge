@@ -1003,9 +1003,10 @@ impl Gen3Adapter {
             Some((members, info)) => Some(parse_upgrade_request(members, info, edit)?),
             None => None,
         };
+        let has_free_space = !self.profile.free_space.is_empty();
         let parsed_order = match &member_info {
-            Some((members, info)) => parse_order_request(members, info, edit)?,
-            None => None,
+            Some((members, info)) if has_free_space => parse_order_request(members, info, edit)?,
+            _ => None,
         };
         let is_upgrading = member_info
             .as_ref()
@@ -1040,9 +1041,17 @@ impl Gen3Adapter {
                 if new_size < members.min_count {
                     return Err(refused(format!("must be at least {}", members.min_count)));
                 }
-                // Growing means moving the member buffer, which edits can't do.
                 if new_size > info.size {
-                    return Err(refused(format!("can't grow past {} yet", info.size)));
+                    let msg = if has_free_space {
+                        format!(
+                            "can't grow directly; use {} with 255 to add a {}",
+                            members.order_field_name(),
+                            members.item_label.to_lowercase()
+                        )
+                    } else {
+                        format!("can't grow past {} yet", info.size)
+                    };
+                    return Err(refused(msg));
                 }
                 let needed = usize::from(new_size)
                     .checked_mul(info.layout.stride)
@@ -1105,7 +1114,7 @@ impl Gen3Adapter {
                 continue;
             }
             if let Some((members, info)) = &member_info {
-                if *field_name == members.order_field_name()
+                if (has_free_space && *field_name == members.order_field_name())
                     || members.upgrades.iter().any(|u| u.field == *field_name)
                 {
                     continue;

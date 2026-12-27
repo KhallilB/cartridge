@@ -281,7 +281,7 @@ pub(crate) fn validate_members(
             "table '{tid}' members references missing/mismatched control fields"
         )));
     }
-    if members.max_count == 0 || members.min_count > members.max_count {
+    if members.min_count == 0 || members.max_count == 0 || members.min_count > members.max_count {
         return Err(ProfileLoadError(format!(
             "table '{tid}' invalid member count bounds"
         )));

@@ -482,7 +482,12 @@ fn apply_member_edits_subset(
     Ok(())
 }
 
-fn write_list_items(buf: &mut [u8], base_off: usize, item_len: usize, items: &[u16]) {
+fn write_list_items(
+    buf: &mut [u8],
+    base_off: usize,
+    item_len: usize,
+    items: &[u32],
+) -> Result<(), AdapterError> {
     for (i, &val) in items.iter().enumerate() {
         let item_off = base_off.saturating_add(i.saturating_mul(item_len));
         let Some(dst) = item_off
@@ -492,11 +497,63 @@ fn write_list_items(buf: &mut [u8], base_off: usize, item_len: usize, items: &[u
             break;
         };
         match item_len {
-            2 => dst.copy_from_slice(&val.to_le_bytes()),
+            4 => dst.copy_from_slice(&val.to_le_bytes()),
+            2 => dst.copy_from_slice(&(val as u16).to_le_bytes()),
             1 => dst.copy_from_slice(&[(val & 0xFF) as u8]),
-            _ => {}
+            _ => {
+                return Err(AdapterError::CodecError(format!(
+                    "unsupported list item length {item_len}"
+                )));
+            }
         }
     }
+    Ok(())
+}
+
+fn fallback_list_items(mf: &MemberField, count: usize) -> Result<Vec<u32>, AdapterError> {
+    let type_max: i64 = match mf.item_length.unwrap_or(2) {
+        1 => i64::from(u8::MAX),
+        2 => i64::from(u16::MAX),
+        4 => i64::from(u32::MAX),
+        other => {
+            return Err(AdapterError::CodecError(format!(
+                "unsupported list item length {other}"
+            )));
+        }
+    };
+    let min_v = mf.item_min.unwrap_or(0).max(0);
+    let max_v = mf.item_max.unwrap_or(type_max).min(type_max);
+    if min_v > max_v {
+        return Err(AdapterError::ConstraintViolation {
+            field: mf.name.clone(),
+            message: "no valid default value fits this list's item bounds".into(),
+        });
+    }
+    let is_empty = |v: i64| mf.empty_value == Some(v);
+    let mut items = Vec::with_capacity(count);
+    if mf.unique {
+        let mut candidate = min_v;
+        while items.len() < count {
+            while candidate <= max_v && is_empty(candidate) {
+                candidate += 1;
+            }
+            if candidate > max_v {
+                return Err(AdapterError::ConstraintViolation {
+                    field: mf.name.clone(),
+                    message: "not enough distinct values fit this list's item bounds".into(),
+                });
+            }
+            items.push(candidate as u32);
+            candidate += 1;
+        }
+    } else {
+        let mut chosen = min_v;
+        if is_empty(chosen) && chosen < max_v {
+            chosen += 1;
+        }
+        items.resize(count, chosen as u32);
+    }
+    Ok(items)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -616,14 +673,14 @@ fn fill_member_defaults(
                     == Some(field_name.as_str());
                 if is_moves_field {
                     if let Some(moves) = default_moves.as_ref().filter(|m| !m.is_empty()) {
-                        let count = moves.len().min(max_len);
-                        write_list_items(new_buf, base_off, item_len, &moves[..count]);
+                        let items: Vec<u32> =
+                            moves.iter().take(max_len).map(|&m| u32::from(m)).collect();
+                        write_list_items(new_buf, base_off, item_len, &items)?;
                         continue;
                     }
                 }
-                let fallback_item = u16::try_from(mf.item_min.unwrap_or(1).max(1)).unwrap_or(1);
-                let fallback = vec![fallback_item; min_len.min(max_len)];
-                write_list_items(new_buf, base_off, item_len, &fallback);
+                let fallback = fallback_list_items(mf, min_len.min(max_len))?;
+                write_list_items(new_buf, base_off, item_len, &fallback)?;
             }
             continue;
         }
@@ -648,8 +705,12 @@ fn fill_member_defaults(
                 let max_len = mf.max_len.unwrap_or(0);
                 let item_len = mf.item_length.unwrap_or(2);
                 let base_off = entry_start.saturating_add(rel_off);
-                let count = move_ids.len().min(max_len);
-                write_list_items(new_buf, base_off, item_len, &move_ids[..count]);
+                let items: Vec<u32> = move_ids
+                    .iter()
+                    .take(max_len)
+                    .map(|&m| u32::from(m))
+                    .collect();
+                write_list_items(new_buf, base_off, item_len, &items)?;
             }
         }
     }
@@ -1946,6 +2007,13 @@ pub(crate) mod tests {
             after_combo.fields.get("party_2_lvl"),
             Some(&FieldValue::U8(10))
         );
+        for field in ["party_0_moves", "party_1_moves", "party_2_moves"] {
+            let Some(FieldValue::List(ms)) = after_combo.fields.get(field) else {
+                panic!("missing {field} after simultaneous upgrade + order_field");
+            };
+            assert!(!ms.is_empty(), "{field} must be non-empty");
+            assert!(ms.iter().all(|m| !matches!(m, FieldValue::U16(0))));
+        }
         let header_combo = GbaPlatformAdapter::new()
             .probe_header(&after_combo_rom)
             .expect("probe");
@@ -1953,6 +2021,58 @@ pub(crate) mod tests {
             adapter.match_rom_with_base(&header_combo, &after_combo_rom, Some(base)),
             crate::sdk::ProfileMatch::Matched { .. }
         ));
+
+        // 4. Simultaneous upgrade + add with default species/lvl and explicit moves override.
+        let edit_default_combo = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("4"),
+            changes: BTreeMap::from([
+                ("party_has_moves".into(), FieldValue::Bool(true)),
+                (
+                    "party_order".into(),
+                    FieldValue::List(vec![FieldValue::U8(0), FieldValue::U8(255)]),
+                ),
+            ]),
+        };
+        let patches_def = adapter
+            .stage_edit_with_base(&rom, &edit_default_combo, Some(base))
+            .expect("stage simultaneous upgrade + default add");
+        let after_def_rom = apply_patches(&rom, &patches_def);
+        let after_def = adapter
+            .read_entity(&after_def_rom, "trainers", &EntityId::from("4"))
+            .expect("read upgraded + default-added trainer 4");
+        let Some(FieldValue::List(def_moves)) = after_def.fields.get("party_1_moves") else {
+            panic!("missing party_1_moves on default add");
+        };
+        assert!(!def_moves.is_empty());
+        assert!(def_moves.iter().all(|m| !matches!(m, FieldValue::U16(0))));
+
+        let edit_override = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("4"),
+            changes: BTreeMap::from([
+                ("party_has_moves".into(), FieldValue::Bool(true)),
+                (
+                    "party_order".into(),
+                    FieldValue::List(vec![FieldValue::U8(0), FieldValue::U8(255)]),
+                ),
+                (
+                    "party_1_moves".into(),
+                    FieldValue::List(vec![FieldValue::U16(5)]),
+                ),
+            ]),
+        };
+        let patches_ovr = adapter
+            .stage_edit_with_base(&rom, &edit_override, Some(base))
+            .expect("stage simultaneous upgrade + explicit moves override");
+        let after_ovr_rom = apply_patches(&rom, &patches_ovr);
+        let after_ovr = adapter
+            .read_entity(&after_ovr_rom, "trainers", &EntityId::from("4"))
+            .expect("read upgraded + overridden trainer 4");
+        assert_eq!(
+            after_ovr.fields.get("party_1_moves"),
+            Some(&FieldValue::List(vec![FieldValue::U16(5)]))
+        );
     }
 
     #[test]
@@ -2028,21 +2148,37 @@ pub(crate) mod tests {
             Err(AdapterError::ConstraintViolation { .. })
         ));
 
-        // Growing when free_space is missing or exhausted must fail closed.
-        for free_space in [
-            Vec::new(),
-            vec![FreeSpaceRange {
-                start: FREE_START,
-                end: FREE_START + 32,
-                fill_byte: 0xFF,
-                guard_bytes: DEFAULT_FREE_SPACE_GUARD_BYTES,
-            }],
-        ] {
-            let (rom2, sha2, adapter2) = upgrade_fixture(free_space);
-            let err = adapter2
-                .stage_edit_with_base(&rom2, &grow, Some(base_prov(&rom2, &sha2)))
-                .expect_err("growing without enough free space must fail");
-            assert!(matches!(err, AdapterError::ConstraintViolation { .. }));
+        // Growing when free_space is exhausted must fail closed.
+        let tiny_free = vec![FreeSpaceRange {
+            start: FREE_START,
+            end: FREE_START + 32,
+            fill_byte: 0xFF,
+            guard_bytes: DEFAULT_FREE_SPACE_GUARD_BYTES,
+        }];
+        let (rom2, sha2, adapter2) = upgrade_fixture(tiny_free);
+        let err = adapter2
+            .stage_edit_with_base(&rom2, &grow, Some(base_prov(&rom2, &sha2)))
+            .expect_err("growing without enough free space must fail");
+        assert!(matches!(err, AdapterError::ConstraintViolation { .. }));
+
+        // Direct party_size growth on a free-space profile directs callers to party_order.
+        let direct_grow = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("1"),
+            changes: BTreeMap::from([("party_size".into(), FieldValue::U8(3))]),
+        };
+        let err = adapter
+            .stage_edit_with_base(&rom, &direct_grow, Some(base))
+            .expect_err("direct size_field grow must be refused");
+        match err {
+            AdapterError::ConstraintViolation { message, .. } => {
+                assert!(
+                    message.contains("party_order"),
+                    "expected message directing to party_order, got: {message}"
+                );
+                assert!(!message.contains("yet"), "stale wording: {message}");
+            }
+            other => panic!("expected ConstraintViolation, got {other:?}"),
         }
 
         // Direct party_size shrinking without order_field stays backward-compatible.
@@ -2209,6 +2345,179 @@ pub(crate) mod tests {
                 .is_some_and(|r| r.to_lowercase().contains("free space")),
             "expected free space reason, got {:?}",
             limit_full.reason
+        );
+    }
+
+    #[test]
+    fn member_order_rejected_as_unknown_field_when_free_space_missing() {
+        let (rom, sha, adapter) = upgrade_fixture(Vec::new());
+        let base = base_prov(&rom, &sha);
+
+        for order in [
+            vec![FieldValue::U8(1), FieldValue::U8(0)],
+            vec![FieldValue::U8(0)],
+            vec![FieldValue::U8(0), FieldValue::U8(1), FieldValue::U8(255)],
+        ] {
+            let edit = StagedEdit {
+                schema_id: "trainers".into(),
+                id: EntityId::from("1"),
+                changes: BTreeMap::from([("party_order".into(), FieldValue::List(order))]),
+            };
+            let err = adapter
+                .stage_edit_with_base(&rom, &edit, Some(base))
+                .expect_err("party_order must be rejected when free_space is empty");
+            assert!(
+                matches!(
+                    err,
+                    AdapterError::UnknownField { ref field, .. } if field == "party_order"
+                ),
+                "expected UnknownField(party_order), got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn member_order_fallback_list_defaults_handle_u32_unique_and_item_max() {
+        use crate::adapters::gen3::members::MemberField;
+        use crate::adapters::gen3_engine::ProfileFieldKind;
+
+        let (rom, sha, base_adapter) = upgrade_fixture(default_free_space());
+        let mut profile = base_adapter.profile().clone();
+        let trainers = profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers");
+        let members = trainers.members.as_mut().expect("members");
+        // Add a u32 unique list (min_len=2, max_len=2) and a u8 zero-max list (min_len=1, item_max=0)
+        // onto layout 1 (stride 16) in place of moves for this clean-room test.
+        members.fields.push(MemberField {
+            name: "tags".into(),
+            label: "Party {slot} tags".into(),
+            kind: ProfileFieldKind::List,
+            length: 0,
+            bits: None,
+            min: None,
+            max: None,
+            readonly: false,
+            short_label: Some("Tags".into()),
+            member_group: None,
+            names: None,
+            picture: None,
+            link_schema: None,
+            technical: false,
+            raw_max: None,
+            display_max: None,
+            flags: Vec::new(),
+            min_selected: None,
+            max_selected: None,
+            item_kind: Some(ProfileFieldKind::U32),
+            item_length: Some(4),
+            min_len: Some(2),
+            max_len: Some(2),
+            item_min: Some(1),
+            item_max: Some(100),
+            empty_value: Some(0),
+            gapless: true,
+            unique: true,
+            missing_state: None,
+            missing_reason: None,
+        });
+        members.fields.push(MemberField {
+            name: "zeros".into(),
+            label: "Party {slot} zeros".into(),
+            kind: ProfileFieldKind::List,
+            length: 0,
+            bits: None,
+            min: None,
+            max: None,
+            readonly: false,
+            short_label: Some("Zeros".into()),
+            member_group: None,
+            names: None,
+            picture: None,
+            link_schema: None,
+            technical: false,
+            raw_max: None,
+            display_max: None,
+            flags: Vec::new(),
+            min_selected: None,
+            max_selected: None,
+            item_kind: Some(ProfileFieldKind::U8),
+            item_length: Some(1),
+            min_len: Some(1),
+            max_len: Some(1),
+            item_min: Some(0),
+            item_max: Some(0),
+            empty_value: None,
+            gapless: false,
+            unique: false,
+            missing_state: None,
+            missing_reason: None,
+        });
+        members.upgrades.clear();
+        let layout1 = members
+            .layouts
+            .iter_mut()
+            .find(|l| l.flags_value == 1)
+            .expect("layout 1");
+        layout1.fields.remove("moves");
+        layout1.fields.insert("tags".into(), 6);
+        layout1.fields.insert("zeros".into(), 14);
+
+        let adapter = Gen3Adapter::from_profile(profile).expect("rebuild generic list adapter");
+        let base = base_prov(&rom, &sha);
+        let edit = StagedEdit {
+            schema_id: "trainers".into(),
+            id: EntityId::from("3"),
+            changes: BTreeMap::from([(
+                "party_order".into(),
+                FieldValue::List(vec![
+                    FieldValue::U8(0),
+                    FieldValue::U8(1),
+                    FieldValue::U8(255),
+                ]),
+            )]),
+        };
+        let patches = adapter
+            .stage_edit_with_base(&rom, &edit, Some(base))
+            .expect("stage add with generic u32 unique and zero-max lists");
+        let after_rom = apply_patches(&rom, &patches);
+        let after = adapter
+            .read_entity(&after_rom, "trainers", &EntityId::from("3"))
+            .expect("read trainer 3");
+        assert_eq!(
+            after.fields.get("party_2_tags"),
+            Some(&FieldValue::List(vec![
+                FieldValue::U32(1),
+                FieldValue::U32(2)
+            ]))
+        );
+        assert_eq!(
+            after.fields.get("party_2_zeros"),
+            Some(&FieldValue::List(vec![FieldValue::U8(0)]))
+        );
+    }
+
+    #[test]
+    fn profile_rejects_member_min_count_zero() {
+        let (_rom, _sha, base_adapter) = upgrade_fixture(default_free_space());
+        let mut profile = base_adapter.profile().clone();
+        profile
+            .tables
+            .records
+            .get_mut("trainers")
+            .expect("trainers")
+            .members
+            .as_mut()
+            .expect("members")
+            .min_count = 0;
+        let err = Gen3Adapter::from_profile(profile)
+            .err()
+            .expect("min_count=0 must be rejected");
+        assert!(
+            err.0.contains("invalid member count bounds"),
+            "unexpected error: {err}"
         );
     }
 }

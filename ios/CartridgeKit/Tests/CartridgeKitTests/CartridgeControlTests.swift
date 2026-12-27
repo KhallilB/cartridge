@@ -332,4 +332,12 @@ import Testing
     hand.control.controllerChanged()
     #expect(!hand.control.isPeeking && !hand.control.touch())
   }
+
+  @Test func pressingInWhileHomeDoesNothing() {
+    let hand = Hand()
+    var moves = 0
+    hand.control.onMove = { _ in moves += 1 }
+    hand.control.pressIn()
+    #expect(moves == 0 && !hand.control.isOut && !hand.control.isUp && hand.questions == 0)
+  }
 }

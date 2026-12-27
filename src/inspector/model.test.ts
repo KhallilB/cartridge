@@ -567,10 +567,31 @@ describe("inspector model", () => {
     expect(
       validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 129 }] }, base),
     ).toBeNull();
-    // Clearing reserved bit 7 (128 -> 1) is still refused.
+    // Inventing an undeclared bit not present in baseline (128 -> 64) is refused.
     expect(
-      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 1 }] }, base),
+      validateFieldValue(field, { kind: "list", value: [{ kind: "bitset", value: 64 }] }, base),
     ).toContain("undeclared");
+    // Removing an item and adding a fresh 0 item ([128, 256] -> [256, 0]) is valid.
+    const twoReserved = {
+      kind: "list" as const,
+      value: [
+        { kind: "bitset" as const, value: 128 },
+        { kind: "bitset" as const, value: 256 },
+      ],
+    };
+    expect(
+      validateFieldValue(
+        field,
+        {
+          kind: "list",
+          value: [
+            { kind: "bitset", value: 256 },
+            { kind: "bitset", value: 0 },
+          ],
+        },
+        twoReserved,
+      ),
+    ).toBeNull();
     // Reordering bitset items with distinct reserved bits ([128, 0] -> [0, 128]) is valid.
     const multiBase = {
       kind: "list" as const,

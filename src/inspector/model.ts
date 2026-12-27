@@ -311,7 +311,7 @@ export function validateFieldValue(
             (b) => b.kind === "bitset" && (b.value & ~bitsetMask) >>> 0 === itemUndec,
           );
           if (match) itemBase = match;
-          else if (itemUndec === 0 && v.value.length > baseItems.length) itemBase = undefined;
+          else if (itemUndec === 0) itemBase = undefined;
         }
       }
       const itemErr = validateFieldValue(itemDesc, item, itemBase);

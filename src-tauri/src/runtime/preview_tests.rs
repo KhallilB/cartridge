@@ -184,7 +184,7 @@ pub(crate) async fn check_against_saving(
                 .await
                 .expect("entity_get");
             assert_eq!(saved["rev"], rev);
-            for part in ["record", "names", "limits"] {
+            for part in ["record", "names", "limits", "availability", "derived"] {
                 assert_eq!(shown["after"][part], saved[part], "{} {part}", field.name);
             }
             // entity_get leaves the outcome out, so compare that with the saved version's own view.

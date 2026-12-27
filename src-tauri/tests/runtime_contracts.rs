@@ -143,6 +143,11 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
             "limit must be 1 to 100",
         ),
         (
+            "entity_names",
+            json!({"project_id": "p", "list": "s", "limit": 0}),
+            "limit must be 1 to 200",
+        ),
+        (
             "project_list",
             json!({"limit": 0}),
             "limit must be 1 to 200",
@@ -263,6 +268,110 @@ async fn core_commands_enforce_schemas_unknown_fields_and_mcp_approval() {
                 );
             }
         }
+    }
+
+    // Verify entity_names exposes query/offset/limit params with bounds.
+    let names_cmd = cmds
+        .iter()
+        .find(|c| c.name == "entity_names")
+        .expect("entity_names command");
+    let names_props = names_cmd.input_schema["properties"]
+        .as_object()
+        .expect("entity_names properties");
+    assert_eq!(names_props["query"]["type"], "string");
+    assert_eq!(names_props["offset"]["type"], "integer");
+    assert_eq!(names_props["offset"]["minimum"], 0);
+    assert_eq!(names_props["limit"]["type"], "integer");
+    assert_eq!(names_props["limit"]["minimum"], 1);
+    assert_eq!(names_props["limit"]["maximum"], 200);
+
+    // Verify FieldValue JSON schema covers all 15 kinds with additionalProperties: false.
+    let expected_scalar_kinds = BTreeSet::from([
+        "u8",
+        "u16",
+        "u32",
+        "i8",
+        "i16",
+        "i32",
+        "bool",
+        "text",
+        "pointer",
+        "enum",
+        "bytes",
+        "entity_ref",
+        "scaled_int",
+        "bitset",
+    ]);
+    let mut expected_all_kinds = expected_scalar_kinds.clone();
+    expected_all_kinds.insert("list");
+
+    for (cmd_name, fields_ptr) in [
+        ("entity_propose", "/properties/fields"),
+        (
+            "entity_batch_propose",
+            "/properties/edits/items/properties/fields",
+        ),
+        (
+            "change_preview",
+            "/properties/edits/items/properties/fields",
+        ),
+    ] {
+        let cmd = cmds
+            .iter()
+            .find(|c| c.name == cmd_name)
+            .unwrap_or_else(|| panic!("missing command {cmd_name}"));
+        let fields_schema = cmd
+            .input_schema
+            .pointer(fields_ptr)
+            .unwrap_or_else(|| panic!("{cmd_name} missing {fields_ptr}"));
+        let variants = fields_schema
+            .pointer("/additionalProperties/anyOf")
+            .and_then(Value::as_array)
+            .unwrap_or_else(|| {
+                panic!("{cmd_name} fields schema must list FieldValue anyOf variants")
+            });
+
+        let mut seen_kinds = BTreeSet::new();
+        for variant in variants {
+            assert_eq!(
+                variant.get("additionalProperties").and_then(Value::as_bool),
+                Some(false),
+                "{cmd_name} variant must set additionalProperties: false"
+            );
+            let kind = variant
+                .pointer("/properties/kind/enum/0")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{cmd_name} variant missing kind enum"));
+            seen_kinds.insert(kind);
+
+            if kind == "scaled_int" {
+                let val_schema = variant
+                    .pointer("/properties/value")
+                    .expect("scaled_int value schema");
+                assert_eq!(val_schema["additionalProperties"], json!(false));
+                assert_eq!(val_schema["minProperties"], json!(1));
+                assert_eq!(val_schema["properties"]["display"]["type"], "integer");
+                assert_eq!(val_schema["properties"]["raw"]["type"], "integer");
+            }
+            if kind == "list" {
+                let item_variants = variant
+                    .pointer("/properties/value/items/anyOf")
+                    .and_then(Value::as_array)
+                    .expect("list items anyOf");
+                let item_kinds: BTreeSet<&str> = item_variants
+                    .iter()
+                    .filter_map(|v| v.pointer("/properties/kind/enum/0").and_then(Value::as_str))
+                    .collect();
+                assert_eq!(
+                    item_kinds, expected_scalar_kinds,
+                    "{cmd_name} list items must allow only scalar FieldValue kinds"
+                );
+            }
+        }
+        assert_eq!(
+            seen_kinds, expected_all_kinds,
+            "{cmd_name} must cover every FieldValue kind"
+        );
     }
 }
 

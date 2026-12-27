@@ -2,10 +2,11 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use crate::adapters::gen3::field_codec::read_le_word;
+use crate::adapters::gen3::field_codec::{read_le_word, FieldSpecRef};
+use crate::adapters::gen3::members::resolve_members;
 use crate::adapters::gen3::names::{NameListConfig, NameReader};
 use crate::adapters::gen3_engine::{
-    check_int_bounds, decode_hex, read_profile_field, record_span, ProfileField, ProfileFieldKind,
+    check_int_bounds, decode_hex, gba_ptr_to_offset, record_span, ProfileFieldKind,
     ProfileLoadError, SignatureCheck, TableDescriptor,
 };
 use crate::sdk::FieldValue;
@@ -138,90 +139,122 @@ pub(crate) fn check_table_shape(
         }
         if check.check_fields {
             for field in &table.fields {
-                check_record_field(rec, field, rom.len(), start)
+                check_field_spec(rec, field.offset, field.spec(), rom.len(), start)
                     .map_err(|e| format!("table '{table_id}' record {idx}: {e}"))?;
+            }
+            if let Some(members) = &table.members {
+                let info = resolve_members(rom, rec, table, members, start)
+                    .map_err(|e| format!("table '{table_id}' record {idx}: {e}"))?;
+                for slot in 0..info.size {
+                    let entry_off = info
+                        .offset
+                        .checked_add(usize::from(slot).saturating_mul(info.layout.stride))
+                        .ok_or_else(|| {
+                            format!("table '{table_id}' record {idx} member overflow")
+                        })?;
+                    let entry_end = entry_off.checked_add(info.layout.stride).ok_or_else(|| {
+                        format!("table '{table_id}' record {idx} member overflow")
+                    })?;
+                    let entry = rom.get(entry_off..entry_end).ok_or_else(|| {
+                        format!("table '{table_id}' record {idx} member out of bounds")
+                    })?;
+                    for mf in &members.fields {
+                        let Some(&rel_off) = info.layout.fields.get(&mf.name) else {
+                            continue;
+                        };
+                        check_field_spec(entry, rel_off, mf.spec(), rom.len(), entry_off).map_err(
+                            |e| format!("table '{table_id}' record {idx} slot {slot}: {e}"),
+                        )?;
+                    }
+                }
             }
         }
     }
     Ok(())
 }
 
-fn check_record_field(
-    rec: &[u8],
-    field: &ProfileField,
+fn check_field_spec(
+    buf: &[u8],
+    rel_offset: usize,
+    spec: FieldSpecRef<'_>,
     rom_len: usize,
-    rec_start: usize,
+    base_offset: usize,
 ) -> Result<(), String> {
-    let spec = field.spec();
-    if field.kind == ProfileFieldKind::Bitset {
-        let end = field
-            .offset
-            .checked_add(field.length)
-            .ok_or_else(|| format!("field '{}' offset overflow", field.name))?;
-        let slice = rec
-            .get(field.offset..end)
-            .ok_or_else(|| format!("field '{}' out of bounds", field.name))?;
+    if spec.kind == ProfileFieldKind::Bitset {
+        let end = rel_offset
+            .checked_add(spec.length)
+            .ok_or_else(|| format!("field '{}' offset overflow", spec.name))?;
+        let slice = buf
+            .get(rel_offset..end)
+            .ok_or_else(|| format!("field '{}' out of bounds", spec.name))?;
         // Inspect the unmasked word so reserved bits fail the shape check.
-        let raw = read_le_word(slice, &field.name).map_err(|e| e.to_string())?;
+        let raw = read_le_word(slice, spec.name).map_err(|e| e.to_string())?;
         let declared = spec.declared_bit_mask();
         if raw & !declared != 0 {
-            return Err(format!("field '{}' has undeclared bits set", field.name));
+            return Err(format!("field '{}' has undeclared bits set", spec.name));
         }
         let count = (raw & declared).count_ones();
-        if field.min_selected.is_some_and(|min| count < u32::from(min)) {
-            return Err(format!("field '{}' has too few bits selected", field.name));
+        if spec.min_selected.is_some_and(|min| count < u32::from(min)) {
+            return Err(format!("field '{}' has too few bits selected", spec.name));
         }
-        if field.max_selected.is_some_and(|max| count > u32::from(max)) {
-            return Err(format!("field '{}' has too many bits selected", field.name));
+        if spec.max_selected.is_some_and(|max| count > u32::from(max)) {
+            return Err(format!("field '{}' has too many bits selected", spec.name));
         }
         return Ok(());
     }
-    let val = read_profile_field(rec, field, rom_len, rec_start).map_err(|e| e.to_string())?;
+    let val = spec
+        .read(buf, rel_offset, rom_len, base_offset)
+        .map_err(|e| e.to_string())?;
     match val {
-        FieldValue::List(items) => check_list_field(field, &items),
-        other => check_scalar_value(&field.name, &other, spec.field_min(), spec.field_max()),
+        FieldValue::Pointer(ptr) => {
+            if ptr != 0 && gba_ptr_to_offset(ptr, rom_len).is_err() {
+                return Err(format!("field '{}' has invalid ROM pointer", spec.name));
+            }
+            Ok(())
+        }
+        FieldValue::List(items) => check_list_field(&spec, &items),
+        other => check_scalar_value(spec.name, &other, spec.field_min(), spec.field_max()),
     }
 }
 
-fn check_list_field(field: &ProfileField, items: &[FieldValue]) -> Result<(), String> {
-    let spec = field.spec();
+fn check_list_field(spec: &FieldSpecRef<'_>, items: &[FieldValue]) -> Result<(), String> {
     let empty = spec.empty_field_value();
-    let min_len = field.min_len.unwrap_or(0);
-    let max_len = field.max_len.unwrap_or(0);
+    let min_len = spec.min_len.unwrap_or(0);
+    let max_len = spec.max_len.unwrap_or(0);
     let non_empty = match empty.as_ref() {
         Some(empty_val) => items.iter().filter(|item| *item != empty_val).count(),
         None => items.len(),
     };
     if non_empty < min_len || items.len() > max_len {
-        return Err(format!("field '{}' list length out of range", field.name));
+        return Err(format!("field '{}' list length out of range", spec.name));
     }
-    if field.gapless {
+    if spec.gapless {
         if let Some(ref empty_val) = empty {
             let mut seen_empty = false;
             for item in items {
                 if item == empty_val {
                     seen_empty = true;
                 } else if seen_empty {
-                    return Err(format!("field '{}' has a gap", field.name));
+                    return Err(format!("field '{}' has a gap", spec.name));
                 }
             }
         }
     }
-    if field.unique {
+    if spec.unique {
         for (idx, a) in items.iter().enumerate() {
             if empty.as_ref() == Some(a) {
                 continue;
             }
             if items.get(idx + 1..).is_some_and(|rest| rest.contains(a)) {
-                return Err(format!("field '{}' has duplicate entries", field.name));
+                return Err(format!("field '{}' has duplicate entries", spec.name));
             }
         }
     }
     for item in items {
-        if !field.gapless && empty.as_ref() == Some(item) {
+        if !spec.gapless && empty.as_ref() == Some(item) {
             continue;
         }
-        check_scalar_value(&field.name, item, field.item_min, field.item_max)?;
+        check_scalar_value(spec.name, item, spec.item_min, spec.item_max)?;
     }
     Ok(())
 }

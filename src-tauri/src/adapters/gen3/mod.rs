@@ -12,5 +12,7 @@ pub mod members;
 pub mod names;
 pub mod outcome;
 pub mod pictures;
+#[cfg(test)]
+mod records_test;
 pub mod shape_check;
 pub(crate) mod upgrades;

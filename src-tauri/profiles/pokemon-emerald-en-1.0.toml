@@ -249,6 +249,131 @@ picture = "species"
 title = ["species"]
 title_field = "species"
 
+[tables.species]
+label = "Species"
+offset = 0x3203CC
+record_size = 28
+count = 412
+label_name_list = "species"
+fields = [
+  { name = "base_hp", label = "Base HP", short_label = "HP", kind = "u8", offset = 0, length = 1, group = "Stats" },
+  { name = "base_atk", label = "Base Attack", short_label = "Attack", kind = "u8", offset = 1, length = 1, group = "Stats" },
+  { name = "base_def", label = "Base Defense", short_label = "Defense", kind = "u8", offset = 2, length = 1, group = "Stats" },
+  { name = "base_spd", label = "Base Speed", short_label = "Speed", kind = "u8", offset = 3, length = 1, group = "Stats" },
+  { name = "base_spa", label = "Base Sp. Atk", short_label = "Sp. Atk", kind = "u8", offset = 4, length = 1, group = "Stats" },
+  { name = "base_spdef", label = "Base Sp. Def", short_label = "Sp. Def", kind = "u8", offset = 5, length = 1, group = "Stats" },
+  { name = "type_1", label = "Type 1", short_label = "Type 1", kind = "u8", offset = 6, length = 1, max = 17, names = "types", group = "Traits" },
+  { name = "type_2", label = "Type 2", short_label = "Type 2", kind = "u8", offset = 7, length = 1, max = 17, names = "types", group = "Traits" },
+  { name = "catch_rate", label = "Catch rate", short_label = "Catch rate", kind = "u8", offset = 8, length = 1, group = "Traits" },
+  { name = "exp_yield", label = "Exp yield", short_label = "Exp yield", kind = "u8", offset = 9, length = 1, group = "Traits" },
+  { name = "ev_hp", label = "EV HP", short_label = "HP", kind = "u8", offset = 10, length = 2, bits = [0, 2], max = 3, group = "EV yield" },
+  { name = "ev_atk", label = "EV Attack", short_label = "Attack", kind = "u8", offset = 10, length = 2, bits = [2, 2], max = 3, group = "EV yield" },
+  { name = "ev_def", label = "EV Defense", short_label = "Defense", kind = "u8", offset = 10, length = 2, bits = [4, 2], max = 3, group = "EV yield" },
+  { name = "ev_spd", label = "EV Speed", short_label = "Speed", kind = "u8", offset = 10, length = 2, bits = [6, 2], max = 3, group = "EV yield" },
+  { name = "ev_spa", label = "EV Sp. Atk", short_label = "Sp. Atk", kind = "u8", offset = 10, length = 2, bits = [8, 2], max = 3, group = "EV yield" },
+  { name = "ev_spdef", label = "EV Sp. Def", short_label = "Sp. Def", kind = "u8", offset = 10, length = 2, bits = [10, 2], max = 3, group = "EV yield" },
+  { name = "item_common", label = "Common item", short_label = "Common", kind = "u16", offset = 12, length = 2, max = 376, names = "items", group = "Wild items" },
+  { name = "item_rare", label = "Rare item", short_label = "Rare", kind = "u16", offset = 14, length = 2, max = 376, names = "items", group = "Wild items" },
+  { name = "gender_ratio", label = "Gender ratio", short_label = "Gender ratio", kind = "u8", offset = 16, length = 1, group = "Traits" },
+  { name = "growth_rate", label = "Growth rate", short_label = "Growth rate", kind = "u8", offset = 19, length = 1, max = 5, names = "growth_rates", group = "Traits" },
+  { name = "ability_1", label = "Ability 1", short_label = "Ability 1", kind = "u8", offset = 22, length = 1, max = 77, names = "abilities", group = "Traits" },
+  { name = "ability_2", label = "Ability 2", short_label = "Ability 2", kind = "u8", offset = 23, length = 1, max = 77, names = "abilities", group = "Traits" },
+]
+
+[tables.species.shape_check]
+check_fields = true
+required_name_lists = ["species", "types", "items", "abilities"]
+
+# gBattleMoves (include/pokemon.h, 355 x 12 bytes)
+[tables.moves]
+label = "Moves"
+offset = 0x31C898
+record_size = 12
+count = 355
+label_name_list = "moves"
+fields = [
+  { name = "effect", label = "Effect", short_label = "Effect", kind = "u8", offset = 0, length = 1, group = "Move" },
+  { name = "power", label = "Power", short_label = "Power", kind = "u8", offset = 1, length = 1, group = "Move" },
+  { name = "move_type", label = "Type", short_label = "Type", kind = "u8", offset = 2, length = 1, max = 17, names = "types", group = "Move" },
+  { name = "accuracy", label = "Accuracy", short_label = "Accuracy", kind = "u8", offset = 3, length = 1, max = 100, group = "Move" },
+  { name = "pp", label = "PP", short_label = "PP", kind = "u8", offset = 4, length = 1, group = "Move" },
+  { name = "effect_chance", label = "Effect chance", short_label = "Chance", kind = "u8", offset = 5, length = 1, max = 100, group = "Move" },
+  { name = "target", label = "Target", short_label = "Target", kind = "bitset", offset = 6, length = 1, group = "Move", flags = [
+    { bit = 0, label = "Depends" },
+    { bit = 1, label = "User or selected" },
+    { bit = 2, label = "Random" },
+    { bit = 3, label = "Both foes" },
+    { bit = 4, label = "User" },
+    { bit = 5, label = "Foes and ally" },
+    { bit = 6, label = "Opponents' field" },
+  ] },
+  { name = "priority", label = "Priority", short_label = "Priority", kind = "i8", offset = 7, length = 1, min = -7, max = 7, group = "Move" },
+  { name = "flags", label = "Flags", short_label = "Flags", kind = "bitset", offset = 8, length = 1, group = "Move", flags = [
+    { bit = 0, label = "Makes contact" },
+    { bit = 1, label = "Affected by Protect" },
+    { bit = 2, label = "Affected by Magic Coat" },
+    { bit = 3, label = "Affected by Snatch" },
+    { bit = 4, label = "Affected by Mirror Move" },
+    { bit = 5, label = "Affected by King's Rock" },
+  ] },
+]
+
+[tables.moves.shape_check]
+check_fields = true
+required_name_lists = ["moves", "types"]
+
+# gItems (include/item.h, 377 x 44 bytes)
+[tables.items]
+label = "Items"
+offset = 0x5839A0
+record_size = 44
+count = 377
+label_name_list = "items"
+fields = [
+  { name = "item_id", label = "Item ID", short_label = "ID", kind = "u16", offset = 14, length = 2, readonly = true, technical = true, group = "Item" },
+  { name = "price", label = "Price", short_label = "Price", kind = "u16", offset = 16, length = 2, group = "Item" },
+  { name = "hold_effect", label = "Hold effect", short_label = "Hold effect", kind = "u8", offset = 18, length = 1, group = "Item" },
+  { name = "hold_effect_param", label = "Hold param", short_label = "Hold param", kind = "u8", offset = 19, length = 1, group = "Item" },
+  { name = "description_ptr", label = "Description pointer", kind = "gba_ptr", offset = 20, length = 4, readonly = true, technical = true, group = "Item" },
+  { name = "pocket", label = "Pocket", short_label = "Pocket", kind = "u8", offset = 26, length = 1, max = 5, names = "item_pockets", group = "Item" },
+  { name = "field_use_func", label = "Field use pointer", kind = "gba_ptr", offset = 28, length = 4, readonly = true, technical = true, group = "Item" },
+  { name = "battle_use_func", label = "Battle use pointer", kind = "gba_ptr", offset = 36, length = 4, readonly = true, technical = true, group = "Item" },
+]
+
+[tables.items.shape_check]
+check_fields = true
+required_name_lists = ["items", "item_pockets"]
+
+# gLevelUpLearnsets (include/constants/pokemon.h: MAX_LEVEL_UP_MOVES = 20, LEVEL_UP_END = 0xFFFF)
+[tables.learnsets]
+label = "Learnsets"
+offset = 0x32937C
+record_size = 4
+count = 412
+label_name_list = "species"
+fields = [
+  { name = "learnset_ptr", label = "Learnset pointer", kind = "gba_ptr", offset = 0, length = 4, readonly = true, technical = true },
+]
+
+[tables.learnsets.members]
+prefix = "entry"
+label = "Learnset"
+item_label = "Move"
+ptr_field = "learnset_ptr"
+terminator_u16 = 0xFFFF
+min_count = 0
+max_count = 20
+groups = ["Move"]
+layouts = [{ flags_value = 0, stride = 2, fields = { move = 0, level = 0 } }]
+fields = [
+  { name = "move", label = "Entry {slot} move", short_label = "Move", member_group = "Move", kind = "u16", length = 2, bits = [0, 9], min = 1, max = 354, names = "moves" },
+  { name = "level", label = "Entry {slot} level", short_label = "Level", member_group = "Move", kind = "u8", length = 2, bits = [9, 7], min = 1, max = 100 },
+]
+
+[tables.learnsets.shape_check]
+check_fields = true
+required_name_lists = ["species", "moves"]
+
 [tables.maps]
 label = "Maps"
 area_names = "map_areas"
@@ -329,6 +454,9 @@ detail = { table = { offset = 0x5839A0, stride = 44, count = 377, label_offset =
 # gBattleFrontierHeldItems (63 x u16 item IDs mapping 0..=62 to gItems)
 [name_lists.frontier_items]
 lookup = { offset = 0x5CECB0, stride = 2, count = 63, id_length = 2, target_list = "items" }
+
+[name_lists.growth_rates]
+labels = ["Medium Fast", "Erratic", "Fluctuating", "Medium Slow", "Fast", "Slow"]
 
 [name_lists.abilities]
 table = { offset = 0x31B6DB, stride = 13, count = 78 }

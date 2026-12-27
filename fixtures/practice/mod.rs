@@ -30,7 +30,10 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
     profile.name_lists.remove("types");
     profile.name_lists.remove("item_pockets");
     profile.name_lists.remove("frontier_items");
-    profile.tables.records.remove("facility_sets");
+    profile.name_lists.remove("growth_rates");
+    for extra in ["facility_sets", "species", "moves", "items", "learnsets"] {
+        profile.tables.records.remove(extra);
+    }
     if let Some(trainers) = profile.tables.records.get_mut("trainers") {
         trainers.derived = None;
         for f in &mut trainers.fields {

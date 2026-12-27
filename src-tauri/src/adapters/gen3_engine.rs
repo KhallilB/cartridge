@@ -32,7 +32,7 @@ use crate::adapters::gen3::members::{
     member_capabilities, parse_member_field_name, resolve_members, validate_members, MembersConfig,
     ResolvedMembers,
 };
-use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
+use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig, NameReader};
 use crate::adapters::gen3::outcome::{
     member_limits, notes, outcome, records_in_use, validate_outcome, FieldNames, FieldPictures,
     NoteConfig, OutcomeConfig,
@@ -114,6 +114,8 @@ pub struct TableDescriptor {
     pub record_size: usize,
     pub count: usize,
     pub label_field: Option<String>,
+    #[serde(default)]
+    pub label_name_list: Option<String>,
     pub fields: Vec<ProfileField>,
     pub members: Option<MembersConfig>,
     pub derived: Option<TableDerivedConfig>,
@@ -709,6 +711,11 @@ impl GameAdapter for Gen3Adapter {
             .records
             .get(schema_id)
             .ok_or_else(|| AdapterError::UnknownSchema(schema_id.to_owned()))?;
+        let label_reader = table
+            .label_name_list
+            .as_deref()
+            .and_then(|id| self.profile.name_lists.get(id))
+            .and_then(|cfg| NameReader::open_in(rom, cfg, &self.profile.name_lists).ok());
         let mut out = Vec::with_capacity(table.count);
         for idx in 0..table.count {
             let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
@@ -719,7 +726,7 @@ impl GameAdapter for Gen3Adapter {
             })?;
             out.push(EntitySummary {
                 id: EntityId::from(idx.to_string()),
-                label: record_label(rec, table, idx, rom.len(), start)?,
+                label: record_label_in(rec, table, idx, rom.len(), start, label_reader.as_ref())?,
             });
         }
         Ok(out)
@@ -754,7 +761,14 @@ impl GameAdapter for Gen3Adapter {
             if !self.table_enabled(rom, schema_id) {
                 continue;
             }
-            locate_record_fields(rom, schema_id, table, ranges, &mut out)?;
+            locate_record_fields(
+                rom,
+                schema_id,
+                table,
+                &self.profile.name_lists,
+                ranges,
+                &mut out,
+            )?;
         }
         if let Some(maps) = &self.profile.tables.maps {
             let events = self.map_events_ctx().ok().map(|(_, cfg, n)| (cfg, n));
@@ -833,9 +847,10 @@ impl Gen3Adapter {
                 ) else {
                     continue;
                 };
-                if current.size > 0 && current.ptr != orig.ptr {
-                    if let Some(span_end) = usize::from(current.size)
-                        .checked_mul(current.layout.stride)
+                let has_span = current.size > 0 || members.terminator_u16.is_some();
+                if has_span && current.ptr != orig.ptr {
+                    if let Some(span_end) = current
+                        .total_bytes(members)
                         .and_then(|bytes| current.offset.checked_add(bytes))
                     {
                         spans.push(current.offset..span_end);
@@ -1161,61 +1176,66 @@ impl Gen3Adapter {
             effective_member_size = ord.new_size();
         }
         if let Some((members, info)) = &member_info {
-            if let Some(val) = edit.changes.get(&members.size_field) {
-                let FieldValue::U8(new_size) = *val else {
-                    return Err(AdapterError::TypeMismatch {
-                        field: members.size_field.clone(),
-                        expected: "u8",
-                    });
-                };
-                let refused = |message: String| AdapterError::ConstraintViolation {
-                    field: members.size_field.clone(),
-                    message,
-                };
-                if info.size == 0 {
-                    return Err(refused(format!(
-                        "there is no {} to change",
-                        members.label.to_lowercase()
-                    )));
-                }
-                if new_size < members.min_count {
-                    return Err(refused(format!("must be at least {}", members.min_count)));
-                }
-                if new_size > info.size {
-                    let msg = if has_free_space {
-                        format!(
-                            "can't grow directly; use {} with 255 to add a {}",
-                            members.order_field_name(),
-                            members.item_label.to_lowercase()
-                        )
-                    } else {
-                        format!("can't grow past {} yet", info.size)
+            let ptr_is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
+            let has_member_edits = edit
+                .changes
+                .keys()
+                .any(|k| parse_member_field_name(members, k).is_some());
+            if members.terminator_u16.is_some() && ptr_is_shared && has_member_edits {
+                rewrite_members = true;
+            }
+            if let Some(size_field) = members.size_field.as_deref() {
+                if let Some(val) = edit.changes.get(size_field) {
+                    let FieldValue::U8(new_size) = *val else {
+                        return Err(AdapterError::TypeMismatch {
+                            field: size_field.to_owned(),
+                            expected: "u8",
+                        });
                     };
-                    return Err(refused(msg));
-                }
-                let needed = usize::from(new_size)
-                    .checked_mul(info.layout.stride)
-                    .and_then(|n| info.offset.checked_add(n))
-                    .ok_or(AdapterError::OutOfBounds {
-                        offset: info.offset,
-                        len: info.layout.stride,
-                        rom_len: rom.len(),
-                    })?;
-                if needed > rom.len() {
-                    return Err(AdapterError::OutOfBounds {
-                        offset: info.offset,
-                        len: usize::from(new_size).saturating_mul(info.layout.stride),
-                        rom_len: rom.len(),
-                    });
-                }
-                effective_member_size = new_size;
-                let ptr_is_shared = ptr_counts.get(&info.ptr).copied().unwrap_or(0) > 1;
-                let has_member_edits = edit
-                    .changes
-                    .keys()
-                    .any(|k| parse_member_field_name(members, k).is_some());
-                if has_free_space && ptr_is_shared && new_size < info.size && has_member_edits {
-                    rewrite_members = true;
+                    let refused = |message: String| AdapterError::ConstraintViolation {
+                        field: size_field.to_owned(),
+                        message,
+                    };
+                    if info.size == 0 {
+                        return Err(refused(format!(
+                            "there is no {} to change",
+                            members.label.to_lowercase()
+                        )));
+                    }
+                    if new_size < members.min_count {
+                        return Err(refused(format!("must be at least {}", members.min_count)));
+                    }
+                    if new_size > info.size {
+                        let msg = if has_free_space {
+                            format!(
+                                "can't grow directly; use {} with 255 to add a {}",
+                                members.order_field_name(),
+                                members.item_label.to_lowercase()
+                            )
+                        } else {
+                            format!("can't grow past {} yet", info.size)
+                        };
+                        return Err(refused(msg));
+                    }
+                    let needed = usize::from(new_size)
+                        .checked_mul(info.layout.stride)
+                        .and_then(|n| info.offset.checked_add(n))
+                        .ok_or(AdapterError::OutOfBounds {
+                            offset: info.offset,
+                            len: info.layout.stride,
+                            rom_len: rom.len(),
+                        })?;
+                    if needed > rom.len() {
+                        return Err(AdapterError::OutOfBounds {
+                            offset: info.offset,
+                            len: usize::from(new_size).saturating_mul(info.layout.stride),
+                            rom_len: rom.len(),
+                        });
+                    }
+                    effective_member_size = new_size;
+                    if has_free_space && ptr_is_shared && new_size < info.size && has_member_edits {
+                        rewrite_members = true;
+                    }
                 }
             }
         }
@@ -1343,6 +1363,40 @@ impl Gen3Adapter {
             });
         }
 
+        if !rewrite_members {
+            if let Some((members, orig)) = &member_info {
+                if let Some(terminator) = members.terminator_u16 {
+                    let mut touched_slots = BTreeMap::new();
+                    for field_name in edit.changes.keys() {
+                        if let Some((slot, _)) = parse_member_field_name(members, field_name) {
+                            touched_slots.entry(slot).or_insert(field_name.as_str());
+                        }
+                    }
+                    for (slot, field_name) in touched_slots {
+                        let entry_off = orig
+                            .offset
+                            .saturating_add(usize::from(slot).saturating_mul(2));
+                        let lo = packed
+                            .get(&entry_off)
+                            .map(|&(_, b)| b)
+                            .or_else(|| rom.get(entry_off).copied())
+                            .unwrap_or(0);
+                        let hi = packed
+                            .get(&entry_off.saturating_add(1))
+                            .map(|&(_, b)| b)
+                            .or_else(|| rom.get(entry_off.saturating_add(1)).copied())
+                            .unwrap_or(0);
+                        if u16::from_le_bytes([lo, hi]) == terminator {
+                            return Err(AdapterError::ConstraintViolation {
+                                field: field_name.to_owned(),
+                                message: format!("entry matches end marker 0x{terminator:04X}"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
         for (&offset, &(field_name, byte)) in &packed {
             reject_signature_overlap(&self.checks, field_name, offset, &[byte])?;
         }
@@ -1397,7 +1451,9 @@ impl Gen3Adapter {
                     .filter(|o| o.is_changing(orig.size))
                     .map(|o| o.field.as_str())
                     .or(up.blamed_field)
-                    .unwrap_or(members.size_field.as_str());
+                    .or(members.size_field.as_deref())
+                    .or_else(|| buffered_member_edits.first().map(|&(name, ..)| name))
+                    .unwrap_or(members.ptr_field.as_str());
                 let ptr_is_shared = ptr_counts.get(&orig.ptr).copied().unwrap_or(0) > 1;
                 finalize_member_buffer(
                     rom,
@@ -1592,6 +1648,13 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
             if !seen.contains(lf.as_str()) {
                 return Err(ProfileLoadError(format!(
                     "table '{tid}' label_field '{lf}' not found"
+                )));
+            }
+        }
+        if let Some(ref list) = t.label_name_list {
+            if !profile.name_lists.contains_key(list) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' label_name_list '{list}' not found"
                 )));
             }
         }
@@ -1833,7 +1896,10 @@ fn collect_table_integrity<'a>(
                 .ok_or_else(|| format!("table '{table_id}' base record {idx} out of bounds"))?;
             let orig = resolve_members(base, base_rec, table, members, start)
                 .map_err(|err| format!("table '{table_id}' base record {idx}: {err}"))?;
-            if orig.size > 0 && current.ptr == orig.ptr && orig.ptr != 0 {
+            if (orig.size > 0 || members.terminator_u16.is_some())
+                && current.ptr == orig.ptr
+                && orig.ptr != 0
+            {
                 *in_place_ptr_counts.entry(orig.ptr).or_insert(0) += 1;
             }
             pairs.push((idx, current, orig));
@@ -1855,7 +1921,7 @@ fn verify_table_integrity(
         return Ok(());
     };
     for (idx, current, orig) in pairs {
-        if orig.size == 0 {
+        if orig.size == 0 && members.terminator_u16.is_none() {
             if current.size != 0 || current.ptr != 0 {
                 return Err(format!(
                     "table '{table_id}' record {idx}: empty rev-0 member list cannot change"
@@ -1863,18 +1929,20 @@ fn verify_table_integrity(
             }
             continue;
         }
-        if current.size == 0 || current.size < members.min_count || current.size > members.max_count
+        if (members.terminator_u16.is_none() && current.size == 0)
+            || current.size < members.min_count
+            || current.size > members.max_count
         {
             return Err(format!(
                 "table '{table_id}' record {idx}: member count {} out of bounds",
                 current.size
             ));
         }
-        let current_total_bytes = usize::from(current.size)
-            .checked_mul(current.layout.stride)
+        let current_total_bytes = current
+            .total_bytes(members)
             .ok_or_else(|| format!("table '{table_id}' record {idx}: byte size overflow"))?;
-        let orig_total_bytes = usize::from(orig.size)
-            .checked_mul(orig.layout.stride)
+        let orig_total_bytes = orig
+            .total_bytes(members)
             .ok_or_else(|| format!("table '{table_id}' record {idx}: base size overflow"))?;
         if current.ptr == orig.ptr {
             if current_total_bytes > orig_total_bytes {
@@ -1972,15 +2040,23 @@ fn parse_entity_index(schema_id: &str, id: &EntityId, count: usize) -> Result<us
         })
 }
 
-pub(crate) fn record_label(
+pub(crate) fn record_label_in(
     rec: &[u8],
     table: &TableDescriptor,
     idx: usize,
     rom_len: usize,
     rec_start: usize,
+    label_list: Option<&NameReader<'_>>,
 ) -> Result<String, AdapterError> {
-    let name = record_name(rec, table, rom_len, rec_start)?;
-    Ok(name.unwrap_or_else(|| format!("#{idx}")))
+    if let Some(name) = record_name(rec, table, rom_len, rec_start)? {
+        return Ok(name);
+    }
+    if let Some(name) = label_list.and_then(|r| u32::try_from(idx).ok().and_then(|i| r.shown(i))) {
+        if !name.trim().is_empty() {
+            return Ok(name);
+        }
+    }
+    Ok(format!("#{idx}"))
 }
 
 /// `None` when the table has no names or this one is blank.
@@ -2122,8 +2198,44 @@ pub(crate) mod tests {
         assert_eq!(adapter.profile().tables.records["trainers"].count, 855);
 
         let schemas = adapter.schemas();
-        assert_eq!(schemas.len(), 4);
+        assert_eq!(schemas.len(), 8);
         assert!(schemas.iter().any(|s| s.id == "facility_sets"));
+        for id in ["species", "moves", "items", "learnsets"] {
+            assert!(schemas.iter().any(|s| s.id == id), "missing schema {id}");
+        }
+        let items_schema = schemas
+            .iter()
+            .find(|s| s.id == "items")
+            .expect("items schema");
+        for ro in [
+            "item_id",
+            "description_ptr",
+            "field_use_func",
+            "battle_use_func",
+        ] {
+            let field = items_schema
+                .fields
+                .iter()
+                .find(|f| f.name == ro)
+                .unwrap_or_else(|| panic!("missing items.{ro}"));
+            assert!(
+                field.constraints.readonly && field.display.technical,
+                "items.{ro} must be readonly and technical"
+            );
+        }
+        let learnsets_schema = schemas
+            .iter()
+            .find(|s| s.id == "learnsets")
+            .expect("learnsets schema");
+        let ls_ptr = learnsets_schema
+            .fields
+            .iter()
+            .find(|f| f.name == "learnset_ptr")
+            .expect("learnsets.learnset_ptr");
+        assert!(
+            ls_ptr.constraints.readonly && ls_ptr.display.technical,
+            "learnsets.learnset_ptr must be readonly and technical"
+        );
         let facility = schemas
             .iter()
             .find(|s| s.id == "facility_sets")
@@ -2943,7 +3055,7 @@ pub(crate) mod tests {
         let named: Vec<_> = fields
             .filter_map(|f| Some((f, f.display.names.as_ref()?)))
             .collect();
-        assert_eq!(named.len(), 28);
+        assert_eq!(named.len(), 57);
         for (field, list) in named {
             let list = &adapter.profile().name_lists[list];
             let in_game = list

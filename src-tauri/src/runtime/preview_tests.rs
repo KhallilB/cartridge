@@ -115,6 +115,9 @@ pub(super) fn other_values(field: &FieldDescriptor, view: &RecordView) -> Vec<Fi
             FieldValue::Text("Z".repeat(max_len)),
         ];
     }
+    if let FieldValue::Bool(v) = *current {
+        return vec![FieldValue::Bool(!v)];
+    }
     let (now, widest) = match *current {
         FieldValue::U8(v) => (i64::from(v), i64::from(u8::MAX)),
         FieldValue::U16(v) => (i64::from(v), i64::from(u16::MAX)),
@@ -202,10 +205,98 @@ pub(crate) async fn check_against_saving(
 async fn after_equals_what_saving_produces() {
     let studio = Studio::emerald("preview-saves").await;
     let (_, adapter) = synthetic_emerald_fixture();
-    // Name, class, picture, music, gender, two members' species and level, party size.
+    // Name, class, picture, music, gender, double battle, two members' species and level, party size.
     assert_eq!(
         check_against_saving(&studio, &adapter, ("trainers", "1"), 1).await,
-        10
+        11
+    );
+}
+
+#[tokio::test]
+async fn preview_updates_derived_traits_in_after_when_renaming_trainer_or_toggling_double_battle() {
+    use crate::adapters::gen3::derived::tests::derived_practice_fixture;
+    use crate::sdk::{DerivedValue, ValueOrigin};
+
+    let (rom, adapter) = derived_practice_fixture();
+    let studio = Studio::open("preview-derived-live", &rom, Arc::new(adapter)).await;
+
+    let find = |view: &RecordView, id: &str| -> DerivedValue {
+        view.derived
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing derived '{id}' in {:?}", view.derived))
+    };
+
+    // Renaming REX -> RIA updates slot 0 (Style0 -> Style11) and slot 1 (Style13 -> Style10) live with decided_by links intact.
+    let rename = studio
+        .preview(json!([{
+            "schema_id": "trainers",
+            "entity_id": "1",
+            "fields": {"trainer_name": {"kind": "text", "value": "RIA"}}
+        }]))
+        .await;
+    let rec = &rename["records"][0];
+    assert_eq!(rec["error"], Value::Null);
+    let before: RecordView = serde_json::from_value(rec["before"].clone()).expect("before");
+    let after: RecordView = serde_json::from_value(rec["after"].clone()).expect("after");
+    assert_eq!(find(&before, "party_0_nature").value, "Style0");
+    assert_eq!(find(&before, "party_1_nature").value, "Style13");
+    let after_n0 = find(&after, "party_0_nature");
+    let after_n1 = find(&after, "party_1_nature");
+    assert_eq!(after_n0.value, "Style11");
+    assert_eq!(after_n1.value, "Style10");
+    assert!(after_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "trainer_name".into(),
+        label: "Name".into(),
+    }));
+    assert!(after_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "double_battle".into(),
+        label: "Double battle".into(),
+    }));
+
+    // Toggling double_battle false -> true updates salt 0x88 -> 0x80 (Style0 -> Style17) with decided_by intact.
+    let double = studio
+        .preview(json!([{
+            "schema_id": "trainers",
+            "entity_id": "1",
+            "fields": {"double_battle": {"kind": "bool", "value": true}}
+        }]))
+        .await;
+    let rec = &double["records"][0];
+    assert_eq!(rec["error"], Value::Null);
+    let before: RecordView = serde_json::from_value(rec["before"].clone()).expect("before");
+    let after: RecordView = serde_json::from_value(rec["after"].clone()).expect("after");
+    assert_eq!(find(&before, "party_0_nature").value, "Style0");
+    let after_double_n0 = find(&after, "party_0_nature");
+    assert_eq!(after_double_n0.value, "Style17");
+    assert!(after_double_n0.decided_by.contains(&ValueOrigin::Field {
+        field: "double_battle".into(),
+        label: "Double battle".into(),
+    }));
+
+    // Attempting to preview an edit to a CanBeStored or NotStored field fails with its declared reason.
+    let refused = studio
+        .preview(json!([
+            {
+                "schema_id": "trainers",
+                "entity_id": "1",
+                "fields": {"party_0_held_item": {"kind": "u16", "value": 5}}
+            },
+            {
+                "schema_id": "trainers",
+                "entity_id": "2",
+                "fields": {"party_0_evs": {"kind": "u8", "value": 10}}
+            }
+        ]))
+        .await;
+    assert_eq!(
+        refused["records"][0]["error"],
+        "Party 1 held item: This layout does not store held items yet."
+    );
+    assert_eq!(
+        refused["records"][1]["error"],
+        "Party 1 EVs: Always 0 on normal trainers; changing them requires new game code."
     );
 }
 
@@ -1083,6 +1174,7 @@ impl GameAdapter for DungeonAdapter {
                 label: None,
             },
             details: Vec::new(),
+            summary: None,
         };
         let seen = self.monster(rom[ROOMS_AT + behind * 2]);
         Ok(RecordView {
@@ -1097,6 +1189,8 @@ impl GameAdapter for DungeonAdapter {
             limits: BTreeMap::new(),
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

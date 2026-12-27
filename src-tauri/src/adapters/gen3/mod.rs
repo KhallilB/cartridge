@@ -1,3 +1,4 @@
+pub mod derived;
 pub mod events;
 pub(crate) mod field_codec;
 pub(crate) mod locate;

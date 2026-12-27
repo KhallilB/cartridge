@@ -394,6 +394,8 @@ pub trait GameAdapter: Send + Sync {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

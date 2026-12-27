@@ -433,6 +433,8 @@ impl GameAdapter for CrewAdapter {
             outcome: None,
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 }

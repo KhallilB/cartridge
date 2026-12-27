@@ -12,7 +12,8 @@ use crate::adapters::gen3_engine::{
     TableDescriptor,
 };
 use crate::sdk::{
-    AdapterError, FieldConstraints, FieldDescriptor, FieldDisplay, FieldValue, MemberSchema,
+    AdapterError, FieldAvailability, FieldConstraints, FieldDescriptor, FieldDisplay, FieldValue,
+    MemberSchema,
 };
 
 fn default_min_count() -> u8 {
@@ -59,6 +60,14 @@ pub struct MemberLayout {
     pub flags_value: u8,
     pub stride: usize,
     pub fields: BTreeMap<String, usize>,
+}
+
+/// How a member field absent from a record's active layout is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingState {
+    CanBeStored,
+    NotStored,
 }
 
 /// One typed field stored inside each member slot.
@@ -114,6 +123,10 @@ pub struct MemberField {
     pub gapless: bool,
     #[serde(default)]
     pub unique: bool,
+    #[serde(default)]
+    pub missing_state: Option<MissingState>,
+    #[serde(default)]
+    pub missing_reason: Option<String>,
 }
 
 impl MemberField {
@@ -145,6 +158,23 @@ impl MemberField {
 
     pub(crate) fn effective_length(&self) -> usize {
         self.spec().effective_length().unwrap_or(self.length)
+    }
+
+    pub(crate) fn missing_reason_text(&self) -> String {
+        self.missing_reason
+            .clone()
+            .unwrap_or_else(|| "This layout does not store this value yet.".into())
+    }
+
+    pub(crate) fn missing_availability(&self) -> FieldAvailability {
+        let reason = self.missing_reason_text();
+        match self.missing_state.unwrap_or(MissingState::CanBeStored) {
+            MissingState::CanBeStored => FieldAvailability::CanBeStored {
+                reason,
+                enable_action: None,
+            },
+            MissingState::NotStored => FieldAvailability::NotStored { reason },
+        }
     }
 }
 
@@ -279,6 +309,20 @@ pub(crate) fn validate_members(
                 )));
             }
         }
+        if let Some(ref reason) = mf.missing_reason {
+            if reason.trim().is_empty() {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member field '{}' has blank missing_reason",
+                    mf.name
+                )));
+            }
+        }
+        if mf.missing_state == Some(MissingState::NotStored) && mf.missing_reason.is_none() {
+            return Err(ProfileLoadError(format!(
+                "table '{tid}' not_stored member field '{}' requires missing_reason",
+                mf.name
+            )));
+        }
     }
     if members.layouts.is_empty() {
         return Err(ProfileLoadError(format!(
@@ -315,6 +359,12 @@ pub(crate) fn validate_members(
                     layout.flags_value
                 )));
             };
+            if mf.missing_state == Some(MissingState::NotStored) {
+                return Err(ProfileLoadError(format!(
+                    "table '{tid}' member layout {} cannot place not_stored field '{name}'",
+                    layout.flags_value
+                )));
+            }
             let Some(end) = offset
                 .checked_add(byte_len)
                 .filter(|&end| end <= layout.stride)
@@ -492,6 +542,30 @@ pub(crate) fn build_member_fields(members: &MembersConfig) -> Vec<FieldDescripto
         }
     }
     fields
+}
+
+pub(crate) fn member_availability(
+    rom: &[u8],
+    rec: &[u8],
+    table: &TableDescriptor,
+    members: &MembersConfig,
+    rec_start: usize,
+) -> BTreeMap<String, FieldAvailability> {
+    let Ok(info) = resolve_members(rom, rec, table, members, rec_start) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for slot in 0..info.size {
+        for mf in &members.fields {
+            if !info.layout.fields.contains_key(&mf.name) {
+                out.insert(
+                    members.field_name(slot, &mf.name),
+                    mf.missing_availability(),
+                );
+            }
+        }
+    }
+    out
 }
 
 pub(crate) fn build_member_schema(members: &MembersConfig) -> MemberSchema {

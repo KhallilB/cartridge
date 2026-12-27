@@ -21,6 +21,12 @@ pub(crate) fn place_name_tables(profile: &mut Gen3Profile, classes: usize, speci
         table.count = 3;
     }
     profile.name_lists.remove("map_areas");
+    profile.name_lists.remove("moves");
+    profile.name_lists.remove("abilities");
+    profile.name_lists.remove("natures");
+    if let Some(trainers) = profile.tables.records.get_mut("trainers") {
+        trainers.derived = None;
+    }
 }
 
 /// Both sets' tables, one after another, with three 8 by 8 pictures each.

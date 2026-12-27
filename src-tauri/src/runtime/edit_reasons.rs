@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use crate::runtime::entities::{map_adapter_error, reject_overlapping_patches, EntityEditItem};
 use crate::runtime::registry::RuntimeError;
 use crate::sdk::{
-    AdapterError, BitFlagSpec, BytePatch, EntityId, EntitySchema, FieldConstraints,
-    FieldDescriptor, FieldLimit, FieldType, FieldValue, GameAdapter, ListFieldSpec, RecordView,
-    ScaledIntSpec, ScaledIntValue, StagedEdit,
+    AdapterError, BitFlagSpec, BytePatch, EntityId, EntitySchema, FieldAvailability,
+    FieldConstraints, FieldDescriptor, FieldLimit, FieldType, FieldValue, GameAdapter,
+    ListFieldSpec, RecordView, ScaledIntSpec, ScaledIntValue, StagedEdit,
 };
 
 /// Reads each value on its own, so a bad one is named instead of failing the whole request.
@@ -22,6 +22,11 @@ pub(super) fn read_values(
     let mut changes = BTreeMap::new();
     for (field, value) in &edit.fields {
         let known = find_field(schemas, &edit.schema_id, field);
+        if let Some(reason) = unavailable_reason(before, field) {
+            return Err(
+                known.map_or_else(|| reason.to_owned(), |f| format!("{}: {reason}", f.label))
+            );
+        }
         let held = before.and_then(|v| v.record.fields.get(field));
         let limit = before.and_then(|v| v.limits.get(field));
         let can_be = |read: &FieldValue| {
@@ -60,9 +65,14 @@ pub(super) fn check_limits_after(
     schemas: &[EntitySchema],
 ) -> Result<(), String> {
     for (field, value) in &edit.changes {
+        let known = find_field(schemas, &edit.schema_id, field);
+        if let Some(reason) = unavailable_reason(Some(after), field) {
+            return Err(
+                known.map_or_else(|| reason.to_owned(), |f| format!("{}: {reason}", f.label))
+            );
+        }
         let held = before.and_then(|v| v.record.fields.get(field));
         let limit = after.limits.get(field);
-        let known = find_field(schemas, &edit.schema_id, field);
         let unchanged = held.is_some_and(|h| values_equivalent(known, h, value));
         let nested = known.is_some_and(|f| has_nested_list_type(&f.field_type))
             || has_nested_list_value(value);
@@ -72,6 +82,15 @@ pub(super) fn check_limits_after(
         }
     }
     Ok(())
+}
+
+fn unavailable_reason<'a>(view: Option<&'a RecordView>, field: &str) -> Option<&'a str> {
+    match view?.availability.get(field)? {
+        FieldAvailability::Stored => None,
+        FieldAvailability::CanBeStored { reason, .. } | FieldAvailability::NotStored { reason } => {
+            Some(reason.as_str())
+        }
+    }
 }
 
 fn values_equivalent(
@@ -857,6 +876,8 @@ mod tests {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         };
         let edit_one = |field: &str, value: Value| EntityEditItem {
             schema_id: "vessels".into(),
@@ -1084,6 +1105,8 @@ mod tests {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         };
         let list_edit = |field: &str, value: Value| EntityEditItem {
             schema_id: "lists".into(),
@@ -1148,5 +1171,125 @@ mod tests {
             Some(&over_max_before),
         )
         .is_err());
+    }
+
+    #[test]
+    fn edit_reasons_refuses_can_be_stored_and_not_stored_fields_with_reason() {
+        use crate::sdk::{EntityRecord, FieldAvailability};
+
+        let schema = EntitySchema {
+            id: "vessels".into(),
+            label: "Vessels".into(),
+            fields: vec![
+                FieldDescriptor {
+                    name: "crew_0_gear".into(),
+                    label: "Crew 1 gear".into(),
+                    field_type: FieldType::U16,
+                    constraints: FieldConstraints::default(),
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "crew_0_evs".into(),
+                    label: "Crew 1 EVs".into(),
+                    field_type: FieldType::U8,
+                    constraints: FieldConstraints {
+                        min: None,
+                        max: None,
+                        readonly: true,
+                    },
+                    display: FieldDisplay::default(),
+                },
+                FieldDescriptor {
+                    name: "crew_0_lvl".into(),
+                    label: "Crew 1 level".into(),
+                    field_type: FieldType::U8,
+                    constraints: FieldConstraints {
+                        min: Some(1),
+                        max: Some(100),
+                        readonly: false,
+                    },
+                    display: FieldDisplay::default(),
+                },
+            ],
+            operations: Vec::new(),
+            creation_template: None,
+            members: None,
+        };
+        let schemas = [schema];
+        let before = RecordView {
+            record: EntityRecord {
+                schema_id: "vessels".into(),
+                id: "0".into(),
+                fields: BTreeMap::from([("crew_0_lvl".into(), FieldValue::U8(10))]),
+            },
+            names: BTreeMap::new(),
+            limits: BTreeMap::new(),
+            outcome: None,
+            shared: None,
+            availability: BTreeMap::from([
+                (
+                    "crew_0_gear".into(),
+                    FieldAvailability::CanBeStored {
+                        reason: "This layout does not store gear yet.".into(),
+                        enable_action: None,
+                    },
+                ),
+                (
+                    "crew_0_evs".into(),
+                    FieldAvailability::NotStored {
+                        reason: "Always 0 on normal crews; changing them requires new code.".into(),
+                    },
+                ),
+                ("crew_0_lvl".into(), FieldAvailability::Stored),
+            ]),
+            derived: Vec::new(),
+        };
+        let edit_one = |field: &str, value: Value| EntityEditItem {
+            schema_id: "vessels".into(),
+            entity_id: "0".into(),
+            fields: BTreeMap::from([(field.into(), value)]),
+        };
+
+        let gear_err = read_values(
+            &edit_one("crew_0_gear", json!({"kind": "u16", "value": 5})),
+            &schemas,
+            Some(&before),
+        )
+        .expect_err("CanBeStored must be refused");
+        assert_eq!(
+            gear_err,
+            "Crew 1 gear: This layout does not store gear yet."
+        );
+
+        let ev_err = read_values(
+            &edit_one("crew_0_evs", json!({"kind": "u8", "value": 4})),
+            &schemas,
+            Some(&before),
+        )
+        .expect_err("NotStored must be refused with declared reason");
+        assert_eq!(
+            ev_err,
+            "Crew 1 EVs: Always 0 on normal crews; changing them requires new code."
+        );
+
+        let stored_edit = read_values(
+            &edit_one("crew_0_lvl", json!({"kind": "u8", "value": 12})),
+            &schemas,
+            Some(&before),
+        )
+        .expect("Stored field remains editable");
+        assert!(check_limits_after(&stored_edit, Some(&before), &before, &schemas).is_ok());
+
+        let mut after_locked = before.clone();
+        after_locked.availability.insert(
+            "crew_0_lvl".into(),
+            FieldAvailability::CanBeStored {
+                reason: "Layout no longer stores level.".into(),
+                enable_action: None,
+            },
+        );
+        let after_err = check_limits_after(&stored_edit, Some(&before), &after_locked, &schemas)
+            .expect_err("after availability refusal must trigger");
+        assert_eq!(after_err, "Crew 1 level: Layout no longer stores level.");
     }
 }

@@ -6,6 +6,7 @@ use std::ops::Range;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
+use crate::adapters::gen3::derived::{validate_derived, DerivedReader, TableDerivedConfig};
 use crate::adapters::gen3::events::{
     list_map_events, read_map_event, validate_map_configs, verify_map_groups, MapEventsConfig,
 };
@@ -20,8 +21,8 @@ use crate::adapters::gen3::map_people::{
     map_events_schema, person_limits, stage_person, Fighters, MapPeople,
 };
 use crate::adapters::gen3::members::{
-    build_member_fields, build_member_schema, parse_member_field_name, resolve_members,
-    validate_members, MembersConfig,
+    build_member_fields, build_member_schema, member_availability, parse_member_field_name,
+    resolve_members, validate_members, MembersConfig,
 };
 use crate::adapters::gen3::names::{list_names, validate_name_lists, NameListConfig};
 use crate::adapters::gen3::outcome::{
@@ -99,6 +100,7 @@ pub struct TableDescriptor {
     pub label_field: Option<String>,
     pub fields: Vec<ProfileField>,
     pub members: Option<MembersConfig>,
+    pub derived: Option<TableDerivedConfig>,
     pub outcome: Option<OutcomeConfig>,
     #[serde(default)]
     pub notes: Vec<NoteConfig>,
@@ -738,6 +740,7 @@ struct Links<'a> {
     people: Option<MapPeople<'a>>,
     /// Only for the records that those people link to.
     fighters: Option<Fighters>,
+    derived: Option<DerivedReader<'a>>,
 }
 
 impl Gen3Adapter {
@@ -745,11 +748,23 @@ impl Gen3Adapter {
         let schema = self.schemas.iter().find(|s| s.id == schema_id);
         let fields = schema.map_or(&[][..], |s| &s.fields);
         let is_people = schema_id == "map_events";
+        let derived = self.profile.tables.records.get(schema_id).and_then(|t| {
+            let members = t.members.as_ref()?;
+            let cfg = t.derived.as_ref()?;
+            Some(DerivedReader::open(
+                rom,
+                t,
+                members,
+                cfg,
+                &self.profile.name_lists,
+            ))
+        });
         Links {
             names: FieldNames::open(rom, &self.profile.name_lists, fields),
             pictures: FieldPictures::open(rom, &self.profile.picture_sets, fields),
             people: is_people.then(|| self.map_people(rom)).flatten(),
             fighters: self.fighters(rom, schema_id),
+            derived,
         }
     }
 
@@ -769,6 +784,26 @@ impl Gen3Adapter {
         } else {
             members.map_or_else(BTreeMap::new, |m| member_limits(m, &record))
         };
+        let (availability, derived) = match table {
+            Some(table) => {
+                let idx = parse_entity_index(schema_id, id, table.count)?;
+                let (start, end) = record_span(rom.len(), table, schema_id, idx)?;
+                let rec = rom.get(start..end).ok_or(AdapterError::OutOfBounds {
+                    offset: start,
+                    len: table.record_size,
+                    rom_len: rom.len(),
+                })?;
+                let availability = members.map_or_else(BTreeMap::new, |m| {
+                    member_availability(rom, rec, table, m, start)
+                });
+                let derived = links
+                    .derived
+                    .as_ref()
+                    .map_or_else(Vec::new, |reader| reader.of(rom, rec, start, &record));
+                (availability, derived)
+            }
+            None => (BTreeMap::new(), Vec::new()),
+        };
         let (outcome, shared) = match &links.people {
             Some(people) => (people.outcome(&record), people.shared(&record)),
             None => (
@@ -782,6 +817,8 @@ impl Gen3Adapter {
             outcome,
             record,
             shared,
+            availability,
+            derived,
         })
     }
 
@@ -935,7 +972,7 @@ impl Gen3Adapter {
                     let Some(&rel_off) = info.layout.fields.get(&mf.name) else {
                         return Err(AdapterError::ConstraintViolation {
                             field: field_name.clone(),
-                            message: "can't be stored in this layout".into(),
+                            message: mf.missing_reason_text(),
                         });
                     };
                     let entry_off = info
@@ -1203,6 +1240,9 @@ fn validate_profile(profile: &Gen3Profile) -> Result<Vec<DecodedCheck>, ProfileL
                 &valid_schemas,
                 rom_size,
             )?;
+        }
+        if let Some(derived) = &t.derived {
+            validate_derived(tid, t, derived, &profile.name_lists, rom_size)?;
         }
     }
     let area_names = profile
@@ -1617,6 +1657,7 @@ pub(crate) mod tests {
             "gender" => vec![(at + 2, 0x80)],
             "trainer_pic" => whole(at + 3, 1),
             "trainer_name" => whole(at + 4, 12),
+            "double_battle" => whole(at + 24, 1),
             "party_size" => whole(at + 32, 1),
             member => {
                 let slot = usize::from(member.as_bytes()[6] - b'0');
@@ -2343,6 +2384,7 @@ pub(crate) mod tests {
                 ("trainer_name", None, battle, None),
                 ("trainer_class", None, battle, Some("trainer_classes")),
                 ("trainer_pic", None, battle, Some("trainer_pictures")),
+                ("double_battle", None, battle, None),
                 (
                     "encounter_music",
                     Some("Music"),
@@ -2353,6 +2395,7 @@ pub(crate) mod tests {
                 ("party_size", Some("Size"), "Party", None),
                 ("party_0_species", Some("Species"), "Party", Some("species")),
                 ("party_0_lvl", Some("Level"), "Party", None),
+                ("party_0_evs", Some("EVs"), "Party", None),
             ]
         );
         let technical: Vec<_> = schema
@@ -2580,6 +2623,8 @@ pub(crate) mod tests {
                 empty_value: None,
                 gapless: false,
                 unique: false,
+                missing_state: None,
+                missing_reason: None,
             });
         members
             .layouts

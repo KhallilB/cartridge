@@ -17,8 +17,9 @@ pub use schema::{
     ScaledIntSpec, ScaledIntValue, SchemaOperation,
 };
 pub use view::{
-    FieldLimit, FieldOffer, NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture,
-    OutcomePiece, OutcomePlace, Picture, RecordView, Shared,
+    DerivedListItem, DerivedValue, EnableStorageAction, FieldAvailability, FieldLimit, FieldOffer,
+    NameEntry, Outcome, OutcomeNote, OutcomePart, OutcomePicture, OutcomePiece, OutcomePlace,
+    Picture, RecordView, Shared, ValueOrigin,
 };
 
 #[cfg(test)]

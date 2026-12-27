@@ -2,11 +2,12 @@ use std::collections::BTreeMap;
 
 use super::{
     AdapterError, AuthoringDiagnostic, AuthoringMutation, BitFlagSpec, ByteDiffHunk, BytePatch,
-    CapabilityDescriptor, CapabilityKind, DiagnosticSeverity, EntityId, EntityRecord, EntitySchema,
-    EntitySummary, FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType,
-    FieldValue, GameAdapter, IntStorage, ListFieldSpec, MemberSchema, NameEntry, Outcome,
-    OutcomePart, PlatformAdapter, PlatformError, ProfileMatch, RecordView, RomHeader,
-    ScaledIntSpec, ScaledIntValue, SchemaOperation, StagedEdit,
+    CapabilityDescriptor, CapabilityKind, DerivedListItem, DerivedValue, DiagnosticSeverity,
+    EnableStorageAction, EntityId, EntityRecord, EntitySchema, EntitySummary, FieldAvailability,
+    FieldConstraints, FieldDescriptor, FieldDisplay, FieldLimit, FieldType, FieldValue,
+    GameAdapter, IntStorage, ListFieldSpec, MemberSchema, NameEntry, Outcome, OutcomePart,
+    OutcomePiece, PlatformAdapter, PlatformError, ProfileMatch, RecordRef, RecordView, RomHeader,
+    ScaledIntSpec, ScaledIntValue, SchemaOperation, StagedEdit, ValueOrigin,
 };
 
 struct SyntheticPlatform;
@@ -927,4 +928,136 @@ fn sdk_new_value_kinds_serde_round_trip_and_scaled_int_rejects_empty_or_unknown_
     );
     let det_back: NameEntry = serde_json::from_str(&det_json).expect("deserialize detailed");
     assert_eq!(det_back, detailed);
+}
+
+#[test]
+fn sdk_view_availability_and_derived_serde_round_trip_and_defaults() {
+    let legacy_view_json = r#"{
+        "record": { "schema_id": "vessels", "id": "0", "fields": {} },
+        "names": {},
+        "limits": {},
+        "outcome": {
+            "main": { "picture": null, "title": { "text": "Scout", "field": null }, "details": [] },
+            "members": []
+        }
+    }"#;
+    let legacy: RecordView =
+        serde_json::from_str(legacy_view_json).expect("deserialize legacy view");
+    assert!(legacy.availability.is_empty());
+    assert!(legacy.derived.is_empty());
+    assert_eq!(legacy.outcome.as_ref().expect("outcome").main.summary, None);
+    let legacy_out = serde_json::to_string(&legacy).expect("serialize legacy view");
+    assert!(!legacy_out.contains("availability"));
+    assert!(!legacy_out.contains("derived"));
+    assert!(!legacy_out.contains("summary"));
+
+    let states = [
+        (FieldAvailability::Stored, r#"{"state":"stored"}"#),
+        (
+            FieldAvailability::CanBeStored {
+                reason: "This layout has no gear slot yet.".into(),
+                enable_action: None,
+            },
+            r#"{"state":"can_be_stored","reason":"This layout has no gear slot yet."}"#,
+        ),
+        (
+            FieldAvailability::CanBeStored {
+                reason: "Needs expanded layout.".into(),
+                enable_action: Some(EnableStorageAction {
+                    label: "Turn on gear".into(),
+                    impact: "Moves crew list into free space.".into(),
+                    field: "crew_has_gear".into(),
+                    value: FieldValue::Bool(true),
+                }),
+            },
+            r#"{"state":"can_be_stored","reason":"Needs expanded layout.","enable_action":{"label":"Turn on gear","impact":"Moves crew list into free space.","field":"crew_has_gear","value":{"kind":"bool","value":true}}}"#,
+        ),
+        (
+            FieldAvailability::NotStored {
+                reason: "Always 0 on standard crews.".into(),
+            },
+            r#"{"state":"not_stored","reason":"Always 0 on standard crews."}"#,
+        ),
+    ];
+    for (avail, expected) in states {
+        let json = serde_json::to_string(&avail).expect("serialize availability");
+        assert_eq!(json, expected);
+        let back: FieldAvailability =
+            serde_json::from_str(&json).expect("deserialize availability");
+        assert_eq!(back, avail);
+    }
+
+    let derived = DerivedValue {
+        id: "crew_0_balance".into(),
+        label: "Balance".into(),
+        value: "Steady".into(),
+        items: vec![DerivedListItem {
+            text: "Gust".into(),
+            detail: Some("Fast · 40".into()),
+            target: Some(RecordRef {
+                schema_id: "skills".into(),
+                id: "1".into(),
+            }),
+        }],
+        member: Some(0),
+        group: Some("Traits".into()),
+        reason: "Worked out from captain name and role.".into(),
+        decided_by: vec![
+            ValueOrigin::Field {
+                field: "captain".into(),
+                label: "Captain".into(),
+            },
+            ValueOrigin::Record {
+                record: RecordRef {
+                    schema_id: "roles".into(),
+                    id: "2".into(),
+                },
+                label: "Role".into(),
+            },
+        ],
+    };
+    let derived_json = serde_json::to_string(&derived).expect("serialize derived");
+    assert!(derived_json.contains(r#""kind":"field""#));
+    assert!(derived_json.contains(r#""kind":"record""#));
+    let derived_back: DerivedValue =
+        serde_json::from_str(&derived_json).expect("deserialize derived");
+    assert_eq!(derived_back, derived);
+
+    let full = RecordView {
+        record: EntityRecord {
+            schema_id: "vessels".into(),
+            id: "0".into(),
+            fields: BTreeMap::new(),
+        },
+        names: BTreeMap::new(),
+        limits: BTreeMap::new(),
+        outcome: Some(Outcome {
+            main: OutcomePiece {
+                picture: None,
+                title: OutcomePart {
+                    text: "Scout".into(),
+                    field: None,
+                    label: None,
+                },
+                details: Vec::new(),
+                summary: Some("2 gear".into()),
+            },
+            members: Vec::new(),
+            place: None,
+            linked: None,
+            link_problem: None,
+        }),
+        shared: None,
+        availability: BTreeMap::from([(
+            "crew_0_gear".into(),
+            FieldAvailability::CanBeStored {
+                reason: "No gear slot yet.".into(),
+                enable_action: None,
+            },
+        )]),
+        derived: vec![derived],
+    };
+    let full_json = serde_json::to_string(&full).expect("serialize full view");
+    let full_back: RecordView = serde_json::from_str(&full_json).expect("deserialize full view");
+    assert_eq!(full_back, full);
 }

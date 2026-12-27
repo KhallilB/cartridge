@@ -174,7 +174,19 @@ impl<'a> NameReader<'a> {
         })
     }
 
-    fn count(&self) -> usize {
+    /// Raw bytes of one table entry (up to stride or terminator), or `None` for label lists.
+    pub(crate) fn raw_entry_bytes(&self, value: u32) -> Option<&'a [u8]> {
+        let index = usize::try_from(value).ok()?;
+        match self.source {
+            NameSource::Table { rom, bytes, table } => {
+                let entry = bytes.chunks_exact(table.stride).nth(index)?;
+                table.text(rom, entry)
+            }
+            NameSource::Labels(_) => None,
+        }
+    }
+
+    pub(crate) fn count(&self) -> usize {
         match self.source {
             NameSource::Table { table, .. } => table.count,
             NameSource::Labels(labels) => labels.len(),

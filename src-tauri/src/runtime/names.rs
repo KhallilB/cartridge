@@ -346,6 +346,8 @@ mod tests {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         };
 
         let disambiguated = RecordNames::new(&adapter, &[]).tell_apart(view);

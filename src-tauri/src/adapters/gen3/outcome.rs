@@ -223,6 +223,7 @@ pub(crate) fn outcome(
                 label: None,
             },
             details: Vec::new(),
+            summary: None,
         },
         members: table
             .members
@@ -278,6 +279,7 @@ fn members(
                 label: None,
             },
             details,
+            summary: None,
         })
     };
     (0..cfg.max_count).map_while(member).collect()

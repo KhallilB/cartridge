@@ -211,6 +211,8 @@ impl GameAdapter for HarbourAdapter {
             limits: BTreeMap::new(),
             outcome: None,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

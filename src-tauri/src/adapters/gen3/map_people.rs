@@ -312,6 +312,7 @@ impl<'a> MapPeople<'a> {
                     label: None,
                 },
                 details: Vec::new(),
+                summary: None,
             },
             members: Vec::new(),
             place: Some(OutcomePlace {

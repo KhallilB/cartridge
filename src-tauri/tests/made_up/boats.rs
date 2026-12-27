@@ -190,6 +190,7 @@ impl GameAdapter for BoatAdapter {
                 format!("{} crates", number(&record, field)),
                 Some(field),
             )],
+            summary: None,
         });
         Ok(RecordView {
             names: name
@@ -207,6 +208,7 @@ impl GameAdapter for BoatAdapter {
                     }),
                     title: part(BOAT, None),
                     details: Vec::new(),
+                    summary: None,
                 },
                 members: cargo.into(),
                 place: None,
@@ -215,6 +217,8 @@ impl GameAdapter for BoatAdapter {
             }),
             record,
             shared: None,
+            availability: BTreeMap::new(),
+            derived: Vec::new(),
         })
     }
 

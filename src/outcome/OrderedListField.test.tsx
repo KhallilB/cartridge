@@ -688,4 +688,62 @@ describe("OrderedListField", () => {
       ],
     });
   });
+
+  it("preserves restored scaled_int raw values after unmount and remount with a reordered draft", () => {
+    const scaledList: FieldDescriptor = {
+      ...SKILLS_FIELD,
+      name: "ratings",
+      label: "Ratings",
+      field_type: {
+        kind: "list",
+        item_type: { kind: "scaled_int", storage: "u16", raw_max: 1000, display_max: 100 },
+        item_constraints: { min: null, max: null, readonly: false },
+        min_len: 1,
+        max_len: 3,
+      },
+    };
+    const base: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+      ],
+    };
+    const restoredDraft: FieldValue = {
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    };
+    const onChange = vi.fn();
+    function Harness() {
+      const [val, setVal] = useState<FieldValue>(restoredDraft);
+      return (
+        <OrderedListField
+          field={scaledList}
+          value={val}
+          base={base}
+          readOnly={false}
+          onChange={(next) => {
+            onChange(next);
+            setVal(next);
+          }}
+        />
+      );
+    }
+    render(<Harness />);
+    const first = screen.getByRole<HTMLInputElement>("textbox", { name: "Ratings 1" });
+    fireEvent.change(first, { target: { value: "1" } });
+    fireEvent.blur(first);
+    fireEvent.change(first, { target: { value: "0" } });
+    fireEvent.blur(first);
+    expect(onChange).toHaveBeenLastCalledWith({
+      kind: "list",
+      value: [
+        { kind: "scaled_int", value: { display: 0, raw: 2 } },
+        { kind: "scaled_int", value: { display: 0, raw: 1 } },
+      ],
+    });
+  });
 });

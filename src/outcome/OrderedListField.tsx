@@ -141,19 +141,29 @@ export function OrderedListField(p: OrderedListFieldProps) {
   }
 
   const baseItems = base?.kind === "list" ? base.value : undefined;
+  const initialItemBase = (item: FieldValue | undefined, idx: number): FieldValue | undefined => {
+    const positional = baseItems?.[idx];
+    if (!item || spec.item_type.kind !== "scaled_int" || !baseItems) return positional;
+    if (positional && fieldValuesEqual(item, positional)) return positional;
+    // Restored scaled-int rows keep their own raw value when order no longer matches base.
+    return item;
+  };
   const sameBase =
     (prevBaseRef.current === undefined && base === undefined) ||
     fieldValuesEqual(prevBaseRef.current, base);
   if (!sameBase) {
     prevBaseRef.current = base;
-    rowMetaRef.current = items.map((_, i) => ({
+    rowMetaRef.current = items.map((item, i) => ({
       key: nextRowKeyRef.current++,
-      base: baseItems?.[i],
+      base: initialItemBase(item, i),
     }));
   } else {
     while (rowMetaRef.current.length < items.length) {
       const idx = rowMetaRef.current.length;
-      rowMetaRef.current.push({ key: nextRowKeyRef.current++, base: baseItems?.[idx] });
+      rowMetaRef.current.push({
+        key: nextRowKeyRef.current++,
+        base: initialItemBase(items[idx], idx),
+      });
     }
     if (rowMetaRef.current.length > items.length) {
       rowMetaRef.current.length = items.length;

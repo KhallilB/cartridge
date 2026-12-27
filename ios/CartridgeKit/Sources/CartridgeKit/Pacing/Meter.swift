@@ -84,10 +84,12 @@
 
     /// One way of holding the phone. Presses are in frames of 1/60 second, and the graphics in milliseconds.
     struct Side: Sendable {
-      var seconds = 0.0, otherRates = 0.0, longestGap = 0.0
+      var seconds = 0.0, at60 = 0.0, at120 = 0.0, otherRates = 0.0, longestGap = 0.0
       var presses = Tally(step: 0.1)
       var game = Tally(step: 0.05), moving = Tally(step: 0.05), resting = Tally(step: 0.05)
-      var pictures = 0, repeated = 0, skipped = 0
+      var pictures = 0, uneven = 0, repeated = 0, skipped = 0
+      /// How often the drawing link asked, and how often a frame was due and there was none.
+      var asked = 0, empty = 0
       var movingPictures = 0, movingSeconds = 0.0, scale = 1.0
       var dry = 0
       var lowest, highest: Int?
@@ -108,7 +110,8 @@
     private var lastRefresh, lastMoving: Double?
     private var refresh = (interval: 0.0, perFrame: Double?.none)
     private var lastPicture: (frame: Int, time: Double)?
-    /// Refreshes that pictures stayed too long and that no repeat has counted.
+    private var lastNew: Double?
+    /// Frames that pictures stayed too long and that no repeat has counted.
     private var late = 0.0
 
     private(set) var side: Side {
@@ -120,7 +123,7 @@
     mutating func start() {
       guard !isPlaying else { return }
       isPlaying = true
-      (waiting, lastRefresh, lastMoving, lastPicture, late) = ([], nil, nil, nil, 0)
+      (waiting, lastRefresh, lastMoving, lastPicture, lastNew, late) = ([], nil, nil, nil, nil, 0)
     }
 
     mutating func stop() { isPlaying = false }
@@ -148,12 +151,16 @@
     public mutating func refreshed(at time: Double, interval: Double) {
       guard isPlaying else { return }
       let perFrame = FramePacer.refreshesPerFrame(interval)
-      if perFrame != refresh.perFrame { (lastPicture, late) = (nil, 0) }
+      if (perFrame == nil) != (refresh.perFrame == nil) { (lastPicture, lastNew, late) = (nil, nil, 0) }
       refresh = (interval, perFrame)
       if let lastRefresh {
         let gap = time - lastRefresh
         (side.seconds, side.longestGap) = (side.seconds + gap, max(side.longestGap, gap))
-        if perFrame == nil { side.otherRates += gap }
+        switch perFrame {
+        case 1: side.at60 += gap
+        case 2: side.at120 += gap
+        default: side.otherRates += gap
+        }
       }
       lastRefresh = time
     }
@@ -175,18 +182,31 @@
     }
 
     /// The picture of `frame` came on the glass, or never did if `time` is 0. At 60 and 120 Hz the game runs at 60, so
-    /// each frame is due for one or two refreshes. At other rates it runs at 59.73 and must repeat, so nothing counts.
+    /// each frame is due for one or two refreshes: any other number is uneven. At other rates nothing counts.
     public mutating func shown(_ frame: Int, at time: Double) {
       guard isPlaying, time > 0, frame != lastPicture?.frame else { return }
       side.pictures += 1
       if let last = lastPicture, frame > last.frame, let perFrame = refresh.perFrame {
-        late = max(-1, late + ((time - last.time) / refresh.interval).rounded() - perFrame)
-        let (repeats, skips) = (Int(max(0, late / perFrame)), frame - last.frame - 1)
-        late -= Double(repeats) * perFrame
+        let stayed = ((time - last.time) / refresh.interval).rounded() / perFrame
+        if stayed != 1 { side.uneven += 1 }
+        late = max(-1 / perFrame, late + stayed - 1)
+        let (repeats, skips) = (Int(max(0, late)), frame - last.frame - 1)
+        late -= Double(repeats)
         (side.repeated, side.skipped) = (side.repeated + repeats, side.skipped + skips)
         if repeats + skips > 0 { Self.signs.emitEvent("Repeated or skipped", "\(repeats) and \(skips)") }
       }
       lastPicture = (frame, time)
+    }
+
+    /// The drawing link asked for a picture for the refresh at `time`. At 120 Hz every other time none is due.
+    public mutating func asked(at time: Double, isNew: Bool) {
+      guard isPlaying, let perFrame = refresh.perFrame else { return }
+      side.asked += 1
+      if isNew {
+        lastNew = time
+      } else if let lastNew, ((time - lastNew) / refresh.interval).rounded() >= perFrame {
+        side.empty += 1
+      }
     }
 
     public mutating func game(_ seconds: Double) {
@@ -228,7 +248,8 @@
     public var line: String {
       "Cartridge meter. Shaders: \(shaders.joined(separator: ", ")). UPRIGHT \(Self.words(sides[0])). "
         + "SIDEWAYS \(Self.words(sides[1])). "
-        + notes.map { "\(Self.text($0.seconds, 0)) s: \($0.words)" }.joined(separator: "; ") + "."
+        + notes.map { "\(Self.text($0.seconds, 0)) s: \($0.words)" }.joined(separator: "; ")
+        + (notes.count == 20 ? "; later ones not kept." : ".")
     }
 
     private static func words(_ side: Side) -> String {
@@ -240,7 +261,9 @@
       let sound = [side.lowest, side.highest].map { text(Double($0 ?? 0) / 48, 0) }
       return [
         "\(text(side.seconds, 1)) s: press to picture \(tally(side.presses, "frames", 1)), of \(side.presses.count)",
-        "pictures \(side.pictures), repeated \(side.repeated), skipped \(side.skipped), \(text(side.otherRates, 1)) s at other rates",
+        "pictures \(side.pictures), uneven \(side.uneven), repeated \(side.repeated), skipped \(side.skipped)",
+        "asked to draw \(side.asked) times, \(side.empty) found nothing new",
+        "60 Hz \(text(side.at60, 1)) s, 120 Hz \(text(side.at120, 1)) s, other rates \(text(side.otherRates, 1)) s",
         "longest gap \(text(side.longestGap * 1000, 1)) ms",
         "controller \(text(side.movingRate, 1)) pictures a second while moving, sound dry \(side.dry)",
         "sound waiting \(sound[0]) to \(sound[1]) ms", "graphics game \(tally(side.game, "ms", 2))",

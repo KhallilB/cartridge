@@ -143,6 +143,9 @@ nonisolated final class GamePicture: NSObject, CAMetalDisplayLinkDelegate, @unch
   private func draw(_ update: CAMetalDisplayLink.Update) {
     let session = session.withLock { $0 }
     let now = (frames: session?.framesPlayed ?? -1, width: update.drawable.texture.width)
+    #if DEBUG || METER
+      Meter.shared?.count { [isNew = now != drawn] in $0.asked(at: update.targetPresentationTimestamp, isNew: isNew) }
+    #endif
     guard let session, now != drawn else {
       let isOn = watch.withLock { watch in
         watch.refreshed(drew: false)
